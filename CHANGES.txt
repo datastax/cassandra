@@ -1,4 +1,6 @@
+<<<<<<< HEAD
 5.0.9
+ * Report cancelled read command execution to coordinator as a RequestFailure.TIMEOUT (CASSANDRA-21468)
  * Remove inFlightEcho entry on ECHO_REQ failure (CASSANDRA-21428)
  * Short read protection now covers GROUP BY queries, and replica filtering protection avoids unneeded short read protection requests (CNDB-20381)
  * Expose immediately-executed tasks in the queries virtual table (CASSANDRA-21471)
