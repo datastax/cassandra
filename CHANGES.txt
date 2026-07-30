@@ -1,5 +1,6 @@
 5.0.9
  * Remove inFlightEcho entry on ECHO_REQ failure (CASSANDRA-21428)
+ * Allow DatabaseDescriptor.setCompressedReadAheadBufferSizeInKb(0) to disable read-ahead buffer (CASSANDRA-21522)
  * Return CorruptSSTableException if chunk metadata and file size are out of sync (CASSANDRA-21519)
  * Short read protection now covers GROUP BY queries, and replica filtering protection avoids unneeded short read protection requests (CNDB-20381)
  * Expose immediately-executed tasks in the queries virtual table (CASSANDRA-21471)
