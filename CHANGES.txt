@@ -1,4 +1,5 @@
 5.0.9
+ * Fix incorrect fsync usage (CASSANDRA-21673)
  * Upgrade jackson-dataformat-msgpack (msgpack-core) to 0.9.13 for CVE-2026-90472 and CVE-2026-90473 (CNDB-20635)
  * Merge the posting lists of SAI range, prefix and pattern searches in one walk of their terms, and record their
    merge metrics only for merges (CNDB-20781)
