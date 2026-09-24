@@ -150,7 +150,7 @@ public class CompactionGraph implements Closeable, Accountable
     private final ReadWriteLock trainingLock = new ReentrantReadWriteLock();
     private boolean pqFinetuned = false;
     // not final; will be updated to different objects after fine-tuning
-    private VectorCompressor<?> compressor;
+    private ProductQuantization compressor;
     private MutablePQVectors compressedVectors;
     // tracks compressedVectors.ramBytesUsed() without calling it for every inserted vector
     private CompressedPQVectorsBytesTracker compressedVectorsBytes;
@@ -183,7 +183,9 @@ public class CompactionGraph implements Closeable, Accountable
         serializer = (VectorType.VectorSerializer) termComparator.getSerializer();
         similarityFunction = indexConfig.getSimilarityFunction();
         postingsStructure = Structure.ONE_TO_ONE; // until proven otherwise
-        this.compressor = compressor;
+        if (!(compressor instanceof ProductQuantization))
+            throw new IllegalArgumentException("Unsupported compressor: " + compressor);
+        this.compressor = (ProductQuantization) compressor;
         // `allRowsHaveVectors` only tells us about data for which we have already built indexes; if we
         // are adding previously unindexed data then we could still encounter rows with null vectors,
         // so this is just a best guess.  If the guess is wrong then the penalty is that we end up
@@ -210,17 +212,9 @@ public class CompactionGraph implements Closeable, Accountable
         vectorsByOrdinalTmpFile = perIndexComponents.tmpFileFor("vectors_by_ordinal");
         onDiskVectorValuesWriter = new OnDiskVectorValuesWriter(vectorsByOrdinalTmpFile, dimension);
 
-        BuildScoreProvider bsp;
-        if (compressor instanceof ProductQuantization)
-        {
-            compressedVectors = new MutablePQVectors((ProductQuantization) compressor);
-            compressedVectorsBytes = new CompressedPQVectorsBytesTracker(compressedVectors);
-            bsp = BuildScoreProvider.pqBuildScoreProvider(similarityFunction, compressedVectors);
-        }
-        else
-        {
-            throw new IllegalArgumentException("Unsupported compressor: " + compressor);
-        }
+        compressedVectors = new MutablePQVectors(this.compressor);
+        compressedVectorsBytes = new CompressedPQVectorsBytesTracker(compressedVectors);
+        BuildScoreProvider bsp = BuildScoreProvider.pqBuildScoreProvider(similarityFunction, compressedVectors);
         int jvectorVersion = context.version().onDiskFormat().jvectorFileFormatVersion();
         if (indexConfig.isHierarchyEnabled() && jvectorVersion < 4)
             logger.warn("Hierarchical graphs configured but node configured with V3OnDiskFormat.JVECTOR_VERSION {}. " +
@@ -262,8 +256,8 @@ public class CompactionGraph implements Closeable, Accountable
         writerBuilder.with(nvq != null ? new NVQ(nvq) : new InlineVectors(dimension))
                      .withVersion(context.version().onDiskFormat().jvectorFileFormatVersion())
                      .withMapper(ordinalMapper);
-        if (compressor instanceof ProductQuantization && JVectorVersionUtil.shouldWriteFused(context.version()))
-            writerBuilder.with(new FusedPQ(context.getIndexWriterConfig().getAnnMaxDegree(), (ProductQuantization) compressor));
+        if (JVectorVersionUtil.shouldWriteFused(context.version()))
+            writerBuilder.with(new FusedPQ(context.getIndexWriterConfig().getAnnMaxDegree(), compressor));
         return writerBuilder.build();
     }
 
@@ -336,7 +330,7 @@ public class CompactionGraph implements Closeable, Accountable
                 absentEntry.doInsert(data);
 
                 // fine-tune the PQ if we've collected enough vectors
-                if (compressor instanceof ProductQuantization && !pqFinetuned && postingsMap.size() >= PQ_TRAINING_SIZE)
+                if (!pqFinetuned && postingsMap.size() >= PQ_TRAINING_SIZE)
                 {
                     // walk the on-disk Postings once to build (1) a dense list of vectors with no missing entries or zeros
                     // and (2) a map of vectors keyed by ordinal
@@ -357,13 +351,13 @@ public class CompactionGraph implements Closeable, Accountable
                     try
                     {
                         // Fine tune the pq codebook
-                        compressor = ((ProductQuantization) compressor).refine(new ListRandomAccessVectorValues(trainingVectors, dimension));
+                        compressor = compressor.refine(new ListRandomAccessVectorValues(trainingVectors, dimension));
                         trainingVectors.clear(); // don't need these anymore so let GC reclaim if it wants to
 
                         long originalBytesUsed = compressedVectors.ramBytesUsed();
                         // re-encode the vectors added so far
                         int encodedVectorCount = compressedVectors.count();
-                        compressedVectors = new MutablePQVectors((ProductQuantization) compressor);
+                        compressedVectors = new MutablePQVectors(compressor);
                         compactionFjp.submit(() -> {
                             IntStream.range(0, encodedVectorCount)
                                      .parallel()
@@ -465,19 +459,7 @@ public class CompactionGraph implements Closeable, Accountable
             SAICodecUtils.writeHeader(postingsOutput);
             SAICodecUtils.writeHeader(pqOutput);
 
-            // write PQ (time to do this is negligible, don't bother doing it async)
-            long pqOffset = pqOutput.getFilePointer();
             Version version = context.version();
-            boolean writeFusedPQ = JVectorVersionUtil.shouldWriteFused(version);
-            CassandraOnHeapGraph.writePqHeader(pqOutput.asSequentialWriter(), unitVectors, VectorCompression.CompressionType.PRODUCT_QUANTIZATION, version);
-            if (writeFusedPQ)
-                // With FusedPQ the per-vector codes are embedded in TERMS_DATA; only the codebook
-                // (compressor metadata) is needed in the PQ file so that the query vector can be
-                // encoded at search time. Writing full PQVectors here would duplicate the codes on disk.
-                compressor.write(pqOutput.asSequentialWriter(), version.onDiskFormat().jvectorFileFormatVersion());
-            else
-                compressedVectors.write(pqOutput.asSequentialWriter(), version.onDiskFormat().jvectorFileFormatVersion());
-            long pqLength = pqOutput.getFilePointer() - pqOffset;
 
             // write postings asynchronously while we run cleanup()
             var ordinalMapper = new AtomicReference<OrdinalMapper>();
@@ -500,11 +482,13 @@ public class CompactionGraph implements Closeable, Accountable
                                                                       builder.getGraph().size(),
                                                                       lastRowId,
                                                                       maxOrdinal,
-                                                                      postingsMap);
+                                                                      postingsMap,
+                                                                      perIndexComponents.version());
                 ordinalMapper.set(rp.ordinalMapper);
                 try (var vectorValues = new OnDiskVectorValues(vectorsByOrdinalTmpFile, dimension))
                 {
-                    return writePostings(version, rp, postingsOutput, vectorValues);
+                    writePostings(version, rp, postingsOutput, vectorValues);
+                    return rp;
                 }
             });
 
@@ -512,9 +496,35 @@ public class CompactionGraph implements Closeable, Accountable
             builder.cleanup();
 
             // wait for postings to finish writing and clean up related resources
-            long postingsEnd = postingsFuture.get();
-            long postingsLength = postingsEnd - postingsOffset;
+            V5VectorPostingsWriter.RemappedPostings rp = postingsFuture.get();
+            long postingsLength = postingsOutput.getFilePointer() - postingsOffset;
             es.shutdown();
+
+            // PQ must be written after postings (non-fused path) so we have the ordinal mapping needed to densify the codes.
+            long pqOffset = pqOutput.getFilePointer();
+            boolean writeFusedPQ = JVectorVersionUtil.shouldWriteFused(version);
+            CassandraOnHeapGraph.writePqHeader(pqOutput.asSequentialWriter(), unitVectors, VectorCompression.CompressionType.PRODUCT_QUANTIZATION, version);
+            if (writeFusedPQ)
+            {
+                // With FusedPQ the per-vector codes are embedded in TERMS_DATA; only the codebook
+                // (compressor metadata) is needed in the PQ file so that the query vector can be
+                // encoded at search time. Writing full PQVectors here would duplicate the codes on disk.
+                compressor.write(pqOutput.asSequentialWriter(), version.onDiskFormat().jvectorFileFormatVersion());
+            }
+            else if (rp.structure == Structure.ZERO_OR_ONE_TO_MANY)
+            {
+                // For arbitrary mapping, we expect vector ordinals to be dense
+                // so we need to renumber them according to the ordinal mapper
+                int[] newToOld = new int[rp.ordinalMapper.maxOrdinal() + 1];
+                for (int i = 0; i < newToOld.length; i++)
+                    newToOld[i] = rp.ordinalMapper.newToOld(i);
+                compressedVectors.write(pqOutput.asSequentialWriter(), version.onDiskFormat().jvectorFileFormatVersion(), newToOld);
+            }
+            else
+            {
+                compressedVectors.write(pqOutput.asSequentialWriter(), version.onDiskFormat().jvectorFileFormatVersion());
+            }
+            long pqLength = pqOutput.getFilePointer() - pqOffset;
 
             // write the graph edge lists and optionally fused adc features
             var start = nanoTime();
