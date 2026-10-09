@@ -158,6 +158,100 @@ public class TrieMemtableLiveDataSizeTest extends CQLTester
     }
 
     @Test
+    public void testStageMemtablesFailedMergeLeavesStatisticsUnchanged()
+    {
+        testStageMemtableFailedMerge("trie_stage1", TrieMemtableStage1.class);
+        testStageMemtableFailedMerge("trie_stage2", TrieMemtableStage2.class);
+        testStageMemtableFailedMerge("trie_stage3", TrieMemtableStage3.class);
+    }
+
+    private void testStageMemtableFailedMerge(String memtable, Class<? extends Memtable> memtableClass)
+    {
+        createStageTable(memtable, memtableClass);
+        execute("INSERT INTO %s (pk, ck, v, c) VALUES (0, 1, 1, {1, 2}) USING TIMESTAMP 10");
+        ColumnFamilyStore cfs = getCurrentColumnFamilyStore();
+        MemtableStatistics statistics = new MemtableStatistics(cfs.getCurrentMemtable());
+
+        // An existing row, failing after the new cells have been merged into it.
+        PartitionUpdate.SimpleBuilder mergeBuilder = PartitionUpdate.simpleBuilder(cfs.metadata(), 0).timestamp(20);
+        mergeBuilder.row(1).appendAll("c", set(3, 4));
+        PartitionUpdate merge = mergeBuilder.build();
+        putFailing(merge, new FailingUpdateTransaction(false, 0));
+        statistics.assertUnchanged(memtable, cfs.getCurrentMemtable());
+        assertLiveDataSizeMatchesRewrite(memtable);
+
+        // A new partition, failing after the first of its two rows has been inserted.
+        PartitionUpdate.SimpleBuilder insertBuilder = PartitionUpdate.simpleBuilder(cfs.metadata(), 1).timestamp(5);
+        insertBuilder.row(1).add("v", 1).add("c", set(1, 2));
+        insertBuilder.row(2).add("v", 2);
+        PartitionUpdate insert = insertBuilder.build();
+        putFailing(insert, new FailingUpdateTransaction(false, 1));
+        statistics.assertUnchanged(memtable, cfs.getCurrentMemtable());
+        assertLiveDataSizeMatchesRewrite(memtable);
+
+        put(merge, new FailingUpdateTransaction(false, Integer.MAX_VALUE));
+        assertLiveDataSizeMatchesRewrite(memtable);
+        put(insert, new FailingUpdateTransaction(false, Integer.MAX_VALUE));
+        assertLiveDataSizeMatchesRewrite(memtable);
+    }
+
+    @Test
+    public void testStageMemtablesFailedIndexTransactionStartLeavesStatisticsUnchanged()
+    {
+        testStageMemtableFailedIndexTransactionStart("trie_stage1", TrieMemtableStage1.class);
+        testStageMemtableFailedIndexTransactionStart("trie_stage2", TrieMemtableStage2.class);
+        testStageMemtableFailedIndexTransactionStart("trie_stage3", TrieMemtableStage3.class);
+    }
+
+    private void testStageMemtableFailedIndexTransactionStart(String memtable, Class<? extends Memtable> memtableClass)
+    {
+        createStageTable(memtable, memtableClass);
+        ColumnFamilyStore cfs = getCurrentColumnFamilyStore();
+        PartitionUpdate.SimpleBuilder builder = PartitionUpdate.simpleBuilder(cfs.metadata(), 0).timestamp(10);
+        builder.row(1).add("v", 1);
+        put(builder.build(), new FailingUpdateTransaction(false, Integer.MAX_VALUE));
+        MemtableStatistics statistics = new MemtableStatistics(cfs.getCurrentMemtable());
+        assertLiveDataSizeMatchesRewrite(memtable);
+
+        builder = PartitionUpdate.simpleBuilder(cfs.metadata(), 1).timestamp(5);
+        builder.row(2).add("v", 2);
+        putFailing(builder.build(), new FailingUpdateTransaction(true, Integer.MAX_VALUE));
+        statistics.assertUnchanged(memtable, cfs.getCurrentMemtable());
+        assertLiveDataSizeMatchesRewrite(memtable);
+    }
+
+    private void createStageTable(String memtable, Class<? extends Memtable> memtableClass)
+    {
+        createTable("CREATE TABLE %s (pk int, ck int, v int, c set<int>, PRIMARY KEY (pk, ck)) WITH memtable = '" + memtable + "'");
+        assertEquals(memtableClass, getCurrentColumnFamilyStore().getCurrentMemtable().getClass());
+    }
+
+    /// The statistics a memtable gathers from the updates applied to it.
+    private static class MemtableStatistics
+    {
+        final long liveDataSize;
+        final long operationCount;
+        final long partitionCount;
+        final long minTimestamp;
+
+        MemtableStatistics(Memtable memtable)
+        {
+            liveDataSize = memtable.getLiveDataSize();
+            operationCount = memtable.operationCount();
+            partitionCount = memtable.partitionCount();
+            minTimestamp = memtable.getMinTimestamp();
+        }
+
+        void assertUnchanged(String message, Memtable memtable)
+        {
+            assertEquals(message + " live data size", liveDataSize, memtable.getLiveDataSize());
+            assertEquals(message + " operation count", operationCount, memtable.operationCount());
+            assertEquals(message + " partition count", partitionCount, memtable.partitionCount());
+            assertEquals(message + " min timestamp", minTimestamp, memtable.getMinTimestamp());
+        }
+    }
+
+    @Test
     public void testRandomUpdatesAndDeletions()
     {
         for (long seed = 1; seed <= 4; ++seed)
@@ -361,9 +455,16 @@ public class TrieMemtableLiveDataSizeTest extends CQLTester
     private void assertLiveDataSizeMatchesContent(String message)
     {
         assertLiveDataSizeMatchesStoredContent(message);
+        assertLiveDataSizeMatchesRewrite(message);
+    }
 
+    /// Checks that the live data size of the current memtable is not negative and is equal to the live data size of a
+    /// new memtable into which the current content of the memtable is written with one update per partition.
+    private void assertLiveDataSizeMatchesRewrite(String message)
+    {
         ColumnFamilyStore cfs = getCurrentColumnFamilyStore();
         Memtable memtable = cfs.getCurrentMemtable();
+        assertTrue(message + " live data size " + memtable.getLiveDataSize(), memtable.getLiveDataSize() >= 0);
         Memtable rewritten = cfs.metadata().params.memtable.factory().create(null, cfs.metadata, cfs);
         try
         {
@@ -431,17 +532,19 @@ public class TrieMemtableLiveDataSizeTest extends CQLTester
         }
     }
 
-    /// Index transaction that fails the write in [#start], or in the call to [#onCellUpdate] that follows the given
-    /// number of successful ones. The trie memtable makes that call while merging, after the cell has been applied.
+    /// Index transaction that fails the write in [#start], or in the call to [#onCellUpdate], [#onInserted] or
+    /// [#onUpdated] that follows the given number of successful ones. The trie memtable makes the [#onCellUpdate] call
+    /// while merging, after the cell has been applied; the stage trie memtables make the [#onInserted] and [#onUpdated]
+    /// calls instead, the latter after the row has been merged.
     private static class FailingUpdateTransaction implements UpdateTransaction
     {
         private final boolean failInStart;
-        private int cellUpdatesBeforeFailure;
+        private int eventsBeforeFailure;
 
-        FailingUpdateTransaction(boolean failInStart, int cellUpdatesBeforeFailure)
+        FailingUpdateTransaction(boolean failInStart, int eventsBeforeFailure)
         {
             this.failInStart = failInStart;
-            this.cellUpdatesBeforeFailure = cellUpdatesBeforeFailure;
+            this.eventsBeforeFailure = eventsBeforeFailure;
         }
 
         public void start()
@@ -452,14 +555,27 @@ public class TrieMemtableLiveDataSizeTest extends CQLTester
 
         public void onCellUpdate(Cell<?> original, Cell<?> merged)
         {
-            if (cellUpdatesBeforeFailure-- == 0)
+            onEvent();
+        }
+
+        public void onInserted(Row row)
+        {
+            onEvent();
+        }
+
+        public void onUpdated(Row existing, Row updated)
+        {
+            onEvent();
+        }
+
+        private void onEvent()
+        {
+            if (eventsBeforeFailure-- == 0)
                 throw new InjectedFailure();
         }
 
         public void onPartitionDeletion(DeletionTime deletionTime) {}
         public void onRangeTombstone(RangeTombstone rangeTombstone) {}
-        public void onInserted(Row row) {}
-        public void onUpdated(Row existing, Row updated) {}
         public void startRow(Clustering clustering, LivenessInfo existingLiveness, Row.Deletion existingDeletion, LivenessInfo updatedLiveness, Row.Deletion updatedDeletion) {}
         public void onComplexColumnDeletion(ColumnMetadata column, DeletionTime deletionTime) {}
         public void commit() {}
