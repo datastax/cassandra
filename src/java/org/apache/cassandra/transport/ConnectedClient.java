@@ -126,14 +126,28 @@ public final class ConnectedClient
         return connection.channel().pipeline().get(SslHandler.class);
     }
 
+    /**
+     * @return true once the client has authenticated (has a user).
+     * Unauthenticated clients are still visible in operator-facing views, but the driver name and version they
+     * supplied in STARTUP are withheld until authentication.
+     */
+    public boolean loggedIn()
+    {
+        return state() != null && state().getUser() != null;
+    }
+
     public Map<String, String> asMap()
     {
+        // Only the driver name and version, taken from the STARTUP options, are supplied by the client before it
+        // authenticates; every other entry is derived by the server. Until then those two show what a connection
+        // that has not sent STARTUP shows, so that the map always carries the same keys for its JMX consumers.
+        boolean withhold = !loggedIn();
         return ImmutableMap.<String, String>builder()
                            .put(ADDRESS, remoteAddress().toString())
                            .put(USER, username().orElse(UNDEFINED))
                            .put(VERSION, String.valueOf(protocolVersion()))
-                           .put(DRIVER_NAME, driverName().orElse(UNDEFINED))
-                           .put(DRIVER_VERSION, driverVersion().orElse(UNDEFINED))
+                           .put(DRIVER_NAME, withhold ? UNDEFINED : driverName().orElse(UNDEFINED))
+                           .put(DRIVER_VERSION, withhold ? UNDEFINED : driverVersion().orElse(UNDEFINED))
                            .put(REQUESTS, String.valueOf(requestCount()))
                            .put(KEYSPACE, keyspace().orElse(""))
                            .put(SSL, Boolean.toString(sslEnabled()))

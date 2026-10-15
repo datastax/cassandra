@@ -38,12 +38,15 @@ import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
 import org.apache.cassandra.db.Keyspace;
+import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.exceptions.ConfigurationException;
 import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.utils.MBeanWrapper;
 import org.mockito.Mockito;
 
+import static org.apache.cassandra.config.CassandraRelevantProperties.STARTUP_CLIENT_OPTION_VALUE_MAX_LENGTH;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
@@ -240,6 +243,24 @@ public class DatabaseDescriptorTest
             // this is a bit implementation specific, so free to change; mostly here to make sure reason isn't lost
             Assert.assertEquals(ClassNotFoundException.class, cause.getClass());
             Assert.assertEquals("org.apache.cassandra.dht.ThisDoesNotExist", cause.getMessage());
+        }
+    }
+
+    @Test
+    public void testMalformedStartupClientOptionLimitFailsStartup()
+    {
+        // StartupMessage parses these per connection; a malformed value has to fail startup instead.
+        try (WithProperties properties = new WithProperties().set(STARTUP_CLIENT_OPTION_VALUE_MAX_LENGTH, "1k"))
+        {
+            assertThatThrownBy(DatabaseDescriptor::validateStartupClientOptionLimits)
+            .isInstanceOf(ConfigurationException.class)
+            .hasMessageContaining(STARTUP_CLIENT_OPTION_VALUE_MAX_LENGTH.getKey())
+            .hasMessageContaining("1k");
+        }
+
+        try (WithProperties properties = new WithProperties().set(STARTUP_CLIENT_OPTION_VALUE_MAX_LENGTH, "-1"))
+        {
+            DatabaseDescriptor.validateStartupClientOptionLimits();
         }
     }
 

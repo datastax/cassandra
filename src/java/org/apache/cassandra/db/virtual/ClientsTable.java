@@ -70,17 +70,23 @@ final class ClientsTable extends AbstractVirtualTable
         {
             InetSocketAddress remoteAddress = client.remoteAddress();
 
-            result.row(remoteAddress.getAddress(), remoteAddress.getPort())
-                  .column(HOSTNAME, remoteAddress.getHostName())
-                  .column(USERNAME, client.username().orElse(null))
-                  .column(CONNECTION_STAGE, client.stage().toString().toLowerCase())
-                  .column(PROTOCOL_VERSION, client.protocolVersion())
-                  .column(DRIVER_NAME, client.driverName().orElse(null))
-                  .column(DRIVER_VERSION, client.driverVersion().orElse(null))
-                  .column(REQUEST_COUNT, client.requestCount())
-                  .column(SSL_ENABLED, client.sslEnabled())
-                  .column(SSL_PROTOCOL, client.sslProtocol().orElse(null))
-                  .column(SSL_CIPHER_SUITE, client.sslCipherSuite().orElse(null));
+            SimpleDataSet row = result.row(remoteAddress.getAddress(), remoteAddress.getPort())
+                                      .column(HOSTNAME, remoteAddress.getHostName())
+                                      .column(USERNAME, client.username().orElse(null))
+                                      .column(CONNECTION_STAGE, client.stage().toString().toLowerCase())
+                                      .column(PROTOCOL_VERSION, client.protocolVersion())
+                                      .column(REQUEST_COUNT, client.requestCount())
+                                      .column(SSL_ENABLED, client.sslEnabled())
+                                      .column(SSL_PROTOCOL, client.sslProtocol().orElse(null))
+                                      .column(SSL_CIPHER_SUITE, client.sslCipherSuite().orElse(null));
+
+            // The driver name and version are taken from the STARTUP options, which the client supplies before it
+            // authenticates; every column above is derived by the server.
+            if (client.loggedIn())
+            {
+                row.column(DRIVER_NAME, client.driverName().orElse(null))
+                   .column(DRIVER_VERSION, client.driverVersion().orElse(null));
+            }
         }
 
         return result;

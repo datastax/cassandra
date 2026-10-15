@@ -602,6 +602,8 @@ public class DatabaseDescriptor
         checkValidForByteConversion(conf.native_transport_max_frame_size_in_mb,
                                     "native_transport_max_frame_size_in_mb", ByteUnit.MEBI_BYTES);
 
+        validateStartupClientOptionLimits();
+
         checkValidForByteConversion(conf.column_index_size_in_kb,
                                     "column_index_size_in_kb", ByteUnit.KIBI_BYTES);
 
@@ -3851,5 +3853,28 @@ public class DatabaseDescriptor
     public static boolean getInvalidLegacyProtocolMagicNoSpamEnabled()
     {
         return conf.invalid_legacy_protocol_magic_no_spam_enabled;
+    }
+
+    /**
+     * The limits on STARTUP options are system properties that StartupMessage parses on every new connection and on
+     * every STARTUP. Parse them here as well, so that a malformed value fails startup instead of failing every client
+     * connection once the node has reported itself as up.
+     */
+    @VisibleForTesting
+    static void validateStartupClientOptionLimits()
+    {
+        for (CassandraRelevantProperties limit : Arrays.asList(STARTUP_CLIENT_OPTION_MAX_COUNT,
+                                                               STARTUP_CLIENT_OPTION_KEY_MAX_LENGTH,
+                                                               STARTUP_CLIENT_OPTION_VALUE_MAX_LENGTH))
+        {
+            try
+            {
+                limit.getInt();
+            }
+            catch (ConfigurationException e)
+            {
+                throw new ConfigurationException(limit.getKey() + ": " + e.getMessage(), false);
+            }
+        }
     }
 }
