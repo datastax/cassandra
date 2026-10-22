@@ -552,7 +552,11 @@ public interface PartitionUpdate extends Partition
             return isEmpty(in, flag, key, MessagingService.current_version);
         }
 
-        /** At {@link MessagingService#VERSION_DSE_68} the table id is followed by DSE's maximum timestamp. */
+        /**
+         * Whether the update serialized at {@code version} in {@code in} is empty, read without deserializing it. At
+         * {@link MessagingService#VERSION_DSE_68} the table id is followed by DSE's maximum timestamp; from
+         * {@link MessagingService#VERSION_DS_21} on, by the format byte.
+         */
         public static boolean isEmpty(ByteBuffer in, DeserializationHelper.Flag flag, DecoratedKey key, int version)
         throws IOException
         {
@@ -562,11 +566,35 @@ public interface PartitionUpdate extends Partition
                 position += TypeSizes.LONG_SIZE; // the maxTimestamp deserialize() skips
             if (position >= in.limit())
                 throw new EOFException();
+
+            int format = 0;
+            // VERSION_DSE_68 is numerically above the DS versions but has no format byte.
+            if (version >= MessagingService.VERSION_DS_21 && version != MessagingService.VERSION_DSE_68)
+            {
+                format = in.get(position++);
+                if (format != 0 && format != 1)
+                    throw new IOException("Unknown PartitionUpdate format byte: " + format);
+                if (position >= in.limit())
+                    throw new EOFException();
+            }
+
             // DecoratedKey key = metadata.decorateKey(ByteBufferUtil.readWithVIntLength(in));
             int keyLength = VIntCoding.getUnsignedVInt32(in, position);
             position += keyLength + VIntCoding.computeUnsignedVIntSize(keyLength);
             if (position >= in.limit())
                 throw new EOFException();
+
+            if (format == 1)
+            {
+                // The trie encoding: the row count including the static row, then the tombstone count, which is
+                // what TriePartitionUpdate.isEmpty tests.
+                int rowCountIncludingStatic = VIntCoding.getUnsignedVInt32(in, position);
+                position += VIntCoding.computeUnsignedVIntSize(rowCountIncludingStatic);
+                if (position >= in.limit())
+                    throw new EOFException();
+                return rowCountIncludingStatic == 0 && VIntCoding.getUnsignedVInt32(in, position) == 0;
+            }
+
             int flags = in.get(position) & 0xff;
             return (flags & IS_EMPTY) != 0;
         }
