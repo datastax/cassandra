@@ -195,6 +195,9 @@ public class SecondaryIndexManager implements IndexRegistry, INotificationConsum
     // default page size (in rows) when rebuilding the index for a whole partition
     public static final int DEFAULT_PAGE_SIZE = 10000;
 
+    /** The package of the DataStax Enterprise index implementations (Solr, ...) this software does not have. */
+    public static final String DSE_INDEX_CLASS_PREFIX = "com.datastax.bdp.";
+
     /**
      * All registered indexes.
      */
@@ -965,6 +968,17 @@ public class SecondaryIndexManager implements IndexRegistry, INotificationConsum
         return indexes.get(indexName);
     }
 
+    /** The text of the refusal to load a DSE-only index outside the DSE 6 compatibility mode. */
+    @VisibleForTesting
+    static String dseOnlyIndexRefusal(ColumnFamilyStore baseCfs, IndexMetadata indexDef, String className)
+    {
+        return "storage_compatibility_mode " + DatabaseDescriptor.getStorageCompatibilityMode() +
+               " refused: the schema still contains the DSE-only index " +
+               baseCfs.getKeyspaceName() + '.' + baseCfs.getTableName() + '.' + indexDef.name + " (" + className + "). DSE Search and the " +
+               "other DSE features outside DSE core are not supported by this software, and a cluster using them cannot be upgraded: the " +
+               "index must be dropped on DSE before the upgrade";
+    }
+
     @Nullable
     private Index createInstance(IndexMetadata indexDef)
     {
@@ -993,6 +1007,21 @@ public class SecondaryIndexManager implements IndexRegistry, INotificationConsum
                                      className, INDEX_UNKNOWN_IGNORE.getKey(), indexDef.name);
 
                         indexClass = NoopIndex.class;
+                    }
+                    else if (DatabaseDescriptor.isDse6CompatibilityMode())
+                    {
+                        // an index type this software does not have, in a schema from the product being upgraded from
+                        logger.warn("Cannot find index type {} of index {}; running in the DSE 6 compatibility mode, " +
+                                    "so it is loaded as a no-op index (drop it before the switch to " +
+                                    "storage_compatibility_mode HCD_1; a node outside the mode refuses to load it)",
+                                    className, indexDef.name);
+                        indexClass = NoopIndex.class;
+                    }
+                    else if (className.startsWith(DSE_INDEX_CLASS_PREFIX))
+                    {
+                        // a DataStax Enterprise index type left in the schema by an in-place upgrade: without the DSE 6
+                        // compatibility mode the schema cannot load; say what to do instead of "Unable to find Index class"
+                        throw new ConfigurationException(dseOnlyIndexRefusal(baseCfs, indexDef, className), e);
                     }
                     else
                     {
