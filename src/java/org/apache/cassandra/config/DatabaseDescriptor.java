@@ -1942,7 +1942,8 @@ public class DatabaseDescriptor
         // logged once the version is known to be the one written
         if (internodeCompatibilityMode.isDse6())
             logger.warn("Running in storage_compatibility_mode {}: the node writes trie {} sstables with numeric " +
-                        "generations and requires paxos_variant v1, until storage_compatibility_mode is changed",
+                        "generations and requires paxos_variant v1; it speaks with DSE 6 peers the pre-4.0 internode " +
+                        "dialect DSE uses with non-DSE peers, until storage_compatibility_mode is changed",
                         storageCompatibilityMode, effective);
     }
 
@@ -5755,7 +5756,8 @@ public class DatabaseDescriptor
 
     /**
      * True while the node runs in {@code storage_compatibility_mode} {@code DSE_6_8} or {@code DSE_6_9} (never for
-     * tools and clients); the gate of the DSE-specific code paths of the node.
+     * tools and clients); the gate of every DSE-specific code path: the on-disk format DSE reads and the pre-4.0
+     * internode dialect spoken with DSE 6 peers.
      */
     public static boolean isDse6CompatibilityMode()
     {
