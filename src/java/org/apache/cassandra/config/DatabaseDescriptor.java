@@ -5756,8 +5756,9 @@ public class DatabaseDescriptor
 
     /**
      * True while the node runs in {@code storage_compatibility_mode} {@code DSE_6_8} or {@code DSE_6_9} (never for
-     * tools and clients); the gate of every DSE-specific code path: the on-disk format DSE reads and the pre-4.0
-     * internode dialect spoken with DSE 6 peers.
+     * tools and clients); the gate of every DSE-specific code path: the on-disk format DSE reads, the pre-4.0
+     * internode dialect spoken with DSE 6 peers, and the operations refused during the upgrade (refused outside the
+     * mode too while DSE 6 peers are seen).
      */
     public static boolean isDse6CompatibilityMode()
     {

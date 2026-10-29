@@ -304,9 +304,9 @@ public class CassandraAuthorizer implements IAuthorizer
      * node just revoked. {@code GRANT ALL} and a creator's permissions leave a pair the row holds as it is, as DSE's
      * do, so that a DSE node's {@code REVOKE UPDATE} still takes the writes away. The permissions
      * DSE 6 does not have ({@code UNMASK}, {@code SELECT_MASKED}) are not written on a data resource:
-     * {@code GRANT ALL} and a creator's permissions leave them out with a client warning (they are returned as granted,
-     * so that {@code GRANT} does not report them as already granted), and a {@code GRANT} naming them otherwise is
-     * refused.
+     * {@code GRANT ALL} and a creator's permissions (with {@code allow_ddl}) leave them out with a client warning (they
+     * are returned as granted, so that {@code GRANT} does not report them as already granted), and a {@code GRANT}
+     * naming them otherwise is refused.
      *
      * @throws InvalidRequestException in the DSE 6 compatibility mode, for a {@code GRANT} naming a permission DSE 6
      *                                 does not have on a data resource, other than {@code GRANT ALL} (or a
