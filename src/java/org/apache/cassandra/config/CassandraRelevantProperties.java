@@ -1091,8 +1091,8 @@ public enum CassandraRelevantProperties
     START_GOSSIP("cassandra.start_gossip", "true"),
     START_NATIVE_TRANSPORT("cassandra.start_native_transport"),
     /**
-     * Reserved for schema changes in the DSE 6 compatibility mode ({@code storage_compatibility_mode} {@code DSE_6_8}
-     * or {@code DSE_6_9}): nothing reads it yet; the tests of the mode set it.
+     * Lifts the schema freeze of the DSE 6 compatibility mode: schema changes are refused while the mode is on unless
+     * this is set (DSE 6 peers would not understand the schema this software writes).
      */
     STORAGE_COMPATIBILITY_MODE_ALLOW_DDL("cassandra.storage_compatibility_mode.allow_ddl", "false"),
     /**
