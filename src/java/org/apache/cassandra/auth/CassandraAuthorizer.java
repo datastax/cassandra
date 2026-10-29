@@ -148,9 +148,15 @@ public class CassandraAuthorizer implements IAuthorizer
     }
 
     /**
-     * Whether the reverse index {@code system_auth.resource_role_permissons_index} is kept up to date: always without
-     * the DSE 6 compatibility mode; in the mode, while {@code system_auth} has the table (DSE's has none). Without it, the
-     * roles holding permissions on a dropped resource are found by filtering the permissions.
+     * Whether the reverse index {@code system_auth.resource_role_permissons_index} is kept up to date. In the DSE 6
+     * compatibility mode {@code system_auth} keeps the definition DSE 6 wrote (see {@code DseSystemKeyspaces}), which
+     * may lack the table (the 6.9.26 schema capture has none): then GRANT and REVOKE update the permissions only, DROP
+     * ROLE deletes them, and the roles holding permissions on a dropped resource are found by filtering the
+     * permissions. When DSE's definition has the table, it is maintained as without the mode, so that DSE's own index
+     * stays complete.
+     * <p>
+     * An index created at the first start outside the DSE 6 compatibility mode holds none of the grants made
+     * before (on DSE or in the mode) until it is filled, see {@link #fillResourceIndex()}.
      */
     private static boolean maintainsResourceIndex()
     {
