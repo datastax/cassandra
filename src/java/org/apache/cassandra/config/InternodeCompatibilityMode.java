@@ -25,7 +25,8 @@ package org.apache.cassandra.config;
  * node can be rolled back (trie sstables of version {@link #DSE_6_TRIE_INDEX_FORMAT_VERSION} with numeric generations,
  * SAI indexes in the version of the DSE release), and requires the {@code bti} sstable format and
  * {@code paxos_variant: v1}. Offline tools and clients inherit the on-disk half only. A node in the mode also speaks,
- * with DSE 6 peers, the pre-4.0 handshake and the Cassandra 3.0.14 messaging dialect DSE uses with non-DSE peers.
+ * with DSE 6 peers, the pre-4.0 handshake and the Cassandra 3.0.14 messaging dialect DSE uses with non-DSE peers, with
+ * DSE's gossip states.
  * <p>
  * The mode is removed with a rolling restart once every node runs this software.
  */
