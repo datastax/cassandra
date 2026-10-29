@@ -34,6 +34,7 @@ import org.mockito.Mockito;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.cql3.CQLTester;
+import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.gms.ApplicationState;
 import org.apache.cassandra.gms.EndpointState;
 import org.apache.cassandra.gms.Gossiper;
@@ -45,6 +46,7 @@ import org.apache.cassandra.net.DseCompatRefusals;
 import org.apache.cassandra.net.DsePeers;
 import org.apache.cassandra.net.EndpointMessagingVersions;
 import org.apache.cassandra.net.MessagingService;
+import org.apache.cassandra.service.Dse6AccessControlCheck;
 import org.apache.cassandra.service.DsePeersRecord;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.tools.NodeProbe;
@@ -53,6 +55,7 @@ import org.apache.cassandra.tools.ToolRunner;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 
+import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_ALLOW_DDL;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -94,11 +97,13 @@ public class CompatStatusTest extends CQLTester
             assertThat(lines).contains(String.format("  %-45s %d", "127.0.0.42:7000", MessagingService.current_version));
             assertThat(lines).contains(String.format("  %-45s %d  (pre-4.0 dialect)", "127.0.0.43:7000", MessagingService.VERSION_3014));
             assertThat(out).contains("(1 speaking the pre-4.0 dialect)");
-            // outside the DSE 6 mode: the DSE peers and their record are not kept, and nothing was refused
+            // outside the DSE 6 mode: the DSE peers, their record and the access-control check are not kept, and
+            // nothing was refused
             String notInTheMode = "(storage_compatibility_mode " + DatabaseDescriptor.getStorageCompatibilityMode() +
                                   ")\n";
             assertThat(out).contains("DSE peers                    : not tracked " + notInTheMode);
             assertThat(out).contains("DSE 6 peers on record        : not maintained " + notInTheMode);
+            assertThat(out).contains("DSE access controls ignored  : not checked " + notInTheMode);
             assertThat(out).contains("Requests refused (upgrade)   : 0\n");
         }
         finally
@@ -127,12 +132,14 @@ public class CompatStatusTest extends CQLTester
             tool.assertOnCleanExit();
             List<String> lines = Arrays.asList(tool.getStdout().split("\\R"));
             assertThat(lines).contains("Requests refused (upgrade)   : 3");
-            // the peer versions, the DSE peers, the record of DSE peers, then the refusals
+            // the peer versions, the DSE peers, the record of DSE peers, the access controls, then the refusals
             String out = tool.getStdout();
             assertThat(out.indexOf("Peers with a known version")).isNotNegative()
                                                                   .isLessThan(out.indexOf("DSE peers                    :"));
             assertThat(out.indexOf("DSE peers                    :")).isLessThan(out.indexOf("DSE 6 peers on record        :"));
-            assertThat(out.indexOf("DSE 6 peers on record        :")).isLessThan(out.indexOf("Requests refused (upgrade)"));
+            assertThat(out.indexOf("DSE 6 peers on record        :"))
+            .isLessThan(out.indexOf("DSE access controls ignored  :"));
+            assertThat(out.indexOf("DSE access controls ignored  :")).isLessThan(out.indexOf("Requests refused (upgrade)"));
             assertThat(lines).contains(String.format("  %-45s %d", "read with an index hint", 1));
             assertThat(lines).contains(String.format("  %-45s %d", "verb PING_REQ to a DSE 6 peer", 2));
         }
@@ -211,6 +218,66 @@ public class CompatStatusTest extends CQLTester
     }
 
     @Test
+    public void printsTheAccessControlCheckInDse6Mode() throws Throwable
+    {
+        InternodeCompatibilityMode modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
+        StorageCompatibilityMode storageModeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
+        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
+        try
+        {
+            // before any check of the DSE access controls: unknown, not 0
+            Dse6AccessControlCheck.resetLastCheck();
+            assertThat(ToolRunner.invokeNodetool("compatstatus").getStdout()).contains("DSE access controls ignored  : unknown (not checked yet)\n");
+
+            // a check that found a DSE control: the count, how it was found, one line per control
+            execute("INSERT INTO system_auth.role_permissions (role, resource, permissions) VALUES ('analyst', 'rows/top_secret/data/ks1/table1', {'SELECT'})");
+            // and a table DSE restricts to rows (RESTRICT ROWS ... USING tenant); the schema is frozen in DSE_6 mode
+            String table;
+            try (WithProperties ddl = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true))
+            {
+                table = createTable("CREATE TABLE %s (tenant text PRIMARY KEY, v int) WITH extensions = {'DSE_RLACA': 0x74656e616e74}");
+            }
+            try
+            {
+                Dse6AccessControlCheck.recheck();
+                String found = ToolRunner.invokeNodetool("compatstatus").getStdout();
+                assertThat(found).contains("DSE access controls ignored  : 2 (found by a LOCAL_QUORUM read)\n");
+                assertThat(found).contains("\n  row-level grant role 'analyst' on rows/top_secret/data/ks1/table1: [SELECT]\n" +
+                                           "  row-level restricted table in the schema " + KEYSPACE + '.' + table + " (tenant column tenant)\n");
+
+                // a check that could read this node's replica only: a lower bound
+                Dse6AccessControlCheck.recheck(consistency -> {
+                    if (consistency != null)
+                        throw new IllegalStateException("cluster-wide read failed");
+                    return Dse6AccessControlCheck.scan(null);
+                });
+                assertThat(ToolRunner.invokeNodetool("compatstatus").getStdout())
+                .contains("DSE access controls ignored  : at least 2 (found by this node's replica only: the cluster-wide read failed " +
+                          "(cluster-wide read failed))\n");
+
+                // a check that could read no permissions: unknown, with the tables of the schema listed all the same
+                RuntimeException broken = new IllegalStateException("broken read");
+                assertThatThrownBy(() -> Dse6AccessControlCheck.recheck(consistency -> { throw broken; })).isSameAs(broken);
+                assertThat(ToolRunner.invokeNodetool("compatstatus").getStdout())
+                .contains("DSE access controls ignored  : unknown (not checked: the cluster-wide read failed (broken read) and so did the read " +
+                          "of this node's replica (broken read))\n" +
+                          "  row-level restricted table in the schema " + KEYSPACE + '.' + table + " (tenant column tenant)\n");
+            }
+            finally
+            {
+                execute("DELETE FROM system_auth.role_permissions WHERE role = 'analyst'");
+            }
+        }
+        finally
+        {
+            DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
+            DatabaseDescriptor.setStorageCompatibilityMode(storageModeBefore);
+            Dse6AccessControlCheck.resetLastCheck();
+        }
+    }
+
+    @Test
     public void aDseNodeKnownFromGossipOnlyWithoutTheMode() throws Exception
     {
         InetAddressAndPort dseNode = InetAddressAndPort.getByName("127.0.0.46:7000");
@@ -230,6 +297,8 @@ public class CompatStatusTest extends CQLTester
                              .contains("DSE peers                    : not tracked (storage_compatibility_mode " +
                                        DatabaseDescriptor.getStorageCompatibilityMode() + ")")
                              .contains("DSE 6 peers on record        : not maintained (storage_compatibility_mode " +
+                                       DatabaseDescriptor.getStorageCompatibilityMode() + ")")
+                             .contains("DSE access controls ignored  : not checked (storage_compatibility_mode " +
                                        DatabaseDescriptor.getStorageCompatibilityMode() + ")");
             assertThat(DsePeersRecord.peers()).isEmpty();
         }
@@ -273,6 +342,7 @@ public class CompatStatusTest extends CQLTester
         Mockito.when(probe.getEndpointMessagingVersions()).thenReturn(Map.of("127.0.0.45:7000", MessagingService.VERSION_3014));
         Mockito.when(probe.getDsePeers()).thenReturn(Map.of("127.0.0.45:7000", "release 4.0.0.6865, NET_VERSION 1024"));
         Mockito.when(probe.getDsePeersOnRecord()).thenThrow(new UndeclaredThrowableException(new AttributeNotFoundException("DsePeersOnRecord")));
+        Mockito.when(probe.getDseAccessControlCheck()).thenThrow(new UndeclaredThrowableException(new AttributeNotFoundException("DseAccessControlCheck")));
         Mockito.when(probe.getDseCompatRefusals()).thenThrow(new UndeclaredThrowableException(new AttributeNotFoundException("DseCompatRefusals")));
 
         new CompatStatus().execute(probe);
@@ -285,6 +355,7 @@ public class CompatStatusTest extends CQLTester
                          "DSE peers                    : 1",
                          String.format("  %-45s %s", "127.0.0.45:7000", "release 4.0.0.6865, NET_VERSION 1024"),
                          "DSE 6 peers on record        : unknown (this node does not report them)",
+                         "DSE access controls ignored  : unknown (this node does not report them)",
                          "Requests refused (upgrade)   : unknown (this node does not report them)");
 
         // any other failure is not hidden

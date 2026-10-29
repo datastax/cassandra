@@ -28,6 +28,7 @@ import com.google.common.annotations.VisibleForTesting;
 import io.airlift.airline.Command;
 import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.net.MessagingService;
+import org.apache.cassandra.service.Dse6AccessControlCheck;
 import org.apache.cassandra.tools.NodeProbe;
 import org.apache.cassandra.tools.NodeTool;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
@@ -35,13 +36,14 @@ import org.apache.cassandra.utils.StorageCompatibilityMode;
 /**
  * Shows the compatibility mode the node runs with, the sstable format it writes, what it knows about its peers'
  * messaging versions, the DSE peers it sees in gossip or has identified by a handshake, the DSE 6 peers it has on
- * record and the requests it refused because of the upgrade: the operator's view during an in-place upgrade from
- * DataStax Enterprise 6.
+ * record, the DSE access controls it does not enforce and the requests it refused because of the upgrade: the
+ * operator's view during an in-place upgrade from DataStax Enterprise 6.
  */
 @Command(name = "compatstatus", description = "Print the storage compatibility mode, the sstable format written, " +
                                               "the messaging version of every known peer, the DSE peers seen in " +
-                                              "gossip or identified by a handshake, the DSE 6 peers on record and " +
-                                              "the requests refused during the upgrade")
+                                              "gossip or identified by a handshake, the DSE 6 peers on record, the " +
+                                              "DSE access controls not enforced and the requests refused during the " +
+                                              "upgrade")
 public class CompatStatus extends NodeTool.NodeToolCmd
 {
     /** What is printed for an attribute the node does not have: a server older than this nodetool. */
@@ -87,8 +89,8 @@ public class CompatStatus extends NodeTool.NodeToolCmd
             out.printf("  %-45s %d%s%n", e.getKey(), version, note);
         }
 
-        // the DSE peers and their record exist in the DSE 6 mode only; the record's entries that are not addresses with
-        // port are counted and listed too
+        // the DSE peers, their record and the access-control check exist in the DSE 6 mode only; the record's entries
+        // that are not addresses with port are counted and listed too
         boolean dse6 = StorageCompatibilityMode.DSE_6_8.name().equals(mode) ||
                        StorageCompatibilityMode.DSE_6_9.name().equals(mode);
         String notInTheMode = " (storage_compatibility_mode " + mode + ')';
@@ -105,6 +107,11 @@ public class CompatStatus extends NodeTool.NodeToolCmd
         else
             out.printf("DSE 6 peers on record        : %d%s%n", onRecord.size(), onRecord.isEmpty() ? "" : " " + onRecord);
 
+        // what a DSE node restricts but this node does not enforce (the last check in DSE_6 mode), and how it was found
+        if (dse6)
+            printDseAccessControlCheck(probe, out);
+        else
+            out.printf("DSE access controls ignored  : not checked%s%n", notInTheMode);
         printDseCompatRefusals(probe, out);
     }
 
@@ -129,6 +136,29 @@ public class CompatStatus extends NodeTool.NodeToolCmd
     private static boolean isDseGossipValue(int rawVersion)
     {
         return DseCompat.messagingVersionFromGossip(rawVersion) != rawVersion;
+    }
+
+    private static void printDseAccessControlCheck(NodeProbe probe, PrintStream out)
+    {
+        Map<String, List<String>> check = ifReported(probe::getDseAccessControlCheck);
+        if (check == null)
+        {
+            out.printf("DSE access controls ignored  : %s%n", NOT_REPORTED);
+            return;
+        }
+        List<String> unenforced = check.isEmpty() ? List.of() : check.values().iterator().next();
+        String source = check.isEmpty() ? null : check.keySet().iterator().next();
+        if (source == null)
+            out.printf("DSE access controls ignored  : unknown (not checked yet)%n");
+        else if (source.startsWith(Dse6AccessControlCheck.NOT_CHECKED))
+            out.printf("DSE access controls ignored  : unknown (%s)%n", source);
+        else if (source.startsWith(Dse6AccessControlCheck.LOCAL_SOURCE))
+            // this node's replica only: the other replicas may hold more
+            out.printf("DSE access controls ignored  : at least %d (found by %s)%n", unenforced.size(), source);
+        else
+            out.printf("DSE access controls ignored  : %d (found by %s)%n", unenforced.size(), source);
+        for (String finding : unenforced)
+            out.printf("  %s%n", finding);
     }
 
     @VisibleForTesting
