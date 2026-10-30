@@ -47,6 +47,7 @@ import org.apache.cassandra.net.DsePeers;
 import org.apache.cassandra.net.EndpointMessagingVersions;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.service.Dse6AccessControlCheck;
+import org.apache.cassandra.service.Dse6NonCoreTraces;
 import org.apache.cassandra.service.DsePeersRecord;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.tools.NodeProbe;
@@ -56,6 +57,7 @@ import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_ALLOW_DDL;
+import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEER_WORKLOADS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -97,12 +99,13 @@ public class CompatStatusTest extends CQLTester
             assertThat(lines).contains(String.format("  %-45s %d", "127.0.0.42:7000", MessagingService.current_version));
             assertThat(lines).contains(String.format("  %-45s %d  (pre-4.0 dialect)", "127.0.0.43:7000", MessagingService.VERSION_3014));
             assertThat(out).contains("(1 speaking the pre-4.0 dialect)");
-            // outside the DSE 6 mode: the DSE peers, their record and the access-control check are not kept, and
-            // nothing was refused
+            // outside the DSE 6 mode: the DSE peers, their record, the non-core DSE traces and the access-control check
+            // are not kept, and nothing was refused
             String notInTheMode = "(storage_compatibility_mode " + DatabaseDescriptor.getStorageCompatibilityMode() +
                                   ")\n";
             assertThat(out).contains("DSE peers                    : not tracked " + notInTheMode);
             assertThat(out).contains("DSE 6 peers on record        : not maintained " + notInTheMode);
+            assertThat(out).contains("Non-core DSE traces          : not checked " + notInTheMode);
             assertThat(out).contains("DSE access controls ignored  : not checked " + notInTheMode);
             assertThat(out).contains("Requests refused (upgrade)   : 0\n");
         }
@@ -132,13 +135,15 @@ public class CompatStatusTest extends CQLTester
             tool.assertOnCleanExit();
             List<String> lines = Arrays.asList(tool.getStdout().split("\\R"));
             assertThat(lines).contains("Requests refused (upgrade)   : 3");
-            // the peer versions, the DSE peers, the record of DSE peers, the access controls, then the refusals
+            // the peer versions, the DSE peers, the record of DSE peers, the non-core DSE traces, the access controls,
+            // then the refusals
             String out = tool.getStdout();
             assertThat(out.indexOf("Peers with a known version")).isNotNegative()
                                                                   .isLessThan(out.indexOf("DSE peers                    :"));
             assertThat(out.indexOf("DSE peers                    :")).isLessThan(out.indexOf("DSE 6 peers on record        :"));
             assertThat(out.indexOf("DSE 6 peers on record        :"))
-            .isLessThan(out.indexOf("DSE access controls ignored  :"));
+            .isLessThan(out.indexOf("Non-core DSE traces          :"));
+            assertThat(out.indexOf("Non-core DSE traces          :")).isLessThan(out.indexOf("DSE access controls ignored  :"));
             assertThat(out.indexOf("DSE access controls ignored  :")).isLessThan(out.indexOf("Requests refused (upgrade)"));
             assertThat(lines).contains(String.format("  %-45s %d", "read with an index hint", 1));
             assertThat(lines).contains(String.format("  %-45s %d", "verb PING_REQ to a DSE 6 peer", 2));
@@ -278,6 +283,38 @@ public class CompatStatusTest extends CQLTester
     }
 
     @Test
+    public void printsTheNonCoreTracesInDse6Mode() throws Exception
+    {
+        InternodeCompatibilityMode modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
+        StorageCompatibilityMode storageModeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
+        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
+        try
+        {
+            // before the startup check: unknown
+            Dse6NonCoreTraces.resetStatus();
+            assertThat(ToolRunner.invokeNodetool("compatstatus").getStdout()).contains("Non-core DSE traces          : unknown (not checked yet)\n");
+
+            // the startup check of the non-core DSE traces: this node has none
+            Dse6NonCoreTraces.verifyAtStartup();
+            assertThat(ToolRunner.invokeNodetool("compatstatus").getStdout()).contains("Non-core DSE traces          : none\n");
+            // the override is shown even when it ignores nothing
+            try (WithProperties override = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEER_WORKLOADS, true))
+            {
+                Dse6NonCoreTraces.verifyAtStartup();
+            }
+            assertThat(ToolRunner.invokeNodetool("compatstatus").getStdout())
+            .contains("Non-core DSE traces          : none (" + STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEER_WORKLOADS.getKey() + "=true is set)\n");
+        }
+        finally
+        {
+            DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
+            DatabaseDescriptor.setStorageCompatibilityMode(storageModeBefore);
+            Dse6NonCoreTraces.resetStatus();
+        }
+    }
+
+    @Test
     public void aDseNodeKnownFromGossipOnlyWithoutTheMode() throws Exception
     {
         InetAddressAndPort dseNode = InetAddressAndPort.getByName("127.0.0.46:7000");
@@ -342,6 +379,7 @@ public class CompatStatusTest extends CQLTester
         Mockito.when(probe.getEndpointMessagingVersions()).thenReturn(Map.of("127.0.0.45:7000", MessagingService.VERSION_3014));
         Mockito.when(probe.getDsePeers()).thenReturn(Map.of("127.0.0.45:7000", "release 4.0.0.6865, NET_VERSION 1024"));
         Mockito.when(probe.getDsePeersOnRecord()).thenThrow(new UndeclaredThrowableException(new AttributeNotFoundException("DsePeersOnRecord")));
+        Mockito.when(probe.getDseNonCoreTraces()).thenThrow(new UndeclaredThrowableException(new AttributeNotFoundException("DseNonCoreTraces")));
         Mockito.when(probe.getDseAccessControlCheck()).thenThrow(new UndeclaredThrowableException(new AttributeNotFoundException("DseAccessControlCheck")));
         Mockito.when(probe.getDseCompatRefusals()).thenThrow(new UndeclaredThrowableException(new AttributeNotFoundException("DseCompatRefusals")));
 
@@ -355,6 +393,7 @@ public class CompatStatusTest extends CQLTester
                          "DSE peers                    : 1",
                          String.format("  %-45s %s", "127.0.0.45:7000", "release 4.0.0.6865, NET_VERSION 1024"),
                          "DSE 6 peers on record        : unknown (this node does not report them)",
+                         "Non-core DSE traces          : unknown (this node does not report them)",
                          "DSE access controls ignored  : unknown (this node does not report them)",
                          "Requests refused (upgrade)   : unknown (this node does not report them)");
 
