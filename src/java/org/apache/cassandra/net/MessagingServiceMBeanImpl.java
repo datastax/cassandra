@@ -39,6 +39,7 @@ import org.apache.cassandra.metrics.InternodeOutboundMetrics;
 import org.apache.cassandra.metrics.MessagingMetrics;
 import org.apache.cassandra.security.SSLFactory;
 import org.apache.cassandra.service.Dse6AccessControlCheck;
+import org.apache.cassandra.service.Dse6NonCoreTraces;
 import org.apache.cassandra.service.DsePeersRecord;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.MBeanWrapper;
@@ -393,6 +394,12 @@ public class MessagingServiceMBeanImpl implements MessagingServiceMBean
         if (check != null)
             result.put(check.source, new ArrayList<>(check.findings));
         return result;
+    }
+
+    @Override
+    public String getDseNonCoreTraces()
+    {
+        return DatabaseDescriptor.isDse6CompatibilityMode() ? Dse6NonCoreTraces.status() : null;
     }
 
     @Override

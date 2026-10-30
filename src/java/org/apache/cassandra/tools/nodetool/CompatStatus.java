@@ -20,6 +20,7 @@ import java.io.PrintStream;
 import java.lang.reflect.UndeclaredThrowableException;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.TreeMap;
 import java.util.function.Supplier;
 import javax.management.AttributeNotFoundException;
@@ -36,13 +37,15 @@ import org.apache.cassandra.utils.StorageCompatibilityMode;
 /**
  * Shows the compatibility mode the node runs with, the sstable format it writes, what it knows about its peers'
  * messaging versions, the DSE peers it sees in gossip or has identified by a handshake, the DSE 6 peers it has on
- * record, the DSE access controls it does not enforce and the requests it refused because of the upgrade: the
- * operator's view during an in-place upgrade from DataStax Enterprise 6.
+ * record, the traces of the DSE features it does not support that it ignored, the DSE access controls it does not
+ * enforce and the requests it refused because of the upgrade: the operator's view during an in-place upgrade from
+ * DataStax Enterprise 6.
  */
 @Command(name = "compatstatus", description = "Print the storage compatibility mode, the sstable format written, " +
                                               "the messaging version of every known peer, the DSE peers seen in " +
                                               "gossip or identified by a handshake, the DSE 6 peers on record, the " +
-                                              "DSE access controls not enforced and the requests refused during the " +
+                                              "traces of the DSE features not supported that were ignored, the DSE " +
+                                              "access controls not enforced and the requests refused during the " +
                                               "upgrade")
 public class CompatStatus extends NodeTool.NodeToolCmd
 {
@@ -107,6 +110,12 @@ public class CompatStatus extends NodeTool.NodeToolCmd
         else
             out.printf("DSE 6 peers on record        : %d%s%n", onRecord.size(), onRecord.isEmpty() ? "" : " " + onRecord);
 
+        // the traces of the DSE features this software does not support, which refuse the start in DSE_6 mode
+        if (dse6)
+            printDseNonCoreTraces(probe, out);
+        else
+            out.printf("Non-core DSE traces          : not checked%s%n", notInTheMode);
+
         // what a DSE node restricts but this node does not enforce (the last check in DSE_6 mode), and how it was found
         if (dse6)
             printDseAccessControlCheck(probe, out);
@@ -136,6 +145,16 @@ public class CompatStatus extends NodeTool.NodeToolCmd
     private static boolean isDseGossipValue(int rawVersion)
     {
         return DseCompat.messagingVersionFromGossip(rawVersion) != rawVersion;
+    }
+
+    private static void printDseNonCoreTraces(NodeProbe probe, PrintStream out)
+    {
+        // the server returns null before the check: an Optional tells it from a server without the attribute
+        Optional<String> traces = ifReported(() -> Optional.ofNullable(probe.getDseNonCoreTraces()));
+        if (traces == null)
+            out.printf("Non-core DSE traces          : unknown (this node does not report them)%n");
+        else
+            out.printf("Non-core DSE traces          : %s%n", traces.orElse("unknown (not checked yet)"));
     }
 
     private static void printDseAccessControlCheck(NodeProbe probe, PrintStream out)
