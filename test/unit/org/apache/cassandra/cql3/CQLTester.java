@@ -73,6 +73,7 @@ import com.google.common.collect.Iterables;
 
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
+import io.netty.channel.group.ChannelGroup;
 import org.apache.cassandra.schema.CompressionParams;
 import org.apache.cassandra.service.ClientWarn;
 import org.apache.commons.lang3.ArrayUtils;
@@ -358,6 +359,14 @@ public abstract class CQLTester
     public void useSuperUser()
     {
         this.user = SUPER_USER;
+    }
+
+    /**
+     * @return the channel for all active connections
+     */
+    public static ChannelGroup allChannels()
+    {
+        return server.allChannels();
     }
 
     /**
