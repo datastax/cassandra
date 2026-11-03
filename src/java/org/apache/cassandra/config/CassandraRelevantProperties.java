@@ -888,6 +888,12 @@ public enum CassandraRelevantProperties
     SAI_MONITORING_EXECUTION_INFO_ENABLED("cassandra.sai.monitoring_execution_info_enabled", "true"),
 
     // Use non-positive value to disable it. Period in millis to trigger a flush for SAI non-vector memtable index.
+    /**
+     * Whether NOT CONTAINS and NOT CONTAINS KEY stop subtracting the keys of the index terms that may be stale
+     * (expired cells, partition deletions and range tombstones), post-filtering the rows instead. Disabling it restores
+     * the previous behaviour, which is faster on tables with deletions or TTLs but may miss rows.
+     */
+    SAI_NON_EQUALITY_STALE_TERMS_CHECK_ENABLED("cassandra.sai.non_equality_stale_terms_check.enabled", "true"),
     SAI_NON_VECTOR_FLUSH_PERIOD_IN_MILLIS("cassandra.sai.non_vector_flush_period_in_millis", "-1"),
     // Use non-positive value to disable it. When num of rows in SAI non-vector memtable index reaches the threshold, it triggers flush
     SAI_NON_VECTOR_FLUSH_THRESHOLD_MAX_ROWS("cassandra.sai.non_vector_flush_threshold_max_rows", "-1"),
