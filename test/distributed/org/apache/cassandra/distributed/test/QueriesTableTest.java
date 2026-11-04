@@ -113,6 +113,7 @@ public class QueriesTableTest extends TestBaseImpl
             // a local replica task can be executed immediately on the calling thread, nested within the coordinator task
             boolean immediate = threadId.endsWith("(immediate)");
             readVisible |= (threadId.contains("Read") || immediate) && task.contains("SELECT");
+            // the queries on the coordinator are not redacted, since this table is meant for authorized users
             coordinatorReadVisible |= !immediate && threadId.contains("Native-Transport-Requests") && task.contains("SELECT");
             writeVisible |= (threadId.contains("Mutation") || immediate) && task.contains("Mutation");
             coordinatorWriteVisible |= !immediate && threadId.contains("Native-Transport-Requests") && task.contains("INSERT");
