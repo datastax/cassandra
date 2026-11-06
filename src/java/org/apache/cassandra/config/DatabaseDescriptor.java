@@ -535,6 +535,8 @@ public class DatabaseDescriptor
 
         verifyDse6SSTableFormat();
 
+        announceDse51Mode();
+
         applyCryptoProvider();
 
         applySimpleConfig();
@@ -1807,16 +1809,9 @@ public class DatabaseDescriptor
             if (!isDsePaxosVariant(paxosVariant))
                 throw new ConfigurationException(dsePaxosVariantRefusal(storageMode, paxosVariant), false);
             if (mode.isDse6())
-            {
                 applyDse6SSTableOutput(conf, storageMode);
-            }
             else
-            {
                 applyDse51SSTableOutput(conf, storageMode);
-                logger.warn("Running in storage_compatibility_mode DSE_5_1: the node writes big nb sstables with " +
-                            "numeric generations, which DSE 5.1 does not read, and requires paxos_variant v1; it " +
-                            "does not connect to DSE 5.1 nodes");
-            }
         }
 
         internodeCompatibilityMode = mode;
@@ -2027,6 +2022,21 @@ public class DatabaseDescriptor
                         "generations and requires paxos_variant v1; it speaks with DSE 6 peers the pre-4.0 internode " +
                         "dialect DSE uses with non-DSE peers, until storage_compatibility_mode is changed",
                         storageCompatibilityMode, effective);
+    }
+
+    /**
+     * On the daemon path, once the sstable formats are loaded, announces the DSE_5_1 mode with a WARN naming the
+     * sstable version the node writes, as the DSE_6 mode is announced by {@link #verifyDse6SSTableFormat()}.
+     */
+    @VisibleForTesting
+    static void announceDse51Mode()
+    {
+        if (!internodeCompatibilityMode.isDse51())
+            return;
+        SSTableFormat<?, ?> format = getSelectedSSTableFormat();
+        logger.warn("Running in storage_compatibility_mode DSE_5_1: the node writes {} {} sstables, which DSE 5.1 " +
+                    "does not read, with numeric generations, and requires paxos_variant v1; it does not connect to " +
+                    "DSE 5.1 nodes", format.name(), format.getLatestVersion().version);
     }
 
     private static void applySSTableFormats()
