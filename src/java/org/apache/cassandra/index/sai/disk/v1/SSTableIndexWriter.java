@@ -118,9 +118,9 @@ public class SSTableIndexWriter implements PerIndexWriter
             return;
 
         boolean addedRow = false;
-        if (indexContext.isNonFrozenCollection())
+        if (indexContext.isMultiValued())
         {
-            Iterator<ByteBuffer> valueIterator = indexContext.getValuesOf(row, nowInSec);
+            Iterator<ByteBuffer> valueIterator = indexContext.getValuesOf(key.partitionKey(), row, nowInSec);
             if (valueIterator != null)
             {
                 // the row is added if any of its terms is, and all its terms go to the same segment
