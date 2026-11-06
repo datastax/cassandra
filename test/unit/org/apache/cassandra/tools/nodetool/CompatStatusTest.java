@@ -348,6 +348,33 @@ public class CompatStatusTest extends CQLTester
         assertThat(MessagingService.instance().versions.minClusterVersion).isEqualTo(MessagingService.current_version);
     }
 
+    /** In DSE_5_1 mode the mode line names it, and nothing of the DSE 6 upgrade is kept or checked. */
+    @Test
+    public void printsTheModeInDse51Mode()
+    {
+        StorageCompatibilityMode storageModeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
+        InternodeCompatibilityMode modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
+        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_5_1);
+        try
+        {
+            ToolRunner.ToolResult tool = ToolRunner.invokeNodetool("compatstatus");
+            tool.assertOnCleanExit();
+            List<String> lines = Arrays.asList(tool.getStdout().split("\\R"));
+            String inTheMode = " (storage_compatibility_mode DSE_5_1)";
+            assertThat(lines).contains("Storage compatibility mode   : DSE_5_1",
+                                       "DSE peers                    : not tracked" + inTheMode,
+                                       "DSE 6 peers on record        : not maintained" + inTheMode,
+                                       "Non-core DSE traces          : not checked" + inTheMode,
+                                       "DSE access controls ignored  : not checked" + inTheMode);
+        }
+        finally
+        {
+            DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
+            DatabaseDescriptor.setStorageCompatibilityMode(storageModeBefore);
+        }
+    }
+
     @Test
     public void dsePeersOfAServerWithoutTheAttributeAreUnknown()
     {

@@ -122,9 +122,13 @@ public class InternodeCompatibilityModeTest
             DatabaseDescriptor.setStorageCompatibilityMode(storage);
             Config config = dse6Config();
             config.storage_compatibility_mode = storage;
+            // the DSE 5.1 mode requires the big format
+            if (storage.isDse51())
+                config.sstable.selected_format = "big";
             DatabaseDescriptor.applyInternodeCompatibilityMode(config);
             InternodeCompatibilityMode expected = storage.isDse6() ? InternodeCompatibilityMode.DSE_6
-                                                                   : InternodeCompatibilityMode.NONE;
+                                                  : storage.isDse51() ? InternodeCompatibilityMode.DSE_5_1
+                                                  : InternodeCompatibilityMode.NONE;
             assertThat(DatabaseDescriptor.getInternodeCompatibilityMode()).as(storage.name()).isEqualTo(expected);
             assertThat(DatabaseDescriptor.isDse6CompatibilityMode()).as(storage.name()).isEqualTo(storage.isDse6());
             assertThat(DatabaseDescriptor.isDse6SSTableOutput()).as(storage.name()).isEqualTo(storage.isDse6());
@@ -375,27 +379,27 @@ public class InternodeCompatibilityModeTest
     }
 
     @Test
-    public void clientPropertyAcceptsTheDse6StorageModesOnly()
+    public void clientPropertyAcceptsTheDseStorageModesOnly()
     {
         for (StorageCompatibilityMode mode : StorageCompatibilityMode.values())
         {
             try (WithProperties properties = new WithProperties().set(CLIENT_STORAGE_COMPATIBILITY_MODE, mode.name()))
             {
-                if (mode.isDse6())
+                if (InternodeCompatibilityMode.of(mode).isDse())
                     assertThat(DatabaseDescriptor.clientStorageCompatibilityMode()).isEqualTo(mode);
                 else
                     assertThatThrownBy(DatabaseDescriptor::clientStorageCompatibilityMode)
                     .isInstanceOf(ConfigurationException.class)
                     .hasMessage("cassandra.client.storage_compatibility_mode: " + mode + " is not accepted, " +
-                                "expected DSE_6_8 or DSE_6_9");
+                                "expected DSE_6_8, DSE_6_9 or DSE_5_1");
             }
         }
         try (WithProperties properties = new WithProperties().set(CLIENT_STORAGE_COMPATIBILITY_MODE, "dse6"))
         {
             assertThatThrownBy(DatabaseDescriptor::clientStorageCompatibilityMode)
             .isInstanceOf(ConfigurationException.class)
-            .hasMessage("cassandra.client.storage_compatibility_mode: dse6 is not accepted, expected DSE_6_8 or " +
-                        "DSE_6_9");
+            .hasMessage("cassandra.client.storage_compatibility_mode: dse6 is not accepted, expected DSE_6_8, " +
+                        "DSE_6_9 or DSE_5_1");
         }
     }
 

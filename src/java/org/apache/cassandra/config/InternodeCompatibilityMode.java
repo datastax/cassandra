@@ -16,6 +16,8 @@
 
 package org.apache.cassandra.config;
 
+import org.apache.cassandra.utils.StorageCompatibilityMode;
+
 /**
  * The transitional mode of an in-place upgrade from another database, derived from {@code storage_compatibility_mode}
  * (it is not configured on its own).
@@ -29,15 +31,25 @@ package org.apache.cassandra.config;
  * DSE's gossip states, and refuses the operations a mixed cluster cannot run (topology changes, repair, sstable
  * rewrites, schema changes).
  * <p>
+ * {@link #DSE_5_1} is the mode of {@code storage_compatibility_mode: DSE_5_1}, for the in-place upgrade of a
+ * DataStax Enterprise 5.1.51 cluster. So far it only checks the settings: it requires the {@code big} sstable format
+ * and {@code paxos_variant: v1}, writes numeric sstable generations, refuses the compressors DSE 5.1 does not read, and
+ * refuses the authenticators and authorizers that read tables of {@code system_auth} DSE 5.1 does not have. The node
+ * still writes big sstables of version {@code nb}, which DSE 5.1 does not read, and speaks no pre-4.0 dialect, so it
+ * cannot connect to DSE 5.1 nodes. Offline tools and clients inherit the checks of the on-disk settings only.
+ * <p>
  * The mode is removed with a rolling restart once every node runs this software.
  */
 public enum InternodeCompatibilityMode
 {
     /** Only the native dialects of this software; the default. */
-    NONE,
+    NONE(null),
 
     /** The in-place upgrade from DataStax Enterprise 6.8/6.9; see the class comment. */
-    DSE_6;
+    DSE_6("DSE 6"),
+
+    /** The in-place upgrade from DataStax Enterprise 5.1.51; see the class comment. */
+    DSE_5_1("DSE 5.1");
 
     /**
      * The trie index format version written while in {@link #DSE_6} mode: DSE's own current version.
@@ -46,8 +58,47 @@ public enum InternodeCompatibilityMode
      */
     public static final String DSE_6_TRIE_INDEX_FORMAT_VERSION = "bb";
 
+    private final String source;
+
+    /** The mode {@code storageMode} derives: {@link #NONE} for null or a storage mode of no upgrade from DSE. */
+    public static InternodeCompatibilityMode of(StorageCompatibilityMode storageMode)
+    {
+        if (storageMode == null)
+            return NONE;
+        if (storageMode.isDse6())
+            return DSE_6;
+        return storageMode.isDse51() ? DSE_5_1 : NONE;
+    }
+
+    InternodeCompatibilityMode(String source)
+    {
+        this.source = source;
+    }
+
+    /** True for {@link #DSE_6}. */
     public boolean isDse6()
     {
         return this == DSE_6;
+    }
+
+    /** True for {@link #DSE_5_1}. */
+    public boolean isDse51()
+    {
+        return this == DSE_5_1;
+    }
+
+    /** True for a mode of an upgrade from DSE: {@link #DSE_6} or {@link #DSE_5_1}. */
+    public boolean isDse()
+    {
+        return source != null;
+    }
+
+    /**
+     * The DSE release the mode upgrades from, as the texts of the mode name it ({@code DSE 6}, {@code DSE 5.1});
+     * null for {@link #NONE}.
+     */
+    public String source()
+    {
+        return source;
     }
 }
