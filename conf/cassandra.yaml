@@ -2387,11 +2387,15 @@ storage_compatibility_mode: HCD_1
 # node in the mode never writes (sstables of the bti format or another format than big, big
 # sstables newer than oa, non-numeric generations, commit log segments above version 7); DSE 5.1's
 # replayed commit log segments are deleted after the replay's flush, and transaction logs and
-# sstable statistics are written as DSE 5.1 reads them. The node writes the formats of HCD_1, so
-# still big sstables of version nb, which DSE 5.1 does not read, and does not connect to DSE 5.1
-# nodes. Offline tools that read this file inherit the checks of the sstable format, the
-# compression selector and flush_compression, the numeric generations and the transaction logs and
-# statistics of the mode (they write big oa sstables); clients that set
+# sstable statistics are written as DSE 5.1 reads them. It connects to DSE 5.1 nodes in their
+# pre-4.0 dialect (messaging version 11), freezes the schema (no DDL unless the system property
+# -Dcassandra.storage_compatibility_mode.allow_ddl=true is set; a CREATE or ALTER with a
+# compressor DSE 5.1 does not read is refused even then), refuses repair and the topology changes,
+# and neither sends its schema to DSE 5.1 nodes nor applies theirs. The node writes the formats of
+# HCD_1, so still big sstables of version nb, which DSE 5.1 does not read. Offline tools that read
+# this file inherit the checks of the sstable format, the compression selector and
+# flush_compression, the numeric generations and the transaction logs and statistics of the mode
+# (they write big oa sstables); clients that set
 # -Dcassandra.client.storage_compatibility_mode=DSE_5_1 get the big format selected instead of
 # refused.
 # Set storage_compatibility_mode to HCD_1 (or a later mode) with a rolling restart once every node
