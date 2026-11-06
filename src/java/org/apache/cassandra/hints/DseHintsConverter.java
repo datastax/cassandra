@@ -287,6 +287,11 @@ final class DseHintsConverter
      * The DSE 6 hints files in the directory, sorted by name; empty when there are none. They carry DSE's own
      * descriptor (version field -1) and a name {@link HintsDescriptor#isHintFileName} does not match, so the hints
      * catalog never loads, delivers or moves them aside.
+     * <p>
+     * DataStax Enterprise 5.1 writes plain hints files of version 1 ({@code <host id>-<timestamp>-1.hints}, the
+     * Cassandra 3.0 layout), which are none of these: the catalog loads them as its own, in every mode, and each hint
+     * is decoded at messaging version 10 when it is dispatched, then sent at the target's version; nothing converts
+     * them.
      */
     static List<Path> dseHintsFiles(File hintsDirectory) throws IOException
     {
