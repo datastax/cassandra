@@ -92,6 +92,7 @@ import org.apache.cassandra.fql.FullQueryLoggerOptions;
 import org.apache.cassandra.gms.IFailureDetector;
 import org.apache.cassandra.io.FSWriteError;
 import org.apache.cassandra.io.sstable.format.SSTableFormat;
+import org.apache.cassandra.io.sstable.format.big.BigFormat;
 import org.apache.cassandra.io.sstable.format.bti.BtiFormat;
 import org.apache.cassandra.io.storage.StorageProvider;
 import org.apache.cassandra.io.util.DiskOptimizationStrategy;
@@ -1748,9 +1749,9 @@ public class DatabaseDescriptor
         {
             mode = null;
         }
-        if (mode == null || !mode.isDse6())
+        if (!InternodeCompatibilityMode.of(mode).isDse())
         {
-            String message = String.format("%s: %s is not accepted, expected DSE_6_8 or DSE_6_9",
+            String message = String.format("%s: %s is not accepted, expected DSE_6_8, DSE_6_9 or DSE_5_1",
                                            CLIENT_STORAGE_COMPATIBILITY_MODE.getKey(), value);
             throw new ConfigurationException(message, false);
         }
@@ -1758,19 +1759,26 @@ public class DatabaseDescriptor
     }
 
     /**
-     * Derives the DSE 6 compatibility mode ({@link InternodeCompatibilityMode#DSE_6}) from
-     * {@code storage_compatibility_mode} {@code DSE_6_8} or {@code DSE_6_9} and checks (and for the sstable settings
-     * forces) the settings DSE 6 needs to read, after a rollback, what this node writes: the {@code bti} sstable format
-     * at trie version {@code bb}, numeric sstable generations, the default compression selector,
-     * {@code flush_compression} {@code fast} or {@code table} and {@code paxos_variant: v1}; the storage mode also
-     * selects the SAI on-disk version. Must run before the sstable formats are loaded, because the trie version is read
-     * once when {@code BtiFormat} initialises.
+     * Derives the DSE compatibility mode from the storage mode ({@link InternodeCompatibilityMode#of}):
+     * {@code storage_compatibility_mode} {@code DSE_6_8} or {@code DSE_6_9} derives
+     * {@link InternodeCompatibilityMode#DSE_6}, which checks (and for the sstable settings forces) the settings DSE 6
+     * needs to read, after a rollback, what this node writes: the {@code bti} sstable format at trie version
+     * {@code bb}, numeric sstable generations, the default compression selector, {@code flush_compression}
+     * {@code fast} or {@code table} and {@code paxos_variant: v1}; the storage mode also selects the SAI on-disk
+     * version. Must run before the sstable formats are loaded, because the trie version is read once when
+     * {@code BtiFormat} initialises.
      * <p>
      * On the node the storage mode is the one {@link #applyCompatibilityMode()} applied, not the one of {@code conf}.
      * Tools and clients do not speak the internode protocol, so for them the mode stays {@code NONE}; they still
      * inherit its on-disk half from their configured storage mode ({@link #getConfiguredStorageCompatibilityMode()}:
      * trie version {@code bb}, numeric generations, the compressor checks, the SAI version), because what an offline
      * tool such as {@code sstablescrub} writes during the upgrade must stay readable by DSE like what the node writes.
+     * <p>
+     * {@code storage_compatibility_mode: DSE_5_1} derives {@link InternodeCompatibilityMode#DSE_5_1}, which checks the
+     * same settings, with the {@code big} sstable format in place of {@code bti} and no trie version, and forces
+     * numeric sstable generations; tools inherit those checks too, and clients, which do not read
+     * {@code cassandra.yaml}, get the {@code big} format forced instead of refused. The mode still writes big sstables
+     * of version {@code nb} and speaks no pre-4.0 dialect.
      */
     @VisibleForTesting
     static void applyInternodeCompatibilityMode(Config conf)
@@ -1779,27 +1787,32 @@ public class DatabaseDescriptor
         StorageCompatibilityMode storageMode = isClientOrToolInitialized()
                                                ? (conf == null ? null : conf.storage_compatibility_mode)
                                                : storageCompatibilityMode;
-        boolean dse6 = storageMode != null && storageMode.isDse6();
+        InternodeCompatibilityMode mode = InternodeCompatibilityMode.of(storageMode);
 
         if (isClientOrToolInitialized())
         {
-            if (dse6)
+            if (mode.isDse6())
                 applyDse6SSTableOutput(conf, storageMode);
+            else if (mode.isDse51())
+                applyDse51SSTableOutput(conf, storageMode);
             internodeCompatibilityMode = InternodeCompatibilityMode.NONE;
-            dse6SSTableOutput = dse6;
+            dse6SSTableOutput = mode.isDse6();
             return;
         }
 
-        if (dse6)
+        if (mode.isDse())
         {
             Config.PaxosVariant paxosVariant = conf == null ? Config.PaxosVariant.v1 : conf.paxos_variant;
-            if (!isDse6PaxosVariant(paxosVariant))
-                throw new ConfigurationException(dse6PaxosVariantRefusal(storageMode, paxosVariant), false);
-            applyDse6SSTableOutput(conf, storageMode);
+            if (!isDsePaxosVariant(paxosVariant))
+                throw new ConfigurationException(dsePaxosVariantRefusal(storageMode, paxosVariant), false);
+            if (mode.isDse6())
+                applyDse6SSTableOutput(conf, storageMode);
+            else
+                applyDse51SSTableOutput(conf, storageMode);
         }
 
-        internodeCompatibilityMode = dse6 ? InternodeCompatibilityMode.DSE_6 : InternodeCompatibilityMode.NONE;
-        dse6SSTableOutput = dse6;
+        internodeCompatibilityMode = mode;
+        dse6SSTableOutput = mode.isDse6();
     }
 
     /**
@@ -1807,34 +1820,44 @@ public class DatabaseDescriptor
      * Paxos v2, and with {@code v1_without_linearizable_reads_or_rejected_writes} a SERIAL or LOCAL_SERIAL read
      * proposes nothing: it still completes the in-progress round its quorum sees, but does not fence a proposal
      * accepted only by replicas it did not hear from, which can reappear later, so the LWTs are not linearizable
-     * against the DSE nodes.
+     * against the DSE nodes. The same rule as {@link #isDsePaxosVariant}.
      */
     public static boolean isDse6PaxosVariant(Config.PaxosVariant variant)
+    {
+        return isDsePaxosVariant(variant);
+    }
+
+    /**
+     * Whether {@code variant} is the Paxos variant the {@code DSE_6} and {@code DSE_5_1} modes accept: exactly
+     * {@code v1}, for the reasons given for DSE 6 ({@link #isDse6PaxosVariant}); DSE 5.1 has a single Paxos
+     * implementation, the protocol of {@code v1}.
+     */
+    public static boolean isDsePaxosVariant(Config.PaxosVariant variant)
     {
         return variant == Config.PaxosVariant.v1;
     }
 
     /**
-     * The refusal of a Paxos variant other than v1 in DSE_6 mode, at startup and at runtime alike, with the reason
-     * that applies to the variant.
+     * The refusal of a Paxos variant other than v1 in a DSE storage mode, at startup and at runtime alike, with the
+     * reason that applies to the variant.
      */
-    private static String dse6PaxosVariantRefusal(StorageCompatibilityMode storageMode, Config.PaxosVariant variant)
+    private static String dsePaxosVariantRefusal(StorageCompatibilityMode storageMode, Config.PaxosVariant variant)
     {
         String reason = variant == Config.PaxosVariant.v1_without_linearizable_reads_or_rejected_writes
                         ? "with it SERIAL and LOCAL_SERIAL reads propose nothing, which breaks the linearizability of LWTs against the DSE nodes"
-                        : "DSE 6 has no Paxos v2";
+                        : InternodeCompatibilityMode.of(storageMode).source() + " has no Paxos v2";
         return String.format("storage_compatibility_mode %s requires paxos_variant v1, found %s: %s",
                              storageMode, variant, reason);
     }
 
     /**
-     * Refuses a runtime change of the Paxos variant to anything but v1 while in DSE_6 mode, with the text of the
-     * startup refusal.
+     * Refuses a runtime change of the Paxos variant to anything but v1 while in DSE_6 or DSE_5_1 mode, with the text
+     * of the startup refusal.
      */
     public static void checkPaxosVariantAllowed(Config.PaxosVariant variant)
     {
-        if (isDse6CompatibilityMode() && !isDse6PaxosVariant(variant))
-            throw new IllegalArgumentException(dse6PaxosVariantRefusal(storageCompatibilityMode, variant));
+        if (isDseCompatibilityMode() && !isDsePaxosVariant(variant))
+            throw new IllegalArgumentException(dsePaxosVariantRefusal(storageCompatibilityMode, variant));
     }
 
     /**
@@ -1856,43 +1879,8 @@ public class DatabaseDescriptor
         }
 
         // the compressor of what this node flushes and compacts must stay one DSE 6 reads, as the tables' own are
-        String selectorKey = CassandraRelevantProperties.SSTABLE_COMPRESSION_SELECTOR_CLASS.getKey();
-        String compressionSelector = CassandraRelevantProperties.SSTABLE_COMPRESSION_SELECTOR_CLASS.getString();
-        if (!compressionSelector.isEmpty() && !CassandraRelevantProperties.SSTABLE_COMPRESSION_SELECTOR_CLASS.getDefaultValue().equals(compressionSelector))
-        {
-            String message = String.format("storage_compatibility_mode %s requires the default compression selector, " +
-                                           "but %s=%s: that class chooses the compressor of new tables, flushes and " +
-                                           "compactions, which DSE 6 is not known to read; remove -D%s from the JVM " +
-                                           "options (conf/jvm-server.options or JVM_EXTRA_OPTS for the node, " +
-                                           "conf/jvm-clients.options or JVM_OPTS for a tool), then restart the node " +
-                                           "or run the tool again",
-                                           storageMode, selectorKey, compressionSelector, selectorKey);
-            throw new ConfigurationException(message, false);
-        }
-        Config.FlushCompression flushCompression = conf == null ? null : conf.flush_compression;
-        if (flushCompression == Config.FlushCompression.adaptive || flushCompression == Config.FlushCompression.none)
-        {
-            String compressor = flushCompression == Config.FlushCompression.adaptive ? "AdaptiveCompressor"
-                                                                                     : "NoopCompressor";
-            String message = String.format("storage_compatibility_mode %s requires flush_compression fast or table, " +
-                                           "found %s: flushes would write sstables compressed with %s, which DSE 6 " +
-                                           "is not known to read; set flush_compression: fast in " +
-                                           "conf/cassandra.yaml, then restart the node or run the tool again",
-                                           storageMode, flushCompression, compressor);
-            throw new ConfigurationException(message, false);
-        }
-
-        if (conf != null && conf.uuid_sstable_identifiers_enabled)
-        {
-            String message = "storage_compatibility_mode " + storageMode + " forces uuid_sstable_identifiers_enabled " +
-                             "off: DSE 6 only parses numeric sstable generations";
-            // clients do not read cassandra.yaml, so they cannot turn the setting off themselves: not worth a warning
-            if (isClientInitialized())
-                logger.info(message);
-            else
-                logger.warn(message);
-            conf.uuid_sstable_identifiers_enabled = false;
-        }
+        checkDseFlushAndCompactionCompressors(storageMode, conf);
+        forceNumericSSTableGenerations(storageMode, conf);
 
         String trieVersion = InternodeCompatibilityMode.DSE_6_TRIE_INDEX_FORMAT_VERSION;
         String trieKey = CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION.getKey();
@@ -1915,6 +1903,92 @@ public class DatabaseDescriptor
                         "DSE 6 cannot read newer trie indexes",
                         storageMode, trieKey, trieVersion);
             CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION.setString(trieVersion);
+        }
+    }
+
+    /**
+     * The on-disk half of DSE_5_1: the big format (forced for a client, which does not read cassandra.yaml, refused
+     * otherwise), numeric sstable generations, and, for what is flushed and compacted, compressors DSE 5.1 reads, as
+     * for DSE_6 (see {@link #applyDse6SSTableOutput}). The compressors of the tables themselves are checked once the
+     * schema is loaded ({@link org.apache.cassandra.schema.Dse51Compressors}).
+     */
+    private static void applyDse51SSTableOutput(Config conf, StorageCompatibilityMode storageMode)
+    {
+        String selectedFormat = conf == null || StringUtils.isBlank(conf.sstable.selected_format)
+                                ? BtiFormat.NAME : conf.sstable.selected_format;
+        if (!BigFormat.NAME.equals(selectedFormat))
+        {
+            if (conf == null || !isClientInitialized())
+            {
+                String message = String.format("storage_compatibility_mode %s requires " +
+                                               "sstable.selected_format %s, found %s: DSE 5.1 only reads the big " +
+                                               "format; set selected_format: %s in the sstable section of " +
+                                               "conf/cassandra.yaml, then restart the node or run the tool again",
+                                               storageMode, BigFormat.NAME, selectedFormat, BigFormat.NAME);
+                throw new ConfigurationException(message, false);
+            }
+            // clients do not read cassandra.yaml, so they cannot select the format themselves
+            logger.info("storage_compatibility_mode {} selects sstable.selected_format {} in place of {}: " +
+                        "DSE 5.1 only reads the big format", storageMode, BigFormat.NAME, selectedFormat);
+            conf.sstable.selected_format = BigFormat.NAME;
+        }
+        checkDseFlushAndCompactionCompressors(storageMode, conf);
+        forceNumericSSTableGenerations(storageMode, conf);
+    }
+
+    /**
+     * Refuses the settings that would make this node, or a tool, flush or compact with a compressor the DSE release
+     * of {@code storageMode} is not known to read: a compression selector other than the default, and
+     * {@code flush_compression} {@code adaptive} ({@code AdaptiveCompressor}) or {@code none}
+     * ({@code NoopCompressor}).
+     */
+    private static void checkDseFlushAndCompactionCompressors(StorageCompatibilityMode storageMode, Config conf)
+    {
+        String source = InternodeCompatibilityMode.of(storageMode).source();
+        CassandraRelevantProperties selectorProperty = CassandraRelevantProperties.SSTABLE_COMPRESSION_SELECTOR_CLASS;
+        String compressionSelector = selectorProperty.getString();
+        if (!compressionSelector.isEmpty() && !selectorProperty.getDefaultValue().equals(compressionSelector))
+        {
+            String message = String.format("storage_compatibility_mode %s requires the default compression " +
+                                           "selector, but %s=%s: that class chooses the compressor of new tables, " +
+                                           "flushes and compactions, which %s is not known to read; remove -D%s from " +
+                                           "the JVM options (conf/jvm-server.options or JVM_EXTRA_OPTS for the node, " +
+                                           "conf/jvm-clients.options or JVM_OPTS for a tool), then restart the node " +
+                                           "or run the tool again", storageMode, selectorProperty.getKey(),
+                                           compressionSelector, source, selectorProperty.getKey());
+            throw new ConfigurationException(message, false);
+        }
+        Config.FlushCompression flushCompression = conf == null ? null : conf.flush_compression;
+        if (flushCompression == Config.FlushCompression.adaptive || flushCompression == Config.FlushCompression.none)
+        {
+            String compressor = flushCompression == Config.FlushCompression.adaptive ? "AdaptiveCompressor"
+                                                                                     : "NoopCompressor";
+            String message = String.format("storage_compatibility_mode %s requires flush_compression fast or " +
+                                           "table, found %s: flushes would write sstables compressed with %s, which " +
+                                           "%s is not known to read; set flush_compression: fast in " +
+                                           "conf/cassandra.yaml, then restart the node or run the tool again",
+                                           storageMode, flushCompression, compressor, source);
+            throw new ConfigurationException(message, false);
+        }
+    }
+
+    /**
+     * Forces {@code uuid_sstable_identifiers_enabled} off: the DSE release of {@code storageMode} only parses numeric
+     * generations.
+     */
+    private static void forceNumericSSTableGenerations(StorageCompatibilityMode storageMode, Config conf)
+    {
+        if (conf != null && conf.uuid_sstable_identifiers_enabled)
+        {
+            String message = String.format("storage_compatibility_mode %s forces uuid_sstable_identifiers_enabled " +
+                                           "off: %s only parses numeric sstable generations", storageMode,
+                                           InternodeCompatibilityMode.of(storageMode).source());
+            // clients do not read cassandra.yaml, so they cannot turn the setting off themselves: not worth a warning
+            if (isClientInitialized())
+                logger.info(message);
+            else
+                logger.warn(message);
+            conf.uuid_sstable_identifiers_enabled = false;
         }
     }
 
@@ -5755,8 +5829,26 @@ public class DatabaseDescriptor
     }
 
     /**
+     * True while the node runs in {@code storage_compatibility_mode} {@code DSE_6_8}, {@code DSE_6_9} or
+     * {@code DSE_5_1} (never for tools and clients): the gate of what the two upgrades from DSE share.
+     */
+    public static boolean isDseCompatibilityMode()
+    {
+        return internodeCompatibilityMode.isDse();
+    }
+
+    /**
+     * True while the node runs in {@code storage_compatibility_mode: DSE_5_1} (never for tools and clients): the
+     * gate of what only the upgrade from DSE 5.1 needs.
+     */
+    public static boolean isDse51CompatibilityMode()
+    {
+        return internodeCompatibilityMode.isDse51();
+    }
+
+    /**
      * True while the node runs in {@code storage_compatibility_mode} {@code DSE_6_8} or {@code DSE_6_9} (never for
-     * tools and clients); the gate of every DSE-specific code path: the on-disk format DSE reads, the pre-4.0
+     * tools and clients); the gate of every DSE 6-specific code path: the on-disk format DSE reads, the pre-4.0
      * internode dialect spoken with DSE 6 peers, and the operations refused during the upgrade (refused outside the
      * mode too while DSE 6 peers are seen).
      */
@@ -5776,7 +5868,7 @@ public class DatabaseDescriptor
     }
 
     /**
-     * Sets the DSE 6 compatibility mode (and its on-disk half) directly, as an override that leaves the storage mode
+     * Sets the DSE compatibility mode (and its on-disk half) directly, as an override that leaves the storage mode
      * as it is.
      */
     @VisibleForTesting
