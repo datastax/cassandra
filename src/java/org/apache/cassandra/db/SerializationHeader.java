@@ -51,6 +51,7 @@ import org.apache.cassandra.io.sstable.metadata.MetadataType;
 import org.apache.cassandra.io.util.DataInputPlus;
 import org.apache.cassandra.io.util.DataOutputPlus;
 import org.apache.cassandra.net.DseCompat;
+import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.serializers.AbstractTypeSerializer;
@@ -583,7 +584,8 @@ public class SerializationHeader
 
                         // If we don't find the definition, it could be we have data for a dropped column, and we shouldn't
                         // fail deserialization because of that. So we grab a "fake" ColumnDefinition that ensure proper
-                        // deserialization. The column will be ignored later on anyway.
+                        // deserialization. The column will be ignored later on anyway. The columns DSE 5.1 adds to
+                        // system.local and system.peers are read that way, in every mode (Dse51SystemTables).
                         ColumnMetadata droppedColumn = metadata.getDroppedColumn(name, isStatic);
                         if (droppedColumn == null)
                             throw new UnknownColumnException("Unknown column " + UTF8Type.instance.getString(name) + " during deserialization");
@@ -718,6 +720,16 @@ public class SerializationHeader
 
         public SerializationHeader deserializeForMessaging(DataInputPlus in, TableMetadata metadata, ColumnFilter selection, boolean hasStatic) throws IOException
         {
+            return deserializeForMessaging(in, metadata, selection, hasStatic, MessagingService.current_version);
+        }
+
+        /**
+         * @param version the messaging version of the data, which tells the updates of {@code system.local} and
+         * {@code system.peers} DSE 5.1 stored ({@link Dse51SystemTables#readsStoredDse51Columns})
+         */
+        public SerializationHeader deserializeForMessaging(DataInputPlus in, TableMetadata metadata, ColumnFilter selection, boolean hasStatic,
+                                                           int version) throws IOException
+        {
             EncodingStats stats = EncodingStats.serializer.deserialize(in);
 
             AbstractType<?> keyType = metadata.partitionKeyType;
@@ -727,7 +739,8 @@ public class SerializationHeader
             if (selection == null)
             {
                 statics = hasStatic ? Columns.serializer.deserialize(in, metadata) : Columns.NONE;
-                regulars = Columns.serializer.deserialize(in, metadata);
+                boolean storedByDse51 = Dse51SystemTables.readsStoredDse51Columns(metadata, version);
+                regulars = Columns.serializer.deserialize(in, metadata, storedByDse51);
             }
             else
             {
