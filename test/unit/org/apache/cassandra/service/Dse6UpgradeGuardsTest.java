@@ -246,7 +246,8 @@ public class Dse6UpgradeGuardsTest
             String inProgress = REFUSED + " (storage_compatibility_mode: UPGRADING, but DSE 6 peers are in the " +
                                 "cluster: [" + dsePeer + "]); ";
             String remedy = "a node without the mode cannot tell a DSE 6 node that is down from one that is up: " +
-                            "run the removal from a node in the DSE 6 compatibility mode";
+                            "run the removal from a node in the DSE 6 compatibility mode (the DSE 5.1 one in an " +
+                            "upgrade from DSE 5.1)";
             for (InetAddressAndPort target : new InetAddressAndPort[]{ dsePeer, lostHcd })
             {
                 String as = String.valueOf(target);

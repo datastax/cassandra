@@ -268,7 +268,7 @@ public class Dse6LostDseNodeTest extends TestBaseImpl
                                     "(storage_compatibility_mode: UPGRADING, but DSE 6 peers are in the cluster: [/" +
                                     LOST_DSE_NODE + "]); a node without the mode cannot tell a DSE 6 node that is " +
                                     "down from one that is up: run the removal from a node in " +
-                                    "the DSE 6 compatibility mode";
+                                    "the DSE 6 compatibility mode (the DSE 5.1 one in an upgrade from DSE 5.1)";
             assertRefused(node.nodetoolResult("removenode", hostId), "removenode" + removalRefused);
             assertRefused(node.nodetoolResult("assassinate", LOST_DSE_NODE), "assassinate" + removalRefused);
 

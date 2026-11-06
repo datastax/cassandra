@@ -1123,15 +1123,12 @@ public class StartupChecks
         else if (!dsePeers.isEmpty())
         {
             remedy.append(marker ? "; " : "");
-            // only the DSE 6 record is maintained, and so empties itself
-            if (source.isDse6())
-                remedy.append("the record empties itself once this node has seen every listed peer at messaging ")
-                      .append("version 4.0 or later (run once more with storage_compatibility_mode ")
-                      .append(storageModes(source))
-                      .append(" after the last upgrade); delete it by hand only after checking that the listed peers ")
-                      .append("have left the cluster");
-            else
-                remedy.append("delete it by hand once every listed peer runs this software or has left the cluster");
+            // the node maintains the record of either upgrade while it runs in that mode, so it empties itself
+            remedy.append("the record empties itself once this node has seen every listed peer at messaging ")
+                  .append("version 4.0 or later (run once more with storage_compatibility_mode ")
+                  .append(storageModes(source))
+                  .append(" after the last upgrade); delete it by hand only after checking that the listed peers ")
+                  .append("have left the cluster");
             List<String> notAddresses = new ArrayList<>();
             for (String entry : dsePeers)
             {
@@ -1161,8 +1158,9 @@ public class StartupChecks
     }
 
     /**
-     * In {@code DSE_6} mode, loads the record of DSE 6 peers persisted by the previous run ({@link DsePeersRecord})
-     * before any connection is made, so that a DSE peer that stays down during this run is not forgotten.
+     * In {@code DSE_6} or {@code DSE_5_1} mode, loads the record of the mode's DSE peers persisted by the previous run
+     * ({@link DsePeersRecord}) before any connection is made, so that a DSE peer that stays down during this run is not
+     * forgotten.
      */
     public static final StartupCheck loadDsePeersRecord = new StartupCheck()
     {
