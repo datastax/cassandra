@@ -934,7 +934,8 @@ public class StartupChecks
     };
 
     /**
-     * Outside the DSE 6 compatibility mode, refuses to start while the DSE 6 upgrade marker is present or
+     * Outside the DSE 6 compatibility mode (also in the DSE 5.1 mode, which does not talk to DSE 6 peers either),
+     * refuses to start while the DSE 6 upgrade marker is present or
      * while the node's own record of DSE 6 peers ({@link DsePeersRecord}) is not empty: DSE peers may still be in the
      * cluster, and a node without the mode cannot talk to them. These two files are the only sources of truth here;
      * no guess is made from release versions. The record is what this node persisted the last time it ran: the
