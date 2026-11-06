@@ -1776,9 +1776,9 @@ public class DatabaseDescriptor
      * <p>
      * {@code storage_compatibility_mode: DSE_5_1} derives {@link InternodeCompatibilityMode#DSE_5_1}, which checks the
      * same settings, with the {@code big} sstable format in place of {@code bti} and no trie version, and forces
-     * numeric sstable generations; tools inherit those checks too, and clients, which do not read
-     * {@code cassandra.yaml}, get the {@code big} format forced instead of refused. The mode still writes big sstables
-     * of version {@code nb} and speaks no pre-4.0 dialect.
+     * numeric sstable generations; tools inherit the on-disk checks (the format, the compressors, the generations)
+     * without the paxos check, and clients, which do not read {@code cassandra.yaml}, get the {@code big} format forced
+     * instead of refused. The mode still writes big sstables of version {@code nb} and speaks no pre-4.0 dialect.
      */
     @VisibleForTesting
     static void applyInternodeCompatibilityMode(Config conf)
@@ -1914,11 +1914,11 @@ public class DatabaseDescriptor
      */
     private static void applyDse51SSTableOutput(Config conf, StorageCompatibilityMode storageMode)
     {
-        String selectedFormat = conf == null || StringUtils.isBlank(conf.sstable.selected_format)
-                                ? BtiFormat.NAME : conf.sstable.selected_format;
+        boolean noFormat = conf == null || conf.sstable == null || StringUtils.isBlank(conf.sstable.selected_format);
+        String selectedFormat = noFormat ? BtiFormat.NAME : conf.sstable.selected_format;
         if (!BigFormat.NAME.equals(selectedFormat))
         {
-            if (conf == null || !isClientInitialized())
+            if (conf == null || conf.sstable == null || !isClientInitialized())
             {
                 String message = String.format("storage_compatibility_mode %s requires " +
                                                "sstable.selected_format %s, found %s: DSE 5.1 only reads the big " +
