@@ -1049,11 +1049,12 @@ public class StartupChecks
      * <p>
      * With {@code NONE} it refuses, in the same way, while the marker or the record of the upgrade from DSE 5.1 exists
      * (the files {@code DSE_5_1} writes, {@link DseUpgradeMarker#path(InternodeCompatibilityMode)} and
-     * {@link DsePeersRecord#path(InternodeCompatibilityMode)}), naming DSE 5.1 and {@code DSE_5_1}. The DSE 6 files are
-     * checked first, and the DSE 5.1 ones only when no DSE 6 file is found (a node of one upgrade has no file of the
-     * other, unless it was started in {@code DSE_6} with the override despite the DSE 5.1 files, below; the DSE 5.1
-     * files are then refused once the DSE 6 ones are deleted): with the override property set, the WARN names the DSE 6
-     * files alone, on purpose, so that its text is that of a node of the upgrade from DSE 6 whatever else the metadata
+     * {@link DsePeersRecord#path(InternodeCompatibilityMode)}), naming DSE 5.1 and, among its remedies,
+     * {@code storage_compatibility_mode: DSE_5_1} with the {@code big} format it requires. The DSE 6 files are checked
+     * first, and the DSE 5.1 ones only when no DSE 6 file is found (a node of one upgrade has no file of the other,
+     * unless it was started in {@code DSE_6} with the override despite the DSE 5.1 files, below; the DSE 5.1 files are
+     * then refused once the DSE 6 ones are deleted): with the override property set, the WARN names the DSE 6 files
+     * alone, on purpose, so that its text is that of a node of the upgrade from DSE 6 whatever else the metadata
      * directory holds (one that cannot be read included, where every file "may be present"). A start in {@code DSE_5_1}
      * is not refused by its own files.
      * <p>
@@ -1168,7 +1169,10 @@ public class StartupChecks
         }
         // a configuration refusal whatever the evidence, an unreadable record included: the start without the mode of
         // the upgrade is what is refused, and that mode is one of its remedies (loadDsePeersRecord, which cannot do
-        // without the record, reports the same file as a disk state error)
+        // without the record, reports the same file as a disk state error); DSE_5_1 is refused without the format it
+        // requires, so its remedy names it
+        String setting = source.isDse51() ? storageModes(source) + " with sstable.selected_format: " + BigFormat.NAME
+                                          : storageModes(source);
         String remedies;
         InternodeCompatibilityMode mode = DatabaseDescriptor.getInternodeCompatibilityMode();
         if (mode.isDse6())
@@ -1179,11 +1183,10 @@ public class StartupChecks
                                      "On a node of the upgrade from %s whose %s files are left from an earlier " +
                                      "upgrade from %s, delete those files once no %s node is left in the cluster. " +
                                      "Or start with -D%s=true",
-                                     release, storageModes(source), remedy, mode.source(), release, release, release,
-                                     ignoreKey);
+                                     release, setting, remedy, mode.source(), release, release, release, ignoreKey);
         else
             remedies = String.format("Set storage_compatibility_mode: %s, or %s, or start with -D%s=true",
-                                     storageModes(source), remedy, ignoreKey);
+                                     setting, remedy, ignoreKey);
         throw new StartupException(StartupException.ERR_WRONG_CONFIG,
                                    String.format("storage_compatibility_mode is %s but %s: %s peers may still be in " +
                                                  "the cluster. %s",
