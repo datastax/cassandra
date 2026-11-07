@@ -30,7 +30,6 @@ import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.exceptions.ConfigurationException;
-import org.apache.cassandra.io.sstable.format.SSTableFormat;
 import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.schema.DefaultCompressionSelector;
@@ -38,6 +37,7 @@ import org.apache.cassandra.service.StorageProxy;
 import org.apache.cassandra.service.paxos.Paxos;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 
+import static org.apache.cassandra.config.CassandraRelevantProperties.SSTABLE_CHECKSUM_TYPE;
 import static org.apache.cassandra.config.CassandraRelevantProperties.SSTABLE_COMPRESSION_SELECTOR_CLASS;
 import static org.apache.cassandra.config.CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION;
 import static org.apache.cassandra.config.InternodeCompatibilityMode.DSE_5_1;
@@ -51,8 +51,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 /**
  * What {@code storage_compatibility_mode: DSE_5_1} requires and forces on the node: the big sstable format,
  * {@code paxos_variant: v1} at startup and at run time, the default compression selector and
- * {@code flush_compression} {@code fast} or {@code table}, and numeric sstable generations, with the texts of the DSE 6
- * mode worded for DSE 5.1. The tool and client paths are
+ * {@code flush_compression} {@code fast} or {@code table}, the checksum type CRC32, no transient replication, and
+ * numeric sstable generations, with the texts of the DSE 6 mode worded for DSE 5.1. The tool and client paths are
  * {@link Dse51ModeToolTest} and {@link Dse51ModeClientTest}.
  */
 public class Dse51ModeConfigTest
@@ -154,9 +154,8 @@ public class Dse51ModeConfigTest
     }
 
     /**
-     * The daemon announces the mode once the sstable formats are loaded, naming the format and version written, and
-     * not in the other modes. This JVM loaded its formats before the test, so the text names the format it loaded; the
-     * in-JVM {@code Dse51CompressorsStartupTest} checks that a node in the mode names big nb.
+     * The daemon announces the mode once the sstable formats are loaded, naming the format and version written, big
+     * me, which {@code verifyDse51SSTableFormat} has made sure of before, and not in the other modes.
      */
     @Test
     public void theModeIsAnnouncedWithTheVersionWritten()
@@ -181,16 +180,105 @@ public class Dse51ModeConfigTest
         {
             ddLogger.detachAppender(appender);
         }
-        SSTableFormat<?, ?> format = DatabaseDescriptor.getSelectedSSTableFormat();
-        String announcement = "Running in storage_compatibility_mode DSE_5_1: the node writes " + format.name() +
-                              ' ' + format.getLatestVersion().version + " sstables, which DSE 5.1 does not read, " +
-                              "with numeric generations, and requires paxos_variant v1; it speaks the pre-4.0 " +
-                              "dialect with DSE 5.1 nodes, with the schema frozen (unless allow_ddl is set; a " +
-                              "compressor DSE 5.1 does not read is refused even then) and repair and topology " +
-                              "changes refused";
+        String announcement = "Running in storage_compatibility_mode DSE_5_1: the node writes big me sstables, " +
+                              "which DSE 5.1 reads, with numeric generations, and requires paxos_variant v1; it " +
+                              "speaks the pre-4.0 dialect with DSE 5.1 nodes, with the schema frozen (unless " +
+                              "allow_ddl is set; a compressor or a column type DSE 5.1 does not read is refused even " +
+                              "then) and repair and topology changes refused";
         assertThat(appender.list).hasSize(1)
                                  .allMatch(e -> e.getLevel() == Level.WARN &&
                                                 e.getFormattedMessage().equals(announcement));
+    }
+
+    /** The refusal of a checksum type other than CRC32, also asserted for tools by {@link Dse51ModeToolTest}. */
+    static String checksumTypeRefusal(String found)
+    {
+        return "storage_compatibility_mode DSE_5_1 requires the sstable checksum type CRC32, but " +
+               "cassandra.sstable.checksums.type=" + found + ": DSE 5.1 only reads the digest Digest.crc32; remove " +
+               "-Dcassandra.sstable.checksums.type from the JVM options (conf/jvm-server.options or JVM_EXTRA_OPTS " +
+               "for the node, conf/jvm-clients.options or JVM_OPTS for a tool), or set it to CRC32, then restart the " +
+               "node or run the tool again";
+    }
+
+    @Test
+    public void dse51RefusesAnotherChecksumType()
+    {
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
+        for (String type : new String[]{ "CRC32C", "CRC64NVME", "ADLER32" })
+        {
+            try (WithProperties properties = new WithProperties().set(SSTABLE_CHECKSUM_TYPE, type))
+            {
+                Config config = dse51Config();
+                config.uuid_sstable_identifiers_enabled = true;
+                assertThatThrownBy(() -> apply(config))
+                .as(type)
+                .isInstanceOf(ConfigurationException.class)
+                .hasMessage(checksumTypeRefusal(type));
+                assertThat(mode()).isEqualTo(internodeModeBefore);
+                assertThat(config.uuid_sstable_identifiers_enabled).isTrue();
+            }
+        }
+        // the default, and CRC32 spelled in any case, as the writers read it
+        for (String type : new String[]{ "CRC32", "crc32" })
+        {
+            try (WithProperties properties = new WithProperties().set(SSTABLE_CHECKSUM_TYPE, type))
+            {
+                apply(dse51Config());
+                assertThat(mode()).isEqualTo(DSE_5_1);
+            }
+        }
+        // the other modes do not check it
+        try (WithProperties properties = new WithProperties().set(SSTABLE_CHECKSUM_TYPE, "CRC32C"))
+        {
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.HCD_1);
+            Config none = dse51Config();
+            none.storage_compatibility_mode = StorageCompatibilityMode.HCD_1;
+            apply(none);
+            assertThat(mode()).isEqualTo(NONE);
+        }
+    }
+
+    @Test
+    public void dse51RefusesTransientReplication()
+    {
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
+        Config config = dse51Config();
+        config.transient_replication_enabled = true;
+        assertThatThrownBy(() -> apply(config))
+        .isInstanceOf(ConfigurationException.class)
+        .hasMessage("storage_compatibility_mode DSE_5_1 refuses transient_replication_enabled: the big me " +
+                    "sstables written for DSE 5.1 cannot mark an sstable transient; set " +
+                    "transient_replication_enabled: false in conf/cassandra.yaml, then restart the node");
+        assertThat(mode()).isEqualTo(internodeModeBefore);
+    }
+
+    /**
+     * The big format of this JVM was loaded before the mode (its version is that of the test storage mode): a node,
+     * tool or client in the mode refuses to go on rather than write a version DSE 5.1 does not read. The in-JVM
+     * {@code Dse51ModeSmokeTest} checks that a node in the mode writes me.
+     */
+    @Test
+    public void aBigFormatLoadedBeforeTheModeIsRefused()
+    {
+        String loaded = DatabaseDescriptor.getSSTableFormats().get("big").getLatestVersion().version;
+        assertThat(loaded).isNotEqualTo(InternodeCompatibilityMode.DSE_51_BIG_VERSION);
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
+        apply(dse51Config());
+        assertThatThrownBy(DatabaseDescriptor::verifyDse51SSTableFormat)
+        .isInstanceOf(ConfigurationException.class)
+        .hasMessage("storage_compatibility_mode DSE_5_1 requires the big sstable version me, but the format was " +
+                    "already initialised with " + loaded + ", before the mode was applied: the code that started " +
+                    "loaded the sstable formats too early, an initialisation order to report; a client sets " +
+                    "-Dcassandra.client.storage_compatibility_mode=DSE_5_1 before it starts");
+        // the other modes do not check it
+        DatabaseDescriptor.setStorageCompatibilityMode(DSE_6_8);
+        apply(dse6Config());
+        assertThat(mode()).isEqualTo(DSE_6);
+        assertThatCode(DatabaseDescriptor::verifyDse51SSTableFormat).doesNotThrowAnyException();
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.HCD_1);
+        apply(dse6Config());
+        assertThat(mode()).isEqualTo(NONE);
+        assertThatCode(DatabaseDescriptor::verifyDse51SSTableFormat).doesNotThrowAnyException();
     }
 
     @Test
