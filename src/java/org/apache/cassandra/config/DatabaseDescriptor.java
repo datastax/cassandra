@@ -113,6 +113,7 @@ import org.apache.cassandra.security.JREProvider;
 import org.apache.cassandra.security.SSLFactory;
 import org.apache.cassandra.service.CacheService.CacheType;
 import org.apache.cassandra.service.paxos.Paxos;
+import org.apache.cassandra.utils.ChecksumType;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 
@@ -367,6 +368,8 @@ public class DatabaseDescriptor
 
         verifyDse6SSTableFormat();
 
+        verifyDse51SSTableFormat();
+
         applySimpleConfig();
 
         applyPartitioner();
@@ -426,6 +429,7 @@ public class DatabaseDescriptor
         diskOptimizationStrategy = new SpinningDiskOptimizationStrategy();
         applySSTableFormats();
         verifyDse6SSTableFormat();
+        verifyDse51SSTableFormat();
     }
 
     public static boolean isClientInitialized()
@@ -537,6 +541,8 @@ public class DatabaseDescriptor
         applySSTableFormats();
 
         verifyDse6SSTableFormat();
+
+        verifyDse51SSTableFormat();
 
         announceDse51Mode();
 
@@ -1780,12 +1786,13 @@ public class DatabaseDescriptor
      * tool such as {@code sstablescrub} writes during the upgrade must stay readable by DSE like what the node writes.
      * <p>
      * {@code storage_compatibility_mode: DSE_5_1} derives {@link InternodeCompatibilityMode#DSE_5_1}, which checks the
-     * same settings, with the {@code big} sstable format in place of {@code bti} and no trie version, and forces
-     * numeric sstable generations; tools inherit the on-disk checks (the format, the compressors, the generations) and
-     * the transaction logs and statistics of the mode ({@link #isDseSSTableOutput()}) without the paxos check, and
-     * clients, which do not read {@code cassandra.yaml}, get the {@code big} format forced instead of refused. The mode
-     * still writes big sstables of version {@code nb} (offline tools, which run without the storage mode, {@code oa});
-     * a node in the mode speaks the pre-4.0 dialect of DSE 5.1 with its DSE 5.1 peers.
+     * same settings, with the {@code big} sstable format in place of {@code bti} and no trie version, the checksum type
+     * CRC32 of the sstable digests, and no transient replication, and forces numeric sstable generations; tools inherit
+     * the on-disk checks (the format, the compressors, the checksum type, the generations) and the transaction logs,
+     * statistics and sstable version of the mode ({@link #isDseSSTableOutput()}) without the paxos check, and clients,
+     * which do not read {@code cassandra.yaml}, get the {@code big} format forced instead of refused. The node, the
+     * offline tools run with its configuration and the clients in the mode write big sstables of version {@code me},
+     * which DSE 5.1 reads; a node in the mode speaks the pre-4.0 dialect of DSE 5.1 with its DSE 5.1 peers.
      */
     @VisibleForTesting
     static void applyInternodeCompatibilityMode(Config conf)
@@ -1812,6 +1819,12 @@ public class DatabaseDescriptor
             Config.PaxosVariant paxosVariant = conf == null ? Config.PaxosVariant.v1 : conf.paxos_variant;
             if (!isDsePaxosVariant(paxosVariant))
                 throw new ConfigurationException(dsePaxosVariantRefusal(storageMode, paxosVariant), false);
+            if (mode.isDse51() && conf != null && conf.transient_replication_enabled)
+                throw new ConfigurationException("storage_compatibility_mode DSE_5_1 refuses " +
+                                                 "transient_replication_enabled: the big me sstables written for DSE " +
+                                                 "5.1 cannot mark an sstable transient; set " +
+                                                 "transient_replication_enabled: false in conf/cassandra.yaml, then " +
+                                                 "restart the node", false);
             if (mode.isDse6())
                 applyDse6SSTableOutput(conf, storageMode);
             else
@@ -1915,12 +1928,26 @@ public class DatabaseDescriptor
 
     /**
      * The on-disk half of DSE_5_1: the big format (forced for a client, which does not read cassandra.yaml, refused
-     * otherwise), numeric sstable generations, and, for what is flushed and compacted, compressors DSE 5.1 reads, as
-     * for DSE_6 (see {@link #applyDse6SSTableOutput}). The compressors of the tables themselves are checked once the
-     * schema is loaded ({@link org.apache.cassandra.schema.Dse51Compressors}).
+     * otherwise), numeric sstable generations, the checksum type CRC32 (the digest of a big {@code me} sstable is
+     * {@code Digest.crc32}, the only one DSE 5.1 reads), and, for what is flushed and compacted, compressors DSE 5.1
+     * reads, as for DSE_6 (see {@link #applyDse6SSTableOutput}). The compressors of the tables themselves are checked
+     * once the schema is loaded ({@link org.apache.cassandra.schema.Dse51Compressors}).
      */
     private static void applyDse51SSTableOutput(Config conf, StorageCompatibilityMode storageMode)
     {
+        // refused before anything of the configuration is changed
+        CassandraRelevantProperties checksumProperty = CassandraRelevantProperties.SSTABLE_CHECKSUM_TYPE;
+        String checksumType = checksumProperty.getString();
+        if (!ChecksumType.CRC32.name().equalsIgnoreCase(checksumType))
+        {
+            String message = String.format("storage_compatibility_mode DSE_5_1 requires the sstable checksum type " +
+                                           "%s, but %s=%s: DSE 5.1 only reads the digest Digest.crc32; remove -D%s " +
+                                           "from the JVM options (conf/jvm-server.options or JVM_EXTRA_OPTS for the " +
+                                           "node, conf/jvm-clients.options or JVM_OPTS for a tool), or set it to " +
+                                           "CRC32, then restart the node or run the tool again", ChecksumType.CRC32,
+                                           checksumProperty.getKey(), checksumType, checksumProperty.getKey());
+            throw new ConfigurationException(message, false);
+        }
         boolean noFormat = conf == null || conf.sstable == null || StringUtils.isBlank(conf.sstable.selected_format);
         String selectedFormat = noFormat ? BtiFormat.NAME : conf.sstable.selected_format;
         if (!BigFormat.NAME.equals(selectedFormat))
@@ -2029,6 +2056,31 @@ public class DatabaseDescriptor
     }
 
     /**
+     * Runs once the sstable formats are loaded: {@code BigFormat} chooses the version it writes when its class
+     * initialises, so if that happened before {@link #applyInternodeCompatibilityMode(Config)} applied the DSE_5_1
+     * mode, the node (or tool, or client) would write a version DSE 5.1 cannot read. Refuse rather than write it.
+     */
+    @VisibleForTesting
+    static void verifyDse51SSTableFormat()
+    {
+        if (!sstableOutputMode.isDse51())
+            return;
+        // the big format, which the mode selects (applyDse51SSTableOutput)
+        SSTableFormat<?, ?> big = getSSTableFormats().get(BigFormat.NAME);
+        String effective = big == null ? null : big.getLatestVersion().version;
+        if (!InternodeCompatibilityMode.DSE_51_BIG_VERSION.equals(effective))
+            throw new ConfigurationException(String.format("storage_compatibility_mode DSE_5_1 requires the big " +
+                                                           "sstable version %s, but the format was already " +
+                                                           "initialised with %s, before the mode was applied: " +
+                                                           "the code that started loaded the sstable formats too " +
+                                                           "early, an initialisation order to report; a client sets " +
+                                                           "-Dcassandra.client.storage_compatibility_mode=DSE_5_1 " +
+                                                           "before it starts",
+                                                           InternodeCompatibilityMode.DSE_51_BIG_VERSION, effective),
+                                             false);
+    }
+
+    /**
      * On the daemon path, once the sstable formats are loaded, announces the DSE_5_1 mode with a WARN naming the
      * sstable version the node writes, as the DSE_6 mode is announced by {@link #verifyDse6SSTableFormat()}.
      */
@@ -2037,12 +2089,12 @@ public class DatabaseDescriptor
     {
         if (!internodeCompatibilityMode.isDse51())
             return;
-        SSTableFormat<?, ?> format = getSelectedSSTableFormat();
+        // the version verifyDse51SSTableFormat makes sure the big format writes
         logger.warn("Running in storage_compatibility_mode DSE_5_1: the node writes {} {} sstables, which DSE 5.1 " +
-                    "does not read, with numeric generations, and requires paxos_variant v1; it speaks the pre-4.0 " +
-                    "dialect with DSE 5.1 nodes, with the schema frozen (unless allow_ddl is set; a compressor DSE " +
-                    "5.1 does not read is refused even then) and repair and topology changes refused",
-                    format.name(), format.getLatestVersion().version);
+                    "reads, with numeric generations, and requires paxos_variant v1; it speaks the pre-4.0 dialect " +
+                    "with DSE 5.1 nodes, with the schema frozen (unless allow_ddl is set; a compressor or a column " +
+                    "type DSE 5.1 does not read is refused even then) and repair and topology changes refused",
+                    BigFormat.NAME, InternodeCompatibilityMode.DSE_51_BIG_VERSION);
     }
 
     private static void applySSTableFormats()

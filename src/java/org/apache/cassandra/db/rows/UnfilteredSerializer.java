@@ -338,11 +338,13 @@ public class UnfilteredSerializer
     /**
      * DSE 6 and DSE 5.1 compatibility modes: the pre-4.0 dialect has 32-bit local deletion times, the last one early in
      * 2038, and a DSE peer would read a later one as a negative, invalid, time. The text names the DSE release of the
-     * mode ({@link DseCompat#source()}). The storage modes of the modes behave as {@code HCD_1}, under which no
-     * deletion time goes past that cap, so this never fires; it fails fast, before anything is written, if one ever
-     * does. {@link Cell#NO_DELETION_TIME} (live) is never written as a deletion time. It covers what is serialized at
-     * the peer's version: mutations, hints, batches, Paxos commits, and the data of a read response, which the replica
-     * builds at the current version and serializes again at the peer's.
+     * mode ({@link DseCompat#source()}). The storage modes of the modes stay before 5.0 ({@code DSE_6_8} and
+     * {@code DSE_6_9} as {@code HCD_1}, {@code DSE_5_1} of major 3), under which no deletion time goes past that cap
+     * (in {@code DSE_5_1} for the tools and clients too, see {@code CellData.getVersionedMaxDeletiontionTime}), so this
+     * never fires; it fails fast, before anything is written, if one ever does. {@link Cell#NO_DELETION_TIME} (live) is
+     * never written as a deletion time. It covers what is serialized at the peer's version: mutations, hints, batches,
+     * Paxos commits, and the data of a read response, which the replica builds at the current version and serializes
+     * again at the peer's.
      */
     public static void checkPre40DeletionTime(long localDeletionTime, int version)
     {
