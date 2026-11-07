@@ -40,7 +40,8 @@ import org.apache.cassandra.utils.StorageCompatibilityMode;
  * record, the traces of the DSE features it does not support that it ignored, the DSE access controls it does not
  * enforce and the requests it refused because of the upgrade: the operator's view during an in-place upgrade from
  * DataStax Enterprise 6. In the DSE 5.1 compatibility mode, the upgrade from DataStax Enterprise 5.1, the peers are the
- * DSE 5.1 ones and the record that of the DSE 5.1 peers; the help text is left as it was.
+ * DSE 5.1 ones and the record that of the DSE 5.1 peers, the traces and the access controls those DSE 5.1 has; the
+ * help text is left as it was.
  */
 @Command(name = "compatstatus", description = "Print the storage compatibility mode, the sstable format written, " +
                                               "the messaging version of every known peer, the DSE peers seen in " +
@@ -93,8 +94,8 @@ public class CompatStatus extends NodeTool.NodeToolCmd
             out.printf("  %-45s %d%s%n", e.getKey(), version, note);
         }
 
-        // the DSE peers and their record exist in the DSE 6 and DSE 5.1 modes, the access-control check in the DSE 6
-        // mode only; the record's entries that are not addresses with port are counted and listed too
+        // the DSE peers and their record exist in the DSE 6 and DSE 5.1 modes, the access-control check too; the
+        // record's entries that are not addresses with port are counted and listed too
         boolean dse6 = StorageCompatibilityMode.DSE_6_8.name().equals(mode) ||
                        StorageCompatibilityMode.DSE_6_9.name().equals(mode);
         boolean dse51 = StorageCompatibilityMode.DSE_5_1.name().equals(mode);
@@ -113,14 +114,16 @@ public class CompatStatus extends NodeTool.NodeToolCmd
         else
             out.printf("%s%d%s%n", recordLabel, onRecord.size(), onRecord.isEmpty() ? "" : " " + onRecord);
 
-        // the traces of the DSE features this software does not support, which refuse the start in DSE_6 mode
-        if (dse6)
+        // the traces of the DSE features this software does not support, which refuse the start in the DSE 6 and
+        // DSE 5.1 modes
+        if (dse6 || dse51)
             printDseNonCoreTraces(probe, out);
         else
             out.printf("Non-core DSE traces          : not checked%s%n", notInTheMode);
 
-        // what a DSE node restricts but this node does not enforce (the last check in DSE_6 mode), and how it was found
-        if (dse6)
+        // what a DSE node restricts but this node does not enforce (the last check in DSE_6 or DSE_5_1 mode), and how
+        // it was found
+        if (dse6 || dse51)
             printDseAccessControlCheck(probe, out);
         else
             out.printf("DSE access controls ignored  : not checked%s%n", notInTheMode);

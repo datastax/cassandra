@@ -1002,7 +1002,7 @@ public class SecondaryIndexManager implements IndexRegistry, INotificationConsum
                 {
                     // ConfigurationException can only be thrown from FBUtilities.classForName(…)
                     //  anything from the index constructor will get wrapped in an InvocationTargetException
-                    if (DatabaseDescriptor.isDse6CompatibilityMode() && Dse6NonCoreTraces.isSearchIndexClass(className))
+                    if (DatabaseDescriptor.isDseCompatibilityMode() && Dse6NonCoreTraces.isSearchIndexClass(className))
                     {
                         // DSE Search is not supported, whatever the properties: the startup check refuses such a
                         // schema first
