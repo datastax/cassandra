@@ -16,6 +16,7 @@
 
 package org.apache.cassandra.index;
 
+import java.util.List;
 import java.util.Map;
 
 import org.junit.After;
@@ -30,23 +31,33 @@ import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.cql3.ColumnIdentifier;
 import org.apache.cassandra.cql3.statements.schema.IndexTarget;
 import org.apache.cassandra.db.ColumnFamilyStore;
+import org.apache.cassandra.db.marshal.MapType;
+import org.apache.cassandra.db.partitions.PartitionUpdate;
+import org.apache.cassandra.db.rows.Cell;
+import org.apache.cassandra.db.rows.Row;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.exceptions.ConfigurationException;
 import org.apache.cassandra.index.sai.StorageAttachedIndex;
 import org.apache.cassandra.schema.ColumnMetadata;
+import org.apache.cassandra.schema.Dse51SchemaRows;
 import org.apache.cassandra.schema.IndexMetadata;
 import org.apache.cassandra.schema.KeyspaceMetadata;
 import org.apache.cassandra.schema.Schema;
+import org.apache.cassandra.schema.SchemaKeyspaceTables;
 import org.apache.cassandra.schema.TableMetadata;
+import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 
+import static org.apache.cassandra.config.CassandraRelevantProperties.INDEX_UNKNOWN_IGNORE;
+import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_ALLOW_DDL;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * Index classes in a schema that came from DataStax Enterprise: the 6.8 name of the storage-attached index
  * resolves to ours, and an index type this software does not have is refused in every mode, DSE's with a text of
- * its own; in the DSE 6 mode a DSE Search index is refused whatever the properties (DSE Search is not supported).
+ * its own; in the DSE 6 mode a DSE Search index is refused whatever the properties (DSE Search is not supported). In
+ * the DSE 5.1 mode the same, for DSE 5.1's classes (SASI among them).
  */
 public class Dse6IndexClassesTest extends CQLTester
 {
@@ -189,6 +200,7 @@ public class Dse6IndexClassesTest extends CQLTester
     {
         createTable("CREATE TABLE %s (k int PRIMARY KEY, v text)");
         ColumnFamilyStore cfs = getCurrentColumnFamilyStore();
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
         // every DSE Search class, DSE 6's and the earlier releases' names, whatever the target
         String[][] searchIndexes = { { "t_solr_query_index", SOLR_INDEX, "solr_query" },
@@ -310,6 +322,90 @@ public class Dse6IndexClassesTest extends CQLTester
                 assertThat(currentTableMetadata().indexes.isEmpty()).isTrue();
                 execute("ALTER TABLE %s ADD d int");
             }
+        }
+    }
+
+    /**
+     * In DSE_5_1 mode the SASI index of the DSE 5.1.51 fixtures (its class as DSE 5.1.51 stored it in
+     * {@code system_schema.indexes}), a class this software does not have, is refused as without the mode, and loads as
+     * a no-op index only with the ignore property; the two DSE Search class names of DSE 5.1 are refused whatever the
+     * properties, the refusal naming the mode; a new custom index must name a class that exists, with the schema freeze
+     * lifted.
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    public void dse51IndexClassesAreRefusedAsInDse6Mode() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, v text)");
+        ColumnFamilyStore cfs = getCurrentColumnFamilyStore();
+        String found = null;
+        for (List<PartitionUpdate> sstable : Dse51SchemaRows.partitions(SchemaKeyspaceTables.INDEXES))
+            for (PartitionUpdate partition : sstable)
+                for (Row row : partition.rows())
+                {
+                    ColumnMetadata options = partition.metadata().getColumn(ByteBufferUtil.bytes("options"));
+                    Cell<?> cell = row.getCell(options);
+                    if (Dse51SchemaRows.keyspaceOf(partition).equals(Dse51SchemaRows.KEYSPACE) && cell != null)
+                    {
+                        Map<String, String> values = ((MapType<String, String>) options.type).compose(cell.buffer());
+                        found = values.get(IndexTarget.CUSTOM_INDEX_OPTION_NAME);
+                    }
+                }
+        String sasi = found;
+        assertThat(sasi).isEqualTo("org.apache.cassandra.index.sasi.SASIIndex");
+        IndexMetadata sasiIndex = IndexMetadata.fromSchemaMetadata("sasi_t_v", IndexMetadata.Kind.CUSTOM,
+                                                                   Map.of(IndexTarget.CUSTOM_INDEX_OPTION_NAME, sasi,
+                                                                          IndexTarget.TARGET_OPTION_NAME, "v"));
+
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
+        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_5_1);
+        assertThatThrownBy(() -> cfs.indexManager.addIndex(sasiIndex, true))
+        .hasMessageContaining("Unable to find Index class")
+        .hasMessageNotContaining("DSE");
+        assertThatThrownBy(() -> sasiIndex.validate(currentTableMetadata()))
+        .isInstanceOf(ConfigurationException.class)
+        .hasMessage("Unable to find custom indexer class '" + sasi + '\'');
+        assertThat(cfs.indexManager.getIndexByName("sasi_t_v")).isNull();
+
+        try (WithProperties properties = new WithProperties().set(INDEX_UNKNOWN_IGNORE, true))
+        {
+            for (String className : List.of("com.datastax.bdp.search.solr.Cql3SolrSecondaryIndex",
+                                            "com.datastax.bdp.cassandra.index.solr.Cql3SolrSecondaryIndex"))
+            {
+                IndexMetadata index =
+                    IndexMetadata.fromSchemaMetadata("solr_index", IndexMetadata.Kind.CUSTOM,
+                                                     Map.of(IndexTarget.CUSTOM_INDEX_OPTION_NAME, className,
+                                                            IndexTarget.TARGET_OPTION_NAME, "solr_query"));
+                String refusal = "storage_compatibility_mode DSE_5_1 refused: the schema contains the DSE Search " +
+                                 "index " + KEYSPACE + '.' + currentTable() + ".solr_index (" + className + "); DSE " +
+                                 "Search is not supported by this software. Roll this node back to DSE, drop the " +
+                                 "search index there (DROP SEARCH INDEX ON " + KEYSPACE + '.' + currentTable() + ") " +
+                                 "and upgrade it again";
+                assertThatThrownBy(() -> cfs.indexManager.addIndex(index, true)).as(className)
+                .cause()
+                .hasMessage(refusal);
+                assertThat(cfs.indexManager.getIndexByName("solr_index")).as(className).isNull();
+                // the validation of a table carrying it refuses it as a missing class, as without the mode
+                assertThatThrownBy(() -> index.validate(currentTableMetadata())).as(className)
+                .isInstanceOf(ConfigurationException.class)
+                .hasMessage("Unable to find custom indexer class '" + className + '\'');
+            }
+
+            // the ignore property loads the SASI index as a no-op index, as without the mode
+            cfs.indexManager.addIndex(sasiIndex, true);
+            Index noop = cfs.indexManager.getIndexByName("sasi_t_v");
+            assertThat(noop).isInstanceOf(NoopIndex.class);
+            assertThat(((NoopIndex) noop).getUnsupportedMessage())
+            .isEqualTo("Custom index " + KEYSPACE + ".sasi_t_v of type '" + sasi + "' on column v is not supported " +
+                       "anymore. " + INDEX_UNKNOWN_IGNORE.getKey() + " is enabled so using an noop index that will " +
+                       "ignore writes and won't be queryable. Please drop this index and/or use a Storage Attached " +
+                       "Index (SAI) instead.");
+        }
+
+        try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true))
+        {
+            assertThatThrownBy(() -> execute("CREATE CUSTOM INDEX ON %s (v) USING '" + FOREIGN_INDEX + '\''))
+            .hasMessageContaining("Unable to find custom indexer class '" + FOREIGN_INDEX + '\'');
         }
     }
 }
