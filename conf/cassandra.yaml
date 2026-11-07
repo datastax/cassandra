@@ -2401,12 +2401,13 @@ storage_compatibility_mode: HCD_1
 # the gossip states they ask for, and dials those it encrypts on ssl_storage_port. It refuses to
 # start while DSE access controls it does not enforce exist (row-level grants, tables and
 # materialized views restricted to rows), or any trace of DSE Search, Graph, Analytics, DSEFS, CFS,
-# Advanced Replication, tiered storage or in-memory tables; it creates no SAI index, even with
-# allow_ddl, and refuses the reads of DSE 5.1 nodes that carry row-level access control. The node
-# writes the formats of HCD_1, so still big sstables of version nb, which DSE 5.1 does not read.
-# Offline tools that read this file inherit the checks of the sstable format, the compression
-# selector and flush_compression, the numeric generations and the transaction logs and statistics
-# of the mode (they write big oa sstables); clients that set
+# Advanced Replication, tiered storage or in-memory tables, or a table or materialized view on a
+# compaction strategy this software no longer has (DateTieredCompactionStrategy); it creates no SAI
+# index, even with allow_ddl, and refuses the reads of DSE 5.1 nodes that carry row-level access
+# control. The node writes the formats of HCD_1, so still big sstables of version nb, which DSE 5.1
+# does not read. Offline tools that read this file inherit the checks of the sstable format, the
+# compression selector and flush_compression, the numeric generations and the transaction logs and
+# statistics of the mode (they write big oa sstables); clients that set
 # -Dcassandra.client.storage_compatibility_mode=DSE_5_1 get the big format selected instead of
 # refused.
 # Set storage_compatibility_mode to HCD_1 (or a later mode) with a rolling restart once every node
