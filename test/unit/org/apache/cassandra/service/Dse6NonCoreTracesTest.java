@@ -39,6 +39,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.cql3.CQLTester;
+import org.apache.cassandra.cql3.UntypedResultSet;
 import org.apache.cassandra.cql3.statements.schema.IndexTarget;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.Dse51SystemTables;
@@ -1137,6 +1138,9 @@ public class Dse6NonCoreTracesTest extends CQLTester
                         "<keyspace>.<table>); delete the solr.data directories once no search index is left; drop " +
                         "the keyspace solr_admin once no node runs DSE Search; " + otherRemedies +
                         DSE51_REMEDY_SUFFIX);
+            // the markers of the preflight tool, fed the same rows, find the same traces, grouped the same way
+            assertThat(offlineMarkers()).isEqualTo("DSE Search: keyspace solr_admin, " + index + ", directory " +
+                                                   solrData + "; " + graphs);
 
             // without solr_admin, the search index is no reason to drop it
             DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
@@ -1208,6 +1212,8 @@ public class Dse6NonCoreTracesTest extends CQLTester
             .isInstanceOfSatisfying(StartupException.class,
                                     e -> assertThat(e.returnCode).isEqualTo(StartupException.ERR_WRONG_CONFIG))
             .hasMessage(unloadable + sasi + ", " + string + remedy);
+            // left to the schema inspection of the preflight tool
+            assertThat(offlineMarkers()).isEmpty();
             try (WithProperties ignore = new WithProperties().set(INDEX_UNKNOWN_IGNORE, true))
             {
                 assertThatThrownBy(Dse6NonCoreTraces::verifyDse51AtStartup).hasMessage(unloadable + string + remedy);
@@ -1223,6 +1229,36 @@ public class Dse6NonCoreTracesTest extends CQLTester
                 executeOnceInternal("DELETE FROM system_schema.indexes WHERE keyspace_name = ? AND table_name = ? " +
                                     "AND index_name = ?", KEYSPACE, table, index);
         }
+    }
+
+    /**
+     * The traces {@link Dse6NonCoreTraces.Dse51Markers} finds in the rows of {@code system_schema} of this node and its
+     * data directories, fed one by one as the preflight tool feeds what it read offline, joined as the refusal of the
+     * start check joins its groups.
+     */
+    private static String offlineMarkers()
+    {
+        Dse6NonCoreTraces.Dse51Markers markers = new Dse6NonCoreTraces.Dse51Markers();
+        Map<String, String> keyspaces = new TreeMap<>();
+        String keyspaceRows = "SELECT keyspace_name, replication FROM system_schema.keyspaces";
+        for (UntypedResultSet.Row row : executeOnceInternal(keyspaceRows))
+            keyspaces.put(row.getString("keyspace_name"), row.getFrozenTextMap("replication").get("class"));
+        markers.keyspaces(keyspaces);
+        for (UntypedResultSet.Row row : executeOnceInternal("SELECT * FROM system_schema.indexes"))
+            markers.index(row.getString("keyspace_name"), row.getString("table_name"), row.getString("index_name"),
+                          row.getFrozenTextMap("options").get(IndexTarget.CUSTOM_INDEX_OPTION_NAME));
+        for (UntypedResultSet.Row row : executeOnceInternal("SELECT * FROM system_schema.tables"))
+            markers.table(row.getString("keyspace_name"), row.getString("table_name"),
+                          row.getFrozenTextMap("compaction").get("class"));
+        for (UntypedResultSet.Row row : executeOnceInternal("SELECT * FROM system_schema.views"))
+            markers.view(row.getString("keyspace_name"), row.getString("view_name"),
+                         row.getFrozenTextMap("compaction").get("class"));
+        markers.solrData(DatabaseDescriptor.getAllDataFileLocations());
+        return markers.byFeature()
+                      .entrySet()
+                      .stream()
+                      .map(e -> e.getKey().displayName() + ": " + String.join(", ", e.getValue()))
+                      .collect(Collectors.joining("; "));
     }
 
     /**
@@ -1300,6 +1336,11 @@ public class Dse6NonCoreTracesTest extends CQLTester
                         " (compaction " + dateTiered + ')' + DSE51_ONLY_ALTER_REMEDY_PREFIX + dseRemedy + "; " +
                         removedRemedy +
                         DSE51_REMEDY_SUFFIX);
+            // the markers of the preflight tool, fed the same rows, find the same traces in the same groups
+            assertThat(offlineMarkers()).isEqualTo("DSE tiered storage and in-memory tables: materialized view " +
+                                                   KEYSPACE + '.' + view + " (compaction MemoryOnlyStrategy); a " +
+                                                   "compaction strategy this software no longer has: table " +
+                                                   KEYSPACE + '.' + table + " (compaction " + dateTiered + ')');
 
             // the rows are not read with NONE or DSE_6
             for (InternodeCompatibilityMode mode : List.of(InternodeCompatibilityMode.NONE,
