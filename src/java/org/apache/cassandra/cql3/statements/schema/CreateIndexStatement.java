@@ -17,6 +17,8 @@
  */
 package org.apache.cassandra.cql3.statements.schema;
 
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
@@ -60,6 +62,7 @@ import org.apache.cassandra.transport.Event.SchemaChange;
 import org.apache.cassandra.transport.Event.SchemaChange.Change;
 import org.apache.cassandra.transport.Event.SchemaChange.Target;
 import org.apache.cassandra.utils.FBUtilities;
+import org.apache.cassandra.utils.Throwables;
 
 import static com.google.common.collect.Iterables.transform;
 import static com.google.common.collect.Iterables.tryFind;
@@ -304,6 +307,42 @@ public final class CreateIndexStatement extends AlterSchemaStatement
         }
     }
 
+    /**
+     * An equality on the only partition key column reads the partition directly, so an index on that column is refused,
+     * unless the class of a custom index accepts it with a static method
+     * {@code void validateIndexOnOnlyPartitionKeyColumn(ColumnMetadata, Map<String, String>)}, which throws
+     * {@link InvalidRequestException} for the options it doesn't accept.
+     */
+    private void validateIndexOnOnlyPartitionKeyColumn(ColumnMetadata column)
+    {
+        if (!attrs.isCustom)
+            throw ire(ONLY_PARTITION_KEY, column);
+
+        Method validation;
+        try
+        {
+            Class<?> indexClass = FBUtilities.classForName(IndexMetadata.expandAliases(attrs.customClass), "custom indexer");
+            validation = indexClass.getMethod("validateIndexOnOnlyPartitionKeyColumn", ColumnMetadata.class, Map.class);
+        }
+        catch (ConfigurationException | NoSuchMethodException e)
+        {
+            throw ire(ONLY_PARTITION_KEY, column);
+        }
+
+        try
+        {
+            validation.invoke(null, column, attrs.getOptions());
+        }
+        catch (InvocationTargetException e)
+        {
+            throw Throwables.unchecked(e.getCause());
+        }
+        catch (IllegalAccessException e)
+        {
+            throw new IllegalStateException(e);
+        }
+    }
+
     private void validateIndexTarget(TableMetadata table, IndexMetadata.Kind kind, IndexTarget target)
     {
         ColumnMetadata column = table.getColumn(target.column);
@@ -337,7 +376,7 @@ public final class CreateIndexStatement extends AlterSchemaStatement
         }
 
         if (column.isPartitionKey() && table.partitionKeyColumns().size() == 1)
-            throw ire(ONLY_PARTITION_KEY, column);
+            validateIndexOnOnlyPartitionKeyColumn(column);
 
         if (baseType.isCollection() && !baseType.isMultiCell() && target.type != Type.FULL)
             throw ire(CREATE_ON_FROZEN_COLUMN, target.type, column, column.name.toCQLString());
