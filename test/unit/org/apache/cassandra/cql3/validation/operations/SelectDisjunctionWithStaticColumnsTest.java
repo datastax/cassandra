@@ -170,8 +170,12 @@ public class SelectDisjunctionWithStaticColumnsTest extends CQLTester
         execute("INSERT INTO %s (pk, ck, a, v) VALUES (2, 1, 3, 3)");
         execute("INSERT INTO %s (pk, ck, a, v) VALUES (2, 2, 4, 4)");
 
-        beforeAndAfterFlush(() -> assertRowsIgnoringOrder(execute("SELECT pk, ck FROM %s WHERE v = 3 AND (ck = 1 OR a = 2) ALLOW FILTERING"),
-                                                          row(1, 1), row(1, 2), row(2, 1)));
+        beforeAndAfterFlush(() -> {
+            assertRowsIgnoringOrder(execute("SELECT pk, ck FROM %s WHERE v = 3 AND (ck = 1 OR a = 2) ALLOW FILTERING"),
+                                    row(1, 1), row(1, 2), row(2, 1));
+            assertRowsIgnoringOrder(execute("SELECT pk, ck FROM %s WHERE v = 3 AND (pk = 1 OR a = 3) ALLOW FILTERING"),
+                                    row(1, 1), row(1, 2), row(2, 1));
+        });
     }
 
     /**
@@ -202,6 +206,9 @@ public class SelectDisjunctionWithStaticColumnsTest extends CQLTester
         assertAgreement("s1 = 1 AND (s2 = 1 OR a = 1)", true);
         assertAgreement("pk = 1 AND (s1 = 1 OR ck = 1)", true);
         assertAgreement("pk = 1 AND (a = 1 OR ck = 1)", false);
+        assertAgreement("pk = 1 OR a = 1", true);
+        assertAgreement("(pk = 1 AND a = 1) OR b = 1", false);
+        assertAgreement("(pk = 1 AND a = 1) OR s1 = 1", true);
     }
 
     private void assertAgreement(String where, boolean returnsPartitionsWithoutRows)

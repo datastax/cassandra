@@ -467,12 +467,12 @@ public class RowFilter
     }
 
     /**
-     * Returns true if all the expressions within this filter that apply to the partition key are satisfied by
-     * the given key, false otherwise.
+     * Returns true if all the expressions that every matching row must satisfy and that apply to the partition key are
+     * satisfied by the given key, false otherwise. Expressions under a disjunction are not required, so they are ignored.
      */
     public boolean partitionKeyRestrictionsAreSatisfiedBy(DecoratedKey key, AbstractType<?> keyValidator)
     {
-        for (Expression e : expressions())
+        for (Expression e : root.requiredExpressions())
         {
             if (!e.column.isPartitionKey())
                 continue;

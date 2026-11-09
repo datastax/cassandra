@@ -100,6 +100,15 @@ New features
       and uuid columns. Strings are ordered by their bytes (code points, no collation). Indexes with an analyzer
       ('case_sensitive': false, 'normalize', 'ascii', 'index_analyzer', 'query_analyzer') don't serve these
       restrictions. No index rebuild, new index version or messaging change is needed.
+    - SELECT accepts partition key columns under the OR operator, e.g. pk = 1 OR a = 2. The key columns are filtered
+      like any other column: use a SAI index on them, or ALLOW FILTERING, which scans the table. token() under OR is
+      still rejected.
+    - A SAI index can be created on the only partition key column of a table, except vector and analyzed indexes. It
+      serves relations under OR and those that don't select a partition by its key, such as pk > x or pk LIKE 'a%',
+      without ALLOW FILTERING; an equality on the partition key is still read directly. It adds an entry per row, and
+      a key longer than the term size limit of the index isn't indexed, as for any other column, so the relations
+      that the index serves (e.g. pk = <long key> OR a = 2, pk > x, pk LIKE 'a%') silently miss its rows, while they
+      find them with ALLOW FILTERING and no index. An equality or an IN on the whole partition key always finds them.
 
 Upgrading
 ---------
@@ -114,6 +123,17 @@ Upgrading
       built that way must be rebuilt with nodetool rebuild_index. Index builds now number the rows as flushes and
       compactions do; on sstables whose shared SAI components were written by an index build of an earlier version,
       a new index build detects it and indexes the sstable again with the numbering of those components.
+    - Use partition key columns under OR only once all nodes are upgraded: older coordinators reject them, and such
+      queries may miss rows when every replica contacted runs an older version. Create a SAI index on the only
+      partition key column only once all nodes are upgraded: older nodes accept it from a newer node, but they build
+      it without the fix for partitions that only have a static row.
+    - Queries on a table with an index on a component of a composite partition key changed in this way:
+      a restriction with IN on the whole partition key that also needs filtering, e.g.
+      k1 IN (1, 2) AND k2 = 1 AND v = 1, was rejected with "Select on indexed columns and with IN clause for the
+      PRIMARY KEY are not supported". Now it's accepted with ALLOW FILTERING, and without it it's rejected for lacking
+      it. A query that restricts the whole partition key and skips clustering columns, e.g. k1 = 0 AND k2 = 0 AND
+      c2 = 0, is still rejected without ALLOW FILTERING but with the message "PRIMARY KEY column ... cannot be
+      restricted as preceding column ... is not restricted".
     - Breaking change in CQL LIKE patterns: every '%' is now a wildcard wherever it appears (previously only the
       leading and trailing ones), '_' is now a single-character wildcard (previously a literal character), and a
       pattern without wildcards matches only equal values. Queries whose pattern contains '_' or an inner '%' may
