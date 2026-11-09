@@ -307,6 +307,51 @@ public class RowFilterAbsorptionTest extends CQLTester
                     "a = 0 AND (b = 1 OR c = 1)");
     }
 
+    /// A branch of a disjunction that has all the expressions of another branch is removed, as it adds no rows.
+    @Test
+    public void testImpliedBranches()
+    {
+        createAndPopulateTable();
+
+        // a query that relaxes its criteria in each branch
+        assertQuery("SELECT k FROM %s WHERE (a = 0 AND b = 1 AND c = 1) OR (a = 0 AND b = 1)",
+                    r -> eq(r.a, 0) && eq(r.b, 1),
+                    "a = 0 AND b = 1");
+        assertQuery("SELECT k FROM %s WHERE (a = 0 AND b = 1) OR (c = 1 AND b = 1 AND a = 0)",
+                    r -> eq(r.a, 0) && eq(r.b, 1),
+                    "a = 0 AND b = 1");
+        assertQuery("SELECT k FROM %s WHERE (a = 0 AND b = 1 AND c = 1) OR (a = 0 AND b = 1) OR a = 0",
+                    r -> eq(r.a, 0),
+                    "a = 0");
+        assertQuery("SELECT k FROM %s WHERE (a != 0 AND b < 1 AND c = 1) OR (a != 0 AND b < 1)",
+                    r -> neq(r.a, 0) && lt(r.b, 1),
+                    "a != 0 AND b < 1");
+
+        // repeated branches
+        assertQuery("SELECT k FROM %s WHERE (a = 0 AND b = 1) OR (b = 1 AND a = 0)",
+                    r -> eq(r.a, 0) && eq(r.b, 1),
+                    "a = 0 AND b = 1");
+
+        // the other branches are kept
+        assertQuery("SELECT k FROM %s WHERE (a = 0 AND b = 1) OR (a = 0 AND b = 1 AND c = 1) OR (b = 0 AND c = 0)",
+                    r -> (eq(r.a, 0) && eq(r.b, 1)) || (eq(r.b, 0) && eq(r.c, 0)),
+                    "(a = 0 AND b = 1) OR (b = 0 AND c = 0)");
+
+        // nested in a conjunction
+        assertQuery("SELECT k FROM %s WHERE c = 1 AND ((a = 0 AND b = 1) OR (a = 0 AND b = 1 AND c = 1))",
+                    r -> eq(r.c, 1) && eq(r.a, 0) && eq(r.b, 1));
+
+        // branches that look alike but aren't implied
+        assertQuery("SELECT k FROM %s WHERE (a = 0 AND b = 1) OR (a = 1 AND b = 1 AND c = 1)",
+                    r -> (eq(r.a, 0) && eq(r.b, 1)) || (eq(r.a, 1) && eq(r.b, 1) && eq(r.c, 1)),
+                    "(a = 0 AND b = 1) OR (a = 1 AND b = 1 AND c = 1)");
+        assertQuery("SELECT k FROM %s WHERE (a = 0 AND b = 1) OR (a != 0 AND b = 1 AND c = 1)",
+                    r -> (eq(r.a, 0) && eq(r.b, 1)) || (neq(r.a, 0) && eq(r.b, 1) && eq(r.c, 1)),
+                    "(a = 0 AND b = 1) OR (a != 0 AND b = 1 AND c = 1)");
+        assertQuery("SELECT k FROM %s WHERE (a = 0 AND b = 1) OR (b = 1 AND c = 1) OR (a = 0 AND c = 1)",
+                    r -> (eq(r.a, 0) && eq(r.b, 1)) || (eq(r.b, 1) && eq(r.c, 1)) || (eq(r.a, 0) && eq(r.c, 1)));
+    }
+
     /// The simplification is not valid for disjunctions, because a null value doesn't satisfy an expression
     /// nor its opposite one. `a = 0 OR (a != 0 AND b = 1)` can't be replaced by `a = 0 OR b = 1`, because the latter
     /// accepts the rows with a null `a` and `b = 1`.
