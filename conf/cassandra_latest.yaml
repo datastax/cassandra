@@ -124,7 +124,11 @@ auto_hints_cleanup_enabled: false
 
 # Compression to apply to the hint files. If omitted, hints files
 # will be written uncompressed. LZ4, Snappy, and Deflate compressors
-# are supported.
+# are supported. In storage_compatibility_mode DSE_5_1 the node refuses to
+# start unless the class is LZ4Compressor, SnappyCompressor or DeflateCompressor,
+# by its short name or under org.apache.cassandra.io.compress, with no option but
+# lz4_compressor_type (fast or high) and lz4_high_compressor_level (1 to 17) for
+# LZ4Compressor: DSE 5.1 never delivers a hints file whose compressor it cannot build.
 #hints_compression:
 #   - class_name: LZ4Compressor
 #     parameters:
@@ -2252,9 +2256,9 @@ default_secondary_index_enabled: true
 # ** DSE_6_8, DSE_6_9: Transitional, for a cluster upgraded in place from DataStax Enterprise 6.8 or 6.9:
 #                the DSE 6 compatibility mode (see below).
 # ** DSE_5_1:     Transitional, for a cluster upgraded in place from DataStax Enterprise 5.1.51: the DSE 5.1
-#                compatibility mode (see below). Writes big sstables of version me, which DSE 5.1 reads, refuses
-#                the bti format, and otherwise stays compatible with the 4.x line like HCD_1; switch to HCD_1 at
-#                the end of the upgrade.
+#                compatibility mode (see below). Writes big sstables of version me and hints files of version 1,
+#                which DSE 5.1 reads, refuses the bti format, and otherwise stays compatible with the 4.x line like
+#                HCD_1; switch to HCD_1 at the end of the upgrade.
 # ** UPGRADING:   The cluster monitors the version of each node during this interim stage. This has a cost but ensures
 #                all new features, formats, versions, etc. are enabled safely.
 # ** NONE:        Start with all the new features and formats enabled.
@@ -2306,21 +2310,27 @@ storage_compatibility_mode: NONE
 # (sstables of the bti format or another format than big, big sstables newer than me, non-numeric
 # generations, commit log segments above version 7); DSE 5.1's replayed commit log segments are
 # deleted after the replay's flush, and transaction logs and sstable statistics are written as DSE
-# 5.1 reads them. It connects to DSE 5.1 nodes in their pre-4.0 dialect (messaging version 11),
-# freezes the schema (no DDL unless the system property
-# -Dcassandra.storage_compatibility_mode.allow_ddl=true is set; a CREATE or ALTER with a
-# compressor or a column type DSE 5.1 does not read is refused even then), refuses repair and the
-# topology changes, and neither sends its schema to DSE 5.1 nodes nor applies theirs. It gossips its
-# DSE state in the form DSE 5.1 writes it, with the dse_version 5.1.51 (the only value the system
+# 5.1 reads them. Every hints file is written at hints version 1, its mutations at messaging
+# version 11, as DSE 5.1 reads them; a hint they cannot hold (a deletion or expiration time past
+# 2038, or a size above what the hints buffer takes) is not stored, counted by nodetool
+# compatstatus and logged, and its tables are to be repaired once the cluster runs one release;
+# hints_compression is refused unless DSE 5.1 can build its compressor (see hints_compression);
+# after the switch to storage_compatibility_mode HCD_1 the hints files of version 1 left are
+# delivered. It connects to DSE 5.1 nodes in their pre-4.0 dialect (messaging version 11), freezes
+# the schema (no DDL unless the system property
+# -Dcassandra.storage_compatibility_mode.allow_ddl=true is set; a CREATE or ALTER with a compressor
+# or a column type DSE 5.1 does not read is refused even then), refuses repair and the topology
+# changes, and neither sends its schema to DSE 5.1 nodes nor applies theirs. It gossips its DSE
+# state in the form DSE 5.1 writes it, with the dse_version 5.1.51 (the only value the system
 # property cassandra.storage_compatibility_mode.dse_version takes in this mode), sends DSE 5.1
 # nodes only the gossip states they ask for, and dials those it encrypts on ssl_storage_port. It
-# refuses to start while DSE access controls it does not enforce exist (row-level grants, tables and
-# materialized views restricted to rows), or any trace of DSE Search, Graph, Analytics, DSEFS, CFS,
-# Advanced Replication, tiered storage or in-memory tables, or a table or materialized view on a
-# compaction strategy this software no longer has (DateTieredCompactionStrategy); it creates no SAI
-# index, even with allow_ddl, and refuses the reads of DSE 5.1 nodes that carry row-level access
-# control. The node writes big sstables of version me, which DSE 5.1 reads; it can read every big
-# version up to oa, but a start in the mode refuses the big sstables newer than me, an
+# refuses to start while DSE access controls it does not enforce exist (row-level grants, tables
+# and materialized views restricted to rows), or any trace of DSE Search, Graph, Analytics, DSEFS,
+# CFS, Advanced Replication, tiered storage or in-memory tables, or a table or materialized view on
+# a compaction strategy this software no longer has (DateTieredCompactionStrategy); it creates no
+# SAI index, even with allow_ddl, and refuses the reads of DSE 5.1 nodes that carry row-level
+# access control. The node writes big sstables of version me, which DSE 5.1 reads; it can read
+# every big version up to oa, but a start in the mode refuses the big sstables newer than me, an
 # entire-sstable stream of one is refused, and the guards of the mode refuse every import, refresh
 # and bulk load. Offline tools that read this file inherit the checks of the sstable format, the
 # compression selector, flush_compression and the checksum type, the numeric generations and the
