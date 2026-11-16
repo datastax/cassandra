@@ -163,7 +163,13 @@ public class ReplicaFilteringProtection<E extends Endpoints<E>>
     {
         this.keyspace = keyspace;
         this.command = command;
-        this.consumeEntirePartitions = command.limits().isUnlimited() || !command.isLimitedToOnePartition() || command.rowFilter().hasStaticExpression();
+        // Per-partition and GROUP BY limits need entire partitions: a partition handed over in several pages restarts
+        // the second phase's per-partition count, and GroupMaker expects each partition key once.
+        this.consumeEntirePartitions = command.limits().isUnlimited()
+                                       || !command.isLimitedToOnePartition()
+                                       || command.rowFilter().hasStaticExpression()
+                                       || command.limits().perPartitionCount() != DataLimits.NO_LIMIT
+                                       || command.limits().isGroupByLimit();
         this.consistency = consistency;
         this.requestTime = requestTime;
         this.sources = sources;
@@ -181,14 +187,17 @@ public class ReplicaFilteringProtection<E extends Endpoints<E>>
 
         mergeListener = new QueryMergeListener();
 
-        // GROUP BY limits count groups, and without any row or per-partition limit the rows would never be counted.
-        // Queries with both a row limit and a per-partition limit aren't counted either. A filter on a static column
-        // can stop matching the rows of a partition when its static row is completed.
+        // Without a row or group limit (no limit, or only a limit in bytes), the rows would be held and never counted.
+        // GROUP BY limits count groups, which a per-partition group limit would need counted by partition, and queries
+        // with both a row limit and a per-partition limit aren't counted either. A filter on a static column can stop
+        // matching the rows of a partition when its static row is completed.
         DataLimits limits = command.limits();
         boolean hasRowLimit = limits.count() != DataLimits.NO_LIMIT;
         boolean hasPerPartitionLimit = limits.perPartitionCount() != DataLimits.NO_LIMIT;
-        completeRows = hasRowLimit == hasPerPartitionLimit
-                       || limits.isGroupByLimit()
+        boolean countable = limits.isGroupByLimit()
+                            ? hasRowLimit && !hasPerPartitionLimit
+                            : hasRowLimit != hasPerPartitionLimit;
+        completeRows = !countable
                        || command.rowFilter().hasStaticExpression()
                        ? null
                        : new CompleteRows(firstPhaseCounter, preCountFilter, hasPerPartitionLimit);
@@ -523,23 +532,30 @@ public class ReplicaFilteringProtection<E extends Endpoints<E>>
     }
 
     /**
-     * Counts the first-phase rows that no replica is silent about and that match the row filter. Nothing is fetched
-     * to complete such a row, so the second phase merges the same versions of it, and returns it. The rows are counted
-     * by the merged result counter of the first phase, which isn't applied to the first-phase rows, as they include
-     * rows that the second phase filters out, but which short read protection checks: once it is done, the replicas
-     * aren't asked for more rows, as the rows merged so far already fill the limit.
+     * Counts, in the first phase's merged result counter, the rows that no replica is silent about and that match the
+     * row filter: the second phase returns them as they are, so short read protection stops asking for more rows once
+     * they fill the limit. The rows are filtered and counted in batches big enough to fill the rest of the limit, or
+     * one at a time for GROUP BY.
      * <p>
      * With a row limit, the rows are filtered and counted in batches, once there are enough of them to fill the rest of
      * the limit. With a per-partition limit, the counter is reset when a new partition starts, and the rows of the
      * partition are filtered and counted in batches of the size of the limit. The batches of a partition are counted
      * independently, so the counter only reports the partition as done if a single batch fills the limit. That
      * undercounts when the filter discards some rows, which is safe because it only leads to more short read protection.
+     * <p>
+     * A GROUP BY counter closes a group when the next one starts and expects each partition once, so it is given the
+     * start of each merged partition and each row as they come. A group whose last row is the last row of a replica's
+     * response tells short read protection that the replica isn't needed (see DataLimits#isCompleteWithLastRowOf). The
+     * rows it doesn't count can only make more groups.
      */
     private class CompleteRows
     {
         private final DataLimits.Counter counter;
         private final UnaryOperator<PartitionIterator> preCountFilter;
         private final boolean perPartition;
+        private final boolean groupBy;
+        // whether the coordinator filter filters rows (see DataResolver#preCountFilterForReplicaFilteringProtection)
+        private final boolean filtersRows;
         private final List<Pair<PartitionInfo, Row>> pending = new ArrayList<>();
         private PartitionInfo currentPartition = null;
 
@@ -548,14 +564,24 @@ public class ReplicaFilteringProtection<E extends Endpoints<E>>
             this.counter = counter;
             this.preCountFilter = preCountFilter;
             this.perPartition = perPartition;
+            this.groupBy = command.limits().isGroupByLimit();
+            this.filtersRows = command.rowFilter().hasNonKeyExpression();
         }
 
         /**
-         * Resets the state of the counter for the partition, so it doesn't report the partition as done because of the
-         * rows of the previous one.
+         * Starts a merged partition. A GROUP BY counter closes the open group with the start of the next partition.
+         * A per-partition counter is reset, so it doesn't report the partition as done because of the rows of the
+         * previous one.
          */
         private void onPartition(DecoratedKey key)
         {
+            if (groupBy)
+            {
+                if (!counter.isDone())
+                    counter.countPartitionStart(key);
+                return;
+            }
+
             if (!perPartition)
                 return;
 
@@ -580,6 +606,14 @@ public class ReplicaFilteringProtection<E extends Endpoints<E>>
             Row row = merged.purge(DeletionPurger.PURGE_ALL, command.nowInSec(), command.metadata().enforceStrictLiveness());
             if (row == null)
                 return;
+
+            if (groupBy)
+            {
+                // The filter has no static expression, so this is what the coordinator filter does with the row
+                if (!filtersRows || command.rowFilter().root().isSatisfiedBy(command.metadata(), key, row, command.nowInSec()))
+                    counter.countRow(row);
+                return;
+            }
 
             if (currentPartition == null || !currentPartition.key.equals(key))
                 currentPartition = PartitionInfo.create(key, Rows.EMPTY_STATIC_ROW, command.metadata().regularAndStaticColumns());
