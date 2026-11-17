@@ -617,7 +617,11 @@ public final class DseUpgradeGuards
                                                       .append("): ");
         if (peers.isEmpty() && unparsed.isEmpty())
             line.append("no peer speaks the pre-4.0 dialect any more and none is on record; once every node runs " +
-                        "this software, delete the upgrade marker, then switch to storage_compatibility_mode HCD_1");
+                        "this software, delete the upgrade marker" +
+                        (DseCompat.isDse51()
+                         ? " and the other files of the DSE 5.1 upgrade that the startup WARN lists"
+                         : "") +
+                        ", then switch to storage_compatibility_mode HCD_1");
         else if (peers.isEmpty())
             line.append("no peer speaks the pre-4.0 dialect any more");
         else

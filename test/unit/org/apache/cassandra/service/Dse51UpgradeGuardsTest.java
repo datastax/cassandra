@@ -296,7 +296,8 @@ public class Dse51UpgradeGuardsTest
         assertThat(DseUpgradeGuards.statusLine())
         .isEqualTo("DSE 5.1 upgrade in progress (storage_compatibility_mode: DSE_5_1): no peer speaks the pre-4.0 " +
                    "dialect any more and none is on record; once every node runs this software, delete the upgrade " +
-                   "marker, then switch to storage_compatibility_mode HCD_1; requests refused so far: 0");
+                   "marker and the other files of the DSE 5.1 upgrade that the startup WARN lists, then switch " +
+                   "to storage_compatibility_mode HCD_1; requests refused so far: 0");
         // the last line of the repair refusal, for a repair message that reaches the serializer, counted
         assertThatThrownBy(() -> PrepareMessage.serializer.serializedSize(null, MessagingService.VERSION_3014))
         .isInstanceOf(UnsupportedOperationException.class)
