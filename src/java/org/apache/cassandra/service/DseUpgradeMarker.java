@@ -110,9 +110,14 @@ public final class DseUpgradeMarker
         // like a failure to write it
         Supplier<String> content = () -> mode.source() + " in-place upgrade in progress on this node since " +
                                          FBUtilities.now() + " (" + FBUtilities.getBroadcastAddressAndPort() + "). " +
-                                         "Delete this file only after every node of the cluster runs this software, " +
-                                         "before restarting with storage_compatibility_mode: HCD_1 (or a later " +
-                                         "mode).\n";
+                                         (mode.isDse51()
+                                          ? "Delete this file, with the other files of the DSE 5.1 upgrade in this " +
+                                            "directory, only after every node of the cluster runs this software, " +
+                                            "before restarting with storage_compatibility_mode: HCD_1 (or a later " +
+                                            "mode).\n"
+                                          : "Delete this file only after every node of the cluster runs this " +
+                                            "software, before restarting with storage_compatibility_mode: HCD_1 " +
+                                            "(or a later mode).\n");
         return writeIfAbsent(mode, content, (channel, bytes) -> {
             while (bytes.hasRemaining())
                 channel.write(bytes);
