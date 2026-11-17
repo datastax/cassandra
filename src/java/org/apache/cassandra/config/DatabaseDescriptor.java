@@ -2092,8 +2092,9 @@ public class DatabaseDescriptor
         // the version verifyDse51SSTableFormat makes sure the big format writes
         logger.warn("Running in storage_compatibility_mode DSE_5_1: the node writes {} {} sstables, which DSE 5.1 " +
                     "reads, with numeric generations, and requires paxos_variant v1; it speaks the pre-4.0 dialect " +
-                    "with DSE 5.1 nodes, with the schema frozen (unless allow_ddl is set; a compressor or a column " +
-                    "type DSE 5.1 does not read is refused even then) and repair and topology changes refused",
+                    "with DSE 5.1 nodes, with the schema frozen (unless allow_ddl is set; a compressor DSE 5.1 does " +
+                    "not read, or a column type this software does not write for it, is refused even then) and " +
+                    "repair and topology changes refused",
                     BigFormat.NAME, InternodeCompatibilityMode.DSE_51_BIG_VERSION);
     }
 
