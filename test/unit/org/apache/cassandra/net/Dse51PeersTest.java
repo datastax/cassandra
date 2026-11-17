@@ -36,6 +36,7 @@ import org.slf4j.LoggerFactory;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.InternodeCompatibilityMode;
+import org.apache.cassandra.db.Dse51SystemTables;
 import org.apache.cassandra.dsecompat.Dse51Fixtures;
 import org.apache.cassandra.dsecompat.DseFixtures;
 import org.apache.cassandra.dsecompat.DseFixtures.GossipState;
@@ -346,7 +347,10 @@ public class Dse51PeersTest
         assertThat(DsePeers.knownAtStartup()).contains(node1.getHostAddressAndPort(), node2.getHostAddressAndPort());
     }
 
-    /** With no DSE 5.1 peer known at startup, the WARN that the mode can be dropped names DSE 5.1 and its marker. */
+    /**
+     * With no DSE 5.1 peer known at startup, the WARN that the switch to HCD_1 can be made names DSE 5.1, the files of
+     * the upgrade to delete before it and the storage mode to start with, as the procedure names them.
+     */
     @Test
     public void noDse51PeerKnownAtStartupIsWarned()
     {
@@ -356,9 +360,12 @@ public class Dse51PeersTest
         .containsExactly("No DSE peers found, the switch to storage_compatibility_mode HCD_1 can be made " +
                          "(storage_compatibility_mode DSE_5_1: no peer " +
                          "speaks the pre-4.0 dialect, and none is known or on record as a DSE 5.1 node): once every " +
-                         "node runs this software, delete the DSE 5.1 upgrade marker " +
-                         DseUpgradeMarker.path(InternodeCompatibilityMode.DSE_5_1) + " and restart the node with " +
-                         "storage_compatibility_mode HCD_1 (or a later mode)");
+                         "node runs this software, stop the node, delete the DSE 5.1 upgrade marker " +
+                         DseUpgradeMarker.path(InternodeCompatibilityMode.DSE_5_1) + ", the record of DSE 5.1 peers " +
+                         DsePeersRecord.path(InternodeCompatibilityMode.DSE_5_1) + " and the record of DSE 5.1's " +
+                         "columns of system.local and system.peers " + Dse51SystemTables.recordPath() + ", each " +
+                         "record with its .tmp file, that of DSE 5.1's columns with its .unreadable-<time> copies " +
+                         "too, and start it with storage_compatibility_mode HCD_1 (or a later mode)");
         appender.list.clear();
         MessagingService.instance().versions.set(node1, MessagingService.VERSION_3014);
         DsePeers.warnIfNoneKnownAtStartup();
