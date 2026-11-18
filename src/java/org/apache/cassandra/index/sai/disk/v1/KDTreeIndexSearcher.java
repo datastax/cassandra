@@ -25,7 +25,9 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import org.apache.cassandra.db.PartitionPosition;
+import org.apache.cassandra.db.marshal.DecimalType;
 import org.apache.cassandra.dht.AbstractBounds;
+import org.apache.cassandra.index.FeatureNeedsIndexRebuildException;
 import org.apache.cassandra.index.sai.IndexContext;
 import org.apache.cassandra.index.sai.QueryContext;
 import org.apache.cassandra.index.sai.disk.PostingList;
@@ -52,6 +54,9 @@ import static org.apache.cassandra.index.sai.disk.v1.kdtree.BKDQueries.bkdQueryF
  */
 public class KDTreeIndexSearcher extends IndexSearcher
 {
+    public static final String INDEX_TERMS_HAVE_OTHER_WIDTH = "%s cannot be queried until it is rebuilt: its terms are %d bytes wide, not %d";
+    public static final String INDEX_MIN_MAX_TERMS_HAVE_OTHER_WIDTH = "%s cannot be queried until it is rebuilt: its minimum and maximum terms are %d and %d bytes long, not %d";
+
     private static final Logger logger = LoggerFactory.getLogger(MethodHandles.lookup().lookupClass());
 
     private final BKDReader bkdReader;
@@ -97,6 +102,7 @@ public class KDTreeIndexSearcher extends IndexSearcher
 
         if (exp.getOp().isEqualityOrRange())
         {
+            checkTermsWidth();
             final BKDReader.IntersectVisitor query = bkdQueryFrom(exp, bkdReader.getNumDimensions(), bkdReader.getBytesPerDimension());
             QueryEventListener.BKDIndexEventListener listener = MulticastQueryEventListeners.of(context, perColumnEventListener);
             return bkdReader.intersect(query, listener, context);
@@ -109,12 +115,30 @@ public class KDTreeIndexSearcher extends IndexSearcher
 
     public CloseableIterator<PrimaryKeyWithSortKey> orderBy(Orderer orderer, Expression slice, AbstractBounds<PartitionPosition> keyRange, QueryContext queryContext, int limit) throws IOException
     {
+        checkTermsWidth();
         var query = slice != null && slice.getOp().isEqualityOrRange()
                     ? bkdQueryFrom(slice, bkdReader.getNumDimensions(), bkdReader.getBytesPerDimension())
                     : null;
         var direction = orderer.isAscending() ? BKDReader.Direction.FORWARD : BKDReader.Direction.BACKWARD;
         var iter = new RowIdIterator(bkdReader.iteratorState(direction, query));
         return toMetaSortedIterator(iter, queryContext);
+    }
+
+    /**
+     * Refuses to search a segment whose terms are not as wide as this version encodes the values of the indexed type,
+     * such as the DESC decimal terms of HCD 1.x, which are 16 bytes wide, or whose decimal minimum or maximum term
+     * isn't encoded, as in the DESC decimal segments flushed by earlier HCD 2.0 builds.
+     */
+    private void checkTermsWidth()
+    {
+        int width = bkdReader.getNumDimensions() * bkdReader.getBytesPerDimension();
+        int expected = TypeUtil.fixedSizeOf(indexContext.getValidator());
+        if (width != expected)
+            throw new FeatureNeedsIndexRebuildException(String.format(INDEX_TERMS_HAVE_OTHER_WIDTH, indexContext.getIndexName(), width, expected));
+        int minWidth = metadata.minTerm.remaining();
+        int maxWidth = metadata.maxTerm.remaining();
+        if (indexContext.getValidator().unwrap() instanceof DecimalType && (minWidth != expected || maxWidth != expected))
+            throw new FeatureNeedsIndexRebuildException(String.format(INDEX_MIN_MAX_TERMS_HAVE_OTHER_WIDTH, indexContext.getIndexName(), minWidth, maxWidth, expected));
     }
 
     @Override
