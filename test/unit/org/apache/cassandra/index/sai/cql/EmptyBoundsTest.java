@@ -48,20 +48,19 @@ public class EmptyBoundsTest extends SAITester.Versioned
     public void testEmptyBounds()
     {
         // the second value of each type is its smallest non-empty value where it has one
-        checkEmptyBounds("int", "blobAsInt", "-2147483648", "2", true);
-        checkEmptyBounds("varint", "blobAsVarint", "-1", "2", false);
-        checkEmptyBounds("uuid", "blobAsUuid", "00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002", true);
-        checkEmptyBounds("inet", "blobAsInet", "'0.0.0.0'", "'10.0.0.2'", false);
+        checkEmptyBounds("int", "blobAsInt", "-2147483648", "2");
+        checkEmptyBounds("varint", "blobAsVarint", "-1", "2");
+        checkEmptyBounds("uuid", "blobAsUuid", "00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002");
+        checkEmptyBounds("inet", "blobAsInet", "'0.0.0.0'", "'10.0.0.2'");
     }
 
-    private void checkEmptyBounds(String type, String blobAs, String x, String y, boolean descending)
+    private void checkEmptyBounds(String type, String blobAs, String x, String y)
     {
         String empty = blobAs + "(0x)";
         List<String> schemas = new ArrayList<>();
         schemas.add("CREATE TABLE %s (pk int, ck int, v " + type + ", u " + type + ", PRIMARY KEY (pk, ck))");
-        if (descending)
-            schemas.add("CREATE TABLE %s (pk int, v " + type + ", ck int, u " + type + ", PRIMARY KEY (pk, v, ck)) " +
-                        "WITH CLUSTERING ORDER BY (v DESC, ck ASC)");
+        schemas.add("CREATE TABLE %s (pk int, v " + type + ", ck int, u " + type + ", PRIMARY KEY (pk, v, ck)) " +
+                    "WITH CLUSTERING ORDER BY (v DESC, ck ASC)");
 
         List<String> queries = new ArrayList<>();
         queries.add("%c = " + empty);

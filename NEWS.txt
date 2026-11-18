@@ -162,6 +162,15 @@ Upgrading
       nb ones as they are; with bti selected (HCD_1 only) it rewrites both at bti cc. A tool whose cassandra.yaml has
       no storage_compatibility_mode writes as a node with that file runs, in HCD_1; a client without the property
       still writes as in NONE.
+    - Storage-attached indexes (SAI) on DESC clustering columns of type inet, varint or decimal index their values in
+      ascending order, as Apache Cassandra 5.0 does (CASSANDRA-20100). Before, range queries on inet and varint ones
+      missed rows and flushing them failed. Flushing a decimal one wrote wrong terms, or failed when the encoded term
+      of a value was longer than 24 bytes; building or compacting it failed on values shorter than 24 bytes, as did
+      searching it with such a bound. Such indexes written before this release, including by DataStax 4.0 and DSE,
+      must be rebuilt after upgrading (nodetool rebuild_index): until then they can return wrong or incomplete
+      results, and range and equality queries on a DESC decimal index written by DataStax 4.0 fail with an
+      AssertionError. DataStax 4.0 can't read the DESC decimal indexes written by this release: when rolling back to
+      it, rebuild them there.
 
 5.0.7
 ======
