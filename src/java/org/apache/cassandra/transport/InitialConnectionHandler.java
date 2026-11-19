@@ -125,14 +125,7 @@ public class InitialConnectionHandler extends ByteToMessageDecoder
                         {
                             Envelope encoded = response.encode(version, streamId);
                             ChannelPromise promise;
-                            if (version.isGreaterOrEqualTo(ProtocolVersion.V5) && response instanceof ErrorMessage)
-                            {
-                                // STARTUP was rejected, as when it timed out before it could start, so the connection
-                                // is not established and the client may send another STARTUP. V5 framing begins only
-                                // once STARTUP has succeeded, so this handler and its unframed decoder stay in place.
-                                promise = new VoidChannelPromise(ctx.channel(), false);
-                            }
-                            else if (version.isGreaterOrEqualTo(ProtocolVersion.V5))
+                            if (version.isGreaterOrEqualTo(ProtocolVersion.V5))
                             {
                                 // in this case we need to defer configuring the pipeline until after the response
                                 // has been sent, as the frame encoding specified in v5 should not be applied to

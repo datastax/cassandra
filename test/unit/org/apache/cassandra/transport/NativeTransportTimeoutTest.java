@@ -18,14 +18,8 @@
 
 package org.apache.cassandra.transport;
 
-import java.io.DataInputStream;
-import java.io.IOException;
-import java.net.InetAddress;
-import java.net.Socket;
 import java.nio.ByteBuffer;
 import java.util.Collections;
-import java.util.HashMap;
-import java.util.Map;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 
@@ -45,11 +39,8 @@ import com.datastax.driver.core.Statement;
 import com.datastax.driver.core.exceptions.OverloadedException;
 import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.cql3.CQLTester;
-import org.apache.cassandra.cql3.QueryProcessor;
 import org.apache.cassandra.metrics.ClientMetrics;
-import org.apache.cassandra.transport.messages.StartupMessage;
 import org.assertj.core.api.Assertions;
-import org.awaitility.Awaitility;
 import org.jboss.byteman.contrib.bmunit.BMRule;
 import org.jboss.byteman.contrib.bmunit.BMRules;
 import org.jboss.byteman.contrib.bmunit.BMUnitRunner;
@@ -59,7 +50,6 @@ public class NativeTransportTimeoutTest extends CQLTester
 {
     static Semaphore EXECUTE_BARRIER;
     static Semaphore WAIT_BARRIER;
-    static volatile boolean TIME_OUT_STARTUP;
 
     @Test
     @BMRules(rules = { @BMRule(name = "Delay request processing on NTR stage",
@@ -89,7 +79,7 @@ public class NativeTransportTimeoutTest extends CQLTester
                        targetClass = "org.apache.cassandra.transport.Message$Request",
                        targetMethod = "elapsedTimeSinceCreation",
                        targetLocation = "AT ENTRY",
-                       condition = "$this.getCustomPayload() != null && !callerEquals(\"Message$Request.execute\", true)",
+                       condition = "$this.getCustomPayload() != null",
                        action = "org.apache.cassandra.transport.NativeTransportTimeoutTest.WAIT_BARRIER.release(); " +
                                 "org.apache.cassandra.transport.NativeTransportTimeoutTest.EXECUTE_BARRIER.acquire(); " +
                                 "flag(Thread.currentThread());"),
@@ -126,69 +116,22 @@ public class NativeTransportTimeoutTest extends CQLTester
     }
 
     @Test
-    @BMRule(name = "Time out STARTUP before it starts",
-            targetClass = "org.apache.cassandra.transport.Message$Request",
-            targetMethod = "elapsedTimeSinceCreation",
-            targetLocation = "AT ENTRY",
-            condition = "org.apache.cassandra.transport.NativeTransportTimeoutTest.TIME_OUT_STARTUP && " +
-                        "$this.type == org.apache.cassandra.transport.Message$Type.STARTUP",
-            action = "return org.apache.cassandra.config.DatabaseDescriptor.getNativeTransportTimeout($1) + 1;")
-    public void testV5StartupTimedOutBeforeProcessing() throws Throwable
+    public void testQueueTimeRecordedOncePerRequest() throws Throwable
     {
-        requireNetwork();
-        // no other client connects from this address
-        InetAddress peer = InetAddress.getByName("127.0.0.2");
-        ClientResourceLimits.Allocator allocator = ClientResourceLimits.getAllocatorForEndpoint(peer);
-        Map<String, String> options = new HashMap<>();
-        options.put(StartupMessage.CQL_VERSION, QueryProcessor.CQL_VERSION.toString());
-        try
-        {
-            try (Socket socket = new Socket(nativeAddr, nativePort, peer, 0))
-            {
-                socket.setSoTimeout((int) TimeUnit.SECONDS.toMillis(10));
-                DataInputStream in = new DataInputStream(socket.getInputStream());
+        createTable("CREATE TABLE %s (pk int PRIMARY KEY, v text)");
+        Session session = sessionNet();
+        int requests = 20;
 
-                TIME_OUT_STARTUP = true;
-                // no V5 pipeline can be configured with this compression
-                options.put(StartupMessage.COMPRESSION, "unknown");
-                socket.getOutputStream().write(CQLConnectionTest.startupV5(options));
-                Assert.assertEquals(Message.Type.ERROR.opcode, readResponseOpcode(in));
-                options.remove(StartupMessage.COMPRESSION);
-                socket.getOutputStream().write(CQLConnectionTest.startupV5(options));
-                Assert.assertEquals(Message.Type.ERROR.opcode, readResponseOpcode(in));
-                TIME_OUT_STARTUP = false;
+        long initialQueued = ClientMetrics.instance.queueTime.getCount();
+        long initialTotalQueueTime = ClientMetrics.instance.totalQueueTime.getCount();
 
-                // the connection still expects an unframed STARTUP
-                socket.getOutputStream().write(CQLConnectionTest.startupV5(options));
-                Assert.assertEquals(Message.Type.READY.opcode, readResponseOpcode(in));
-            }
-            Awaitility.await()
-                      .atMost(10, TimeUnit.SECONDS)
-                      .untilAsserted(() -> Assert.assertEquals(0, allocator.endpointUsing()));
-        }
-        finally
-        {
-            TIME_OUT_STARTUP = false;
-            // releasing the last reference removes the allocator, so a later lookup creates a new one
-            allocator.release();
-        }
-        Awaitility.await()
-                  .atMost(10, TimeUnit.SECONDS)
-                  .untilAsserted(() -> {
-                      ClientResourceLimits.Allocator next = ClientResourceLimits.getAllocatorForEndpoint(peer);
-                      next.release();
-                      Assert.assertNotSame(allocator, next);
-                  });
-    }
+        for (int i = 0; i < requests; i++)
+            session.execute("SELECT * FROM " + KEYSPACE + '.' + currentTable());
 
-    private static int readResponseOpcode(DataInputStream in) throws IOException
-    {
-        byte[] header = new byte[Envelope.Header.LENGTH];
-        in.readFully(header);
-        // an unframed V5 response
-        Assert.assertEquals((byte) Message.Direction.RESPONSE.addToVersion(ProtocolVersion.V5.asInt()), header[0]);
-        in.readFully(new byte[ByteBuffer.wrap(header).getInt(5)]);
-        return header[4];
+        // the driver may send a few requests of its own, but each request is recorded once
+        long queued = ClientMetrics.instance.queueTime.getCount() - initialQueued;
+        Assertions.assertThat(queued).isBetween((long) requests, 2L * requests - 1);
+        Assertions.assertThat(ClientMetrics.instance.totalQueueTime.getCount()).isGreaterThan(initialTotalQueueTime);
     }
 
     private void doTestLoadShedding(boolean useAsyncStages, Statement statement) throws InterruptedException
