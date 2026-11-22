@@ -106,8 +106,15 @@ public class V1SearchableIndex implements SearchableIndex
             this.maxKey = metadatas.get(metadatas.size() - 1).maxKey.partitionKey();
 
             var version = perIndexComponents.version();
-            this.minTerm = metadatas.stream().map(m -> m.minTerm).min(TypeUtil.comparator(indexContext.getValidator(), version)).orElse(null);
-            this.maxTerm = metadatas.stream().map(m -> m.maxTerm).max(TypeUtil.comparator(indexContext.getValidator(), version)).orElse(null);
+            ByteBuffer min = null;
+            ByteBuffer max = null;
+            for (SegmentMetadata metadata : metadatas)
+            {
+                min = TypeUtil.min(min, metadata.minTerm, indexContext.getValidator(), version);
+                max = TypeUtil.max(max, metadata.maxTerm, indexContext.getValidator(), version);
+            }
+            this.minTerm = min;
+            this.maxTerm = max;
 
             this.numRows = metadatas.stream().mapToLong(m -> m.numRows).sum();
 
