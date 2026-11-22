@@ -17,10 +17,14 @@
  */
 package org.apache.cassandra.index.sai.cql;
 
+import java.net.InetAddress;
+import java.net.UnknownHostException;
+
 import org.junit.Before;
 import org.junit.Test;
 
 import org.apache.cassandra.index.sai.SAITester;
+import org.apache.cassandra.index.sai.disk.v1.SegmentBuilder;
 
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -95,6 +99,32 @@ public class ClusteringKeyIndexTest extends SAITester
         flush();
         compact();
         runQueries();
+    }
+
+    @Test
+    public void reversedInetClusteringMultiSegment() throws Throwable
+    {
+        createTable("CREATE TABLE %s (pk int, ck inet, PRIMARY KEY (pk, ck)) WITH CLUSTERING ORDER BY (ck DESC)");
+        disableCompaction();
+        // two SSTables with the same terms
+        for (int pk = 1; pk <= 2; pk++)
+        {
+            for (int ck = 10; ck < 22; ck++)
+                execute("INSERT INTO %s (pk, ck) VALUES (?, ?)", pk, inet(ck));
+            flush();
+        }
+
+        // Build the index with a small segment size cap, producing multiple segments.
+        SegmentBuilder.updateLastValidSegmentRowId(3);
+        createIndex("CREATE CUSTOM INDEX ON %s(ck) USING 'StorageAttachedIndex'");
+
+        for (int ck = 10; ck < 22; ck++)
+            assertRowsIgnoringOrder(execute("SELECT pk FROM %s WHERE ck = ?", inet(ck)), row(1), row(2));
+    }
+
+    private static InetAddress inet(int lastByte) throws UnknownHostException
+    {
+        return InetAddress.getByAddress(new byte[]{ 127, 0, 0, (byte) lastByte });
     }
 
     private Object[] expectedRow(int index)
