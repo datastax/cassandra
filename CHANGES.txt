@@ -1,4 +1,5 @@
 5.0.9
+ * Verify that the decompressed length matches the frame header in FrameDecoderLZ4 (CASSANDRA-21921)
  * Prevent negative BufferPool overflow memory accounting (CASSANDRA-21815)
  * Add validation to uncompressed length during decompression (CASSANDRA-21567)
  * Bound declared value length against readable bytes in CBUtil (CASSANDRA-21521)
