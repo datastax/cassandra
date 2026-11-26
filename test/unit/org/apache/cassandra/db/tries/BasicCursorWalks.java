@@ -21,7 +21,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 
-import org.agrona.DirectBuffer;
+import org.apache.cassandra.db.rows.TrieBackedRow;
 import org.apache.cassandra.utils.Hex;
 
 /// Test utility that lists the positions of basic deletion-aware cursors, also for use outside the tries package.
@@ -108,6 +108,39 @@ public class BasicCursorWalks
             }
         }
         return steps;
+    }
+
+    public static Step filterUnproductive(Step s, List<Step> data)
+    {
+        boolean contentPreserved = TrieBackedRow.shouldPreserveContentWithoutChildren(s.content) || hasChildContent(s.path, data);
+        boolean deletionPreserved = TrieBackedRow.shouldPreserveContentWithoutChildren(s.deletion) || hasChildDeletion(s.path, data);
+        boolean reallyHasBranch = s.isDeletionBranchRoot && hasChildDeletion(s.path, data);
+        if (contentPreserved && deletionPreserved && s.isDeletionBranchRoot == reallyHasBranch)
+            return s;
+        Object newContent = contentPreserved ? s.content : null;
+        Object newDeletion = deletionPreserved ? s.deletion : null;
+        if (newContent != null || newDeletion != null)
+            return new Step(s.path, s.onReturnPath, reallyHasBranch, newContent, newDeletion);
+        else
+            return null;
+    }
+
+    static boolean hasChildContent(byte[] prefix, List<Step> data)
+    {
+        for (Step s : data)
+            if (s.path.length >= prefix.length && Arrays.equals(s.path, 0, prefix.length, prefix, 0, prefix.length))
+                if (s.content != null && TrieBackedRow.shouldPreserveContentWithoutChildren(s.content))
+                    return true;
+        return false;
+    }
+
+    static boolean hasChildDeletion(byte[] prefix, List<Step> data)
+    {
+        for (Step s : data)
+            if (s.path.length >= prefix.length && Arrays.equals(s.path, 0, prefix.length, prefix, 0, prefix.length))
+                if (s.deletion != null && TrieBackedRow.shouldPreserveContentWithoutChildren(s.deletion))
+                    return true;
+        return false;
     }
 
     /// Tracks the path of the cursor from the positions it reports and the bytes `advanceMultiple` gives.
