@@ -1028,7 +1028,9 @@ public abstract class InMemoryBaseTrie<T, C extends Cursor<T>, Q extends BaseTri
             {
                 int currentTransition = transition();
                 int nextTransition = trie.getNextTransition(updatedPostContentNode(), currentTransition + 1);
-                if (currentDepth + 1 == limitDepth && nextTransition >= limitTransition)
+                // A limit on the return path of an existing node is after everything in the node's branch.
+                if (currentDepth + 1 == limitDepth
+                    && (nextTransition > limitTransition || nextTransition == limitTransition && !limitIsOnReturnPath))
                 {
                     descend(limitTransition);
                     return false;
