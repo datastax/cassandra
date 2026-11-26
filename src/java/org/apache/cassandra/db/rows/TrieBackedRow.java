@@ -531,6 +531,11 @@ public class TrieBackedRow extends AbstractRow
         return ByteSource.variableLengthUnsignedInteger(columns.simpleIdx(column));
     }
 
+    public static ByteSource columnKeyAsByteSource(Object2IntHashMap<ColumnIdentifier> columnIds, ColumnMetadata column)
+    {
+        return ByteSource.variableLengthUnsignedInteger(columnIds.get(column.name));
+    }
+
     public static ByteSource cellPathKey(ColumnMetadata column, CellPath path, ByteComparable.Version version)
     {
         return ByteSource.withTerminator(ByteSource.TERMINATOR,
@@ -596,7 +601,7 @@ public class TrieBackedRow extends AbstractRow
     }
 
     /// Returns the column key, i.e. the column index path in the trie without the part corresponding to the cell path.
-    static ByteComparable columnKey(Object2IntHashMap<ColumnIdentifier> columnIds, ColumnMetadata column)
+    public static ByteComparable columnKey(Object2IntHashMap<ColumnIdentifier> columnIds, ColumnMetadata column)
     {
         int id = columnId(columnIds, column);
         if (id == COLUMN_NOT_PRESENT)

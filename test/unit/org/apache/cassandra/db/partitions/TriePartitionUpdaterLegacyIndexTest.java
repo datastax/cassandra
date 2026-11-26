@@ -165,4 +165,58 @@ public class TriePartitionUpdaterLegacyIndexTest extends CQLTester
     {
         return deletions.stream().map(DeletionTime::markedForDeleteAt).collect(Collectors.toList());
     }
+
+    @Test
+    public void testRandomTrieUpdates()
+    {
+        testRandomUpdates(TriePartitionUpdate.FACTORY);
+    }
+
+    /// Updates that are not trie updates are merged through [PartitionUpdateTrieView].
+    @Test
+    public void testRandomStage2Updates()
+    {
+        testRandomUpdates(TriePartitionUpdateStage2.FACTORY);
+    }
+
+    /// Applies random updates to two memtables of a table with indexes, one without and one with an index transaction,
+    /// and compares the results.
+    private void testRandomUpdates(PartitionUpdate.Factory factory)
+    {
+        createTable("CREATE TABLE %s (" + RandomPartitionUpdates.TABLE_COLUMNS + ")");
+        createIndex("CREATE INDEX ON %s(r2)");
+        createIndex("CREATE CUSTOM INDEX ON %s(r1) USING 'StorageAttachedIndex'");
+        ColumnFamilyStore cfs = getCurrentColumnFamilyStore();
+        TableMetadata metadata = cfs.metadata();
+        RandomPartitionUpdates generator = new RandomPartitionUpdates(metadata, factory, new Random(1), true);
+
+        for (int round = 0; round < 10; ++round)
+        {
+            Memtable plain = cfs.createMemtable(new AtomicReference<>(CommitLogPosition.NONE));
+            Memtable indexed = cfs.createMemtable(new AtomicReference<>(CommitLogPosition.NONE));
+            try
+            {
+                for (int i = 0; i < 100; ++i)
+                {
+                    PartitionUpdate update = generator.update();
+                    try (OpOrder.Group opGroup = Keyspace.writeOrder.start())
+                    {
+                        plain.put(update, UpdateTransaction.NO_OP, opGroup);
+                        UpdateTransaction transaction = cfs.indexManager.newUpdateTransaction(update,
+                                                                                              new CassandraWriteContext(opGroup, CommitLogPosition.NONE),
+                                                                                              FBUtilities.nowInSeconds(),
+                                                                                              indexed);
+                        assertNotSame(UpdateTransaction.NO_OP, transaction);
+                        indexed.put(update, transaction, opGroup);
+                    }
+                }
+                PartitionUpdateTrieViewMemtableTest.compare(metadata, plain, indexed, true);
+            }
+            finally
+            {
+                PartitionUpdateTrieViewMemtableTest.discard(plain);
+                PartitionUpdateTrieViewMemtableTest.discard(indexed);
+            }
+        }
+    }
 }
