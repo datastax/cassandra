@@ -367,7 +367,7 @@ public class InMemoryTrie<T> extends InMemoryBaseTrie<T, Cursor<T>, Trie<T>> imp
                     if (state.currentDepth < forcedCopyDepth)
                         forcedCopyDepth = needsForcedCopy.test(this) ? state.currentDepth : Integer.MAX_VALUE;
 
-                    S mutationContent = Cursor.content(mutationCursor, position);
+                    S mutationContent = BasicCursor.content(mutationCursor, position);
                     if (mutationContent != null)
                         mutationCoveringState = mutationContent.succedingState(Direction.FORWARD);
                     else
