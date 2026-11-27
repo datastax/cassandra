@@ -26,7 +26,9 @@ import java.util.NavigableSet;
 import java.util.concurrent.TimeUnit;
 import java.util.Queue;
 import java.util.function.Function;
+import java.util.function.UnaryOperator;
 
+import javax.annotation.Nullable;
 import javax.annotation.concurrent.NotThreadSafe;
 
 import org.slf4j.Logger;
@@ -37,6 +39,7 @@ import org.apache.cassandra.db.Clustering;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.ConsistencyLevel;
 import org.apache.cassandra.db.DecoratedKey;
+import org.apache.cassandra.db.DeletionPurger;
 import org.apache.cassandra.db.DeletionTime;
 import org.apache.cassandra.db.Keyspace;
 import org.apache.cassandra.db.ReadCommand;
@@ -48,6 +51,7 @@ import org.apache.cassandra.db.filter.DataLimits;
 import org.apache.cassandra.db.filter.RowFilter;
 import org.apache.cassandra.db.marshal.Redaction;
 import org.apache.cassandra.db.partitions.PartitionIterator;
+import org.apache.cassandra.db.partitions.PartitionIterators;
 import org.apache.cassandra.db.partitions.UnfilteredPartitionIterator;
 import org.apache.cassandra.db.partitions.UnfilteredPartitionIterators;
 import org.apache.cassandra.db.rows.EncodingStats;
@@ -61,6 +65,8 @@ import org.apache.cassandra.db.rows.UnfilteredRowIterators;
 import org.apache.cassandra.exceptions.OverloadedException;
 import org.apache.cassandra.exceptions.ReadTimeoutException;
 import org.apache.cassandra.exceptions.UnavailableException;
+import org.apache.cassandra.index.sai.utils.InMemoryPartitionIterator;
+import org.apache.cassandra.index.sai.utils.PartitionInfo;
 import org.apache.cassandra.locator.Endpoints;
 import org.apache.cassandra.locator.EndpointsForToken;
 import org.apache.cassandra.locator.Replica;
@@ -78,6 +84,7 @@ import org.apache.cassandra.service.reads.repair.PartitionIteratorMergeListener;
 import org.apache.cassandra.tracing.Tracing;
 import org.apache.cassandra.transport.Dispatcher;
 import org.apache.cassandra.utils.NoSpamLogger;
+import org.apache.cassandra.utils.Pair;
 import org.apache.cassandra.utils.btree.BTreeSet;
 
 /**
@@ -139,13 +146,19 @@ public class ReplicaFilteringProtection<E extends Endpoints<E>>
     /** Tracks the current partitions when not consuming entire partitions in {@link #queryProtectedPartitions}. */
     private RowIterator currentRowIterator = null;
 
+    /** Counts the first-phase rows that the second phase returns, if they can be counted for the query's limits. */
+    @Nullable
+    private final CompleteRows completeRows;
+
     ReplicaFilteringProtection(Keyspace keyspace,
                                ReadCommand command,
                                ConsistencyLevel consistency,
                                Dispatcher.RequestTime requestTime,
                                E sources,
                                int cachedRowsWarnThreshold,
-                               int cachedRowsFailThreshold)
+                               int cachedRowsFailThreshold,
+                               DataLimits.Counter firstPhaseCounter,
+                               UnaryOperator<PartitionIterator> rowFilter)
     {
         this.keyspace = keyspace;
         this.command = command;
@@ -166,6 +179,17 @@ public class ReplicaFilteringProtection<E extends Endpoints<E>>
         this.cachedRowsFailThreshold = cachedRowsFailThreshold;
 
         mergeListener = new QueryMergeListener();
+
+        // Only row limits can be checked with a count of rows: GROUP BY limits count groups, per-partition limits
+        // count by partition, and without a row limit the rows would be held and never counted. A filter on a static
+        // column can stop matching the rows of a partition when its static row is completed.
+        DataLimits limits = command.limits();
+        completeRows = limits.count() == DataLimits.NO_LIMIT
+                       || limits.isGroupByLimit()
+                       || limits.perPartitionCount() != DataLimits.NO_LIMIT
+                       || command.rowFilter().hasStaticExpression()
+                       ? null
+                       : new CompleteRows(firstPhaseCounter, rowFilter);
     }
 
     private UnfilteredPartitionIterator executeReadCommand(ReadCommand cmd, Replica source, ReplicaPlan.Shared<EndpointsForToken, ReplicaPlan.ForTokenRead> replicaPlan)
@@ -238,6 +262,24 @@ public class ReplicaFilteringProtection<E extends Endpoints<E>>
             if (merged.isEmpty())
                 return;
 
+            markSilentReplicas(merged, versions);
+
+            boolean complete = true;
+            for (int i = 0; i < silentRowAt.length; i++)
+            {
+                if (silentRowAt[i])
+                {
+                    builders.get(i).addToFetch(merged);
+                    complete = false;
+                }
+            }
+
+            if (complete && completeRows != null && !merged.isStatic())
+                completeRows.add(key, merged);
+        }
+
+        private void markSilentReplicas(Row merged, Row[] versions)
+        {
             Arrays.fill(silentRowAt, false);
 
             // Mark replicas silent if they provide no data for the row:
@@ -267,10 +309,6 @@ public class ReplicaFilteringProtection<E extends Endpoints<E>>
                     // column, there is nothing to fetch to complete the row anyway.)
                     silentRowAt[i] |= silentColumnAt[i] && !allSilent;
             }
-
-            for (int i = 0; i < silentRowAt.length; i++)
-                if (silentRowAt[i])
-                    builders.get(i).addToFetch(merged);
         }
 
         @Override
@@ -475,6 +513,57 @@ public class ReplicaFilteringProtection<E extends Endpoints<E>>
                 return builder.protectedPartition();
             }
         };
+    }
+
+    /**
+     * Counts the first-phase rows that no replica is silent about and that match the row filter. Nothing is fetched
+     * to complete such a row, so the second phase merges the same versions of it, and returns it. The rows are counted
+     * by the merged result counter of the first phase, which isn't applied to the first-phase rows, as they include
+     * rows that the second phase filters out, but which short read protection checks: once it is done, the replicas
+     * aren't asked for more rows, as the rows merged so far already fill the limit.
+     * <p>
+     * The rows are filtered and counted in batches, once there are enough of them to fill the rest of the limit.
+     */
+    private class CompleteRows
+    {
+        private final DataLimits.Counter counter;
+        private final UnaryOperator<PartitionIterator> rowFilter;
+        private final List<Pair<PartitionInfo, Row>> pending = new ArrayList<>();
+        private PartitionInfo currentPartition = null;
+
+        private CompleteRows(DataLimits.Counter counter, UnaryOperator<PartitionIterator> rowFilter)
+        {
+            this.counter = counter;
+            this.rowFilter = rowFilter;
+        }
+
+        private void add(DecoratedKey key, Row merged)
+        {
+            if (counter.isDone())
+                return;
+
+            // The second phase purges the merged rows before filtering them
+            Row row = merged.purge(DeletionPurger.PURGE_ALL, command.nowInSec(), command.metadata().enforceStrictLiveness());
+            if (row == null)
+                return;
+
+            if (currentPartition == null || !currentPartition.key.equals(key))
+                currentPartition = PartitionInfo.create(key, Rows.EMPTY_STATIC_ROW, command.metadata().regularAndStaticColumns());
+            pending.add(Pair.create(currentPartition, row));
+
+            if (pending.size() >= command.limits().count() - counter.rowsCounted())
+                count();
+        }
+
+        private void count()
+        {
+            try (PartitionIterator partitions = counter.applyTo(rowFilter.apply(InMemoryPartitionIterator.create(command, pending))))
+            {
+                PartitionIterators.consume(partitions);
+            }
+
+            pending.clear();
+        }
     }
 
     private class PartitionBuilder
