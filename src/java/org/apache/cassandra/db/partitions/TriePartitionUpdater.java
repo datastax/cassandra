@@ -212,7 +212,7 @@ public class TriePartitionUpdater
             else
                 return LivenessInfo.EMPTY;
         }
-        else if (content instanceof PartitionData)
+        else if (content == TrieBackedPartition.PARTITION_MARKER)
             return content;
         else
             throw new AssertionError("Unexpected content in trie " + content + " for deletion " + marker);

@@ -17,6 +17,7 @@
 package org.apache.cassandra.db.tries;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.stream.Collectors;
 
@@ -29,12 +30,13 @@ import org.apache.cassandra.utils.Hex;
 import org.apache.cassandra.utils.bytecomparable.ByteComparable;
 
 import static org.apache.cassandra.db.tries.DataPoint.fromList;
+import static org.apache.cassandra.db.tries.DataPoint.toList;
 import static org.apache.cassandra.db.tries.TrieUtil.VERSION;
 import static org.junit.Assert.assertEquals;
 import static org.quicktheories.QuickTheory.qt;
 import static org.quicktheories.generators.SourceDSL.booleans;
 
-/// Tests of the basic cursor interfaces.
+/// Tests of the basic cursor interfaces and of applying basic cursors to in-memory deletion-aware tries.
 @RunWith(Parameterized.class)
 public class BasicCursorTest extends DeletionAwareTestBase
 {
@@ -57,6 +59,233 @@ public class BasicCursorTest extends DeletionAwareTestBase
                     assertEquals(direction.toString(), deletionBranchRoots(trie, direction), deletionBranchRoots(steps));
                 }
             });
+    }
+
+    /// Applying a source that is not a trie must have the same effect as merging its content. Done with the deletion
+    /// branch of the source rooted at the root of the trie and at the longest common prefix of its deletions, and with
+    /// and without deletions at fixed points (which requires all branches to be at the root).
+    @Test
+    public void testApplyListSource()
+    {
+        qt().forAll(dataPointPairGen(), booleans().all(), booleans().all(), booleans().all())
+            .checkAssert((pair, forceCopy, deletionsAtFixedPoints, rootAtRoot) -> {
+                List<DataPoint> existing = pair.get(0);
+                List<DataPoint> update = pair.get(1);
+                InMemoryDeletionAwareTrie<LivePoint, DeletionMarker> trie = fromList(existing, forceCopy, deletionsAtFixedPoints);
+                List<DataPoint> expected = expectedMerge(existing, update);
+                var mutator = trie.mutator(DataPoint::combineLive,
+                                           DataPoint::combineDeletion,
+                                           DataPoint::deleteLive,
+                                           DataPoint::deleteLive,
+                                           deletionsAtFixedPoints,
+                                           v -> forceCopy);
+                ByteComparable root = rootAtRoot || deletionsAtFixedPoints ? ByteComparable.EMPTY : deletionsPrefix(update);
+                try
+                {
+                    mutator.apply(dir -> new ListCursor(update, root));
+                }
+                catch (TrieSpaceExhaustedException e)
+                {
+                    throw new AssertionError(e);
+                }
+                assertEquals(expected, toList(trie));
+            });
+    }
+
+    /// The order in which the transformers are called for a mutation that has deletions and live content at the same
+    /// positions, and the keys that the mutator gives them. At a position of the mutation the live content is processed
+    /// first (`existingDeleter`, `insertedDeleter`, `liveTransformer`), and the deletion after it
+    /// (`deletionTransformer`); this includes the root of the deletion branch (here the root of the trie). What an
+    /// open deletion covers is visited on the way to the mutation's next position, the existing deletions before the
+    /// existing live content.
+    @Test
+    public void testTransformerCalls() throws TrieSpaceExhaustedException
+    {
+        ByteComparable root = ByteComparable.EMPTY;
+        ByteComparable w = before(10);
+        ByteComparable x = at(20);
+        ByteComparable v = before(22);
+        ByteComparable y = at(25);
+        ByteComparable z = before(30);
+        List<DataPoint> existing = Arrays.asList(new LivePoint(root, 15),
+                                                 new DeletionMarker(w, -1, 2),
+                                                 new LivePoint(x, 5),
+                                                 new DeletionMarker(v, 2, -1),
+                                                 new LivePoint(y, 5));
+        List<DataPoint> update = Arrays.asList(new CombinedDataPoint(new LivePoint(root, 20), new DeletionMarker(root, -1, 3)),
+                                               new CombinedDataPoint(new LivePoint(x, 20), new DeletionMarker(x, 3, 10)),
+                                               new DeletionMarker(z, 10, -1));
+
+        InMemoryDeletionAwareTrie<LivePoint, DeletionMarker> trie = fromList(existing, false, true);
+        List<String> calls = new ArrayList<>();
+        InMemoryDeletionAwareTrie<LivePoint, DeletionMarker>.Mutator<LivePoint, DeletionMarker>[] mutator = new InMemoryDeletionAwareTrie.Mutator[1];
+        mutator[0] = trie.mutator((LivePoint e, LivePoint u) -> {
+                                      calls.add("liveTransformer " + key(mutator[0]));
+                                      return DataPoint.combineLive(e, u);
+                                  },
+                                  (DeletionMarker e, DeletionMarker u) -> {
+                                      calls.add("deletionTransformer " + key(mutator[0]));
+                                      // the deletion branch is at the root
+                                      assertEquals(key(mutator[0]), Hex.bytesToHex(mutator[0].getDeletionBranchKeyBytes()));
+                                      return DataPoint.combineDeletion(e, u);
+                                  },
+                                  (LivePoint e, DeletionMarker d) -> {
+                                      calls.add("existingDeleter " + key(mutator[0]));
+                                      return DataPoint.deleteLive(e, d);
+                                  },
+                                  (DeletionMarker d, LivePoint u) -> {
+                                      calls.add("insertedDeleter " + key(mutator[0]));
+                                      return DataPoint.deleteLive(d, u);
+                                  },
+                                  true,
+                                  v1 -> false);
+        mutator[0].apply(dir -> new ListCursor(update, root));
+
+        assertEquals(Arrays.asList("existingDeleter " + str(root),
+                                   "liveTransformer " + str(root),
+                                   "deletionTransformer " + str(root),
+                                   "deletionTransformer " + str(w),
+                                   "existingDeleter " + str(x),
+                                   "insertedDeleter " + str(x),
+                                   "liveTransformer " + str(x),
+                                   "deletionTransformer " + str(x),
+                                   "deletionTransformer " + str(v),
+                                   "existingDeleter " + str(y),
+                                   "deletionTransformer " + str(z)),
+                     calls);
+        assertEquals(expectedMerge(existing, update), toList(trie));
+    }
+
+    /// The result of applying the update to the existing content, taken from the merged view of the two.
+    private static List<DataPoint> expectedMerge(List<DataPoint> existing, List<DataPoint> update)
+    {
+        return toList(fromList(existing).mergeWith(fromList(update),
+                                                   LivePoint::combine,
+                                                   DeletionMarker::combine,
+                                                   DeletionMarker::applyTo,
+                                                   false));
+    }
+
+    /// The key that the mutator presents to the transformer it is calling.
+    private static String key(InMemoryBaseTrie.Mutator<?, ?, ?, ?> mutator)
+    {
+        byte[] key = mutator.getCurrentKeyBytes();
+        assertEquals(key.length, mutator.currentDepth());
+        return Hex.bytesToHex(key);
+    }
+
+    private static String str(ByteComparable position)
+    {
+        return Hex.bytesToHex(position.asByteComparableArray(VERSION));
+    }
+
+    /// Returns the longest common prefix of the deletions in the given list, or null if there are no deletions.
+    private static ByteComparable deletionsPrefix(List<DataPoint> points)
+    {
+        byte[] prefix = null;
+        for (DataPoint point : points)
+        {
+            if (point.marker() == null)
+                continue;
+            byte[] key = point.position().asByteComparableArray(VERSION);
+            prefix = prefix == null ? key : Arrays.copyOf(prefix, commonPrefixLength(prefix, key));
+        }
+        return prefix != null ? ByteComparable.preencoded(VERSION, prefix) : null;
+    }
+
+    private static int commonPrefixLength(byte[] a, byte[] b)
+    {
+        int i = 0;
+        while (i < a.length && i < b.length && a[i] == b[i])
+            ++i;
+        return i;
+    }
+
+    /// A basic deletion-aware cursor over a sorted list of data points, i.e. one that is not made from a trie. Marks
+    /// the given prefix as the root of its deletion branch.
+    static class ListCursor implements BasicDeletionAwareCursor<LivePoint, DeletionMarker>
+    {
+        final List<DataPoint> points;
+        final byte[][] keys;
+        final byte[] deletionBranchRoot;
+        /// The current position is the prefix of length `depth` of the key at `index`.
+        int index = 0;
+        int depth = 0;
+        long position;
+
+        ListCursor(List<DataPoint> points, ByteComparable deletionBranchRoot)
+        {
+            this.points = points;
+            this.keys = points.stream().map(p -> p.position().asByteComparableArray(VERSION)).toArray(byte[][]::new);
+            this.deletionBranchRoot = deletionBranchRoot != null ? deletionBranchRoot.asByteComparableArray(VERSION) : null;
+            this.position = withFlags(Cursor.rootPosition(Direction.FORWARD));
+        }
+
+        @Override
+        public long advance()
+        {
+            if (index >= keys.length)
+                return position = Cursor.exhaustedPosition(Direction.FORWARD);
+
+            if (depth < keys[index].length)
+                ++depth;
+            else if (++index < keys.length)
+                depth = commonPrefixLength(keys[index - 1], keys[index]) + 1;
+            else
+                return position = Cursor.exhaustedPosition(Direction.FORWARD);
+
+            return position = withFlags(Cursor.encode(depth, keys[index][depth - 1] & 0xFF, Direction.FORWARD));
+        }
+
+        private long withFlags(long position)
+        {
+            DataPoint point = pointAtPosition();
+            if (point != null && point.live() != null)
+                position |= Cursor.MAY_HAVE_CONTENT_BIT;
+            if (point != null && point.marker() != null)
+                position |= Cursor.MAY_HAVE_DELETION_BIT;
+            if (deletionBranchRoot != null
+                && depth == deletionBranchRoot.length
+                && (index >= keys.length || commonPrefixLength(keys[index], deletionBranchRoot) == depth))
+                position |= Cursor.MAY_HAVE_DELETION_BRANCH_BIT;
+            return position;
+        }
+
+        private DataPoint pointAtPosition()
+        {
+            return index < keys.length && depth == keys[index].length ? points.get(index) : null;
+        }
+
+        @Override
+        public long encodedPosition()
+        {
+            return position;
+        }
+
+        @Override
+        public LivePoint content()
+        {
+            DataPoint point = pointAtPosition();
+            return point != null ? point.live() : null;
+        }
+
+        @Override
+        public DeletionMarker deletion()
+        {
+            DataPoint point = pointAtPosition();
+            return point != null ? point.marker() : null;
+        }
+
+        @Override
+        public ByteComparable.Version byteComparableVersion()
+        {
+            return VERSION;
+        }
+
+        @Override
+        public void close()
+        {
+        }
     }
 
     /// Converts the steps of a walk to the data points they present.
