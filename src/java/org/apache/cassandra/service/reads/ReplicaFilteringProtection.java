@@ -21,6 +21,7 @@ package org.apache.cassandra.service.reads;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.NavigableSet;
 import java.util.concurrent.TimeUnit;
@@ -41,7 +42,6 @@ import org.apache.cassandra.db.ConsistencyLevel;
 import org.apache.cassandra.db.DecoratedKey;
 import org.apache.cassandra.db.DeletionPurger;
 import org.apache.cassandra.db.DeletionTime;
-import org.apache.cassandra.db.EmptyIterators;
 import org.apache.cassandra.db.Keyspace;
 import org.apache.cassandra.db.ReadCommand;
 import org.apache.cassandra.db.RegularAndStaticColumns;
@@ -85,7 +85,6 @@ import org.apache.cassandra.service.reads.repair.PartitionIteratorMergeListener;
 import org.apache.cassandra.tracing.Tracing;
 import org.apache.cassandra.transport.Dispatcher;
 import org.apache.cassandra.utils.NoSpamLogger;
-import org.apache.cassandra.utils.Pair;
 import org.apache.cassandra.utils.btree.BTreeSet;
 
 /**
@@ -147,7 +146,7 @@ public class ReplicaFilteringProtection<E extends Endpoints<E>>
     /** Tracks the current partitions when not consuming entire partitions in {@link #queryProtectedPartitions}. */
     private RowIterator currentRowIterator = null;
 
-    /** Counts the first-phase rows that the second phase returns, if they can be counted for the query's limits. */
+    /** Counts the first-phase rows that the second phase returns, unless the query has no limits. */
     @Nullable
     private final CompleteRows completeRows;
 
@@ -187,20 +186,7 @@ public class ReplicaFilteringProtection<E extends Endpoints<E>>
 
         mergeListener = new QueryMergeListener();
 
-        // Without a row or group limit (no limit, or only a limit in bytes), the rows would be held and never counted.
-        // GROUP BY limits count groups, which a per-partition group limit would need counted by partition, and queries
-        // with both a row limit and a per-partition limit aren't counted either. A filter on a static column can stop
-        // matching the rows of a partition when its static row is completed.
-        DataLimits limits = command.limits();
-        boolean hasRowLimit = limits.count() != DataLimits.NO_LIMIT;
-        boolean hasPerPartitionLimit = limits.perPartitionCount() != DataLimits.NO_LIMIT;
-        boolean countable = limits.isGroupByLimit()
-                            ? hasRowLimit && !hasPerPartitionLimit
-                            : hasRowLimit != hasPerPartitionLimit;
-        completeRows = !countable
-                       || command.rowFilter().hasStaticExpression()
-                       ? null
-                       : new CompleteRows(firstPhaseCounter, preCountFilter, hasPerPartitionLimit);
+        completeRows = command.limits().isUnlimited() ? null : new CompleteRows(firstPhaseCounter, preCountFilter);
     }
 
     private UnfilteredPartitionIterator executeReadCommand(ReadCommand cmd, Replica source, ReplicaPlan.Shared<EndpointsForToken, ReplicaPlan.ForTokenRead> replicaPlan)
@@ -285,8 +271,13 @@ public class ReplicaFilteringProtection<E extends Endpoints<E>>
                 }
             }
 
-            if (complete && completeRows != null && !merged.isStatic())
-                completeRows.add(key, merged);
+            if (completeRows != null)
+            {
+                if (merged.isStatic())
+                    completeRows.setStaticRow(complete ? merged : null);
+                else
+                    completeRows.add(merged, complete);
+            }
         }
 
         private void markSilentReplicas(Row merged, Row[] versions)
@@ -377,9 +368,8 @@ public class ReplicaFilteringProtection<E extends Endpoints<E>>
             if (currentListener == null || !currentListener.key.equals(partitionKey))
             {
                 currentListener = new PartitionMergeListerner(partitionKey, versions);
-
                 if (completeRows != null)
-                    completeRows.onPartition(partitionKey);
+                    completeRows.startPartition(partitionKey);
             }
 
             return currentListener;
@@ -534,14 +524,11 @@ public class ReplicaFilteringProtection<E extends Endpoints<E>>
     /**
      * Counts, in the first phase's merged result counter, the rows that no replica is silent about and that match the
      * row filter: the second phase returns them as they are, so short read protection stops asking for more rows once
-     * they fill the limit. The rows are filtered and counted in batches big enough to fill the rest of the limit, or
-     * one at a time for GROUP BY.
-     * <p>
-     * With a row limit, the rows are filtered and counted in batches, once there are enough of them to fill the rest of
-     * the limit. With a per-partition limit, the counter is reset when a new partition starts, and the rows of the
-     * partition are filtered and counted in batches of the size of the limit. The batches of a partition are counted
-     * independently, so the counter only reports the partition as done if a single batch fills the limit. That
-     * undercounts when the filter discards some rows, which is safe because it only leads to more short read protection.
+     * they fill the limits. The rows are counted one at a time as they come, after the start of their merged partition,
+     * for every kind of limit, and so is the static row of a partition without merged rows, when the next partition
+     * starts. Each row is filtered with the merged static row of its partition, as the second phase filters it. The
+     * rows of a partition whose static row some replica is silent about aren't counted, as the static row that the
+     * second phase completes can stop matching the filter.
      * <p>
      * A GROUP BY counter closes a group when the next one starts and expects each partition once, so it is given the
      * start of each merged partition and each row as they come. A group whose last row is the last row of a replica's
@@ -552,88 +539,96 @@ public class ReplicaFilteringProtection<E extends Endpoints<E>>
     {
         private final DataLimits.Counter counter;
         private final UnaryOperator<PartitionIterator> preCountFilter;
-        private final boolean perPartition;
-        private final boolean groupBy;
-        // whether the coordinator filter filters rows (see DataResolver#preCountFilterForReplicaFilteringProtection)
-        private final boolean filtersRows;
-        private final List<Pair<PartitionInfo, Row>> pending = new ArrayList<>();
-        private PartitionInfo currentPartition = null;
 
-        private CompleteRows(DataLimits.Counter counter, UnaryOperator<PartitionIterator> preCountFilter, boolean perPartition)
+        private DecoratedKey partitionKey;
+        // the merged static row of the partition, or null if some replica is silent about it
+        private Row staticRow;
+        // whether the second phase can return rows of the partition, instead of its static row alone
+        private boolean mayHaveRows;
+        // whether the second phase can return rows of the partition that aren't counted, which, with a per-partition
+        // limit, take the place of the rows after them
+        private boolean mayHaveUncountedRows;
+
+        private CompleteRows(DataLimits.Counter counter, UnaryOperator<PartitionIterator> preCountFilter)
         {
             this.counter = counter;
             this.preCountFilter = preCountFilter;
-            this.perPartition = perPartition;
-            this.groupBy = command.limits().isGroupByLimit();
-            this.filtersRows = command.rowFilter().hasNonKeyExpression();
+        }
+
+        private void startPartition(DecoratedKey key)
+        {
+            // the second phase returns a partition without rows for its static row if the filter keeps it
+            if (partitionKey != null && staticRow != null && !staticRow.isEmpty() && !mayHaveRows && !counter.isDone() && isKept(null))
+                counter.countStaticRow(staticRow);
+
+            partitionKey = key;
+            staticRow = Rows.EMPTY_STATIC_ROW;
+            mayHaveRows = false;
+            mayHaveUncountedRows = false;
+            if (!counter.isDone())
+                counter.countPartitionStart(key);
         }
 
         /**
-         * Starts a merged partition. A GROUP BY counter closes the open group with the start of the next partition.
-         * A per-partition counter is reset, so it doesn't report the partition as done because of the rows of the
-         * previous one.
+         * @param merged the merged static row, or {@code null} if some replica is silent about it
          */
-        private void onPartition(DecoratedKey key)
+        private void setStaticRow(@Nullable Row merged)
         {
-            if (groupBy)
+            if (merged == null)
             {
-                if (!counter.isDone())
-                    counter.countPartitionStart(key);
+                staticRow = null;
                 return;
             }
+            Row row = purge(merged);
+            staticRow = row == null ? Rows.EMPTY_STATIC_ROW : row;
+        }
 
-            if (!perPartition)
+        /**
+         * @param complete whether no replica is silent about the row
+         */
+        private void add(Row merged, boolean complete)
+        {
+            mayHaveRows = true;
+            mayHaveUncountedRows |= !complete;
+            // an iteration with the counter applied doesn't go past the rows that fill the limits of the partition
+            if (!complete || staticRow == null || counter.isDoneForPartition()
+                || (mayHaveUncountedRows && command.limits().perPartitionCount() != DataLimits.NO_LIMIT))
                 return;
 
-            // Drop the rows of the previous partition that didn't fill a batch, they can't help to fill this one
-            pending.clear();
+            Row row = purge(merged);
+            if (row != null && isKept(row))
+                counter.countRow(row);
+        }
 
-            try (RowIterator partition = counter.applyTo(EmptyIterators.row(command.metadata(), key, command.isReversed())))
+        // The second phase purges the merged rows before filtering them
+        private Row purge(Row merged)
+        {
+            return merged.purge(DeletionPurger.PURGE_ALL, command.nowInSec(), command.metadata().enforceStrictLiveness());
+        }
+
+        /**
+         * Whether the row filter of the second phase keeps the given row of the partition, or the partition without
+         * rows if the row is {@code null}.
+         */
+        private boolean isKept(@Nullable Row row)
+        {
+            try (PartitionIterator partitions = preCountFilter.apply(PartitionIterators.singletonIterator(partition(row))))
             {
-                while (partition.hasNext())
-                    partition.next();
+                if (!partitions.hasNext())
+                    return false;
+
+                try (RowIterator partition = partitions.next())
+                {
+                    return partition != null && (row == null || partition.hasNext());
+                }
             }
         }
 
-        private void add(DecoratedKey key, Row merged)
+        private RowIterator partition(@Nullable Row row)
         {
-            // Done for the partition also covers done for the query. Counting more rows of a partition that is already
-            // done would reset its count, as every batch is counted as a new partition.
-            if (counter.isDoneForPartition())
-                return;
-
-            // Deleted rows don't count towards the query limit
-            Row row = merged.purge(DeletionPurger.PURGE_ALL, command.nowInSec(), command.metadata().enforceStrictLiveness());
-            if (row == null)
-                return;
-
-            if (groupBy)
-            {
-                // The filter has no static expression, so this is what the coordinator filter does with the row
-                if (!filtersRows || command.rowFilter().root().isSatisfiedBy(command.metadata(), key, row, command.nowInSec()))
-                    counter.countRow(row);
-                return;
-            }
-
-            if (currentPartition == null || !currentPartition.key.equals(key))
-                currentPartition = PartitionInfo.create(key, Rows.EMPTY_STATIC_ROW, command.metadata().regularAndStaticColumns());
-            pending.add(Pair.create(currentPartition, row));
-
-            int batchSize = perPartition
-                            ? command.limits().perPartitionCount()
-                            : command.limits().count() - counter.rowsCounted();
-            if (pending.size() >= batchSize)
-                count();
-        }
-
-        private void count()
-        {
-            try (PartitionIterator partitions = counter.applyTo(preCountFilter.apply(InMemoryPartitionIterator.create(command, pending))))
-            {
-                PartitionIterators.consume(partitions);
-            }
-
-            pending.clear();
+            PartitionInfo partitionInfo = PartitionInfo.create(partitionKey, staticRow, command.metadata().regularAndStaticColumns());
+            List<Row> partitionRows = row == null ? Collections.emptyList() : Collections.singletonList(row);
+            return new InMemoryPartitionIterator.InMemoryRowIterator(command, partitionInfo, partitionRows);
         }
     }
 

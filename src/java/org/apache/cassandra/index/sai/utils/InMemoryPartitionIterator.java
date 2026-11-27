@@ -91,7 +91,7 @@ public class InMemoryPartitionIterator implements PartitionIterator
     }
 
 
-    private static class InMemoryRowIterator implements RowIterator
+    public static class InMemoryRowIterator implements RowIterator
     {
         private final ReadCommand command;
         private final PartitionInfo partitionInfo;

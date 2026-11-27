@@ -26,6 +26,8 @@ import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
+import org.apache.cassandra.db.ColumnFamilyStore;
+import org.apache.cassandra.db.Keyspace;
 import org.apache.cassandra.distributed.Cluster;
 import org.apache.cassandra.distributed.api.Feature;
 import org.apache.cassandra.distributed.api.IInstance;
@@ -125,6 +127,17 @@ public class SAIUtil
             await().atMost(INDEX_BUILD_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                    .untilAsserted(() -> assertIndexesQueryable(cluster, keyspace, indexes, node));
         }
+    }
+
+    /**
+     * Returns whether the index is queryable on the node, as its {@link SecondaryIndexManager} sees it.
+     */
+    public static boolean isIndexQueryable(IInvokableInstance node, String keyspace, String table, String index)
+    {
+        return node.callOnInstance(() -> {
+            ColumnFamilyStore cfs = Keyspace.open(keyspace).getColumnFamilyStore(table);
+            return cfs.indexManager.isIndexQueryable(cfs.indexManager.getIndexByName(index));
+        });
     }
 
     private static void assertGossipEnabled(Cluster cluster)
