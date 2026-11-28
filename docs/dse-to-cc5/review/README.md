@@ -207,14 +207,18 @@ from the code of each patch. They are the first thing to confirm or refute; the 
   timeout raised a null pointer exception and left it open. The handshake `Initiate` message compares the requested
   version in `equals`. A new MBean attribute lists DSE peers (empty without the mode), and `nodetool compatstatus`
   prints one more line for it.
-* **P15.** The guarded operations (decommission, move, rebuild, repair, removenode and its force, assassinate,
-  bootstrap resume, `nodetool join` before the bootstrap completes, upgradesstables, recompress_sstables, refresh,
-  import, resetlocalschema, and a switch of `paxos_variant` to a v2 variant) call an upgrade-in-progress test that is
-  also true without the mode when a peer is recorded at a pre-4.0 or DSE messaging version; the same test refuses a
+* **P15.** The guarded operations (decommission, move, rebuild, repair, removenode and its force, assassinate, bootstrap
+  resume, `nodetool join` before the bootstrap completes, upgradesstables, recompress_sstables, refresh, import,
+  resetlocalschema, and a switch of `paxos_variant` to a v2 variant) call an upgrade-in-progress test that is also true
+  without the mode when a peer is recorded at a messaging version of 11 or less, or 256 or more; the same test refuses a
   bootstrap or a replacement at startup. The join refusal of the shadow round and a new startup check (which does
   nothing unless its property is set) run in every mode. Every DDL evaluates the schema-freeze test; the wrapper that
-  can refuse it applies only in `DSE_6` without `allow_ddl`. Whether a cluster without DSE can ever record such a peer
-  version is the open question of that brief.
+  can refuse it applies only in `DSE_6` without `allow_ddl`. On a supported cluster without DSE the test stays false:
+  nodes of this software gossip version 110 (12 in the mode), HCD 1.x nodes gossip 100 to 102, a handshake records 12 to
+  255, and a peer this node has neither gossiped with nor connected to has no entry. The one exception is a node of
+  either line started with the deprecated `ds.current_messaging_version` property at 10 or 11. The test is ungated on
+  purpose: a node without the mode that gossips with upgraded nodes learns the DSE `NET_VERSION` of the DSE nodes still
+  in the cluster and stays guarded; a new node is checked separately against the gossip states of its shadow round.
 * **P19.** A batch is kept and skipped until the next start, instead of ending the replay cycle, when its mutations
   fail to decode with a runtime error or an assertion, or when its version is missing, is not 4 bytes or is an unknown
   value of the DSE range. A batch stored below version 4.0 that fails with an I/O error is kept instead of dropped; an
@@ -250,10 +254,18 @@ Where a behaviour of DSE itself matters (what DSE reads after a rollback, what a
 repository cannot prove it. Those points are marked "not established" in the briefs and rest on upgrade runs against
 real DSE clusters, which are outside this repository.
 
-**The mixed-cluster tests are not in a CI pipeline.** P13 moves every mixed-cluster test class out of the regular
-in-JVM test split into a new build target, and that target is not referenced by `.jenkins/Jenkinsfile`. The
-`ds/Jenkinsfile` delegates to an external pipeline library, so whether the pull request gate runs these tests cannot
-be established from this repository. Without the HCD 1.2 jar the tests skip.
+**The mixed-cluster tests are in no CI pipeline of this repository.** P13 takes every class declared `public class …
+extends DseDialectTestBase` out of the regular in-JVM test split, by a source match in `.build/run-tests.sh`, and runs
+them only under a new test type, `jvm-dtest-dse`. No Jenkinsfile, CircleCI configuration or workflow of the repository
+calls that type, and nothing in the build files builds the HCD 1.2 jar the tests need
+(`test/bin/build-hcd12-dtest-jar.sh` is run by hand); without the jar the `jvm-dtest-dse` target fails at once, and a
+run of one class by hand (`test-jvm-dtest-some`, an IDE) skips it. That is 9 classes at P13, 14 on the preview branch
+and 21 with P21. The DSE tests that need no HCD 1.2 node stay in the regular targets. The `ds/Jenkinsfile` delegates to
+an external pipeline library, so what the pull request gate runs cannot be read from this repository; someone with
+access to it should check whether a `jvm-dtest` stage exists and whether these classes are run, skipped or absent.
+Wiring them takes three steps, modelled on the upgrade tests: build the jar in the `jvm-dtest-dse` case of
+`.build/run-tests.sh`, add the type to `.jenkins/Jenkinsfile`, and add the stage to the external library (the jar needs
+a JDK 11 and access to the `hcd-1.2.3` branch; the type supports no splits).
 
 **Earlier decisions that the series reverses on purpose.** Each is stated by its patch; the reviewer should confirm
 the reason still holds:
@@ -283,8 +295,12 @@ segments DSE 5.1 cannot read (P29). Moving forward, the grants index must be reb
 must also appear.
 
 **Patches to read together.** P14 with P15; P31, P32 and P33; P12 and P18 (siblings on P11 that both edit
-`DseHandshakeTest`). One question spans P10 and P11: P10's refusal of verbs a DSE peer does not know reads the peer's
-version through a call that caps it at the current version, while P11 reads the raw value.
+`DseHandshakeTest`). One point spans P10, P11 and P12: P10's refusal of verbs a DSE peer does not know reads the peer's
+version through a call that caps it at the current version, so it would miss a peer stored at DSE's own version (256 or
+more). It does not, as the series stands: from P12 every writer stores a DSE peer at 10 or 11 (gossip, both directions
+of the handshake, the seeding from a stored DSE 6 release), and for a peer not yet seen the refusal at serialization
+time, on the connection negotiated at 11, stops the message before any byte is written. The check relies on P12's
+mapping, which `DseGossipTest` pins.
 
 **Group K, P39.** Documentation only, Tier 3: six operator documents and no code, test or build change. The check
 that matters is not in the diff: every rollback consequence and every refusal text the other briefs list should be

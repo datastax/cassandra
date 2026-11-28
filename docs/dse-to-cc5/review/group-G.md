@@ -97,8 +97,9 @@ DseDialectTestBase` are removed from the `jvm-dtest` split and run only by the n
   dialect; DSE-peer-specific behaviour; hints from an old node to an upgraded one.
 
 **Suggested reviewer questions**
-* Is `jvm-dtest-dse` going to be added to a CI pipeline (and the HCD 1.2 jar built there)? Until then, the mixed-mode
-  tests of the whole series run nowhere in CI.
+* Is `jvm-dtest-dse` going to be added to a CI pipeline (and the HCD 1.2 jar built there)? Until then, no pipeline of
+  this repository runs the mixed-mode tests of the whole series; whether the external pipeline library does is not
+  established.
 * Given that the upgraded node never classifies HCD 1.2 as a DSE peer, which DSE-only behaviours of the series
   (refused verbs to DSE peers, gossip translation, schema-version handling) are covered only by unit tests against
   captured bytes, and is that list written down?
