@@ -162,10 +162,14 @@ line and the `PrepareMessage` refusal apply only in `DSE_6`. Always-on changes f
 
 **Where to look**
 * `src/java/org/apache/cassandra/service/DseUpgradeGuards.java` — `upgradeInProgress` / `pre40Peers`. This is the gate
-  of every always-on guard. Question: can a peer ever be recorded in `versions` at a value 11 or less, or 256 or more,
-  without the mode on a cluster that never ran DSE? `StorageService` records the gossiped `NET_VERSION` as is without
-  the mode, and the codebase still has a `VERSION_30` "DSE <-> CC migration" path (`DataLimits`,
-  `DseCompat.isPre40Layout` javadoc). If so, topology operations on such a cluster are refused.
+  of every always-on guard: without the mode it is true when a peer is recorded in `versions` at 11 or less, or 256 or
+  more. On a supported cluster that never ran DSE no such value is recorded: nodes of this software gossip 110 (12 in
+  the mode), HCD 1.x nodes gossip 100 to 102, the seeding from a stored DSE 6 release runs only in the mode, a peer
+  known only from a handshake is recorded at 12 to 255, and a peer this node has neither gossiped with nor connected to
+  has no entry. The `VERSION_30` "DSE <-> CC migration" branch of `DataLimits` is a payload layout and records nothing.
+  The exception is a node of either line started with the deprecated `ds.current_messaging_version` property at 10 or
+  11, learnt through gossip. Question: confirm the ungated form is wanted (the class javadoc: a node without the mode
+  learns DSE's `NET_VERSION` through gossip; a new node is checked by its shadow round).
 * `src/java/org/apache/cassandra/service/StorageService.java` — `prepareToJoin`, `prepareForReplacement`,
   `checkForEndpointCollision`, `joinRing`. These are the startup refusals. A former DSE node must have bootstrap state
   `COMPLETED` (imported by P04, #2739). Check that no legitimate restart of an upgraded node reaches
@@ -281,9 +285,11 @@ line and the `PrepareMessage` refusal apply only in `DSE_6`. Always-on changes f
   * Freeze bypass through non-`AlterSchemaStatement` schema paths.
 
 **Suggested reviewer questions**
-* Is there any deployment of this fork (for example the DSE-to-CNDB migration that still uses `VERSION_30`) where a
-  `NONE` node records a peer below 4.0? If so, the "inert outside DSE" claim of `upgradeInProgress` fails, and a
-  `NONE`-mode opt-out is needed.
+* Does any deployment of this fork start nodes with `ds.current_messaging_version` at 10 or 11? That is the only way
+  found for a `NONE` node on a cluster without DSE to record a peer below 4.0 and make `upgradeInProgress` true. The
+  unit test `Dse6UpgradeGuardsTest.upgradeIsInProgressWithTheModeOrADsePeer` asserts 110 as inert without the mode, and
+  12 only through `pre40Peers()` in the mode; adding 13, 100, 101, 102, 168 and 255, and 11 and 256 as the first counted
+  values, would pin the threshold.
 * Does `EndpointState.getUpdateTimestamp` reliably measure "nothing heard" for a node this node cannot reach but others
   can? What happens to the silence after the observing node restarts?
 * Should `FrozenSchemaStatement` be rejected up front for statements whose `apply` has side effects (guardrail

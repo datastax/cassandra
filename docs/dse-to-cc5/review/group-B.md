@@ -66,10 +66,10 @@ reach without the mode. Always-on changes for a cluster that never had DSE:
   again at the current version and serialized at the peer's version. The single-entry cache is `volatile`. Are the
   table and column filter captured at build time the right ones if the schema changes in between?
 * `src/java/org/apache/cassandra/net/MessagingService.java` — `doSend` / `refuseForPre40Peer`, and
-  `OutboundConnection.onFailedSerialize` / `onRefusedForPre40Peer`: the refusal tests `versions.get(to) <
-  VERSION_40`. `EndpointMessagingVersions.get` returns `min(raw, current_version)`, so a peer stored at a raw DSE
-  version (256 or more, from gossip `NET_VERSION`) reads as current. Is the serialization-time fallback in
-  `OutboundConnection` the intended path for such peers?
+  `OutboundConnection.onFailedSerialize` / `onRefusedForPre40Peer`: the refusal tests `versions.get(to) < VERSION_40`.
+  `EndpointMessagingVersions.get` returns `min(raw, current_version)`, so a peer stored at a raw DSE version (256 or
+  more, from gossip `NET_VERSION`) reads as current. From P12 no writer stores such a value in the mode, and the
+  serialization-time refusal covers a peer not yet seen; see the first suggested question.
 * `src/java/org/apache/cassandra/service/DseReadGuard.java` — `unsupportedReadFeature`, called from
   `StorageProxy.readRegular` and `getRangeSlice`: is the list of DS-only features complete (operators above LIKE,
   kinds from 100, map entry with a non-EQ operator, OR, nested groups, index hints, optimizer options, user
@@ -162,8 +162,10 @@ reach without the mode. Always-on changes for a cluster that never had DSE:
 
 **Suggested reviewer questions**
 * `EndpointMessagingVersions.get` caps a raw DSE version (1024) at `current_version`, so
-  `MessagingService.doSend` sees such a peer as 4.0+. Should the pre-queue refusal use `getRaw` mapped by
-  `DseCompat.messagingVersionFromGossip`, or is the serialization-time fallback deliberate?
+  `MessagingService.doSend` would see a peer stored at that value as 4.0+. At P10 and P11 gossip can store it; from
+  P12 every writer stores 10 or 11, and the serialization-time refusal on the connection covers the rest without
+  writing a byte. Should the pre-queue refusal still use `getRaw` mapped by `DseCompat.messagingVersionFromGossip`,
+  so that it does not depend on P12?
 * With a DSE response verb being REQUEST_RSP or INTERNAL_RSP, what do `latencySubscribers.maybeAdd(cb,
   message.verb(), ...)`, replica sensors and any verb-keyed metrics record? Is that acceptable for the upgrade window?
 * Is dropping NEEDS_RECONCILIATION towards DSE replicas (no CASSANDRA-19018 protection for SAI intersections above
