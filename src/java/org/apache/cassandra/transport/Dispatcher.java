@@ -414,70 +414,70 @@ public class Dispatcher implements CQLMessageHandler.MessageConsumer<Message.Req
 
     Future<Message.Response> processRequest(ServerConnection connection, Message.Request request, Overload backpressure, RequestTime requestTime)
     {
-        long queueTime = requestTime.timeSpentInQueueNanos();
-
-        // If we have already crossed the max timeout for all possible RPCs, we time out the query immediately.
-        // We do not differentiate between query types here, since if we got into a situation when, say, we have a PREPARE
-        // query that is stuck behind the EXECUTE query, we would rather time it out and catch up with a backlog, expecting
-        // that the bursts are going to be short-lived.
-        ClientMetrics.instance.queueTime(queueTime, TimeUnit.NANOSECONDS);
-        if (queueTime > DatabaseDescriptor.getNativeTransportTimeout(TimeUnit.NANOSECONDS))
-        {
-            ClientMetrics.instance.markTimedOutBeforeProcessing();
-            return ImmediateFuture.success(ErrorMessage.fromException(new OverloadedException("Query timed out before it could start")));
-        }
-
-        if (connection.getVersion().isGreaterOrEqualTo(ProtocolVersion.V4))
-            ClientWarn.instance.captureWarnings();
-
-        // even if ClientWarn is disabled, still setup CoordinatorTrackWarnings, as this will populate metrics and
-        // emit logs on the server; the warnings will just be ignored and not sent to the client
-        if (request.isTrackable())
-            CoordinatorWarnings.init();
-
-        switch (backpressure)
-        {
-            case NONE:
-                break;
-            case REQUESTS:
-            {
-                String message = String.format("Request breached global limit of %d requests/second and triggered backpressure.",
-                                               ClientResourceLimits.getNativeTransportMaxRequestsPerSecond());
-
-                NoSpamLogger.log(logger, NoSpamLogger.Level.INFO, 1, TimeUnit.MINUTES, message);
-                ClientWarn.instance.warn(message);
-                break;
-            }
-            case BYTES_IN_FLIGHT:
-            {
-                String message = String.format("Request breached limit(s) on bytes in flight (Endpoint: %d, Global: %d) and triggered backpressure.",
-                                               ClientResourceLimits.getEndpointLimit(), ClientResourceLimits.getGlobalLimit());
-
-                NoSpamLogger.log(logger, NoSpamLogger.Level.INFO, 1, TimeUnit.MINUTES, message);
-                ClientWarn.instance.warn(message);
-                break;
-            }
-            case QUEUE_TIME:
-            {
-                String message = String.format("Request has spent over %s time of the maximum timeout %dms in the queue",
-                                               DatabaseDescriptor.getNativeTransportQueueMaxItemAgeThreshold(),
-                                               DatabaseDescriptor.getNativeTransportTimeout(TimeUnit.MILLISECONDS));
-
-                NoSpamLogger.log(logger, NoSpamLogger.Level.INFO, 1, TimeUnit.MINUTES, message);
-                ClientWarn.instance.warn(message);
-                break;
-            }
-        }
-
-        QueryState qstate = connection.validateNewMessage(request.type, connection.getVersion());
-
-        if (logger.isTraceEnabled())
-            Message.logger.trace("Received: {}, v={}", request.toString(Redaction.REDACT), connection.getVersion());
-
-        connection.requests.inc();
-        ExecutorLocals executorLocals = ExecutorLocals.current();
         try
         {
+            long queueTime = requestTime.timeSpentInQueueNanos();
+
+            // If we have already crossed the max timeout for all possible RPCs, we time out the query immediately.
+            // We do not differentiate between query types here, since if we got into a situation when, say, we have a PREPARE
+            // query that is stuck behind the EXECUTE query, we would rather time it out and catch up with a backlog, expecting
+            // that the bursts are going to be short-lived.
+            ClientMetrics.instance.queueTime(queueTime, TimeUnit.NANOSECONDS);
+            if (queueTime > DatabaseDescriptor.getNativeTransportTimeout(TimeUnit.NANOSECONDS))
+            {
+                ClientMetrics.instance.markTimedOutBeforeProcessing();
+                return ImmediateFuture.success(ErrorMessage.fromException(new OverloadedException("Query timed out before it could start")));
+            }
+
+            if (connection.getVersion().isGreaterOrEqualTo(ProtocolVersion.V4))
+                ClientWarn.instance.captureWarnings();
+
+            // even if ClientWarn is disabled, still setup CoordinatorTrackWarnings, as this will populate metrics and
+            // emit logs on the server; the warnings will just be ignored and not sent to the client
+            if (request.isTrackable())
+                CoordinatorWarnings.init();
+
+            switch (backpressure)
+            {
+                case NONE:
+                    break;
+                case REQUESTS:
+                {
+                    String message = String.format("Request breached global limit of %d requests/second and triggered backpressure.",
+                                                   ClientResourceLimits.getNativeTransportMaxRequestsPerSecond());
+
+                    NoSpamLogger.log(logger, NoSpamLogger.Level.INFO, 1, TimeUnit.MINUTES, message);
+                    ClientWarn.instance.warn(message);
+                    break;
+                }
+                case BYTES_IN_FLIGHT:
+                {
+                    String message = String.format("Request breached limit(s) on bytes in flight (Endpoint: %d, Global: %d) and triggered backpressure.",
+                                                   ClientResourceLimits.getEndpointLimit(), ClientResourceLimits.getGlobalLimit());
+
+                    NoSpamLogger.log(logger, NoSpamLogger.Level.INFO, 1, TimeUnit.MINUTES, message);
+                    ClientWarn.instance.warn(message);
+                    break;
+                }
+                case QUEUE_TIME:
+                {
+                    String message = String.format("Request has spent over %s time of the maximum timeout %dms in the queue",
+                                                   DatabaseDescriptor.getNativeTransportQueueMaxItemAgeThreshold(),
+                                                   DatabaseDescriptor.getNativeTransportTimeout(TimeUnit.MILLISECONDS));
+
+                    NoSpamLogger.log(logger, NoSpamLogger.Level.INFO, 1, TimeUnit.MINUTES, message);
+                    ClientWarn.instance.warn(message);
+                    break;
+                }
+            }
+
+            QueryState qstate = connection.validateNewMessage(request.type, connection.getVersion());
+
+            if (logger.isTraceEnabled())
+                Message.logger.trace("Received: {}, v={}", request.toString(Redaction.REDACT), connection.getVersion());
+
+            connection.requests.inc();
+            ExecutorLocals executorLocals = ExecutorLocals.current();
             return request.execute(qstate, requestTime).addCallback((result, ignored) -> {
                 // If the request was executed on a different Stage, we need to restore the ExecutorLocals
                 // on the current thread. See CNDB-13432 and CNDB-10759.
@@ -511,36 +511,44 @@ public class Dispatcher implements CQLMessageHandler.MessageConsumer<Message.Req
 
     static Future<Message.Response> processInit(ServerConnection connection, StartupMessage request)
     {
-        Dispatcher.RequestTime requestTime = Dispatcher.RequestTime.forImmediateExecution();
-        if (connection.getVersion().isGreaterOrEqualTo(ProtocolVersion.V4))
-            ClientWarn.instance.captureWarnings();
+        try
+        {
+            Dispatcher.RequestTime requestTime = Dispatcher.RequestTime.forImmediateExecution();
+            if (connection.getVersion().isGreaterOrEqualTo(ProtocolVersion.V4))
+                ClientWarn.instance.captureWarnings();
 
-        QueryState qstate = connection.validateNewMessage(request.type, connection.getVersion());
+            QueryState qstate = connection.validateNewMessage(request.type, connection.getVersion());
 
-        if (logger.isTraceEnabled())
-            Message.logger.trace("Received: {}, v={}", request.toString(Redaction.REDACT), connection.getVersion());
+            if (logger.isTraceEnabled())
+                Message.logger.trace("Received: {}, v={}", request.toString(Redaction.REDACT), connection.getVersion());
 
-        connection.requests.inc();
+            connection.requests.inc();
 
-        // Capture ExecutorLocals containing thread-local state (TraceState, ClientWarn, RequestSensors,
-        // OperationContext) before async execution and restore in the callback, which may be on a different thread.
-        ExecutorLocals executorLocals = ExecutorLocals.current();
-        return request.execute(qstate, requestTime).addCallback((result, ignored) -> {
-            try (Closeable close = executorLocals.get())
-            {
-                if (result != null)
+            // Capture ExecutorLocals containing thread-local state (TraceState, ClientWarn, RequestSensors,
+            // OperationContext) before async execution and restore in the callback, which may be on a different thread.
+            ExecutorLocals executorLocals = ExecutorLocals.current();
+            return request.execute(qstate, requestTime).addCallback((result, ignored) -> {
+                try (Closeable close = executorLocals.get())
                 {
-                    result.setStreamId(request.getStreamId());
-                    result.setWarnings(ClientWarn.instance.getWarnings());
-                    result.attach(connection);
-                    connection.applyStateTransition(request.type, result.type);
+                    if (result != null)
+                    {
+                        result.setStreamId(request.getStreamId());
+                        result.setWarnings(ClientWarn.instance.getWarnings());
+                        result.attach(connection);
+                        connection.applyStateTransition(request.type, result.type);
+                    }
                 }
-            }
-            finally
-            {
-                ClientWarn.instance.resetWarnings();
-            }
-        });
+                finally
+                {
+                    ClientWarn.instance.resetWarnings();
+                }
+            });
+        }
+        catch (Throwable t)
+        {
+            ClientWarn.instance.resetWarnings();
+            return ImmediateFuture.failure(t);
+        }
     }
 
     private void flush(FlushItem<?> item)
