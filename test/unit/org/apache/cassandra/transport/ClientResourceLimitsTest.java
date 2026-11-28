@@ -20,6 +20,7 @@ package org.apache.cassandra.transport;
 
 import java.io.IOException;
 import java.net.InetAddress;
+import java.util.Collections;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.TimeUnit;
@@ -35,13 +36,16 @@ import org.junit.*;
 import io.netty.buffer.ByteBufAllocatorMetric;
 import io.netty.buffer.ByteBufAllocatorMetricProvider;
 import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.cql3.QueryProcessor;
 import org.apache.cassandra.db.marshal.Int32Type;
 import org.apache.cassandra.db.marshal.UTF8Type;
 import org.apache.cassandra.db.virtual.*;
 import org.apache.cassandra.exceptions.OverloadedException;
 import org.apache.cassandra.net.ResourceLimits;
 import org.apache.cassandra.schema.TableMetadata;
+import org.apache.cassandra.transport.messages.ErrorMessage;
 import org.apache.cassandra.transport.messages.QueryMessage;
+import org.apache.cassandra.transport.messages.StartupMessage;
 import org.apache.cassandra.utils.FBUtilities;
 import org.awaitility.Awaitility;
 
@@ -387,6 +391,74 @@ public class ClientResourceLimitsTest extends NativeProtocolLimitsTestBase
     private QueryMessage queryMessage()
     {
         return queryMessage(LOW_LIMIT * 2 / 3);
+    }
+
+    @Test
+    public void testStartupOnReadyConnectionV4() throws IOException
+    {
+        testStartupOnReadyConnection(ProtocolVersion.V4);
+    }
+
+    @Test
+    public void testStartupOnReadyConnectionV5() throws IOException
+    {
+        testStartupOnReadyConnection(ProtocolVersion.V5);
+    }
+
+    private void testStartupOnReadyConnection(ProtocolVersion version) throws IOException
+    {
+        try (SimpleClient client = SimpleClient.builder(nativeAddr.getHostAddress(), nativePort)
+                                               .protocolVersion(version)
+                                               .useBeta()
+                                               .build()
+                                               .connect(false))
+        {
+            try
+            {
+                client.execute(new StartupMessage(Collections.singletonMap(StartupMessage.CQL_VERSION, QueryProcessor.CQL_VERSION.toString())));
+                fail();
+            }
+            catch (RuntimeException e)
+            {
+                assertTrue(e.getCause() instanceof ProtocolException);
+            }
+        }
+        Awaitility.await()
+                  .atMost(10, TimeUnit.SECONDS)
+                  .untilAsserted(() -> assertEquals(0, ClientResourceLimits.getCurrentGlobalUsage()));
+    }
+
+    @Test
+    public void testRefusedStartupV4() throws IOException
+    {
+        testRefusedStartup(ProtocolVersion.V4);
+    }
+
+    @Test
+    public void testRefusedStartupV5() throws IOException
+    {
+        testRefusedStartup(ProtocolVersion.V5);
+    }
+
+    private void testRefusedStartup(ProtocolVersion version) throws IOException
+    {
+        try (SimpleClient client = SimpleClient.builder(nativeAddr.getHostAddress(), nativePort)
+                                               .protocolVersion(version)
+                                               .useBeta()
+                                               .build())
+        {
+            client.establishConnection();
+            StartupMessage refused = new StartupMessage(Collections.singletonMap(StartupMessage.CQL_VERSION, "2.0.0"));
+            refused.setStreamId(1);
+            Message.Response error = client.execute(refused, false);
+            assertEquals(Message.Type.ERROR, error.type);
+            assertEquals(1, error.getStreamId());
+            assertTrue(((ErrorMessage) error).error instanceof ProtocolException);
+
+            // the connection stays open for another STARTUP
+            Message.Response ready = client.execute(new StartupMessage(Collections.singletonMap(StartupMessage.CQL_VERSION, QueryProcessor.CQL_VERSION.toString())));
+            assertEquals(Message.Type.READY, ready.type);
+        }
     }
 
     @Test
