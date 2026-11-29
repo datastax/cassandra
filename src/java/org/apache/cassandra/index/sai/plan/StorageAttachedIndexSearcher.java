@@ -729,6 +729,8 @@ public class StorageAttachedIndexSearcher implements Index.Searcher
                 var key = scoredPrimaryKeyIterator.next();
                 if (isInRange(key.partitionKey()) && controller.selects(key))
                     return key;
+                // Skipped keys aren't read, so nothing else checks the timeout.
+                queryContext.checkpoint();
             }
             return null;
         }
