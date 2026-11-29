@@ -30,6 +30,7 @@ import java.util.Map;
 import java.util.NavigableSet;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.function.IntUnaryOperator;
 import java.util.stream.Collectors;
 
 import javax.annotation.Nullable;
@@ -753,8 +754,13 @@ public class QueryController implements Plan.Executor, Plan.CostEstimator
      * query covers the whole ring, because their ordered scans read the whole index whatever the key range.
      * @param orderingRestriction the predicate of the source on the ordering column, applied by the ordered scan of
      * the ordering index if there are too many keys to sort
+     * @param sortThenFilterSoftLimit gives the soft limit of the ordered scan from the number of keys known to match,
+     * if there are too many keys to sort
      */
-    public CloseableIterator<PrimaryKeyWithSortKey> getTopKRows(KeyRangeIterator source, int softLimit, @Nullable Expression orderingRestriction)
+    public CloseableIterator<PrimaryKeyWithSortKey> getTopKRows(KeyRangeIterator source,
+                                                                int softLimit,
+                                                                @Nullable Expression orderingRestriction,
+                                                                IntUnaryOperator sortThenFilterSoftLimit)
     {
         int maxKeys;
         List<PrimaryKey> primaryKeys;
@@ -782,7 +788,7 @@ public class QueryController implements Plan.Executor, Plan.CostEstimator
         // Closed outside the try, so that a failing switch doesn't close the source again.
         FileUtils.closeQuietly(source);
         return primaryKeys == null
-               ? switchToSortThenFilter(maxKeys, orderingRestriction, softLimit)
+               ? switchToSortThenFilter(maxKeys, orderingRestriction, sortThenFilterSoftLimit.applyAsInt(maxKeys))
                : CloseableIterator.emptyIterator();
     }
 
