@@ -30,6 +30,7 @@ import io.github.jbellis.jvector.util.BoundedLongHeap;
 import org.apache.cassandra.db.memtable.Memtable;
 import org.apache.cassandra.db.rows.Cell;
 import org.apache.cassandra.index.sai.IndexContext;
+import org.apache.cassandra.index.sai.QueryContext;
 import org.apache.cassandra.index.sai.analyzer.AbstractAnalyzer;
 import org.apache.cassandra.io.sstable.SSTableId;
 import org.apache.cassandra.io.util.FileUtils;
@@ -40,6 +41,9 @@ public class BM25Utils
 {
     private static final float K1 = 1.2f;  // BM25 term frequency saturation parameter
     private static final float B = 0.75f;  // BM25 length normalization parameter
+
+    /** How often the query timeout is checked while scoring the documents. Must be a power of two. */
+    private static final int DOCUMENTS_PER_CHECKPOINT = 1024;
 
     /**
      * Term frequencies within a single document.  All instances of a term are counted. Allows us to optimize for
@@ -126,7 +130,8 @@ public class BM25Utils
         }
     }
 
-    public static CloseableIterator<PrimaryKeyWithSortKey> computeScores(CloseableIterator<DocTF> docIterator,
+    public static CloseableIterator<PrimaryKeyWithSortKey> computeScores(QueryContext queryContext,
+                                                                         CloseableIterator<DocTF> docIterator,
                                                                          List<ByteBuffer> queryTerms,
                                                                          DocBm25Stats docStats,
                                                                          IndexContext indexContext,
@@ -182,6 +187,8 @@ public class BM25Utils
 
             @Override
             public int pop() {
+                if ((current & (DOCUMENTS_PER_CHECKPOINT - 1)) == 0)
+                    queryContext.checkpoint();
                 return current++;
             }
 
