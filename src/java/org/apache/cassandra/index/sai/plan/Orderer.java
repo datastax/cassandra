@@ -136,6 +136,16 @@ public class Orderer
     }
 
     /**
+     * @return the rerank_k given in the ANN options of the query, or null if there is none
+     */
+    @Nullable
+    public Integer explicitRerankK()
+    {
+        assert isANN() : "rerankK is only valid for ANN queries";
+        return annOptions.rerankK;
+    }
+
+    /**
      * Whether to use pruning to speed up the ANN search. If the AnnOption does not specify a value for usePruning,
      * we use the default value, which is currently configured as an environment variable.
      *
