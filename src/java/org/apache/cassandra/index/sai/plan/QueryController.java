@@ -772,7 +772,8 @@ public class QueryController implements Plan.Executor, Plan.CostEstimator
      * Use the configured {@link Orderer} to sort the rows from the given source iterator.
      * If the source has more than {@link CassandraRelevantProperties#SAI_MAX_FILTER_THEN_SORT_KEYS} keys, run the
      * ordered scan of the ordering index instead. The cap applies to ANN, and to the other orderers only when the
-     * query covers the whole ring, because their ordered scans read the whole index whatever the key range.
+     * read is a single range covering the whole ring, because their ordered scans read the whole index whatever the
+     * key range.
      */
     public CloseableIterator<PrimaryKeyWithSortKey> getTopKRows(KeyRangeIterator source, int softLimit)
     {
@@ -843,8 +844,8 @@ public class QueryController implements Plan.Executor, Plan.CostEstimator
 
     /**
      * Run the ordered scan of the ordering index instead of sorting the keys produced by the WHERE clause, when
-     * these are too many to be kept in memory. The rows are post-filtered with the whole WHERE clause in either case,
-     * so the results are the same.
+     * these are too many to be kept in memory, even if the query sets {@code hybrid_sort_order: filter_then_sort}.
+     * The rows are post-filtered with the whole WHERE clause in either case.
      */
     private CloseableIterator<PrimaryKeyWithSortKey> switchToSortThenFilter(int maxKeys, int softLimit)
     {
