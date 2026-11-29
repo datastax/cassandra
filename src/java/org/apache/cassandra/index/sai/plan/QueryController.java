@@ -751,8 +751,10 @@ public class QueryController implements Plan.Executor, Plan.CostEstimator
      * If the source has more than {@link CassandraRelevantProperties#SAI_MAX_FILTER_THEN_SORT_KEYS} keys, run the
      * ordered scan of the ordering index instead. The cap applies to ANN, and to the other orderers only when the
      * query covers the whole ring, because their ordered scans read the whole index whatever the key range.
+     * @param orderingRestriction the predicate of the source on the ordering column, applied by the ordered scan of
+     * the ordering index if there are too many keys to sort
      */
-    public CloseableIterator<PrimaryKeyWithSortKey> getTopKRows(KeyRangeIterator source, int softLimit)
+    public CloseableIterator<PrimaryKeyWithSortKey> getTopKRows(KeyRangeIterator source, int softLimit, @Nullable Expression orderingRestriction)
     {
         int maxKeys;
         List<PrimaryKey> primaryKeys;
@@ -779,7 +781,9 @@ public class QueryController implements Plan.Executor, Plan.CostEstimator
 
         // Closed outside the try, so that a failing switch doesn't close the source again.
         FileUtils.closeQuietly(source);
-        return primaryKeys == null ? switchToSortThenFilter(maxKeys, softLimit) : CloseableIterator.emptyIterator();
+        return primaryKeys == null
+               ? switchToSortThenFilter(maxKeys, orderingRestriction, softLimit)
+               : CloseableIterator.emptyIterator();
     }
 
     /**
@@ -822,10 +826,10 @@ public class QueryController implements Plan.Executor, Plan.CostEstimator
      * these are too many to be kept in memory. The rows are post-filtered with the whole WHERE clause in either case,
      * so the results are the same.
      */
-    private CloseableIterator<PrimaryKeyWithSortKey> switchToSortThenFilter(int maxKeys, int softLimit)
+    private CloseableIterator<PrimaryKeyWithSortKey> switchToSortThenFilter(int maxKeys, @Nullable Expression orderingRestriction, int softLimit)
     {
         Tracing.logAndTrace(logger, "SAI predicates produced more than {} keys, switching to sort-then-filter", maxKeys);
-        return getTopKRows((Expression) null, softLimit);
+        return getTopKRows(orderingRestriction, softLimit);
     }
 
     private CloseableIterator<PrimaryKeyWithSortKey> getTopKRows(List<PrimaryKey> sourceKeys, int softLimit)
