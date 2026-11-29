@@ -160,6 +160,7 @@ public class StorageAttachedIndexSearcher implements Index.Searcher
                 plan = controller.buildPlan();
 
                 Iterator<? extends PrimaryKey> keysIterator = controller.buildIterator(plan);
+                plan = controller.optimizedPlan();
 
                 // Can't check for `command.isTopK()` because the planner could optimize sorting out
                 UnfilteredPartitionIterator result;
