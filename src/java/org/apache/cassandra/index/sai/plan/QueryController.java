@@ -751,30 +751,28 @@ public class QueryController implements Plan.Executor, Plan.CostEstimator
      */
     public CloseableIterator<PrimaryKeyWithSortKey> getTopKRows(KeyRangeIterator source, int softLimit)
     {
+        List<PrimaryKey> primaryKeys;
         try
         {
-            var primaryKeys = materializeKeys(source);
-            if (primaryKeys == null)
+            primaryKeys = materializeKeys(source);
+            if (primaryKeys != null && !primaryKeys.isEmpty())
             {
-                FileUtils.closeQuietly(source);
-                return switchToSortThenFilter(softLimit);
+                var result = getTopKRows(primaryKeys, softLimit);
+                // We cannot close the source iterator eagerly because it produces partially loaded PrimaryKeys
+                // that might not be needed until a deeper search into the ordering index, which happens after
+                // we exit this block.
+                return CloseableIterator.withOnClose(result, source);
             }
-            if (primaryKeys.isEmpty())
-            {
-                FileUtils.closeQuietly(source);
-                return CloseableIterator.emptyIterator();
-            }
-            var result = getTopKRows(primaryKeys, softLimit);
-            // We cannot close the source iterator eagerly because it produces partially loaded PrimaryKeys
-            // that might not be needed until a deeper search into the ordering index, which happens after
-            // we exit this block.
-            return CloseableIterator.withOnClose(result, source);
         }
         catch (Throwable t)
         {
             FileUtils.closeQuietly(source);
             throw t;
         }
+
+        // Closed outside the try, so that a failing switch doesn't close the source again.
+        FileUtils.closeQuietly(source);
+        return primaryKeys == null ? switchToSortThenFilter(softLimit) : CloseableIterator.emptyIterator();
     }
 
     /**
