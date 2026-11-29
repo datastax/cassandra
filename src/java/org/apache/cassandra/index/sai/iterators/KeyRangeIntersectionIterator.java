@@ -23,11 +23,13 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
+import javax.annotation.Nullable;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import org.apache.cassandra.config.CassandraRelevantProperties;
+import org.apache.cassandra.index.sai.QueryContext;
 import org.apache.cassandra.index.sai.utils.PrimaryKey;
 import org.apache.cassandra.io.util.FileUtils;
 
@@ -54,12 +56,18 @@ public class KeyRangeIntersectionIterator extends KeyRangeIterator
 
     public final List<KeyRangeIterator> ranges;
     private final int[] rangeStats;
+    @Nullable
+    private final QueryContext queryContext;
+    private int skips;
 
-    private KeyRangeIntersectionIterator(Builder.Statistics statistics, List<KeyRangeIterator> ranges)
+    private KeyRangeIntersectionIterator(KeyRangeIterator.Builder.Statistics statistics,
+                                         List<KeyRangeIterator> ranges,
+                                         @Nullable QueryContext queryContext)
     {
         super(statistics);
         this.ranges = ranges;
         this.rangeStats = new int[ranges.size()];
+        this.queryContext = queryContext;
     }
 
     protected PrimaryKey computeNext()
@@ -82,6 +90,9 @@ public class KeyRangeIntersectionIterator extends KeyRangeIterator
                 {
                     KeyRangeIterator range = ranges.get(index);
 
+                    // ranges that rarely meet can take many skips to find the next key in all of them
+                    if (queryContext != null)
+                        queryContext.checkpointPeriodically(++skips);
                     range.skipTo(highestKey);
                     PrimaryKey nextKey = range.hasNext() ? range.peek() : null;
 
@@ -195,6 +206,8 @@ public class KeyRangeIntersectionIterator extends KeyRangeIterator
     public static class Builder extends KeyRangeIterator.Builder
     {
         protected List<KeyRangeIterator> rangeIterators;
+        @Nullable
+        private QueryContext queryContext;
 
         private Builder(int size)
         {
@@ -225,6 +238,15 @@ public class KeyRangeIntersectionIterator extends KeyRangeIterator
             return this;
         }
 
+        /**
+         * Makes the intersection check the timeout of the given query periodically while it skips.
+         */
+        public Builder withTimeoutChecks(QueryContext queryContext)
+        {
+            this.queryContext = queryContext;
+            return this;
+        }
+
         public int rangeCount()
         {
             return rangeIterators.size();
@@ -250,7 +272,7 @@ public class KeyRangeIntersectionIterator extends KeyRangeIterator
             if (rangeCount() == 1)
                 return rangeIterators.get(0);
 
-            return new KeyRangeIntersectionIterator(statistics, rangeIterators);
+            return new KeyRangeIntersectionIterator(statistics, rangeIterators, queryContext);
         }
     }
 }

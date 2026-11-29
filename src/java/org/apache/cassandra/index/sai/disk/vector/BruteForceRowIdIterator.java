@@ -20,6 +20,7 @@ package org.apache.cassandra.index.sai.disk.vector;
 
 import io.github.jbellis.jvector.graph.NodeQueue;
 import io.github.jbellis.jvector.util.BoundedLongHeap;
+import org.apache.cassandra.index.sai.QueryContext;
 import org.apache.cassandra.index.sai.metrics.ColumnQueryMetrics;
 import org.apache.cassandra.index.sai.utils.SegmentRowIdOrdinalPairs;
 import org.apache.cassandra.index.sai.utils.RowIdWithMeta;
@@ -63,6 +64,7 @@ public class BruteForceRowIdIterator extends AbstractIterator<RowIdWithScore>
     private final int limit;
     private final boolean isScoreApproximate;
     private final ColumnQueryMetrics.VectorIndexMetrics columnQueryMetrics;
+    private final QueryContext context;
     private int rerankedCount;
 
     /**
@@ -73,6 +75,7 @@ public class BruteForceRowIdIterator extends AbstractIterator<RowIdWithScore>
      * @param topK The number of vectors to resolve and score before returning results
      * @param isScoreApproximate Whether the scores are approximate or exact
      * @param columnQueryMetrics object to record metrics
+     * @param context the query context, checked for the timeout before each full resolution score
      */
     public BruteForceRowIdIterator(NodeQueue approximateScoreQueue,
                                    SegmentRowIdOrdinalPairs segmentOrdinalPairs,
@@ -80,7 +83,8 @@ public class BruteForceRowIdIterator extends AbstractIterator<RowIdWithScore>
                                    int limit,
                                    int topK,
                                    boolean isScoreApproximate,
-                                   ColumnQueryMetrics.VectorIndexMetrics columnQueryMetrics)
+                                   ColumnQueryMetrics.VectorIndexMetrics columnQueryMetrics,
+                                   QueryContext context)
     {
         this.approximateScoreQueue = approximateScoreQueue;
         this.segmentOrdinalPairs = segmentOrdinalPairs;
@@ -91,6 +95,7 @@ public class BruteForceRowIdIterator extends AbstractIterator<RowIdWithScore>
         this.topK = topK;
         this.isScoreApproximate = isScoreApproximate;
         this.columnQueryMetrics = columnQueryMetrics;
+        this.context = context;
         this.rerankedCount = topK; // placeholder to kick off computeNext
     }
 
@@ -104,6 +109,7 @@ public class BruteForceRowIdIterator extends AbstractIterator<RowIdWithScore>
                 int segmentOrdinalIndex = approximateScoreQueue.pop();
                 int rowId = segmentOrdinalPairs.getSegmentRowId(segmentOrdinalIndex);
                 int ordinal = segmentOrdinalPairs.getOrdinal(segmentOrdinalIndex);
+                context.checkpoint();
                 float score = reranker.similarityTo(ordinal);
                 exactComparisons++;
                 exactScoreQueue.push(rowId, score);

@@ -42,6 +42,7 @@ import org.apache.cassandra.db.marshal.AbstractType;
 import org.apache.cassandra.db.memtable.AbstractShardedMemtable;
 import org.apache.cassandra.db.memtable.Memtable;
 import org.apache.cassandra.db.memtable.ShardBoundaries;
+import org.apache.cassandra.db.rows.Cell;
 import org.apache.cassandra.dht.AbstractBounds;
 import org.apache.cassandra.index.sai.IndexContext;
 import org.apache.cassandra.index.sai.QueryContext;
@@ -359,7 +360,9 @@ public class TrieMemtableIndex extends AbstractMemtableIndex
                 KeyRangeIterator iterator = eagerSearch(expr, keyRange);
                 termIterators.add(iterator);
             }
-            KeyRangeIterator intersectedIterator = KeyRangeIntersectionIterator.builder(termIterators).build();
+            KeyRangeIterator intersectedIterator = KeyRangeIntersectionIterator.builder(termIterators)
+                                                                               .withTimeoutChecks(queryContext)
+                                                                               .build();
             try
             {
                 // the scores hold the keys, not the iterator
@@ -447,8 +450,7 @@ public class TrieMemtableIndex extends AbstractMemtableIndex
                 keys,
                 key ->
                 {
-                    queryContext.checkpoint();
-                    var cell = getCellForKey(key);
+                    Cell<?> cell = getCellForKey(queryContext, key);
                     if (cell == null)
                         return null;
 
@@ -467,11 +469,7 @@ public class TrieMemtableIndex extends AbstractMemtableIndex
         List<ByteBuffer> queryTerms = orderer.getQueryTerms();
         AbstractAnalyzer analyzer = indexContext.getAnalyzerFactory().create();
         Iterator<BM25Utils.DocTF> it = stream
-                                       .map(pk ->
-                                       {
-                                           queryContext.checkpoint();
-                                           return BM25Utils.EagerDocTF.createFromDocument(pk, getCellForKey(pk), analyzer, queryTerms);
-                                       })
+                                       .map(pk -> BM25Utils.EagerDocTF.createFromDocument(pk, getCellForKey(queryContext, pk), analyzer, queryTerms))
                                        .filter(Objects::nonNull)
                                        .iterator();
         return BM25Utils.computeScores(queryContext,
@@ -485,8 +483,9 @@ public class TrieMemtableIndex extends AbstractMemtableIndex
 
 
     @Nullable
-    private org.apache.cassandra.db.rows.Cell<?> getCellForKey(PrimaryKey key)
+    private Cell<?> getCellForKey(QueryContext queryContext, PrimaryKey key)
     {
+        queryContext.checkpoint();
         return memtable.getCellForKey(key.partitionKey(), key.clustering(), indexContext.getDefinition());
     }
 

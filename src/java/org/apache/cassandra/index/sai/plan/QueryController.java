@@ -49,6 +49,7 @@ import org.apache.cassandra.index.sai.metrics.TableQueryMetrics;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.Operator;
 import org.apache.cassandra.cql3.restrictions.StatementRestrictions;
 import org.apache.cassandra.cql3.statements.schema.IndexTarget;
@@ -118,8 +119,11 @@ public class QueryController implements Plan.Executor, Plan.CostEstimator
     public static final String INDEX_VERSION_DOES_NOT_SUPPORT_BM25 = "%s does not support BM25 scoring until it is rebuilt";
     private static final Logger logger = LoggerFactory.getLogger(QueryController.class);
 
-    /** How often the query timeout is checked while materializing the keys to sort. Must be a power of two. */
-    private static final int KEYS_PER_CHECKPOINT = 1024;
+    /** The heap a filter-then-sort holds per key with short values and a few overlapping indexes. */
+    private static final int FILTER_THEN_SORT_BYTES_PER_KEY = 1024;
+
+    /** The share of the heap, as a divisor, that the keys of concurrent filter-then-sort reads may take by default. */
+    private static final int FILTER_THEN_SORT_HEAP_SHARE = 8;
 
     private final ColumnFamilyStore cfs;
     private final ReadCommand command;
@@ -782,7 +786,7 @@ public class QueryController implements Plan.Executor, Plan.CostEstimator
         try
         {
             maxKeys = orderer.isANN() || (ranges.size() == 1 && RangeUtil.coversFullRing(mergeRange))
-                      ? CassandraRelevantProperties.SAI_MAX_FILTER_THEN_SORT_KEYS.getInt()
+                      ? maxFilterThenSortKeys()
                       : 0;
             primaryKeys = materializeKeys(source, maxKeys);
             if (primaryKeys != null && !primaryKeys.isEmpty())
@@ -805,6 +809,27 @@ public class QueryController implements Plan.Executor, Plan.CostEstimator
         return primaryKeys == null
                ? switchToSortThenFilter(maxKeys, softLimit)
                : CloseableIterator.emptyIterator();
+    }
+
+    /**
+     * Returns {@link CassandraRelevantProperties#SAI_MAX_FILTER_THEN_SORT_KEYS}, or if it isn't set, the cap derived
+     * from the maximum heap size and {@code concurrent_reads}.
+     */
+    private static int maxFilterThenSortKeys()
+    {
+        return CassandraRelevantProperties.SAI_MAX_FILTER_THEN_SORT_KEYS.getInt(maxFilterThenSortKeys(Runtime.getRuntime().maxMemory(),
+                                                                                                      DatabaseDescriptor.getConcurrentReaders()));
+    }
+
+    /**
+     * Returns the number of keys that {@code concurrentReaders} filter-then-sort reads can collect in an eighth of
+     * the given heap size.
+     */
+    @VisibleForTesting
+    static int maxFilterThenSortKeys(long maxHeapBytes, int concurrentReaders)
+    {
+        long keys = maxHeapBytes / FILTER_THEN_SORT_HEAP_SHARE / FILTER_THEN_SORT_BYTES_PER_KEY / max(1, concurrentReaders);
+        return (int) Math.min(Integer.MAX_VALUE, max(1, keys));
     }
 
     /**
@@ -836,8 +861,7 @@ public class QueryController implements Plan.Executor, Plan.CostEstimator
             if (maxKeys > 0 && primaryKeys.size() >= maxKeys)
                 return null;
             primaryKeys.add(next);
-            if ((primaryKeys.size() & (KEYS_PER_CHECKPOINT - 1)) == 0)
-                queryContext.checkpoint();
+            queryContext.checkpointPeriodically(primaryKeys.size());
         }
         return primaryKeys;
     }

@@ -324,7 +324,7 @@ public class V2VectorIndexSearcher extends IndexSearcher
         var iter = segmentOrdinalPairs.mapToIndexScoreIterator(scoreFunction, context);
         approximateScores.pushMany(iter, segmentOrdinalPairs.size());
         var reranker = new CloseableReranker(similarityFunction, queryVector, graph.getView());
-        return new BruteForceRowIdIterator(approximateScores, segmentOrdinalPairs, reranker, limit, rerankK, graph.usesNVQ(), columnQueryMetrics);
+        return new BruteForceRowIdIterator(approximateScores, segmentOrdinalPairs, reranker, limit, rerankK, graph.usesNVQ(), columnQueryMetrics, context);
     }
 
     /**
@@ -565,6 +565,7 @@ public class V2VectorIndexSearcher extends IndexSearcher
                         int cmp = 1; // Need to initialize. The value is irrelevant.
                         for ( ; i + keysToSkip < keysInRange.size(); keysToSkip++)
                         {
+                            context.checkpointPeriodically(keysToSkip);
                             var nextPrimaryKey = keysInRange.get(i + keysToSkip);
                             cmp = nextPrimaryKey.compareTo(ceilingPrimaryKey);
                             if (cmp >= 0)

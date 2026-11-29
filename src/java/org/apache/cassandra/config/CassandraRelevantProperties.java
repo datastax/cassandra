@@ -892,9 +892,10 @@ public enum CassandraRelevantProperties
      * The maximum number of keys that an ORDER BY query executed as filter-then-sort collects on a replica before it
      * switches to the ordered scan of the ordering index with post-filtering, also when the query sets
      * {@code hybrid_sort_order: filter_then_sort}. It applies to ANN in any key range, and to the other orderers when
-     * the replica's read is a single range covering the whole ring. Zero or a negative value turns the switch off.
+     * the replica's read is a single range covering the whole ring. If not set, it is an eighth of the maximum heap
+     * size divided by 1 KiB per key and by {@code concurrent_reads}. Zero or a negative value turns the switch off.
      */
-    SAI_MAX_FILTER_THEN_SORT_KEYS("cassandra.sai.max_filter_then_sort_keys", "100000"),
+    SAI_MAX_FILTER_THEN_SORT_KEYS("cassandra.sai.max_filter_then_sort_keys"),
     SAI_MAX_FROZEN_TERM_SIZE("cassandra.sai.max_frozen_term_size_kb", "8"),
     SAI_MAX_STRING_TERM_SIZE("cassandra.sai.max_string_term_size_kb", "8"),
     SAI_MAX_VECTOR_TERM_SIZE("cassandra.sai.max_vector_term_size_kb", "16"),
