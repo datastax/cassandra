@@ -847,8 +847,8 @@ public class QueryController implements Plan.Executor, Plan.CostEstimator
 
     /**
      * Run the ordered scan of the ordering index instead of sorting the keys produced by the WHERE clause, when
-     * these are too many to be kept in memory. The rows are post-filtered with the whole WHERE clause in either case,
-     * so the results are the same.
+     * these are too many to be kept in memory, even if the query sets {@code hybrid_sort_order: filter_then_sort}.
+     * The rows are post-filtered with the whole WHERE clause in either case.
      */
     private CloseableIterator<PrimaryKeyWithSortKey> switchToSortThenFilter(int maxKeys, @Nullable Expression orderingRestriction, int softLimit)
     {

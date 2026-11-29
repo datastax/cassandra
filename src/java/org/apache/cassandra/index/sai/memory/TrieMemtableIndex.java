@@ -468,7 +468,8 @@ public class TrieMemtableIndex extends AbstractMemtableIndex
         List<ByteBuffer> queryTerms = orderer.getQueryTerms();
         AbstractAnalyzer analyzer = indexContext.getAnalyzerFactory().create();
         Iterator<BM25Utils.DocTF> it = stream
-                                       .map(pk -> {
+                                       .map(pk ->
+                                       {
                                            queryContext.checkpoint();
                                            return BM25Utils.EagerDocTF.createFromDocument(pk, getCellForKey(pk), analyzer, queryTerms);
                                        })
