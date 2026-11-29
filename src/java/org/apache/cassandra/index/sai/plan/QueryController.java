@@ -748,13 +748,20 @@ public class QueryController implements Plan.Executor, Plan.CostEstimator
 
     /**
      * Use the configured {@link Orderer} to sort the rows from the given source iterator.
+     * If the source has more than {@link CassandraRelevantProperties#SAI_MAX_FILTER_THEN_SORT_KEYS} keys, run the
+     * ordered scan of the ordering index instead. The cap applies to ANN, and to the other orderers only when the
+     * query covers the whole ring, because their ordered scans read the whole index whatever the key range.
      */
     public CloseableIterator<PrimaryKeyWithSortKey> getTopKRows(KeyRangeIterator source, int softLimit)
     {
+        int maxKeys;
         List<PrimaryKey> primaryKeys;
         try
         {
-            primaryKeys = materializeKeys(source);
+            maxKeys = orderer.isANN() || (ranges.size() == 1 && RangeUtil.coversFullRing(mergeRange))
+                      ? CassandraRelevantProperties.SAI_MAX_FILTER_THEN_SORT_KEYS.getInt()
+                      : 0;
+            primaryKeys = materializeKeys(source, maxKeys);
             if (primaryKeys != null && !primaryKeys.isEmpty())
             {
                 var result = getTopKRows(primaryKeys, softLimit);
@@ -772,18 +779,19 @@ public class QueryController implements Plan.Executor, Plan.CostEstimator
 
         // Closed outside the try, so that a failing switch doesn't close the source again.
         FileUtils.closeQuietly(source);
-        return primaryKeys == null ? switchToSortThenFilter(softLimit) : CloseableIterator.emptyIterator();
+        return primaryKeys == null ? switchToSortThenFilter(maxKeys, softLimit) : CloseableIterator.emptyIterator();
     }
 
     /**
      * Materialize the keys from the given source iterator. If there is a meaningful {@link #mergeRange}, the keys
      * are filtered to only include those within the range. Note: does not close the source iterator.
      * @param source The source iterator to materialize keys from.
+     * @param maxKeys The maximum number of keys to materialize, or zero or less for no maximum.
      * @return The list of materialized keys within the {@link #mergeRange}, or null if there are more than
-     * {@link CassandraRelevantProperties#SAI_MAX_FILTER_THEN_SORT_KEYS} of them.
+     * {@code maxKeys} of them.
      */
     @Nullable
-    private List<PrimaryKey> materializeKeys(KeyRangeIterator source)
+    private List<PrimaryKey> materializeKeys(KeyRangeIterator source, int maxKeys)
     {
         // Skip to the first key (which is really just a token) in the range if it is not the minimum token
         if (!mergeRange.left.isMinimum())
@@ -794,7 +802,6 @@ public class QueryController implements Plan.Executor, Plan.CostEstimator
 
         var maxToken = primaryKeyFactory().createTokenOnly(mergeRange.right.getToken());
         var hasLimitingMaxToken = !maxToken.token().isMinimum() && maxToken.compareTo(source.getMaximum()) < 0;
-        int maxKeys = CassandraRelevantProperties.SAI_MAX_FILTER_THEN_SORT_KEYS.getInt();
         List<PrimaryKey> primaryKeys = new ArrayList<>();
         while (source.hasNext())
         {
@@ -815,10 +822,9 @@ public class QueryController implements Plan.Executor, Plan.CostEstimator
      * these are too many to be kept in memory. The rows are post-filtered with the whole WHERE clause in either case,
      * so the results are the same.
      */
-    private CloseableIterator<PrimaryKeyWithSortKey> switchToSortThenFilter(int softLimit)
+    private CloseableIterator<PrimaryKeyWithSortKey> switchToSortThenFilter(int maxKeys, int softLimit)
     {
-        Tracing.logAndTrace(logger, "SAI predicates produced more than {} keys, switching to sort-then-filter",
-                            CassandraRelevantProperties.SAI_MAX_FILTER_THEN_SORT_KEYS.getInt());
+        Tracing.logAndTrace(logger, "SAI predicates produced more than {} keys, switching to sort-then-filter", maxKeys);
         return getTopKRows((Expression) null, softLimit);
     }
 
