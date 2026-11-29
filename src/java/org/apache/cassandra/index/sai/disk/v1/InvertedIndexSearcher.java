@@ -23,6 +23,7 @@ import java.io.UncheckedIOException;
 import java.lang.invoke.MethodHandles;
 import java.nio.ByteBuffer;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -295,9 +296,9 @@ public class InvertedIndexSearcher extends IndexSearcher
         // find documents that match each term
         var queryTerms = orderer.getQueryTerms();
         var postingLists = new HashMap<ByteBuffer, PostingList>();
-        IntersectingPostingList merged = null;
+        DocLengthsReader docLengthsReader = null;
         PrimaryKeyMap pkm = null;
-        DocLengthsReader docLengthsReader;
+        CloseableIterator<PrimaryKeyWithSortKey> result = null;
         try
         {
             for (ByteBuffer term : queryTerms)
@@ -308,38 +309,43 @@ public class InvertedIndexSearcher extends IndexSearcher
                 PostingList postings = reader.exactMatch(encodedTerm, listener, queryContext);
                 postingLists.put(term, postings == null ? PostingList.EMPTY : postings);
             }
-            merged = IntersectingPostingList.intersect(postingLists);
-            pkm = primaryKeyMapFactory.newPerSSTablePrimaryKeyMap();
+            var merged = IntersectingPostingList.intersect(postingLists);
             docLengthsReader = new DocLengthsReader(docLengths, docLengthsMeta, version);
+            pkm = primaryKeyMapFactory.newPerSSTablePrimaryKeyMap();
+            var scores = BM25Utils.computeScores(queryContext,
+                                                 documents(merged, pkm, docLengthsReader, queryContext),
+                                                 queryTerms,
+                                                 orderer.bm25stats,
+                                                 indexContext,
+                                                 sstable.descriptor.id,
+                                                 metadata.totalTermCount == INVALID_TOTAL_TERM_COUNT || orderer.bm25stats.hasOldFormatIndex());
+            if (!scores.hasNext())
+                return CloseableIterator.emptyIterator();
+            // the scores read the keys of the top rows from the primary key map
+            result = CloseableIterator.withOnClose(scores, pkm);
+            return result;
         }
-        catch (Throwable t)
+        finally
         {
-            // the intersection closes the posting lists
-            FileUtils.closeQuietly(merged != null ? List.of(merged) : postingLists.values());
-            FileUtils.closeQuietly(pkm);
-            throw t;
+            // the documents have been read
+            FileUtils.closeQuietly(postingLists.values());
+            FileUtils.closeQuietly(docLengthsReader);
+            if (result == null)
+                FileUtils.closeQuietly(pkm);
         }
-
-        return BM25Utils.computeScores(documents(merged, pkm, docLengthsReader),
-                                       queryTerms,
-                                       orderer.bm25stats,
-                                       indexContext,
-                                       sstable.descriptor.id,
-                                       metadata.totalTermCount == INVALID_TOTAL_TERM_COUNT || orderer.bm25stats.hasOldFormatIndex());
     }
 
-    /**
-     * Returns an iterator over the documents of the given postings that closes the given resources when it is closed.
-     */
-    private CloseableIterator<BM25Utils.DocTF> documents(IntersectingPostingList merged, PrimaryKeyMap pkm, DocLengthsReader docLengthsReader)
+    private Iterator<BM25Utils.DocTF> documents(IntersectingPostingList merged,
+                                                PrimaryKeyMap pkm,
+                                                DocLengthsReader docLengthsReader,
+                                                QueryContext queryContext)
     {
         return new AbstractIterator<>()
         {
-            private boolean closed;
-
             @Override
             protected BM25Utils.DocTF computeNext()
             {
+                queryContext.checkpoint();
                 try
                 {
                     int rowId = merged.nextPosting();
@@ -356,14 +362,6 @@ public class InvertedIndexSearcher extends IndexSearcher
                 {
                     throw new UncheckedIOException(e);
                 }
-            }
-
-            @Override
-            public void close()
-            {
-                if (closed) return;
-                closed = true;
-                FileUtils.closeQuietly(pkm, merged, docLengthsReader);
             }
         };
     }
@@ -389,7 +387,8 @@ public class InvertedIndexSearcher extends IndexSearcher
                      })
                      .filter(Objects::nonNull)
                      .iterator();
-        return BM25Utils.computeScores(CloseableIterator.wrap(it),
+        return BM25Utils.computeScores(queryContext,
+                                       it,
                                        queryTerms,
                                        orderer.bm25stats,
                                        indexContext,

@@ -282,7 +282,7 @@ public class VectorMemtableIndex extends AbstractMemtableIndex
                 if (threshold > 0)
                     return filterByBruteForce(queryVector, threshold, resultKeys);
                 else
-                    return orderByBruteForce(queryVector, resultKeys);
+                    return orderByBruteForce(context, queryVector, resultKeys);
             }
             else
             {
@@ -312,6 +312,7 @@ public class VectorMemtableIndex extends AbstractMemtableIndex
 
         keysInRange.forEach(k ->
         {
+            context.checkpoint();
             // if the indexed column is static, we need to get the static row associated with the non-static row that
             // might be referenced by the key
             if (isStatic)
@@ -341,7 +342,7 @@ public class VectorMemtableIndex extends AbstractMemtableIndex
         {
             if (keysInGraph.isEmpty())
                 return CloseableIterator.emptyIterator();
-            return orderByBruteForce(qv, keysInGraph);
+            return orderByBruteForce(context, qv, keysInGraph);
         }
         // indexed path
         var nodeScoreIterator = graph.search(context, qv, limit, rerankK, 0, orderer.usePruning(), relevantOrdinals::contains);
@@ -366,14 +367,18 @@ public class VectorMemtableIndex extends AbstractMemtableIndex
         return CloseableIterator.wrap(results.iterator());
     }
 
-    private CloseableIterator<PrimaryKeyWithSortKey> orderByBruteForce(VectorFloat<?> queryVector, Collection<PrimaryKey> keys)
+    private CloseableIterator<PrimaryKeyWithSortKey> orderByBruteForce(QueryContext context, VectorFloat<?> queryVector, Collection<PrimaryKey> keys)
     {
         columnQueryMetrics.onBruteForceNodesReranked(keys.size());
         // Use a sorting iterator because we often don't need to consume the entire iterator
         var similarityFunction = indexContext.getIndexWriterConfig().getSimilarityFunction();
         return SortingIterator.createCloseable(Comparator.naturalOrder(),
                                                keys,
-                                               key -> scoreKey(similarityFunction, queryVector, key, 0),
+                                               key ->
+                                               {
+                                                   context.checkpoint();
+                                                   return scoreKey(similarityFunction, queryVector, key, 0);
+                                               },
                                                Runnables.doNothing());
     }
 

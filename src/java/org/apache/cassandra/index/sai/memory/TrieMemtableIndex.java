@@ -362,13 +362,12 @@ public class TrieMemtableIndex extends AbstractMemtableIndex
             KeyRangeIterator intersectedIterator = KeyRangeIntersectionIterator.builder(termIterators).build();
             try
             {
-                var scores = orderByBM25(queryContext, Streams.stream(intersectedIterator), orderer);
-                return List.of(CloseableIterator.withOnClose(scores, intersectedIterator));
+                // the scores hold the keys, not the iterator
+                return List.of(orderByBM25(queryContext, Streams.stream(intersectedIterator), orderer));
             }
-            catch (Throwable t)
+            finally
             {
                 FileUtils.closeQuietly(intersectedIterator);
-                throw t;
             }
         }
         else
@@ -474,7 +473,8 @@ public class TrieMemtableIndex extends AbstractMemtableIndex
                                        })
                                        .filter(Objects::nonNull)
                                        .iterator();
-        return BM25Utils.computeScores(CloseableIterator.wrap(it),
+        return BM25Utils.computeScores(queryContext,
+                                       it,
                                        queryTerms,
                                        orderer.bm25stats,
                                        indexContext,
