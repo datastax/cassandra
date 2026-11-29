@@ -140,12 +140,20 @@ public class BM25Utils
         double totalTermCount = 0;
 
         // Compute TF within each document
-        while (docIterator.hasNext())
+        try
         {
-            var tf = docIterator.next();
-            documents.add(tf);
-            if (isOldFormat)
-                totalTermCount += tf.termCount();
+            while (docIterator.hasNext())
+            {
+                var tf = docIterator.next();
+                documents.add(tf);
+                if (isOldFormat)
+                    totalTermCount += tf.termCount();
+            }
+        }
+        catch (Throwable t)
+        {
+            FileUtils.closeQuietly(docIterator);
+            throw t;
         }
 
         // An index format before {@link Version#ED} doesn't store the total term count
@@ -155,7 +163,10 @@ public class BM25Utils
                               : docStats.getAvgDocLength();
 
         if (documents.isEmpty())
+        {
+            FileUtils.closeQuietly(docIterator);
             return CloseableIterator.emptyIterator();
+        }
 
         // Calculate BM25 scores.
         // Uses a NodeQueue that avoids allocating an object for each document.
@@ -183,7 +194,15 @@ public class BM25Utils
             }
         };
         // pushMany is an O(n) operation where n is the final size of the queue. Iterative calls to push is O(n log n).
-        nodeQueue.pushMany(iter, documents.size());
+        try
+        {
+            nodeQueue.pushMany(iter, documents.size());
+        }
+        catch (Throwable t)
+        {
+            FileUtils.closeQuietly(docIterator);
+            throw t;
+        }
 
         return new NodeQueueDocTFIterator(nodeQueue, documents, indexContext, source, docIterator);
     }

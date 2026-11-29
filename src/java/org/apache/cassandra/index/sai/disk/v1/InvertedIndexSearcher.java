@@ -22,11 +22,10 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.lang.invoke.MethodHandles;
 import java.nio.ByteBuffer;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.function.Function;
-import java.util.stream.Collectors;
 
 import com.google.common.base.MoreObjects;
 import org.apache.cassandra.index.sai.plan.QueryController;
@@ -246,21 +245,46 @@ public class InvertedIndexSearcher extends IndexSearcher
 
         // find documents that match each term
         var queryTerms = orderer.getQueryTerms();
-        var postingLists = queryTerms.stream()
-                                     .collect(Collectors.toMap(Function.identity(), term ->
+        var postingLists = new HashMap<ByteBuffer, PostingList>();
+        IntersectingPostingList merged = null;
+        PrimaryKeyMap pkm = null;
+        DocLengthsReader docLengthsReader;
+        try
         {
-            var encodedTerm = version.onDiskFormat().encodeForTrie(term, indexContext.getValidator());
-            var listener = MulticastQueryEventListeners.of(queryContext, perColumnEventListener);
-            var postings = reader.exactMatch(encodedTerm, listener, queryContext);
-            return postings == null ? PostingList.EMPTY : postings;
-        }));
+            for (ByteBuffer term : queryTerms)
+            {
+                var encodedTerm = version.onDiskFormat().encodeForTrie(term, indexContext.getValidator());
+                var listener = MulticastQueryEventListeners.of(queryContext, perColumnEventListener);
+                var postings = reader.exactMatch(encodedTerm, listener, queryContext);
+                postingLists.put(term, postings == null ? PostingList.EMPTY : postings);
+            }
+            merged = IntersectingPostingList.intersect(postingLists);
+            pkm = primaryKeyMapFactory.newPerSSTablePrimaryKeyMap();
+            docLengthsReader = new DocLengthsReader(docLengths, docLengthsMeta, version);
+        }
+        catch (Throwable t)
+        {
+            // the intersection closes the posting lists
+            FileUtils.closeQuietly(merged != null ? List.of(merged) : postingLists.values());
+            FileUtils.closeQuietly(pkm);
+            throw t;
+        }
 
-        var pkm = primaryKeyMapFactory.newPerSSTablePrimaryKeyMap();
-        var merged = IntersectingPostingList.intersect(postingLists);
-        var docLengthsReader = new DocLengthsReader(docLengths, docLengthsMeta, version);
+        return BM25Utils.computeScores(documents(merged, pkm, docLengthsReader),
+                                       queryTerms,
+                                       orderer.bm25stats,
+                                       indexContext,
+                                       sstable.descriptor.id,
+                                       metadata.totalTermCount == INVALID_TOTAL_TERM_COUNT || orderer.bm25stats.hasOldFormatIndex());
+    }
 
-        // Wrap the iterator with resource management
-        var it = new AbstractIterator<BM25Utils.DocTF>() { // Anonymous class extends AbstractIterator
+    /**
+     * Returns an iterator over the documents of the given postings that closes the given resources when it is closed.
+     */
+    private CloseableIterator<BM25Utils.DocTF> documents(IntersectingPostingList merged, PrimaryKeyMap pkm, DocLengthsReader docLengthsReader)
+    {
+        return new AbstractIterator<>()
+        {
             private boolean closed;
 
             @Override
@@ -292,12 +316,6 @@ public class InvertedIndexSearcher extends IndexSearcher
                 FileUtils.closeQuietly(pkm, merged, docLengthsReader);
             }
         };
-        return BM25Utils.computeScores(it,
-                                       queryTerms,
-                                       orderer.bm25stats,
-                                       indexContext,
-                                       sstable.descriptor.id,
-                                       metadata.totalTermCount == INVALID_TOTAL_TERM_COUNT || orderer.bm25stats.hasOldFormatIndex());
     }
 
     @Override
