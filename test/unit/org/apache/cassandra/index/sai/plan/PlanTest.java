@@ -378,7 +378,42 @@ public class PlanTest
         // because we're getting top of the rows already prefiltered by the index:
         Plan.Executor executor = Mockito.mock(Plan.Executor.class);
         Objects.requireNonNull(plan.firstNodeOfType(Plan.KeysIteration.class)).execute(executor);
-        Mockito.verify(executor, Mockito.times(1)).getTopKRows((KeyRangeIterator) Mockito.any(), Mockito.eq(limit));
+        Mockito.verify(executor, Mockito.times(1)).getTopKRows((KeyRangeIterator) Mockito.any(), Mockito.eq(limit), Mockito.isNull());
+    }
+
+    @Test
+    public void sortPassesRestrictionOnOrderingColumn()
+    {
+        Orderer orderer = Mockito.mock(Orderer.class);
+        Mockito.when(orderer.getIndexName()).thenReturn("pred2_idx");
+
+        Plan.KeysIteration i1 = factory.indexScan(saiPred1, (long) (0.2 * factory.tableMetrics.rows));
+        Plan.KeysIteration i2 = factory.indexScan(saiPred2, (long) (0.5 * factory.tableMetrics.rows));
+        Plan.KeysIteration s = factory.sort(factory.intersection(Lists.newArrayList(i1, i2)), orderer);
+        Plan.Executor executor = keysExecutor();
+        s.execute(executor);
+        Mockito.verify(executor).getTopKRows((KeyRangeIterator) Mockito.any(), Mockito.anyInt(), Mockito.eq(saiPred2));
+
+        // a restriction that doesn't apply to every key
+        s = factory.sort(factory.union(Lists.newArrayList(i1, i2)), orderer);
+        executor = keysExecutor();
+        s.execute(executor);
+        Mockito.verify(executor).getTopKRows((KeyRangeIterator) Mockito.any(), Mockito.anyInt(), Mockito.isNull());
+
+        // a restriction the ordered scan would apply term by term
+        Expression prefix = saiPred("pred2", Expression.Op.PREFIX, true);
+        Plan.KeysIteration i4 = factory.indexScan(prefix, (long) (0.1 * factory.tableMetrics.rows));
+        s = factory.sort(factory.intersection(Lists.newArrayList(i1, i4)), orderer);
+        executor = keysExecutor();
+        s.execute(executor);
+        Mockito.verify(executor).getTopKRows((KeyRangeIterator) Mockito.any(), Mockito.anyInt(), Mockito.isNull());
+    }
+
+    private static Plan.Executor keysExecutor()
+    {
+        Plan.Executor executor = Mockito.mock(Plan.Executor.class);
+        Mockito.doAnswer(invocation -> new LongIterator(new long[] { 1L, 2L })).when(executor).getKeysFromIndex(Mockito.any());
+        return executor;
     }
 
     @Test
@@ -597,7 +632,7 @@ public class PlanTest
             }
 
             @Override
-            public Iterator<PrimaryKeyWithSortKey> getTopKRows(KeyRangeIterator keys, int softLimit)
+            public Iterator<PrimaryKeyWithSortKey> getTopKRows(KeyRangeIterator keys, int softLimit, Expression orderingRestriction)
             {
                 throw new UnsupportedOperationException();
             }
