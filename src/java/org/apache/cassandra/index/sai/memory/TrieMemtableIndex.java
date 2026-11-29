@@ -474,7 +474,8 @@ public class TrieMemtableIndex extends AbstractMemtableIndex
                                        })
                                        .filter(Objects::nonNull)
                                        .iterator();
-        return BM25Utils.computeScores(CloseableIterator.wrap(it),
+        return BM25Utils.computeScores(queryContext,
+                                       CloseableIterator.wrap(it),
                                        queryTerms,
                                        orderer.bm25stats,
                                        indexContext,

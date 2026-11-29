@@ -270,7 +270,8 @@ public class InvertedIndexSearcher extends IndexSearcher
             throw t;
         }
 
-        return BM25Utils.computeScores(documents(merged, pkm, docLengthsReader),
+        return BM25Utils.computeScores(queryContext,
+                                       documents(merged, pkm, docLengthsReader, queryContext),
                                        queryTerms,
                                        orderer.bm25stats,
                                        indexContext,
@@ -281,7 +282,10 @@ public class InvertedIndexSearcher extends IndexSearcher
     /**
      * Returns an iterator over the documents of the given postings that closes the given resources when it is closed.
      */
-    private CloseableIterator<BM25Utils.DocTF> documents(IntersectingPostingList merged, PrimaryKeyMap pkm, DocLengthsReader docLengthsReader)
+    private CloseableIterator<BM25Utils.DocTF> documents(IntersectingPostingList merged,
+                                                         PrimaryKeyMap pkm,
+                                                         DocLengthsReader docLengthsReader,
+                                                         QueryContext queryContext)
     {
         return new AbstractIterator<>()
         {
@@ -290,6 +294,7 @@ public class InvertedIndexSearcher extends IndexSearcher
             @Override
             protected BM25Utils.DocTF computeNext()
             {
+                queryContext.checkpoint();
                 try
                 {
                     int rowId = merged.nextPosting();
@@ -339,7 +344,8 @@ public class InvertedIndexSearcher extends IndexSearcher
                      })
                      .filter(Objects::nonNull)
                      .iterator();
-        return BM25Utils.computeScores(CloseableIterator.wrap(it),
+        return BM25Utils.computeScores(queryContext,
+                                       CloseableIterator.wrap(it),
                                        queryTerms,
                                        orderer.bm25stats,
                                        indexContext,

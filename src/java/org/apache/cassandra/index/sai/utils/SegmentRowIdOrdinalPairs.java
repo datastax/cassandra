@@ -23,6 +23,7 @@ import java.util.function.IntConsumer;
 import io.github.jbellis.jvector.graph.NodeQueue;
 import io.github.jbellis.jvector.graph.similarity.ScoreFunction;
 import org.agrona.collections.IntIntConsumer;
+import org.apache.cassandra.index.sai.QueryContext;
 
 /**
  * A specialized data structure that stores segment row id to ordinal pairs efficiently. Implemented as an array of int
@@ -30,6 +31,9 @@ import org.agrona.collections.IntIntConsumer;
  */
 public class SegmentRowIdOrdinalPairs
 {
+    /** How often the query timeout is checked while scoring the pairs. Must be a power of two. */
+    private static final int PAIRS_PER_CHECKPOINT = 1024;
+
     private final int capacity;
     private int size;
     private final int[] array;
@@ -106,27 +110,30 @@ public class SegmentRowIdOrdinalPairs
     /**
      * Create an iterator over the segment row id and scored ordinal pairs in the array.
      * @param scoreFunction the score function to use to compute the next score based on the ordinal
+     * @param context the query context, checked for the timeout
      */
-    public NodeQueue.NodeScoreIterator mapToSegmentRowIdScoreIterator(ScoreFunction scoreFunction)
+    public NodeQueue.NodeScoreIterator mapToSegmentRowIdScoreIterator(ScoreFunction scoreFunction, QueryContext context)
     {
-        return mapToScoreIterator(scoreFunction, false);
+        return mapToScoreIterator(scoreFunction, false, context);
     }
 
     /**
      * Create an iterator over the index and scored ordinal pairs in the array.
      * @param scoreFunction the score function to use to compute the next score based on the ordinal
+     * @param context the query context, checked for the timeout
      */
-    public NodeQueue.NodeScoreIterator mapToIndexScoreIterator(ScoreFunction scoreFunction)
+    public NodeQueue.NodeScoreIterator mapToIndexScoreIterator(ScoreFunction scoreFunction, QueryContext context)
     {
-        return mapToScoreIterator(scoreFunction, true);
+        return mapToScoreIterator(scoreFunction, true, context);
     }
 
     /**
      * Create an iterator over the index or the segment row id and the score for the ordinal.
      * @param scoreFunction the score function to use to compute the next score based on the ordinal
      * @param mapToIndex whether to map to the index or the segment row id
+     * @param context the query context, checked for the timeout
      */
-    private NodeQueue.NodeScoreIterator mapToScoreIterator(ScoreFunction scoreFunction, boolean mapToIndex)
+    private NodeQueue.NodeScoreIterator mapToScoreIterator(ScoreFunction scoreFunction, boolean mapToIndex, QueryContext context)
     {
         return new NodeQueue.NodeScoreIterator()
         {
@@ -141,6 +148,8 @@ public class SegmentRowIdOrdinalPairs
             @Override
             public int pop()
             {
+                if ((i & (PAIRS_PER_CHECKPOINT - 1)) == 0)
+                    context.checkpoint();
                 return mapToIndex ? i++ : array[i++ * 2];
             }
 
