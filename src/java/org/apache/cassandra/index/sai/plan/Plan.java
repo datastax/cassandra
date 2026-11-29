@@ -1571,6 +1571,16 @@ abstract public class Plan
         }
 
         /**
+         * Returns the ordered scan of the ordering index that replaces this node when the query switches to
+         * sort-then-filter as it is executed.
+         */
+        KeysIteration sortThenFilterScan()
+        {
+            IndexScan restriction = orderingRestriction();
+            return factory.sort(restriction != null ? restriction : factory.everything, ordering);
+        }
+
+        /**
          * Returns the scan of the ordering index with a range predicate by which the source restricts every key, or
          * null if there is none. An ordered scan of that index can use the range to bound what it reads, as when
          * {@link Factory#sort} collapses the sort into the scan. Other predicates, such as LIKE, are left to the
