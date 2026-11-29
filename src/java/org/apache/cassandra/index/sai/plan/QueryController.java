@@ -151,6 +151,13 @@ public class QueryController implements Plan.Executor, Plan.CostEstimator
     private Plan.KeysIteration whereKeysPlan;
 
     /**
+     * The plan built by {@link #buildPlan()} before and after optimization. The optimized plan is updated if a
+     * filter-then-sort switches to sort-then-filter as it is executed.
+     */
+    private Plan.RowsIteration originalPlan;
+    private Plan.RowsIteration optimizedPlan;
+
+    /**
      * Holds the primary key iterators for indexed expressions in the query (i.e. leaves of the expression tree).
      * We will construct the final iterator from those.
      * We need a MultiMap because the same Expression can occur more than once in a query.
@@ -426,6 +433,8 @@ public class QueryController implements Plan.Executor, Plan.CostEstimator
         // (The optimizer replaces any KeysSort back to a ScoredIndexScan for non-selective WHERE clauses.)
         plan = applyHybridSortOrderOverrideToRows(plan);
         queryContext.recordQueryPlan(origPlan, plan);
+        originalPlan = origPlan;
+        optimizedPlan = plan;
         updateIndexMetricsQueriesCount(plan);
 
         if (logger.isTraceEnabled())
@@ -450,6 +459,15 @@ public class QueryController implements Plan.Executor, Plan.CostEstimator
                           origIndexScans.size());
         }
         return plan;
+    }
+
+    /**
+     * Returns the plan built by {@link #buildPlan()}, with the filter-then-sort replaced by an ordered scan if the
+     * query has switched to sort-then-filter.
+     */
+    Plan optimizedPlan()
+    {
+        return optimizedPlan;
     }
 
     private Plan.KeysIteration buildKeysIterationPlan()
@@ -835,6 +853,9 @@ public class QueryController implements Plan.Executor, Plan.CostEstimator
     private CloseableIterator<PrimaryKeyWithSortKey> switchToSortThenFilter(int maxKeys, @Nullable Expression orderingRestriction, int softLimit)
     {
         Tracing.logAndTrace(logger, "SAI predicates produced more than {} keys, switching to sort-then-filter", maxKeys);
+        Plan.KeysSort keysSort = optimizedPlan.firstNodeOfType(Plan.KeysSort.class);
+        optimizedPlan = (Plan.RowsIteration) optimizedPlan.replaceNode(keysSort.id, keysSort.sortThenFilterScan());
+        queryContext.recordQueryPlan(originalPlan, optimizedPlan);
         return getTopKRows(orderingRestriction, softLimit);
     }
 
