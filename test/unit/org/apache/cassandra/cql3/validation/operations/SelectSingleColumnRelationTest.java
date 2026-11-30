@@ -1368,5 +1368,8 @@ public class SelectSingleColumnRelationTest extends CQLTester
                              "UPDATE %s SET v = 1 WHERE id = 1 AND f.city = 'Rome'");
         assertInvalidMessage(String.format(StatementRestrictions.FIELD_RESTRICTIONS_ONLY_IN_SELECT_MESSAGE, "n.zip > 1"),
                              "DELETE FROM %s WHERE id = 1 AND n.zip > 1");
+        // not the fields of the elements of a collection
+        assertInvalidMessage("Invalid restriction on l.city: Cannot access field city of the column",
+                             "SELECT id FROM %s WHERE l.city = 'Rome' ALLOW FILTERING");
     }
 }
