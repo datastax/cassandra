@@ -170,7 +170,7 @@ public class V2VectorIndexSearcher extends IndexSearcher
         int rerankK = orderer.rerankKFor(limit, graph.getCompression());
         var queryVector = orderer.getVectorTerm();
 
-        var result = searchInternal(keyRange, context, queryVector, limit, rerankK, 0, orderer.usePruning());
+        var result = searchInternal(keyRange, context, queryVector, limit, rerankK, Float.NEGATIVE_INFINITY, orderer.usePruning());
         return toMetaSortedIterator(result, context);
     }
 
@@ -510,7 +510,7 @@ public class V2VectorIndexSearcher extends IndexSearcher
         segmentOrdinalPairs.forEachOrdinal(bits::set);
         // else ask the index to perform a search limited to the bits we created
         var queryVector = orderer.getVectorTerm();
-        var results = graph.search(queryVector, limit, rerankK, 0, orderer.usePruning(), bits, context, cost::updateStatistics);
+        var results = graph.search(queryVector, limit, rerankK, Float.NEGATIVE_INFINITY, orderer.usePruning(), bits, context, cost::updateStatistics);
         return toMetaSortedIterator(results, context);
     }
 
