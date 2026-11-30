@@ -46,7 +46,7 @@ public class PrimaryKeyWithSource implements PrimaryKey
         this.sourceSstableMaxKey = sourceSstableMaxKey;
     }
 
-    private PrimaryKey primaryKey()
+    PrimaryKey primaryKey()
     {
         if (delegatePrimaryKey == null)
         {
