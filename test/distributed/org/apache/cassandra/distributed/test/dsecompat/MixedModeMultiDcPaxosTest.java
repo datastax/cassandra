@@ -131,7 +131,7 @@ public class MixedModeMultiDcPaxosTest extends DseDialectTestBase
             for (int remote : remoteNodes(coordinator))
                 assertThat(local.commits).as("LOCAL_SERIAL commit of node %s", coordinator)
                                          .contains(route(coordinator, remote));
-            assertOnEveryNode(cluster, k, 1);
+            assertOnEveryReplica(cluster, "SELECT v FROM " + TABLE + " WHERE k = " + k, row(1));
 
             Rounds serial = new Rounds(cluster);
             try
@@ -152,7 +152,7 @@ public class MixedModeMultiDcPaxosTest extends DseDialectTestBase
             for (int remote : remoteNodes(coordinator))
                 assertThat(serial.commits).as("SERIAL commit of node %s", coordinator)
                                           .contains(route(coordinator, remote));
-            assertOnEveryNode(cluster, k, 2);
+            assertOnEveryReplica(cluster, "SELECT v FROM " + TABLE + " WHERE k = " + k, row(2));
             return null;
         });
     }
@@ -224,7 +224,8 @@ public class MixedModeMultiDcPaxosTest extends DseDialectTestBase
 
         cluster.get(down).startup();
         // node 2 does not dispatch its hint: the in-JVM nodes run without gossip, which would start the dispatch,
-        // and the test does not start it by hand, so only the read at ALL below can bring the row
+        // and HCD 1.2 dispatches only to a peer whose gossiped schema version matches its own, so only the read at
+        // ALL below can bring the row
         assertRows(cluster.get(down).executeInternal(SELECT, k));
         assertRows(cluster.coordinator(down).execute(SELECT, ALL, k), row(1));
         assertRows(cluster.get(down).executeInternal(SELECT, k), row(1));
@@ -242,15 +243,6 @@ public class MixedModeMultiDcPaxosTest extends DseDialectTestBase
         ResultSet result = session.execute(new SimpleStatement(statement).setConsistencyLevel(commit)
                                                                          .setSerialConsistencyLevel(serial));
         return result.wasApplied();
-    }
-
-    private static void assertOnEveryNode(UpgradeableCluster cluster, int k, int v)
-    {
-        for (int node = 1; node <= cluster.size(); node++)
-        {
-            int n = node;
-            awaitAsserted(() -> assertRows(cluster.get(n).executeInternal(SELECT, k), row(v)));
-        }
     }
 
     /**
