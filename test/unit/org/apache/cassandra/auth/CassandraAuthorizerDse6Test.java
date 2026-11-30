@@ -19,6 +19,7 @@ package org.apache.cassandra.auth;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 
 import org.junit.After;
 import org.junit.AfterClass;
@@ -28,19 +29,26 @@ import org.junit.Test;
 
 import com.datastax.driver.core.ResultSet;
 import com.datastax.driver.core.exceptions.InvalidQueryException;
+import org.apache.cassandra.concurrent.ScheduledExecutorPlus;
 import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.cql3.UntypedResultSet;
+import org.apache.cassandra.db.ConsistencyLevel;
+import org.apache.cassandra.db.SystemKeyspace;
+import org.apache.cassandra.db.marshal.SetType;
 import org.apache.cassandra.db.marshal.UTF8Type;
 import org.apache.cassandra.distributed.shared.WithProperties;
+import org.apache.cassandra.exceptions.UnavailableException;
 import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.SchemaConstants;
 import org.apache.cassandra.schema.SchemaTestUtil;
 import org.apache.cassandra.schema.TableMetadata;
+import org.apache.cassandra.service.StorageService;
 
 import static java.lang.String.format;
+import static org.apache.cassandra.concurrent.ExecutorFactory.Global.executorFactory;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -52,6 +60,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * <p>
  * The test without the index removes the table from this JVM's schema, as DSE 6.9.26's definition lacks it, and adds it
  * back.
+ * <p>
+ * The index of a {@code system_auth} that came from DSE is filled without the mode, and until then the roles holding
+ * permissions on a dropped resource are found in the permissions.
  * <p>
  * In the mode, the permissions DSE 6 does not have ({@code UNMASK}, {@code SELECT_MASKED}) are not written on data
  * resources: {@code GRANT ALL} and the grant to the creator of a table grant the others with a warning, a
@@ -148,6 +159,88 @@ public class CassandraAuthorizerDse6Test extends CQLTester
             SchemaTestUtil.announceNewTable(index);
         }
         assertThat(Schema.instance.getTableMetadata(SchemaConstants.AUTH_KEYSPACE_NAME, AuthKeyspace.RESOURCE_ROLE_INDEX)).isNotNull();
+    }
+
+    @Test
+    public void indexOfDseSystemAuthIsFilledWithoutTheMode() throws Throwable
+    {
+        useSuperUser();
+        String table = createTable("CREATE TABLE %s (k int PRIMARY KEY, v int)");
+        String dropped = createTable("CREATE TABLE %s (k int PRIMARY KEY, v int)");
+        String role = "dse6_index_filled";
+        executeNet(format("CREATE ROLE %s WITH login = true AND password = 'secret'", role));
+        // system_auth as DSE 6.9.26 defines it: DSE's grantables column, no reverse index
+        TableMetadata permissions = Schema.instance.getTableMetadata(SchemaConstants.AUTH_KEYSPACE_NAME, AuthKeyspace.ROLE_PERMISSIONS);
+        TableMetadata index = Schema.instance.getTableMetadata(SchemaConstants.AUTH_KEYSPACE_NAME, AuthKeyspace.RESOURCE_ROLE_INDEX);
+        SchemaTestUtil.announceTableUpdate(permissions.unbuild().addRegularColumn("grantables", SetType.getInstance(UTF8Type.instance, true)).build());
+        SchemaTestUtil.announceTableDrop(SchemaConstants.AUTH_KEYSPACE_NAME, AuthKeyspace.RESOURCE_ROLE_INDEX);
+        ConsistencyLevel writeLevel = DatabaseDescriptor.getAuthWriteConsistencyLevel();
+        try
+        {
+            // grants DSE made, and one made in the mode
+            execute(format("INSERT INTO system_auth.role_permissions (role, resource, permissions) VALUES ('%s', 'data/%s', {'SELECT'})", role, KEYSPACE));
+            execute(format("INSERT INTO system_auth.role_permissions (role, resource, permissions) VALUES ('%s', 'data/%s/%s', {'SELECT'})", role, KEYSPACE, dropped));
+            DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+            executeNet(format("GRANT MODIFY ON %s.%s TO %s", KEYSPACE, table, role));
+
+            // the table added in the mode is not filled there: a dropped resource finds the role in the permissions
+            StorageService.instance.setUpDistributedSystemKeyspaces();
+            assertThat(CassandraAuthorizer.resourceIndexFillPending()).isTrue();
+            assertThat(CassandraAuthorizer.fillsResourceIndex()).isFalse();
+            assertThat(DatabaseDescriptor.getAuthorizer().revokeAllOn(DataResource.table(KEYSPACE, dropped))).containsExactly(RoleResource.role(role));
+
+            // without the mode it is filled, and a failed fill is tried again
+            DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
+            assertThat(CassandraAuthorizer.fillsResourceIndex()).isTrue();
+            DatabaseDescriptor.setAuthWriteConsistencyLevel(ConsistencyLevel.THREE);
+            assertThatThrownBy(CassandraAuthorizer::fillResourceIndex).isInstanceOf(UnavailableException.class);
+            assertThat(CassandraAuthorizer.resourceIndexFillPending()).isTrue();
+
+            DatabaseDescriptor.setAuthWriteConsistencyLevel(writeLevel);
+            assertThat(CassandraAuthorizer.fillResourceIndex()).isTrue();
+            assertThat(CassandraAuthorizer.resourceIndexFillPending()).isFalse();
+            assertThat(CassandraAuthorizer.fillsResourceIndex()).isFalse();
+            assertThat(indexedRoles("data/" + KEYSPACE)).containsExactly(role);
+            assertThat(indexedRoles("data/" + KEYSPACE + '/' + table)).containsExactly(role);
+
+            // the hook of a dropped resource finds both through the index
+            assertThat(DatabaseDescriptor.getAuthorizer().revokeAllOn(DataResource.table(KEYSPACE, table))).containsExactly(RoleResource.role(role));
+            assertThat(DatabaseDescriptor.getAuthorizer().revokeAllOn(DataResource.keyspace(KEYSPACE))).containsExactly(RoleResource.role(role));
+            assertThat(execute(format("SELECT * FROM system_auth.role_permissions WHERE role = '%s'", role))).isEmpty();
+        }
+        finally
+        {
+            DatabaseDescriptor.setAuthWriteConsistencyLevel(writeLevel);
+            SchemaTestUtil.announceTableUpdate(permissions);
+            if (Schema.instance.getTableMetadata(SchemaConstants.AUTH_KEYSPACE_NAME, AuthKeyspace.RESOURCE_ROLE_INDEX) == null)
+                SchemaTestUtil.announceNewTable(index);
+            SystemKeyspace.setIndexRemoved(SchemaConstants.AUTH_KEYSPACE_NAME, AuthKeyspace.RESOURCE_ROLE_INDEX);
+            executeNet(format("DROP ROLE %s", role));
+        }
+    }
+
+    @Test
+    public void indexFillStopsAtDrain() throws Throwable
+    {
+        // system_auth as DSE defines it, the index not filled
+        TableMetadata permissions = Schema.instance.getTableMetadata(SchemaConstants.AUTH_KEYSPACE_NAME, AuthKeyspace.ROLE_PERMISSIONS);
+        SchemaTestUtil.announceTableUpdate(permissions.unbuild().addRegularColumn("grantables", SetType.getInstance(UTF8Type.instance, true)).build());
+        ScheduledExecutorPlus executor = executorFactory().scheduled(false, "ResourceIndexFill");
+        StorageService.instance.setIsShutdownUnsafeForTests(true);
+        try
+        {
+            assertThat(CassandraAuthorizer.resourceIndexFillPending()).isTrue();
+            CassandraAuthorizer.scheduleResourceIndexFill(executor);
+            assertThat(executor.awaitTermination(1, TimeUnit.MINUTES)).isTrue();
+            assertThat(CassandraAuthorizer.resourceIndexFillPending()).isTrue();
+        }
+        finally
+        {
+            StorageService.instance.setIsShutdownUnsafeForTests(false);
+            executor.shutdownNow();
+            SchemaTestUtil.announceTableUpdate(permissions);
+            SystemKeyspace.setIndexRemoved(SchemaConstants.AUTH_KEYSPACE_NAME, AuthKeyspace.RESOURCE_ROLE_INDEX);
+        }
     }
 
     @Test
