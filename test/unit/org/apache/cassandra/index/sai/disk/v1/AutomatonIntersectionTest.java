@@ -48,6 +48,7 @@ import org.apache.cassandra.index.sai.disk.MemtableTermsIterator;
 import org.apache.cassandra.index.sai.disk.PostingList;
 import org.apache.cassandra.index.sai.disk.io.IndexFileUtils;
 import org.apache.cassandra.index.sai.disk.io.IndexInputReader;
+import org.apache.cassandra.index.sai.disk.io.TrackingIndexFileUtils;
 import org.apache.cassandra.index.sai.disk.format.IndexComponentType;
 import org.apache.cassandra.index.sai.disk.format.IndexComponents;
 import org.apache.cassandra.index.sai.disk.format.IndexDescriptor;
@@ -136,6 +137,23 @@ public class AutomatonIntersectionTest extends SaiRandomizedTest
             assertEngineMatchesBruteForce(fixture, dictionary, LikePatterns.containsAutomaton(""), "empty contains");
             // the empty language matches nothing at all
             assertEngineMatchesBruteForce(fixture, dictionary, LikePatterns.compile(Automata.makeEmpty()), "empty language");
+        });
+    }
+
+    /** A pattern that rejects every term of its prefix range returns an empty posting list that holds no input. */
+    @Test
+    public void testNoAcceptedTermClosesInputs() throws IOException
+    {
+        Map<String, TreeSet<Integer>> dictionary = dictionary("apple", "apricot");
+        withIndex(dictionary, fixture ->
+        {
+            TrackingIndexFileUtils tracking = (TrackingIndexFileUtils) IndexFileUtils.instance();
+            int openInputs = tracking.getOpenInputs().size();
+            PostingList postings = fixture.reader.intersect(LikePatterns.patternAutomaton("a_%z"),
+                                                            (QueryEventListener.TrieIndexEventListener) NO_OP_TRIE_LISTENER,
+                                                            new QueryContext());
+            assertTrue(postings.isEmpty());
+            assertEquals(openInputs, tracking.getOpenInputs().size());
         });
     }
 

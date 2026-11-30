@@ -511,10 +511,16 @@ public class TermsReader implements Closeable
                 int minLazyPostingLists = Math.min(16, maxLazyPostingLists);
                 // Twice the expected rows, because some of the rows may be dropped after the index
                 int initCapacity = (int) Math.min(Math.max(2L * expectedRows.getAsInt(), minLazyPostingLists), maxLazyPostingLists);
-                return new LazyMergePostingList(new RangePostingLists(postingsInput, postingsSummaryInput),
-                                                initCapacity,
-                                                maxLazyPostingLists,
-                                                listener::onPostingListMergeQueueCapacityChange);
+                PostingList postings = new LazyMergePostingList(new RangePostingLists(postingsInput, postingsSummaryInput),
+                                                                initCapacity,
+                                                                maxLazyPostingLists,
+                                                                listener::onPostingListMergeQueueCapacityChange);
+                if (!postings.isEmpty())
+                    return postings;
+
+                // the searchers drop an empty posting list without closing it
+                postings.close();
+                return PostingList.EMPTY;
             }
             catch (Throwable t)
             {
