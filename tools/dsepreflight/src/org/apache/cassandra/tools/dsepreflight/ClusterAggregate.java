@@ -34,12 +34,9 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.core.JsonLocation;
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectReader;
-
-import org.yaml.snakeyaml.LoaderOptions;
-import org.yaml.snakeyaml.Yaml;
-import org.yaml.snakeyaml.constructor.SafeConstructor;
 
 import org.apache.cassandra.utils.JsonUtils;
 
@@ -62,6 +59,9 @@ final class ClusterAggregate
     private static final String DEFAULT_SSL_STORAGE_PORT = "7001";
 
     private static final ObjectReader READER = JsonUtils.JSON_OBJECT_MAPPER.readerFor(NodeReport.class);
+    /** Reads a report as a tree, refusing anything but whitespace after the report, which would otherwise be ignored. */
+    private static final ObjectReader TREE_READER = JsonUtils.JSON_OBJECT_MAPPER.reader()
+                                                                                .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
 
     /** The aggregate report, written as JSON with {@code --json}. */
     @JsonInclude(JsonInclude.Include.NON_NULL)
@@ -113,7 +113,7 @@ final class ClusterAggregate
             String name = file.getFileName().toString();
             try
             {
-                JsonNode tree = JsonUtils.JSON_OBJECT_MAPPER.readTree(Files.readAllBytes(file));
+                JsonNode tree = TREE_READER.readTree(Files.readAllBytes(file));
                 if (!isNodeReport(tree))
                 {
                     unreadable.add(name + " (not a node report of format " + NodeReport.FORMAT_VERSION + ')');
@@ -173,8 +173,7 @@ final class ClusterAggregate
             if (!cassandraYamlUnread(report))
             {
                 add(internodeTls, internodeTls(node), name);
-                add(storagePorts, node.storagePort == null ? DEFAULT_STORAGE_PORT : portNumber(node.storagePort),
-                    name);
+                add(storagePorts, node.storagePort == null ? DEFAULT_STORAGE_PORT : node.storagePort.trim(), name);
             }
             String nodeAndFile = name + " (" + entry.getKey().getFileName() + ')';
             add(byHostId, node.hostId, nodeAndFile);
@@ -314,30 +313,8 @@ final class ClusterAggregate
                                                              : node.internodeEncryption.toLowerCase(Locale.ROOT);
         if (encryption.equals("none"))
             return "internode_encryption none";
-        String port = node.sslStoragePort == null ? DEFAULT_SSL_STORAGE_PORT : portNumber(node.sslStoragePort);
+        String port = node.sslStoragePort == null ? DEFAULT_SSL_STORAGE_PORT : node.sslStoragePort.trim();
         return "internode_encryption " + encryption + ", ssl_storage_port " + port;
-    }
-
-    /**
-     * A port as written in {@code cassandra.yaml}, as the integer SnakeYAML reads it ({@code 07000} is octal); a value
-     * that is not an integer, including a few forms DSE accepts ({@code _7000}), is quoted: it can only over-block.
-     */
-    private static String portNumber(String setting)
-    {
-        if (setting.equals(setting.trim()))
-        {
-            try
-            {
-                Object value = new Yaml(new SafeConstructor(new LoaderOptions())).load(setting);
-                if (value instanceof Integer)
-                    return value.toString();
-            }
-            catch (RuntimeException e)
-            {
-                // not YAML: shown as written
-            }
-        }
-        return '"' + setting + '"';
     }
 
     /** Whether the report could not read DSE's {@code cassandra.yaml} (its blocking {@code UNREADABLE_INPUT}). */

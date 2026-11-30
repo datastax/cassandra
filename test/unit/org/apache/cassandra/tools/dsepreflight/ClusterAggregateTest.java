@@ -22,6 +22,7 @@ import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -377,6 +378,14 @@ public class ClusterAggregateTest
         reports = cluster(1);
         rewrite(reports.resolve("node1.json"), report -> report.peers.add(new NodeReport.Peer()));
         assertThat(aggregate(reports).messages("MISSING_REPORT")).isEqualTo("DSE nodes without a report: (no address) listed by [10.0.0.1]");
+
+        // a ready report followed by more JSON, such as a second report appended to the file
+        reports = cluster(1);
+        Path appended = reports.resolve("node1.json");
+        Files.write(appended, Files.readAllBytes(appended), StandardOpenOption.APPEND);
+        Aggregate trailing = aggregate(reports);
+        assertThat(trailing.exitCode).as(trailing.out).isEqualTo(DsePreflight.EXIT_BLOCKED);
+        assertThat(trailing.messages("UNREADABLE_REPORT")).startsWith("reports that cannot be read: node1.json (MismatchedInputException: Trailing token");
     }
 
     /** Reports with unknown keys, or without the keys the aggregate does not compare, are read. */
@@ -474,8 +483,8 @@ public class ClusterAggregateTest
     }
 
     /**
-     * MIXED_STORAGE_PORTS: DSE nodes that differ in storage_port (absent: 7000, the default of both products; read as a
-     * typed YAML loader reads it) block, with the value of each node; a report that could not read cassandra.yaml is not
+     * MIXED_STORAGE_PORTS: DSE nodes that differ in storage_port (absent: 7000, the default of both products; compared as
+     * written, trimmed) block, with the value of each node; a report that could not read cassandra.yaml is not
      * compared.
      */
     @Test
@@ -495,23 +504,12 @@ public class ClusterAggregateTest
         assertThat(differing.messages("MIXED_STORAGE_PORTS"))
         .isEqualTo("the DSE nodes differ in their storage_port: 7000 on 10.0.0.1, 10.0.0.2; 7010 on 10.0.0.3");
 
-        // a quoted 07000 (the report's loader keeps it a string) is octal for a typed loader, 3584: not 7000
-        rewrite(reports.resolve("node3.json"), report -> report.node.storagePort = "07000");
-        assertThat(aggregate(reports).messages("MIXED_STORAGE_PORTS"))
-        .isEqualTo("the DSE nodes differ in their storage_port: 3584 on 10.0.0.3; 7000 on 10.0.0.1, 10.0.0.2");
-
-        // a quoted value with spaces around it is no integer for a typed loader: shown as written
-        rewrite(reports.resolve("node3.json"), report -> report.node.storagePort = " 7000 ");
-        assertThat(aggregate(reports).messages("MIXED_STORAGE_PORTS"))
-        .isEqualTo("the DSE nodes differ in their storage_port: \" 7000 \" on 10.0.0.3; 7000 on 10.0.0.1, 10.0.0.2");
-
-        // the same port other than the default everywhere, written in hexadecimal on one node, with internode encryption
+        // the same port other than the default everywhere, with internode encryption
         for (String file : List.of("node1.json", "node2.json", "node3.json"))
             rewrite(reports.resolve(file), report -> {
                 report.node.internodeEncryption = "all";
                 report.node.storagePort = "7010";
             });
-        rewrite(reports.resolve("node2.json"), report -> report.node.storagePort = "0x1B62");
         Aggregate sameOtherPort = aggregate(reports);
         assertThat(sameOtherPort.exitCode).as(sameOtherPort.out).isEqualTo(DsePreflight.EXIT_READY);
         assertThat(sameOtherPort.codes("BLOCKING")).isEmpty();
@@ -522,10 +520,10 @@ public class ClusterAggregateTest
         assertThat(aggregate(reports).messages("MIXED_STORAGE_PORTS"))
         .isEqualTo("the DSE nodes differ in their storage_port: 7000 on 10.0.0.1; 7010 on 10.0.0.2, 10.0.0.3");
 
-        // a value that reads as no integer differs from every port, and is shown as written
-        rewrite(reports.resolve("node1.json"), report -> report.node.storagePort = "seven");
+        // the setting is compared as written: another form of the same number differs
+        rewrite(reports.resolve("node1.json"), report -> report.node.storagePort = "0x1B62");
         assertThat(aggregate(reports).messages("MIXED_STORAGE_PORTS"))
-        .isEqualTo("the DSE nodes differ in their storage_port: \"seven\" on 10.0.0.1; 7010 on 10.0.0.2, 10.0.0.3");
+        .isEqualTo("the DSE nodes differ in their storage_port: 0x1B62 on 10.0.0.1; 7010 on 10.0.0.2, 10.0.0.3");
 
         // a report that could not read cassandra.yaml (blocked for that already, with the finding the tool writes) is not
         // compared: its missing storage_port is not 7000, nor its missing internode_encryption none
