@@ -263,11 +263,7 @@ public class Operation
         List<FieldPath.Step> stepsB = b.steps();
         for (int i = 0; i < Math.min(stepsA.size(), stepsB.size()); i++)
         {
-            FieldPath.Step stepA = stepsA.get(i);
-            FieldPath.Step stepB = stepsB.get(i);
-            int cmp = stepA.kind.compareTo(stepB.kind);
-            if (cmp == 0)
-                cmp = Integer.compare(stepA.position, stepB.position);
+            int cmp = Integer.compare(stepsA.get(i).position, stepsB.get(i).position);
             if (cmp != 0)
                 return cmp;
         }

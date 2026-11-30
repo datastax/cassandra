@@ -19,6 +19,10 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.BiConsumer;
+import java.util.function.Consumer;
+import java.util.function.LongConsumer;
+import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -247,6 +251,92 @@ public final class FieldPath
             builder.append(ColumnIdentifier.maybeQuote(name.toString()));
         }
         return builder.toString();
+    }
+
+    /**
+     * Calls the consumer with each user-defined type crossed by the path and the position of the field of it that
+     * the path reads.
+     *
+     * @param columnType the type of the column the path starts from
+     * @param consumer the consumer of the user types and field positions
+     */
+    public void forEachUserTypeField(AbstractType<?> columnType, BiConsumer<UserType, Integer> consumer)
+    {
+        AbstractType<?> type = columnType.unwrap();
+        for (Step step : steps)
+        {
+            if (type.isUDT())
+                consumer.accept((UserType) type, step.position);
+            type = step.apply(type);
+        }
+    }
+
+    /**
+     * Extracts the values reached by this path from a serialized (single-cell) value of the column: the value of a
+     * frozen type, of a partition key or clustering column, or the value of a cell.
+     *
+     * @param columnType the type of the column the path starts from
+     * @param value the serialized value of the column, possibly {@code null}
+     * @param unpackLeaf whether a collection leaf is read as its elements (map values) rather than as one value
+     * @param consumer the consumer of the values; {@code null} values (unset fields) are not given to it
+     */
+    public void collectValues(AbstractType<?> columnType, @Nullable ByteBuffer value, boolean unpackLeaf, Consumer<ByteBuffer> consumer)
+    {
+        collect(leafType(columnType), singleValue(value), unpackLeaf, consumer);
+    }
+
+    /**
+     * Extracts the values reached by this path from the cells of a non-frozen UDT column, giving the local
+     * expiration time of the cell read by the path to the given consumer, if not {@code null} and the cell is a live
+     * expiring one (with a TTL).
+     *
+     * @param columnType the type of the column the path starts from, a non-frozen UDT
+     * @param data the cells of the column, possibly {@code null}
+     * @param nowInSec the current time, the cells that are not live at that time are ignored
+     * @param unpackLeaf whether a collection leaf is read as its elements (map values) rather than as one value
+     * @param expiringCells the consumer of the expiration time, possibly {@code null}
+     * @param consumer the consumer of the values; {@code null} values (unset fields) are not given to it
+     */
+    public void collectValues(AbstractType<?> columnType,
+                              @Nullable ComplexColumnData data,
+                              long nowInSec,
+                              boolean unpackLeaf,
+                              @Nullable LongConsumer expiringCells,
+                              Consumer<ByteBuffer> consumer)
+    {
+        if (data == null)
+            return;
+
+        Cell<?> cell = data.getCell(firstFieldCellPath);
+        if (cell == null || !cell.isLive(nowInSec))
+            return;
+        if (expiringCells != null && cell.isExpiring())
+            expiringCells.accept(cell.localDeletionTime());
+        ByteBuffer value = cell.buffer();
+        collect(leafType(columnType), steps.size() == 1 ? value : fieldValue(value, 1), unpackLeaf, consumer);
+    }
+
+    private static void collect(AbstractType<?> leafType, @Nullable ByteBuffer value, boolean unpackLeaf, Consumer<ByteBuffer> consumer)
+    {
+        if (value == null)
+            return;
+
+        if (unpackLeaf && leafType.isCollection())
+            forEachElement((CollectionType<?>) leafType, value, consumer);
+        else
+            consumer.accept(value);
+    }
+
+    /**
+     * Calls the consumer with the elements of a serialized frozen list or set, or with the values of a serialized
+     * frozen map; the {@code null} elements are skipped.
+     */
+    public static void forEachElement(CollectionType<?> type, ByteBuffer value, Consumer<ByteBuffer> consumer)
+    {
+        anyElement(type, value, element -> {
+            consumer.accept(element);
+            return false;
+        });
     }
 
     /**
