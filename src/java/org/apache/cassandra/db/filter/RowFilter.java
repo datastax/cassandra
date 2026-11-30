@@ -1408,8 +1408,8 @@ public class RowFilter
                     case 2: return UNUSED1;
                     case 3: return CUSTOM;
                     case 4: return USER;
-                    case 5: return FIELD;
                     case 100: return VECTOR_RADIUS;
+                    case 101: return FIELD;
                     default: throw new IllegalArgumentException("Unknown index expression kind: " + val);
                 }
             }
