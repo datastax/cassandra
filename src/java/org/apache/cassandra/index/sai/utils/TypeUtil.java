@@ -653,7 +653,7 @@ public class TypeUtil
      */
     public static boolean skipsEmptyValue(AbstractType<?> type)
     {
-        return !type.allowsEmpty() || !isLiteral(type);
+        return !baseType(type).allowsEmpty() || !isLiteral(type);
     }
 
     /**
