@@ -387,7 +387,8 @@ public interface IndexRegistry
 
     /**
      * As {@link #getAnalyzerFor(ColumnMetadata, Operator, ByteBuffer, IndexHints)}, for a restriction on a field of
-     * the column if the path isn't {@code null}: the analyzer of the index on that field.
+     * the column if the path isn't {@code null}: the analyzer of the index on that field. There is none for
+     * {@code IS NOT}, which has no operand to analyze and checks the presence of the value, not its terms.
      */
     default Optional<Index.Analyzer> getAnalyzerFor(ColumnMetadata column,
                                                     @Nullable FieldPath fieldPath,
@@ -395,6 +396,8 @@ public interface IndexRegistry
                                                     ByteBuffer value,
                                                     IndexHints hints)
     {
+        if (operator == Operator.IS_NOT)
+            return Optional.empty();
         return getBestIndexFor(column, fieldPath, operator, hints).flatMap(i -> i.getAnalyzer(value));
     }
 

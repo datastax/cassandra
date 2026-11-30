@@ -438,6 +438,7 @@ public class StatementRestrictions
             ClusteringColumnRestrictions.Builder clusteringColumnsRestrictionSet = ClusteringColumnRestrictions.builder(table, allowFiltering, indexRegistry, indexHints);
             RestrictionSet.Builder nonPrimaryKeyRestrictionSet = RestrictionSet.builder();
             ImmutableSet.Builder<ColumnMetadata> notNullColumnsBuilder = ImmutableSet.builder();
+            boolean hasClusteringFieldRestrictions = false;
 
 
             // ORDER BY clause. We add it first because orderings are not really restrictions
@@ -529,6 +530,7 @@ public class StatementRestrictions
                         // the restrictions on the fields of primary key columns don't select partitions or rows by
                         // their keys: like those on regular columns, they're served by indexes or filtering
                         nonPrimaryKeyRestrictionSet.addRestriction((SingleRestriction) restriction, element.isDisjunction());
+                        hasClusteringFieldRestrictions |= def.isClusteringColumn();
                     }
                     else if (def.isPartitionKey())
                     {
@@ -567,8 +569,7 @@ public class StatementRestrictions
             ImmutableSet<ColumnMetadata> notNullColumns = notNullColumnsBuilder.build();
             // the restrictions on the fields of clustering columns select rows, as those on regular columns
             boolean hasRegularColumnsRestrictions = nonPrimaryKeyRestrictions.hasRestrictionFor(ColumnMetadata.Kind.REGULAR)
-                                                    || nonPrimaryKeyRestrictions.restrictions().stream()
-                                                                                .anyMatch(r -> r.fieldPath() != null && r.getFirstColumn().isClusteringColumn());
+                                                    || hasClusteringFieldRestrictions;
             boolean usesSecondaryIndexing = false;
             boolean isKeyRange = false;
 
@@ -1536,8 +1537,10 @@ public class StatementRestrictions
                 {
                     ColumnMetadata column = restriction.getFirstColumn();
                     for (Index index : indexRegistry.listNotExcludedIndexes(indexHints))
+                    {
                         if (index.isOnField(column, fieldPath))
                             builder.add(targetName(restriction));
+                    }
                     continue;
                 }
 

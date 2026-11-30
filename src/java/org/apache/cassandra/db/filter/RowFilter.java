@@ -290,11 +290,13 @@ public class RowFilter
                 // Each expression on a field inside the elements of a non-frozen collection may be satisfied by a
                 // different element, that is, by a different cell, even if they are on the same field: each of them
                 // is a mutable target of its own (the same expression twice is the same condition).
-                boolean isCellTarget = e.fieldPath() != null && e.column.type.isMultiCell();
-                if (isCellTarget && e.fieldPath().hasElements() && e.column.type.isCollection())
+                FieldPath fieldPath = e.fieldPath();
+                if (fieldPath == null || !e.column.type.isMultiCell())
+                    targets.add(e.column);
+                else if (fieldPath.hasElements() && e.column.type.isCollection())
                     targets.add(e);
                 else
-                    targets.add(isCellTarget ? List.of(e.column, e.fieldPath()) : e.column);
+                    targets.add(List.of(e.column, fieldPath));
                 if (targets.size() > 1)
                     return true;
             }
@@ -479,7 +481,11 @@ public class RowFilter
             return this;
 
         // the expressions on the fields of the column are not expressions on the column
-        return new RowFilter(root.filter(e -> !e.column().equals(column) || e.fieldPath() != null || e.operator() != op || !e.value.equals(value)), needsReconciliation, indexHints, optimizerOptions);
+        Predicate<Expression> isOther = e -> !e.column().equals(column)
+                                             || e.fieldPath() != null
+                                             || e.operator() != op
+                                             || !e.value.equals(value);
+        return new RowFilter(root.filter(isOther), needsReconciliation, indexHints, optimizerOptions);
     }
 
     public boolean hasNonKeyExpression()
@@ -805,8 +811,7 @@ public class RowFilter
                 return add(def, op, value);
 
             assert op != Operator.ANN : "ANN expressions are not supported on fields";
-            // IS NOT has no operand to analyze, and it checks the presence of the value, not its terms
-            Index.Analyzer analyzer = indexRegistry == null || op == Operator.IS_NOT
+            Index.Analyzer analyzer = indexRegistry == null
                                       ? null
                                       : indexRegistry.getAnalyzerFor(def, fieldPath, op, value, indexHints).orElse(null);
             FieldExpression expression = new FieldExpression(def, fieldPath, op, value, analyzer);
@@ -1396,7 +1401,7 @@ public class RowFilter
         // VECTOR
         protected enum Kind
         {
-            SIMPLE(0), MAP_COMPARISON(1), UNUSED1(2), CUSTOM(3), USER(4), FIELD(5), VECTOR_RADIUS(100);
+            SIMPLE(0), MAP_COMPARISON(1), UNUSED1(2), CUSTOM(3), USER(4), VECTOR_RADIUS(100), FIELD(101);
             private final int val;
             Kind(int v) { val = v; }
             public int getVal() { return val; }
@@ -1570,8 +1575,10 @@ public class RowFilter
         public abstract boolean isSatisfiedBy(TableMetadata metadata, DecoratedKey partitionKey, Row row, long nowInSec);
 
         /**
-         * Returns whether the provided value of the {@link #column() column} of this expression (a partition key or
-         * clustering value) satisfies this expression.
+         * Returns whether the provided value of the {@link #column() column} of this expression satisfies this
+         * expression. It is used for the partition key and clustering columns, whose values are not in the row; the
+         * regular and static columns are read from the row by
+         * {@link #isSatisfiedBy(TableMetadata, DecoratedKey, Row, long)}, since they may be multi-cell.
          *
          * @param columnValue the value of the column
          * @return whether the value satisfies this expression
@@ -1737,9 +1744,7 @@ public class RowFilter
                     case FIELD:
                         FieldPath fieldPath = FieldPath.deserialize(in);
                         ByteBuffer fieldValue = ByteBufferUtil.readWithShortLength(in);
-                        Index.Analyzer fieldAnalyzer = operator == Operator.IS_NOT
-                                                       ? null
-                                                       : indexRegistry.getAnalyzerFor(column, fieldPath, operator, fieldValue, indexHints).orElse(null);
+                        Index.Analyzer fieldAnalyzer = indexRegistry.getAnalyzerFor(column, fieldPath, operator, fieldValue, indexHints).orElse(null);
                         return new FieldExpression(column, fieldPath, operator, fieldValue, fieldAnalyzer);
                     case VECTOR_RADIUS:
                         Operator boundaryOperator = Operator.readFrom(in);
@@ -2027,7 +2032,8 @@ public class RowFilter
         }
 
         /**
-         * @return the CQL form of the restricted target: the name of the column
+         * @return the CQL form of the restricted target: the name of the column, followed by the path of the field
+         * for a {@link FieldExpression}
          */
         protected String targetCQLString()
         {
@@ -2035,7 +2041,8 @@ public class RowFilter
         }
 
         /**
-         * @return the type of the restricted target: that of the column
+         * @return the type of the restricted target: that of the column, or that of the field for a
+         * {@link FieldExpression}
          */
         protected AbstractType<?> targetType()
         {
@@ -2071,7 +2078,7 @@ public class RowFilter
     public static class FieldExpression extends SimpleExpression
     {
         private final FieldPath fieldPath;
-        private final AbstractType<?> leafType;
+        private final AbstractType<?> fieldType;
         // whether the path reaches any number of values per row
         private final boolean isMultiValued;
 
@@ -2085,7 +2092,7 @@ public class RowFilter
             this.fieldPath = fieldPath;
             try
             {
-                this.leafType = fieldPath.leafType(column.type);
+                this.fieldType = fieldPath.leafType(column.type);
             }
             catch (IllegalStateException e)
             {
@@ -2107,14 +2114,6 @@ public class RowFilter
             return fieldPath;
         }
 
-        /**
-         * @return the type of the restricted field
-         */
-        public AbstractType<?> leafType()
-        {
-            return leafType;
-        }
-
         @Override
         public void validate()
         {
@@ -2127,7 +2126,18 @@ public class RowFilter
         {
             if (!isMultiValued)
                 return isSatisfiedByField(fieldValue(metadata, partitionKey, row, nowInSec));
-            return isSatisfiedByFields(metadata, partitionKey, row, nowInSec, isNegativeOperator() ? VIOLATED_BY : SATISFIED_BY);
+
+            // The values of the field reached by a path through collections (the field of each element, the unset
+            // fields skipped) satisfy this expression if some value satisfies it, but for the negative operators,
+            // which every value must satisfy (no value is equal to, or contains, the value of the expression). The
+            // visit of the values stops at the first one deciding: the first satisfying a positive operator, the
+            // first violating a negative one.
+            boolean negative = isNegativeOperator();
+            BiPredicate<FieldExpression, ByteBuffer> deciding = negative ? VIOLATED_BY : SATISFIED_BY;
+            boolean decided = column.isComplex()
+                              ? fieldPath.anyValue(column.type, row.getComplexColumnData(column), nowInSec, this, deciding)
+                              : fieldPath.anyValue(column.type, getValue(metadata, partitionKey, row, nowInSec), this, deciding);
+            return negative != decided;
         }
 
         /**
@@ -2150,25 +2160,6 @@ public class RowFilter
             return column.isComplex()
                    ? fieldPath.singleValue(row.getComplexColumnData(column), nowInSec)
                    : fieldPath.singleValue(getValue(metadata, partitionKey, row, nowInSec));
-        }
-
-        /**
-         * @return whether the values of the field reached by a path through collections (the field of each element,
-         * the unset fields skipped) satisfy this expression: some value satisfies it, but for the negative operators,
-         * which every value must satisfy (no value is equal to, or contains, the value of the expression). The given
-         * predicate is the one deciding, the satisfaction for a positive operator and the violation for a negative
-         * one: the visit of the values stops at the first value it accepts.
-         */
-        private boolean isSatisfiedByFields(TableMetadata metadata,
-                                            DecoratedKey partitionKey,
-                                            Row row,
-                                            long nowInSec,
-                                            BiPredicate<FieldExpression, ByteBuffer> deciding)
-        {
-            boolean decided = column.isComplex()
-                              ? fieldPath.anyValue(column.type, row.getComplexColumnData(column), nowInSec, this, deciding)
-                              : fieldPath.anyValue(column.type, getValue(metadata, partitionKey, row, nowInSec), this, deciding);
-            return isNegativeOperator() != decided;
         }
 
         /**
@@ -2195,7 +2186,7 @@ public class RowFilter
             switch (operator)
             {
                 case IS_NOT:
-                    return isSet(leafType, fieldValue);
+                    return isSet(fieldType, fieldValue);
                 case CONTAINS:
                     return contains(fieldValue);
                 case NOT_CONTAINS:
@@ -2208,8 +2199,7 @@ public class RowFilter
                 case ORDER_BY_DESC:
                     throw new AssertionError("Unsupported operator on a field: " + operator);
                 default:
-                    // Note that CQL expression are always of the form 'x < 4', i.e. the tested value is on the left.
-                    return isSatisfiedBy(leafType, fieldValue);
+                    return isSatisfiedBy(fieldType, fieldValue);
             }
         }
 
@@ -2217,9 +2207,10 @@ public class RowFilter
          * Whether a field is set, for {@code IS NOT NULL}: it has a value, which the indexes on the field index (the
          * empty values only for the literal types, as the indexes do, see {@code TypeUtil.skipsEmptyValue}).
          */
-        public static boolean isSet(AbstractType<?> type, @Nullable ByteBuffer fieldValue)
+        @VisibleForTesting
+        public static boolean isSet(AbstractType<?> fieldType, @Nullable ByteBuffer fieldValue)
         {
-            return fieldValue != null && (fieldValue.hasRemaining() || !TypeUtil.skipsEmptyValue(type));
+            return fieldValue != null && (fieldValue.hasRemaining() || !TypeUtil.skipsEmptyValue(fieldType));
         }
 
         /**
@@ -2230,19 +2221,16 @@ public class RowFilter
             if (fieldValue == null)
                 return false;
 
-            assert leafType.isCollection() : "CONTAINS on non-collection field " + targetCQLString();
+            assert fieldType.isCollection() : "CONTAINS on non-collection field " + targetCQLString();
             if (analyzer == null)
-                return Operator.CONTAINS.isSatisfiedBy(leafType, fieldValue, value);
+                return Operator.CONTAINS.isSatisfiedBy(fieldType, fieldValue, value);
 
             // as for the elements of non-frozen collection columns (see SimpleExpression#contains)
-            AbstractType<?> elementType = FieldPath.Step.ELEMENTS.apply(leafType);
+            CollectionType<?> collectionType = (CollectionType<?>) fieldType;
+            AbstractType<?> elementType = FieldPath.elementsType(collectionType);
             List<ByteBuffer> queriedTokens = analyzer.queriedTokens();
-            boolean[] found = { false };
-            FieldPath.forEachElement((CollectionType<?>) leafType, fieldValue, element -> {
-                if (!found[0] && Operator.ANALYZER_MATCHES.isSatisfiedByAnalyzed(elementType, analyzer.indexedTokens(element), queriedTokens))
-                    found[0] = true;
-            });
-            return found[0];
+            return FieldPath.anyElement(collectionType, fieldValue, element ->
+                Operator.ANALYZER_MATCHES.isSatisfiedByAnalyzed(elementType, analyzer.indexedTokens(element), queriedTokens));
         }
 
         @Override
@@ -2254,7 +2242,7 @@ public class RowFilter
         @Override
         protected AbstractType<?> targetType()
         {
-            return leafType;
+            return fieldType;
         }
 
         @Override

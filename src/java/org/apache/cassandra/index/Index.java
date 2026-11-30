@@ -502,7 +502,7 @@ public interface Index
 
     /**
      * Called to determine whether this index can serve a restriction on a field of a UDT or tuple column (see
-     * {@link org.apache.cassandra.cql3.FieldPath}), using the specified operator.
+     * {@link FieldPath}), using the specified operator.
      * <p>
      * By default, the indexes don't serve the restrictions on fields: an index on the whole column doesn't index the
      * values of its fields.

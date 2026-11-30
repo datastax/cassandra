@@ -24,6 +24,7 @@ import java.util.function.BiConsumer;
 import java.util.function.BiPredicate;
 import java.util.function.Consumer;
 import java.util.function.LongConsumer;
+import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -52,9 +53,13 @@ import org.apache.cassandra.serializers.MarshalException;
 import org.apache.cassandra.utils.ByteBufferUtil;
 
 /**
- * The path from a column to a value nested in it: a field of a user-defined type, a component of a tuple, possibly
- * through the elements of lists and sets and the values of maps, at any depth (for example {@code addrs.loc.lat} on
- * a {@code list<frozen<address>>} column).
+ * The path from a column of a table to a value nested in it: a field of a user-defined type, a component of a
+ * tuple, possibly through the elements of lists and sets and the values of maps, at any depth (for example
+ * {@code addrs.loc.lat} on a {@code list<frozen<address>>} column).
+ * <p>
+ * The path is relative to the type of the column in the schema, frozen or not, and it reads the values of the column
+ * in both forms: the serialized value of a frozen column or of a primary key column, and the cells of a non-frozen
+ * (multi-cell) column.
  * <p>
  * A path is a list of {@link Step steps}, resolved against the type of the column:
  * <ul>
@@ -506,7 +511,13 @@ public final class FieldPath
      * @param type the type of the value between the absolute positions {@code start} and {@code end} of the buffer
      * @param stepIndex the next step to apply to that value
      */
-    private <T> boolean anyValue(AbstractType<?> type, ByteBuffer buffer, int start, int end, int stepIndex, T context, BiPredicate<T, ByteBuffer> predicate)
+    private <T> boolean anyValue(AbstractType<?> type,
+                                 ByteBuffer buffer,
+                                 int start,
+                                 int end,
+                                 int stepIndex,
+                                 T context,
+                                 BiPredicate<T, ByteBuffer> predicate)
     {
         // the consecutive field steps only move the bounds in the buffer
         while (stepIndex < steps.size() && steps.get(stepIndex).kind == Step.Kind.FIELD)
@@ -705,6 +716,18 @@ public final class FieldPath
      */
     public static void forEachElement(CollectionType<?> type, ByteBuffer value, Consumer<ByteBuffer> consumer)
     {
+        anyElement(type, value, element -> {
+            consumer.accept(element);
+            return false;
+        });
+    }
+
+    /**
+     * @return whether the predicate accepts some element of a serialized frozen list or set, or some value of a
+     * serialized frozen map; the {@code null} elements are skipped, and the visit stops at the first accepted element
+     */
+    public static boolean anyElement(CollectionType<?> type, ByteBuffer value, Predicate<ByteBuffer> predicate)
+    {
         ValueAccessor<ByteBuffer> accessor = ByteBufferAccessor.instance;
         int count = CollectionSerializer.readCollectionSize(value, accessor);
         int offset = CollectionSerializer.sizeOfCollectionSize();
@@ -715,8 +738,27 @@ public final class FieldPath
 
             ByteBuffer element = CollectionSerializer.readValue(value, accessor, offset);
             offset += CollectionSerializer.sizeOfValue(element, accessor);
-            if (element != null)
-                consumer.accept(element);
+            if (element != null && predicate.test(element))
+                return true;
+        }
+        return false;
+    }
+
+    /**
+     * @return the type of the elements of a list or a set, or of the values of a map
+     */
+    public static AbstractType<?> elementsType(CollectionType<?> type)
+    {
+        switch (type.kind)
+        {
+            case LIST:
+                return ((ListType<?>) type).getElementsType();
+            case SET:
+                return ((SetType<?>) type).getElementsType();
+            case MAP:
+                return ((MapType<?, ?>) type).getValuesType();
+            default:
+                throw new AssertionError("Unknown collection kind " + type.kind);
         }
     }
 
@@ -846,8 +888,10 @@ public final class FieldPath
             public static Kind fromTag(int tag)
             {
                 for (Kind kind : values())
+                {
                     if (kind.tag == tag)
                         return kind;
+                }
                 return null;
             }
         }
@@ -883,6 +927,7 @@ public final class FieldPath
         {
             if (kind == Kind.FIELD)
             {
+                // UserType extends TupleType, but only isUDT() is true for it
                 if (!type.isTuple() && !type.isUDT())
                     throw new IllegalStateException(String.format("Cannot read field %d of non-tuple type %s", position, type.asCQL3Type()));
                 TupleType tuple = (TupleType) type;
@@ -893,18 +938,7 @@ public final class FieldPath
 
             if (!type.isCollection())
                 throw new IllegalStateException("Cannot read the elements of non-collection type " + type.asCQL3Type());
-            CollectionType<?> collection = (CollectionType<?>) type;
-            switch (collection.kind)
-            {
-                case LIST:
-                    return ((ListType<?>) collection).getElementsType();
-                case SET:
-                    return ((SetType<?>) collection).getElementsType();
-                case MAP:
-                    return ((MapType<?, ?>) collection).getValuesType();
-                default:
-                    throw new AssertionError("Unknown collection kind " + collection.kind);
-            }
+            return elementsType((CollectionType<?>) type);
         }
 
         @Override
