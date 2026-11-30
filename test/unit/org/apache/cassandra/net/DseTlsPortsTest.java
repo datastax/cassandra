@@ -19,6 +19,7 @@ package org.apache.cassandra.net;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 import javax.annotation.Nullable;
 
@@ -33,6 +34,7 @@ import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import org.apache.cassandra.SchemaLoader;
+import org.apache.cassandra.Util;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.EncryptionOptions.ServerEncryptionOptions.InternodeEncryption;
 import org.apache.cassandra.config.EncryptionOptions.ServerEncryptionOptions;
@@ -418,6 +420,53 @@ public class DseTlsPortsTest
             DatabaseDescriptor.setInternodeMessagingEncyptionOptions(encryptionBefore);
             for (InetAddressAndPort peer : List.of(sameDc, otherDc))
                 Nodes.peers().remove(peer, true, true);
+        }
+    }
+
+    /**
+     * An encrypted connection at the dialect, made by {@link OutboundConnection}, reaches a DSE 6.8.1+ peer on
+     * ssl_storage_port and a DSE 6.9.7+ peer on storage_port: each peer listens, with TLS only, on that port alone (a node
+     * of this software in DSE_6_8 or DSE_6_9, which answers the pre-4.0 handshake as DSE does).
+     */
+    @Test
+    public void anOutboundConnectionDialsThePortOfTheDseVersion() throws Throwable
+    {
+        int storage = DatabaseDescriptor.getStoragePort();
+        int ssl = DatabaseDescriptor.getSSLStoragePort();
+        connectsOnPort(InetAddressAndPort.getByName("127.0.0.243:" + storage), DseCompat.DSE_681_VERSION, ssl);
+        connectsOnPort(InetAddressAndPort.getByName("127.0.0.244:" + storage), DseCompat.DSE_697_VERSION, storage);
+    }
+
+    private static void connectsOnPort(InetAddressAndPort peer, int gossipedDseVersion, int port) throws Throwable
+    {
+        EndpointMessagingVersions versions = MessagingService.instance().versions;
+        InboundConnectionSettings tlsOnly = new InboundConnectionSettings().withBindAddress(peer.withPort(port))
+                                                                           .withEncryption(DseTlsFallbackTest.optionalTls().withOptional(false));
+        // bound outside the mode, so that the extra socket of the DSE 6 mode does not listen on ssl_storage_port too
+        mode(StorageCompatibilityMode.NONE);
+        InboundSockets inbound = new InboundSockets(List.of(tlsOnly));
+        mode(StorageCompatibilityMode.DSE_6_8);
+        OutboundConnection connection = null;
+        try
+        {
+            inbound.open().sync();
+            assertThat(inbound.sockets()).extracting(s -> s.settings.bindAddress).containsExactly(peer.withPort(port));
+            Gossiper.instance.initializeNodeUnsafe(peer, UUID.randomUUID(), gossipedDseVersion, 1);
+            versions.reset(peer);
+            versions.assume(peer, DSE_DIALECT);
+            connection = DseTlsFallbackTest.initiateOutbound(peer);
+            Util.spinAssertEquals("connected to port " + port, true, connection::isConnected, 30, TimeUnit.SECONDS);
+            assertThat(connection.messagingVersion()).isEqualTo(DSE_DIALECT);
+        }
+        finally
+        {
+            if (connection != null)
+                connection.close(false).get(10, TimeUnit.SECONDS);
+            inbound.close().await(10, TimeUnit.SECONDS);
+            Gossiper.instance.unsafeAnnulEndpoint(peer);
+            versions.reset(peer);
+            // the peer's inbound side recorded this node's address
+            versions.reset(FBUtilities.getBroadcastAddressAndPort());
         }
     }
 

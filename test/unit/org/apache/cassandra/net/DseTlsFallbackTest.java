@@ -484,7 +484,7 @@ public class DseTlsFallbackTest
      * An outbound connection with optional TLS to {@code peer}, with a message queued so that it connects, which does
      * not expire while the test waits (a connection without pending messages stops retrying).
      */
-    private static OutboundConnection initiateOutbound(InetAddressAndPort peer) throws ClosedChannelException
+    static OutboundConnection initiateOutbound(InetAddressAndPort peer) throws ClosedChannelException
     {
         OutboundConnectionSettings settings = new OutboundConnectionSettings(peer)
                                               .withAcceptVersions(new AcceptVersions(minimum_version, current_version))
@@ -499,7 +499,7 @@ public class DseTlsFallbackTest
     }
 
     /** Optional TLS: {@code internode_encryption: all}, {@code optional: true}. */
-    private static ServerEncryptionOptions optionalTls()
+    static ServerEncryptionOptions optionalTls()
     {
         return new ServerEncryptionOptions().withOptional(true)
                                             .withKeyStore("test/conf/cassandra_ssl_test.keystore")
