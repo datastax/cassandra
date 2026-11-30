@@ -215,12 +215,15 @@ public class UuidAndBooleanRangeQueryTest extends SAITester.Versioned
         execute("INSERT INTO %s (pk, b, v) VALUES (?, ?, ?)", 1, false, 1);
         execute("INSERT INTO %s (pk, b, v) VALUES (?, ?, ?)", 1, true, 2);
         execute("INSERT INTO %s (pk, b, v) VALUES (?, ?, ?)", 2, true, 3);
+        execute("INSERT INTO %s (pk, b, v) VALUES (2, blobAsBoolean(0x), 4)");
 
         runThenFlushThenCompact(() -> {
             assertEquals(List.of(2, 3), values(execute("SELECT v FROM %s WHERE b > false")));
-            assertEquals(List.of(1), values(execute("SELECT v FROM %s WHERE b < true")));
+            assertEquals(List.of(1, 4), values(execute("SELECT v FROM %s WHERE b < true")));
             assertEquals(List.of(1, 2, 3), values(execute("SELECT v FROM %s WHERE b >= false AND b <= true")));
-            assertEquals(List.of(1), values(execute("SELECT v FROM %s WHERE b != true")));
+            assertEquals(List.of(1, 4), values(execute("SELECT v FROM %s WHERE b != true")));
+            assertEquals(List.of(4), values(execute("SELECT v FROM %s WHERE b < false")));
+            assertEquals(List.of(4), values(execute("SELECT v FROM %s WHERE b = blobAsBoolean(0x)")));
         });
 
         UUID u1 = UUID.fromString("00000000-0000-4000-8000-000000000001");

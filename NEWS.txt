@@ -136,6 +136,10 @@ Upgrading
       last row can be returned; BM25 on indexes before version ED averages document lengths over different documents. By
       default the cap is an eighth of the heap at 1 KiB per key divided by concurrent_reads (32768 keys for 8 GiB and 32
       reads); 0 or a negative value turns the switch off.
+    - SAI indexes hold the zero-byte values of DESC clustering columns of string and boolean types, and of the frozen
+      types that accept a zero-byte value, such as tuples, which they skipped. The =, != and NOT IN restrictions find
+      them, and for strings and booleans the ranges too. The SSTable indexes written before get them when their
+      SSTables are compacted or the index is rebuilt.
     - memtable_offheap_space: 0 is now rejected at startup when memtable_allocation_type is
     offheap_buffers or offheap_objects. Set a positive memtable_offheap_space, or an allocation
     type that does not allocate off-heap. See CASSANDRA-21019.

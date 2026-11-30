@@ -314,12 +314,16 @@ public class LiteralRangeQueryTest extends SAITester.Versioned
         execute("INSERT INTO %s (pk, ck, v) VALUES (?, ?, ?)", 1, "abd", 2);
         execute("INSERT INTO %s (pk, ck, v) VALUES (?, ?, ?)", 1, "ac", 3);
         execute("INSERT INTO %s (pk, ck, v) VALUES (?, ?, ?)", 2, "b", 4);
+        execute("INSERT INTO %s (pk, ck, v) VALUES (?, ?, ?)", 2, "", 5);
 
         runThenFlushThenCompact(() -> {
             assertRowsIgnoringOrder(execute("SELECT v FROM %s WHERE ck > 'abc'"), row(2), row(3), row(4));
             assertRowsIgnoringOrder(execute("SELECT v FROM %s WHERE ck >= 'abc' AND ck < 'ac'"), row(1), row(2));
-            assertRowsIgnoringOrder(execute("SELECT v FROM %s WHERE ck <= 'ac'"), row(1), row(2), row(3));
+            assertRowsIgnoringOrder(execute("SELECT v FROM %s WHERE ck <= 'ac'"), row(1), row(2), row(3), row(5));
             assertRowsIgnoringOrder(execute("SELECT v FROM %s WHERE ck > 'abc' AND ck <= 'b'"), row(2), row(3), row(4));
+            assertRowsIgnoringOrder(execute("SELECT v FROM %s WHERE ck < 'abc'"), row(5));
+            assertRowsIgnoringOrder(execute("SELECT v FROM %s WHERE ck != 'b'"), row(1), row(2), row(3), row(5));
+            assertRowsIgnoringOrder(execute("SELECT v FROM %s WHERE ck = ''"), row(5));
         });
     }
 
