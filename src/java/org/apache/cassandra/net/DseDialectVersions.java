@@ -23,6 +23,8 @@ import java.util.concurrent.TimeUnit;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import org.apache.cassandra.gms.ApplicationState;
+import org.apache.cassandra.gms.EndpointState;
 import org.apache.cassandra.gms.Gossiper;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.nodes.IPeerInfo;
@@ -126,6 +128,22 @@ public final class DseDialectVersions
             versions.set(peer, version);
         }
         versionRaised(peer, wasPre40, version);
+    }
+
+    /**
+     * Outside the DSE 6 mode, whether the gossiped {@code NET_VERSION} {@code version} of {@code peer} leaves the higher
+     * version a handshake negotiated: the 12 of a node still in DSE_6_8 or DSE_6_9, which gossips
+     * {@code DSE_GOSSIP_STATE} (at {@code X_11_PADDING}) while the nodes leave the mode.
+     */
+    public static boolean keepsNegotiatedVersion(InetAddressAndPort peer, int version)
+    {
+        if (version != DseCompat.NET_VERSION_PUBLISHED)
+            return false;
+        EndpointState state = Gossiper.instance.getEndpointStateForEndpoint(peer);
+        if (state == null || state.getApplicationState(ApplicationState.X_11_PADDING) == null)
+            return false;
+        Integer negotiated = MessagingService.instance().versions.getRawIfKnown(peer);
+        return negotiated != null && negotiated > version;
     }
 
     /**

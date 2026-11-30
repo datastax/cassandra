@@ -263,6 +263,32 @@ public class DseGossipTest
     }
 
     @Test
+    public void peerInDse6ModeKeepsItsNegotiatedVersionWithTheModeOff() throws Exception
+    {
+        InetAddressAndPort peer = InetAddressAndPort.getByName("127.0.0.207:7000");
+        try
+        {
+            none();
+            Gossiper.instance.initializeNodeUnsafe(peer, UUID.randomUUID(), DseCompat.NET_VERSION_PUBLISHED, 2);
+            // a peer that gossips no DSE state: the gossiped value is stored as it is
+            MessagingService.instance().versions.set(peer, MessagingService.current_version);
+            assertThat(recordedVersion(peer, "12")).isEqualTo(12);
+            // a peer of this software still in DSE_6_8 or DSE_6_9 while the nodes leave the mode
+            Gossiper.instance.getEndpointStateForEndpoint(peer).addApplicationState(ApplicationState.X_11_PADDING, factory().dseState("6.8.1"));
+            MessagingService.instance().versions.set(peer, MessagingService.current_version);
+            assertThat(recordedVersion(peer, "12")).isEqualTo(MessagingService.current_version);
+            // gossip first: 12 is recorded until a handshake says more
+            MessagingService.instance().versions.reset(peer);
+            assertThat(recordedVersion(peer, "12")).isEqualTo(12);
+        }
+        finally
+        {
+            Gossiper.instance.unsafeAnnulEndpoint(peer);
+            MessagingService.instance().versions.reset(peer);
+        }
+    }
+
+    @Test
     public void netVersionHandlingIsUnchangedWithTheModeOff() throws Exception
     {
         InetAddressAndPort peer = InetAddressAndPort.getByName("127.0.0.202:7000");
