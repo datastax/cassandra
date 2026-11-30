@@ -32,7 +32,6 @@ import java.util.stream.StreamSupport;
 import javax.annotation.Nullable;
 
 import com.googlecode.concurrenttrees.radix.ConcurrentRadixTree;
-import javax.annotation.Nullable;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.FieldPath;
@@ -166,7 +165,7 @@ public class TypeUtil
 
         AbstractType<?> leafType = fieldPath.leafType(columnMetadata.type);
         if (indexType == IndexTarget.Type.VALUES && leafType.isCollection())
-            return FieldPath.Step.ELEMENTS.apply(leafType);
+            return FieldPath.elementsType((CollectionType<?>) leafType);
         return leafType;
     }
 

@@ -31,7 +31,6 @@ import org.junit.runner.RunWith;
 import org.junit.runners.Parameterized;
 
 import org.apache.cassandra.cql3.ColumnSpecification;
-import org.apache.cassandra.cql3.SingleColumnRelation;
 import org.apache.cassandra.cql3.UntypedResultSet;
 import org.apache.cassandra.cql3.restrictions.SingleColumnRestriction;
 import org.apache.cassandra.cql3.restrictions.StatementRestrictions;
@@ -1160,10 +1159,10 @@ public class UdtFieldQueryTest extends SAITester
         // wrong value type
         assertInvalidMessage("Invalid STRING constant (a) for",
                              "SELECT id FROM %s WHERE addr.zip = 'a' ALLOW FILTERING");
-        // fields inside collections are not supported yet
-        assertInvalidMessage(String.format(SingleColumnRelation.FIELDS_INSIDE_COLLECTIONS_UNSUPPORTED_MESSAGE, "addrs.city"),
+        // not the fields of the elements of a collection
+        assertInvalidMessage("Invalid restriction on addrs.city: Cannot access field city of the column",
                              "SELECT id FROM %s WHERE addrs.city = 'Rome' ALLOW FILTERING");
-        assertInvalidMessage(String.format(SingleColumnRelation.FIELDS_INSIDE_COLLECTIONS_UNSUPPORTED_MESSAGE, "m.zip"),
+        assertInvalidMessage("Invalid restriction on m.zip: Cannot access field zip of the column",
                              "SELECT id FROM %s WHERE m.zip > 1 ALLOW FILTERING");
         // CONTAINS on a field that isn't a collection, and the map-key forms
         assertInvalidMessage("Cannot use CONTAINS on non-collection field addr.city",
