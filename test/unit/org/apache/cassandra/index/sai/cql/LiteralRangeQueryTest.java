@@ -34,6 +34,7 @@ import org.apache.cassandra.index.sai.StorageAttachedIndexGroup;
 import org.apache.cassandra.index.sai.metrics.ColumnQueryMetrics;
 import org.apache.cassandra.index.sai.metrics.TableQueryMetrics;
 
+import static org.apache.cassandra.utils.ByteBufferUtil.EMPTY_BYTE_BUFFER;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
@@ -391,12 +392,30 @@ public class LiteralRangeQueryTest extends SAITester.Versioned
         execute("INSERT INTO %s (pk, ck, v) VALUES (?, ?, ?)", 1, "abd", 2);
         execute("INSERT INTO %s (pk, ck, v) VALUES (?, ?, ?)", 1, "ac", 3);
         execute("INSERT INTO %s (pk, ck, v) VALUES (?, ?, ?)", 2, "b", 4);
+        execute("INSERT INTO %s (pk, ck, v) VALUES (?, ?, ?)", 2, "", 5);
 
         runThenFlushThenCompact(() -> {
             assertRowsIgnoringOrder(execute("SELECT v FROM %s WHERE ck > 'abc'"), row(2), row(3), row(4));
             assertRowsIgnoringOrder(execute("SELECT v FROM %s WHERE ck >= 'abc' AND ck < 'ac'"), row(1), row(2));
-            assertRowsIgnoringOrder(execute("SELECT v FROM %s WHERE ck <= 'ac'"), row(1), row(2), row(3));
+            assertRowsIgnoringOrder(execute("SELECT v FROM %s WHERE ck <= 'ac'"), row(1), row(2), row(3), row(5));
             assertRowsIgnoringOrder(execute("SELECT v FROM %s WHERE ck > 'abc' AND ck <= 'b'"), row(2), row(3), row(4));
+            assertRowsIgnoringOrder(execute("SELECT v FROM %s WHERE ck < 'abc'"), row(5));
+            assertRowsIgnoringOrder(execute("SELECT v FROM %s WHERE ck != 'b'"), row(1), row(2), row(3), row(5));
+            assertRowsIgnoringOrder(execute("SELECT v FROM %s WHERE ck = ''"), row(5));
+        });
+    }
+
+    @Test
+    public void testReversedFrozenClusteringColumnZeroByteValue() throws Throwable
+    {
+        createTable("CREATE TABLE %s (pk int, ck frozen<tuple<int, int>>, v int, PRIMARY KEY (pk, ck)) WITH CLUSTERING ORDER BY (ck DESC)");
+        createIndex("CREATE CUSTOM INDEX ON %s(ck) USING 'StorageAttachedIndex'");
+        execute("INSERT INTO %s (pk, ck, v) VALUES (?, ?, ?)", 1, tuple(1, 2), 1);
+        execute("INSERT INTO %s (pk, ck, v) VALUES (?, ?, ?)", 2, EMPTY_BYTE_BUFFER, 2);
+
+        runThenFlushThenCompact(() -> {
+            assertRowsIgnoringOrder(execute("SELECT v FROM %s WHERE ck = ?", EMPTY_BYTE_BUFFER), row(2));
+            assertRowsIgnoringOrder(execute("SELECT v FROM %s WHERE ck != ?", tuple(1, 2)), row(2));
         });
     }
 
