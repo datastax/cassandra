@@ -28,6 +28,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiConsumer;
 import java.util.function.Supplier;
@@ -45,10 +46,12 @@ import org.apache.commons.lang3.StringUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import org.apache.cassandra.concurrent.ScheduledExecutorPlus;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.Attributes;
 import org.apache.cassandra.cql3.BatchQueryOptions;
 import org.apache.cassandra.cql3.CQLStatement;
+import org.apache.cassandra.cql3.ColumnIdentifier;
 import org.apache.cassandra.cql3.QueryOptions;
 import org.apache.cassandra.cql3.QueryProcessor;
 import org.apache.cassandra.cql3.UntypedResultSet;
@@ -58,21 +61,28 @@ import org.apache.cassandra.cql3.statements.BatchStatement;
 import org.apache.cassandra.cql3.statements.ModificationStatement;
 import org.apache.cassandra.cql3.statements.SelectStatement;
 import org.apache.cassandra.db.ConsistencyLevel;
+import org.apache.cassandra.db.SystemKeyspace;
 import org.apache.cassandra.db.marshal.UTF8Type;
 import org.apache.cassandra.exceptions.ConfigurationException;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.exceptions.RequestExecutionException;
 import org.apache.cassandra.exceptions.RequestValidationException;
 import org.apache.cassandra.exceptions.UnauthorizedException;
+import org.apache.cassandra.gms.Gossiper;
 import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.SchemaConstants;
+import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.service.ClientState;
 import org.apache.cassandra.service.ClientWarn;
 import org.apache.cassandra.service.QueryState;
+import org.apache.cassandra.service.StorageProxy;
+import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.transport.Dispatcher;
 import org.apache.cassandra.transport.messages.ResultMessage;
 import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.Pair;
+
+import static org.apache.cassandra.concurrent.ExecutorFactory.Global.executorFactory;
 
 /**
  * CassandraAuthorizer is an IAuthorizer implementation that keeps
@@ -115,6 +125,8 @@ public class CassandraAuthorizer implements IAuthorizer
     private static final AtomicBoolean dseModifyPairLogged = new AtomicBoolean();
     // (role, resource) of the DSE names granted alone that were logged
     private static final Set<Pair<String, String>> loneDseWriteGrantsLogged = ConcurrentHashMap.newKeySet();
+    // a column of role_permissions that only DSE defines (AUTHORIZE FOR delegations), kept by this software's definition
+    private static final ColumnIdentifier DSE_GRANTABLES = ColumnIdentifier.getInterned("grantables", true);
 
     private static final String ROLE = "role";
     private static final String RESOURCE = "resource";
@@ -128,19 +140,103 @@ public class CassandraAuthorizer implements IAuthorizer
 
     /**
      * Whether the reverse index {@code system_auth.resource_role_permissons_index} is kept up to date: always without
-     * the DSE 6 compatibility mode; in the mode, while {@code system_auth} has the table. Without it, GRANT and REVOKE
-     * update the permissions only, DROP ROLE deletes them, and the roles holding permissions on a dropped resource are
-     * found by filtering the permissions. When the table exists, it is maintained as without the mode.
-     * <p>
-     * An index created by this software on a {@code system_auth} that came from DSE holds none of the grants DSE made:
-     * until it is rebuilt, dropping a table, keyspace or function leaves those grants in {@code role_permissions}, and a
-     * resource created again with the same name gets them back. It must be rebuilt before any DROP, for instance with
-     * cqlsh: {@code COPY system_auth.role_permissions (resource, role) TO 'f.csv'} then
-     * {@code COPY system_auth.resource_role_permissons_index (resource, role) FROM 'f.csv'}.
+     * the DSE 6 compatibility mode; in the mode, while {@code system_auth} has the table (DSE's has none). Without it, the
+     * roles holding permissions on a dropped resource are found by filtering the permissions.
      */
     private static boolean maintainsResourceIndex()
     {
         return !DatabaseDescriptor.isDse6CompatibilityMode() || Schema.instance.getTableMetadata(SchemaConstants.AUTH_KEYSPACE_NAME, AuthKeyspace.RESOURCE_ROLE_INDEX) != null;
+    }
+
+    /**
+     * Whether this node has yet to fill the reverse index of a {@code system_auth} that came from DataStax Enterprise
+     * (its role_permissions has DSE's {@code grantables} column): the index holds none of the grants made while it was
+     * missing until it is filled, see {@link #fillResourceIndex()}. Until then the roles holding permissions on a
+     * dropped resource are found by filtering the permissions.
+     */
+    @VisibleForTesting
+    static boolean resourceIndexFillPending()
+    {
+        TableMetadata permissions = Schema.instance.getTableMetadata(SchemaConstants.AUTH_KEYSPACE_NAME, AuthKeyspace.ROLE_PERMISSIONS);
+        return permissions != null && permissions.getColumn(DSE_GRANTABLES) != null &&
+               !SystemKeyspace.isIndexBuilt(SchemaConstants.AUTH_KEYSPACE_NAME, AuthKeyspace.RESOURCE_ROLE_INDEX);
+    }
+
+    /**
+     * Whether {@link #setup()} schedules {@link #fillResourceIndex()}: not in the DSE 6 compatibility mode, where the DSE
+     * replicas have no such table.
+     */
+    @VisibleForTesting
+    static boolean fillsResourceIndex()
+    {
+        return !DatabaseDescriptor.isDse6CompatibilityMode() && resourceIndexFillPending();
+    }
+
+    /**
+     * Fills the reverse index with an entry for every row of role_permissions once the live nodes agree on the schema,
+     * and records it in this node's built indexes. Returns false if it did not, to be tried again.
+     */
+    @VisibleForTesting
+    static boolean fillResourceIndex()
+    {
+        if (Gossiper.instance.isEnabled() && !Gossiper.instance.waitForSchemaAgreement(0, TimeUnit.MILLISECONDS, () -> true))
+            return false;
+
+        String select = String.format("SELECT role, resource FROM %s.%s", SchemaConstants.AUTH_KEYSPACE_NAME, AuthKeyspace.ROLE_PERMISSIONS);
+        String insert = String.format("INSERT INTO %s.%s (resource, role) VALUES (?, ?)", SchemaConstants.AUTH_KEYSPACE_NAME, AuthKeyspace.RESOURCE_ROLE_INDEX);
+        int rows = 0;
+        for (Row row : QueryProcessor.process(select, authReadConsistencyLevel()))
+        {
+            QueryProcessor.process(insert, authWriteConsistencyLevel(), Arrays.asList(row.getBytes(RESOURCE), row.getBytes(ROLE)));
+            rows++;
+        }
+        SystemKeyspace.setIndexBuilt(SchemaConstants.AUTH_KEYSPACE_NAME, AuthKeyspace.RESOURCE_ROLE_INDEX);
+        logger.info("Filled {}.{} with an entry for each of the {} rows of {}", SchemaConstants.AUTH_KEYSPACE_NAME,
+                    AuthKeyspace.RESOURCE_ROLE_INDEX, rows, AuthKeyspace.ROLE_PERMISSIONS);
+        return true;
+    }
+
+    private static void scheduleResourceIndexFill()
+    {
+        // a thread of its own, shut down once filled: the fill waits for one write per grant
+        scheduleResourceIndexFill(executorFactory().scheduled(false, "ResourceIndexFill"));
+    }
+
+    @VisibleForTesting
+    static void scheduleResourceIndexFill(ScheduledExecutorPlus executor)
+    {
+        // as CassandraRoleManager#scheduleSetupTask: the delay gives the node a chance to see its peers
+        executor.scheduleSelfRecurring(() -> {
+            // drain shuts down the shared executors, not this one
+            if (StorageService.instance.isShutdown())
+            {
+                executor.shutdown();
+                return;
+            }
+            try
+            {
+                if (!StorageProxy.isSafeToPerformRead())
+                {
+                    logger.trace("Filling {}.{} may not run as it is not safe to perform reads, rescheduling",
+                                 SchemaConstants.AUTH_KEYSPACE_NAME, AuthKeyspace.RESOURCE_ROLE_INDEX);
+                }
+                else if (fillResourceIndex())
+                {
+                    executor.shutdown();
+                    return;
+                }
+                else
+                {
+                    logger.info("Filling {}.{} waits for the live nodes to agree on the schema, rescheduling",
+                                SchemaConstants.AUTH_KEYSPACE_NAME, AuthKeyspace.RESOURCE_ROLE_INDEX);
+                }
+            }
+            catch (Exception e)
+            {
+                logger.info("Filling {}.{} failed, rescheduling", SchemaConstants.AUTH_KEYSPACE_NAME, AuthKeyspace.RESOURCE_ROLE_INDEX, e);
+            }
+            scheduleResourceIndexFill(executor);
+        }, AuthKeyspace.SUPERUSER_SETUP_DELAY, TimeUnit.MILLISECONDS);
     }
 
     // Returns every permission on the resource granted to the user either directly
@@ -343,9 +439,10 @@ public class CassandraAuthorizer implements IAuthorizer
         Set<RoleResource> affectedRoles = new HashSet<>();
         try
         {
-            // without the reverse index (DSE 6 compatibility mode on a DSE system_auth that has none) the roles are found in the permissions
+            // without the reverse index (DSE 6 compatibility mode on a DSE system_auth that has none), or before it is
+            // filled, the roles are found in the permissions
             boolean resourceIndex = maintainsResourceIndex();
-            UntypedResultSet rows = resourceIndex
+            UntypedResultSet rows = resourceIndex && !resourceIndexFillPending()
                                     ? process(String.format("SELECT role FROM %s.%s WHERE resource = '%s'",
                                                             SchemaConstants.AUTH_KEYSPACE_NAME,
                                                             AuthKeyspace.RESOURCE_ROLE_INDEX,
@@ -602,6 +699,8 @@ public class CassandraAuthorizer implements IAuthorizer
     public void setup()
     {
         authorizeRoleStatement = prepare(ROLE, AuthKeyspace.ROLE_PERMISSIONS);
+        if (fillsResourceIndex())
+            scheduleResourceIndexFill();
     }
 
     @VisibleForTesting
