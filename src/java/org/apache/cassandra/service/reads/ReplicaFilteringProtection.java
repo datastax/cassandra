@@ -159,7 +159,7 @@ public class ReplicaFilteringProtection<E extends Endpoints<E>>
                                int cachedRowsWarnThreshold,
                                int cachedRowsFailThreshold,
                                DataLimits.Counter firstPhaseCounter,
-                               UnaryOperator<PartitionIterator> rowFilter)
+                               UnaryOperator<PartitionIterator> preCountFilter)
     {
         this.keyspace = keyspace;
         this.command = command;
@@ -191,7 +191,7 @@ public class ReplicaFilteringProtection<E extends Endpoints<E>>
                        || limits.isGroupByLimit()
                        || command.rowFilter().hasStaticExpression()
                        ? null
-                       : new CompleteRows(firstPhaseCounter, rowFilter, hasPerPartitionLimit);
+                       : new CompleteRows(firstPhaseCounter, preCountFilter, hasPerPartitionLimit);
     }
 
     private UnfilteredPartitionIterator executeReadCommand(ReadCommand cmd, Replica source, ReplicaPlan.Shared<EndpointsForToken, ReplicaPlan.ForTokenRead> replicaPlan)
@@ -538,15 +538,15 @@ public class ReplicaFilteringProtection<E extends Endpoints<E>>
     private class CompleteRows
     {
         private final DataLimits.Counter counter;
-        private final UnaryOperator<PartitionIterator> rowFilter;
+        private final UnaryOperator<PartitionIterator> preCountFilter;
         private final boolean perPartition;
         private final List<Pair<PartitionInfo, Row>> pending = new ArrayList<>();
         private PartitionInfo currentPartition = null;
 
-        private CompleteRows(DataLimits.Counter counter, UnaryOperator<PartitionIterator> rowFilter, boolean perPartition)
+        private CompleteRows(DataLimits.Counter counter, UnaryOperator<PartitionIterator> preCountFilter, boolean perPartition)
         {
             this.counter = counter;
-            this.rowFilter = rowFilter;
+            this.preCountFilter = preCountFilter;
             this.perPartition = perPartition;
         }
 
@@ -576,7 +576,7 @@ public class ReplicaFilteringProtection<E extends Endpoints<E>>
             if (counter.isDoneForPartition())
                 return;
 
-            // The second phase purges the merged rows before filtering them
+            // Deleted rows don't count towards the query limit
             Row row = merged.purge(DeletionPurger.PURGE_ALL, command.nowInSec(), command.metadata().enforceStrictLiveness());
             if (row == null)
                 return;
@@ -594,7 +594,7 @@ public class ReplicaFilteringProtection<E extends Endpoints<E>>
 
         private void count()
         {
-            try (PartitionIterator partitions = counter.applyTo(rowFilter.apply(InMemoryPartitionIterator.create(command, pending))))
+            try (PartitionIterator partitions = counter.applyTo(preCountFilter.apply(InMemoryPartitionIterator.create(command, pending))))
             {
                 PartitionIterators.consume(partitions);
             }
