@@ -124,9 +124,9 @@ public class CassandraAuthorizerDse6Test extends CQLTester
             executeNet(format("REVOKE SELECT ON %s.%s FROM %s", KEYSPACE, table, role));
             assertThat(permissions(role, resource)).isEmpty();
 
-            // GRANT MODIFY is written as UPDATE + TRUNCATE; REVOKE MODIFY removes DSE's names, alone too, with no index to update
+            // REVOKE MODIFY removes DSE's names, alone too, with no index to update
             executeNet(format("GRANT MODIFY ON %s.%s TO %s", KEYSPACE, table, role));
-            assertThat(permissions(role, resource)).containsExactlyInAnyOrder("UPDATE", "TRUNCATE");
+            assertThat(permissions(role, resource)).containsExactly("MODIFY");
             executeNet(format("REVOKE MODIFY ON %s.%s FROM %s", KEYSPACE, table, role));
             assertThat(permissions(role, resource)).isEmpty();
             execute(format("INSERT INTO system_auth.role_permissions (role, resource, permissions) VALUES ('%s', '%s', {'TRUNCATE'})", role, resource));
@@ -173,17 +173,17 @@ public class CassandraAuthorizerDse6Test extends CQLTester
             executeNet(format("REVOKE ALL ON %s.%s FROM %s", KEYSPACE, table, role));
 
             DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
-            // MODIFY as UPDATE + TRUNCATE, as DSE writes GRANT ALL, and neither UNMASK nor SELECT_MASKED, with a warning
+            // neither UNMASK nor SELECT_MASKED, with a warning
             ResultSet all = executeNet(format("GRANT ALL ON %s.%s TO %s", KEYSPACE, table, role));
             assertThat(all.getExecutionInfo().getWarnings()).containsExactly(notGranted);
-            assertThat(permissions(role, resource)).containsExactlyInAnyOrder("ALTER", "DROP", "SELECT", "UPDATE", "TRUNCATE", "AUTHORIZE");
+            assertThat(permissions(role, resource)).containsExactlyInAnyOrder("ALTER", "DROP", "SELECT", "MODIFY", "AUTHORIZE");
 
             // naming every permission of the table is GRANT ALL
             executeNet(format("REVOKE ALL ON %s.%s FROM %s", KEYSPACE, table, role));
             assertThat(executeNet(format("GRANT ALTER, DROP, SELECT, MODIFY, AUTHORIZE, UNMASK, SELECT_MASKED ON %s.%s TO %s", KEYSPACE, table, role))
                        .getExecutionInfo().getWarnings())
             .containsExactly(notGranted);
-            assertThat(permissions(role, resource)).containsExactlyInAnyOrder("ALTER", "DROP", "SELECT", "UPDATE", "TRUNCATE", "AUTHORIZE");
+            assertThat(permissions(role, resource)).containsExactlyInAnyOrder("ALTER", "DROP", "SELECT", "MODIFY", "AUTHORIZE");
 
             // naming them is refused, and nothing is written
             assertThatThrownBy(() -> executeNet(format("GRANT UNMASK ON %s.%s TO %s", KEYSPACE, table, role)))
@@ -204,7 +204,7 @@ public class CassandraAuthorizerDse6Test extends CQLTester
             execute(format("INSERT INTO system_auth.role_permissions (role, resource, permissions) VALUES ('%s', '%s', {'UNMASK', 'SELECT_MASKED'})", role, resource));
             assertThat(executeNet(format("GRANT ALL ON %s.%s TO %s", KEYSPACE, table, role)).getExecutionInfo().getWarnings())
             .containsExactly("Role '" + role + "' was already granted UNMASK, SELECT_MASKED on <table " + KEYSPACE + '.' + table + '>');
-            assertThat(permissions(role, resource)).containsExactlyInAnyOrder("ALTER", "DROP", "SELECT", "UPDATE", "TRUNCATE", "AUTHORIZE",
+            assertThat(permissions(role, resource)).containsExactlyInAnyOrder("ALTER", "DROP", "SELECT", "MODIFY", "AUTHORIZE",
                                                                               "UNMASK", "SELECT_MASKED");
             executeNet(format("REVOKE ALL ON %s.%s FROM %s", KEYSPACE, table, role));
             assertThat(permissions(role, resource)).isEmpty();
@@ -212,10 +212,10 @@ public class CassandraAuthorizerDse6Test extends CQLTester
             // on a keyspace and on all keyspaces too
             assertThat(executeNet(format("GRANT ALL ON KEYSPACE %s TO %s", KEYSPACE, role)).getExecutionInfo().getWarnings())
             .containsExactly(notGranted(role, "data/" + KEYSPACE));
-            assertThat(permissions(role, "data/" + KEYSPACE)).containsExactlyInAnyOrder("CREATE", "ALTER", "DROP", "SELECT", "UPDATE", "TRUNCATE", "AUTHORIZE");
+            assertThat(permissions(role, "data/" + KEYSPACE)).containsExactlyInAnyOrder("CREATE", "ALTER", "DROP", "SELECT", "MODIFY", "AUTHORIZE");
             assertThat(executeNet(format("GRANT ALL ON ALL KEYSPACES TO %s", role)).getExecutionInfo().getWarnings())
             .containsExactly(notGranted(role, "data"));
-            assertThat(permissions(role, "data")).containsExactlyInAnyOrder("CREATE", "ALTER", "DROP", "SELECT", "UPDATE", "TRUNCATE", "AUTHORIZE");
+            assertThat(permissions(role, "data")).containsExactlyInAnyOrder("CREATE", "ALTER", "DROP", "SELECT", "MODIFY", "AUTHORIZE");
             executeNet(format("REVOKE ALL ON KEYSPACE %s FROM %s", KEYSPACE, role));
             executeNet(format("REVOKE ALL ON ALL KEYSPACES FROM %s", role));
             assertThat(permissions(role, "data/" + KEYSPACE)).isEmpty();
@@ -229,11 +229,11 @@ public class CassandraAuthorizerDse6Test extends CQLTester
                 assertThat(executeNet("CREATE KEYSPACE created_ks_in_dse6 WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 1}")
                            .getExecutionInfo().getWarnings())
                 .containsExactly(notGranted("cassandra", createdKeyspace));
-                assertThat(permissions("cassandra", createdKeyspace)).containsExactlyInAnyOrder("CREATE", "ALTER", "DROP", "SELECT", "UPDATE", "TRUNCATE", "AUTHORIZE");
+                assertThat(permissions("cassandra", createdKeyspace)).containsExactlyInAnyOrder("CREATE", "ALTER", "DROP", "SELECT", "MODIFY", "AUTHORIZE");
                 String createdTable = "data/created_ks_in_dse6/created_in_dse6";
                 assertThat(executeNet("CREATE TABLE created_ks_in_dse6.created_in_dse6 (k int PRIMARY KEY)").getExecutionInfo().getWarnings())
                 .containsExactly(notGranted("cassandra", createdTable));
-                assertThat(permissions("cassandra", createdTable)).containsExactlyInAnyOrder("ALTER", "DROP", "SELECT", "UPDATE", "TRUNCATE", "AUTHORIZE");
+                assertThat(permissions("cassandra", createdTable)).containsExactlyInAnyOrder("ALTER", "DROP", "SELECT", "MODIFY", "AUTHORIZE");
                 executeNet("DROP KEYSPACE created_ks_in_dse6");
                 assertThat(permissions("cassandra", createdTable)).isEmpty();
                 assertThat(permissions("cassandra", createdKeyspace)).isEmpty();

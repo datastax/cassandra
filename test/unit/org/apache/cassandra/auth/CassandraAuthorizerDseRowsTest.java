@@ -49,7 +49,6 @@ import org.apache.cassandra.db.marshal.UTF8Type;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.dsecompat.DseFixtures;
 import org.apache.cassandra.io.util.PathUtils;
-import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.utils.Pair;
 
 import static java.lang.String.format;
@@ -67,8 +66,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * <p>
  * DSE writes {@code UPDATE} + {@code TRUNCATE} for {@code GRANT ALL} and a creator's permissions (its
  * {@code GRANT MODIFY} writes the name {@code MODIFY}): the pair is read as {@code MODIFY}, one of them alone is
- * dropped and listed; this software's GRANT MODIFY writes DSE's two names in the DSE 6 compatibility mode, and its
- * REVOKE MODIFY removes them (DSE's own REVOKE MODIFY leaves them, see {@link CassandraAuthorizer#grant}).
+ * dropped; this software's REVOKE MODIFY removes them (DSE's own REVOKE MODIFY leaves them).
  */
 public class CassandraAuthorizerDseRowsTest extends CQLTester
 {
@@ -91,12 +89,12 @@ public class CassandraAuthorizerDseRowsTest extends CQLTester
         properties.close();
     }
 
-    // the lone grants, the source of their listing and the one-off message are static: each test starts afresh
+    // what is logged once is static: each test starts afresh
     @Before
     @After
-    public void resetLoneGrants()
+    public void resetLoggedGrants()
     {
-        CassandraAuthorizer.resetLoneDseWriteGrants();
+        CassandraAuthorizer.resetLoggedDseWriteGrants();
     }
 
     @Test
@@ -232,7 +230,7 @@ public class CassandraAuthorizerDseRowsTest extends CQLTester
             useSuperUser();
             String table = createRoleAndTable(role);
             insertGrant(role, dataResource(table), "'UPDATE', 'TRUNCATE'");
-            CassandraAuthorizer.resetLoneDseWriteGrants();
+            CassandraAuthorizer.resetLoggedDseWriteGrants();
 
             withMode(mode, () -> withLogAppender(CassandraAuthorizer.class, appender -> {
                 ResultSet listed = executeNet(format("LIST ALL PERMISSIONS OF %s", role));
@@ -246,23 +244,20 @@ public class CassandraAuthorizerDseRowsTest extends CQLTester
                 assertThatThrownBy(() -> executeNet(format("ALTER TABLE %s.%s WITH comment = 'x'", KEYSPACE, table))).isInstanceOf(UnauthorizedException.class);
                 assertThatThrownBy(() -> executeNet(format("DROP TABLE %s.%s", KEYSPACE, table))).isInstanceOf(UnauthorizedException.class);
 
-                // the warm-up read the rows of the other tests too: only this role's row matters here
-                assertThat(CassandraAuthorizer.loneDseWriteGrants()).noneMatch(entry -> entry.startsWith("role '" + role + "'"));
                 // LIST read this role's row first, so the one-off message names it
                 assertThat(appender.list.stream().filter(e -> e.getLevel() == Level.INFO && e.getFormattedMessage().equals(
                     "Reading the permissions UPDATE and TRUNCATE granted together to role '" + role + "' on resource '" + dataResource(table) +
                     "' in system_auth.role_permissions as MODIFY: DataStax Enterprise writes the two for GRANT ALL and a creator's " +
-                    "permissions, and this software for every grant of MODIFY (GRANT MODIFY, GRANT ALL, a creator's permissions) with " +
-                    "storage_compatibility_mode DSE_6_8 or DSE_6_9 (logged once)")).count())
+                    "permissions (logged once)")).count())
                 .isEqualTo(1);
                 assertThat(appender.list).noneMatch(e -> e.getLevel() == Level.WARN && e.getFormattedMessage().contains("role '" + role + "'"));
             }));
         }
     }
 
-    /** {@code UPDATE} alone is never widened to {@code MODIFY} (which would also grant truncate): dropped, logged once and listed. */
+    /** {@code UPDATE} alone is never widened to {@code MODIFY} (which would also grant truncate): dropped and logged once. */
     @Test
-    public void dseUpdateAloneIsDroppedAndListed() throws Throwable
+    public void dseUpdateAloneIsDropped() throws Throwable
     {
         String role = "dse_updater";
         useSuperUser();
@@ -280,27 +275,20 @@ public class CassandraAuthorizerDseRowsTest extends CQLTester
             assertLoggedOnce(appender.list, "Ignoring the permission 'UPDATE' granted alone to role '" + role + "' on resource '" + dataResource(table) +
                                             "' in system_auth.role_permissions: DataStax Enterprise grants it without TRUNCATE, and this software " +
                                             "has MODIFY only, which grants both, so the role loses inserts, updates and deletes. GRANT MODIFY if the " +
-                                            "role should also truncate, or accept the loss (logged once per role and resource; nodetool compatstatus lists them)");
+                                            "role should also truncate, or accept the loss (logged once per role and resource)");
         });
 
-        String entry = "role '" + role + "' on " + dataResource(table) + ": UPDATE";
-        assertThat(CassandraAuthorizer.loneDseWriteGrants()).containsExactly(entry);
-        // what nodetool compatstatus reads: only the rows read so far
-        assertThat(MessagingService.instance().getDseLoneWriteGrants()).containsExactly(entry);
-        assertThat(MessagingService.instance().getDseLoneWriteGrantsSource()).isEqualTo("the rows read since startup");
         // nor does the warm-up of the permissions cache grant more than SELECT
         Map<Pair<AuthenticatedUser, IResource>, Set<Permission>> warm = ((CassandraAuthorizer) DatabaseDescriptor.getAuthorizer()).bulkLoader().get();
         assertThat(warm.get(Pair.create(new AuthenticatedUser(role), DataResource.table(KEYSPACE, table)))).containsExactly(Permission.SELECT);
 
-        // DROP ROLE forgets the role's entries (the warm-up also listed those of the rows other tests leave)
         useSuperUser();
         executeNet(format("DROP ROLE %s", role));
-        assertThat(CassandraAuthorizer.loneDseWriteGrants()).noneMatch(e -> e.startsWith("role '" + role + "'"));
     }
 
     /** {@code TRUNCATE} alone does not grant truncate here, which CQL grants only with {@code MODIFY}. */
     @Test
-    public void dseTruncateAloneIsDroppedAndListed() throws Throwable
+    public void dseTruncateAloneIsDropped() throws Throwable
     {
         String role = "dse_truncater";
         useSuperUser();
@@ -318,15 +306,9 @@ public class CassandraAuthorizerDseRowsTest extends CQLTester
             });
             useSuperUser();
             assertThat(executeNet(format("LIST ALL PERMISSIONS OF %s", role)).all()).isEmpty();
-            assertThat(CassandraAuthorizer.loneDseWriteGrants()).containsExactly("role '" + role + "' on " + dataResource(table) + ": TRUNCATE");
-
-            // DROP TABLE forgets the table's entries
-            executeNet(format("DROP TABLE %s.%s", KEYSPACE, table));
-            assertThat(CassandraAuthorizer.loneDseWriteGrants()).isEmpty();
         }
         finally
         {
-            // the row has no entry in the reverse index, so the drop of the table leaves it: DROP ROLE deletes it
             useSuperUser();
             executeNet(format("DROP ROLE %s", role));
         }
@@ -334,7 +316,7 @@ public class CassandraAuthorizerDseRowsTest extends CQLTester
 
     /**
      * DSE's UPDATE and TRUNCATE are known on data resources only: elsewhere they are unknown names, never
-     * read as MODIFY (on an MBean it would allow setting attributes) and never listed.
+     * read as MODIFY (on an MBean it would allow setting attributes).
      */
     @Test
     public void dseNamesOnOtherResourcesAreUnknown() throws Throwable
@@ -363,18 +345,11 @@ public class CassandraAuthorizerDseRowsTest extends CQLTester
         for (Row row : executeNet(format("LIST ALL PERMISSIONS OF %s", role)))
             listed.add(row.getString("permission"));
         assertThat(listed).containsExactlyInAnyOrder("SELECT", "DESCRIBE", "EXECUTE");
-        assertThat(CassandraAuthorizer.loneDseWriteGrants()).noneMatch(entry -> entry.startsWith("role '" + role + "'"));
 
         // REVOKE MODIFY on the MBean leaves them alone, like any unknown name
         ResultSet revoked = executeNet(format("REVOKE MODIFY ON MBEAN '%s' FROM %s", mbean, role));
         assertThat(revoked.getExecutionInfo().getWarnings()).containsExactly("Role '" + role + "' was not granted MODIFY on <mbean " + mbean + '>');
         assertThat(storedNamesOf(role, "mbean/" + mbean)).containsExactlyInAnyOrder("SELECT", "UPDATE", "TRUNCATE");
-
-        // the read of a scan lists nothing on them either (the names are logged above)
-        List<String> newlyListed = new ArrayList<>();
-        assertThat(CassandraAuthorizer.readDseLoneWriteGrant(role, "mbean/" + mbean, Set.of("UPDATE"), newlyListed)).isNull();
-        assertThat(CassandraAuthorizer.readDseLoneWriteGrant(role, "roles/" + other, Set.of("TRUNCATE"), newlyListed)).isNull();
-        assertThat(newlyListed).isEmpty();
     }
 
     /**
@@ -420,11 +395,8 @@ public class CassandraAuthorizerDseRowsTest extends CQLTester
         assertThat(indexEntries(role, dataResource(updateTable))).isZero();
 
         // GRANT MODIFY on a lone TRUNCATE writes this software's name only, and keeps DSE's
-        listPermissions(role); // reads every row of the role: the lone TRUNCATE is listed
-        assertThat(CassandraAuthorizer.loneDseWriteGrants()).containsExactly("role '" + role + "' on " + dataResource(truncateTable) + ": TRUNCATE");
         executeNet(format("GRANT MODIFY ON %s.%s TO %s", KEYSPACE, truncateTable, role));
         assertThat(storedNames(role, truncateTable)).containsExactlyInAnyOrder("SELECT", "TRUNCATE", "MODIFY");
-        assertThat(CassandraAuthorizer.loneDseWriteGrants()).isEmpty();
         assertThat(indexEntries(role, dataResource(truncateTable))).isEqualTo(1);
 
         AuthenticatedUser.permissionsCache.invalidate();
@@ -433,19 +405,15 @@ public class CassandraAuthorizerDseRowsTest extends CQLTester
         assertWrites(pairTable, false);
         assertWrites(updateTable, false);
         useSuperUser();
-        listPermissions(role);
-        assertThat(CassandraAuthorizer.loneDseWriteGrants()).isEmpty();
     }
 
     /**
-     * In the mode, GRANT MODIFY on a data resource writes UPDATE + TRUNCATE, what DSE writes for GRANT ALL and a
-     * creator's permissions, so that the DSE nodes of the cluster and a node rolled back to DSE grant it, and GRANT ALL
-     * writes them too; on an MBean only MODIFY is written. REVOKE MODIFY removes a lone TRUNCATE and REVOKE ALL the pair
-     * GRANT ALL wrote (that REVOKE MODIFY always removes both names is tested by
-     * {@link #grantAndRevokeModifyStatementsInTheMode}).
+     * In the mode, GRANT MODIFY and GRANT ALL on a data resource write the name MODIFY, as DSE's GRANT MODIFY does.
+     * REVOKE MODIFY removes a lone TRUNCATE and REVOKE ALL what GRANT ALL wrote (that REVOKE MODIFY always removes DSE's
+     * names is tested by {@link #grantAndRevokeModifyStatementsInTheMode}).
      */
     @Test
-    public void grantAndRevokeModifyInTheModeWriteDseNames() throws Throwable
+    public void grantAndRevokeModifyInTheMode() throws Throwable
     {
         String role = "dse_granted_in_mode";
         useSuperUser();
@@ -460,14 +428,11 @@ public class CassandraAuthorizerDseRowsTest extends CQLTester
 
         withMode(InternodeCompatibilityMode.DSE_6, () -> {
             executeNet(format("GRANT MODIFY ON %s.%s TO %s", KEYSPACE, table, role));
-            assertThat(storedNames(role, table)).containsExactlyInAnyOrder("UPDATE", "TRUNCATE");
+            assertThat(storedNames(role, table)).containsExactly("MODIFY");
             assertThat(indexEntries(role, dataResource(table))).isEqualTo(1);
 
-            listPermissions(role);
-            assertThat(CassandraAuthorizer.loneDseWriteGrants()).contains("role '" + role + "' on " + dataResource(updateTable) + ": UPDATE");
             executeNet(format("GRANT MODIFY ON %s.%s TO %s", KEYSPACE, updateTable, role));
-            assertThat(storedNames(role, updateTable)).containsExactlyInAnyOrder("UPDATE", "TRUNCATE");
-            assertThat(CassandraAuthorizer.loneDseWriteGrants()).noneMatch(entry -> entry.contains(dataResource(updateTable)));
+            assertThat(storedNames(role, updateTable)).containsExactlyInAnyOrder("UPDATE", "MODIFY");
 
             // the pair is MODIFY already: the client is told so, and the name MODIFY is not written
             ResultSet granted = executeNet(format("GRANT MODIFY ON %s.%s TO %s", KEYSPACE, pairTable, role));
@@ -475,11 +440,7 @@ public class CassandraAuthorizerDseRowsTest extends CQLTester
             assertThat(storedNames(role, pairTable)).containsExactlyInAnyOrder("UPDATE", "TRUNCATE");
 
             executeNet(format("GRANT ALL ON %s.%s TO %s", KEYSPACE, allTable, role));
-            assertThat(storedNames(role, allTable)).contains("UPDATE", "TRUNCATE", "SELECT", "ALTER").doesNotContain("MODIFY");
-            // UPDATE + TRUNCATE are written on data resources only: elsewhere this software's name alone is written
-            String mbean = "org.apache.cassandra.db:type=Tables,*";
-            executeNet(format("GRANT MODIFY ON MBEAN '%s' TO %s", mbean, role));
-            assertThat(storedNamesOf(role, "mbean/" + mbean)).containsExactly("MODIFY");
+            assertThat(storedNames(role, allTable)).contains("MODIFY", "SELECT", "ALTER").doesNotContain("UPDATE", "TRUNCATE");
 
             AuthenticatedUser.permissionsCache.invalidate();
             useUser(role, PASSWORD);
@@ -487,9 +448,8 @@ public class CassandraAuthorizerDseRowsTest extends CQLTester
             assertWrites(allTable, true);
             useSuperUser();
 
-            // a revoke that removes the two names, as this software's REVOKE MODIFY does: nothing is left that grants MODIFY here
-            execute(format("UPDATE system_auth.role_permissions SET permissions = permissions - {'UPDATE', 'TRUNCATE'} WHERE role = '%s' AND resource = '%s'",
-                           role, dataResource(table)));
+            executeNet(format("REVOKE MODIFY ON %s.%s FROM %s", KEYSPACE, table, role));
+            assertThat(storedNames(role, table)).isEmpty();
             // a lone TRUNCATE revoked in the mode: reported, and removed
             ResultSet revokedLone = executeNet(format("REVOKE MODIFY ON %s.%s FROM %s", KEYSPACE, truncateTable, role));
             assertThat(revokedLone.getExecutionInfo().getWarnings())
@@ -508,9 +468,9 @@ public class CassandraAuthorizerDseRowsTest extends CQLTester
     }
 
     /**
-     * In the mode, what GRANT and REVOKE MODIFY write on a data resource does not depend on the LOCAL_ONE read of the
-     * row: REVOKE removes DSE's two names, and the name MODIFY (what DSE's GRANT MODIFY writes), even when the read saw
-     * none (a DSE node may just have granted them), and GRANT writes the two even when the row read already holds MODIFY.
+     * In the mode, REVOKE MODIFY on a data resource removes DSE's two names, and the name MODIFY (what DSE's GRANT
+     * MODIFY writes), even when the LOCAL_ONE read of the row saw none (a DSE node may just have granted them); GRANT
+     * MODIFY writes the name MODIFY when the read does not see it held, as without the mode.
      */
     @Test
     public void grantAndRevokeModifyStatementsInTheMode() throws Throwable
@@ -537,11 +497,9 @@ public class CassandraAuthorizerDseRowsTest extends CQLTester
         DataResource data = DataResource.table(KEYSPACE, table);
 
         withMode(InternodeCompatibilityMode.DSE_6, () -> withLogAppender(CassandraAuthorizer.class, appender -> {
-            // the row read holds the pair: MODIFY is held, and the two names are written again
+            // the row read holds the pair: MODIFY is held, and nothing is written
             assertThat(recording.grant(AuthenticatedUser.SYSTEM_USER, EnumSet.of(Permission.MODIFY), data, RoleResource.role(role))).isEmpty();
-            assertThat(queries).containsExactly(read,
-                                                format("UPDATE system_auth.role_permissions SET permissions = permissions + {'UPDATE','TRUNCATE'} WHERE role = '%s' AND resource = '%s'", role, resource),
-                                                format("INSERT INTO system_auth.resource_role_permissons_index (resource, role) VALUES ('%s','%s')", resource, role));
+            assertThat(queries).containsExactly(read);
 
             // the read sees nothing: both names, and MODIFY, are removed all the same, silently, and the reverse index is left as it is
             String revokeAll = format("UPDATE system_auth.role_permissions SET permissions = permissions - {'MODIFY','UPDATE','TRUNCATE'} " +
@@ -559,6 +517,14 @@ public class CassandraAuthorizerDseRowsTest extends CQLTester
             assertThat(recording.revoke(AuthenticatedUser.SYSTEM_USER, EnumSet.of(Permission.MODIFY), data, RoleResource.role(role))).isEmpty();
             assertThat(queries).containsExactly(read, revokeAll);
             assertThat(storedNamesOf(role, resource)).isEmpty();
+
+            // a grant the read sees nothing for writes the name MODIFY
+            queries.clear();
+            assertThat(recording.grant(AuthenticatedUser.SYSTEM_USER, EnumSet.of(Permission.MODIFY), data, RoleResource.role(role))).containsExactly(Permission.MODIFY);
+            assertThat(queries).containsExactly(read,
+                                                format("UPDATE system_auth.role_permissions SET permissions = permissions + {'MODIFY'} WHERE role = '%s' AND resource = '%s'", role, resource),
+                                                format("INSERT INTO system_auth.resource_role_permissons_index (resource, role) VALUES ('%s','%s')", resource, role));
+            assertThat(storedNamesOf(role, resource)).containsExactly("MODIFY");
         }));
     }
 
@@ -621,132 +587,9 @@ public class CassandraAuthorizerDseRowsTest extends CQLTester
             assertOnlyPermissionOnTable(executeNet(format("LIST ALL PERMISSIONS OF %s", role)), role, table, "SELECT");
             assertThat(appender.list).noneMatch(e -> e.getFormattedMessage().contains("DataStax Enterprise"));
         });
-        assertThat(CassandraAuthorizer.loneDseWriteGrants()).isEmpty();
     }
 
-    /**
-     * The read of a row for a scan of the table: the lone grant it lists first is reported as new, then not; a lone
-     * grant a scan forgets (it failed before logging) is new again for the next read.
-     */
-    @Test
-    public void scanReadsReportTheLoneGrantsTheyListFirst() throws Throwable
-    {
-        String resource = "data/ks_scan/t";
-        List<String> newlyListed = new ArrayList<>();
-        String entry = "role 'dse_scan_role' on " + resource + ": UPDATE";
-        assertThat(CassandraAuthorizer.readDseLoneWriteGrant("dse_scan_role", resource, Set.of("SELECT", "UPDATE"), newlyListed)).isEqualTo(entry);
-        assertThat(newlyListed).containsExactly(entry);
-        assertThat(CassandraAuthorizer.loneDseWriteGrants()).containsExactly(entry);
-
-        newlyListed.clear();
-        assertThat(CassandraAuthorizer.readDseLoneWriteGrant("dse_scan_role", resource, Set.of("SELECT", "UPDATE"), newlyListed)).isEqualTo(entry);
-        assertThat(newlyListed).isEmpty();
-        // another name alone on the same row is new
-        String truncate = "role 'dse_scan_role' on " + resource + ": TRUNCATE";
-        assertThat(CassandraAuthorizer.readDseLoneWriteGrant("dse_scan_role", resource, Set.of("TRUNCATE"), newlyListed)).isEqualTo(truncate);
-        assertThat(newlyListed).containsExactly(truncate);
-
-        CassandraAuthorizer.forgetDseLoneWriteGrants(List.of(truncate));
-        assertThat(CassandraAuthorizer.loneDseWriteGrants()).isEmpty();
-        newlyListed.clear();
-        assertThat(CassandraAuthorizer.readDseLoneWriteGrant("dse_scan_role", resource, Set.of("TRUNCATE"), newlyListed)).isEqualTo(truncate);
-        assertThat(newlyListed).containsExactly(truncate);
-
-        // a data resource name that cannot be parsed: nothing listed (a name of its own: each is logged once per JVM)
-        assertThat(CassandraAuthorizer.readDseLoneWriteGrant("dse_scan_role", "data/ks_scan/t/extra", Set.of("UPDATE"), newlyListed)).isNull();
-        assertThat(newlyListed).containsExactly(truncate);
-        assertThat(CassandraAuthorizer.loneDseWriteGrants()).containsExactly(truncate);
-        // a resource of a type this software does not have, and so not a data resource either (a type of its own)
-        assertThat(CassandraAuthorizer.readDseLoneWriteGrant("dse_scan_role", "dse_scan_type/t", Set.of("UPDATE"), newlyListed)).isNull();
-        assertThat(newlyListed).containsExactly(truncate);
-
-        // the pair, or no permissions at all: nothing listed, the entry forgotten
-        newlyListed.clear();
-        assertThat(CassandraAuthorizer.readDseLoneWriteGrant("dse_scan_role", resource, Set.of("UPDATE", "TRUNCATE"), newlyListed)).isNull();
-        assertThat(CassandraAuthorizer.readDseLoneWriteGrant("dse_scan_role", resource, Set.of(), newlyListed)).isNull();
-        assertThat(newlyListed).isEmpty();
-        assertThat(CassandraAuthorizer.loneDseWriteGrants()).isEmpty();
-    }
-
-    /**
-     * A scan records how the list was made, which is then its source; a complete scan also forgets the entries of the
-     * rows it did not find granting one alone, an incomplete one forgets nothing.
-     */
-    @Test
-    public void scansRecordTheSourceAndACompleteOneForgetsWhatItDidNotFind() throws Throwable
-    {
-        List<String> newlyListed = new ArrayList<>();
-        String kept = CassandraAuthorizer.readDseLoneWriteGrant("dse_scanned_role", "data/ks_scanned/kept", Set.of("UPDATE"), newlyListed);
-        String gone = CassandraAuthorizer.readDseLoneWriteGrant("dse_scanned_role", "data/ks_scanned/gone", Set.of("TRUNCATE"), newlyListed);
-        assertThat(CassandraAuthorizer.loneDseWriteGrants()).containsExactly(gone, kept);
-        assertThat(CassandraAuthorizer.loneDseWriteGrantsSource()).isEqualTo("the rows read since startup");
-
-        CassandraAuthorizer.dseLoneWriteGrantsScanned("a partial scan", List.of(kept), false);
-        assertThat(CassandraAuthorizer.loneDseWriteGrants()).containsExactly(gone, kept);
-        assertThat(CassandraAuthorizer.loneDseWriteGrantsSource()).isEqualTo("a partial scan");
-
-        CassandraAuthorizer.dseLoneWriteGrantsScanned("a complete scan", List.of(kept), true);
-        assertThat(CassandraAuthorizer.loneDseWriteGrants()).containsExactly(kept);
-        assertThat(CassandraAuthorizer.loneDseWriteGrantsSource()).isEqualTo("a complete scan");
-    }
-
-    /**
-     * The read of GRANT and REVOKE neither lists nor logs a lone DSE name, nor logs the pair; the authorizer's next read
-     * of the row does.
-     */
-    @Test
-    public void grantAndRevokeDoNotReportTheLoneNameTheyRead() throws Throwable
-    {
-        for (InternodeCompatibilityMode mode : InternodeCompatibilityMode.values())
-        {
-            String role = "dse_statement_read_" + mode.name().toLowerCase();
-            useSuperUser();
-            String table = createRoleAndTable(role);
-            String resource = dataResource(table);
-            insertGrant(role, resource, "'UPDATE'");
-            String entry = "role '" + role + "' on " + resource + ": UPDATE";
-            CassandraAuthorizer.resetLoneDseWriteGrants();
-            try
-            {
-                withMode(mode, () -> withLogAppender(CassandraAuthorizer.class, appender -> {
-                    // the read of GRANT and REVOKE SELECT: nothing listed, nothing logged
-                    executeNet(format("GRANT SELECT ON %s.%s TO %s", KEYSPACE, table, role));
-                    executeNet(format("REVOKE SELECT ON %s.%s FROM %s", KEYSPACE, table, role));
-                    assertThat(appender.list).noneMatch(e -> e.getFormattedMessage().contains("role '" + role + "'"));
-                    assertThat(CassandraAuthorizer.loneDseWriteGrants()).isEmpty();
-
-                    // the authorizer's read lists and logs it
-                    listPermissions(role);
-                    assertThat(CassandraAuthorizer.loneDseWriteGrants()).containsExactly(entry);
-                    assertLoggedOnce(appender.list, "Ignoring the permission 'UPDATE' granted alone to role '" + role + "'");
-
-                    // a listed entry stays listed through the read of a GRANT SELECT, even when that read finds the pair
-                    // (it may be a stale replica): the authorizer's next read of the row forgets it
-                    executeNet(format("GRANT SELECT ON %s.%s TO %s", KEYSPACE, table, role));
-                    assertThat(CassandraAuthorizer.loneDseWriteGrants()).containsExactly(entry);
-                    execute(format("UPDATE system_auth.role_permissions SET permissions = permissions + {'TRUNCATE'} WHERE role = '%s' AND resource = '%s'",
-                                   role, resource));
-                    executeNet(format("REVOKE SELECT ON %s.%s FROM %s", KEYSPACE, table, role));
-                    assertThat(CassandraAuthorizer.loneDseWriteGrants()).containsExactly(entry);
-                    String pairRead = "Reading the permissions UPDATE and TRUNCATE granted together to role '" + role + "'";
-                    assertThat(appender.list).noneMatch(e -> e.getFormattedMessage().startsWith(pairRead));
-                    listPermissions(role);
-                    assertThat(CassandraAuthorizer.loneDseWriteGrants()).isEmpty();
-                    assertThat(appender.list.stream().filter(e -> e.getLevel() == Level.INFO && e.getFormattedMessage().startsWith(pairRead)).count())
-                    .isEqualTo(1);
-                    assertLoggedOnce(appender.list, "Ignoring the permission 'UPDATE' granted alone to role '" + role + "'");
-                }));
-            }
-            finally
-            {
-                // also deletes the role's rows of role_permissions
-                useSuperUser();
-                executeNet(format("DROP ROLE %s", role));
-            }
-        }
-    }
-
-    /** A row holding MODIFY and one of DSE's names alone grants MODIFY: nothing is dropped, logged or listed. */
+    /** A row holding MODIFY and one of DSE's names alone grants MODIFY: nothing is dropped or logged. */
     @Test
     public void modifyWithOneDseNameReadsAsModify() throws Throwable
     {
@@ -759,7 +602,6 @@ public class CassandraAuthorizerDseRowsTest extends CQLTester
             .containsExactlyInAnyOrder(Permission.SELECT, Permission.MODIFY);
             assertThat(appender.list).noneMatch(e -> e.getFormattedMessage().contains("role '" + role + "'"));
         });
-        assertThat(CassandraAuthorizer.loneDseWriteGrants()).noneMatch(entry -> entry.startsWith("role '" + role + "'"));
     }
 
     /**
@@ -826,7 +668,6 @@ public class CassandraAuthorizerDseRowsTest extends CQLTester
             assertThat(stored).containsExactlyInAnyOrder("ALTER", "AUTHORIZE", "DESCRIBE", "DROP", "PROXY.EXECUTE", "PROXY.LOGIN");
             assertThat(CassandraAuthorizer.unknownPermissionNames("roles/" + admin, stored)).containsExactly("PROXY.EXECUTE", "PROXY.LOGIN");
             assertThat(CassandraAuthorizer.dseLoneWriteGrantName("roles/" + admin, stored)).isNull();
-            assertThat(CassandraAuthorizer.loneDseWriteGrants()).noneMatch(entry -> entry.startsWith("role '" + admin + "'"));
         }
         finally
         {
@@ -834,31 +675,6 @@ public class CassandraAuthorizerDseRowsTest extends CQLTester
                 execute("DELETE FROM system_auth.role_permissions WHERE role = ? AND resource = ?", row.getString("role"), row.getString("resource"));
             executeNet(format("DROP ROLE %s", admin));
         }
-    }
-
-    /**
-     * setup() reads nothing, in the mode or not: the lone grants are listed as their rows are read.
-     */
-    @Test
-    public void setupReadsNothing() throws Throwable
-    {
-        List<String> queries = new ArrayList<>();
-        CassandraAuthorizer recording = new AuthTestUtils.LocalCassandraAuthorizer()
-        {
-            @Override
-            UntypedResultSet process(String query, ConsistencyLevel cl)
-            {
-                queries.add(query);
-                return super.process(query, cl);
-            }
-        };
-        recording.setup();
-        assertThat(CassandraAuthorizer.loneDseWriteGrantsSource()).isEqualTo("the rows read since startup");
-        withMode(InternodeCompatibilityMode.DSE_6, () -> {
-            recording.setup();
-            assertThat(CassandraAuthorizer.loneDseWriteGrantsSource()).isEqualTo("the rows read since startup");
-        });
-        assertThat(queries).isEmpty();
     }
 
     /**
@@ -923,11 +739,6 @@ public class CassandraAuthorizerDseRowsTest extends CQLTester
         if (rows.isEmpty() || !rows.one().has("permissions"))
             return Collections.emptySet();
         return rows.one().getSet("permissions", UTF8Type.instance);
-    }
-
-    private void listPermissions(String role) throws Throwable
-    {
-        executeNet(format("LIST ALL PERMISSIONS OF %s", role));
     }
 
     // INSERT, UPDATE, DELETE and TRUNCATE, the operations MODIFY covers, as the current user
