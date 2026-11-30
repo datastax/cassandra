@@ -32,6 +32,8 @@ import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.cql3.UntypedResultSet;
 import org.apache.cassandra.db.marshal.UUIDType;
 import org.apache.cassandra.index.sai.SAITester;
+import org.apache.cassandra.index.sai.StorageAttachedIndexGroup;
+import org.apache.cassandra.index.sai.metrics.TableQueryMetrics;
 import org.apache.cassandra.utils.TimeUUID;
 
 import static org.junit.Assert.assertEquals;
@@ -125,7 +127,66 @@ public class UuidAndBooleanRangeQueryTest extends SAITester.Versioned
             assertEquals(List.of(), keys(execute("SELECT pk FROM %s WHERE b NOT IN (true, false)")));
             assertEquals(List.of(1), keys(execute("SELECT pk FROM %s WHERE b NOT IN (true)")));
             assertEquals(List.of(1, 2, 3, 4), keys(execute("SELECT pk FROM %s WHERE b IN (true, false)")));
+            assertEquals(List.of(2, 3, 4), keys(execute("SELECT pk FROM %s WHERE b = blobAsBoolean(0xff)")));
+            assertEquals(List.of(2, 3, 4), keys(execute("SELECT pk FROM %s WHERE b >= blobAsBoolean(0x02)")));
+            assertEquals(List.of(2, 3, 4), keys(execute("SELECT pk FROM %s WHERE b IN (blobAsBoolean(0x02))")));
         });
+    }
+
+    /** b > true, and the upper half of b != true, read none of the true values, whatever their bytes. */
+    @Test
+    public void testNoTrueValueAboveTrue() throws Throwable
+    {
+        createTable("CREATE TABLE %s (pk int PRIMARY KEY, b boolean)");
+        createIndex("CREATE CUSTOM INDEX ON %s(b) USING 'StorageAttachedIndex'");
+
+        execute("INSERT INTO %s (pk, b) VALUES (?, ?)", 1, false);
+        execute("INSERT INTO %s (pk, b) VALUES (2, blobAsBoolean(0x02))");
+        execute("INSERT INTO %s (pk, b) VALUES (3, blobAsBoolean(0xff))");
+
+        runThenFlushThenCompact(() -> {
+            long keysFetched = keysFetched();
+            assertEquals(List.of(), keys(execute("SELECT pk FROM %s WHERE b > true" + INDEX_ONLY)));
+            assertEquals(keysFetched, keysFetched());
+            assertEquals(List.of(1), keys(execute("SELECT pk FROM %s WHERE b != true" + INDEX_ONLY)));
+            assertEquals(keysFetched + 1, keysFetched());
+        });
+    }
+
+    /** CONTAINS and CONTAINS KEY of any true value find the stored true elements and keys, whatever their bytes. */
+    @Test
+    public void testNonCanonicalBooleanElements() throws Throwable
+    {
+        createTable("CREATE TABLE %s (pk int PRIMARY KEY, l list<boolean>, k map<boolean, int>, v map<int, boolean>)");
+        createIndex("CREATE CUSTOM INDEX ON %s(l) USING 'StorageAttachedIndex'");
+        createIndex("CREATE CUSTOM INDEX ON %s(KEYS(k)) USING 'StorageAttachedIndex'");
+        createIndex("CREATE CUSTOM INDEX ON %s(VALUES(v)) USING 'StorageAttachedIndex'");
+
+        execute("INSERT INTO %s (pk, l, k, v) VALUES (1, [blobAsBoolean(0x05)], {blobAsBoolean(0x05): 1}, {1: blobAsBoolean(0x05)})");
+        execute("INSERT INTO %s (pk, l, k, v) VALUES (2, [true], {true: 1}, {1: true})");
+        execute("INSERT INTO %s (pk, l, k, v) VALUES (3, [false], {false: 1}, {1: false})");
+
+        runThenFlushThenCompact(() -> {
+            for (String value : new String[]{ "true", "blobAsBoolean(0x05)", "blobAsBoolean(0xff)" })
+            {
+                assertEquals(value, List.of(1, 2), keys(execute("SELECT pk FROM %s WHERE l CONTAINS " + value)));
+                assertEquals(value, List.of(1, 2), keys(execute("SELECT pk FROM %s WHERE k CONTAINS KEY " + value)));
+                assertEquals(value, List.of(1, 2), keys(execute("SELECT pk FROM %s WHERE v CONTAINS " + value)));
+            }
+            assertEquals(List.of(3), keys(execute("SELECT pk FROM %s WHERE l CONTAINS false")));
+            assertEquals(List.of(3), keys(execute("SELECT pk FROM %s WHERE l NOT CONTAINS true")));
+        });
+    }
+
+    // the optimizer could read the rows instead of the index
+    private static final String INDEX_ONLY = " WITH optimizer_options = {'query_optimization_level': 0}";
+
+    private long keysFetched()
+    {
+        return StorageAttachedIndexGroup.getIndexGroup(getCurrentColumnFamilyStore())
+                                        .queryMetrics()
+                                        .perTableMetrics.get(TableQueryMetrics.QueryKind.ALL)
+                                        .totalKeysFetched.getCount();
     }
 
     @Test
