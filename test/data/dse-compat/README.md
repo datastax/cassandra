@@ -1,11 +1,11 @@
 # Artefacts written by real DataStax Enterprise nodes
 
 These files are the test fixtures of the DSE 6 and DSE 5.1 compatibility modes
-(`storage_compatibility_mode: DSE_6_8`, `DSE_6_9` and `DSE_5_1`, see `docs/dse-to-cc5/`). They were produced by
-running DSE, never by hand (the one exception, `conf/`, is the configuration the provisioning of the test cluster
-rendered for a DSE node), and are read through `org.apache.cassandra.dsecompat.DseFixtures`. Three DSE versions,
-two of them DSE 6 (the DSE 5.1.51 fixtures of the DSE 5.1 series, `dse-5.1.51*`, come from local clusters and have
-their own section, with the edits it declares, at the end):
+(`storage_compatibility_mode: DSE_6_8`, `DSE_6_9` and `DSE_5_1`, see `docs/dse-to-cc5/`). The DSE 6 fixtures were
+produced by running DSE, never by hand (the one exception, `conf/dse-6.8.65/`, is the configuration the provisioning
+of the test cluster rendered for a DSE node). All are read through `org.apache.cassandra.dsecompat.DseFixtures`.
+Three DSE versions, two of them DSE 6 (the DSE 5.1.51 fixtures of the DSE 5.1 series, `dse-5.1.51*`, come from local
+clusters and have their own section, with the edits it declares, at the end):
 
 | Directory suffix | DSE build | `RELEASE_VERSION` | relative messaging version | origin |
 |---|---|---|---|---|
@@ -501,7 +501,7 @@ framing: magic `CA 55 2D FA`, a 4-byte id, a 4-byte timestamp, the sender's addr
 3. The user data set (section `sstables/dse-5.1.51-user/`).
 4. With node 3 down, the fixture keyspace; then node 3 restarted, node 1 killed and restarted (`commitlog/`,
    `hints/`, `handshake/`).
-5. Three repairs (`messages/`), a batch left in `system.batches` and two lightweight transactions (`batches/`,
+5. Three repairs (`messages/`), a batch left in `system.batches` and three lightweight transactions on two keys (`batches/`,
    `paxos/`).
 6. Authentication and authorization on, then grants, restrictions and reads (`schema/`, `messages/`).
 7. The configuration copied (`conf/`); node 1 restarted once more, which failed (section `schema/`); every node

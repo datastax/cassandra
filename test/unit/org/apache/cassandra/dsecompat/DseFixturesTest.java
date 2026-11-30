@@ -46,6 +46,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Iterables;
+import com.google.common.primitives.Bytes;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
@@ -56,6 +57,7 @@ import org.apache.cassandra.service.paxos.Ballot;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.Hex;
 import org.apache.cassandra.utils.JsonUtils;
+import org.apache.cassandra.utils.UUIDGen;
 import org.msgpack.jackson.dataformat.MessagePackFactory;
 
 import static org.apache.cassandra.utils.FBUtilities.updateChecksumInt;
@@ -1109,8 +1111,8 @@ public class DseFixturesTest
         for (Dse51Fixtures.Message m : reads)
         {
             assertEquals(m.name, "127.0.51.11 -> 127.0.51.12", m.from + " -> " + m.to);
-            assertTrue(m.name, contains(m.bytes, uuidBytes(Dse51Fixtures.RLAC_TABLE_ID)));
-            assertTrue(m.name, contains(m.bytes, role));
+            assertTrue(m.name, Bytes.indexOf(m.bytes, UUIDGen.decompose(Dse51Fixtures.RLAC_TABLE_ID)) >= 0);
+            assertTrue(m.name, Bytes.indexOf(m.bytes, role) >= 0);
         }
 
         Dse51Fixtures.Message ack = Iterables.getOnlyElement(f.messages("gossip-digest-ack"));
@@ -1148,8 +1150,8 @@ public class DseFixturesTest
         int used = usedLength(before);
         assertArrayEquals(Arrays.copyOf(before, used), Arrays.copyOf(after, used));
         byte[] tail = Arrays.copyOfRange(after, used, usedLength(after));
-        assertTrue(contains(tail, uuidBytes(DSE51_PEERS_TABLE_ID)));
-        assertTrue(contains(tail, Dse51Fixtures.DSE_VERSION.getBytes(StandardCharsets.US_ASCII)));
+        assertTrue(Bytes.indexOf(tail, UUIDGen.decompose(DSE51_PEERS_TABLE_ID)) >= 0);
+        assertTrue(Bytes.indexOf(tail, Dse51Fixtures.DSE_VERSION.getBytes(StandardCharsets.US_ASCII)) >= 0);
         // the next segment holds its header only
         assertEquals(20, usedLength(Files.readAllBytes(killed.get(1))));
     }
@@ -1168,7 +1170,7 @@ public class DseFixturesTest
         List<byte[]> hints = DseFixtures.hintsRecords(file);
         assertEquals(Dse51Fixtures.FIXTURE_HINTS, hints.size());
         for (byte[] hint : hints)
-            assertTrue(contains(hint, uuidBytes(Dse51Fixtures.FIXTURE_TABLE_ID)));
+            assertEquals(Dse51Fixtures.FIXTURE_TABLE_ID, DseFixtures.hintTableId(hint));
     }
 
     /** The rows DSE 5.1.51 left in {@code system.batches} and {@code system.paxos} are at messaging version 11. */
@@ -1181,7 +1183,7 @@ public class DseFixturesTest
         for (Map<String, String> row : batches)
         {
             assertEquals("11", row.get("version"));
-            assertTrue(row.get("mutations"), row.get("mutations").contains(uuidHex(Dse51Fixtures.BATCH_TABLE_ID)));
+            assertTrue(row.get("mutations"), row.get("mutations").contains(Hex.bytesToHex(UUIDGen.decompose(Dse51Fixtures.BATCH_TABLE_ID))));
         }
         List<Map<String, String>> paxos = expandedRows(f.paxosSelect());
         assertEquals(2, paxos.size());
@@ -1432,31 +1434,5 @@ public class DseFixturesTest
         while (end > 0 && segment[end - 1] == 0)
             end--;
         return end;
-    }
-
-    private static byte[] uuidBytes(UUID id)
-    {
-        return ByteBuffer.allocate(16)
-                         .putLong(id.getMostSignificantBits())
-                         .putLong(id.getLeastSignificantBits())
-                         .array();
-    }
-
-    private static String uuidHex(UUID id)
-    {
-        return Hex.bytesToHex(uuidBytes(id));
-    }
-
-    private static boolean contains(byte[] haystack, byte[] needle)
-    {
-        outer:
-        for (int i = 0; i + needle.length <= haystack.length; i++)
-        {
-            for (int j = 0; j < needle.length; j++)
-                if (haystack[i + j] != needle[j])
-                    continue outer;
-            return true;
-        }
-        return false;
     }
 }

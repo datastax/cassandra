@@ -33,8 +33,10 @@ import java.util.stream.Stream;
 import java.util.zip.GZIPInputStream;
 
 import org.apache.cassandra.dsecompat.DseFixtures.GossipState;
-import org.apache.cassandra.utils.Hex;
 
+import static org.apache.cassandra.dsecompat.DseFixtures.existing;
+import static org.apache.cassandra.dsecompat.DseFixtures.hex;
+import static org.apache.cassandra.dsecompat.DseFixtures.single;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
@@ -110,6 +112,21 @@ public final class Dse51Fixtures
 
     private Dse51Fixtures()
     {
+    }
+
+    /**
+     * Whether {@code path}, a path under {@link DseFixtures#ROOT} as {@code Files.walk} of that directory gives it, is
+     * one of these fixtures: whether one of its name elements below the root, a directory or the file itself, starts
+     * with {@code dse-5.1.51}.
+     */
+    public static boolean isDse51Fixture(Path path)
+    {
+        if (!path.startsWith(DseFixtures.ROOT))
+            throw new IllegalArgumentException(path + " is not under " + DseFixtures.ROOT);
+        for (Path part : DseFixtures.ROOT.relativize(path))
+            if (part.toString().startsWith(DIR))
+                return true;
+        return false;
     }
 
     /** The {@code nodetool gossipinfo} of node {@code node} (1 to 3) of the three-node cluster. */
@@ -466,29 +483,5 @@ public final class Dse51Fixtures
             throw new IllegalArgumentException("node " + node + " is not one of the 1 to " + CLUSTER_NODES
                                                + " of the DSE 5.1.51 cluster");
         return node;
-    }
-
-    private static Path single(Path dir, String prefix, String suffix) throws IOException
-    {
-        try (Stream<Path> s = Files.list(existing(dir)))
-        {
-            List<Path> matches = s.filter(p -> p.getFileName().toString().startsWith(prefix)
-                                               && p.getFileName().toString().endsWith(suffix))
-                                  .collect(Collectors.toList());
-            assertEquals("files " + prefix + '*' + suffix + " under " + dir + ": " + matches, 1, matches.size());
-            return matches.get(0);
-        }
-    }
-
-    private static Path existing(Path path)
-    {
-        assertTrue("missing fixture " + path.toAbsolutePath(), Files.exists(path));
-        return path;
-    }
-
-    private static byte[] hex(String s)
-    {
-        assertTrue("not an even number of hex digits: " + s, s.matches("([0-9a-fA-F]{2})+"));
-        return Hex.hexToBytes(s);
     }
 }
