@@ -86,6 +86,8 @@ public final class CreateIndexStatement extends AlterSchemaStatement
     public static final String UDTS_WITH_DURATIONS_NOT_SUPPORTED = "Secondary indexes are not supported on UDTs containing durations";
     public static final String PRIMARY_KEY_IN_COMPACT_STORAGE = "Secondary indexes are not supported on PRIMARY KEY columns in COMPACT STORAGE tables";
     public static final String COMPACT_COLUMN_IN_COMPACT_STORAGE = "Secondary indexes are not supported on compact value column of COMPACT STORAGE tables";
+    public static final String DSE_STORAGE_ATTACHED_INDEX_CLASS = "Index class '%s' is the DataStax Enterprise name of the storage-attached index, " +
+                                                                  "accepted only in a schema loaded from DSE; use 'StorageAttachedIndex' instead";
     public static final String ONLY_PARTITION_KEY = "Cannot create secondary index on the only partition key column %s";
     public static final String CREATE_ON_FROZEN_COLUMN = "Cannot create %s() index on frozen column %s. Frozen collections are immutable and must be fully " +
                                                          "indexed by using the 'full(%s)' modifier";
@@ -259,11 +261,8 @@ public final class CreateIndexStatement extends AlterSchemaStatement
             throw ire(INDEX_DUPLICATE_OF_EXISTING, index.name, equalIndex.name);
         }
 
-        // IndexMetadata#validate accepts an unknown custom class in DSE 6 compatibility mode, so that the no-op
-        // indexes loaded for the DSE index types left in the schema do not make their table un-alterable; a new
-        // index must still name a class that exists
-        if (attrs.isCustom && DatabaseDescriptor.isDse6CompatibilityMode())
-            FBUtilities.classForName(className, "custom indexer");
+        if (attrs.isCustom && IndexMetadata.DSE_STORAGE_ATTACHED_INDEX.equalsIgnoreCase(attrs.customClass))
+            throw ire(DSE_STORAGE_ATTACHED_INDEX_CLASS, attrs.customClass);
 
         TableMetadata newTable = table.withSwapped(table.indexes.with(index));
         newTable.validate();
