@@ -229,25 +229,15 @@ public final class SingleColumnRelation extends Relation
         if (fieldNames == null)
             return null;
 
-        FieldPath path;
         try
         {
-            path = FieldPath.resolve(columnDef.type, fieldNames);
+            return FieldPath.resolve(columnDef.type, fieldNames);
         }
         catch (InvalidRequestException e)
         {
             throw invalidRequest("Invalid restriction on %s: %s", entityAsString(), e.getMessage());
         }
-
-        // the paths through collections reach many values per row: their semantics are not defined yet
-        checkFalse(path.hasElements(), FIELDS_INSIDE_COLLECTIONS_UNSUPPORTED_MESSAGE, entityAsString());
-        return path;
     }
-
-    /**
-     * The message of the error for a restriction on a field of the elements of a collection.
-     */
-    public static final String FIELDS_INSIDE_COLLECTIONS_UNSUPPORTED_MESSAGE = "Restrictions on fields inside collections are not yet supported: %s";
 
     @Override
     protected Term toTerm(List<? extends ColumnSpecification> receivers,

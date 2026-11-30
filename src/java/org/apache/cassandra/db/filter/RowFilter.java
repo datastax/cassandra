@@ -29,7 +29,6 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.function.BiPredicate;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
@@ -287,14 +286,9 @@ public class RowFilter
 
                 // the fields of a non-frozen (multi-cell) UDT are different cells, so each is a mutable target of its
                 // own; those of a frozen column are parts of a single cell, so they're the same target as the column.
-                // Each expression on a field inside the elements of a non-frozen collection may be satisfied by a
-                // different element, that is, by a different cell, even if they are on the same field: each of them
-                // is a mutable target of its own (the same expression twice is the same condition).
                 FieldPath fieldPath = e.fieldPath();
                 if (fieldPath == null || !e.column.type.isMultiCell())
                     targets.add(e.column);
-                else if (fieldPath.hasElements() && e.column.type.isCollection())
-                    targets.add(e);
                 else
                     targets.add(List.of(e.column, fieldPath));
                 if (targets.size() > 1)
@@ -2067,20 +2061,11 @@ public class RowFilter
      * <p>
      * A row where the field is unset (or the column is null) doesn't satisfy the expression, except for
      * {@link Operator#NOT_CONTAINS}, as for {@link SimpleExpression}.
-     * <p>
-     * A path through collections ({@link FieldPath#hasElements() elements}: list or set elements, map values) reaches
-     * any number of values per row, the field of each element (the unset fields are skipped). The expression is then
-     * satisfied by the rows where <em>some</em> value satisfies it, but for the negative operators ({@code !=},
-     * {@code NOT IN}, {@code NOT CONTAINS}), satisfied by the rows where <em>no</em> value equals (contains) the value
-     * of the expression, which includes the rows without any value, as for {@code NOT CONTAINS} on a collection
-     * column. The SAI post-filter evaluates the multi-valued indexes the same way.
      */
     public static class FieldExpression extends SimpleExpression
     {
         private final FieldPath fieldPath;
         private final AbstractType<?> fieldType;
-        // whether the path reaches any number of values per row
-        private final boolean isMultiValued;
 
         public FieldExpression(ColumnMetadata column,
                                FieldPath fieldPath,
@@ -2100,12 +2085,6 @@ public class RowFilter
                 throw new InvalidRequestException(String.format("Invalid field path %s for column %s of type %s: %s",
                                                                 fieldPath, column.name, column.type.asCQL3Type(), e.getMessage()));
             }
-            // the elements are only crossed to reach a field of them: a path never ends with them
-            List<FieldPath.Step> steps = fieldPath.steps();
-            if (steps.get(steps.size() - 1).kind != FieldPath.Step.Kind.FIELD)
-                throw new InvalidRequestException(String.format("Invalid field path %s for column %s of type %s: it doesn't end with a field",
-                                                                fieldPath, column.name, column.type.asCQL3Type()));
-            this.isMultiValued = fieldPath.hasElements();
         }
 
         @Override
@@ -2124,35 +2103,11 @@ public class RowFilter
         @Override
         public boolean isSatisfiedBy(TableMetadata metadata, DecoratedKey partitionKey, Row row, long nowInSec)
         {
-            if (!isMultiValued)
-                return isSatisfiedByField(fieldValue(metadata, partitionKey, row, nowInSec));
-
-            // The values of the field reached by a path through collections (the field of each element, the unset
-            // fields skipped) satisfy this expression if some value satisfies it, but for the negative operators,
-            // which every value must satisfy (no value is equal to, or contains, the value of the expression). The
-            // visit of the values stops at the first one deciding: the first satisfying a positive operator, the
-            // first violating a negative one.
-            boolean negative = isNegativeOperator();
-            BiPredicate<FieldExpression, ByteBuffer> deciding = negative ? VIOLATED_BY : SATISFIED_BY;
-            boolean decided = column.isComplex()
-                              ? fieldPath.anyValue(column.type, row.getComplexColumnData(column), nowInSec, this, deciding)
-                              : fieldPath.anyValue(column.type, getValue(metadata, partitionKey, row, nowInSec), this, deciding);
-            return negative != decided;
+            return isSatisfiedByField(fieldValue(metadata, partitionKey, row, nowInSec));
         }
 
         /**
-         * The predicate of the values of a multi-valued path satisfying a positive expression: one is enough.
-         */
-        private static final BiPredicate<FieldExpression, ByteBuffer> SATISFIED_BY = FieldExpression::isSatisfiedByField;
-        /**
-         * The predicate of the values of a multi-valued path not satisfying a negative expression: one excludes the
-         * row.
-         */
-        private static final BiPredicate<FieldExpression, ByteBuffer> VIOLATED_BY = (e, v) -> !e.isSatisfiedByField(v);
-
-        /**
-         * @return the value of the field in the row, {@code null} if it's unset or the column is null, for a path
-         * without elements
+         * @return the value of the field in the row, {@code null} if it's unset or the column is null
          */
         @Nullable
         private ByteBuffer fieldValue(TableMetadata metadata, DecoratedKey partitionKey, Row row, long nowInSec)
@@ -2162,23 +2117,10 @@ public class RowFilter
                    : fieldPath.singleValue(getValue(metadata, partitionKey, row, nowInSec));
         }
 
-        /**
-         * @return whether the operator of this expression excludes values: a value of a multi-valued path that
-         * doesn't satisfy it excludes the row
-         */
-        private boolean isNegativeOperator()
-        {
-            return operator == Operator.NEQ || operator == Operator.NOT_IN || operator == Operator.NOT_CONTAINS;
-        }
-
         @Override
         public boolean isSatisfiedByColumnValue(ByteBuffer columnValue)
         {
-            if (!isMultiValued)
-                return isSatisfiedByField(fieldPath.singleValue(columnValue));
-
-            boolean negative = isNegativeOperator();
-            return negative != fieldPath.anyValue(column.type, columnValue, this, negative ? VIOLATED_BY : SATISFIED_BY);
+            return isSatisfiedByField(fieldPath.singleValue(columnValue));
         }
 
         private boolean isSatisfiedByField(@Nullable ByteBuffer fieldValue)

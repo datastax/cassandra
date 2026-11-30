@@ -132,40 +132,6 @@ public class FieldPathTest
                                     tags);
     }
 
-    private static List<ByteBuffer> collect(FieldPath path, AbstractType<?> type, ByteBuffer value, boolean unpackLeaf)
-    {
-        List<ByteBuffer> values = new ArrayList<>();
-        path.collectValues(type, value, unpackLeaf, values::add);
-        if (!unpackLeaf)
-        {
-            // the short-circuiting visit gives the same values, and stops at the first accepted one
-            List<ByteBuffer> visited = new ArrayList<>();
-            assertThat(path.anyValue(type, value, visited, (l, v) -> { l.add(v); return false; })).isFalse();
-            assertThat(visited).isEqualTo(values);
-            visited.clear();
-            assertThat(path.anyValue(type, value, visited, (l, v) -> l.add(v))).isEqualTo(!values.isEmpty());
-            assertThat(visited).hasSize(Math.min(1, values.size()));
-        }
-        return values;
-    }
-
-    private static List<ByteBuffer> collect(FieldPath path, ColumnMetadata column, Row row, long nowInSec, boolean unpackLeaf)
-    {
-        List<ByteBuffer> values = new ArrayList<>();
-        ComplexColumnData data = row.getComplexColumnData(column);
-        path.collectValues(column.type, data, nowInSec, unpackLeaf, values::add);
-        if (!unpackLeaf)
-        {
-            List<ByteBuffer> visited = new ArrayList<>();
-            assertThat(path.anyValue(column.type, data, nowInSec, visited, (l, v) -> { l.add(v); return false; })).isFalse();
-            assertThat(visited).isEqualTo(values);
-            visited.clear();
-            assertThat(path.anyValue(column.type, data, nowInSec, visited, (l, v) -> l.add(v))).isEqualTo(!values.isEmpty());
-            assertThat(visited).hasSize(Math.min(1, values.size()));
-        }
-        return values;
-    }
-
     @Test
     public void testResolveFrozenUDT()
     {
@@ -173,8 +139,6 @@ public class FieldPathTest
         FieldPath city = resolve(frozen, "city");
         assertThat(city.steps()).containsExactly(Step.field(1));
         assertThat(city.leafType(frozen)).isEqualTo(UTF8Type.instance);
-        assertThat(city.hasElements()).isFalse();
-        assertThat(city.isMultiValued(frozen, true)).isFalse();
 
         FieldPath lat = resolve(frozen, "loc", "lat");
         assertThat(lat.steps()).containsExactly(Step.field(3), Step.field(0));
@@ -185,8 +149,6 @@ public class FieldPathTest
 
         FieldPath tags = resolve(frozen, "tags");
         assertThat(tags.leafType(frozen)).isEqualTo(TAGS);
-        assertThat(tags.isMultiValued(frozen, true)).isTrue();
-        assertThat(tags.isMultiValued(frozen, false)).isFalse();
 
         // the reversed type of a clustering column is unwrapped
         AbstractType<?> reversed = ReversedType.getInstance(frozen);
@@ -237,41 +199,6 @@ public class FieldPathTest
     }
 
     @Test
-    public void testResolveCollections()
-    {
-        UserType frozen = ADDRESS.freeze();
-        for (AbstractType<?> type : Arrays.asList(ListType.getInstance(frozen, true),
-                                                  ListType.getInstance(frozen, false),
-                                                  SetType.getInstance(frozen, true),
-                                                  SetType.getInstance(frozen, false),
-                                                  MapType.getInstance(UTF8Type.instance, frozen, true),
-                                                  MapType.getInstance(Int32Type.instance, frozen, false)))
-        {
-            FieldPath city = resolve(type, "city");
-            assertThat(city.steps()).containsExactly(Step.ELEMENTS, Step.field(1));
-            assertThat(city.hasElements()).isTrue();
-            assertThat(city.isMultiValued(type, false)).isTrue();
-            assertThat(city.leafType(type)).isEqualTo(UTF8Type.instance);
-            assertThat(city.toCQLString(type)).isEqualTo("city");
-            assertThat(city.names(type)).isEqualTo(names("city"));
-            // the bind markers of a restriction on the field of the elements
-            ColumnSpecification spec = city.leafSpecification(new ColumnSpecification("ks", "t", new ColumnIdentifier("addrs", true), type));
-            assertThat(spec.name.toString()).isEqualTo("addrs.city");
-            assertThat(spec.type).isEqualTo(UTF8Type.instance);
-        }
-
-        // a collection inside a UDT inside a collection
-        UserType name = udt("name", false, "first", UTF8Type.instance, "last", UTF8Type.instance);
-        UserType family = udt("family", false, "names", ListType.getInstance(name, false)).freeze();
-        AbstractType<?> families = ListType.getInstance(family, true);
-        assertThat(resolve(families, "names", "first").steps()).containsExactly(Step.ELEMENTS, Step.field(0), Step.ELEMENTS, Step.field(0));
-
-        // list of tuples
-        AbstractType<?> tuples = ListType.getInstance(new TupleType(Arrays.asList(UTF8Type.instance, Int32Type.instance)), true);
-        assertThat(resolve(tuples, "field2").steps()).containsExactly(Step.ELEMENTS, Step.field(1));
-    }
-
-    @Test
     public void testResolveErrors()
     {
         UserType frozen = ADDRESS.freeze();
@@ -289,12 +216,9 @@ public class FieldPathTest
                                                                                              .hasMessageContaining("neither a user-defined type nor a tuple");
         assertThatThrownBy(() -> FieldPath.resolve(frozen, new ArrayList<>())).isInstanceOf(InvalidRequestException.class);
 
-        // map keys can't be traversed
-        assertThatThrownBy(() -> resolve(MapType.getInstance(frozen, Int32Type.instance, true), "city"))
-        .isInstanceOf(InvalidRequestException.class)
-        .hasMessageContaining("field paths through the keys of a map are not supported");
-        // when both keys and values are UDTs, the values are traversed
-        assertThat(resolve(MapType.getInstance(GEO.freeze(), frozen, true), "city").steps()).containsExactly(Step.ELEMENTS, Step.field(1));
+        // the fields of the elements of a collection are not reached
+        assertThatThrownBy(() -> resolve(ListType.getInstance(frozen, true), "city")).isInstanceOf(InvalidRequestException.class)
+                                                                                    .hasMessageContaining("neither a user-defined type nor a tuple");
     }
 
     @Test
@@ -315,22 +239,8 @@ public class FieldPathTest
         assertThat(resolve(frozen, "loc", "lat")).isEqualTo(path(Step.field(3), Step.field(0)));
         assertThat(resolve(frozen, "loc", "lat").hashCode()).isEqualTo(path(Step.field(3), Step.field(0)).hashCode());
         assertThat(resolve(frozen, "loc", "lat")).isNotEqualTo(path(Step.field(3), Step.field(1)));
-        assertThat(path(Step.ELEMENTS, Step.field(1))).isNotEqualTo(path(Step.field(1)));
-        assertThat(path(Step.ELEMENTS, Step.field(1)).toString()).isEqualTo("[*, 1]");
+        assertThat(path(Step.field(3), Step.field(0)).toString()).isEqualTo("[3, 0]");
         assertThatThrownBy(() -> Step.field(-1)).isInstanceOf(IllegalArgumentException.class);
-    }
-
-    @Test
-    public void testForEachUserTypeField()
-    {
-        List<String> visited = new ArrayList<>();
-        resolve(PERSON, "home", "loc", "lat").forEachUserTypeField(PERSON, (type, position) -> visited.add(type.getNameAsString() + '.' + type.fieldNameAsString(position)));
-        assertThat(visited).containsExactly("person.home", "address.loc", "geo.lat");
-
-        visited.clear();
-        TupleType tuple = new TupleType(Arrays.asList(Int32Type.instance, GEO));
-        resolve(tuple, "field2", "lon").forEachUserTypeField(tuple, (type, position) -> visited.add(type.getNameAsString() + '.' + type.fieldNameAsString(position)));
-        assertThat(visited).containsExactly("geo.lon");
     }
 
     @Test
@@ -340,26 +250,24 @@ public class FieldPathTest
         ByteBuffer tags = set(text("a"), text("b"));
         ByteBuffer value = address("main st", "Rome", 100, TupleType.buildValue(real(1.0), real(2.0)), tags);
 
-        assertThat(collect(resolve(frozen, "city"), frozen, value, false)).containsExactly(text("Rome"));
-        assertThat(collect(resolve(frozen, "zip"), frozen, value, false)).containsExactly(integer(100));
-        assertThat(collect(resolve(frozen, "loc", "lon"), frozen, value, false)).containsExactly(real(2.0));
-        assertThat(collect(resolve(frozen, "loc"), frozen, value, false)).containsExactly(TupleType.buildValue(real(1.0), real(2.0)));
-        // a collection leaf: the whole value, or its elements
-        assertThat(collect(resolve(frozen, "tags"), frozen, value, false)).containsExactly(tags);
-        assertThat(collect(resolve(frozen, "tags"), frozen, value, true)).containsExactly(text("a"), text("b"));
+        assertThat(resolve(frozen, "city").singleValue(value)).isEqualTo(text("Rome"));
+        assertThat(resolve(frozen, "zip").singleValue(value)).isEqualTo(integer(100));
+        assertThat(resolve(frozen, "loc", "lon").singleValue(value)).isEqualTo(real(2.0));
+        assertThat(resolve(frozen, "loc").singleValue(value)).isEqualTo(TupleType.buildValue(real(1.0), real(2.0)));
+        // a collection leaf: the whole value
+        assertThat(resolve(frozen, "tags").singleValue(value)).isEqualTo(tags);
 
         // null fields give no value
         ByteBuffer nulls = address("b st", null, null, null, null);
-        assertThat(collect(resolve(frozen, "city"), frozen, nulls, false)).isEmpty();
-        assertThat(collect(resolve(frozen, "loc", "lat"), frozen, nulls, false)).isEmpty();
-        assertThat(collect(resolve(frozen, "tags"), frozen, nulls, true)).isEmpty();
-        assertThat(collect(resolve(frozen, "street"), frozen, nulls, false)).containsExactly(text("b st"));
+        assertThat(resolve(frozen, "city").singleValue(nulls)).isNull();
+        assertThat(resolve(frozen, "loc", "lat").singleValue(nulls)).isNull();
+        assertThat(resolve(frozen, "street").singleValue(nulls)).isEqualTo(text("b st"));
 
         // an empty string is a value
-        assertThat(collect(resolve(frozen, "city"), frozen, address("x", "", null, null, null), false)).containsExactly(text(""));
+        assertThat(resolve(frozen, "city").singleValue(address("x", "", null, null, null))).isEqualTo(text(""));
 
         // no value at all
-        assertThat(collect(resolve(frozen, "city"), frozen, null, false)).isEmpty();
+        assertThat(resolve(frozen, "city").singleValue(null)).isNull();
     }
 
     @Test
@@ -368,54 +276,27 @@ public class FieldPathTest
         UserType frozen = ADDRESS.freeze();
         // written before fields were added to the type: the missing trailing fields are null
         ByteBuffer shortValue = TupleType.buildValue(text("s"), text("Rome"));
-        assertThat(collect(resolve(frozen, "city"), frozen, shortValue, false)).containsExactly(text("Rome"));
-        assertThat(collect(resolve(frozen, "zip"), frozen, shortValue, false)).isEmpty();
-        assertThat(collect(resolve(frozen, "loc", "lat"), frozen, shortValue, false)).isEmpty();
-        assertThat(collect(resolve(frozen, "tags"), frozen, shortValue, true)).isEmpty();
-        assertThat(collect(resolve(frozen, "street"), frozen, ByteBufferUtil.EMPTY_BYTE_BUFFER, false)).isEmpty();
+        assertThat(resolve(frozen, "city").singleValue(shortValue)).isEqualTo(text("Rome"));
+        assertThat(resolve(frozen, "zip").singleValue(shortValue)).isNull();
+        assertThat(resolve(frozen, "loc", "lat").singleValue(shortValue)).isNull();
+        assertThat(resolve(frozen, "street").singleValue(ByteBufferUtil.EMPTY_BYTE_BUFFER)).isNull();
         // a nested value with fewer fields
         ByteBuffer shortLoc = address("s", "Rome", 1, TupleType.buildValue(real(1.0)), null);
-        assertThat(collect(resolve(frozen, "loc", "lat"), frozen, shortLoc, false)).containsExactly(real(1.0));
-        assertThat(collect(resolve(frozen, "loc", "lon"), frozen, shortLoc, false)).isEmpty();
+        assertThat(resolve(frozen, "loc", "lat").singleValue(shortLoc)).isEqualTo(real(1.0));
+        assertThat(resolve(frozen, "loc", "lon").singleValue(shortLoc)).isNull();
 
         // written after fields were added to the type: the values of the known fields are read
         ByteBuffer longValue = TupleType.buildValue(text("s"), text("Rome"), integer(1), null, null, text("Italy"));
-        assertThat(collect(resolve(frozen, "zip"), frozen, longValue, false)).containsExactly(integer(1));
+        assertThat(resolve(frozen, "zip").singleValue(longValue)).isEqualTo(integer(1));
     }
 
     @Test
     public void testExtractFromTuple()
     {
         ByteBuffer value = TupleType.buildValue(text("foo"), integer(1), real(1.5));
-        assertThat(collect(resolve(TUPLE, "field1"), TUPLE, value, false)).containsExactly(text("foo"));
-        assertThat(collect(resolve(TUPLE, "field2"), TUPLE, value, false)).containsExactly(integer(1));
-        assertThat(collect(resolve(TUPLE, "field3"), TUPLE, value, false)).containsExactly(real(1.5));
-    }
-
-    @Test
-    public void testExtractFromFrozenCollections()
-    {
-        UserType frozen = ADDRESS.freeze();
-        ByteBuffer rome = address("a", "Rome", 200, TupleType.buildValue(real(1.0), real(0.0)), set(text("x")));
-        ByteBuffer milan = address("b", "Milan", 100, null, set(text("y"), text("z")));
-        ByteBuffer list = CollectionSerializer.pack(Arrays.asList(rome, milan, rome), 3);
-
-        AbstractType<?> listType = ListType.getInstance(frozen, false);
-        assertThat(collect(resolve(listType, "city"), listType, list, false)).containsExactly(text("Rome"), text("Milan"), text("Rome"));
-        assertThat(collect(resolve(listType, "loc", "lat"), listType, list, false)).containsExactly(real(1.0), real(1.0));
-        assertThat(collect(resolve(listType, "tags"), listType, list, true)).containsExactly(text("x"), text("y"), text("z"), text("x"));
-
-        AbstractType<?> mapType = MapType.getInstance(UTF8Type.instance, frozen, false);
-        ByteBuffer map = CollectionSerializer.pack(Arrays.asList(text("home"), rome, text("work"), milan), 2);
-        assertThat(collect(resolve(mapType, "zip"), mapType, map, false)).containsExactly(integer(200), integer(100));
-
-        // a frozen map leaf, indexed by its values
-        UserType withMap = udt("wm", false, "m", MapType.getInstance(UTF8Type.instance, Int32Type.instance, false)).freeze();
-        ByteBuffer withMapValue = TupleType.buildValue(CollectionSerializer.pack(Arrays.asList(text("k1"), integer(1), text("k2"), integer(2)), 2));
-        assertThat(collect(resolve(withMap, "m"), withMap, withMapValue, true)).containsExactly(integer(1), integer(2));
-
-        // an empty collection
-        assertThat(collect(resolve(listType, "city"), listType, CollectionSerializer.pack(new ArrayList<>(), 0), false)).isEmpty();
+        assertThat(resolve(TUPLE, "field1").singleValue(value)).isEqualTo(text("foo"));
+        assertThat(resolve(TUPLE, "field2").singleValue(value)).isEqualTo(integer(1));
+        assertThat(resolve(TUPLE, "field3").singleValue(value)).isEqualTo(real(1.5));
     }
 
     @Test
@@ -428,46 +309,16 @@ public class FieldPathTest
                       BufferCell.tombstone(column, 1, now - 1, fieldPath(1)),
                       BufferCell.live(column, 1, home, fieldPath(2)));
 
-        assertThat(collect(resolve(PERSON, "name"), column, row, now, false)).containsExactly(text("Ann"));
-        assertThat(collect(resolve(PERSON, "age"), column, row, now, false)).isEmpty();
-        assertThat(collect(resolve(PERSON, "home", "city"), column, row, now, false)).containsExactly(text("Rome"));
-        assertThat(collect(resolve(PERSON, "home", "zip"), column, row, now, false)).containsExactly(integer(1));
-        assertThat(collect(resolve(PERSON, "home", "loc", "lat"), column, row, now, false)).isEmpty();
+        assertThat(resolve(PERSON, "name").singleValue(row.getComplexColumnData(column), now)).isEqualTo(text("Ann"));
+        assertThat(resolve(PERSON, "age").singleValue(row.getComplexColumnData(column), now)).isNull();
+        assertThat(resolve(PERSON, "home", "city").singleValue(row.getComplexColumnData(column), now)).isEqualTo(text("Rome"));
+        assertThat(resolve(PERSON, "home", "zip").singleValue(row.getComplexColumnData(column), now)).isEqualTo(integer(1));
+        assertThat(resolve(PERSON, "home", "loc", "lat").singleValue(row.getComplexColumnData(column), now)).isNull();
 
         // a row with only some of the fields, as written by an UPDATE of a single field
         Row update = row(BufferCell.live(column, 2, integer(41), fieldPath(1)));
-        assertThat(collect(resolve(PERSON, "age"), column, update, now, false)).containsExactly(integer(41));
-        assertThat(collect(resolve(PERSON, "name"), column, update, now, false)).isEmpty();
-    }
-
-    @Test
-    public void testExtractFromNonFrozenCollections()
-    {
-        UserType frozen = ADDRESS.freeze();
-        ByteBuffer rome = address("a", "Rome", 200, null, null);
-        ByteBuffer milan = address("b", "Milan", 100, null, null);
-        long now = 1000;
-
-        ColumnMetadata list = ColumnMetadata.regularColumn(KS, "t", "l", ListType.getInstance(frozen, true));
-        Row listRow = row(BufferCell.live(list, 1, rome, CellPath.create(TimeUUID.Generator.nextTimeUUID().toBytes())),
-                          BufferCell.live(list, 1, milan, CellPath.create(TimeUUID.Generator.nextTimeUUID().toBytes())),
-                          BufferCell.tombstone(list, 1, now - 1, CellPath.create(TimeUUID.Generator.nextTimeUUID().toBytes())));
-        assertThat(collect(resolve(list.type, "city"), list, listRow, now, false)).containsExactly(text("Rome"), text("Milan"));
-
-        ColumnMetadata set = ColumnMetadata.regularColumn(KS, "t", "s", SetType.getInstance(frozen, true));
-        Row setRow = row(BufferCell.live(set, 1, ByteBufferUtil.EMPTY_BYTE_BUFFER, CellPath.create(rome)),
-                         BufferCell.live(set, 1, ByteBufferUtil.EMPTY_BYTE_BUFFER, CellPath.create(milan)));
-        assertThat(collect(resolve(set.type, "zip"), set, setRow, now, false)).containsExactlyInAnyOrder(integer(200), integer(100));
-
-        ColumnMetadata map = ColumnMetadata.regularColumn(KS, "t", "m", MapType.getInstance(UTF8Type.instance, frozen, true));
-        Row mapRow = row(BufferCell.live(map, 1, rome, CellPath.create(text("home"))),
-                         BufferCell.live(map, 1, milan, CellPath.create(text("work"))));
-        assertThat(collect(resolve(map.type, "city"), map, mapRow, now, false)).containsExactly(text("Rome"), text("Milan"));
-
-        // no cells
-        List<ByteBuffer> values = new ArrayList<>();
-        resolve(map.type, "city").collectValues(map.type, null, now, false, values::add);
-        assertThat(values).isEmpty();
+        assertThat(resolve(PERSON, "age").singleValue(update.getComplexColumnData(column), now)).isEqualTo(integer(41));
+        assertThat(resolve(PERSON, "name").singleValue(update.getComplexColumnData(column), now)).isNull();
     }
 
     @Test
@@ -475,12 +326,6 @@ public class FieldPathTest
     {
         UserType frozen = ADDRESS.freeze();
         ByteBuffer value = address("main st", "Rome", 100, TupleType.buildValue(real(1.0), real(2.0)), set(text("a")));
-        for (String[] names : new String[][]{ { "street" }, { "city" }, { "zip" }, { "loc" }, { "loc", "lon" }, { "tags" } })
-        {
-            FieldPath path = resolve(frozen, names);
-            List<ByteBuffer> expected = collect(path, frozen, value, false);
-            assertThat(path.singleValue(value)).isEqualTo(expected.get(0));
-        }
         // short, null and missing values
         assertThat(resolve(frozen, "loc", "lat").singleValue(address("s", null, null, null, null))).isNull();
         assertThat(resolve(frozen, "zip").singleValue(TupleType.buildValue(text("s")))).isNull();
@@ -499,8 +344,6 @@ public class FieldPathTest
         assertThat(resolve(PERSON, "age").singleValue(row.getComplexColumnData(column), 1000)).isNull();
         assertThat(resolve(PERSON, "home", "city").singleValue(row.getComplexColumnData(column), 1000)).isEqualTo(text("Rome"));
         assertThat(resolve(PERSON, "home", "city").singleValue(null, 1000)).isNull();
-
-        assertThatThrownBy(() -> resolve(ListType.getInstance(frozen, false), "city").singleValue(value)).isInstanceOf(AssertionError.class);
     }
 
     @Test
@@ -510,7 +353,6 @@ public class FieldPathTest
         // a component size larger than the value, close to Integer.MAX_VALUE (no int overflow)
         ByteBuffer huge = ByteBuffer.allocate(8);
         huge.putInt(Integer.MAX_VALUE - 2).putInt(0).flip();
-        assertThatThrownBy(() -> collect(resolve(frozen, "street"), frozen, huge, false)).isInstanceOf(MarshalException.class);
         assertThatThrownBy(() -> resolve(frozen, "street").singleValue(huge)).isInstanceOf(MarshalException.class);
         // a truncated size
         ByteBuffer truncated = ByteBuffer.allocate(2);
