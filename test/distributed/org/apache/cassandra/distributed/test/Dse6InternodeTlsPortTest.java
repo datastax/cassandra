@@ -94,9 +94,11 @@ public class Dse6InternodeTlsPortTest extends AbstractEncryptionOptionsImpl
             upgraded.startup();
 
             assertThat(new TlsConnection(host(upgraded), SSL_STORAGE_PORT).connect()).isEqualTo(NEGOTIATED);
-            // DSE's pre-4.0 first messages (at 11, at 12 and flagged with 255), sent here without TLS: no reply
-            for (byte version : new byte[]{ 11, 12, (byte) DseCompat.DSE_VERSION_BYTE })
+            // DSE's pre-4.0 first messages (at 11, at 12, and flagged with 255 as DSE 6.8.65 sends it), sent here without
+            // TLS: no reply
+            for (byte version : new byte[]{ 11, 12 })
                 assertPlainConnectionRefused(host(upgraded), new byte[]{ (byte) 0xCA, 0x55, 0x2D, (byte) 0xFA, 0, 0, version, 0 });
+            assertPlainConnectionRefused(host(upgraded), new byte[]{ (byte) 0xCA, 0x55, 0x2D, (byte) 0xFA, 4, 0, (byte) DseCompat.DSE_VERSION_BYTE, 0 });
             assertThat(upgraded.logs().grep(EXTRA_SOCKET_LOG).getResult()).hasSize(1);
             assertNotListening(cluster.get(2));
             assertThat(cluster.get(2).logs().grep(EXTRA_SOCKET_LOG).getResult()).isEmpty();
