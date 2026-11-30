@@ -341,7 +341,8 @@ final class SchemaInspector
             if (row.has("graph_engine"))
                 graph.add(name + " (graph_engine " + safe(row.getString("graph_engine")) + ')');
             else if (dse51 && keyspaces.containsKey(name + "_system") &&
-                     keyspaces.containsKey(name + DSE51_GRAPH_PRIVATE_SUFFIX))
+                     keyspaces.containsKey(name + DSE51_GRAPH_PRIVATE_SUFFIX) &&
+                     isLocalStrategy(keyspaces.get(name + DSE51_GRAPH_PRIVATE_SUFFIX)))
                 graph.add(name + " (with " + name + "_system and " + name + DSE51_GRAPH_PRIVATE_SUFFIX + ')');
             else if (dse51 && name.endsWith(DSE51_GRAPH_PRIVATE_SUFFIX) && isLocalStrategy(row))
                 graph.add(name + " (LocalStrategy)");

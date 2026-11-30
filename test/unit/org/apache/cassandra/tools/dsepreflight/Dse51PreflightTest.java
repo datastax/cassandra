@@ -936,7 +936,8 @@ public class Dse51PreflightTest
     /**
      * The keyspaces of the DSE features of DSE 5.1: its Analytics and Search keyspaces, a graph (its three
      * keyspaces, the private one on LocalStrategy), a private graph keyspace on LocalStrategy alone, and the DSEFS
-     * keyspace dse.yaml names; not two keyspaces of a graph without the third, nor a _pvt keyspace of another strategy.
+     * keyspace dse.yaml names; not two keyspaces of a graph without the third, nor three whose _pvt keyspace is of
+     * another strategy, nor such a _pvt keyspace alone.
      */
     @Test
     public void theKeyspacesOfDse51FeaturesBlock() throws IOException
@@ -945,7 +946,7 @@ public class Dse51PreflightTest
         node.append(NodeLayout.DSE_YAML, "dsefs_options:", "    keyspace_name: myfs");
         Map<String, String> local = Map.of("class", "org.apache.cassandra.locator.LocalStrategy");
         for (String keyspace : List.of("spark_system", "solr_admin", "dse_advrep", "myfs", "g", "g_system", "h",
-                                       "h_system", "simple_pvt"))
+                                       "h_system", "simple_pvt", "orders", "orders_system", "orders_pvt"))
             writeKeyspace(node, keyspace, SIMPLE_1);
         writeKeyspace(node, "g_pvt", local);
         writeKeyspace(node, "other_pvt", local);
