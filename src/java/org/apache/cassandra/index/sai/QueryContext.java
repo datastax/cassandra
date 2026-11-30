@@ -140,7 +140,7 @@ public class QueryContext
     private long annGraphSearchLatency = 0;
 
     /** The worst approximate score observed in ANN. */
-    private float annRerankFloor = 0.0f; // only called from single-threaded setup code
+    private float annRerankFloor = Float.NEGATIVE_INFINITY; // only called from single-threaded setup code
 
     private long postFilteringReadLatency = 0;
 
