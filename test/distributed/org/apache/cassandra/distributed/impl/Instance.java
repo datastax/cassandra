@@ -120,7 +120,6 @@ import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.net.NoPayload;
 import org.apache.cassandra.net.Verb;
 import org.apache.cassandra.nodes.Nodes;
-import org.apache.cassandra.schema.Dse51Compressors;
 import org.apache.cassandra.schema.MigrationCoordinator;
 import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.SchemaConstants;
@@ -131,7 +130,6 @@ import org.apache.cassandra.service.ClientState;
 import org.apache.cassandra.service.ClientWarn;
 import org.apache.cassandra.service.DefaultFSErrorHandler;
 import org.apache.cassandra.service.DseAccessControlCheck;
-import org.apache.cassandra.service.DseNonCoreTraces;
 import org.apache.cassandra.service.NodeToolServerExtensions;
 import org.apache.cassandra.service.PendingRangeCalculatorService;
 import org.apache.cassandra.service.QueryState;
@@ -681,11 +679,9 @@ public class Instance extends IsolatedExecutor implements IInvokableInstance
                     throw e;
                 }
 
-                // as CassandraDaemon.setup
                 try
                 {
-                    DseNonCoreTraces.verifyAtStartup();
-                    Dse51Compressors.verifyAtStartup();
+                    CassandraDaemon.getInstanceForTesting().verifyDseSchemaAtStartup();
                 }
                 catch (StartupException e)
                 {

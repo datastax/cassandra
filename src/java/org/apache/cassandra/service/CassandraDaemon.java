@@ -307,8 +307,7 @@ public class CassandraDaemon
         // before the keyspaces are opened, so that nothing DSE cannot read or does not support is read or written
         try
         {
-            DseNonCoreTraces.verifyAtStartup();
-            Dse51Compressors.verifyAtStartup();
+            verifyDseSchemaAtStartup();
         }
         catch (StartupException e)
         {
@@ -592,6 +591,13 @@ public class CassandraDaemon
                 }
             }
         }
+    }
+
+    /** The checks of the loaded schema of the DSE compatibility modes. */
+    public void verifyDseSchemaAtStartup() throws StartupException
+    {
+        DseNonCoreTraces.verifyAtStartup();
+        Dse51Compressors.verifyAtStartup();
     }
 
     public void setupVirtualKeyspaces()
