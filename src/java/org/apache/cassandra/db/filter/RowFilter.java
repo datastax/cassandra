@@ -1318,7 +1318,8 @@ public class RowFilter
             if (expressions.size() <= 1)
                 return false;
 
-            Map<Pair<ColumnMetadata, ByteBuffer>, CellBounds> perCellBounds = new HashMap<>();
+            // the bounds are those of a column, of a map element or of a field of the column
+            Map<Pair<ColumnMetadata, Object>, CellBounds> perCellBounds = new HashMap<>();
 
             for (Expression expression : expressions)
             {
@@ -1326,8 +1327,10 @@ public class RowFilter
                 if (valueType == null)
                     continue;
 
-                ByteBuffer mapKey = expression instanceof MapComparisonExpression ? ((MapComparisonExpression) expression).key : null;
-                CellBounds bounds = perCellBounds.computeIfAbsent(Pair.create(expression.column, mapKey), c -> new CellBounds(valueType));
+                Object target = expression instanceof MapComparisonExpression
+                                ? ((MapComparisonExpression) expression).key
+                                : expression.fieldPath();
+                CellBounds bounds = perCellBounds.computeIfAbsent(Pair.create(expression.column, target), c -> new CellBounds(valueType));
                 bounds.add(expression.operator, expression.value);
             }
 
@@ -1354,8 +1357,8 @@ public class RowFilter
             ColumnMetadata column = expression.column;
             AbstractType<?> valueType;
 
-            if (expression instanceof SimpleExpression)
-                valueType = column.type.unwrap();
+            if (expression instanceof SimpleExpression) // the column, or the field of a FieldExpression
+                valueType = ((SimpleExpression) expression).targetType().unwrap();
             else if (expression instanceof MapComparisonExpression) // e.g. map['key'] > 'value'
                 valueType = ((MapType<?, ?>) column.type.unwrap()).valueComparator();
             else

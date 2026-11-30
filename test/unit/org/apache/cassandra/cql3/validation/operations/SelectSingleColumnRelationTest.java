@@ -1359,6 +1359,11 @@ public class SelectSingleColumnRelationTest extends CQLTester
             assertRowsIgnoringOrder(execute("SELECT id FROM %s WHERE t.field2 >= 1 ALLOW FILTERING"), row(1), row(2));
             assertRowsIgnoringOrder(execute("SELECT id FROM %s WHERE f.loc.lat > 1.5 ALLOW FILTERING"), row(2));
             assertRowsIgnoringOrder(execute("SELECT id FROM %s WHERE f.loc.lat < 1.5 AND n.city = 'Rome' ALLOW FILTERING"), row(1));
+            // the bounds on different fields of a column are independent, those on a field may be an empty range
+            assertRowsIgnoringOrder(execute("SELECT id FROM %s WHERE f.zip > 100 AND f.city < 'Q' ALLOW FILTERING"), row(2));
+            assertRowsIgnoringOrder(execute("SELECT id FROM %s WHERE n.zip >= 200 AND n.city > 'A' AND f.loc.lat <= 2.0 ALLOW FILTERING"), row(2));
+            assertRowsIgnoringOrder(execute("SELECT id FROM %s WHERE f.zip > 200 AND f.zip < 100 ALLOW FILTERING"));
+            assertRowsIgnoringOrder(execute("SELECT id FROM %s WHERE n.zip >= 100 AND n.zip <= 100 AND n.zip != 100 ALLOW FILTERING"));
         });
 
         assertInvalidMessage(String.format(StatementRestrictions.FIELD_REQUIRES_ALLOW_FILTERING_MESSAGE, "f.city"),
