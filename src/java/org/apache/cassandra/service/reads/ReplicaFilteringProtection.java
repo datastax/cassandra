@@ -41,6 +41,7 @@ import org.apache.cassandra.db.ConsistencyLevel;
 import org.apache.cassandra.db.DecoratedKey;
 import org.apache.cassandra.db.DeletionPurger;
 import org.apache.cassandra.db.DeletionTime;
+import org.apache.cassandra.db.EmptyIterators;
 import org.apache.cassandra.db.Keyspace;
 import org.apache.cassandra.db.ReadCommand;
 import org.apache.cassandra.db.RegularAndStaticColumns;
@@ -180,16 +181,17 @@ public class ReplicaFilteringProtection<E extends Endpoints<E>>
 
         mergeListener = new QueryMergeListener();
 
-        // Only row limits can be checked with a count of rows: GROUP BY limits count groups, per-partition limits
-        // count by partition, and without a row limit the rows would be held and never counted. A filter on a static
-        // column can stop matching the rows of a partition when its static row is completed.
+        // GROUP BY limits count groups, and without any row or per-partition limit the rows would never be counted.
+        // Queries with both a row limit and a per-partition limit aren't counted either. A filter on a static column
+        // can stop matching the rows of a partition when its static row is completed.
         DataLimits limits = command.limits();
-        completeRows = limits.count() == DataLimits.NO_LIMIT
+        boolean hasRowLimit = limits.count() != DataLimits.NO_LIMIT;
+        boolean hasPerPartitionLimit = limits.perPartitionCount() != DataLimits.NO_LIMIT;
+        completeRows = hasRowLimit == hasPerPartitionLimit
                        || limits.isGroupByLimit()
-                       || limits.perPartitionCount() != DataLimits.NO_LIMIT
                        || command.rowFilter().hasStaticExpression()
                        ? null
-                       : new CompleteRows(firstPhaseCounter, rowFilter);
+                       : new CompleteRows(firstPhaseCounter, rowFilter, hasPerPartitionLimit);
     }
 
     private UnfilteredPartitionIterator executeReadCommand(ReadCommand cmd, Replica source, ReplicaPlan.Shared<EndpointsForToken, ReplicaPlan.ForTokenRead> replicaPlan)
@@ -364,7 +366,12 @@ public class ReplicaFilteringProtection<E extends Endpoints<E>>
         public UnfilteredRowIterators.MergeListener getRowMergeListener(DecoratedKey partitionKey, List<UnfilteredRowIterator> versions)
         {
             if (currentListener == null || !currentListener.key.equals(partitionKey))
+            {
                 currentListener = new PartitionMergeListerner(partitionKey, versions);
+
+                if (completeRows != null)
+                    completeRows.onPartition(partitionKey);
+            }
 
             return currentListener;
         }
@@ -522,24 +529,51 @@ public class ReplicaFilteringProtection<E extends Endpoints<E>>
      * rows that the second phase filters out, but which short read protection checks: once it is done, the replicas
      * aren't asked for more rows, as the rows merged so far already fill the limit.
      * <p>
-     * The rows are filtered and counted in batches, once there are enough of them to fill the rest of the limit.
+     * With a row limit, the rows are filtered and counted in batches, once there are enough of them to fill the rest of
+     * the limit. With a per-partition limit, the counter is reset when a new partition starts, and the rows of the
+     * partition are filtered and counted in batches of the size of the limit. The batches of a partition are counted
+     * independently, so the counter only reports the partition as done if a single batch fills the limit. That
+     * undercounts when the filter discards some rows, which is safe because it only leads to more short read protection.
      */
     private class CompleteRows
     {
         private final DataLimits.Counter counter;
         private final UnaryOperator<PartitionIterator> rowFilter;
+        private final boolean perPartition;
         private final List<Pair<PartitionInfo, Row>> pending = new ArrayList<>();
         private PartitionInfo currentPartition = null;
 
-        private CompleteRows(DataLimits.Counter counter, UnaryOperator<PartitionIterator> rowFilter)
+        private CompleteRows(DataLimits.Counter counter, UnaryOperator<PartitionIterator> rowFilter, boolean perPartition)
         {
             this.counter = counter;
             this.rowFilter = rowFilter;
+            this.perPartition = perPartition;
+        }
+
+        /**
+         * Resets the state of the counter for the partition, so it doesn't report the partition as done because of the
+         * rows of the previous one.
+         */
+        private void onPartition(DecoratedKey key)
+        {
+            if (!perPartition)
+                return;
+
+            // Drop the rows of the previous partition that didn't fill a batch, they can't help to fill this one
+            pending.clear();
+
+            try (RowIterator partition = counter.applyTo(EmptyIterators.row(command.metadata(), key, command.isReversed())))
+            {
+                while (partition.hasNext())
+                    partition.next();
+            }
         }
 
         private void add(DecoratedKey key, Row merged)
         {
-            if (counter.isDone())
+            // Done for the partition also covers done for the query. Counting more rows of a partition that is already
+            // done would reset its count, as every batch is counted as a new partition.
+            if (counter.isDoneForPartition())
                 return;
 
             // The second phase purges the merged rows before filtering them
@@ -551,7 +585,10 @@ public class ReplicaFilteringProtection<E extends Endpoints<E>>
                 currentPartition = PartitionInfo.create(key, Rows.EMPTY_STATIC_ROW, command.metadata().regularAndStaticColumns());
             pending.add(Pair.create(currentPartition, row));
 
-            if (pending.size() >= command.limits().count() - counter.rowsCounted())
+            int batchSize = perPartition
+                            ? command.limits().perPartitionCount()
+                            : command.limits().count() - counter.rowsCounted();
+            if (pending.size() >= batchSize)
                 count();
         }
 

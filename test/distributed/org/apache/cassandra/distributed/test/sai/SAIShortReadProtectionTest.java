@@ -56,22 +56,28 @@ public class SAIShortReadProtectionTest extends TestBaseImpl
             IInvokableInstance node = cluster.get(1);
             long srpRequestsBefore = srpRequests(node);
 
+            // Test querying with LIMIT
             for (int limit = 1; limit <= 10; limit++)
             {
                 String select = withKeyspace("SELECT * FROM %s.t WHERE v >= 0 AND v < 10 LIMIT " + limit);
                 Object[][] rows = coordinator.execute(select, ConsistencyLevel.ALL);
                 Assertions.assertThat(rows.length).isEqualTo(Math.min(limit, numRows));
             }
-
-            // No SRP requests should have been issued.
             Assertions.assertThat(srpRequests(node)).isEqualTo(srpRequestsBefore);
+
+            // Test querying with PER PARTITION LIMIT
+            String select = withKeyspace("SELECT * FROM %s.t WHERE v >= 0 PER PARTITION LIMIT 1");
+            Object[][] rows = coordinator.execute(select, ConsistencyLevel.ALL);
+            Assertions.assertThat(rows.length).isEqualTo(3);
+            Assertions.assertThat(srpRequests(node)).isEqualTo(srpRequestsBefore + 2);
 
             // Verify that SRP requests are actually triggered when rows are shadowed on some replicas,
             // requiring extra rows to be fetched to satisfy the limit.
             // The main tests for this are in IndexConsistencyTest, this is just a sanity check.
+            srpRequestsBefore = srpRequests(node);
             cluster.get(2).executeInternal(withKeyspace("DELETE FROM %s.t WHERE k = 0 AND c = 0"));
-            String select = withKeyspace("SELECT * FROM %s.t WHERE v >= 0 AND v < 10 LIMIT 5");
-            Object[][] rows = coordinator.execute(select, ConsistencyLevel.ALL);
+            select = withKeyspace("SELECT * FROM %s.t WHERE v >= 0 AND v < 10 LIMIT 5");
+            rows = coordinator.execute(select, ConsistencyLevel.ALL);
             Assertions.assertThat(rows.length).isEqualTo(5);
             Assertions.assertThat(srpRequests(node)).isGreaterThan(srpRequestsBefore);
         }
