@@ -40,12 +40,16 @@ import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.cql3.statements.schema.IndexTarget;
+import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.marshal.Int32Type;
 import org.apache.cassandra.db.marshal.UTF8Type;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.dsecompat.DseFixtures;
 import org.apache.cassandra.dsecompat.DseFixtures.DseVersion;
 import org.apache.cassandra.exceptions.StartupException;
+import org.apache.cassandra.index.Index;
+import org.apache.cassandra.index.StubIndex;
+import org.apache.cassandra.index.internal.CassandraIndex;
 import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.nodes.Dse6UpgradeNodesPersistence;
 import org.apache.cassandra.nodes.DseNodeWorkloads;
@@ -53,13 +57,16 @@ import org.apache.cassandra.schema.IndexMetadata;
 import org.apache.cassandra.schema.Indexes;
 import org.apache.cassandra.schema.KeyspaceMetadata;
 import org.apache.cassandra.schema.KeyspaceParams;
+import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.schema.Tables;
+import org.apache.cassandra.service.Dse6NonCoreTraces.IndexClassLoad;
 import org.apache.cassandra.service.Dse6NonCoreTraces.Kind;
 import org.apache.cassandra.service.Dse6NonCoreTraces.Traces;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 import org.msgpack.jackson.dataformat.MessagePackFactory;
 
+import static org.apache.cassandra.config.CassandraRelevantProperties.INDEX_UNKNOWN_IGNORE;
 import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEER_WORKLOADS;
 import static org.apache.cassandra.cql3.QueryProcessor.executeOnceInternal;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -285,6 +292,195 @@ public class Dse6NonCoreTracesTest extends CQLTester
     {
         return IndexMetadata.fromSchemaMetadata(name, IndexMetadata.Kind.CUSTOM,
                                                 Map.of(IndexTarget.CUSTOM_INDEX_OPTION_NAME, className, IndexTarget.TARGET_OPTION_NAME, target));
+    }
+
+    // ---- custom indexes of a class this software cannot load ----
+
+    private static final String UNLOADABLE = "storage_compatibility_mode DSE_6_8 refused: the schema holds custom " +
+                                             "indexes of a class this software cannot load: ";
+    private static final String DROP_INDEXES = "drop the indexes of a class this software cannot load " +
+                                               "(DROP INDEX <keyspace>.<index>)";
+    private static final String DROP_SEARCH = "drop the search indexes (DROP SEARCH INDEX ON <keyspace>.<table>)";
+    private static final String UNLOADABLE_REMEDY = REMEDY_PREFIX + DROP_INDEXES + REMEDY_SUFFIX;
+    private static final String UNLOADABLE_GROUP = "Custom indexes of a class this software cannot load: ";
+    private static final String SASI_INDEX = "org.apache.cassandra.index.sasi.SASIIndex";
+
+    @Test
+    public void howTheIndexManagerLoadsAClass() throws Throwable
+    {
+        assertThat(Dse6NonCoreTraces.indexClassLoad(StubIndex.class.getName())).isEqualTo(IndexClassLoad.LOADABLE);
+        // a protected nested class is public in its class file, which is what reflection checks
+        assertThat(Dse6NonCoreTraces.indexClassLoad(ProtectedIndex.class.getName())).isEqualTo(IndexClassLoad.LOADABLE);
+        assertThat(Dse6NonCoreTraces.indexClassLoad(SASI_INDEX)).isEqualTo(IndexClassLoad.NOT_FOUND);
+        // found, but not an index it can build: not an index, an interface, an abstract class, a class that is not
+        // public in its class file (what reflection from another package needs), no public constructor of an index
+        for (Class<?> unusable : new Class<?>[]{ String.class, Index.class, CassandraIndex.class,
+                                                 PackagePrivateIndex.class, NoConstructorIndex.class })
+            assertThat(Dse6NonCoreTraces.indexClassLoad(unusable.getName())).as(unusable.getName())
+                                                                          .isEqualTo(IndexClassLoad.UNUSABLE);
+
+        // the index manager builds the protected one, and fails on the package-private one
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, v text)");
+        ColumnFamilyStore cfs = getCurrentColumnFamilyStore();
+        cfs.indexManager.addIndex(custom("protected_index", ProtectedIndex.class.getName(), "v"), true);
+        assertThat(cfs.indexManager.getIndexByName("protected_index")).isInstanceOf(ProtectedIndex.class);
+        assertThatThrownBy(() -> cfs.indexManager.addIndex(custom("package_private_index",
+                                                                  PackagePrivateIndex.class.getName(), "v"), true))
+        .hasRootCauseInstanceOf(IllegalAccessException.class);
+        assertThat(cfs.indexManager.getIndexByName("package_private_index")).isNull();
+    }
+
+    /** An index without the constructor the index manager calls. */
+    public static class NoConstructorIndex extends StubIndex
+    {
+        public NoConstructorIndex(ColumnFamilyStore baseCfs)
+        {
+            super(baseCfs, null);
+        }
+    }
+
+    /** An index the index manager builds by reflection. */
+    protected static class ProtectedIndex extends StubIndex
+    {
+        public ProtectedIndex(ColumnFamilyStore baseCfs, IndexMetadata metadata)
+        {
+            super(baseCfs, metadata);
+        }
+    }
+
+    /** An index the index manager cannot build by reflection. */
+    static class PackagePrivateIndex extends StubIndex
+    {
+        public PackagePrivateIndex(ColumnFamilyStore baseCfs, IndexMetadata metadata)
+        {
+            super(baseCfs, metadata);
+        }
+    }
+
+    @Test
+    public void aCustomIndexOfAClassThisSoftwareCannotLoadIsATrace()
+    {
+        IndexMetadata regular = IndexMetadata.fromSchemaMetadata("regular_index", IndexMetadata.Kind.COMPOSITES,
+                                                                 Map.of(IndexTarget.TARGET_OPTION_NAME, "v"));
+        Indexes indexes = Indexes.of(custom("missing_index", "com.example.MissingIndex", "v"),
+                                     custom("sasi_index", SASI_INDEX, "v"),
+                                     // a class that is not an index
+                                     custom("string_index", "java.lang.String", "v"),
+                                     custom("dse_other_index", "com.datastax.bdp.example.MissingIndex", "v"),
+                                     // DSE Search is a trace of its own, DSE 6.8's name of SAI an alias
+                                     custom("t_solr_query_index", SOLR_INDEX, "solr_query"),
+                                     custom("dse_sai_index", "com.datastax.bdp.index.StorageAttachedIndex", "v"),
+                                     custom("sai_index", "StorageAttachedIndex", "v"),
+                                     custom("stub_index", StubIndex.class.getName(), "v"),
+                                     regular);
+        TableMetadata table = TableMetadata.builder("ks", "t").addPartitionKeyColumn("k", Int32Type.instance)
+                                           .addRegularColumn("v", UTF8Type.instance)
+                                           .indexes(indexes)
+                                           .build();
+        List<KeyspaceMetadata> keyspaces = List.of(KeyspaceMetadata.create("ks", KeyspaceParams.simple(1),
+                                                                           Tables.of(table)));
+        String missing = "index ks.t.missing_index (com.example.MissingIndex)";
+        String sasi = "index ks.t.sasi_index (" + SASI_INDEX + ')';
+        String string = "index ks.t.string_index (java.lang.String)";
+        String dseOther = "index ks.t.dse_other_index (com.datastax.bdp.example.MissingIndex)";
+        Traces traces = new Traces();
+        Dse6NonCoreTraces.addUnloadableIndexTraces(traces, keyspaces, false);
+        assertThat(descriptions(traces)).containsExactlyInAnyOrder("UNLOADABLE_INDEXES " + missing,
+                                                                   "UNLOADABLE_INDEXES " + sasi,
+                                                                   "UNLOADABLE_INDEXES " + string,
+                                                                   "UNLOADABLE_INDEXES " + dseOther);
+
+        // the indexes of a class not found load as no-op indexes with cassandra.index.unknown_custom_class.ignore; a
+        // class found that is not an index fails all the same
+        Traces ignored = new Traces();
+        Dse6NonCoreTraces.addUnloadableIndexTraces(ignored, keyspaces, true);
+        assertThat(descriptions(ignored)).containsExactly("UNLOADABLE_INDEXES " + string);
+        assertThat(refusal(ignored, false)).isEqualTo(UNLOADABLE + string + UNLOADABLE_REMEDY);
+
+        // next to a DSE feature, the refusal names both
+        Traces withSearch = new Traces();
+        withSearch.add(Kind.UNLOADABLE_INDEX, missing);
+        withSearch.add(Kind.SEARCH_INDEX, "index ks.t.t_solr_query_index (" + SOLR_INDEX + ')');
+        assertThat(refusal(withSearch, false))
+        .isEqualTo(FOUND + "DSE Search: index ks.t.t_solr_query_index (" + SOLR_INDEX + "); " + UNLOADABLE_GROUP +
+                   missing + REMEDY_PREFIX + DROP_SEARCH + "; " + DROP_INDEXES + REMEDY_SUFFIX);
+
+        // next to a DSE file that cannot be read, the refusal says that the DSE features cannot be checked
+        Traces withUnreadable = new Traces();
+        withUnreadable.add(Kind.UNLOADABLE_INDEX, missing);
+        String local = "nodes/local (broken), so the workloads of this node are unknown";
+        withUnreadable.addUnreadable(Kind.UNREADABLE_NODES_LOCAL, local, new IllegalStateException("broken"));
+        assertThatThrownBy(() -> Dse6NonCoreTraces.verify(withUnreadable, false))
+        .isInstanceOf(StartupException.class)
+        .hasMessage("storage_compatibility_mode DSE_6_8 refused: cannot check for traces of DSE features that this " +
+                    "software does not support; only DSE core (the Cassandra workload) can be upgraded. " +
+                    UNLOADABLE_GROUP + missing + "; DSE files that cannot be read: " + local + UNLOADABLE_REMEDY +
+                    ". Make nodes/local readable: the files DSE wrote in the metadata directory, left in place in " +
+                    "the DSE 6 mode (restore them from the copy of the nodes directory made before the upgrade if " +
+                    "they are damaged)");
+    }
+
+    @Test
+    public void theWholeCheckRefusesACustomIndexOfAClassThisSoftwareCannotLoad() throws Throwable
+    {
+        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, v text)");
+        TableMetadata current = currentTableMetadata();
+        String table = KEYSPACE + '.' + currentTable();
+        TableMetadata withSasi = current.unbuild()
+                                        .indexes(current.indexes.with(custom("sasi_index", SASI_INDEX, "v")))
+                                        .build();
+        // on a column: the no-op index this test loads it as cannot parse DSE Search's solr_query target
+        IndexMetadata searchIndex = custom("t_solr_query_index", SOLR_INDEX, "v");
+        TableMetadata withSearch = withSasi.unbuild().indexes(withSasi.indexes.with(searchIndex)).build();
+        // DSE wrote them in the schema the node loads; here the table can only carry them as no-op indexes
+        swap(withSearch);
+
+        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        String search = "DSE Search: index " + table + ".t_solr_query_index (" + SOLR_INDEX + ')';
+        String sasi = "index " + table + ".sasi_index (" + SASI_INDEX + ')';
+        assertThatThrownBy(Dse6NonCoreTraces::verifyAtStartup)
+        .isInstanceOfSatisfying(StartupException.class,
+                                e -> assertThat(e.returnCode).isEqualTo(StartupException.ERR_WRONG_CONFIG))
+        .hasMessage(FOUND + search + "; " + UNLOADABLE_GROUP + sasi + REMEDY_PREFIX + DROP_SEARCH + "; " +
+                    DROP_INDEXES + REMEDY_SUFFIX);
+        assertThat(Dse6NonCoreTraces.status()).isNull();
+
+        // the ignore property loads the SASI index as a no-op index, but not the DSE Search one
+        try (WithProperties ignore = new WithProperties().set(INDEX_UNKNOWN_IGNORE, true))
+        {
+            assertThatThrownBy(Dse6NonCoreTraces::verifyAtStartup)
+            .hasMessage(FOUND + search + REMEDY_PREFIX + DROP_SEARCH + REMEDY_SUFFIX);
+        }
+
+        // without the DSE Search index
+        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
+        swap(withSasi);
+        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        assertThatThrownBy(Dse6NonCoreTraces::verifyAtStartup).hasMessage(UNLOADABLE + sasi + UNLOADABLE_REMEDY);
+        try (WithProperties ignore = new WithProperties().set(INDEX_UNKNOWN_IGNORE, true))
+        {
+            assertThat(logsOf(Level.INFO, Dse6NonCoreTraces::verifyAtStartup)).containsExactly(NO_TRACE);
+        }
+        assertThat(Dse6NonCoreTraces.status()).isEqualTo("none");
+
+        // nothing is checked with NONE
+        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
+        Dse6NonCoreTraces.resetStatus();
+        Dse6NonCoreTraces.verifyAtStartup();
+        assertThat(Dse6NonCoreTraces.status()).isNull();
+    }
+
+    /** Puts {@code table} in the schema, its indexes of a class not found loaded as no-op indexes. */
+    private static void swap(TableMetadata table)
+    {
+        try (WithProperties ignore = new WithProperties().set(INDEX_UNKNOWN_IGNORE, true))
+        {
+            Schema.instance.transform(schema -> {
+                KeyspaceMetadata ksm = schema.getNullable(table.keyspace);
+                return schema.withAddedOrUpdated(ksm.withSwapped(ksm.tables.withSwapped(table)));
+            });
+        }
     }
 
     @Test
