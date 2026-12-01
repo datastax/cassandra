@@ -288,7 +288,7 @@ final class CC4NodesFileReader
 
     /**
      * Renames the CC4 nodes directory to {@code nodes.migrated} so subsequent restarts
-     * do not attempt migration again. In {@code internode_compatibility_mode: DSE_6} the directory is left
+     * do not attempt migration again. In the DSE 6 compatibility mode the directory is left
      * in place instead: a node rolled back to DSE restarts from these files (the import is then recorded by
      * the marker of {@link Dse6UpgradeNodesPersistence}). Its callers never call it in that mode ({@link Nodes} never
      * takes {@link CC4UpgradeNodesPersistence} in it); the check is a defensive guard for any future caller.
@@ -301,7 +301,8 @@ final class CC4NodesFileReader
         if (DatabaseDescriptor.isDse6CompatibilityMode())
         {
             // a rolled-back DSE node restarts from these files: leave them exactly where they are
-            logger.info("Leaving the DSE node metadata directory {} in place (internode_compatibility_mode DSE_6)", nodesDir);
+            logger.info("Leaving the DSE node metadata directory {} in place (storage_compatibility_mode {})", nodesDir,
+                        DatabaseDescriptor.getStorageCompatibilityMode());
             return;
         }
 
@@ -564,7 +565,7 @@ final class CC4NodesFileReader
         // key, native_transport_port_ssl, storage_port_ssl, jmx_port, dse_version, graph, server_id,
         // workload, workloads, cql_version, gossip_generation, native_protocol_version,
         // last_nodesync_checkpoint_time. rpc_address is read only as the last fallback for the native address.
-        // graph, workload and workloads are not imported; readLocalWorkloads reads them on their own.
+        // graph, workload and workloads are not imported; the DSE 6 mode only checks them (readLocalWorkloads).
         @JsonProperty("native_transport_address")
         InetAddress nativeTransportAddress;
         @JsonProperty("rpc_address")
@@ -607,7 +608,7 @@ final class CC4NodesFileReader
         // DSE 6 keys: peer and preferred_ip are plain addresses, their port is storage_port.
         // DSE keys deliberately ignored: native_transport_port_ssl, storage_port_ssl, jmx_port, dse_version,
         // graph, server_id, workload, workloads. rpc_address is read only as the last fallback for the native address.
-        // graph, workload and workloads are not imported; readPeerWorkloads reads them on their own.
+        // graph, workload and workloads are not imported; the DSE 6 mode only checks them (readPeerWorkloads).
         @JsonProperty("native_transport_address")
         InetAddress nativeTransportAddress;
         @JsonProperty("rpc_address")

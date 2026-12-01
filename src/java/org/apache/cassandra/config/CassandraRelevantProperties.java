@@ -175,6 +175,12 @@ public enum CassandraRelevantProperties
      * CompletableFuture fetched from the cache to complete. This is part of a migitation for DBPE-13261.
      */
     CHUNK_CACHE_REBUFFER_WAIT_TIMEOUT_MS("cassandra.chunk_cache_rebuffer_wait_timeout_ms", "30000"),
+    /**
+     * The {@code storage_compatibility_mode} whose on-disk output a client that reads no cassandra.yaml writes
+     * ({@code CQLSSTableWriter}, the bulk loader): {@code DSE_6_8} or {@code DSE_6_9} for what DSE 6 reads. Read by
+     * clients only; it wins over the storage mode of a {@code Config} supplied to the client initialisation.
+     */
+    CLIENT_STORAGE_COMPATIBILITY_MODE("cassandra.client.storage_compatibility_mode"),
     CLOCK_GLOBAL("cassandra.clock"),
     CLOCK_MONOTONIC_APPROX("cassandra.monotonic_clock.approx"),
     CLOCK_MONOTONIC_PRECISE("cassandra.monotonic_clock.precise"),
@@ -563,29 +569,6 @@ public enum CassandraRelevantProperties
      * and for existing entries in `system_schema.index` of unknown index classes to silently use the NoopIndex. */
     INDEX_UNKNOWN_IGNORE("cassandra.index.unknown_custom_class.ignore"),
     INITIAL_TOKEN("cassandra.initial_token"),
-    /**
-     * Overrides {@code internode_compatibility_mode} of cassandra.yaml (values {@code NONE}, {@code DSE_6});
-     * for tests and for entering the DSE 6 compatibility mode without editing the configuration.
-     */
-    INTERNODE_COMPATIBILITY_MODE("cassandra.internode_compatibility_mode"),
-    /**
-     * Reserved for schema changes in {@code internode_compatibility_mode: DSE_6}: nothing reads it yet; the tests of the
-     * mode set it.
-     */
-    INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL("cassandra.internode_compatibility_mode.allow_ddl", "false"),
-    /**
-     * The DSE version for a node in {@code internode_compatibility_mode: DSE_6} to give DSE nodes as its
-     * {@code dse_version}: 6.8.0 or 6.8.1, below 6.8.2, so that DSE nodes send the range reads of index queries with a
-     * verb this software understands, or {@code none} for none. {@code DseCompat#gossipedDseVersion} reads it and
-     * refuses any other value.
-     */
-    INTERNODE_COMPATIBILITY_MODE_DSE_VERSION("cassandra.internode_compatibility_mode.dse_version", "6.8.1"),
-    /**
-     * Let a node start with {@code internode_compatibility_mode: NONE} although the DSE 6 upgrade marker file
-     * or the record of DSE 6 peers is still present in its metadata directory (for example a marker left behind,
-     * or a DSE 6 peer that was removed while this node was down).
-     */
-    INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS("cassandra.internode_compatibility_mode.ignore_dse_peers", "false"),
     INTERNODE_EVENT_THREADS("cassandra.internode-event-threads"),
     IO_NETTY_EVENTLOOP_THREADS("io.netty.eventLoopThreads"),
     IO_NETTY_TRANSPORT_ESTIMATE_SIZE_ON_SUBMIT("io.netty.transport.estimateSizeOnSubmit"),
@@ -1107,6 +1090,62 @@ public enum CassandraRelevantProperties
     SSTABLE_UUID_IMPL("cassandra.sstable.id.uuid_impl", "uuid"),
     START_GOSSIP("cassandra.start_gossip", "true"),
     START_NATIVE_TRANSPORT("cassandra.start_native_transport"),
+    /**
+     * Lifts the schema freeze of the DSE 6 compatibility mode: schema changes are refused while the mode is on unless
+     * this is set (DSE 6 peers would not understand the schema this software writes).
+     */
+    STORAGE_COMPATIBILITY_MODE_ALLOW_DDL("cassandra.storage_compatibility_mode.allow_ddl", "false"),
+    /**
+     * How long, in seconds, a node in the DSE 6 compatibility mode retries the cluster-wide read of
+     * {@code system_auth.role_permissions} of its second startup check while it fails on the request (replicas not
+     * alive yet, a timeout, a read failure): the connections to the other replicas may still be coming up. When the
+     * read still fails after that time the start is refused. With {@code dse_restrictions_local_check_only} or
+     * {@code ignore_dse_restrictions} set, the read is made once and not retried, and those properties decide what
+     * happens when it fails. The value is a decimal number of seconds; any other value refuses the start, whatever the
+     * fallback properties say, and it is checked from the first startup pass on. 0 or less makes a single attempt.
+     */
+    STORAGE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_CHECK_WAIT_SECONDS("cassandra.storage_compatibility_mode.dse_restrictions_check_wait_seconds", "120"),
+    /**
+     * Lets a node in the DSE 6 compatibility mode start when the cluster-wide read of
+     * {@code system_auth.role_permissions} of its second startup check fails, for any reason (replicas unreachable, a
+     * timeout, a read aborted by the guardrails, any other error): the check of the node's own replica is then the only
+     * one, and still refuses the DSE access controls it finds. With it set the cluster-wide read is made once, not
+     * retried. Logged at WARN on every start where it is set, and when the fallback is taken.
+     */
+    STORAGE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY("cassandra.storage_compatibility_mode.dse_restrictions_local_check_only", "false"),
+    /**
+     * The DSE version a node in the DSE 6 compatibility mode gossips to DSE nodes as its
+     * {@code dse_version}: 6.8.0 or 6.8.1, below 6.8.2, so that the DSE nodes send it the range reads of index queries
+     * with a verb this software understands, or {@code none} to gossip none. Read only in that mode; any other value
+     * refuses the start (see {@code DseCompat#gossipedDseVersion}).
+     */
+    STORAGE_COMPATIBILITY_MODE_DSE_VERSION("cassandra.storage_compatibility_mode.dse_version", "6.8.1"),
+    /**
+     * Let a node start outside the DSE 6 compatibility mode although the DSE 6 upgrade marker file
+     * or the record of DSE 6 peers is still present in its metadata directory (for example a marker left behind,
+     * or a DSE 6 peer that was removed while this node was down).
+     */
+    STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS("cassandra.storage_compatibility_mode.ignore_dse_peers", "false"),
+    /**
+     * Lets a node start in the DSE 6 compatibility mode although DSE's {@code nodes/peers} file records a
+     * peer with a DSE workload other than Cassandra (Search, Analytics, Graph): for a stale entry of a node since
+     * restarted as a Cassandra-only node, or since removed, which this software cannot refresh since it never rewrites
+     * DSE's file; it also lets the node start when {@code nodes/peers} cannot be read, leaving it unchecked. Only
+     * {@code nodes/peers} is ignored: the other traces of DSE Search, Graph, Analytics, DSEFS, CFS and Advanced
+     * Replication still refuse the start. Logged at WARN on every start.
+     */
+    STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEER_WORKLOADS("cassandra.storage_compatibility_mode.ignore_dse_peer_workloads", "false"),
+    /**
+     * Lets a node start in the DSE 6 compatibility mode although {@code system_auth.role_permissions}
+     * or the schema still hold DSE access controls this software does not enforce (RESTRICT, row-level grants, tables
+     * restricted to rows), which are then dropped: the operator has reviewed the list the refusal printed and accepts
+     * that access opens up. It also accepts a second startup check whose cluster-wide read failed (only what the node's
+     * own replica and the schema hold is then listed), makes that read once, not retried, and turns the ERROR of the
+     * periodic check into a WARN on the controls a DSE node adds since; and it lets the node start when
+     * {@code system_auth.role_permissions} is not in the schema at all. Logged at WARN on every start where it is set;
+     * each start that drops controls lists them at WARN.
+     */
+    STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS("cassandra.storage_compatibility_mode.ignore_dse_restrictions", "false"),
     STORAGE_DIR("cassandra.storagedir"),
     STORAGE_HOOK("cassandra.storage_hook"),
     STORAGE_PORT("cassandra.storage_port"),
