@@ -33,6 +33,8 @@ import org.apache.cassandra.Util;
 import org.apache.cassandra.Util.PartitionerSwitcher;
 import org.apache.cassandra.db.partitions.Partition;
 import org.apache.cassandra.db.rows.CellData;
+import org.apache.cassandra.exceptions.RequestFailureReason;
+import org.apache.cassandra.gms.Gossiper;
 import org.apache.cassandra.gms.IFailureDetector;
 import org.apache.cassandra.hints.Dse51Hints;
 import org.apache.cassandra.hints.HintsService;
@@ -43,6 +45,7 @@ import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.metrics.StorageMetrics;
 import org.apache.cassandra.net.DseCompatRefusals;
 import org.apache.cassandra.net.MessagingService;
+import org.apache.cassandra.net.RequestCallbacks;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.schema.Schema;
@@ -814,8 +817,9 @@ public class BatchlogManagerTest
     }
 
     /**
-     * In the DSE 5.1 storage mode a replayed batch whose hint the mode's hints files cannot hold (a deletion time past
-     * 2038) is deleted as one whose hints were written: the hint is refused and counted, none is stored.
+     * In the DSE 5.1 storage mode a replayed batch with a replica down whose hint the mode's hints files cannot hold (a
+     * deletion time past 2038) is kept, with no hint written, and the next replay takes it again: once the mutation
+     * reaches its replica (here this node, the other one gone) the batch is deleted.
      */
     @Test
     public void testReplayWithARefusedHintInTheDse51Mode() throws Exception
@@ -828,7 +832,6 @@ public class BatchlogManagerTest
                                                          CellData.MAX_DELETION_TIME_2038_LEGACY_CAP + 1000L,
                                                          ByteBufferUtil.bytes("refused"), "name");
         StorageCompatibilityMode storageBefore = DatabaseDescriptor.getStorageCompatibilityMode();
-        long refusedBefore = DseCompatRefusals.count(Dse51Hints.REFUSED_HINT);
         long initialHints = StorageMetrics.totalHints.getCount();
         long initialReplayedBatches = BatchlogManager.instance.getTotalBatchesReplayed();
         try
@@ -843,19 +846,87 @@ public class BatchlogManagerTest
             BatchlogManager.store(Batch.createLocal(id, timestamp * 1000, Collections.singletonList(mutation)));
             BatchlogManager.instance.startBatchlogReplay().get();
 
-            assertEquals(initialReplayedBatches + 1, BatchlogManager.instance.getTotalBatchesReplayed());
-            assertEquals(refusedBefore + 1, DseCompatRefusals.count(Dse51Hints.REFUSED_HINT));
+            String batches = String.format("SELECT * FROM %s.%s", SchemaConstants.SYSTEM_KEYSPACE_NAME,
+                                           SystemKeyspace.BATCHES);
+            assertEquals(initialReplayedBatches, BatchlogManager.instance.getTotalBatchesReplayed());
             assertEquals(initialHints, StorageMetrics.totalHints.getCount());
             assertEquals(0, HintsService.instance.getTotalHintsSize(peerHostId));
-            // the batch is deleted
-            String batch = String.format("SELECT * FROM %s.%s WHERE id = ?", SchemaConstants.SYSTEM_KEYSPACE_NAME,
-                                         SystemKeyspace.BATCHES);
-            assertTrue(executeInternal(batch, id).isEmpty());
+            assertEquals(1, executeInternal(batches).size());
+
+            metadata.removeEndpoint(peer);
+            BatchlogManager.instance.startBatchlogReplay().get();
+            assertEquals(initialReplayedBatches + 1, BatchlogManager.instance.getTotalBatchesReplayed());
+            assertEquals(initialHints, StorageMetrics.totalHints.getCount());
+            assertTrue(executeInternal(batches).isEmpty());
         }
         finally
         {
             DatabaseDescriptor.setStorageCompatibilityMode(storageBefore);
-            HintsService.instance.deleteAllHintsForEndpoint(peer);
+            metadata.removeEndpoint(peer);
+        }
+    }
+
+    /**
+     * In the DSE 5.1 storage mode a replayed batch whose hint the mode refuses writes no hint for a live replica that
+     * does not answer either: the batch is kept, and the next replay delivers it.
+     */
+    @Test
+    public void testReplayToASilentReplicaWithARefusedHintInTheDse51Mode() throws Exception
+    {
+        TokenMetadata metadata = StorageService.instance.getTokenMetadata();
+        InetAddressAndPort peer = InetAddressAndPort.getByName("127.0.0.4");
+        UUID peerHostId = UUID.randomUUID();
+        TableMetadata cfm = Keyspace.open(KEYSPACE1).getColumnFamilyStore(CF_STANDARD1).metadata();
+        Mutation mutation = RowUpdateBuilder.deleteRowAt(cfm, FBUtilities.timestampMicros(),
+                                                         CellData.MAX_DELETION_TIME_2038_LEGACY_CAP + 1000L,
+                                                         ByteBufferUtil.bytes("silent"), "name");
+        StorageCompatibilityMode storageBefore = DatabaseDescriptor.getStorageCompatibilityMode();
+        long initialHints = StorageMetrics.totalHints.getCount();
+        long initialHintsInProgress = StorageMetrics.totalHintsInProgress.getCount();
+        long initialRefusals = DseCompatRefusals.count(Dse51Hints.REFUSED_HINT);
+        long initialReplayedBatches = BatchlogManager.instance.getTotalBatchesReplayed();
+        try
+        {
+            metadata.updateNormalToken(mutation.key().getToken(), peer);
+            metadata.updateHostId(peerHostId, peer);
+            Gossiper.instance.initializeNodeUnsafe(peer, peerHostId, 1);
+            assertTrue(IFailureDetector.instance.isAlive(peer));
+            // the mutation is not sent and its callback fails as an expired one does
+            MessagingService.instance().outboundSink.add((message, to) -> {
+                if (!to.equals(peer))
+                    return true;
+                RequestCallbacks.CallbackInfo info = MessagingService.instance().callbacks.remove(message.id(), to);
+                if (info != null)
+                    info.callback.onFailure(to, RequestFailureReason.TIMEOUT);
+                return false;
+            });
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
+
+            long timestamp = currentTimeMillis() - BatchlogManager.getBatchlogTimeout();
+            BatchlogManager.store(Batch.createLocal(atUnixMillis(timestamp, 0), timestamp * 1000,
+                                                    Collections.singletonList(mutation)));
+            BatchlogManager.instance.startBatchlogReplay().get();
+
+            String batches = String.format("SELECT * FROM %s.%s", SchemaConstants.SYSTEM_KEYSPACE_NAME,
+                                           SystemKeyspace.BATCHES);
+            Util.spinAssertEquals(initialHintsInProgress, StorageMetrics.totalHintsInProgress::getCount, 10);
+            assertEquals(initialRefusals, DseCompatRefusals.count(Dse51Hints.REFUSED_HINT));
+            assertEquals(initialHints, StorageMetrics.totalHints.getCount());
+            assertEquals(initialReplayedBatches, BatchlogManager.instance.getTotalBatchesReplayed());
+            assertEquals(1, executeInternal(batches).size());
+
+            MessagingService.instance().outboundSink.clear();
+            Gossiper.runInGossipStageBlocking(() -> Gossiper.instance.unsafeAnnulEndpoint(peer));
+            metadata.removeEndpoint(peer);
+            BatchlogManager.instance.startBatchlogReplay().get();
+            assertEquals(initialReplayedBatches + 1, BatchlogManager.instance.getTotalBatchesReplayed());
+            assertTrue(executeInternal(batches).isEmpty());
+        }
+        finally
+        {
+            DatabaseDescriptor.setStorageCompatibilityMode(storageBefore);
+            MessagingService.instance().outboundSink.clear();
+            Gossiper.runInGossipStageBlocking(() -> Gossiper.instance.unsafeAnnulEndpoint(peer));
             metadata.removeEndpoint(peer);
         }
     }

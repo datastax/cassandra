@@ -35,6 +35,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
+import javax.annotation.Nullable;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.Iterables;
@@ -385,8 +386,9 @@ public class BatchlogManager implements BatchlogManagerMBean
                                      SchemaConstants.SYSTEM_KEYSPACE_NAME,
                                      SystemKeyspace.BATCHES);
         UntypedResultSet batches = executeInternalWithPaging(query, PageSize.inRows(pageSize), lastReplayedUuid, limitUuid);
-        processBatchlogEntries(batches, pageSize, rateLimiter);
-        lastReplayedUuid = limitUuid;
+        TimeUUID firstKept = processBatchlogEntries(batches, pageSize, rateLimiter);
+        // the next scan starts before the first batch kept for its refused hints, which it replays again
+        lastReplayedUuid = firstKept == null ? limitUuid : TimeUUID.maxAtUnixMillis(firstKept.unix(MILLISECONDS) - 1);
         if (!batchesAwaitingInterceptor.isEmpty())
             NoSpamLogger.log(logger, NoSpamLogger.Level.WARN, 1, TimeUnit.MINUTES,
                              "{} batches whose mutations were replayed are retained in the batchlog awaiting successful interceptor callbacks",
@@ -457,9 +459,15 @@ public class BatchlogManager implements BatchlogManagerMBean
         return (int) Math.max(1, Math.min(DEFAULT_PAGE_SIZE, 4 * 1024 * 1024 / averageRowSize));
     }
 
-    private void processBatchlogEntries(UntypedResultSet batches, int pageSize, RateLimiter rateLimiter)
+    /**
+     * @return the first batch kept for the next replay because a hint of it would be refused (see
+     * {@link ReplayingBatch#isKept()}), null when none is
+     */
+    @Nullable
+    private TimeUUID processBatchlogEntries(UntypedResultSet batches, int pageSize, RateLimiter rateLimiter)
     {
         int positionInPage = 0;
+        TimeUUID firstKept = null;
         ArrayList<ReplayingBatch> unfinishedBatches = new ArrayList<>(pageSize);
 
         Set<UUID> hintedNodes = new HashSet<>();
@@ -537,14 +545,20 @@ public class BatchlogManager implements BatchlogManagerMBean
             {
                 // We have reached the end of a batch. To avoid keeping more than a page of mutations in memory,
                 // finish processing the page before requesting the next row.
-                finishAndClearBatches(unfinishedBatches, hintedNodes, replayedBatches);
+                TimeUUID kept = finishAndClearBatches(unfinishedBatches, hintedNodes, replayedBatches);
+                if (firstKept == null)
+                    firstKept = kept;
                 positionInPage = 0;
             }
         }
 
         // finalize the incomplete last page of batches
         if (positionInPage > 0)
-            finishAndClearBatches(unfinishedBatches, hintedNodes, replayedBatches);
+        {
+            TimeUUID kept = finishAndClearBatches(unfinishedBatches, hintedNodes, replayedBatches);
+            if (firstKept == null)
+                firstKept = kept;
+        }
 
         // Retry the callbacks of batches retained by earlier cycles. This runs after the scan, so
         // replay of new content is not starved by retries, and before the hint fsync barrier below,
@@ -572,6 +586,7 @@ public class BatchlogManager implements BatchlogManagerMBean
         // the scan bound does not advance: the next cycle starts again before the batch that failed to decode
         if (decodeFailure != null)
             throw decodeFailure;
+        return firstKept;
     }
 
     /**
@@ -640,12 +655,26 @@ public class BatchlogManager implements BatchlogManagerMBean
         }
     }
 
-    private void finishAndClearBatches(ArrayList<ReplayingBatch> batches, Set<UUID> hintedNodes, Set<TimeUUID> replayedBatches)
+    /** @return the first of {@code batches} kept for the next replay, null when none is */
+    @Nullable
+    private TimeUUID finishAndClearBatches(ArrayList<ReplayingBatch> batches, Set<UUID> hintedNodes, Set<TimeUUID> replayedBatches)
     {
+        TimeUUID firstKept = null;
         // schedule hints for timed out deliveries
         for (ReplayingBatch batch : batches)
         {
             batch.finish();
+            if (batch.isKept())
+            {
+                NoSpamLogger.log(logger, NoSpamLogger.Level.WARN, 1, TimeUnit.MINUTES,
+                                 "DSE 5.1 compatibility mode: batch {} is kept in the batchlog and replayed again " +
+                                 "until its mutations reach their replicas or it expires: a replica was not reached " +
+                                 "and no hint of the batch is written, as one of them would not be stored: {}",
+                                 batch.id, batch.hintRefusal);
+                if (firstKept == null)
+                    firstKept = batch.id;
+                continue;
+            }
             Set<UUID> batchHintedNodes = batch.hintedNodes();
             // Metered now, even if the interceptor fails below: the retry path re-sends no mutations and writes
             // no hints, so the batch would otherwise never be accounted for.
@@ -670,6 +699,7 @@ public class BatchlogManager implements BatchlogManagerMBean
         }
 
         batches.clear();
+        return firstKept;
     }
 
     /**
@@ -717,6 +747,10 @@ public class BatchlogManager implements BatchlogManagerMBean
         private final Set<UUID> hintedNodes = new HashSet<>();
 
         private List<ReplayWriteResponseHandler<Mutation>> replayHandlers;
+        // in the DSE 5.1 mode, why a hint of one of the mutations would not be stored: then no hint of it is written
+        private String hintRefusal;
+        // a replica was not reached and no hint written for it: the batch is not deleted
+        private boolean kept;
 
         ReplayingBatch(TimeUUID id, int version, List<ByteBuffer> serializedMutations) throws IOException
         {
@@ -735,6 +769,16 @@ public class BatchlogManager implements BatchlogManagerMBean
             return hintedNodes;
         }
 
+        /**
+         * @return whether the batch is kept in the batchlog for the next replay: in the DSE 5.1 mode, a replica of
+         * one of its mutations was not reached while a hint of one of them would not be stored
+         * ({@link HintsService#refusal}), so no hint of the batch was written
+         */
+        boolean isKept()
+        {
+            return kept;
+        }
+
         public int replay(RateLimiter rateLimiter) throws IOException
         {
             logger.trace("Replaying batch {}", id);
@@ -746,6 +790,7 @@ public class BatchlogManager implements BatchlogManagerMBean
             if (MILLISECONDS.toSeconds(writtenAt) + gcgs <= FBUtilities.nowInSeconds())
                 return 0;
 
+            hintRefusal = hintRefusal(mutations);
             replayHandlers = sendReplays(mutations, writtenAt, hintedNodes);
 
             rateLimiter.acquire(replayedBytes); // acquire afterwards, to not mess up ttl calculation.
@@ -835,16 +880,40 @@ public class BatchlogManager implements BatchlogManagerMBean
                             nodesToHint.add(hostId);
                     }
                     if (!nodesToHint.isEmpty())
-                        HintsService.instance.write(nodesToHint, Hint.create(undeliveredMutation, writtenAt));
-                    hintedNodes.addAll(nodesToHint);
+                    {
+                        if (hintRefusal != null)
+                        {
+                            kept = true;
+                        }
+                        else
+                        {
+                            HintsService.instance.write(nodesToHint, Hint.create(undeliveredMutation, writtenAt));
+                            hintedNodes.addAll(nodesToHint);
+                        }
+                    }
                     nodesToHint.clear();
                 }
             }
         }
 
-        private static List<ReplayWriteResponseHandler<Mutation>> sendReplays(List<Mutation> mutations,
-                                                                              long writtenAt,
-                                                                              Set<UUID> hintedNodes)
+        /** In the DSE 5.1 mode, why a hint of one of {@code mutations} would not be stored, null when none would. */
+        @Nullable
+        private static String hintRefusal(List<Mutation> mutations)
+        {
+            if (StorageCompatibilityMode.current() != StorageCompatibilityMode.DSE_5_1)
+                return null;
+            for (Mutation mutation : mutations)
+            {
+                String refusal = HintsService.instance.refusal(mutation);
+                if (refusal != null)
+                    return refusal;
+            }
+            return null;
+        }
+
+        private List<ReplayWriteResponseHandler<Mutation>> sendReplays(List<Mutation> mutations,
+                                                                       long writtenAt,
+                                                                       Set<UUID> hintedNodes)
         {
             List<ReplayWriteResponseHandler<Mutation>> handlers = new ArrayList<>(mutations.size());
             for (Mutation mutation : mutations)
@@ -861,9 +930,9 @@ public class BatchlogManager implements BatchlogManagerMBean
          *
          * @return direct delivery handler to wait on
          */
-        private static ReplayWriteResponseHandler<Mutation> sendSingleReplayMutation(final Mutation mutation,
-                                                                                     long writtenAt,
-                                                                                     Set<UUID> hintedNodes)
+        private ReplayWriteResponseHandler<Mutation> sendSingleReplayMutation(final Mutation mutation,
+                                                                              long writtenAt,
+                                                                              Set<UUID> hintedNodes)
         {
             String ks = mutation.getKeyspaceName();
             Keyspace keyspace = Keyspace.open(ks);
@@ -891,6 +960,11 @@ public class BatchlogManager implements BatchlogManagerMBean
                 UUID hostId = StorageService.instance.getHostIdForEndpoint(replica.endpoint());
                 if (null != hostId)
                 {
+                    if (hintRefusal != null)
+                    {
+                        kept = true;
+                        continue;
+                    }
                     HintsService.instance.write(hostId, Hint.create(mutation, writtenAt));
                     hintedNodes.add(hostId);
                 }
@@ -898,7 +972,8 @@ public class BatchlogManager implements BatchlogManagerMBean
 
             ReplicaPlan.ForWrite replicaPlan = new ReplicaPlan.ForWrite(keyspace, liveAndDown.replicationStrategy(),
                                                                         ConsistencyLevel.ONE, liveRemoteOnly.pending(), liveRemoteOnly.all(), liveRemoteOnly.all(), liveRemoteOnly.all());
-            ReplayWriteResponseHandler<Mutation> handler = new ReplayWriteResponseHandler<>(replicaPlan, mutation, Dispatcher.RequestTime.forImmediateExecution());
+            // a batch with a refused hint is kept for the next replay instead of hinting a replica that does not answer
+            ReplayWriteResponseHandler<Mutation> handler = new ReplayWriteResponseHandler<>(replicaPlan, hintRefusal == null ? mutation : null, Dispatcher.RequestTime.forImmediateExecution());
             Message<Mutation> message = Message.outWithFlag(MUTATION_REQ, mutation, MessageFlag.CALL_BACK_ON_FAILURE);
             for (Replica replica : liveRemoteOnly.all())
                 MessagingService.instance().sendWriteWithCallback(message, replica, handler);
