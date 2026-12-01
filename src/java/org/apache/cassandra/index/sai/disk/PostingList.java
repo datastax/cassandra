@@ -145,8 +145,14 @@ public interface PostingList extends Closeable
         @Override
         public void close() throws IOException
         {
-            delegate.close();
-            onClose.close();
+            try
+            {
+                delegate.close();
+            }
+            finally
+            {
+                onClose.close();
+            }
         }
     }
 }
