@@ -68,10 +68,10 @@ public interface SearchableIndex extends Closeable
      * this convention must be kept consistent between writing, combining and reading. See
      * {@code ClusteringKeyIndexTest#reversedBigintClusteringTermRange}.
      * <p>
-     * Known exception: for {@code inet}, {@code TypeUtil.compare} unwraps a reversed type and compares the raw bytes in
-     * natural order, while {@code TypeUtil.comparator} returns the reversed type, so the sstable-wide combine and the
-     * segment values would disagree. It is unreachable while building an index on a {@code DESC} inet clustering column
-     * fails (riptano/cndb#20425), and must be resolved when that is fixed.
+     * Note that for {@code varint}, {@code decimal} and {@code inet}, {@code TypeUtil.compare} unwraps a reversed type
+     * and compares the encoded bytes in natural order, so a {@code DESC} column of those types is ordered naturally
+     * rather than reversed. Always combine min/max terms with {@code TypeUtil.min/max}, which use
+     * {@code TypeUtil.compare}.
      */
     ByteBuffer minTerm();
 
