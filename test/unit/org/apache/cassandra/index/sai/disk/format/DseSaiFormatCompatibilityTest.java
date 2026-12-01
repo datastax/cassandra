@@ -26,6 +26,7 @@ import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -46,19 +47,13 @@ import org.junit.AfterClass;
 import org.junit.Before;
 import org.junit.BeforeClass;
 import org.junit.Test;
-import org.slf4j.LoggerFactory;
 
-import ch.qos.logback.classic.Level;
-import ch.qos.logback.classic.Logger;
-import ch.qos.logback.classic.spi.ILoggingEvent;
-import ch.qos.logback.core.read.ListAppender;
 import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.cql3.UntypedResultSet;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.Keyspace;
-import org.apache.cassandra.db.compaction.CompactionManager;
 import org.apache.cassandra.db.marshal.Int32Type;
 import org.apache.cassandra.db.marshal.UTF8Type;
 import org.apache.cassandra.distributed.shared.WithProperties;
@@ -69,7 +64,6 @@ import org.apache.cassandra.index.sai.SAIUtil;
 import org.apache.cassandra.index.sai.SSTableContext;
 import org.apache.cassandra.index.sai.SSTableIndex;
 import org.apache.cassandra.index.sai.StorageAttachedIndex;
-import org.apache.cassandra.index.sai.StorageAttachedIndexBuilder;
 import org.apache.cassandra.index.sai.disk.PostingList;
 import org.apache.cassandra.index.sai.disk.PrimaryKeyMap;
 import org.apache.cassandra.index.sai.disk.TermsIterator;
@@ -100,7 +94,6 @@ import org.apache.lucene.codecs.CodecUtil;
 import org.apache.lucene.store.IndexInput;
 
 import static org.apache.cassandra.config.DseCompatibilityConfig.DSE_6_TRIE_INDEX_FORMAT_VERSION;
-import static org.apache.cassandra.inject.InvokePointBuilder.newInvokePoint;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
@@ -116,8 +109,11 @@ import static org.assertj.core.api.Assertions.assertThat;
  * Writing: at the version of the DSE release, this tree writes the rows of the fixture and flushes; its index files
  * must carry the components, file names, headers, footers and decoded metadata of DSE's files of the same version, and
  * answer the same queries. Their postings differ from DSE's in two known ways, asserted as such: an {@code aa} flush
- * writes one posting per partition ({@link #assertAaPostings}), and DSE's {@code ca} files keep a posting for a cell
- * deleted after it was indexed ({@link #assertCaPostings}).
+ * writes one posting per term and partition ({@link #assertAaPostings}), and DSE's {@code ca} files keep a posting for
+ * a cell deleted after it was indexed ({@link #assertCaPostings}). An index build and a compaction of the same rows
+ * write one posting per row and DSE's components and metadata, but for what their keys and postings decide.
+ * <p>
+ * Only that text index is compared: the fixtures hold no numeric index written by DSE.
  * <p>
  * The node is not run in DSE 6 compatibility mode: the SAI version is the one the storage mode of the release of the
  * fixture selects, set with {@link SAIUtil#setCurrentVersion}, the trie version {@code bb} that the mode sets is set by
@@ -141,12 +137,6 @@ public class DseSaiFormatCompatibilityTest extends CQLTester
     private static final WithProperties TRIE_VERSION =
         new WithProperties().set(CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION,
                                  DSE_6_TRIE_INDEX_FORMAT_VERSION);
-
-    /** Counts the index builds submitted to the compaction manager, initial builds and rebuilds alike. */
-    private static final Injections.Counter INDEX_BUILDS =
-        Injections.newCounter("DseSaiIndexBuilds")
-                  .add(newInvokePoint().onClass(CompactionManager.class).onMethod("submitIndexBuild"))
-                  .build();
 
     /** The SAI version a node writes outside the DSE 6 storage modes: the default of cassandra.sai.latest.version. */
     private static final Version DEFAULT_SAI_VERSION =
@@ -175,6 +165,25 @@ public class DseSaiFormatCompatibilityTest extends CQLTester
     private static final Set<String> CA_RELAXED = Set.of(".componentLayout");
     private static final Set<String> AA_RELAXED = Set.of(".componentLayout", ".numRows", ".minSSTableRowId",
                                                          ".maxSSTableRowId", ".maxKey");
+    /**
+     * The facts of an index build that follow from its extra per-sstable key, partition 1, and from the stale posting
+     * DSE's flush keeps ({@link #rebuildWritesOnePostingPerRow}): the per-sstable keys and their counts, the sizes and
+     * offsets of the per-sstable components, the row count and row id bounds, the root, offset and length of the
+     * terms and postings; and the min term, which DSE's flush took from {@code 'val1'} of partition 1 before its
+     * deletion, and the row id offset of the segment, which starts at the first row holding a value where DSE's flush
+     * starts at row id 0; and the stored max partition key: DSE's flush stores partition 3, whose regular rows were
+     * deleted, where a build stores the partition of its last posting.
+     */
+    private static final Set<String> BUILD_RELAXED = Set.of("primaryKeys", ".count", ".valueCount", ".blockMetaOffset",
+                                                            ".trieFP", ".componentLayout", ".numRows",
+                                                            ".segmentRowIdOffset", ".maxSSTableRowId", ".minTerm",
+                                                            ".storedMaxKey");
+    /**
+     * The facts of a compaction that follow from the stale posting DSE's flush keeps, from where the segment starts
+     * and from its last posting, as for a build ({@link #BUILD_RELAXED}); a compaction writes no key for partition 1.
+     */
+    private static final Set<String> COMPACTION_RELAXED = Set.of(".componentLayout", ".numRows", ".segmentRowIdOffset",
+                                                                 ".minTerm", ".storedMaxKey");
 
     /** The SAI components a flush of this tree writes byte for byte as DSE did, by version. */
     private static final Map<Version, SortedSet<String>> IDENTICAL =
@@ -212,8 +221,8 @@ public class DseSaiFormatCompatibilityTest extends CQLTester
     @Before
     public void countIndexBuilds() throws Throwable
     {
-        Injections.inject(INDEX_BUILDS);
-        INDEX_BUILDS.reset();
+        Injections.inject(SAIUtil.INDEX_BUILD_COUNTER);
+        SAIUtil.INDEX_BUILD_COUNTER.reset();
     }
 
     @After
@@ -231,7 +240,7 @@ public class DseSaiFormatCompatibilityTest extends CQLTester
 
     /**
      * At the version of the DSE release, DSE's files are served as they are, without a build; then a rebuild of the
-     * index, which the observables of the first part must see, writes it at DSE's version again
+     * index, which the build counter must see, writes it at DSE's version again
      * ({@link #rebuildWritesOnePostingPerRow}).
      */
     @Test
@@ -272,8 +281,9 @@ public class DseSaiFormatCompatibilityTest extends CQLTester
     }
 
     /**
-     * The start validates the checksums of the per-sstable components of DSE's files (of the per-index ones, only the
-     * header and footer): a corrupt one is not served, and the index of the sstable is built again, at DSE's version.
+     * The start validates the checksums of the per-sstable components of DSE's files (of the per-index ones, the
+     * header and footer, and the checksum of the metadata only): a corrupt one is not served, and the index of the
+     * sstable is built again, at DSE's version.
      */
     @Test
     public void rebuildsCorruptDse68IndexAtStart() throws Throwable
@@ -306,7 +316,7 @@ public class DseSaiFormatCompatibilityTest extends CQLTester
         ColumnFamilyStore cfs = readsDseIndexWithoutRebuild(fixture, DEFAULT_SAI_VERSION);
 
         SSTableReader dseSSTable = Iterables.getOnlyElement(cfs.getLiveSSTables());
-        execute("INSERT INTO test_ks.t (id, ck, v) VALUES (101, 'ck1', 'val300')");
+        execute("INSERT INTO test_ks.t (id, ck, v) VALUES (101, 'ck1', 'val50')");
         flush(KEYSPACE_NAME, TABLE_NAME);
         SSTableReader flushed = Iterables.getOnlyElement(cfs.getLiveSSTables()
                                                             .stream()
@@ -322,14 +332,14 @@ public class DseSaiFormatCompatibilityTest extends CQLTester
                                      .format(IndexComponentType.GROUP_COMPLETION_MARKER, (String) null, 0));
         assertThat(saiFileNames(dseSSTable.descriptor))
         .isEqualTo(saiFileNames(DseFixtures.sstableDirectory(fixture), FIXTURE_PREFIX));
-        assertThat(rows("SELECT id, ck FROM test_ks.t WHERE v = 'val50'"))
-        .isEqualTo(rowsOf(documentedRows(fixture), "val50"));
-        assertThat(rows("SELECT id, ck FROM test_ks.t WHERE v = 'val300'")).containsExactly(List.of(101, "ck1"));
-        // DSE's files, as they were
+        List<List<Object>> val50 = new ArrayList<>(rowsOf(documentedRows(fixture), "val50"));
+        val50.add(List.of(101, "ck1"));
+        assertThat(rows(EQ, "val50")).containsExactlyInAnyOrderElementsOf(val50);
         assertThat(digests(dseSSTable.descriptor)).isEqualTo(fixtureSaiDigests(fixture));
 
         rebuildWritesOnePostingPerRow(cfs, fixture, dseSSTable, describe(cfs, dseSSTable));
         assertThat(context.getView().getSSTableIndex(flushed.descriptor).getVersion()).isEqualTo(DEFAULT_SAI_VERSION);
+        assertThat(rows(EQ, "val50")).containsExactlyInAnyOrderElementsOf(val50);
     }
 
     private void rebuildsCorruptDseIndexAtStart(DseVersion fixture) throws Throwable
@@ -337,9 +347,8 @@ public class DseSaiFormatCompatibilityTest extends CQLTester
         Version dse = releaseVersionOf(fixture);
         SAIUtil.setCurrentVersion(dse);
         String tokens = dse.fileNameFormatter().format(IndexComponentType.TOKEN_VALUES, (String) null, 0);
-        List<String> builds = new ArrayList<>();
         Map<String, String> corrupt = new TreeMap<>();
-        ColumnFamilyStore cfs = startWithFixture(fixture, builds, directory -> {
+        ColumnFamilyStore cfs = startWithFixture(fixture, directory -> {
             // one byte of the tokens, between the header and the footer, so that only the checksum tells
             Path file = directory.resolve(FIXTURE_PREFIX + tokens);
             byte[] bytes = Files.readAllBytes(file);
@@ -351,9 +360,7 @@ public class DseSaiFormatCompatibilityTest extends CQLTester
         });
         SSTableReader sstable = Iterables.getOnlyElement(cfs.getLiveSSTables());
 
-        assertThat(INDEX_BUILDS.get()).as("index builds submitted").isPositive();
-        assertThat(builds).as("index builds logged")
-                          .anyMatch(m -> m.contains("Submitting") && m.contains("initial index builds"));
+        assertThat(SAIUtil.INDEX_BUILD_COUNTER.get()).as("index builds submitted").isPositive();
         assertThat(index(cfs).getIndexContext().getView().getSSTableIndex(sstable.descriptor).getVersion())
         .isEqualTo(dse);
         Map<String, String> fixtureDigests = fixtureSaiDigests(fixture);
@@ -375,14 +382,10 @@ public class DseSaiFormatCompatibilityTest extends CQLTester
         Version dse = releaseVersionOf(fixture);
         Map<String, String> before = digests(DseFixtures.sstableDirectory(fixture));
 
-        List<String> builds = new ArrayList<>();
-        ColumnFamilyStore cfs = startWithFixture(fixture, builds);
+        ColumnFamilyStore cfs = startWithFixture(fixture);
         SSTableReader sstable = Iterables.getOnlyElement(cfs.getLiveSSTables());
 
-        // no index build ran: none was submitted, none was logged
-        assertThat(INDEX_BUILDS.get()).as("index builds submitted").isZero();
-        assertThat(builds).as("index builds logged").isEmpty();
-        // the index serves DSE's files, at DSE's version
+        assertThat(SAIUtil.INDEX_BUILD_COUNTER.get()).as("index builds submitted").isZero();
         StorageAttachedIndex index = index(cfs);
         assertThat(cfs.indexManager.isIndexQueryable(index)).isTrue();
         SSTableIndex sstableIndex = index.getIndexContext().getView().getSSTableIndex(sstable.descriptor);
@@ -403,21 +406,17 @@ public class DseSaiFormatCompatibilityTest extends CQLTester
      * DSE's sstable is built from its data ({@link #assertBuiltFromTheData}): the postings of DSE's files, by key, but
      * the stale one of (2, ck1), whose value was deleted after it was indexed (DSE keeps it in {@code ca},
      * {@link #assertCaPostings}, and in {@code aa}, where the flush of this tree keeps it too), and the per-sstable
-     * keys of DSE's flush and partition 1.
+     * keys of DSE's flush and partition 1; the other facts are DSE's ({@link #BUILD_RELAXED}).
      */
     private void rebuildWritesOnePostingPerRow(ColumnFamilyStore cfs,
                                                DseVersion fixture,
                                                SSTableReader dseSSTable,
                                                IndexFiles dse) throws Throwable
     {
-        long buildsBefore = INDEX_BUILDS.get();
-        try (LoggedBuilds rebuild = new LoggedBuilds())
-        {
-            cfs.indexManager.rebuildIndexesBlocking(Set.of(INDEX_NAME));
-            assertThat(rebuild.messages()).as("index builds logged by a rebuild")
-                                          .anyMatch(m -> m.contains("Starting index build on"));
-        }
-        assertThat(INDEX_BUILDS.get()).as("index builds submitted by a rebuild").isGreaterThan(buildsBefore);
+        long buildsBefore = SAIUtil.INDEX_BUILD_COUNTER.get();
+        cfs.indexManager.rebuildIndexesBlocking(Set.of(INDEX_NAME));
+        assertThat(SAIUtil.INDEX_BUILD_COUNTER.get()).as("index builds submitted by a rebuild")
+                                                     .isGreaterThan(buildsBefore);
 
         IndexFiles rebuilt = assertBuiltFromTheData(cfs, fixture, dseSSTable);
         Version version = releaseVersionOf(fixture);
@@ -432,14 +431,19 @@ public class DseSaiFormatCompatibilityTest extends CQLTester
         Map<String, List<String>> dsePostings = keysOfPostings(dse);
         assertThat(dsePostings.remove("val3")).isEqualTo(List.of("2" + (version == Version.AA ? "" : ":ck1")));
         assertThat(keysOfPostings(rebuilt)).isEqualTo(dsePostings);
+
+        assertThat(differences(strict(rebuilt.facts, BUILD_RELAXED), strict(dse.facts, BUILD_RELAXED)))
+        .as("index files rebuilt at " + version + " against DSE's")
+        .isEmpty();
     }
 
     /**
      * The index of {@code sstable}, the one of {@code fixture}, was built from its data: under DSE's file names, at
      * DSE's version, whatever the version the node writes for new sstables, with one posting for each live row
-     * holding the value (unlike a flush of {@code aa}, {@link #assertAaPostings}), and a per-sstable key for
-     * partition 1, which only its deletion holds: on a table with static columns, {@code StorageAttachedIndexBuilder}
-     * passes the static row of every partition to the writer, empty or not, while a flush skips an empty static row.
+     * holding the value, counted by {@code numRows} (unlike a flush of {@code aa}, {@link #assertAaPostings}), and a
+     * per-sstable key for partition 1, which only its deletion holds: on a table with static columns,
+     * {@code StorageAttachedIndexBuilder} passes the static row of every partition to the writer, empty or not, while
+     * a flush skips an empty static row.
      */
     private static IndexFiles assertBuiltFromTheData(ColumnFamilyStore cfs, DseVersion fixture, SSTableReader sstable)
     throws IOException
@@ -451,8 +455,16 @@ public class DseSaiFormatCompatibilityTest extends CQLTester
         IndexFiles built = describe(cfs, sstable);
         assertThat(built.facts.get("version")).isEqualTo(version.toString());
         assertThat(built.keys).contains("1");
+        assertThat(keysOfPostings(built)).as("the keys of the postings of each term, after a build")
+                                         .isEqualTo(livePostings(fixture));
+        assertOnePostingPerRow(built);
+        return built;
+    }
 
-        // one posting for each live row holding the value
+    /** One posting for each live row of {@code fixture} holding a value: its key, by term, sorted. */
+    private static Map<String, List<String>> livePostings(DseVersion fixture)
+    {
+        Version version = releaseVersionOf(fixture);
         Map<String, List<String>> live = new TreeMap<>();
         documentedRows(fixture).forEach((row, v) -> {
             if (v != null)
@@ -462,8 +474,7 @@ public class DseSaiFormatCompatibilityTest extends CQLTester
             }
         });
         live.values().forEach(rows -> rows.sort(null));
-        assertThat(keysOfPostings(built)).as("the keys of the postings of each term, after a build").isEqualTo(live);
-        return built;
+        return live;
     }
 
     /** The keys of the postings of each term of {@code files}, sorted. */
@@ -479,23 +490,20 @@ public class DseSaiFormatCompatibilityTest extends CQLTester
 
     /**
      * Serves DSE's files of {@code fixture} and reads its rows; then writes the same rows at the SAI version of the
-     * fixture's release, flushes, checks that both index files answer the same and compares them.
+     * fixture's release, flushes, checks that both index files answer the same and compares them; then writes the rows
+     * again, flushes, compacts the two sstables and compares the compacted index files with DSE's too.
      */
     private void writesDseIndexFormat(DseVersion fixture) throws Throwable
     {
         Version release = releaseVersionOf(fixture);
         SAIUtil.setCurrentVersion(release);
-        List<String> builds = new ArrayList<>();
-        ColumnFamilyStore dseCfs = startWithFixture(fixture, builds);
+        ColumnFamilyStore dseCfs = startWithFixture(fixture);
         SSTableReader dseSSTable = Iterables.getOnlyElement(dseCfs.getLiveSSTables());
-        // DSE's files, served without a build
-        assertThat(INDEX_BUILDS.get()).as("index builds submitted").isZero();
-        assertThat(builds).as("index builds logged").isEmpty();
+        assertThat(SAIUtil.INDEX_BUILD_COUNTER.get()).as("index builds submitted").isZero();
         assertThat(digests(dseSSTable.descriptor)).isEqualTo(fixtureSaiDigests(fixture));
         assertFixtureRows(fixture);
         IndexFiles dse = describe(dseCfs, dseSSTable);
         Map<String, String> dseDigests = digests(dseSSTable.descriptor);
-        Map<String, List<List<Object>>> dseAnswers = answers();
         List<ByteBuffer[]> rows = new ArrayList<>();
         for (UntypedResultSet.Row row : execute("SELECT " + String.join(", ", COLUMNS) + " FROM test_ks.t"))
         {
@@ -526,8 +534,6 @@ public class DseSaiFormatCompatibilityTest extends CQLTester
         });
         assertThat(identical).as("SAI components byte for byte identical to DSE's").isEqualTo(IDENTICAL.get(release));
 
-        // our files answer as DSE's do, with the data of the fixture
-        assertThat(answers()).as("answers of our index against DSE's").isEqualTo(dseAnswers);
         assertFixtureRows(fixture);
 
         // everything else is equal, but for what the postings decide (see assertAaPostings and assertCaPostings)
@@ -542,6 +548,25 @@ public class DseSaiFormatCompatibilityTest extends CQLTester
             assertAaPostings(ours, dse, documentedRows(fixture));
         else
             assertCaPostings(ours, dse, documentedRows(fixture));
+
+        writeFixtureRows(rows);
+        flush(KEYSPACE_NAME, TABLE_NAME);
+        compact(KEYSPACE_NAME, TABLE_NAME);
+        SSTableReader compacted = Iterables.getOnlyElement(cfs.getLiveSSTables());
+        assertThat(compacted.descriptor).isNotEqualTo(written.descriptor);
+        assertThat(index(cfs).getIndexContext().getView().getSSTableIndex(compacted.descriptor).getVersion())
+        .isEqualTo(release);
+        assertThat(saiFileNames(compacted.descriptor)).isEqualTo(fixtureSaiDigests(fixture).keySet());
+        IndexFiles compactedFiles = describe(cfs, compacted);
+        assertThat(compactedFiles.keys).isEqualTo(dse.keys);
+        assertThat(keysOfPostings(compactedFiles)).as("the keys of the postings of each term, after a compaction")
+                                                  .isEqualTo(livePostings(fixture));
+        assertOnePostingPerRow(compactedFiles);
+        assertThat(differences(strict(compactedFiles.facts, COMPACTION_RELAXED),
+                               strict(dse.facts, COMPACTION_RELAXED)))
+        .as("index files compacted at version " + release + " against DSE's")
+        .isEmpty();
+        assertFixtureRows(fixture);
     }
 
     /**
@@ -558,7 +583,7 @@ public class DseSaiFormatCompatibilityTest extends CQLTester
     private static void assertAaPostings(IndexFiles ours, IndexFiles dse, Map<List<Object>, String> live)
     {
         // DSE: one posting per row holding the value, counted by numRows; ours: one per partition, at its last row
-        assertThat(dse.numRows()).isEqualTo(dse.postings.values().stream().mapToLong(List::size).sum())
+        assertThat(dse.numRows()).isEqualTo(dse.postingCount())
                                  // the 195 live rows holding a value and the stale posting of (2, ck1)
                                  .isEqualTo(196);
         assertThat(dse.postings.values().stream().flatMap(List::stream).filter(p -> !dse.isLastRowOfPartition(p)))
@@ -641,6 +666,27 @@ public class DseSaiFormatCompatibilityTest extends CQLTester
         assertThat(files.facts.get("segment.0.minSSTableRowId")).isEqualTo(Long.toString(min.rowId));
         assertThat(files.facts.get("segment.0.maxSSTableRowId")).isEqualTo(Long.toString(max.rowId));
         assertThat(files.facts.get("segment.0.maxKey")).isEqualTo(max.key);
+    }
+
+    /**
+     * One posting for each live row holding a value, each at its own row id, counted by {@code numRows}; the segment
+     * starts at the first of them, and its row id bounds, max key, stored partition key bounds and min term are those
+     * of the postings.
+     */
+    private static void assertOnePostingPerRow(IndexFiles files)
+    {
+        assertThat(files.postings.values().stream().flatMap(List::stream).map(p -> p.rowId).distinct().count())
+        .as("row ids of the postings").isEqualTo(files.postingCount());
+        assertThat(files.numRows()).as("the row count of the segment").isEqualTo(files.postingCount());
+        assertBoundsFollowPostings(files);
+        List<Posting> postings = files.postings.values().stream().flatMap(List::stream).collect(Collectors.toList());
+        Posting min = postings.stream().min(Comparator.comparingLong(p -> p.rowId)).orElseThrow();
+        Posting max = postings.stream().max(Comparator.comparingLong(p -> p.rowId)).orElseThrow();
+        assertThat(files.facts.get("segment.0.storedMinKey")).isEqualTo(Integer.toString(min.partition()));
+        assertThat(files.facts.get("segment.0.storedMaxKey")).isEqualTo(Integer.toString(max.partition()));
+        assertThat(files.facts.get("segment.0.segmentRowIdOffset"))
+        .isEqualTo(files.facts.get("segment.0.minSSTableRowId"));
+        assertThat(files.facts.get("segment.0.minTerm")).isEqualTo(Collections.min(files.postings.keySet()));
     }
 
     /** {@code facts} without those whose name ends with one of {@code relaxed}. */
@@ -814,17 +860,6 @@ public class DseSaiFormatCompatibilityTest extends CQLTester
         .isEmpty();
     }
 
-    /** The answers of the queries through the index that {@link #assertFixtureRows} runs. */
-    private Map<String, List<List<Object>>> answers() throws Throwable
-    {
-        Map<String, List<List<Object>>> answers = new LinkedHashMap<>();
-        for (int k = 1; k <= MAX_VALUE + 1; k++)
-            answers.put("val" + k, rows(EQ, "val" + k));
-        answers.put("in", rows(IN));
-        answers.put("or", rows(OR));
-        return answers;
-    }
-
     private List<List<Object>> rows(String query, Object... values) throws Throwable
     {
         List<List<Object>> rows = new ArrayList<>();
@@ -844,11 +879,11 @@ public class DseSaiFormatCompatibilityTest extends CQLTester
      * registered as a new table registers it ({@code addIndex(..., true)} in the constructor of
      * {@code ColumnFamilyStore}), and its initialization task runs while the node is {@code STARTING}, so it validates
      * the files it finds, the checksums of the per-sstable ones ({@link #rebuildsCorruptDseIndexAtStart}), and the
-     * pre-join task of the index runs. The index builds logged on the way are added to {@code builds}.
+     * pre-join task of the index runs.
      */
-    private ColumnFamilyStore startWithFixture(DseVersion fixture, List<String> builds) throws Exception
+    private ColumnFamilyStore startWithFixture(DseVersion fixture) throws Exception
     {
-        return startWithFixture(fixture, builds, directory -> {});
+        return startWithFixture(fixture, directory -> {});
     }
 
     /** What is done to the copied files of the fixture before the start. */
@@ -857,7 +892,7 @@ public class DseSaiFormatCompatibilityTest extends CQLTester
         void apply(Path directory) throws IOException;
     }
 
-    private ColumnFamilyStore startWithFixture(DseVersion fixture, List<String> builds, FileChange change)
+    private ColumnFamilyStore startWithFixture(DseVersion fixture, FileChange change)
     throws Exception
     {
         ColumnFamilyStore cfs = createFixtureSchema();
@@ -880,74 +915,23 @@ public class DseSaiFormatCompatibilityTest extends CQLTester
         assertThat(wasStarting || StorageService.instance.isNormal()).as(StorageService.instance.getOperationMode())
                                                                      .isTrue();
         // only the builds of this start
-        INDEX_BUILDS.reset();
-        try (LoggedBuilds logged = new LoggedBuilds())
+        SAIUtil.INDEX_BUILD_COUNTER.reset();
+        StorageService.instance.setStartingModeUnsafe();
+        try
         {
-            StorageService.instance.setStartingModeUnsafe();
-            try
-            {
-                cfs.indexManager.addIndex(indexMetadata, true).get();
-                // then, before the node joins, the pre-join task of the index
-                cfs.indexManager.executePreJoinTasksBlocking(false);
-            }
-            finally
-            {
-                if (wasStarting)
-                    StorageService.instance.setStartingModeUnsafe();
-                else
-                    StorageService.instance.setNormalModeUnsafe();
-            }
-            builds.addAll(logged.messages());
+            cfs.indexManager.addIndex(indexMetadata, true).get();
+            // then, before the node joins, the pre-join task of the index
+            cfs.indexManager.executePreJoinTasksBlocking(false);
+        }
+        finally
+        {
+            if (wasStarting)
+                StorageService.instance.setStartingModeUnsafe();
+            else
+                StorageService.instance.setNormalModeUnsafe();
         }
         waitForIndexQueryable(KEYSPACE_NAME, INDEX_NAME);
         return cfs;
-    }
-
-    /** Collects what the index initialization and the index builder log when they build an sstable index. */
-    private static final class LoggedBuilds implements AutoCloseable
-    {
-        private final Logger initialization = (Logger) LoggerFactory.getLogger(StorageAttachedIndex.class);
-        private final Logger builder = (Logger) LoggerFactory.getLogger(StorageAttachedIndexBuilder.class);
-        private final Level builderLevel = builder.getLevel();
-        private final ListAppender<ILoggingEvent> appender = new ListAppender<>();
-        private final List<String> messages = new ArrayList<>();
-
-        LoggedBuilds()
-        {
-            appender.start();
-            initialization.addAppender(appender);
-            builder.addAppender(appender);
-            builder.setLevel(Level.DEBUG);
-        }
-
-        /** The index builds logged so far. */
-        List<String> messages()
-        {
-            List<ILoggingEvent> events;
-            // the threads of the builds append under the lock of the appender (AppenderBase.doAppend)
-            synchronized (appender)
-            {
-                events = new ArrayList<>(appender.list);
-                appender.list.clear();
-            }
-            for (ILoggingEvent event : events)
-            {
-                String message = event.getFormattedMessage();
-                if ((message.contains("Submitting") && message.contains("index builds")) ||
-                    message.contains("Starting index build on"))
-                    messages.add(message);
-            }
-            return messages;
-        }
-
-        @Override
-        public void close()
-        {
-            initialization.detachAppender(appender);
-            builder.detachAppender(appender);
-            builder.setLevel(builderLevel);
-            appender.stop();
-        }
     }
 
     // ---------------------------------------------------------------------------------------------------------------
@@ -1031,9 +1015,10 @@ public class DseSaiFormatCompatibilityTest extends CQLTester
             }
             facts.put("primaryKeys", keys.toString());
 
-            List<SegmentMetadata> segments = SegmentMetadata.load(MetadataSource.loadMetadata(perIndex),
-                                                                  context,
-                                                                  sstableContext);
+            MetadataSource indexMeta = MetadataSource.loadMetadata(perIndex);
+            List<SegmentMetadata> segments = SegmentMetadata.load(indexMeta, context, sstableContext);
+            // the partition key bounds as stored, which the reader skips
+            List<SegmentMetadata> stored = SegmentMetadata.loadWithoutFullResolutionBounds(indexMeta, context);
             facts.put("segments", Integer.toString(segments.size()));
             for (int i = 0; i < segments.size(); i++)
             {
@@ -1048,6 +1033,8 @@ public class DseSaiFormatCompatibilityTest extends CQLTester
                 facts.put(name + "termsDistribution", String.valueOf(segment.termsDistribution));
                 facts.put(name + "minKey", key(segment.minKey));
                 facts.put(name + "maxKey", key(segment.maxKey));
+                facts.put(name + "storedMinKey", key(stored.get(i).minKey));
+                facts.put(name + "storedMaxKey", key(stored.get(i).maxKey));
                 facts.put(name + "minTerm", UTF8Type.instance.compose(segment.minTerm));
                 facts.put(name + "maxTerm", UTF8Type.instance.compose(segment.maxTerm));
                 Map<String, Map<String, String>> components = new TreeMap<>(segment.componentMetadatas.asMap());
@@ -1077,6 +1064,11 @@ public class DseSaiFormatCompatibilityTest extends CQLTester
         private long numRows()
         {
             return Long.parseLong(facts.get("segment.0.numRows"));
+        }
+
+        private long postingCount()
+        {
+            return postings.values().stream().mapToLong(List::size).sum();
         }
 
         private Set<Integer> partitionsOf(String term)
