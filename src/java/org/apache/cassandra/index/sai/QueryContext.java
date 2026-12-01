@@ -18,8 +18,6 @@
 
 package org.apache.cassandra.index.sai;
 
-import java.util.function.LongSupplier;
-
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import javax.annotation.concurrent.NotThreadSafe;
@@ -130,16 +128,6 @@ public class QueryContext
     // Null means the query execution order hasn't been decided yet.
     private FilterSortOrder filterSortOrder = null;
 
-    /**
-     * Estimates the number of rows (in all sstables and memtables) within the key range of the query, null if not
-     * known. Set by the query controller before the indexes are searched, evaluated on first use only.
-     */
-    @Nullable
-    private LongSupplier estimatedRowsInQueryRangeSupplier;
-
-    /** The value of {@link #estimatedRowsInQueryRangeSupplier}, or -1 if not evaluated yet. */
-    private long estimatedRowsInQueryRange = -1;
-
     /** Metrics about the query plan. */
     private PlanInfo queryPlanInfo;
 
@@ -153,36 +141,6 @@ public class QueryContext
     {
         this.command = command;
         this.queryStartTimeNanos = MonotonicClock.Global.approxTime.now();
-    }
-
-    /**
-     * @return the maximum number of results the read command returns, {@code Integer.MAX_VALUE} if it is unlimited
-     * or if there is no command
-     */
-    public int rowLimit()
-    {
-        return command == null ? Integer.MAX_VALUE : command.limits().count();
-    }
-
-    /**
-     * @return estimated number of rows (in all sstables and memtables) within the key range of the query,
-     * or -1 if not known
-     */
-    public long estimatedRowsInQueryRange()
-    {
-        long rows = estimatedRowsInQueryRange;
-        if (rows < 0 && estimatedRowsInQueryRangeSupplier != null)
-        {
-            rows = estimatedRowsInQueryRangeSupplier.getAsLong();
-            estimatedRowsInQueryRange = rows;
-        }
-        return rows;
-    }
-
-    public void setEstimatedRowsInQueryRange(LongSupplier rows)
-    {
-        this.estimatedRowsInQueryRangeSupplier = rows;
-        this.estimatedRowsInQueryRange = -1;
     }
 
     public long totalQueryTimeNs()
