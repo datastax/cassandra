@@ -140,15 +140,10 @@ public class DsePaxosRowsTest extends CQLTester
     @Test
     public void decodingVersions()
     {
-        // every messaging version of this software, and whatever else lies below DSE's range, is decoded as it is, but
-        // the pre-4.0 versions 10 and 11 at which DSE 5.1 stores its rows, decoded at 4.0 outside DSE_6 (this test runs
-        // with NONE; DseCompatTest checks every mode)
+        // every messaging version of this software, and whatever else lies below DSE's range, is decoded as it is (this
+        // test runs with NONE; DseCompatTest checks every mode)
         for (MessagingService.Version version : MessagingService.Version.values())
-        {
-            boolean pre40 = version.value == MessagingService.VERSION_30
-                            || version.value == MessagingService.VERSION_3014;
-            assertEquals(pre40 ? MessagingService.VERSION_40 : version.value, storedDecodingVersion(version.value));
-        }
+            assertEquals(version.value, storedDecodingVersion(version.value));
         for (int version : new int[]{ Integer.MIN_VALUE, -1, 0, 255 })
             assertEquals(version, storedDecodingVersion(version));
         // DSE 6.0 and 6.0.3 (WRITES at OSS_30), then 6.8.0 to 6.9.7 and later (WRITES at DSE_68)
@@ -435,8 +430,8 @@ public class DsePaxosRowsTest extends CQLTester
      * The {@code system.paxos} sstable DSE 5.1.51 left on a node of its test cluster
      * ({@link Dse51Fixtures#paxosSSTableDirectory()}), imported as DSE left it: two committed rounds of
      * {@code test_ks.lwt}, every version 11, the commits in the 3.0 layout, which this software decodes at 4.0 in
-     * {@code DSE_5_1} and after the flag drop ({@code NONE}). Read at {@link #DSE_5_1_51_READ_AT}, before DSE's TTL
-     * ends.
+     * {@code DSE_5_1} and at 11, with the layout of 4.0, after the flag drop ({@code NONE}). Read at
+     * {@link #DSE_5_1_51_READ_AT}, before DSE's TTL ends.
      */
     private void loadsDse5151PaxosSSTable(StorageCompatibilityMode mode) throws Throwable
     {

@@ -242,14 +242,16 @@ public final class DseCompat
     /**
      * The messaging version to decode bytes stored in {@code system.paxos} or {@code system.batches} next to their
      * messaging version: DSE 6's mapped to the layout DSE wrote (6.0 and 6.0.3 at 4.0), DSE 5.1's 10 and 11 at 4.0
-     * outside the DSE 6 mode, which keeps its pre-4.0 path for them; this software's as they are.
+     * in {@code DSE_5_1}, where they would take the pre-4.0 layout ({@link #isPre40Layout}); this software's, and 10
+     * and 11 in every other mode, as they are: the DSE 6 mode keeps its pre-4.0 path for them, outside the DSE modes
+     * they take the layout of 4.0.
      * @throws IllegalArgumentException for a version of 256 or more that is none of DSE 6's
      */
     public static int storedDecodingVersion(int storedVersion)
     {
         // DSE 5.1 stores at 10 or 11 in the 3.0 layout, which decodes at 4.0
         boolean dse51 = storedVersion == MessagingService.VERSION_30 || storedVersion == MessagingService.VERSION_3014;
-        if (dse51 && !isDse6())
+        if (dse51 && isDse51())
             return MessagingService.VERSION_40;
         if (storedVersion < DSE_60_VERSION)
             return storedVersion;

@@ -18,6 +18,8 @@ package org.apache.cassandra.batchlog;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
@@ -36,13 +38,19 @@ import org.junit.Test;
 import org.apache.cassandra.Util;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.CQLTester;
+import org.apache.cassandra.cql3.UntypedResultSet;
+import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.Keyspace;
 import org.apache.cassandra.db.Mutation;
 import org.apache.cassandra.db.SystemKeyspace;
+import org.apache.cassandra.db.marshal.BytesType;
+import org.apache.cassandra.dsecompat.Dse51Fixtures;
 import org.apache.cassandra.dsecompat.DseFixtures;
 import org.apache.cassandra.dsecompat.DseFixtures.DseVersion;
 import org.apache.cassandra.io.util.DataInputBuffer;
 import org.apache.cassandra.io.util.DataOutputBuffer;
+import org.apache.cassandra.io.util.File;
+import org.apache.cassandra.io.util.FileUtils;
 import org.apache.cassandra.locator.TokenMetadata;
 import org.apache.cassandra.metrics.StorageMetrics;
 import org.apache.cassandra.net.DseCompat;
@@ -51,6 +59,7 @@ import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.SchemaConstants;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.utils.FBUtilities;
+import org.apache.cassandra.utils.Pair;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 import org.apache.cassandra.utils.TimeUUID;
 
@@ -255,6 +264,82 @@ public class DseBatchlogReplayTest extends CQLTester
         assertEquals(Collections.emptySet(), storedBatchIds());
         assertEquals(2, BatchlogManager.instance.getTotalBatchesReplayed() - replayedBefore);
         assertReplayed(DseVersion.DSE_6_8_65);
+    }
+
+    @Test
+    public void replaysDse5151BatchesInDse51Mode() throws Throwable
+    {
+        replaysDse5151Batches(StorageCompatibilityMode.DSE_5_1);
+    }
+
+    @Test
+    public void replaysDse5151BatchesAfterTheFlagDrop() throws Throwable
+    {
+        replaysDse5151Batches(StorageCompatibilityMode.NONE);
+    }
+
+    /**
+     * The two batches DSE 5.1.51 left in {@code system.batches} of a node of its test cluster
+     * ({@link Dse51Fixtures#batchesSSTableDirectory()}), stored at version 11 with the mutations of {@code test_ks.bt} in
+     * the 3.0 layout, are replayed in {@code DSE_5_1}, where their mutations decode at 4.0, and after the flag drop,
+     * where they decode at 11 with the layout of 4.0. They are stored again under ids of this test, so that their age
+     * does not depend on the day the test runs (the replay skips a batch older than the gc_grace_seconds of its tables).
+     */
+    private void replaysDse5151Batches(StorageCompatibilityMode mode) throws Throwable
+    {
+        schemaChange("DROP KEYSPACE IF EXISTS test_ks");
+        schemaChange("CREATE KEYSPACE test_ks WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 1}");
+        schemaChange("CREATE TABLE test_ks.bt (id int PRIMARY KEY, v text) WITH ID = " + Dse51Fixtures.BATCH_TABLE_ID);
+        ColumnFamilyStore batches = Keyspace.open(SchemaConstants.SYSTEM_KEYSPACE_NAME).getColumnFamilyStore(SystemKeyspace.BATCHES);
+        List<Pair<List<ByteBuffer>, Integer>> stored = new ArrayList<>();
+        batches.disableAutoCompaction();
+        try
+        {
+            Dse51Fixtures dse51 = DseFixtures.dse51();
+            importSSTable(batches, dse51.sstableComponents(dse51.batchesSSTableDirectory()));
+            for (UntypedResultSet.Row row : execute("SELECT mutations, version FROM system.batches"))
+                stored.add(Pair.create(row.getList("mutations", BytesType.instance), row.getInt("version")));
+            batches.truncateBlocking();
+        }
+        finally
+        {
+            batches.enableAutoCompaction();
+        }
+        assertEquals(2, stored.size());
+        DatabaseDescriptor.setStorageCompatibilityMode(mode);
+        long replayedBefore = BatchlogManager.instance.getTotalBatchesReplayed();
+        for (int n = 0; n < stored.size(); n++)
+        {
+            assertEquals(Dse51Fixtures.MESSAGING_VERSION, (int) stored.get(n).right);
+            storeBatch(batchId(n), stored.get(n).right, stored.get(n).left);
+        }
+
+        BatchlogManager.instance.forceBatchlogReplay();
+
+        assertEquals(Collections.emptySet(), storedBatchIds());
+        assertEquals(2, BatchlogManager.instance.getTotalBatchesReplayed() - replayedBefore);
+        // the batch of the capture: INSERT INTO test_ks.bt (id, v) VALUES (1, 'b1'); ... (2, 'b2'), stored twice
+        assertRowsIgnoringOrder(execute("SELECT id, v FROM test_ks.bt"), row(1, "b1"), row(2, "b2"));
+    }
+
+    /** Imports the sstable of {@code components}, a copy, into {@code table}. */
+    private static void importSSTable(ColumnFamilyStore table, List<Path> components) throws IOException
+    {
+        Path root = Files.createTempDirectory("dse-5.1.51-" + table.name);
+        try
+        {
+            Path directory = root.resolve(table.keyspace.getName()).resolve(table.name + '-' + table.metadata.id.toHexString());
+            Files.createDirectories(directory);
+            for (Path component : components)
+                Files.copy(component, directory.resolve(component.getFileName()));
+            List<String> failed = table.importNewSSTables(Collections.singleton(directory.toString()), false, false,
+                                                          false, false, false, false, false);
+            assertEquals(Collections.emptyList(), failed);
+        }
+        finally
+        {
+            FileUtils.deleteRecursive(new File(root));
+        }
     }
 
     /** The messaging version a DSE node of {@code version} stores in {@code system.batches}: its relative version shifted by 8. */

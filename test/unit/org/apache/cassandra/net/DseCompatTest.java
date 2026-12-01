@@ -153,9 +153,9 @@ public class DseCompatTest
         assertThat(DseCompat.DSE_DIALECT).isEqualTo(MessagingService.VERSION_3014);
     }
 
-    /** The versions 10 and 11 DSE 5.1 stores at are decoded at 4.0, but in the DSE 6 mode, where they are DSE 6's. */
+    /** The versions 10 and 11 DSE 5.1 stores at are decoded at 4.0 in DSE_5_1 and as they are in every other mode. */
     @Test
-    public void storedVersionsOfDse51AreDecodedAt40OutsideTheDse6Mode()
+    public void storedVersionsOfDse51AreDecodedAt40InDse51()
     {
         for (StorageCompatibilityMode mode : new StorageCompatibilityMode[]{ StorageCompatibilityMode.NONE,
                                                                              StorageCompatibilityMode.DSE_5_1,
@@ -164,7 +164,7 @@ public class DseCompatTest
             DatabaseDescriptor.setStorageCompatibilityMode(mode);
             for (int version : new int[]{ MessagingService.VERSION_30, MessagingService.VERSION_3014 })
                 assertThat(DseCompat.storedDecodingVersion(version)).as("%s at %d", mode, version)
-                .isEqualTo(mode.isDse6() ? version : MessagingService.VERSION_40);
+                .isEqualTo(mode.isDse51() ? MessagingService.VERSION_40 : version);
         }
     }
 
