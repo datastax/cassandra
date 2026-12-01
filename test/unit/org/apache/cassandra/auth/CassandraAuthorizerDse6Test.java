@@ -34,6 +34,7 @@ import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.cql3.CQLTester;
+import org.apache.cassandra.cql3.PageSize;
 import org.apache.cassandra.cql3.UntypedResultSet;
 import org.apache.cassandra.db.ConsistencyLevel;
 import org.apache.cassandra.db.SystemKeyspace;
@@ -41,6 +42,8 @@ import org.apache.cassandra.db.marshal.SetType;
 import org.apache.cassandra.db.marshal.UTF8Type;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.exceptions.UnavailableException;
+import org.apache.cassandra.metrics.ClientRequestsMetricsProvider;
+import org.apache.cassandra.metrics.LatencyMetrics;
 import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.SchemaConstants;
 import org.apache.cassandra.schema.SchemaTestUtil;
@@ -220,11 +223,54 @@ public class CassandraAuthorizerDse6Test extends CQLTester
     }
 
     @Test
+    public void indexFillReadsEveryPage() throws Throwable
+    {
+        TableMetadata permissions = Schema.instance.getTableMetadata(SchemaConstants.AUTH_KEYSPACE_NAME,
+                                                                     AuthKeyspace.ROLE_PERMISSIONS);
+        SetType<String> grantables = SetType.getInstance(UTF8Type.instance, true);
+        SchemaTestUtil.announceTableUpdate(permissions.unbuild().addRegularColumn("grantables", grantables).build());
+        String role = "dse6_fill_paged";
+        List<String> resources = new ArrayList<>();
+        for (int i = 0; i < 5; i++)
+        {
+            String resource = "data/" + KEYSPACE + "/paged_" + i;
+            resources.add(resource);
+            insertSelectGrant(role, resource);
+        }
+        // the coordinator range reads of the whole JVM: the default provider ignores the keyspace
+        LatencyMetrics rangeReads = ClientRequestsMetricsProvider.instance.metrics(SchemaConstants.AUTH_KEYSPACE_NAME)
+                                                                          .rangeMetrics.executionTimeMetrics;
+        long rangeReadsBefore = rangeReads.latency.getCount();
+        try
+        {
+            assertThat(CassandraAuthorizer.fillResourceIndex(PageSize.inRows(2))).isTrue();
+            // at least 5 rows (other tests may leave theirs), 2 a page
+            assertThat(rangeReads.latency.getCount() - rangeReadsBefore).isGreaterThanOrEqualTo(3);
+            assertThat(CassandraAuthorizer.resourceIndexFillPending()).isFalse();
+            for (String resource : resources)
+                assertThat(indexedRoles(resource)).as(resource).containsExactly(role);
+        }
+        finally
+        {
+            execute(format("DELETE FROM system_auth.role_permissions WHERE role = '%s'", role));
+            for (String resource : resources)
+                execute("DELETE FROM system_auth.resource_role_permissons_index WHERE resource = ?", resource);
+            SchemaTestUtil.announceTableUpdate(permissions);
+            SystemKeyspace.setIndexRemoved(SchemaConstants.AUTH_KEYSPACE_NAME, AuthKeyspace.RESOURCE_ROLE_INDEX);
+        }
+    }
+
+    @Test
     public void indexFillStopsAtDrain() throws Throwable
     {
-        // system_auth as DSE defines it, the index not filled
-        TableMetadata permissions = Schema.instance.getTableMetadata(SchemaConstants.AUTH_KEYSPACE_NAME, AuthKeyspace.ROLE_PERMISSIONS);
-        SchemaTestUtil.announceTableUpdate(permissions.unbuild().addRegularColumn("grantables", SetType.getInstance(UTF8Type.instance, true)).build());
+        // system_auth as DSE defines it, the index not filled, a grant without its entry
+        TableMetadata permissions = Schema.instance.getTableMetadata(SchemaConstants.AUTH_KEYSPACE_NAME,
+                                                                     AuthKeyspace.ROLE_PERMISSIONS);
+        SetType<String> grantables = SetType.getInstance(UTF8Type.instance, true);
+        SchemaTestUtil.announceTableUpdate(permissions.unbuild().addRegularColumn("grantables", grantables).build());
+        String role = "dse6_fill_drained";
+        String resource = "data/" + KEYSPACE;
+        insertSelectGrant(role, resource);
         ScheduledExecutorPlus executor = executorFactory().scheduled(false, "ResourceIndexFill");
         StorageService.instance.setIsShutdownUnsafeForTests(true);
         try
@@ -233,11 +279,17 @@ public class CassandraAuthorizerDse6Test extends CQLTester
             CassandraAuthorizer.scheduleResourceIndexFill(executor);
             assertThat(executor.awaitTermination(1, TimeUnit.MINUTES)).isTrue();
             assertThat(CassandraAuthorizer.resourceIndexFillPending()).isTrue();
+
+            // a fill under way stops before its next write
+            assertThat(CassandraAuthorizer.fillResourceIndex()).isFalse();
+            assertThat(CassandraAuthorizer.resourceIndexFillPending()).isTrue();
+            assertThat(indexedRoles(resource)).doesNotContain(role);
         }
         finally
         {
             StorageService.instance.setIsShutdownUnsafeForTests(false);
             executor.shutdownNow();
+            execute(format("DELETE FROM system_auth.role_permissions WHERE role = '%s'", role));
             SchemaTestUtil.announceTableUpdate(permissions);
             SystemKeyspace.setIndexRemoved(SchemaConstants.AUTH_KEYSPACE_NAME, AuthKeyspace.RESOURCE_ROLE_INDEX);
         }
@@ -386,6 +438,12 @@ public class CassandraAuthorizerDse6Test extends CQLTester
         if (rows.isEmpty() || !rows.one().has("permissions"))
             return Set.of();
         return rows.one().getSet("permissions", UTF8Type.instance);
+    }
+
+    private void insertSelectGrant(String role, String resource) throws Throwable
+    {
+        execute(format("INSERT INTO system_auth.role_permissions (role, resource, permissions) " +
+                       "VALUES ('%s', '%s', {'SELECT'})", role, resource));
     }
 
     /** The roles the reverse index lists for the resource. */

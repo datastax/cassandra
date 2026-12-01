@@ -71,6 +71,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 public class CassandraAuthorizerDseRowsTest extends CQLTester
 {
     private static final String PASSWORD = "secret";
+    // the start of the INFO logged once when the pair UPDATE + TRUNCATE is read as MODIFY
+    private static final String PAIR_READ_PREFIX = "Reading the permissions UPDATE and TRUNCATE";
 
     private static WithProperties properties;
 
@@ -371,9 +373,14 @@ public class CassandraAuthorizerDseRowsTest extends CQLTester
         insertGrant(role, dataResource(truncateTable), "'SELECT', 'TRUNCATE'");
         insertIndexEntry(role, dataResource(updateTable));
 
-        // the pair already is MODIFY: nothing is written
-        ResultSet granted = executeNet(format("GRANT MODIFY ON %s.%s TO %s", KEYSPACE, pairTable, role));
-        assertThat(granted.getExecutionInfo().getWarnings()).containsExactly("Role '" + role + "' was already granted MODIFY on <table " + KEYSPACE + '.' + pairTable + '>');
+        // the pair already is MODIFY: nothing is written, and the read logs nothing
+        withLogAppender(CassandraAuthorizer.class, appender -> {
+            ResultSet granted = executeNet(format("GRANT MODIFY ON %s.%s TO %s", KEYSPACE, pairTable, role));
+            String already = "Role '" + role + "' was already granted MODIFY on <table " + KEYSPACE + '.' + pairTable +
+                             '>';
+            assertThat(granted.getExecutionInfo().getWarnings()).containsExactly(already);
+            assertThat(appender.list).noneMatch(e -> e.getFormattedMessage().startsWith(PAIR_READ_PREFIX));
+        });
         assertThat(storedNames(role, pairTable)).containsExactlyInAnyOrder("UPDATE", "TRUNCATE");
 
         // revoking MODIFY removes both DSE names
@@ -390,6 +397,8 @@ public class CassandraAuthorizerDseRowsTest extends CQLTester
             assertThat(revokedLone.getExecutionInfo().getWarnings())
             .containsExactlyInAnyOrder(message, "Role '" + role + "' was not granted MODIFY on <table " + KEYSPACE + '.' + updateTable + '>');
             assertThat(appender.list).anyMatch(e -> e.getLevel() == Level.INFO && e.getFormattedMessage().equals(message));
+            // the read of REVOKE does not tell the operator to GRANT MODIFY
+            assertThat(appender.list).noneMatch(e -> e.getFormattedMessage().startsWith("Ignoring the permission"));
         });
         assertThat(storedNames(role, updateTable)).isEmpty();
         assertThat(indexEntries(role, dataResource(updateTable))).isZero();
@@ -425,6 +434,7 @@ public class CassandraAuthorizerDseRowsTest extends CQLTester
         insertGrant(role, dataResource(updateTable), "'UPDATE'");
         insertGrant(role, dataResource(truncateTable), "'TRUNCATE'");
         insertGrant(role, dataResource(pairTable), "'UPDATE', 'TRUNCATE'");
+        insertGrant(role, dataResource(allTable), "'UPDATE', 'TRUNCATE'");
 
         withMode(InternodeCompatibilityMode.DSE_6, () -> {
             executeNet(format("GRANT MODIFY ON %s.%s TO %s", KEYSPACE, table, role));
@@ -434,13 +444,15 @@ public class CassandraAuthorizerDseRowsTest extends CQLTester
             executeNet(format("GRANT MODIFY ON %s.%s TO %s", KEYSPACE, updateTable, role));
             assertThat(storedNames(role, updateTable)).containsExactlyInAnyOrder("UPDATE", "MODIFY");
 
-            // the pair is MODIFY already: the client is told so, and the name MODIFY is not written
+            // the pair is MODIFY already: the client is told so, and the name MODIFY is written all the same
             ResultSet granted = executeNet(format("GRANT MODIFY ON %s.%s TO %s", KEYSPACE, pairTable, role));
             assertThat(granted.getExecutionInfo().getWarnings()).containsExactly("Role '" + role + "' was already granted MODIFY on <table " + KEYSPACE + '.' + pairTable + '>');
-            assertThat(storedNames(role, pairTable)).containsExactlyInAnyOrder("UPDATE", "TRUNCATE");
+            assertThat(storedNames(role, pairTable)).containsExactlyInAnyOrder("UPDATE", "TRUNCATE", "MODIFY");
 
+            // GRANT ALL over the pair (MODIFY already held) writes the name MODIFY as well
             executeNet(format("GRANT ALL ON %s.%s TO %s", KEYSPACE, allTable, role));
-            assertThat(storedNames(role, allTable)).contains("MODIFY", "SELECT", "ALTER").doesNotContain("UPDATE", "TRUNCATE");
+            assertThat(storedNames(role, allTable))
+            .containsExactlyInAnyOrder("ALTER", "DROP", "SELECT", "MODIFY", "AUTHORIZE", "UPDATE", "TRUNCATE");
 
             AuthenticatedUser.permissionsCache.invalidate();
             useUser(role, PASSWORD);
@@ -470,7 +482,8 @@ public class CassandraAuthorizerDseRowsTest extends CQLTester
     /**
      * In the mode, REVOKE MODIFY on a data resource removes DSE's two names, and the name MODIFY (what DSE's GRANT
      * MODIFY writes), even when the LOCAL_ONE read of the row saw none (a DSE node may just have granted them); GRANT
-     * MODIFY writes the name MODIFY when the read does not see it held, as without the mode.
+     * MODIFY writes the name MODIFY whatever the read saw (a DSE node may just have revoked it, or break the pair
+     * later). Neither logs what the read found.
      */
     @Test
     public void grantAndRevokeModifyStatementsInTheMode() throws Throwable
@@ -497,9 +510,39 @@ public class CassandraAuthorizerDseRowsTest extends CQLTester
         DataResource data = DataResource.table(KEYSPACE, table);
 
         withMode(InternodeCompatibilityMode.DSE_6, () -> withLogAppender(CassandraAuthorizer.class, appender -> {
-            // the row read holds the pair: MODIFY is held, and nothing is written
-            assertThat(recording.grant(AuthenticatedUser.SYSTEM_USER, EnumSet.of(Permission.MODIFY), data, RoleResource.role(role))).isEmpty();
-            assertThat(queries).containsExactly(read);
+            String grantModify = format("UPDATE system_auth.role_permissions SET permissions = permissions + " +
+                                        "{'MODIFY'} WHERE role = '%s' AND resource = '%s'", role, resource);
+            String indexEntry = format("INSERT INTO system_auth.resource_role_permissons_index (resource, role) " +
+                                       "VALUES ('%s','%s')", resource, role);
+            AuthenticatedUser system = AuthenticatedUser.SYSTEM_USER;
+            RoleResource grantee = RoleResource.role(role);
+            Set<Permission> modify = EnumSet.of(Permission.MODIFY);
+            Set<Permission> select = EnumSet.of(Permission.SELECT);
+
+            // the row read holds the pair: MODIFY is held, and the name MODIFY is written all the same
+            assertThat(recording.grant(system, modify, data, grantee)).isEmpty();
+            assertThat(queries).containsExactly(read, grantModify, indexEntry);
+            assertThat(storedNamesOf(role, resource)).containsExactlyInAnyOrder("UPDATE", "TRUNCATE", "MODIFY");
+
+            // the row read holds the name MODIFY: written again
+            queries.clear();
+            assertThat(recording.grant(system, modify, data, grantee)).isEmpty();
+            assertThat(queries).containsExactly(read, grantModify, indexEntry);
+
+            // the row read holds a DSE name alone: MODIFY is not held, and is written
+            insertGrant(role, resource, "'UPDATE'");
+            queries.clear();
+            assertThat(recording.grant(system, modify, data, grantee)).containsExactly(Permission.MODIFY);
+            assertThat(queries).containsExactly(read, grantModify, indexEntry);
+            assertThat(storedNamesOf(role, resource)).containsExactlyInAnyOrder("UPDATE", "MODIFY");
+
+            // the read of GRANT and REVOKE logs neither the pair nor a lone name
+            insertGrant(role, resource, "'TRUNCATE'");
+            assertThat(recording.revoke(system, select, data, grantee)).isEmpty();
+            insertGrant(role, resource, "'UPDATE', 'TRUNCATE'");
+            assertThat(recording.revoke(system, select, data, grantee)).isEmpty();
+            assertThat(appender.list).noneMatch(e -> e.getFormattedMessage().startsWith("Ignoring the permission") ||
+                                                     e.getFormattedMessage().startsWith(PAIR_READ_PREFIX));
 
             // the read sees nothing: both names, and MODIFY, are removed all the same, silently, and the reverse index is left as it is
             String revokeAll = format("UPDATE system_auth.role_permissions SET permissions = permissions - {'MODIFY','UPDATE','TRUNCATE'} " +
@@ -521,9 +564,7 @@ public class CassandraAuthorizerDseRowsTest extends CQLTester
             // a grant the read sees nothing for writes the name MODIFY
             queries.clear();
             assertThat(recording.grant(AuthenticatedUser.SYSTEM_USER, EnumSet.of(Permission.MODIFY), data, RoleResource.role(role))).containsExactly(Permission.MODIFY);
-            assertThat(queries).containsExactly(read,
-                                                format("UPDATE system_auth.role_permissions SET permissions = permissions + {'MODIFY'} WHERE role = '%s' AND resource = '%s'", role, resource),
-                                                format("INSERT INTO system_auth.resource_role_permissons_index (resource, role) VALUES ('%s','%s')", resource, role));
+            assertThat(queries).containsExactly(read, grantModify, indexEntry);
             assertThat(storedNamesOf(role, resource)).containsExactly("MODIFY");
         }));
     }
