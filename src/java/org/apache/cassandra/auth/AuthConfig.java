@@ -137,13 +137,13 @@ public final class AuthConfig
 
     /**
      * In the DSE 6 compatibility mode, refuses the implementations that read tables of {@code system_auth} that DSE 6
-     * does not have (see {@link #refuseWhatNeedsTablesDseLacks}); a no-op without the mode.
+     * does not have (see {@link #validateAgainstDseSystemAuth}); a no-op without the mode.
      */
     @VisibleForTesting
     static void checkDse6CompatibilityMode(IAuthenticator authenticator, INetworkAuthorizer networkAuthorizer, ICIDRAuthorizer cidrAuthorizer)
     {
         if (DseCompat.enabled())
-            refuseWhatNeedsTablesDseLacks(authenticator, networkAuthorizer, cidrAuthorizer);
+            validateAgainstDseSystemAuth(authenticator, networkAuthorizer, cidrAuthorizer);
     }
 
     /**
@@ -156,7 +156,7 @@ public final class AuthConfig
      * @throws ConfigurationException naming each setting, the tables it reads and the implementation to use meanwhile
      */
     @VisibleForTesting
-    static void refuseWhatNeedsTablesDseLacks(IAuthenticator authenticator, INetworkAuthorizer networkAuthorizer, ICIDRAuthorizer cidrAuthorizer)
+    static void validateAgainstDseSystemAuth(IAuthenticator authenticator, INetworkAuthorizer networkAuthorizer, ICIDRAuthorizer cidrAuthorizer)
     {
         List<String> refusals = new ArrayList<>();
         if (networkAuthorizer instanceof CassandraNetworkAuthorizer)
