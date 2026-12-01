@@ -96,6 +96,7 @@ import org.apache.cassandra.audit.AuditLogOptions;
 import org.apache.cassandra.auth.AuthCacheService;
 import org.apache.cassandra.auth.AuthKeyspace;
 import org.apache.cassandra.auth.AuthSchemaChangeListener;
+import org.apache.cassandra.auth.CassandraAuthorizer;
 import org.apache.cassandra.batchlog.BatchlogManager;
 import org.apache.cassandra.concurrent.ExecutorLocals;
 import org.apache.cassandra.concurrent.FutureTask;
@@ -1543,6 +1544,9 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
             {
                 setUpSystemKeyspace(AuthKeyspace.metadata(), AuthKeyspace.GENERATION);
             }
+            // with a system_auth of DSE 5.1, whatever the authorizer: the reverse permissions index is owed a fill
+            if (DatabaseDescriptor.isDse51CompatibilityMode())
+                CassandraAuthorizer.recordResourceIndexFillOwed();
 
             DatabaseDescriptor.getRoleManager().setup();
             DatabaseDescriptor.getAuthenticator().setup();
