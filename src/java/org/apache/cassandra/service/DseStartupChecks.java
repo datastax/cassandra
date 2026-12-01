@@ -17,6 +17,7 @@
 package org.apache.cassandra.service;
 
 import java.io.IOException;
+import java.nio.file.FileVisitOption;
 import java.nio.file.FileVisitResult;
 import java.nio.file.FileVisitor;
 import java.nio.file.Files;
@@ -24,6 +25,7 @@ import java.nio.file.Path;
 import java.nio.file.SimpleFileVisitor;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -91,14 +93,27 @@ public final class DseStartupChecks
         checkDsePeersWithoutFlag.execute(options);
     }
 
-    /** Outside the DSE modes, refuses to start while the upgrade marker exists or cannot be checked. */
+    /**
+     * Outside the DSE modes, refuses to start while the upgrade marker is known to exist; a marker whose presence
+     * cannot be determined (the metadata directory cannot be searched) only gets a warning.
+     */
     public static final StartupCheck checkDsePeersWithoutFlag = new StartupCheck()
     {
         @Override
         public void execute(StartupChecksOptions options) throws StartupException
         {
-            if (DatabaseDescriptor.getStorageCompatibilityMode().isDse() || !DseUpgradeMarker.exists())
+            if (DatabaseDescriptor.getStorageCompatibilityMode().isDse())
                 return;
+            // Files.exists and Files.notExists are both false when the lookup fails
+            if (Files.notExists(DseUpgradeMarker.path()))
+                return;
+            if (!DseUpgradeMarker.exists())
+            {
+                logger.warn("Unable to check for the DSE upgrade marker {}: the start with " +
+                            "storage_compatibility_mode {} is not refused by it", DseUpgradeMarker.path(),
+                            DatabaseDescriptor.getStorageCompatibilityMode());
+                return;
+            }
             String ignoreKey = CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS.getKey();
             if (CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS.getBoolean())
             {
@@ -106,9 +121,8 @@ public final class DseStartupChecks
                             DseUpgradeMarker.path(), ignoreKey);
                 return;
             }
-            String message = String.format("storage_compatibility_mode is %s but the DSE upgrade marker %s exists " +
-                                           "or cannot be checked: check or delete it once every node runs this " +
-                                           "software, or set -D%s=true",
+            String message = String.format("storage_compatibility_mode is %s but the DSE upgrade marker %s exists: " +
+                                           "delete it once every node runs this software, or set -D%s=true",
                                            DatabaseDescriptor.getStorageCompatibilityMode(), DseUpgradeMarker.path(),
                                            ignoreKey);
             throw new StartupException(StartupException.ERR_WRONG_CONFIG, message);
@@ -278,7 +292,9 @@ public final class DseStartupChecks
 
     /**
      * Hands each sstable file of the data directories to {@code onSSTableFile}, skipping snapshots, backups, the other
-     * node directories and the directories of {@code system} tables this software does not know.
+     * node directories and the directories of {@code system} tables this software does not know. Symlinks to
+     * directories are followed, the data directories included; the snapshot, backup and table names are the configured
+     * ones, and a table directory is two levels below a data directory.
      */
     private static void walkSSTableFiles(Consumer<File> onSSTableFile) throws StartupException
     {
@@ -286,6 +302,9 @@ public final class DseStartupChecks
         nonSSTablePaths.add(FileUtils.getCanonicalPath(DatabaseDescriptor.getCommitLogLocation()));
         nonSSTablePaths.add(FileUtils.getCanonicalPath(DatabaseDescriptor.getSavedCachesLocation()));
         nonSSTablePaths.add(FileUtils.getCanonicalPath(DatabaseDescriptor.getHintsDirectory()));
+        Set<Path> dataRoots = new HashSet<>();
+        for (File dataDir : DatabaseDescriptor.getAllDataFileLocations())
+            dataRoots.add(dataDir.toPath());
 
         FileVisitor<Path> sstableVisitor = new SimpleFileVisitor<Path>()
         {
@@ -302,7 +321,7 @@ public final class DseStartupChecks
             public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs)
             {
                 String name = dir.getFileName().toString();
-                return (isUnknownSystemTableDirectory(dir)
+                return (isUnknownSystemTableDirectory(dir, dataRoots)
                         || name.equals(Directories.SNAPSHOT_SUBDIR)
                         || name.equals(Directories.BACKUPS_SUBDIR)
                         || nonSSTablePaths.contains(PathUtils.toCanonicalPath(dir).toString()))
@@ -315,7 +334,8 @@ public final class DseStartupChecks
         {
             try
             {
-                Files.walkFileTree(dataDir.toPath(), sstableVisitor);
+                Files.walkFileTree(dataDir.toPath(), EnumSet.of(FileVisitOption.FOLLOW_LINKS), Integer.MAX_VALUE,
+                                   sstableVisitor);
             }
             catch (IOException e)
             {
@@ -324,15 +344,18 @@ public final class DseStartupChecks
         }
     }
 
-    /** Whether {@code dir} is the directory of a table of the {@code system} keyspace this software does not know. */
-    private static boolean isUnknownSystemTableDirectory(Path dir)
+    /**
+     * Whether {@code dir}, two levels below one of {@code dataRoots}, is the directory of a table of the {@code system}
+     * keyspace this software does not know.
+     */
+    private static boolean isUnknownSystemTableDirectory(Path dir, Set<Path> dataRoots)
     {
-        String[] nameParts = FileUtils.getCanonicalPath(new File(dir)).split(java.io.File.separator);
-        if (nameParts.length < 2)
+        Path parent = dir.getParent();
+        if (parent == null || !dataRoots.contains(parent.getParent()))
             return false;
 
-        String tablePart = nameParts[nameParts.length - 1];
-        String ksPart = nameParts[nameParts.length - 2];
+        String tablePart = dir.getFileName().toString();
+        String ksPart = parent.getFileName().toString();
         if (tablePart.contains("-"))
             tablePart = tablePart.split("-")[0];
         return ksPart.equals(SchemaConstants.SYSTEM_KEYSPACE_NAME)

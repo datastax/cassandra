@@ -51,14 +51,10 @@ public final class DseUpgradeMarker
         return DatabaseDescriptor.getMetadataDirectory().toPath().resolve(FILE_NAME);
     }
 
-    /**
-     * Whether the marker is present. A marker whose existence cannot be determined (for example the metadata
-     * directory is not readable) counts as present, so that a start without the mode is refused rather than let
-     * through.
-     */
+    /** Whether the marker is known to be present: false when its presence cannot be determined. */
     public static boolean exists()
     {
-        return !Files.notExists(path());
+        return Files.exists(path());
     }
 
     /**

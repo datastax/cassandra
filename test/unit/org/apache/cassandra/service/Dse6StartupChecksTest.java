@@ -493,7 +493,7 @@ public class Dse6StartupChecksTest
         assertThatThrownBy(() -> checkDsePeersWithoutFlag.execute(OPTIONS))
         .isInstanceOf(StartupException.class)
         .hasMessage("storage_compatibility_mode is UPGRADING but the DSE upgrade marker " + DseUpgradeMarker.path() +
-                    " exists or cannot be checked: check or delete it once every node runs this software, or set -D" +
+                    " exists: delete it once every node runs this software, or set -D" +
                     STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS.getKey() + "=true")
         .satisfies(e -> assertThat(((StartupException) e).returnCode).isEqualTo(StartupException.ERR_WRONG_CONFIG));
     }
@@ -513,24 +513,16 @@ public class Dse6StartupChecksTest
     }
 
     @Test
-    public void noneIsRefusedWhenTheMarkerCannotBeChecked() throws Exception
+    public void noneStartsWithAWarningWhenTheMetadataDirectoryCannotBeSearched() throws Exception
     {
         none();
         // the metadata "directory" is a regular file: whether the marker exists cannot be determined
         Path notADirectory = Files.write(root.resolve("metadata-file"), new byte[0]);
         DatabaseDescriptor.setMetadataDirectory(new File(notADirectory));
-        assertThat(DseUpgradeMarker.exists()).isTrue();
-        assertThatThrownBy(() -> checkDsePeersWithoutFlag.execute(OPTIONS))
-        .isInstanceOf(StartupException.class)
-        .hasMessageContaining(DseUpgradeMarker.FILE_NAME + " exists or cannot be checked");
-
-        try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS, true))
-        {
-            assertThat(logsOf(Level.WARN, () -> checkDsePeersWithoutFlag.execute(OPTIONS)))
-            .containsExactly("Ignoring the DSE upgrade marker " + DseUpgradeMarker.path() + " (" +
-                             STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS.getKey() + "=true): DSE peers, if any, are " +
-                             "unreachable");
-        }
+        assertThat(DseUpgradeMarker.exists()).isFalse();
+        assertThat(logsOf(Level.WARN, () -> checkDsePeersWithoutFlag.execute(OPTIONS)))
+        .containsExactly("Unable to check for the DSE upgrade marker " + DseUpgradeMarker.path() + ": the start with " +
+                         "storage_compatibility_mode UPGRADING is not refused by it");
     }
 
     /** Only the existence of the marker matters: one without its content refuses NONE and is not written again. */

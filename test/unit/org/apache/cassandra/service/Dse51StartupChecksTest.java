@@ -36,12 +36,14 @@ import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.StartupChecksOptions;
+import org.apache.cassandra.db.SystemKeyspace;
 import org.apache.cassandra.dsecompat.Dse51Fixtures;
 import org.apache.cassandra.dsecompat.DseFixtures;
 import org.apache.cassandra.exceptions.StartupException;
 import org.apache.cassandra.io.sstable.Descriptor;
 import org.apache.cassandra.io.sstable.ULIDBasedSSTableId;
 import org.apache.cassandra.io.util.File;
+import org.apache.cassandra.schema.SchemaConstants;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.apache.cassandra.service.DseStartupChecks.isCommitLogSegmentRefused;
@@ -262,6 +264,35 @@ public class Dse51StartupChecksTest
     }
 
     @Test
+    public void dse51InspectsDirectoriesConfiguredAsSymlinks() throws Exception
+    {
+        // a data directory in a directory named system and linked to a directory named backups, and table directories
+        // linked to another disk, under other names: system tables are known or not by their configured names
+        Path dataLink = Files.createSymbolicLink(Files.createDirectories(root.resolve(SchemaConstants.SYSTEM_KEYSPACE_NAME)).resolve("data-link"),
+                                                 Files.createDirectories(root.resolve("disk2").resolve("backups")));
+        Path linkedTable = Files.createDirectories(dataLink.resolve("ks").resolve("u-369b3740b8d411f1acb39d12a1a4d70a"));
+        Path tableLink = Files.createSymbolicLink(sstableDir.resolveSibling("v-469b3740b8d411f1acb39d12a1a4d70a"),
+                                                  Files.createDirectories(root.resolve("disk3").resolve("v-469b3740b8d411f1acb39d12a1a4d70a")));
+        Path systemDir = Files.createDirectories(root.resolve("data").resolve(SchemaConstants.SYSTEM_KEYSPACE_NAME));
+        Path localLink = Files.createSymbolicLink(systemDir.resolve(SystemKeyspace.LOCAL + "-7ad54392bcdd35a684174e047860b377"),
+                                                  Files.createDirectories(root.resolve("disk4").resolve(SchemaConstants.SYSTEM_KEYSPACE_NAME).resolve("local_storage")));
+        Path unknownLink = Files.createSymbolicLink(systemDir.resolve("dse_only-569b3740b8d411f1acb39d12a1a4d70a"),
+                                                    Files.createDirectories(root.resolve("disk5").resolve("dse_only")));
+        DatabaseDescriptor.setDataDirectories(new File[]{ new File(root.resolve("data")), new File(dataLink) });
+        touch(linkedTable, "pa-1-big-Data.db");
+        touch(tableLink, "bb-2-bti-Data.db");
+        touch(localLink, "pa-3-big-Data.db");
+        touch(unknownLink, "pa-4-big-Data.db");
+        assertThatThrownBy(() -> DseStartupChecks.checkDseArtefacts.execute(OPTIONS))
+        .isInstanceOf(StartupException.class)
+        .hasMessageStartingWith(REFUSAL)
+        .hasMessageContaining(linkedTable.resolve("pa-1-big-Data.db").toString())
+        .hasMessageContaining(tableLink.resolve("bb-2-bti-Data.db").toString())
+        .hasMessageContaining(localLink.resolve("pa-3-big-Data.db").toString())
+        .hasMessageNotContaining("pa-4-big-Data.db");
+    }
+
+    @Test
     public void upgradingIsRefusedWhileTheMarkerExists() throws Exception
     {
         assertThat(verifyArtefacts()).hasSize(1);
@@ -270,6 +301,6 @@ public class Dse51StartupChecksTest
         assertThatThrownBy(() -> DseStartupChecks.checkDsePeersWithoutFlag.execute(OPTIONS))
         .isInstanceOf(StartupException.class)
         .hasMessageStartingWith("storage_compatibility_mode is UPGRADING but the DSE upgrade marker " +
-                                DseUpgradeMarker.path() + " exists or cannot be checked");
+                                DseUpgradeMarker.path() + " exists: ");
     }
 }
