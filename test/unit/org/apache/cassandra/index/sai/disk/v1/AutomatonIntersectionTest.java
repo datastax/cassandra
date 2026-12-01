@@ -54,12 +54,14 @@ import org.apache.cassandra.index.sai.disk.format.IndexComponents;
 import org.apache.cassandra.index.sai.disk.format.IndexDescriptor;
 import org.apache.cassandra.index.sai.disk.format.Version;
 import org.apache.cassandra.index.sai.disk.v1.kdtree.KDTreeIndexBuilder;
+import org.apache.cassandra.index.sai.disk.v1.postings.LazyMergePostingList;
 import org.apache.cassandra.index.sai.disk.v1.trie.InvertedIndexWriter;
 import org.apache.cassandra.index.sai.iterators.KeyRangeIterator;
 import org.apache.cassandra.index.sai.plan.Expression;
 import org.apache.cassandra.index.sai.memory.RowMapping;
 import org.apache.cassandra.index.sai.metrics.QueryEventListener;
 import org.apache.cassandra.index.sai.utils.AbortedOperationException;
+import org.apache.cassandra.index.sai.utils.AutomatonQueries;
 import org.apache.cassandra.index.sai.utils.SAICodecUtils;
 import org.apache.cassandra.index.sai.utils.SaiRandomizedTest;
 import org.apache.cassandra.index.sai.utils.TypeUtil;
@@ -149,9 +151,12 @@ public class AutomatonIntersectionTest extends SaiRandomizedTest
         {
             TrackingIndexFileUtils tracking = (TrackingIndexFileUtils) IndexFileUtils.instance();
             int openInputs = tracking.getOpenInputs().size();
-            PostingList postings = fixture.reader.intersect(LikePatterns.patternAutomaton("a_%z"),
+            CompiledAutomaton automaton = LikePatterns.patternAutomaton("a_%z");
+            PostingList postings = fixture.reader.intersect(automaton,
+                                                            AutomatonQueries.commonPrefixBytes(automaton),
                                                             (QueryEventListener.TrieIndexEventListener) NO_OP_TRIE_LISTENER,
-                                                            new QueryContext());
+                                                            new QueryContext(),
+                                                            fixture.rows);
             assertTrue(postings.isEmpty());
             assertEquals(openInputs, tracking.getOpenInputs().size());
         });
@@ -227,7 +232,8 @@ public class AutomatonIntersectionTest extends SaiRandomizedTest
             // unfiltered range scan: readAndMergePostings
             expectInjectedOpenFailure(() -> fixture.reader.rangeMatch(null, null, null,
                                                                       (QueryEventListener.TrieIndexEventListener) NO_OP_TRIE_LISTENER,
-                                                                      new QueryContext()));
+                                                                      new QueryContext(),
+                                                                      fixture.rows));
         });
     }
 
@@ -396,10 +402,12 @@ public class AutomatonIntersectionTest extends SaiRandomizedTest
     private static class Fixture
     {
         final TermsReader reader;
+        final LazyMergePostingList.Rows rows;
 
-        Fixture(TermsReader reader)
+        Fixture(TermsReader reader, int maxRow)
         {
             this.reader = reader;
+            this.rows = TermsReaderTest.rows(0, maxRow);
         }
     }
 
@@ -437,7 +445,8 @@ public class AutomatonIntersectionTest extends SaiRandomizedTest
                                                   termsFooterPointer,
                                                   version))
         {
-            test.accept(new Fixture(reader));
+            int maxRow = dictionary.values().stream().filter(rows -> !rows.isEmpty()).mapToInt(TreeSet::last).max().orElse(0);
+            test.accept(new Fixture(reader, maxRow));
         }
     }
 
@@ -479,8 +488,10 @@ public class AutomatonIntersectionTest extends SaiRandomizedTest
     {
         TreeSet<Integer> results = new TreeSet<>();
         try (PostingList postings = fixture.reader.intersect(automaton,
+                                                             AutomatonQueries.commonPrefixBytes(automaton),
                                                              (QueryEventListener.TrieIndexEventListener) NO_OP_TRIE_LISTENER,
-                                                             context))
+                                                             context,
+                                                             fixture.rows))
         {
             assertNotNull(postings);
             for (long rowId = postings.nextPosting(); rowId != PostingList.END_OF_STREAM; rowId = postings.nextPosting())

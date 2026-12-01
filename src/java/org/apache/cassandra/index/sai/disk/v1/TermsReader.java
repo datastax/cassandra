@@ -23,9 +23,7 @@ import java.lang.invoke.MethodHandles;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
 import java.util.Iterator;
-import java.util.NoSuchElementException;
 import java.util.concurrent.TimeUnit;
-import java.util.function.IntSupplier;
 import java.util.function.Predicate;
 import javax.annotation.Nullable;
 
@@ -59,7 +57,6 @@ import org.apache.cassandra.io.util.FileUtils;
 import org.apache.cassandra.io.util.ReadPattern;
 import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.Clock;
-import org.apache.cassandra.utils.CloseableIterator;
 import org.apache.cassandra.utils.Pair;
 import org.apache.cassandra.utils.Throwables;
 import org.apache.cassandra.utils.bytecomparable.ByteComparable;
@@ -226,24 +223,15 @@ public class TermsReader implements Closeable
     /**
      * Range query that uses the lower and upper bounds to retrieve the search results within the range. When
      * the expression is not null, it post-filters results using the expression.
-     */
-    public PostingList rangeMatch(Expression exp, ByteComparable lower, ByteComparable upper, QueryEventListener.TrieIndexEventListener perQueryEventListener, QueryContext context)
-    {
-        return rangeMatch(exp, lower, upper, perQueryEventListener, context, context::rowLimit);
-    }
-
-    /**
-     * Same as {@link #rangeMatch(Expression, ByteComparable, ByteComparable, QueryEventListener.TrieIndexEventListener, QueryContext)},
-     * with an explicit {@code expectedRows} hint used to size the initial capacity of the lazy merge posting list.
      *
-     * @param expectedRows the estimated number of rows this segment is expected to produce (e.g. segment-adjusted query limit),
-     *                     evaluated only if the range has terms
+     * @param rows the segment rows that the read can select, asked for only if the range has more than
+     *             {@code max_lazy_posting_lists} terms
      */
-    public PostingList rangeMatch(Expression exp, ByteComparable lower, ByteComparable upper, QueryEventListener.TrieIndexEventListener perQueryEventListener, QueryContext context, IntSupplier expectedRows)
+    public PostingList rangeMatch(Expression exp, ByteComparable lower, ByteComparable upper, QueryEventListener.TrieIndexEventListener perQueryEventListener, QueryContext context, LazyMergePostingList.Rows rows)
     {
         perQueryEventListener.onSegmentHit();
         Predicate<byte[]> termFilter = exp == null ? null : term -> exp.isSatisfiedBy(ByteBuffer.wrap(term));
-        return new RangeQuery(termFilter, lower, upper, true, perQueryEventListener, context, expectedRows).execute();
+        return new RangeQuery(termFilter, lower, upper, true, perQueryEventListener, context, rows).execute();
     }
 
     /**
@@ -256,23 +244,13 @@ public class TermsReader implements Closeable
      * @param lower the inclusive lower bound of the scan, {@code null} if unbounded
      * @param upper the upper bound of the scan, {@code null} if unbounded
      * @param upperInclusive whether the term equal to {@code upper} is part of the range
+     * @param rows the segment rows that the read can select, asked for only if the range has more than
+     *             {@code max_lazy_posting_lists} terms
      */
-    public PostingList rangeMatch(ByteComparable lower, ByteComparable upper, boolean upperInclusive, QueryEventListener.TrieIndexEventListener perQueryEventListener, QueryContext context)
-    {
-        return rangeMatch(lower, upper, upperInclusive, perQueryEventListener, context, context::rowLimit);
-    }
-
-    /**
-     * Same as {@link #rangeMatch(ByteComparable, ByteComparable, boolean, QueryEventListener.TrieIndexEventListener, QueryContext)},
-     * with an explicit {@code expectedRows} hint used to size the initial capacity of the lazy merge posting list.
-     *
-     * @param expectedRows the estimated number of rows this segment is expected to produce (e.g. segment-adjusted query limit),
-     *                     evaluated only if the range has terms
-     */
-    public PostingList rangeMatch(ByteComparable lower, ByteComparable upper, boolean upperInclusive, QueryEventListener.TrieIndexEventListener perQueryEventListener, QueryContext context, IntSupplier expectedRows)
+    public PostingList rangeMatch(ByteComparable lower, ByteComparable upper, boolean upperInclusive, QueryEventListener.TrieIndexEventListener perQueryEventListener, QueryContext context, LazyMergePostingList.Rows rows)
     {
         perQueryEventListener.onSegmentHit();
-        return new RangeQuery(null, lower, upper, upperInclusive, perQueryEventListener, context, expectedRows).execute();
+        return new RangeQuery(null, lower, upper, upperInclusive, perQueryEventListener, context, rows).execute();
     }
 
     /**
@@ -289,43 +267,20 @@ public class TermsReader implements Closeable
      * pattern may match. Only patterns with a {@code _} wildcard could skip terms by seeking.
      *
      * @param automaton the compiled byte-level automaton to intersect with the dictionary
+     * @param commonPrefix the automaton's common byte prefix ({@link AutomatonQueries#commonPrefixBytes}), computed
+     *                     by the caller so that it isn't recomputed for every segment a query intersects (see
+     *                     {@code Expression#getAutomatonCommonPrefix()})
      * @param perQueryEventListener the event listener
      * @param context the query context
+     * @param rows the segment rows that the read can select, asked for only if more than
+     *             {@code max_lazy_posting_lists} terms match
      * @return the union of the posting lists of all matching terms, possibly {@link PostingList#EMPTY}
-     */
-    @VisibleForTesting
-    public PostingList intersect(CompiledAutomaton automaton,
-                                 QueryEventListener.TrieIndexEventListener perQueryEventListener,
-                                 QueryContext context)
-    {
-        return intersect(automaton, AutomatonQueries.commonPrefixBytes(automaton), perQueryEventListener, context, context::rowLimit);
-    }
-
-    /**
-     * Same as {@link #intersect(CompiledAutomaton, QueryEventListener.TrieIndexEventListener, QueryContext)}, with
-     * the automaton's common byte prefix ({@link AutomatonQueries#commonPrefixBytes}) computed by the caller, so
-     * that it isn't recomputed for every segment a query intersects (see {@code Expression#getAutomatonCommonPrefix()}).
-     */
-    public PostingList intersect(CompiledAutomaton automaton,
-                                 byte[] commonPrefix,
-                                 QueryEventListener.TrieIndexEventListener perQueryEventListener,
-                                 QueryContext context)
-    {
-        return intersect(automaton, commonPrefix, perQueryEventListener, context, context::rowLimit);
-    }
-
-    /**
-     * Same as {@link #intersect(CompiledAutomaton, byte[], QueryEventListener.TrieIndexEventListener, QueryContext)},
-     * with an explicit {@code expectedRows} hint used to size the initial capacity of the lazy merge posting list.
-     *
-     * @param expectedRows the estimated number of rows this segment is expected to produce (e.g. segment-adjusted query limit),
-     *                     evaluated only if the range has terms
      */
     public PostingList intersect(CompiledAutomaton automaton,
                                  byte[] commonPrefix,
                                  QueryEventListener.TrieIndexEventListener perQueryEventListener,
                                  QueryContext context,
-                                 IntSupplier expectedRows)
+                                 LazyMergePostingList.Rows rows)
     {
         perQueryEventListener.onSegmentHit();
         ByteComparable lower = commonPrefix.length == 0
@@ -336,7 +291,7 @@ public class TermsReader implements Closeable
         ByteComparable upper = upperBytes == null
                                ? null
                                : ByteComparable.preencoded(termDictionaryFileEncodingVersion, upperBytes);
-        return new RangeQuery(term -> LikePatterns.accepts(automaton, term), lower, upper, true, perQueryEventListener, context, expectedRows).execute();
+        return new RangeQuery(term -> LikePatterns.accepts(automaton, term), lower, upper, true, perQueryEventListener, context, rows).execute();
     }
 
     @VisibleForTesting
@@ -432,16 +387,22 @@ public class TermsReader implements Closeable
         private final QueryEventListener.TrieIndexEventListener listener;
         private final long lookupStartTime;
         private final QueryContext context;
-        private final IntSupplier expectedRows;
 
         @Nullable
         private final Predicate<byte[]> termFilter;
         private final ByteComparable lower;
         private final ByteComparable upper;
         private final boolean upperInclusive;
+        private final LazyMergePostingList.Rows rows;
 
         // When the term filter is not null, only the terms it accepts are read
-        RangeQuery(@Nullable Predicate<byte[]> termFilter, ByteComparable lower, ByteComparable upper, boolean upperInclusive, QueryEventListener.TrieIndexEventListener listener, QueryContext context, IntSupplier expectedRows)
+        RangeQuery(@Nullable Predicate<byte[]> termFilter,
+                   ByteComparable lower,
+                   ByteComparable upper,
+                   boolean upperInclusive,
+                   QueryEventListener.TrieIndexEventListener listener,
+                   QueryContext context,
+                   LazyMergePostingList.Rows rows)
         {
             this.listener = listener;
             this.termFilter = termFilter;
@@ -450,21 +411,31 @@ public class TermsReader implements Closeable
             this.lower = lower;
             this.upper = upper;
             this.upperInclusive = upperInclusive;
-            this.expectedRows = expectedRows;
+            this.rows = rows;
         }
 
         public PostingList execute()
         {
-            // Note: we always pass true for include start because we use the ByteComparable terminator above
-            // to selectively determine when we have a match on the first/last term. This is probably part of the API
-            // that could change, but it's been there for a bit, so we'll leave it for now.
-            try (TrieTermsDictionaryReader reader = termsOfTheRange())
+            // The start is always included: the callers encode an exclusive lower bound in the bound itself, with
+            // a terminator or as the term that follows it.
+            TrieTermsDictionaryReader reader = new TrieTermsDictionaryReader(termDictionaryFile.instantiateRebufferer(null, ReadPattern.SEQUENTIAL),
+                                                                             termDictionaryRoot,
+                                                                             lower,
+                                                                             upper,
+                                                                             true,
+                                                                             upperInclusive,
+                                                                             termFilter != null,
+                                                                             termDictionaryFileEncodingVersion);
+            try
             {
                 if (!reader.hasNext())
+                {
+                    reader.close();
                     return PostingList.EMPTY;
+                }
 
                 context.checkpoint();
-                PostingList postings = readAndMergePostings();
+                PostingList postings = readAndMergePostings(reader);
 
                 listener.onTraversalComplete(Clock.Global.nanoTime() - lookupStartTime, TimeUnit.NANOSECONDS);
 
@@ -472,6 +443,8 @@ public class TermsReader implements Closeable
             }
             catch (Throwable e)
             {
+                // a no-op if the merge already closed it
+                reader.close();
                 if (!(e instanceof AbortedOperationException))
                     logger.error(indexContext.logMessage("Failed to execute term query"), e);
 
@@ -479,76 +452,94 @@ public class TermsReader implements Closeable
             }
         }
 
-        private TrieTermsDictionaryReader termsOfTheRange()
-        {
-            return new TrieTermsDictionaryReader(termDictionaryFile.instantiateRebufferer(null, ReadPattern.SEQUENTIAL),
-                                                 termDictionaryRoot,
-                                                 lower,
-                                                 upper,
-                                                 true,
-                                                 upperInclusive,
-                                                 termFilter != null,
-                                                 termDictionaryFileEncodingVersion);
-        }
-
         /**
          * Merges the posting lists of the terms of the range accepted by the term filter, if any, into a single
          * posting list. It assumes that the posting list for each term is sorted.
          * <p>
-         * Only as many posting lists as the query needs are open at a time, see {@link LazyMergePostingList}.
+         * At most {@code max_lazy_posting_lists} of them are open at a time, plus the one being opened, see
+         * {@link LazyMergePostingList}.
          *
+         * @param reader the terms of the range, which the returned posting list closes
          * @return the posting lists for the terms matching the query.
          */
-        private PostingList readAndMergePostings() throws IOException
+        private PostingList readAndMergePostings(TrieTermsDictionaryReader reader) throws IOException
         {
-            // index inputs will be closed by the returned posting list;
-            // if the second open throws, the first must be closed here instead of leaking
             IndexInput postingsInput = IndexFileUtils.instance().openInput(postingsFile);
-            IndexInput postingsSummaryInput = null;
+            IndexInput postingsSummaryInput;
             try
             {
                 postingsSummaryInput = IndexFileUtils.instance().openInput(postingsFile);
-                int minLazyPostingLists = Math.min(16, maxLazyPostingLists);
-                // Twice the expected rows, because some of the rows may be dropped after the index
-                int initCapacity = (int) Math.min(Math.max(2L * expectedRows.getAsInt(), minLazyPostingLists), maxLazyPostingLists);
-                PostingList postings = new LazyMergePostingList(new RangePostingLists(postingsInput, postingsSummaryInput),
-                                                                initCapacity,
-                                                                maxLazyPostingLists);
-                if (!postings.isEmpty())
-                    return postings;
-
-                // the searchers drop an empty posting list without closing it
-                postings.close();
-                return PostingList.EMPTY;
             }
             catch (Throwable t)
             {
                 FileUtils.closeQuietly(postingsInput);
-                FileUtils.closeQuietly(postingsSummaryInput);
                 throw t;
             }
+            return LazyMergePostingList.merge(new RangePostingLists(reader, postingsInput, postingsSummaryInput),
+                                              maxLazyPostingLists);
         }
 
         /**
-         * The posting lists of the terms of the range, identified by their offsets in the postings file. Closes the
+         * The posting lists of the terms of the range that the term filter, if any, accepts, identified by their
+         * offsets in the postings file. Checks the query context for cancellation/timeout periodically: the steps are
+         * the terms read, and the checkpoints of the merge. Closes the terms reader at the end of the walk, and the
          * inputs that the posting lists share.
          */
         private class RangePostingLists implements LazyMergePostingList.Source
         {
+            private final TrieTermsDictionaryReader reader;
             private final IndexInput postingsInput;
             private final IndexInput postingsSummaryInput;
+            private int steps = 0;
             private int opened = 0;
 
-            RangePostingLists(IndexInput postingsInput, IndexInput postingsSummaryInput)
+            RangePostingLists(TrieTermsDictionaryReader reader, IndexInput postingsInput, IndexInput postingsSummaryInput)
             {
+                this.reader = reader;
                 this.postingsInput = postingsInput;
                 this.postingsSummaryInput = postingsSummaryInput;
             }
 
             @Override
-            public CloseableIterator<Long> postingListIds()
+            public long nextPostingListId()
             {
-                return new PostingsOffsets(termsOfTheRange());
+                while (reader.hasNext())
+                {
+                    checkpoint();
+
+                    if (termFilter == null)
+                        return reader.nextAsLong();
+
+                    Pair<ByteComparable, Long> entry = reader.next();
+                    if (termFilter.test(ByteSourceInverse.readBytes(entry.left.asComparableBytes(termDictionaryFileEncodingVersion))))
+                        return entry.right;
+                }
+                reader.close();
+                return -1;
+            }
+
+            @Override
+            public int firstRow()
+            {
+                return rows.firstRow();
+            }
+
+            @Override
+            public int lastRow()
+            {
+                return rows.lastRow();
+            }
+
+            @Override
+            public int lastSegmentRow()
+            {
+                return rows.lastSegmentRow();
+            }
+
+            @Override
+            public void checkpoint()
+            {
+                context.checkpointPeriodically(++steps);
             }
 
             @Override
@@ -569,68 +560,15 @@ public class TermsReader implements Closeable
             @Override
             public void close() throws IOException
             {
-                listener.onPostingListsMerged(opened);
-                FileUtils.close(postingsInput, postingsSummaryInput);
-            }
-        }
-
-        /**
-         * The offsets of the posting lists of the terms that the term filter, if any, accepts. Checks the query
-         * context for cancellation/timeout every {@link #CHECKPOINT_PERIOD} terms read, accepted or not.
-         */
-        private class PostingsOffsets implements CloseableIterator<Long>
-        {
-            /** The number of terms read between two checkpoints. */
-            private static final int CHECKPOINT_PERIOD = 1024;
-
-            private final TrieTermsDictionaryReader reader;
-            private long next = -1;
-            private int read = 0;
-
-            PostingsOffsets(TrieTermsDictionaryReader reader)
-            {
-                this.reader = reader;
-            }
-
-            @Override
-            public boolean hasNext()
-            {
-                while (next < 0 && reader.hasNext())
-                    next = nextPostingsOffset();
-                return next >= 0;
-            }
-
-            @Override
-            public Long next()
-            {
-                if (!hasNext())
-                    throw new NoSuchElementException();
-                long offset = next;
-                next = -1;
-                return offset;
-            }
-
-            @Override
-            public void close()
-            {
-                reader.close();
-            }
-
-            /**
-             * @return the offset of the posting list of the next term, or -1 if the term filter rejects the term
-             */
-            private long nextPostingsOffset()
-            {
-                if ((++read % CHECKPOINT_PERIOD) == 0)
-                    context.checkpoint();
-
-                if (termFilter == null)
-                    return reader.nextAsLong();
-
-                Pair<ByteComparable, Long> entry = reader.next();
-                return termFilter.test(ByteSourceInverse.readBytes(entry.left.asComparableBytes(termDictionaryFileEncodingVersion)))
-                       ? entry.right
-                       : -1;
+                try
+                {
+                    listener.onPostingListsMerged(opened);
+                    reader.close();
+                }
+                finally
+                {
+                    FileUtils.close(postingsInput, postingsSummaryInput);
+                }
             }
         }
     }
