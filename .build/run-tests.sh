@@ -398,21 +398,28 @@ _main() {
           test_name_regexp="$( _list_tests "distributed"  | grep -v "upgrade" | grep -v -x -F -f <(_list_dse_dialect_tests) | sed -n 1p)"
         fi
       else
-        # here such a test would skip itself, without the HCD 1.2 dtest jar and its JVM arguments: refuse it
+        # such a test needs the HCD 1.2 dtest jar and its JVM arguments: refuse a selector component that matches
+        # nothing or only such tests, and run the other tests the components match without them
+        selected_tests=""
         for i in ${test_name_regexp//,/ }; do
-          if _list_tests "distributed" | _split_tests "${i}" | grep -x -F -f <(_list_dse_dialect_tests) > /dev/null; then
-            error 1 "${i} matches a DSE 6 compatibility test on HCD 1.2 nodes: run it with target type jvm-dtest-dse"
-          fi
+          matched_tests="$( _list_tests "distributed" | _split_tests "${i}" || true )"
+          [[ -n "${matched_tests}" ]] || error 1 "No tests found in test name regexp: ${i}"
+          matched_tests="$( grep -v -x -F -f <(_list_dse_dialect_tests) <<< "${matched_tests}" || true )"
+          [[ -n "${matched_tests}" ]] || error 1 "${i} matches a DSE 6 compatibility test on HCD 1.2 nodes: run it with target type jvm-dtest-dse"
+          selected_tests="${selected_tests}${matched_tests}"$'\n'
         done
+        test_name_regexp="$( sort -u <<< "${selected_tests%$'\n'}" )"
       fi
       _run_testlist "distributed" "testclasslist" "${test_name_regexp}" "" "$(_timeout_for 'test.distributed.timeout')" "${repeat_count}"
       ;;
     "jvm-dtest-dse")
-      # needs the HCD 1.2 dtest jar from test/bin/build-hcd12-dtest-jar.sh, the target fails without it;
+      # needs the HCD 1.2 dtest jar, built here with test/bin/build-hcd12-dtest-jar.sh when it is missing (with
+      # JAVA11_HOME, or the JDK in use, which must then be 11; HCD12_REMOTE names the git remote of hcd-1.2.3);
       # -t takes a simple class name (a file name pattern under dsecompat/, without .java), the target fails when
       # nothing matches; the target rebuilds the dtest jar, and with it the tests, whatever -Dno-build-test says
       [[ ${test_target} == *"-repeat" ]] && error 1 "Target ${target} does not support repeats."
       [[ -z "${chunk}" || "1/1" == "${chunk}" ]] || error 1 "Target ${target} does not support splits."
+      compgen -G "build/hcd12-dtest-jar/dtest-*.jar" > /dev/null || test/bin/build-hcd12-dtest-jar.sh || error 1 "Cannot build the HCD 1.2 dtest jar"
       ant test-jvm-dtest-dse ${ANT_TEST_OPTS} ${test_name_regexp:+"-Dtest.name=${test_name_regexp}"} || echo "failed ${target}"
       ;;
     "build_dtest_jars")

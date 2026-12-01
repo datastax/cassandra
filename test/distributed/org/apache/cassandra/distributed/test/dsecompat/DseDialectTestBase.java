@@ -21,6 +21,8 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.lang.reflect.Field;
 import java.net.InetSocketAddress;
+import java.net.MalformedURLException;
+import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -58,6 +60,8 @@ import org.apache.cassandra.distributed.api.NodeToolResult;
 import org.apache.cassandra.distributed.impl.AbstractCluster;
 import org.apache.cassandra.distributed.impl.InstanceConfig;
 import org.apache.cassandra.distributed.shared.AssertUtils;
+import org.apache.cassandra.distributed.shared.Versions;
+import org.apache.cassandra.distributed.shared.Versions.Version;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.distributed.upgrade.UpgradeTestBase;
 import org.apache.cassandra.dsecompat.DseFixtures;
@@ -87,13 +91,12 @@ import static org.apache.cassandra.utils.Clock.Global.currentTimeMillis;
  * {@code .build/run-tests.sh} keeps them out of the plain jvm-dtest split. They build a {@link TestCase} with
  * {@link #dse6TestCase(int)}: every node starts as HCD 1.2 at version 11, and the nodes selected for upgrade are
  * restarted as this software with {@code storage_compatibility_mode: DSE_6_8}. The HCD 1.2 dtest jar is built by
- * {@code test/bin/build-hcd12-dtest-jar.sh} into {@code build/} (the version {@link #HCD12_DTEST_JAR_VERSION}), and
- * the upgraded nodes run from the dtest jar of this build ({@code ant dtest-jar}, rebuilt by the
- * {@code test-jvm-dtest-dse} target; with {@code test-jvm-dtest-some} rebuild it by hand after every product change,
- * or the test runs stale code).
+ * {@code test/bin/build-hcd12-dtest-jar.sh} into {@code build/hcd12-dtest-jar/} (the version
+ * {@link #HCD12_DTEST_JAR_VERSION}), and the old nodes run that jar, not a 4.0 dtest jar of {@code build/}, where the
+ * upgrade tests find theirs. The upgraded nodes run from the dtest jar of this build ({@code ant dtest-jar}, rebuilt
+ * by the {@code test-jvm-dtest-dse} target; with {@code test-jvm-dtest-some} rebuild it by hand after every product
+ * change, or the test runs stale code).
  * Without the HCD 1.2 jar the tests are skipped; without the jar of this build they fail with "No … versions found".
- * The old nodes run the highest 4.0 dtest jar in {@code build/}: when an upstream 4.0 dtest jar (from the
- * {@code jvm-dtest-upgrade} flow) outranks the HCD 1.2 one, the instance initializer refuses to start it.
  * <p>
  * Where this software follows DSE rather than HCD 1.2 at version 11, HCD 1.2 is not an oracle and the tests must not
  * exercise the difference: GROUP BY reads (DSE writes its own DataLimits kind ordinals at 11, 2 and 3 for GROUP BY,
@@ -119,10 +122,10 @@ public abstract class DseDialectTestBase extends UpgradeTestBase
     /** The version of the HCD 1.2 dtest jar; must match {@code dse.compat.hcd12.dtest.jar.version} in build.xml. */
     public static final String HCD12_DTEST_JAR_VERSION = "4.0.11.0";
     /**
-     * Where the dtest API looks for the dtest jars: the default of its cassandra.test.dtest_jar_path, which no build
-     * target overrides. When it is overridden by hand, this check still looks in build/.
+     * Where test/bin/build-hcd12-dtest-jar.sh puts the HCD 1.2 dtest jar: a directory of its own, so that the upgrade
+     * tests, which take the highest 4.0 dtest jar of build/, never run it.
      */
-    private static final String DTEST_JAR_DIRECTORY = "build";
+    private static final String HCD12_DTEST_JAR_DIRECTORY = "build/hcd12-dtest-jar";
 
     private static final String HCD12_BATCH = "org.apache.cassandra.batchlog.Batch";
 
@@ -155,8 +158,13 @@ public abstract class DseDialectTestBase extends UpgradeTestBase
     @BeforeClass
     public static void assumeHcd12DtestJar()
     {
-        Path jar = Paths.get(DTEST_JAR_DIRECTORY, "dtest-" + HCD12_DTEST_JAR_VERSION + ".jar");
+        Path jar = hcd12DtestJar();
         Assume.assumeTrue(jar + " is missing: build it with test/bin/build-hcd12-dtest-jar.sh", Files.isRegularFile(jar));
+    }
+
+    private static Path hcd12DtestJar()
+    {
+        return Paths.get(HCD12_DTEST_JAR_DIRECTORY, "dtest-" + HCD12_DTEST_JAR_VERSION + ".jar");
     }
 
     /**
@@ -165,7 +173,16 @@ public abstract class DseDialectTestBase extends UpgradeTestBase
      */
     protected static TestCase dse6TestCase(int nodes)
     {
-        return new Dse6TestCase().nodes(nodes).singleUpgradeToCurrentFrom(v40);
+        Version hcd12;
+        try
+        {
+            hcd12 = new Version(HCD12_DTEST_JAR_VERSION, new URL[]{ hcd12DtestJar().toUri().toURL() });
+        }
+        catch (MalformedURLException e)
+        {
+            throw new RuntimeException(e);
+        }
+        return new Dse6TestCase().nodes(nodes).singleUpgrade(hcd12, Versions.find().getLatest(CURRENT));
     }
 
     /**
@@ -250,11 +267,12 @@ public abstract class DseDialectTestBase extends UpgradeTestBase
             });
         }
 
+        /** The upgraded nodes set the JVM-wide trie version property, which is restored once the cluster is closed. */
         @Override
         public void run() throws Throwable
         {
             INSTANCE_CLASS_LOADERS.clear();
-            try
+            try (WithProperties trieVersion = new WithProperties().clear(CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION))
             {
                 super.run();
             }
@@ -289,7 +307,7 @@ public abstract class DseDialectTestBase extends UpgradeTestBase
      * this software keeps its own gossip ordinals ({@link OwnGossipOrdinals}), the DSE 6 mode sets the trie version
      * itself. Any other
      * instance is refused: a 5.0 jar without the mode is a stale dtest jar of this version (from another branch), a
-     * 4.0 one comes from an upstream 4.0 dtest jar that outranks the HCD 1.2 one in {@code build/}.
+     * 4.0 one without HCD 1.2's marker was put into {@code build/hcd12-dtest-jar/} by hand.
      * <p>
      * Synchronized because the two properties are JVM-wide: HCD 1.2 instances started in parallel (a full cluster
      * restart) must not clear them while another one initialises its classes. The lock does not cover an instance of
@@ -312,9 +330,8 @@ public abstract class DseDialectTestBase extends UpgradeTestBase
                 throw new IllegalStateException("Instance " + node + " runs a 5.0 dtest jar without " + THIS_SOFTWARE_MARKER_CLASS +
                                                 ": build/ holds a stale dtest jar of this version, from another branch; run ant dtest-jar");
             if (!hasDeclaredField(messagingService, HCD12_MARKER_FIELD))
-                throw new IllegalStateException("build/ holds a 4.0 dtest jar that is not HCD 1.2 and outranks dtest-" + HCD12_DTEST_JAR_VERSION +
-                                                ".jar (instance " + node + " has no " + MESSAGING_SERVICE + '.' + HCD12_MARKER_FIELD +
-                                                "): remove the upstream 4.0 dtest jars from build/ before running the DSE 6 compatibility tests");
+                throw new IllegalStateException(hcd12DtestJar() + " is not an HCD 1.2 dtest jar (instance " + node + " has no " +
+                                                MESSAGING_SERVICE + '.' + HCD12_MARKER_FIELD + "): build it with test/bin/build-hcd12-dtest-jar.sh");
             // HCD 1.2's in-JVM instance re-serializes every message it receives for the message filters, even with none
             // installed, and for a batchlog write from a peer at 11 it does so without its 4.0 workaround for 'remote'
             // batches: a received batch holds encoded mutations, and Batch.Serializer.serialize and serializedSize assert

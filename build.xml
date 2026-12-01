@@ -2312,12 +2312,12 @@
   <property name="dse.compat.test.jvm.args" value="--add-opens java.base/java.util.concurrent.atomic=ALL-UNNAMED --add-opens java.base/java.util.concurrent=ALL-UNNAMED --add-opens java.base/java.util.concurrent.locks=ALL-UNNAMED ${dse.compat.security.manager.arg}"/>
   <!-- Must match DseDialectTestBase.HCD12_DTEST_JAR_VERSION (checked by _check-hcd12-dtest-jar). -->
   <property name="dse.compat.hcd12.dtest.jar.version" value="4.0.11.0"/>
-  <property name="dse.compat.hcd12.dtest.jar" value="${build.dir}/dtest-${dse.compat.hcd12.dtest.jar.version}.jar"/>
+  <property name="dse.compat.hcd12.dtest.jar" value="${build.dir}/hcd12-dtest-jar/dtest-${dse.compat.hcd12.dtest.jar.version}.jar"/>
   <property name="dse.compat.test.base" value="${test.distributed.src}/org/apache/cassandra/distributed/test/dsecompat/DseDialectTestBase.java"/>
 
   <!-- The DSE 6 compatibility dtests (test/distributed/.../dsecompat): HCD 1.2 nodes upgraded in place to this build.
-       They need the HCD 1.2 dtest jar from test/bin/build-hcd12-dtest-jar.sh (JDK 11) and no upstream 4.0 dtest jar in
-       build/. Run one class with -Dtest.name=<simple class name>; each class runs in its own JVM. -->
+       They need the HCD 1.2 dtest jar from test/bin/build-hcd12-dtest-jar.sh (JDK 11), in a directory of its own.
+       Run one class with -Dtest.name=<simple class name>; each class runs in its own JVM. -->
   <target name="_check-hcd12-dtest-jar">
     <fail message="${dse.compat.hcd12.dtest.jar} is missing: build it with test/bin/build-hcd12-dtest-jar.sh (needs a JDK 11)">
       <condition><not><available file="${dse.compat.hcd12.dtest.jar}"/></not></condition>

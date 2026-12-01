@@ -15,8 +15,9 @@
 # limitations under the License.
 #
 # Builds the in-JVM dtest jar of HCD 1.2 (branch hcd-1.2.3, Cassandra 4.0 line) and puts it into
-# build/ of this checkout, where the DSE 6 compatibility tests under
-# test/distributed/org/apache/cassandra/distributed/test/dsecompat/ find it (see DseDialectTestBase).
+# build/hcd12-dtest-jar/ of this checkout, where the DSE 6 compatibility tests under
+# test/distributed/org/apache/cassandra/distributed/test/dsecompat/ find it (see DseDialectTestBase). It is not put
+# into build/, where the upgrade tests would take it for their 4.0 jar.
 #
 #   test/bin/build-hcd12-dtest-jar.sh [<ref>]
 #
@@ -24,9 +25,9 @@
 # form <remote>/<branch> (the remote of HCD12_REMOTE) builds the current tip of that branch instead (it is always
 # fetched), any other ref (a commit, a tag) is fetched from that remote when it is not available locally; a warning
 # is printed when a fetch fails. A build starts from `ant realclean`, unless the worktree already built the same
-# commit, whose jar is then reused; build/hcd12-dtest-jar.source records the ref and the commit the jar was built
-# from. The jar must carry the version of the build.xml property dse.compat.hcd12.dtest.jar.version. `ant realclean`
-# in this checkout deletes the jar from build/: run the script again, which then copies the jar it already built.
+# commit, whose jar is then reused; build/hcd12-dtest-jar/hcd12-dtest-jar.source records the ref and the commit the
+# jar was built from. The jar must carry the version of the build.xml property dse.compat.hcd12.dtest.jar.version.
+# `ant realclean` in this checkout deletes build/: run the script again, which then copies the jar it already built.
 #
 # Environment:
 #   JAVA11_HOME     the JDK 11 to build with; without it, JAVA_HOME if set, else the java on the PATH, must be a JDK 11
@@ -125,13 +126,14 @@ if [ "$NAME" != "dtest-$EXPECTED_VERSION.jar" ]; then
   echo "$REF built $NAME, but build.xml expects dtest-$EXPECTED_VERSION.jar (dse.compat.hcd12.dtest.jar.version)" >&2
   exit 1
 fi
-mkdir -p "$ROOT/build"
+DEST=$ROOT/build/hcd12-dtest-jar
+mkdir -p "$DEST"
 
 # The HCD 1.2 dtest jar merges a signed dependency (META-INF/ECLIPSE_.SF/.RSA); the JDK then refuses every class
 # in the jar ("Invalid signature file digest"). Drop the signature files from a copy, as this build's own dtest jar
 # target does, and move the copy into place only once it is complete. (zip -d edits the archive in place: extracting
 # it is not an option on a case-insensitive file system, where META-INF/LICENSE clashes with META-INF/license/.)
-TMP=$ROOT/build/hcd12-dtest-jar.tmp
+TMP=$DEST/hcd12-dtest-jar.tmp
 trap 'rm -f "$TMP"' EXIT
 cp "$JAR" "$TMP"
 status=0
@@ -141,6 +143,6 @@ if [ "$status" -ne 0 ] && [ "$status" -ne 12 ]; then
   echo "zip -d failed with status $status" >&2
   exit 1
 fi
-mv -f "$TMP" "$ROOT/build/$NAME"
-printf 'ref=%s\ncommit=%s\njar=%s\n' "$REF" "$COMMIT" "$NAME" > "$ROOT/build/hcd12-dtest-jar.source"
-echo "==> $NAME (from $COMMIT) written to $ROOT/build/"
+mv -f "$TMP" "$DEST/$NAME"
+printf 'ref=%s\ncommit=%s\njar=%s\n' "$REF" "$COMMIT" "$NAME" > "$DEST/hcd12-dtest-jar.source"
+echo "==> $NAME (from $COMMIT) written to $DEST/"
