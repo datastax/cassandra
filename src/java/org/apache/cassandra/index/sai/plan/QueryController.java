@@ -30,6 +30,7 @@ import java.util.Map;
 import java.util.NavigableSet;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.function.IntUnaryOperator;
 import java.util.stream.Collectors;
 
 import javax.annotation.Nullable;
@@ -118,6 +119,9 @@ public class QueryController implements Plan.Executor, Plan.CostEstimator
     public static final String INDEX_VERSION_DOES_NOT_SUPPORT_BM25 = "%s does not support BM25 scoring until it is rebuilt";
     private static final Logger logger = LoggerFactory.getLogger(QueryController.class);
 
+    /** How often the query timeout is checked while materializing the keys to sort. Must be a power of two. */
+    private static final int KEYS_PER_CHECKPOINT = 1024;
+
     private final ColumnFamilyStore cfs;
     private final ReadCommand command;
     private final Orderer orderer;
@@ -145,6 +149,13 @@ public class QueryController implements Plan.Executor, Plan.CostEstimator
      * filters representing the filtering effect of BM25, as done by {@link #intersectWhereClauseWithBM25Terms}.
      */
     private Plan.KeysIteration whereKeysPlan;
+
+    /**
+     * The plan built by {@link #buildPlan()} before and after optimization. The optimized plan is updated if a
+     * filter-then-sort switches to sort-then-filter as it is executed.
+     */
+    private Plan.RowsIteration originalPlan;
+    private Plan.RowsIteration optimizedPlan;
 
     /**
      * Holds the primary key iterators for indexed expressions in the query (i.e. leaves of the expression tree).
@@ -422,6 +433,8 @@ public class QueryController implements Plan.Executor, Plan.CostEstimator
         // (The optimizer replaces any KeysSort back to a ScoredIndexScan for non-selective WHERE clauses.)
         plan = applyHybridSortOrderOverrideToRows(plan);
         queryContext.recordQueryPlan(origPlan, plan);
+        originalPlan = origPlan;
+        optimizedPlan = plan;
         updateIndexMetricsQueriesCount(plan);
 
         if (logger.isTraceEnabled())
@@ -446,6 +459,15 @@ public class QueryController implements Plan.Executor, Plan.CostEstimator
                           origIndexScans.size());
         }
         return plan;
+    }
+
+    /**
+     * Returns the plan built by {@link #buildPlan()}, with the filter-then-sort replaced by an ordered scan if the
+     * query has switched to sort-then-filter.
+     */
+    Plan optimizedPlan()
+    {
+        return optimizedPlan;
     }
 
     private Plan.KeysIteration buildKeysIterationPlan()
@@ -745,37 +767,59 @@ public class QueryController implements Plan.Executor, Plan.CostEstimator
 
     /**
      * Use the configured {@link Orderer} to sort the rows from the given source iterator.
+     * If the source has more than {@link CassandraRelevantProperties#SAI_MAX_FILTER_THEN_SORT_KEYS} keys, run the
+     * ordered scan of the ordering index instead. The cap applies to ANN, and to the other orderers only when the
+     * query covers the whole ring, because their ordered scans read the whole index whatever the key range.
+     * @param orderingRestriction the predicate of the source on the ordering column, applied by the ordered scan of
+     * the ordering index if there are too many keys to sort
+     * @param sortThenFilterSoftLimit gives the soft limit of the ordered scan from the number of keys known to match,
+     * if there are too many keys to sort
      */
-    public CloseableIterator<PrimaryKeyWithSortKey> getTopKRows(KeyRangeIterator source, int softLimit)
+    public CloseableIterator<PrimaryKeyWithSortKey> getTopKRows(KeyRangeIterator source,
+                                                                int softLimit,
+                                                                @Nullable Expression orderingRestriction,
+                                                                IntUnaryOperator sortThenFilterSoftLimit)
     {
+        int maxKeys;
+        List<PrimaryKey> primaryKeys;
         try
         {
-            var primaryKeys = materializeKeys(source);
-            if (primaryKeys.isEmpty())
+            maxKeys = orderer.isANN() || (ranges.size() == 1 && RangeUtil.coversFullRing(mergeRange))
+                      ? CassandraRelevantProperties.SAI_MAX_FILTER_THEN_SORT_KEYS.getInt()
+                      : 0;
+            primaryKeys = materializeKeys(source, maxKeys);
+            if (primaryKeys != null && !primaryKeys.isEmpty())
             {
-                FileUtils.closeQuietly(source);
-                return CloseableIterator.emptyIterator();
+                var result = getTopKRows(primaryKeys, softLimit);
+                // We cannot close the source iterator eagerly because it produces partially loaded PrimaryKeys
+                // that might not be needed until a deeper search into the ordering index, which happens after
+                // we exit this block.
+                return CloseableIterator.withOnClose(result, source);
             }
-            var result = getTopKRows(primaryKeys, softLimit);
-            // We cannot close the source iterator eagerly because it produces partially loaded PrimaryKeys
-            // that might not be needed until a deeper search into the ordering index, which happens after
-            // we exit this block.
-            return CloseableIterator.withOnClose(result, source);
         }
         catch (Throwable t)
         {
             FileUtils.closeQuietly(source);
             throw t;
         }
+
+        // Closed outside the try, so that a failing switch doesn't close the source again.
+        FileUtils.closeQuietly(source);
+        return primaryKeys == null
+               ? switchToSortThenFilter(maxKeys, orderingRestriction, sortThenFilterSoftLimit.applyAsInt(maxKeys))
+               : CloseableIterator.emptyIterator();
     }
 
     /**
      * Materialize the keys from the given source iterator. If there is a meaningful {@link #mergeRange}, the keys
      * are filtered to only include those within the range. Note: does not close the source iterator.
      * @param source The source iterator to materialize keys from.
-     * @return The list of materialized keys within the {@link #mergeRange}.
+     * @param maxKeys The maximum number of keys to materialize, or zero or less for no maximum.
+     * @return The list of materialized keys within the {@link #mergeRange}, or null if there are more than
+     * {@code maxKeys} of them.
      */
-    private List<PrimaryKey> materializeKeys(KeyRangeIterator source)
+    @Nullable
+    private List<PrimaryKey> materializeKeys(KeyRangeIterator source, int maxKeys)
     {
         // Skip to the first key (which is really just a token) in the range if it is not the minimum token
         if (!mergeRange.left.isMinimum())
@@ -792,9 +836,27 @@ public class QueryController implements Plan.Executor, Plan.CostEstimator
             var next = source.next();
             if (hasLimitingMaxToken && next.compareTo(maxToken) > 0)
                 break;
+            if (maxKeys > 0 && primaryKeys.size() >= maxKeys)
+                return null;
             primaryKeys.add(next);
+            if ((primaryKeys.size() & (KEYS_PER_CHECKPOINT - 1)) == 0)
+                queryContext.checkpoint();
         }
         return primaryKeys;
+    }
+
+    /**
+     * Run the ordered scan of the ordering index instead of sorting the keys produced by the WHERE clause, when
+     * these are too many to be kept in memory, even if the query sets {@code hybrid_sort_order: filter_then_sort}.
+     * The rows are post-filtered with the whole WHERE clause in either case.
+     */
+    private CloseableIterator<PrimaryKeyWithSortKey> switchToSortThenFilter(int maxKeys, @Nullable Expression orderingRestriction, int softLimit)
+    {
+        Tracing.logAndTrace(logger, "SAI predicates produced more than {} keys, switching to sort-then-filter", maxKeys);
+        Plan.KeysSort keysSort = optimizedPlan.firstNodeOfType(Plan.KeysSort.class);
+        optimizedPlan = (Plan.RowsIteration) optimizedPlan.replaceNode(keysSort.id, keysSort.sortThenFilterScan());
+        queryContext.recordQueryPlan(originalPlan, optimizedPlan);
+        return getTopKRows(orderingRestriction, softLimit);
     }
 
     private CloseableIterator<PrimaryKeyWithSortKey> getTopKRows(List<PrimaryKey> sourceKeys, int softLimit)

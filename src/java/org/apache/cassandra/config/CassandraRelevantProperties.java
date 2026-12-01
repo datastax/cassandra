@@ -876,6 +876,18 @@ public enum CassandraRelevantProperties
     SAI_LATEST_VERSION("cassandra.sai.latest_version", "dc"),
 
     SAI_MAX_ANALYZED_SIZE("cassandra.sai.max_analyzed_size_kb", "8"),
+    /**
+     * The maximum number of primary keys that the WHERE clause of an ORDER BY query executed as filter-then-sort may
+     * collect on a replica, also when the query sets {@code hybrid_sort_order: filter_then_sort}. A query that matches
+     * more keys runs the ordered scan of the ordering index with post-filtering instead. The cap applies to ANN in any
+     * key range, and to the other orderers only when the query covers the whole ring. Below the cap, a query holds a
+     * sort entry with the ordering value for each key and each overlapping SSTable or memtable index. The BM25
+     * ordered scan keeps every document that contains the query terms. Results can differ across the cap for ANN,
+     * which uses a filtered or brute-force search below it and a post-filtered graph search above it, and for BM25 on
+     * indexes written before ED, whose average document length is taken over different documents. Zero or a negative
+     * value removes the cap.
+     */
+    SAI_MAX_FILTER_THEN_SORT_KEYS("cassandra.sai.max_filter_then_sort_keys", "100000"),
     SAI_MAX_FROZEN_TERM_SIZE("cassandra.sai.max_frozen_term_size_kb", "8"),
     SAI_MAX_STRING_TERM_SIZE("cassandra.sai.max_string_term_size_kb", "8"),
     SAI_MAX_VECTOR_TERM_SIZE("cassandra.sai.max_vector_term_size_kb", "16"),
@@ -984,16 +996,6 @@ public enum CassandraRelevantProperties
     // file sizes to store the empty nodes.
     SAI_VECTOR_ORDINAL_HOLE_DENSITY_LIMIT("cassandra.sai.vector.ordinal_hole_density_limit", "0.01"),
 
-    /**
-     * The maximum number of primary keys that a WHERE clause may materialize before the query planner switches
-     * from a search-then-sort execution strategy to an order-by-then-filter strategy. Increasing this limit allows
-     * more primary keys to be buffered in memory, enabling either (a) brute-force sorting or (b) graph traversal
-     * with a restrictive filter that admits only nodes whose primary keys matched the WHERE clause.
-     *
-     * Note also that the SAI_INTERSECTION_CLAUSE_LIMIT is applied to the WHERE clause before using a search to
-     * build a potential result set for search-then-sort query execution.
-     */
-    SAI_VECTOR_SEARCH_MAX_MATERIALIZE_KEYS("cassandra.sai.vector_search.max_materialized_keys", "16000"),
     /** Controls the maximum top-k limit for vector search */
     SAI_VECTOR_SEARCH_MAX_TOP_K("cassandra.sai.vector_search.max_top_k", "1000"),
     SAI_VECTOR_USE_PRUNING_DEFAULT("cassandra.sai.jvector.use_pruning_default", "false"),

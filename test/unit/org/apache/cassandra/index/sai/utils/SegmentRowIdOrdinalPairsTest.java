@@ -24,6 +24,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.Test;
 
+import org.apache.cassandra.index.sai.QueryContext;
+
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertThrows;
@@ -157,7 +159,7 @@ public class SegmentRowIdOrdinalPairsTest
         // Create a simple score function that returns the ordinal value divided by 10 as the score
         ScoreFunction.ExactScoreFunction scoreFunction = ordinal -> ordinal / 10.0f;
 
-        NodeQueue.NodeScoreIterator iterator = pairs.mapToSegmentRowIdScoreIterator(scoreFunction);
+        NodeQueue.NodeScoreIterator iterator = pairs.mapToSegmentRowIdScoreIterator(scoreFunction, new QueryContext());
 
         // Test first pair
         assertTrue(iterator.hasNext());
@@ -189,7 +191,7 @@ public class SegmentRowIdOrdinalPairsTest
         // Create a simple score function that returns the ordinal value divided by 10 as the score
         ScoreFunction.ExactScoreFunction scoreFunction = ordinal -> ordinal / 10.0f;
 
-        NodeQueue.NodeScoreIterator iterator = pairs.mapToIndexScoreIterator(scoreFunction);
+        NodeQueue.NodeScoreIterator iterator = pairs.mapToIndexScoreIterator(scoreFunction, new QueryContext());
 
         // Test first pair
         assertTrue(iterator.hasNext());
@@ -216,10 +218,10 @@ public class SegmentRowIdOrdinalPairsTest
         SegmentRowIdOrdinalPairs pairs = new SegmentRowIdOrdinalPairs(0);
         ScoreFunction.ExactScoreFunction scoreFunction = ordinal -> ordinal / 10.0f;
 
-        NodeQueue.NodeScoreIterator segmentRowIdIterator = pairs.mapToSegmentRowIdScoreIterator(scoreFunction);
+        NodeQueue.NodeScoreIterator segmentRowIdIterator = pairs.mapToSegmentRowIdScoreIterator(scoreFunction, new QueryContext());
         assertFalse(segmentRowIdIterator.hasNext());
 
-        NodeQueue.NodeScoreIterator indexIterator = pairs.mapToIndexScoreIterator(scoreFunction);
+        NodeQueue.NodeScoreIterator indexIterator = pairs.mapToIndexScoreIterator(scoreFunction, new QueryContext());
         assertFalse(indexIterator.hasNext());
     }
 }

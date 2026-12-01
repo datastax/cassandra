@@ -160,6 +160,7 @@ public class StorageAttachedIndexSearcher implements Index.Searcher
                 plan = controller.buildPlan();
 
                 Iterator<? extends PrimaryKey> keysIterator = controller.buildIterator(plan);
+                plan = controller.optimizedPlan();
 
                 // Can't check for `command.isTopK()` because the planner could optimize sorting out
                 UnfilteredPartitionIterator result;
@@ -729,6 +730,8 @@ public class StorageAttachedIndexSearcher implements Index.Searcher
                 var key = scoredPrimaryKeyIterator.next();
                 if (isInRange(key.partitionKey()) && controller.selects(key))
                     return key;
+                // Skipped keys aren't read, so nothing else checks the timeout.
+                queryContext.checkpoint();
             }
             return null;
         }

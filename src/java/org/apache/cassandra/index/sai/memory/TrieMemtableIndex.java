@@ -59,6 +59,7 @@ import org.apache.cassandra.index.sai.utils.PrimaryKey;
 import org.apache.cassandra.index.sai.utils.PrimaryKeyWithByteComparable;
 import org.apache.cassandra.index.sai.utils.PrimaryKeyWithSortKey;
 import org.apache.cassandra.index.sai.utils.TypeUtil;
+import org.apache.cassandra.io.util.FileUtils;
 import org.apache.cassandra.sensors.Context;
 import org.apache.cassandra.sensors.RequestSensors;
 import org.apache.cassandra.sensors.RequestTracker;
@@ -359,8 +360,16 @@ public class TrieMemtableIndex extends AbstractMemtableIndex
                 termIterators.add(iterator);
             }
             KeyRangeIterator intersectedIterator = KeyRangeIntersectionIterator.builder(termIterators).build();
-
-            return List.of(orderByBM25(Streams.stream(intersectedIterator), orderer));
+            try
+            {
+                var scores = orderByBM25(queryContext, Streams.stream(intersectedIterator), orderer);
+                return List.of(CloseableIterator.withOnClose(scores, intersectedIterator));
+            }
+            catch (Throwable t)
+            {
+                FileUtils.closeQuietly(intersectedIterator);
+                throw t;
+            }
         }
         else
         {
@@ -432,13 +441,14 @@ public class TrieMemtableIndex extends AbstractMemtableIndex
             return CloseableIterator.emptyIterator();
 
         if (orderer.isBM25())
-            return orderByBM25(keys.stream(), orderer);
+            return orderByBM25(queryContext, keys.stream(), orderer);
         else
             return SortingIterator.createCloseable(
                 orderer.getComparator(),
                 keys,
                 key ->
                 {
+                    queryContext.checkpoint();
                     var cell = getCellForKey(key);
                     if (cell == null)
                         return null;
@@ -452,16 +462,21 @@ public class TrieMemtableIndex extends AbstractMemtableIndex
             );
     }
 
-    private CloseableIterator<PrimaryKeyWithSortKey> orderByBM25(Stream<PrimaryKey> stream, Orderer orderer)
+    private CloseableIterator<PrimaryKeyWithSortKey> orderByBM25(QueryContext queryContext, Stream<PrimaryKey> stream, Orderer orderer)
     {
         assert orderer.isBM25();
         List<ByteBuffer> queryTerms = orderer.getQueryTerms();
         AbstractAnalyzer analyzer = indexContext.getAnalyzerFactory().create();
         Iterator<BM25Utils.DocTF> it = stream
-                                       .map(pk -> BM25Utils.EagerDocTF.createFromDocument(pk, getCellForKey(pk), analyzer, queryTerms))
+                                       .map(pk ->
+                                       {
+                                           queryContext.checkpoint();
+                                           return BM25Utils.EagerDocTF.createFromDocument(pk, getCellForKey(pk), analyzer, queryTerms);
+                                       })
                                        .filter(Objects::nonNull)
                                        .iterator();
-        return BM25Utils.computeScores(CloseableIterator.wrap(it),
+        return BM25Utils.computeScores(queryContext,
+                                       CloseableIterator.wrap(it),
                                        queryTerms,
                                        orderer.bm25stats,
                                        indexContext,
