@@ -85,10 +85,10 @@ public interface QueryEventListener
         PostingListEventListener postingListEventListener();
 
         /**
-         * When a lazy merge posting list queue capacity changes (0 -> initCapacity on allocation,
-         * oldCapacity -> newCapacity on resize, and capacity -> 0 on deallocation).
+         * When the merge of the posting lists of the terms of a range, prefix or pattern search in a segment closes,
+         * with the number of posting lists that it opened.
          */
-        default void onPostingListMergeQueueCapacityChange(int oldCapacity, int newCapacity) { }
+        default void onPostingListsMerged(int postingListsOpened) { }
     }
 
     /**
@@ -105,16 +105,6 @@ public interface QueryEventListener
          * When a posting is successfully read from disk and decoded.
          */
         void postingDecoded(long postingsDecoded);
-
-        /**
-         * When an individual posting list is opened.
-         */
-        default void onPostingListOpen() { }
-
-        /**
-         * When an individual posting list is closed.
-         */
-        default void onPostingListClose() { }
 
         PostingListEventListener NO_OP = new PostingListEventListener()
         {

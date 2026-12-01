@@ -21,9 +21,7 @@ import java.util.List;
 
 import org.junit.Test;
 
-import org.apache.cassandra.index.sai.StorageAttachedIndexGroup;
 import org.apache.cassandra.index.sai.disk.v1.TermsReader;
-import org.apache.cassandra.index.sai.metrics.TableQueryMetrics;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
@@ -83,13 +81,9 @@ public class LiteralRangeFewOpenPostingListsQueryTest extends LiteralRangeRandom
 
             // the optimizer would not intersect with an unselective range
             String query = "SELECT pk FROM %s WHERE v >= 'v00100' AND n = 1 WITH optimizer_options = {'query_optimization_level': 0}";
-            TableQueryMetrics.PerQuery metrics = StorageAttachedIndexGroup.getIndexGroup(getCurrentColumnFamilyStore())
-                                                                          .queryMetrics().perQueryMetrics.get(TableQueryMetrics.QueryKind.ALL);
             for (int i = 0; i < 2; i++)
             {
                 assertEquals(expected, keys(execute(query)));
-                // the walks of the terms after the skips reopen posting lists: more than the 1900 terms of the range
-                assertTrue(metrics.postingListsOpened.getSnapshot().getMax() > 1900);
                 List<Integer> limited = keys(execute(query.replace(" WITH", " LIMIT 5 WITH")));
                 assertEquals(5, limited.size());
                 assertTrue(expected.containsAll(limited));

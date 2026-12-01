@@ -133,6 +133,7 @@ public class QueryTracingTest extends SAITester
                               "trieSegmentsHit: 0",
                               "triePostingsSkips: 0",
                               "triePostingsDecodes: 0",
+                              "triePostingListsOpened: 0",
                               "bkdSegmentsHit: 1",
                               "bkdPostingListsHit: 1",
                               "bkdPostingsSkips: 0",
@@ -149,7 +150,18 @@ public class QueryTracingTest extends SAITester
                               "rowsReturned: 1",
                               "trieSegmentsHit: 1",
                               "triePostingsDecodes: 1",
+                              "triePostingListsOpened: 0",
                               "bkdSegmentsHit: 0");
+
+        execute("INSERT INTO %s(k, a, b) VALUES (2, 2, 'hello')");
+        execute("INSERT INTO %s(k, a, b) VALUES (3, 3, 'again')");
+        flush();
+
+        assertTraceHasMetrics("SELECT * FROM %s WHERE b >= 'a'",
+                              "keysFetched: 4",
+                              "rowsReturned: 4",
+                              "trieSegmentsHit: 2",
+                              "triePostingListsOpened: 4");
     }
 
     private void assertTraceHasMetrics(String query, String... expected)

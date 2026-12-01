@@ -208,6 +208,9 @@ The index query metrics are:
 * `trieSegmentsHit`: Number of trie (literal or primary key) segments visited by the query.
 * `triePostingsSkips`: Number of times the query has jumped to the position of a row ID within a trie (literal) posting list.
 * `triePostingsDecodes`: Number of times the query has advanced into a trie (literal) posting list.
+* `triePostingListsOpened`: Number of trie (literal) posting lists opened by the range, prefix and pattern searches of the query,
+  lists opened again included. Each search adds its count when it closes, so a query that timed out or was aborted can leave
+  out the searches still open.
 * `bkdSegmentsHit`: Number of BKD (numeric) segments visited by the query.
 * `bkdPostingListsHit`: Number of BKD (numeric) merged posting lists visited by the query.
 * `bkdPostingsSkips`: Number of times the query has jumped to the position of a row ID within a BKD (numeric) posting list.
@@ -234,6 +237,7 @@ Here is an example:
     trieSegmentsHit: 2
     triePostingsSkips: 0
     triePostingsDecodes: 2
+    triePostingListsOpened: 0
     bkdPostingListsHit: 6
     bkdSegmentsHit: 6
     bkdPostingsSkips: 0
