@@ -48,6 +48,7 @@ import org.apache.cassandra.index.sai.disk.format.IndexComponentType;
 import org.apache.cassandra.index.sai.disk.format.IndexComponents;
 import org.apache.cassandra.index.sai.disk.format.IndexDescriptor;
 import org.apache.cassandra.index.sai.disk.format.Version;
+import org.apache.cassandra.index.sai.disk.v1.postings.LazyMergePostingList;
 import org.apache.cassandra.index.sai.disk.v1.trie.InvertedIndexWriter;
 import org.apache.cassandra.index.sai.memory.RowMapping;
 import org.apache.cassandra.index.sai.metrics.QueryEventListener;
@@ -239,17 +240,17 @@ public class TermsReaderTest extends SaiRandomizedTest
         }
     }
 
-    /**
-     * Literal range queries and range term scans, in both orders, over the raw term bytes, with every combination of
-     * inclusive, exclusive and missing bounds, the bounds being either indexed terms or not, and the terms and bounds
-     * having bytes at or above 0x80.
-     */
     @After
     public void restoreMaxLazyPostingLists()
     {
         TermsReader.setMaxLazyPostingLists(maxLazyPostingLists);
     }
 
+    /**
+     * Literal range queries and range term scans, in both orders, over the raw term bytes, with every combination of
+     * inclusive, exclusive and missing bounds, the bounds being either indexed terms or not, and the terms and bounds
+     * having bytes at or above 0x80.
+     */
     @Test
     public void testRangeMatch() throws IOException
     {
@@ -292,8 +293,8 @@ public class TermsReaderTest extends SaiRandomizedTest
         {
             for (int i = 0; i < 200; i++)
             {
-                // The range queries open a limited number of posting lists, and walk the terms again when the
-                // row ids go past the open ones: here the ranges have up to 50 terms.
+                // The range queries open a limited number of posting lists, and reopen the other lists when the
+                // reads go past the open ones: here the ranges have up to 50 terms.
                 TermsReader.setMaxLazyPostingLists(new int[]{ 1, 2, 5, 20, 8192 }[randomIntBetween(0, 4)]);
 
                 // The scans require ordered bounds. Equal bounds are covered: unless both are inclusive the range is
@@ -336,12 +337,13 @@ public class TermsReaderTest extends SaiRandomizedTest
                     expression.add(upperInclusive ? Operator.LTE : Operator.LT, ByteBuffer.wrap(upper));
                 assertTrue(expression.isLiteralTermRange());
 
-                // as InvertedIndexSearcher searches the range
+                // as InvertedIndexSearcher searches the range, over the row ids of the segment, below 2000
+                LazyMergePostingList.Rows rows = rows(0, 1999);
                 ByteComparable start = expression.getLiteralRangeScanStart(version);
                 ByteComparable end = expression.getEncodedUpperBoundByteComparable(version);
                 QueryEventListener.TrieIndexEventListener listener = (QueryEventListener.TrieIndexEventListener) NO_OP_TRIE_LISTENER;
                 Set<Integer> actualRows = new TreeSet<>();
-                try (PostingList postings = reader.rangeMatch(start, end, upperInclusive, listener, new QueryContext()))
+                try (PostingList postings = reader.rangeMatch(start, end, upperInclusive, listener, new QueryContext(), rows))
                 {
                     assertTrue(range, postings.size() >= expectedRows.size());
                     for (long rowId = postings.nextPosting(); rowId != PostingList.END_OF_STREAM; rowId = postings.nextPosting())
@@ -351,7 +353,7 @@ public class TermsReaderTest extends SaiRandomizedTest
 
                 // the same with skips, which can land before, on and after the last row id of the open posting lists
                 TreeSet<Integer> sortedRows = new TreeSet<>(expectedRows);
-                try (PostingList postings = reader.rangeMatch(start, end, upperInclusive, listener, new QueryContext()))
+                try (PostingList postings = reader.rangeMatch(start, end, upperInclusive, listener, new QueryContext(), rows))
                 {
                     int last = -1;
                     while (last != PostingList.END_OF_STREAM)
@@ -455,6 +457,31 @@ public class TermsReaderTest extends SaiRandomizedTest
                 docLengths.put(cursor.value, 1);
         }
         return docLengths;
+    }
+
+    /** @return the rows from {@code firstRow} to {@code lastRow} of a segment whose last row is {@code lastRow} */
+    static LazyMergePostingList.Rows rows(int firstRow, int lastRow)
+    {
+        return new LazyMergePostingList.Rows()
+        {
+            @Override
+            public int firstRow()
+            {
+                return firstRow;
+            }
+
+            @Override
+            public int lastRow()
+            {
+                return lastRow;
+            }
+
+            @Override
+            public int lastSegmentRow()
+            {
+                return lastRow;
+            }
+        };
     }
 
     private List<InvertedIndexBuilder.TermsEnum> buildTermsEnum(Version version, int terms, int postings)

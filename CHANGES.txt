@@ -1,4 +1,6 @@
 5.0.9
+ * Merge the posting lists of SAI range, prefix and pattern searches in one walk of their terms, and record their
+   merge metrics only for merges (CNDB-20781)
  * Fix SAI searches: leaked postings inputs of range, prefix and pattern searches, queries with empty bounds on
    non-literal indexes, DESC inet, varint and decimal clustering columns, true booleans other than 0x01 and zero-byte
    values of DESC clustering columns (CNDB-20803)
