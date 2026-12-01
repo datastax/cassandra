@@ -32,6 +32,7 @@ import org.apache.cassandra.cql3.statements.schema.IndexTarget;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.index.sai.StorageAttachedIndex;
+import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.IndexMetadata;
 import org.apache.cassandra.schema.KeyspaceMetadata;
 import org.apache.cassandra.schema.Schema;
@@ -149,34 +150,42 @@ public class Dse6IndexClassesTest extends CQLTester
     }
 
     @Test
-    public void ignorePropertyWithoutTheModeIsUnchanged() throws Throwable
+    public void ignorePropertyIsUnchangedInEveryMode() throws Throwable
     {
-        createTable("CREATE TABLE %s (a int, b int, c int, PRIMARY KEY (a, b))");
-        ColumnFamilyStore cfs = getCurrentColumnFamilyStore();
-        IndexMetadata foreign = IndexMetadata.fromSchemaMetadata("foreign_index",
-                                                                 IndexMetadata.Kind.CUSTOM,
-                                                                 Map.of(IndexTarget.CUSTOM_INDEX_OPTION_NAME, FOREIGN_INDEX,
-                                                                        IndexTarget.TARGET_OPTION_NAME, "c"));
+        String managerMessage = "Cannot find index type " + FOREIGN_INDEX + ", but '" +
+                                CassandraRelevantProperties.INDEX_UNKNOWN_IGNORE.getKey() +
+                                "' is true so creating noop index foreign_index";
         String message = ignorePropertyMessage("foreign_index", "c");
-
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
-        try (WithProperties properties = new WithProperties().set(CassandraRelevantProperties.INDEX_UNKNOWN_IGNORE, true))
+        for (InternodeCompatibilityMode mode : new InternodeCompatibilityMode[]{ InternodeCompatibilityMode.NONE,
+                                                                                 InternodeCompatibilityMode.DSE_6 })
         {
-            withLogAppender(SecondaryIndexManager.class, managerLog -> withLogAppender(NoopIndex.class, noopLog -> {
-                cfs.indexManager.addIndex(foreign, true);
-                // the ERROR of the manager and the one of the no-op index, with the texts they always had
-                assertThat(managerLog.list).noneMatch(e -> e.getFormattedMessage().contains("DSE_6"));
-                assertThat(managerLog.list).anyMatch(e -> e.getLevel() == Level.ERROR &&
-                                                          e.getFormattedMessage().equals("Cannot find index type " + FOREIGN_INDEX + ", but '" +
-                                                                                         CassandraRelevantProperties.INDEX_UNKNOWN_IGNORE.getKey() +
-                                                                                         "' is true so creating noop index foreign_index"));
-                assertThat(noopLog.list).hasSize(1);
-                assertThat(noopLog.list.get(0).getLevel()).isEqualTo(Level.ERROR);
-                assertThat(noopLog.list.get(0).getFormattedMessage()).isEqualTo(message);
-            }));
-            Index noop = cfs.indexManager.getIndexByName("foreign_index");
-            assertThat(((NoopIndex) noop).getUnsupportedMessage()).isEqualTo(message);
-            assertThat(noop.dependsOn(currentTableMetadata().getColumn(ColumnIdentifier.getInterned("c", false)))).isTrue();
+            createTable("CREATE TABLE %s (a int, b int, c int, PRIMARY KEY (a, b))");
+            ColumnFamilyStore cfs = getCurrentColumnFamilyStore();
+            Map<String, String> options = Map.of(IndexTarget.CUSTOM_INDEX_OPTION_NAME, FOREIGN_INDEX,
+                                                 IndexTarget.TARGET_OPTION_NAME, "c");
+            IndexMetadata foreign = IndexMetadata.fromSchemaMetadata("foreign_index", IndexMetadata.Kind.CUSTOM,
+                                                                     options);
+
+            DatabaseDescriptor.setInternodeCompatibilityMode(mode);
+            try (WithProperties properties = new WithProperties().set(CassandraRelevantProperties.INDEX_UNKNOWN_IGNORE,
+                                                                      true))
+            {
+                withLogAppender(SecondaryIndexManager.class, managerLog -> withLogAppender(NoopIndex.class, noopLog -> {
+                    cfs.indexManager.addIndex(foreign, true);
+                    // the ERROR of the manager and the one of the no-op index, with the texts they always had
+                    assertThat(managerLog.list).as(mode.toString())
+                                               .noneMatch(e -> e.getFormattedMessage().contains("DSE_6"))
+                                               .anyMatch(e -> e.getLevel() == Level.ERROR &&
+                                                              e.getFormattedMessage().equals(managerMessage));
+                    assertThat(noopLog.list).as(mode.toString()).hasSize(1);
+                    assertThat(noopLog.list.get(0).getLevel()).as(mode.toString()).isEqualTo(Level.ERROR);
+                    assertThat(noopLog.list.get(0).getFormattedMessage()).as(mode.toString()).isEqualTo(message);
+                }));
+                Index noop = cfs.indexManager.getIndexByName("foreign_index");
+                assertThat(((NoopIndex) noop).getUnsupportedMessage()).as(mode.toString()).isEqualTo(message);
+                ColumnMetadata c = currentTableMetadata().getColumn(ColumnIdentifier.getInterned("c", false));
+                assertThat(noop.dependsOn(c)).as(mode.toString()).isTrue();
+            }
         }
     }
 
