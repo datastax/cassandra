@@ -130,18 +130,18 @@ DSE 6 patches. Its briefs say so where it applies.
 
 | Patch | Pull request | Group | Tier | Without DSE | What decides the tier |
 |---|---|---|---|---|---|
-| P06 | [#2741](https://github.com/datastax/cassandra/pull/2741) | [F](group-F.md) | 1 | yes | Parsing of every `system_auth.role_permissions` row in every mode; schema validation and loading of index classes |
+| P06 | [#2741](https://github.com/datastax/cassandra/pull/2741), changes requested, answered in [#2855](https://github.com/datastax/cassandra/pull/2855) | [F](group-F.md) | 1 | yes | Parsing of every `system_auth.role_permissions` row in every mode; a background fill of the reverse permissions index after the first start without the mode; loading of index classes and `CREATE INDEX` in every mode |
 | P07 | [#2742](https://github.com/datastax/cassandra/pull/2742) | [D](group-D.md) | 1 | yes | Sstable read path and the header every sstable writer is built with, in every mode |
 | P08 | [#2744](https://github.com/datastax/cassandra/pull/2744) | [C](group-C.md) | 1 | minor | Renames commit log segments after replay; converts, writes and deletes hints files during the start |
 | P09 | [#2743](https://github.com/datastax/cassandra/pull/2743) | [E](group-E.md) | 1 | minor | Startup check that fixes the SAI on-disk version of every index file written in the mixed phase |
-| P10 | [#2745](https://github.com/datastax/cassandra/pull/2745) | [B](group-B.md) | 1 | yes | Internode message encoding; serializer, read and write paths that run on every node |
+| P10 | [#2745](https://github.com/datastax/cassandra/pull/2745), approved | [B](group-B.md) | 1 | yes | Internode message encoding; serializer, read and write paths that run on every node |
 | P11 | [#2748](https://github.com/datastax/cassandra/pull/2748) | [B](group-B.md) | 1 | yes | Handshake on both sides, framing, reconnection, and the handshake timeout of every node |
 | P12 | [#2749](https://github.com/datastax/cassandra/pull/2749) | [B](group-B.md) | 1 | minor | Gossip state serialization, the echo and mark-alive path, the published messaging version |
 | P13 | [#2751](https://github.com/datastax/cassandra/pull/2751) | [G](group-G.md) | 3 | no | Test harness and build scripts only |
-| P14 | [#2752](https://github.com/datastax/cassandra/pull/2752) | [A](group-A.md) | 1 | minor | Schema pull and push answers; setup of the replicated system keyspaces at startup |
+| P14 | [#2752](https://github.com/datastax/cassandra/pull/2752), approved | [A](group-A.md) | 1 | minor | Schema pull and push answers; setup of the replicated system keyspaces at startup |
 | P15 | [#2755](https://github.com/datastax/cassandra/pull/2755) | [A](group-A.md) | 1 | yes | Guards on startup, topology, repair and sstable operations of every cluster; a schema-freeze test on every DDL |
 | P16 | [#2757](https://github.com/datastax/cassandra/pull/2757) | [F](group-F.md) | 1 | minor | Two checks in the daemon startup sequence, one blocking after the node joined; a periodic cluster-wide read |
-| P17 | [#2758](https://github.com/datastax/cassandra/pull/2758) | [F](group-F.md) | 2 | minor | A mode-only refusal at startup for traces of non-core DSE features |
+| P17 | [#2758](https://github.com/datastax/cassandra/pull/2758) | [F](group-F.md) | 2 | minor | A mode-only refusal at startup for traces of non-core DSE features and for index classes this software cannot load |
 | P18 | [#2750](https://github.com/datastax/cassandra/pull/2750) | [B](group-B.md) | 1 | no | Port dialled by outbound connections, a TLS-only listener, no plain-text fallback |
 | P19 | [#2753](https://github.com/datastax/cassandra/pull/2753) | [C](group-C.md) | 1 | yes | Batchlog replay loop and decoding of `system.paxos` rows, for every cluster |
 | P20 | [#2756](https://github.com/datastax/cassandra/pull/2756) | [D](group-D.md) | 1 | minor | Serialization of read commands, responses, digests and partition updates with DSE peers |
@@ -193,9 +193,11 @@ from the code of each patch. They are the first thing to confirm or refute; the 
   warning instead of raising an exception. `UPDATE` with `TRUNCATE` on a data resource is read as `MODIFY`, and either
   alone is dropped; rows of unknown resource types no longer appear in `LIST PERMISSIONS`. `REVOKE MODIFY` on a data
   resource also removes stored `UPDATE` and `TRUNCATE` names, with a client warning when one was held alone. `GRANT`
-  and `REVOKE` no longer fail on a row with no permissions. One DSE index class name resolves to SAI, and a missing
-  `com.datastax.bdp.*` index class gets its own refusal text. `IndexMetadata.validate` accepts an unknown custom class
-  whenever the existing ignore-unknown-index property is set.
+  and `REVOKE` no longer fail on a row with no permissions. The DSE 6.8 class name of SAI resolves to SAI, and `CREATE
+  CUSTOM INDEX` naming it (ignoring case) is refused; a missing `com.datastax.bdp.*` index class gets its own refusal
+  text. `CassandraAuthorizer.setup` and every `revokeAllOn` (a dropped keyspace, table or function) look up whether
+  `role_permissions` has DSE's `grantables` column; on such a cluster it has none, so no fill runs and the reverse
+  index is read as before. `NoopIndex` and `IndexMetadata.validate` are as before the series.
 * **P07.** A view sstable whose header names an unknown non-static column `.<c>`, where `<c>` is a view primary-key
   column that is a regular column of the base table, of the same type, is read with DSE's hidden-column liveness rule
   instead of being refused with an unknown-column error. Other unknown columns starting with `.` are still refused,
@@ -284,15 +286,15 @@ the reason still holds:
 
 **Existing tests changed on purpose.** No brief reports an assertion weakened by accident. The deliberate changes to
 check: P12 (`EndpointStateDeserializationEdgeCasesTest` expectations reversed, one `EndpointStateIndexStatusTest`
-assertion inverted), P16 (`Dse6GossipTest` needs a new property to restart one node at a time), P23 (the list of threads
-the tool may leave behind grows from 1 to 12), P28 (one startup-check test narrowed), P31 and P33 (assertions of earlier
-patches of the series reversed with the behaviour).
+assertion inverted), P16 (`Dse6GossipTest` and `Dse6ResourceIndexFillTest` need a new property to restart one node at
+a time), P23 (the list of threads the tool may leave behind grows from 1 to 12), P28 (one startup-check test
+narrowed), P31 and P33 (assertions of earlier patches of the series reversed with the behaviour).
 
-**Rollback.** Several patches state that returning a node to DSE after this code ran loses something or needs a
-manual step: hints not yet dispatched (P08), replayed batches (P19), views to rebuild (P07), sstables and commit log
-segments DSE 5.1 cannot read (P29). Moving forward, the grants index must be rebuilt by hand after the switch to
-`NONE` (P06). The briefs list these under "Failure and rollback risks"; the operator documents of P39 are where they
-must also appear.
+**Rollback.** Several patches state that returning a node to DSE after this code ran loses something or needs a manual
+step: hints not yet dispatched (P08), replayed batches (P19), views to rebuild (P07), sstables and commit log segments
+DSE 5.1 cannot read (P29). Moving forward, nothing is left to do by hand for the reverse permissions index: each node
+fills it after its first start with `NONE` (P06). The briefs list these under "Failure and rollback risks"; the operator
+documents of P39 are where they must also appear.
 
 **Patches to read together.** P14 with P15; P31, P32 and P33; P12 and P18 (siblings on P11 that both edit
 `DseHandshakeTest`). One point spans P10, P11 and P12: P10's refusal of verbs a DSE peer does not know reads the peer's
@@ -316,13 +318,44 @@ R<n>. <the rule, in one or two lines>
       Found in <Pnn> by <reviewer>, <date>. Re-checked: <patches, or "pending">.
 ```
 
-No rule recorded yet.
+Each rule below was drawn from a change requested in review. "P07–P26 and P40" in a re-check means every open DSE 6
+patch not yet reviewed (all but P06, P10 and P14), read in its production code (P13, P21 and P40 have none); P23 to
+P25 as they stood before their rebuild. A candidate is a question in the brief of its patch, not a finding.
+
+R1. Keep no state and no reporting surface (a list, a JMX attribute, a `nodetool` line, a periodic log) for something
+that no decision of the code or of the runbook reads: a WARN when the case is met is enough, and the preflight tool
+inspects the data before the upgrade.
+Found in P06 by Jeremiah, 2026-11-30. Re-checked: P07–P26 and P40 on 2026-12-01, one arguable candidate, see the brief
+of P16; P27–P38 not re-checked yet.
+
+R2. No runtime path for a case the preflight tool or a startup check already refuses: no no-op stand-in, no fallback
+that lets it run. A second refusal of the same case is kept only for what the first one cannot see, says what that is,
+and applies the same test.
+Found in P06 by Jeremiah, 2026-11-30. Re-checked: P07–P26 and P40 on 2026-12-01, arguable candidates in P16, P17 and
+P26, and a preflight text and test in P23 that disagree with the startup refusal, see those briefs; P27–P38 not
+re-checked yet.
+
+R3. Write what DSE itself writes for the same statement or the same data: no other stored form in a table, a file or
+an sstable that DSE nodes read during the upgrade or after a rollback.
+Found in P06 by Jeremiah, 2026-11-30. Re-checked: P07–P26 and P40 on 2026-12-01, two candidates, see the briefs of P07
+and P08; P27–P38 not re-checked yet.
+
+R4. What a node can do by itself during the upgrade or when it ends (fill a table, derive a setting it already checks)
+is done by the node, not left as a manual step of the runbook.
+Found in P06 by Jeremiah, 2026-11-30. Re-checked: P07–P26 and P40 on 2026-12-01, one arguable candidate, see the brief
+of P09; P27–P38 not re-checked yet.
+
+R5. Case-insensitive matching of names builds both sides with the same call (the same `toLowerCase` or `toUpperCase`
+on the key and on the lookup, or `equalsIgnoreCase`); no literal lowered or upper-cased by hand on one side only.
+Found in P06 by Jeremiah, 2026-11-30. Re-checked: P07–P26 and P40 on 2026-12-01, candidates in P22 and P23, see their
+briefs; P27–P38 not re-checked yet.
 
 ## 9. Keeping the guide current
 
 * A brief describes its patch at the time it was written. When a patch changes after review comments, its brief is
   refreshed in the same round; when a patch is merged, its row in section 4 is marked merged and its brief stays for
-  reference until this directory is deleted.
+  reference until this directory is deleted. An approval, or a request for changes and the pull request that
+  answers it, is noted next to the pull request in section 4 and at the top of the brief.
 * Statements marked "not established" are open questions, not findings. Answer them in the pull request of the patch
   and update the brief.
 * Commit ids in the history notes are those of the product history (`main` and Apache Cassandra) and do not change.

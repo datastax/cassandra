@@ -20,36 +20,58 @@ Part of the [reviewer triage guide](README.md), which explains the tiers, the re
 
 ## P06 — DSE grants in system_auth and DSE index classes (#2741)
 
-**Tier:** 1 — `CassandraAuthorizer` changes how every `system_auth.role_permissions` row is parsed, in every
-`internode_compatibility_mode`, and the index-class handling touches schema validation and index loading.
+**Review state:** changes requested in review; the fixes are in pull request
+[#2855](https://github.com/datastax/cassandra/pull/2855). This brief describes the patch with them.
 
-**Size and shape:** production ~820 added lines in 10 existing files (about 600 of them in
-`CassandraAuthorizer.java`); tests ~1,780 added lines (4 new test classes, 2 existing test classes extended); no new
-fixtures (`CassandraAuthorizerDseRowsTest` reads the existing DSE 6.8.65 `system_auth` fixture through
-`DseFixtures.schemaDataDirectory()`). Two commits: the second one fixes the first. In the first, DSE's `GRANT MODIFY`
-was taken to write `UPDATE` + `TRUNCATE`; the second says that it writes the name `MODIFY`. Skim: the
-`MessagingServiceMBean`/`NodeProbe`/`CompatStatus` plumbing and the `NoopIndex` message text.
+**Tier:** 1 — `CassandraAuthorizer` changes how every `system_auth.role_permissions` row is parsed, in every
+`internode_compatibility_mode`; a node outside the mode fills `system_auth.resource_role_permissons_index` on an
+executor of its own after its start; the index-class handling touches schema loading and `CREATE INDEX` in every mode.
+
+**Size and shape:** production ~600 added lines in 6 existing files (556 of them in `CassandraAuthorizer.java`); tests
+~1,800 added lines (6 new test classes, one of them in-JVM; `ResourcesTest` extended); no new fixtures
+(`CassandraAuthorizerDseRowsTest` reads the existing DSE 6.8.65 `system_auth` fixture through
+`DseFixtures.schemaDataDirectory()`). Six commits:
+* the original patch and a fix of its texts (DSE's `GRANT MODIFY` writes the name `MODIFY`, not `UPDATE` + `TRUNCATE`);
+* three commits added in review: DSE index class names handled as without the mode, except DSE 6.8's SAI alias;
+  `GRANT MODIFY` written as `MODIFY` in the mode, and the list of lone DSE grants removed with its MBean attributes,
+  `NodeProbe` methods and `compatstatus` line; the fill of the reverse permissions index;
+* a follow-up of those: `MODIFY` written in the mode whatever the row read found, no logging on the read of `GRANT`
+  and `REVOKE`, a paged fill that stops at drain.
+
+`MessagingServiceMBean`, `NodeProbe`, `CompatStatus`, `NoopIndex` and `IndexMetadata.validate` are as before the
+series. Skim: `Resources.tryFromName` and the `UntypedResultSet` javadoc.
 
 **Gating:**
 * Always on, in every mode:
   * `CassandraAuthorizer.permissions` skips permission names this software does not know (`BACKUP`, `PROXY.LOGIN`,
     `SEARCH.*`, …), logging each once. Before, `Permission.valueOf` threw.
-  * On data resources the pair `UPDATE` + `TRUNCATE` is read as `MODIFY`. Either name alone is dropped and listed.
+  * On data resources the pair `UPDATE` + `TRUNCATE` is read as `MODIFY`. Either name alone is dropped, with a WARN
+    once per role and resource.
   * `knownResource` skips the rows of resource types this software does not have (`rows/…`, `rpc/…`, `search/…`) and
     names it cannot parse. This applies to authorization, to `list` (`LIST PERMISSIONS`) and to the cache bulk loader.
   * A row with a null `permissions` set no longer causes a `NullPointerException` in `GRANT`/`REVOKE`.
-  * `REVOKE MODIFY` on a data resource also removes the stored `UPDATE`/`TRUNCATE` names.
-  * The alias `com.datastax.bdp.index.storageattachedindex` resolves to SAI.
-  * A missing `com.datastax.bdp.*` index class gets a dedicated refusal text. The start is still refused, as before.
-  * `IndexMetadata.validate` accepts an unknown custom class when `INDEX_UNKNOWN_IGNORE` is set, even without the mode.
-  * `compatstatus` prints a new "DSE UPDATE/TRUNCATE alone" line.
+  * `REVOKE MODIFY` on a data resource also removes the stored `UPDATE`/`TRUNCATE` names, with a client warning (and
+    an INFO line) for a name the role held alone. The read made by `GRANT` and `REVOKE` logs neither the pair nor a
+    lone name.
+  * The alias `com.datastax.bdp.index.StorageAttachedIndex` resolves to SAI; its key is built with `toLowerCase()`,
+    as the lookup in `IndexMetadata.expandAliases` is (added in review).
+  * `CREATE CUSTOM INDEX` naming that class, ignoring case, is refused and names `StorageAttachedIndex` instead
+    (added in review).
+  * A missing `com.datastax.bdp.*` index class gets a dedicated refusal text, unless `INDEX_UNKNOWN_IGNORE` is set
+    (then it loads as `NoopIndex`, as before). The start is still refused, as before.
+  * `CassandraAuthorizer.setup` and `revokeAllOn` look up whether `role_permissions` has DSE's `grantables` column. A
+    cluster that never ran DSE has none: nothing more is read, and nothing is filled.
+  * Outside the mode, on a node whose `role_permissions` has the `grantables` column and that has not recorded the
+    fill: the fill of the reverse index, and until then a filtered read in `revokeAllOn` (added in review).
 * In `DSE_6` mode only:
-  * `GRANT MODIFY` on a data resource writes `UPDATE` + `TRUNCATE`.
+  * Granting `MODIFY` on a data resource (`GRANT MODIFY`, `GRANT ALL`, a creator's permissions) writes the name
+    `MODIFY`, whatever the `LOCAL_ONE` read of the row found (added in review, then the follow-up).
   * `UNMASK`/`SELECT_MASKED` on data resources are refused, or silently left out of `GRANT ALL` with a client warning.
-  * The reverse index `resource_role_permissons_index` is maintained only if the table exists. Without it,
-    `revokeAllOn` finds the roles with `ALLOW FILTERING` on `role_permissions`.
-  * Unknown custom index classes (any class, not only DSE ones) load as `NoopIndex`.
-  * `CreateIndexStatement` still requires the class of a new index to exist.
+  * `REVOKE MODIFY` on a data resource always removes `MODIFY`, `UPDATE` and `TRUNCATE`.
+  * The reverse index is maintained only if the table exists. Without it, `revokeAllOn` finds the roles with
+    `ALLOW FILTERING` on `role_permissions`, and `revokeAllFrom` deletes the permissions only.
+  * Nothing is filled.
+  * Index classes are handled as without the mode (added in review): an unknown class is refused, no `NoopIndex`.
 
 **Where to look**
 * `src/java/org/apache/cassandra/auth/CassandraAuthorizer.java` — `permissions` / `mapDseWriteGrants`: this is the
@@ -57,27 +79,43 @@ was taken to write `UPDATE` + `TRUNCATE`; the second says that it writes the nam
   ran DSE? Could a row there legitimately hold a name that is now skipped silently instead of failing loudly?
 * `CassandraAuthorizer.java` — `knownResource` and its use in `list` and the bulk loader: rows of DSE resource types
   disappear from `LIST PERMISSIONS`, so an operator can no longer see from CQL what DSE left behind. Is that intended?
-* `CassandraAuthorizer.java` — `grant`: the `dseForm` branch writes `UPDATE`,`TRUNCATE` even when `MODIFY` looks held
-  (the read is at `LOCAL_ONE`). The `UNKNOWN_TO_DSE` refusal compares against `resource.applicablePermissions()` to
-  recognise `GRANT ALL`. Check that the set returned to the caller (`nonExistingPermissions`) still gives the
-  CASSANDRA-17333 "already granted" error for every case.
-* `CassandraAuthorizer.java` — `revoke`: in the mode it always writes the removal of `MODIFY`,`UPDATE`,`TRUNCATE`.
-  `removeLookupEntry` is now conditional on `names.containsAll(storedNames)`. Is the reverse-index entry kept exactly
-  while any permission name remains?
-* `CassandraAuthorizer.java` — `maintainsResourceIndex`, `revokeAllFrom`, `revokeAllOn`: the javadoc says an index
-  created by this software on a DSE `system_auth` holds none of DSE's grants until it is rebuilt by hand with `COPY`.
-  Until then, dropping a resource leaves grants behind that reattach to a resource recreated with the same name. Is a
-  manual runbook step an acceptable guard, or should the rebuild be done automatically?
-* `CassandraAuthorizer.java` — the static `dseLoneWriteGrants` map, `dseLoneWriteGrantsScanned`,
-  `forgetDseLoneWriteGrants`: this state is mutated concurrently by cache loads, statements and scans. The javadoc
-  admits that entries can lag. Confirm it is diagnostic only and never consulted for an authorization decision.
-* `src/java/org/apache/cassandra/schema/IndexMetadata.java` — `validate`: the new catch returns early (no options
-  validated) for any unknown class when `INDEX_UNKNOWN_IGNORE` is set or the mode is on. Was this acceptance intended
-  for `INDEX_UNKNOWN_IGNORE` users who have nothing to do with DSE?
-* `src/java/org/apache/cassandra/index/SecondaryIndexManager.java` — `createInstance` and
-  `src/java/org/apache/cassandra/index/NoopIndex.java` — constructor, `listedColumns`, `dependsOn`: a target that is
-  not a column (`solr_query`) is now accepted in the mode. Can `dependsOn` returning false for every column let a
-  column be dropped that DSE still indexes after a rollback?
+* `CassandraAuthorizer.java` — `grant`: in the mode the name `MODIFY` is added to the written names whenever `MODIFY`
+  is requested on a data resource, while the set returned to the caller (`nonExistingPermissions`) still comes from
+  the `LOCAL_ONE` read. Check that the CASSANDRA-17333 "already granted" error is unchanged in every case, and that
+  the `UNKNOWN_TO_DSE` refusal, which compares against `resource.applicablePermissions()` to recognise `GRANT ALL`,
+  still does.
+* `CassandraAuthorizer.java` — `revoke`: in the mode it always writes the removal of `MODIFY`, `UPDATE`, `TRUNCATE`.
+  `removeLookupEntry` is now conditional on `names.containsAll(storedNames)` when only DSE names were held. Is the
+  reverse-index entry kept exactly while any permission name remains?
+* `CassandraAuthorizer.java` — the fill (added in review): `resourceIndexFillPending`, `fillsResourceIndex`,
+  `fillResourceIndex`, `scheduleResourceIndexFill`. Points to check:
+  * Trigger: DSE's `grantables` column in `role_permissions` (kept by `SchemaTransformations.updateSystemKeyspace`
+    at the first start with `NONE`, P14) and no `resource_role_permissons_index` entry in this node's
+    `system."IndexInfo"`. The marker is local, so every node fills the whole index once, a replaced node included.
+  * Startup ordering: `setup` runs from `StorageService.doAuthSetup`, after the node joined, and schedules the fill
+    once per JVM; the first attempt runs after `cassandra.superuser_setup_delay_ms` (10 s), like the default role
+    setup of `CassandraRoleManager`.
+  * Own executor: a single-thread scheduled executor named `ResourceIndexFill`, not `ScheduledExecutors.optionalTasks`,
+    shut down once the fill succeeds or once `StorageService.isShutdown` is true; drain does not shut it down itself.
+  * Each attempt: skipped while `StorageProxy.isSafeToPerformRead` is false; returns without waiting while the live
+    token owners disagree on the schema (`waitForSchemaAgreement(0, …)`); reads `role, resource` a page of 1,000 rows
+    at a time at the auth read consistency level; one prepared `INSERT` per row at the auth write consistency level;
+    checks `isShutdown` before each write and before recording; records with `SystemKeyspace.setIndexBuilt`.
+  * Retries: a `Throwable` goes to `JVMStabilityInspector.inspectThrowable`, is logged at INFO (DEBUG once
+    `isShutdown` is true), and the attempt is scheduled again after the same delay, with no limit.
+  * Is a table that is not a secondary index a safe user of `system."IndexInfo"` (no code that lists or clears
+    entries of that table by keyspace should touch it)?
+* `CassandraAuthorizer.java` — `revokeAllOn`, `revokeAllFrom`, `maintainsResourceIndex`: until this node recorded the
+  fill, and in the mode without the table, a dropped resource finds its roles with `ALLOW FILTERING` at the auth read
+  consistency level; the index entries are still deleted when the table exists.
+* `src/java/org/apache/cassandra/cql3/statements/schema/CreateIndexStatement.java` — `apply`: the refusal of DSE 6.8's
+  SAI class name comes after the duplicate-index checks, so `CREATE CUSTOM INDEX IF NOT EXISTS` on an index loaded
+  from a DSE schema stays a no-op. The commit message gives the reason: `IndexAttributes.getOptions` keeps the class
+  name as given, which an HCD 1.x peer cannot load.
+* `src/java/org/apache/cassandra/schema/IndexMetadata.java` — the static alias block: the key of the DSE alias uses
+  `toLowerCase()` in the default locale, as `expandAliases` does for the lookup.
+* `src/java/org/apache/cassandra/index/SecondaryIndexManager.java` — `createInstance`: the `com.datastax.bdp.` branch
+  comes after the `INDEX_UNKNOWN_IGNORE` branch, so the property still loads such an index as a `NoopIndex`.
 
 **Modified or deleted existing code**
 * `CassandraAuthorizer.java` — `getExistingPermissions` replaced by `storedPermissionNames` + `existingPermissions`;
@@ -89,53 +127,76 @@ was taken to write `UPDATE` + `TRUNCATE`; the second says that it writes the nam
   CASSANDRA-7653 (role-based access control). Both assumed that every stored name is a valid `Permission` and every
   resource parses. Unknown rows are now skipped, not fatal.
 * `CassandraAuthorizer.java` — `revokeAllFrom` / `revokeAllOn`: the reverse-index reads and deletes are now
-  conditional. — History: 879b694d346, 2015, CASSANDRA-7653 introduced `resource_role_permissons_index` so that a drop
-  finds its roles without a full scan. In the mode without the table, a filtered scan replaces it.
+  conditional, and `revokeAllOn` reads `role_permissions` with `ALLOW FILTERING` until the fill. — History:
+  879b694d346, 2015, CASSANDRA-7653 introduced `resource_role_permissons_index` so that a drop finds its roles without
+  a full scan.
+* `CassandraAuthorizer.java` — `setup` gains the scheduling of the fill. — History: 879b694d346, 2015, CASSANDRA-7653;
+  it only prepared the authorization statement.
 * `src/java/org/apache/cassandra/auth/Resources.java` — `fromName` split into `tryFromName` (returns null for an
   unknown type) and `fromName` (still throws). — History: 217721ae95c, 2015, CASSANDRA-8650.
-* `IndexMetadata.java` — `validate`: `classForName` failure caught. — History: 0626be8667a, 2015, CASSANDRA-9459 (new
-  2i API). The invariant was that a custom index always names a loadable `Index` class.
-* `NoopIndex.java` and `SecondaryIndexManager.createInstance` — new DSE_6 branch and the `com.datastax.bdp.` refusal.
-  — History: 11158a02cf3, 2025, CNDB-15582/CNDB-15362 (remove SASI, `NoopIndex` for unknown custom indexes under
-  `INDEX_UNKNOWN_IGNORE`). The original assumed that the target is always a column (`column` non-null).
+* `IndexMetadata.java` — one alias added next to the SAI ones. — History: 394d4b11686, 2023, CASSANDRA-18615 (index
+  implementation selection with `USING`) registered the SAI aliases.
+* `CreateIndexStatement.java` — `apply`: one refusal inserted after the duplicate checks. — History: 207c80c1fd6,
+  2016, CASSANDRA-13426 (idempotent DDL statements).
+* `SecondaryIndexManager.createInstance` — one branch after the `INDEX_UNKNOWN_IGNORE` one. — History: 11158a02cf3,
+  2025, CNDB-15582/CNDB-15362 (remove SASI, `NoopIndex` for unknown custom indexes under `INDEX_UNKNOWN_IGNORE`).
+* `src/java/org/apache/cassandra/cql3/UntypedResultSet.java` — `create(SelectStatement, ConsistencyLevel,
+  ClientState, QueryPager, PageSize)` loses `@VisibleForTesting`; the fill is its first production caller. — History:
+  e5e0f3a8441, 2023, CASSANDRA-18062 (SAI write path) added it for tests.
 
 **Failure and rollback risks**
-* Rollback to DSE: the rows written in the mode use names DSE has (`UPDATE`,`TRUNCATE`), and `UNMASK`/`SELECT_MASKED`
-  are never written on data resources. The patch states that DSE reads both forms. How DSE reads unknown names is
-  "not known" according to the patch itself, which is why they are withheld.
-* After the switch to `NONE`, rows written in the mode keep `UPDATE`+`TRUNCATE` for good. They are read as `MODIFY`
-  forever, so the mapping can never be removed from the parser.
-* The reverse-index gap described above: until it is rebuilt by hand, grants survive `DROP` and reattach when a
-  resource is recreated with the same name. This is a permission leak, not a refused operation.
-* `revokeAllOn` without the index runs a range scan with `ALLOW FILTERING` on `role_permissions` at the auth read
-  consistency level on each resource drop. DDL is frozen in the mode unless `allow_ddl` is set, but `DROP ROLE` is not.
+* Rollback to DSE: rows written in the mode use names DSE has. `GRANT MODIFY` writes `MODIFY`, as DSE's own `GRANT
+  MODIFY` does; on DSE 6.8.65 and 6.9.26 nodes a stored `MODIFY` authorizes writes and truncate, DSE's `REVOKE MODIFY`
+  removes only that name and `REVOKE ALL` removes it too (observed in review on real nodes, outside this
+  repository). The patch's comment says DSE writes `UPDATE` + `TRUNCATE` for `GRANT ALL` and a creator's permissions;
+  in the mode this software writes `MODIFY` for them too. `UNMASK`/`SELECT_MASKED` are never written on data
+  resources: how DSE reads unknown names is "not known" according to the patch itself.
+* After the switch to `NONE`, rows DSE wrote with `UPDATE` + `TRUNCATE` stay and are read as `MODIFY` forever, so the
+  mapping can never be removed from the parser.
+* The fill: until a node has recorded it, each resource drop on that node runs a range read with `ALLOW FILTERING` on
+  `role_permissions` at the auth read consistency level; the same holds for every drop in the mode on a `system_auth`
+  without the table. DDL is frozen in the mode unless `allow_ddl` is set, but `DROP ROLE` is not.
+* The fill writes one index entry per `role_permissions` row on every node, so the first start with `NONE` costs
+  rows × nodes writes at the auth write consistency level. A node that cannot reach that level (a node started alone
+  with `system_auth` at RF 3, as the in-JVM test shows) retries every 10 s until it can. The writes are idempotent.
+* A drain while filling stops before the next write and leaves the fill unrecorded; the next start fills again.
 * A DSE `RESTRICT` (the `restricted` column) is never read here, so the restricted access opens up. P16 is the guard
   for this case.
 
 **Test integrity**
-* Existing tests changed: `ResourcesTest` (one test added, nothing changed); `CompatStatusTest` (the output-order
-  assertion now also places the new line; nothing weakened).
+* Existing tests changed: `ResourcesTest` (one test added, nothing changed). `CompatStatusTest` is no longer touched.
 * New tests:
   * `CassandraAuthorizerDseRowsTest` (`CQLTester`) is real for the parsing: it reads the DSE 6.8.65 `role_permissions`
-    sstables of the fixture. Its other cases insert DSE-shaped rows by hand with CQL.
-  * `CassandraAuthorizerDse6Test` drops `resource_role_permissons_index` to imitate a DSE 6.9.26 `system_auth`. The
-    absence of that table on DSE is taken from the patch, not from a fixture.
+    sstables of the fixture. Its other cases insert DSE-shaped rows by hand with CQL, including `GRANT MODIFY` in the
+    mode on a row holding the pair, the name `MODIFY`, a lone `UPDATE` or nothing.
+  * `CassandraAuthorizerDse6Test` drops `resource_role_permissons_index` to imitate a DSE 6.9.26 `system_auth`, and
+    adds a `grantables` column to imitate DSE's `role_permissions`. Its fill cases: not filled in the mode, a failed
+    fill (write consistency level `THREE` on one node) stays pending, filtering until filled, every page read (page
+    size 2, at least three range reads), a fill that stops at drain (`setIsShutdownUnsafeForTests`).
+  * `Dse6ResourceIndexFillTest` (in-JVM, 3 nodes, `system_auth` at RF 3): `role_permissions` gets the `grantables`
+    column by a schema change on node 1; no node runs in the mode. Node 1 started alone fails and retries; each node
+    fills on its own thread after the restart; a dropped table finds its grant before and after the fill. It extends
+    `TestBaseImpl`, not `DseDialectTestBase`, so it stays in the regular in-JVM split (section 7 of the README).
   * `CassandraAuthorizerDseNamesTest` covers the pure name helpers.
-  * `Dse6IndexClassesTest` uses fabricated class names and hand-built `IndexMetadata`.
-  * The `CompatStatusTest` additions use a mocked `NodeProbe` for the missing-attribute path.
-* Not covered by any test in the patch: rollback to a real DSE node reading the `UPDATE`+`TRUNCATE` rows that this
-  software writes (no DSE binary in the tests); the reverse-index-gap leak after the switch to `NONE`; the
-  `ALLOW FILTERING` path under load or with more than one node.
+  * `Dse6IndexClassesTest` uses fabricated class names and hand-built `IndexMetadata`; `IndexMetadataTurkishLocaleTest`
+    sets a Turkish default locale (`Locale.forLanguageTag`) and asserts it before resolving the alias.
+* Not covered by any test in the patch: the once-per-JVM guard of the fill, its `Throwable` path, and the drain check
+  just before the fill is recorded (stated in the follow-up commit); rollback to a real DSE node reading the rows this
+  software writes (no DSE binary in the tests); the fill on a large `role_permissions` or with more than one data
+  center.
 
 **Suggested reviewer questions**
 * Should the always-on skipping of unknown permission names and resources be limited to clusters with DSE history
   (for example, a node that has run in `DSE_6` once), so that corruption on a clean cluster still fails loudly?
-* Does this software create `resource_role_permissons_index` on a DSE `system_auth` at the first start with `NONE`?
-  If it does, why is the rebuild from `role_permissions` not done at that moment instead of relying on a `COPY` step?
 * Is it acceptable that `LIST PERMISSIONS` hides the `rows/`, `rpc/` and `search/` grants DSE left, while P16 still
   refuses to start because of them?
-* Is the `IndexMetadata.validate` relaxation for `INDEX_UNKNOWN_IGNORE` without the mode intended, given that
-  CNDB-15582 only covered loading?
+* For `GRANT ALL` and a creator's permissions in the mode, DSE's own form is `UPDATE` + `TRUNCATE` (per the patch's
+  comment) and this software writes `MODIFY`. Is that difference intended under rule R3 of the README, given that a
+  DSE node's `REVOKE UPDATE` or `REVOKE TRUNCATE` then leaves `MODIFY` in place?
+* Should one node record the fill for the cluster, rather than every node rewriting every entry at its first start
+  with `NONE`?
+* Should the fill retry with a backoff or a limit, rather than every 10 s for as long as the write consistency level
+  cannot be reached?
 
 ## P16 — startup check of DSE access controls (#2757)
 
@@ -143,11 +204,12 @@ was taken to write `UPDATE` + `TRUNCATE`; the second says that it writes the nam
 120 s after the node has joined the ring. A periodic blocking cluster-wide read is also scheduled on the shared
 `ScheduledExecutors.optionalTasks` executor. All of it is in `DSE_6` mode only.
 
-**Size and shape:** production ~1,055 lines in the new `Dse6AccessControlCheck.java` plus ~190 lines in 8 existing
-files (`CassandraDaemon`, `DseUpgradeGuards`, `CassandraRelevantProperties`, the MBean/`NodeProbe`/`CompatStatus`
-plumbing, and javadoc and the source string in `CassandraAuthorizer`); test harness ~24 lines in `Instance.java`;
-tests ~1,700 lines (2 new classes, 5 existing ones extended). Skim: the `CassandraAuthorizer` hunks (javadoc and
-the `loneDseWriteGrantsSource` text) and the `compatstatus` printing.
+**Size and shape:** production ~1,036 lines in the new `Dse6AccessControlCheck.java` plus ~150 lines in 7 existing
+files (`CassandraDaemon`, `DseUpgradeGuards`, `CassandraRelevantProperties`, and the
+`MessagingServiceMBean`/`NodeProbe`/`CompatStatus` plumbing); test harness ~24 lines in `Instance.java`; tests ~1,760
+lines (2 new classes, 5 existing ones extended). `CassandraAuthorizer` is no longer touched: the patch finds the lone
+DSE write grants itself, with P06's pure helpers `dseLoneWriteGrantName` and `isKnownResourceName`. Skim: the
+`compatstatus` printing.
 
 **Gating:**
 * `DseCompat.enabled()` / `DSE_6` mode. With `NONE`, `verifyAtStartup`, `verifyAfterJoin` and `recheck` return at
@@ -155,8 +217,9 @@ the `loneDseWriteGrantsSource` text) and the `compatstatus` printing.
 * Three new properties: `dse_restrictions_check_wait_seconds` (120), `dse_restrictions_local_check_only` and
   `ignore_dse_restrictions`.
 * Always-on changes for a cluster that never had DSE:
-  * `compatstatus` prints "DSE access controls ignored : not checked".
-  * The "DSE UPDATE/TRUNCATE alone" source string now names the mode.
+  * `compatstatus` prints "DSE access controls ignored : not checked", and its description names the access
+    controls.
+  * The MBean attribute `DseAccessControlCheck` is an empty map.
   * The in-JVM `Instance` startup calls both passes; they are no-ops without the mode.
 
 **Where to look**
@@ -177,19 +240,21 @@ the `loneDseWriteGrantsSource` text) and the `compatstatus` printing.
 * `Dse6AccessControlCheck.java` — `readRow`: the triggers are a non-empty `restricted` set, a `rows/` resource with
   permissions, and a non-empty `grantables` set (a warning only). The column names `restricted` and `grantables` and
   the `DSE_RLACA` extension key are asserted from the patch's description of DSE. Are they the exact DSE 6.8/6.9 names?
+  With `CassandraAuthorizer` configured, a row of a known resource with permissions is also checked for a lone
+  `UPDATE` or `TRUNCATE` (`CassandraAuthorizer.dseLoneWriteGrantName`); those are only logged.
 * `src/java/org/apache/cassandra/service/DseUpgradeGuards.java` — `schedulePeriodicTasks` / `recheckAccessControls`:
   the recheck runs every 10 minutes on `optionalTasks`, which also runs the size-estimate recorder, the compaction
   submitter backstop and the speculative-retry updater. The javadoc accepts the delay. Is it acceptable?
 * `Dse6AccessControlCheck.java` — `recheck`: it logs at ERROR and keeps serving when a DSE node adds a restriction
   during the upgrade. `RESTRICT ROWS` run on DSE is never seen, because the schema is frozen. Is "do not run it" in
-  a log line enough of a guard?
-* `Dse6AccessControlCheck.java` — the static state (`lastCheck`, `firstPassPermissionEntries`,
-  `ignoredEntriesLogged`): written by the startup thread and the `optionalTasks` thread without coordination. The
-  javadoc accepts that a lone grant can be logged twice. Check that no decision depends on that state.
+  a log line enough of a guard? A complete read logs the lone write grants again only when they differ from those
+  reported last (`loneWriteGrantsLogged`).
+* `Dse6AccessControlCheck.java` — the static state (`lastCheck`, `firstPassPermissionEntries`, `ignoredEntriesLogged`,
+  `loneWriteGrantsLogged`): written by the startup thread and the `optionalTasks` thread without coordination. The
+  javadoc accepts that lone grants can be logged twice. Check that no decision depends on that state.
 
 **Modified or deleted existing code**
 * `DseUpgradeGuards.startStatusLog` — now also schedules the recheck, on `optionalTasks`. Added by this series (P15).
-* `CassandraAuthorizer.loneDseWriteGrantsSource` and the javadoc of the scan helpers. Added by this series (P06).
 * `CassandraDaemon.setup` — two inserted blocks; no existing line changed.
 * `test/distributed/org/apache/cassandra/distributed/impl/Instance.java` — the startup calls mirror the daemon, but
   the second pass runs before `postStartup`'s auth setup, whereas the daemon runs it after `doAuthSetup`. The
@@ -197,9 +262,9 @@ the `loneDseWriteGrantsSource` text) and the `compatstatus` printing.
 
 **Failure and rollback risks**
 * Restart: with `system_auth` at RF = node count, a node restarted while another replica is down waits for
-  `dse_restrictions_check_wait_seconds` and then refuses to start. `Dse6GossipTest` had to set
-  `dse_restrictions_local_check_only` to restart its 2-node cluster one node at a time. A full cold restart where the
-  nodes come up one by one has the same exposure, so operators need the property.
+  `dse_restrictions_check_wait_seconds` and then refuses to start. `Dse6GossipTest` and `Dse6ResourceIndexFillTest`
+  set `dse_restrictions_local_check_only` to restart their nodes one at a time. A full cold restart where the nodes
+  come up one by one has the same exposure, so operators need the property.
 * A node refused by the second pass has already joined the ring, run `doAuthSetup` and written local state. The next
   start repeats both passes (the check is idempotent), but the peers see a node flap.
 * The check fails closed whatever authorizer is configured, `AllowAllAuthorizer` included.
@@ -210,9 +275,9 @@ the `loneDseWriteGrantsSource` text) and the `compatstatus` printing.
 * Existing tests changed:
   * `Dse6GossipTest`: a restart test now sets `dse_restrictions_local_check_only`. This relaxes the conditions of an
     existing scenario to keep it passing.
+  * `Dse6ResourceIndexFillTest` (P15's restart in the mode): the same property, for the same reason.
   * `Dse6GuardsTest`: the expected scheduling log line is replaced by the new text; a compatstatus assertion is added.
-  * `CassandraAuthorizerDseRowsTest`: the expected `loneDseWriteGrantsSource` strings are updated to the new text.
-  * `CompatStatusTest`: the expected output order is extended; the NONE-mode assertion is moved.
+  * `CompatStatusTest`: the expected output order is extended; a test of the line in `DSE_6` mode is added.
   * `Dse6UpgradeGuardsTest`: extended.
 * New tests:
   * `Dse6AccessControlMixedTest` is real: in-JVM, an HCD 1.2 peer, the cluster-wide read crosses the legacy codec.
@@ -234,69 +299,91 @@ the `loneDseWriteGrantsSource` text) and the `compatstatus` printing.
 * Should the default wait, or the use of `local_check_only`, be in the runbook for rolling restarts of small clusters
   (1–2 replicas of `system_auth`)?
 * Should the periodic recheck get its own executor rather than `optionalTasks`?
+* Rule R1 (arguable): the lone `UPDATE`/`TRUNCATE` grants and the `AUTHORIZE FOR` delegations are collected by every
+  scan (`Findings.loneWriteGrants`, `Findings.delegations`), logged by the second pass and logged again by the
+  periodic check when they change (`loneWriteGrantsLogged`), but no decision reads them; P06's authorizer already
+  logs each lone grant once, and the preflight tool lists them before the upgrade. Can this part go?
+* Rule R2 (arguable): the refusals of `RESTRICT`, `rows/` grants and `DSE_RLACA` repeat the preflight findings
+  `RESTRICT` and `ROW_LEVEL_ACCESS` (P23). The class javadoc does not say what the preflight run cannot see (changes
+  made on DSE after it, a node upgraded without it). Should it, so that the second refusal keeps a stated reason?
 
 ## P17 — refusal of non-core DSE features (#2758)
 
 **Tier:** 2 — a new `DSE_6`-only startup refusal (workloads in DSE's `nodes/*` files, Search indexes, `solr.data`,
-Graph, Analytics, DSEFS/CFS and Advanced Replication keyspaces). Its failure mode is a refused start; the index
-hunks only tighten P06 code within the mode.
+Graph, Analytics, DSEFS/CFS and Advanced Replication keyspaces, and custom indexes of a class this software cannot
+load). Its failure mode is a refused start; the index hunk adds one mode-only refusal to P06's code.
 
-**Size and shape:** production ~504 lines in the new `Dse6NonCoreTraces.java` plus ~100 lines in 12 existing files
-(mostly comments, plumbing and message text); test harness ~11 lines in `Instance.java`; tests ~1,590 lines (2 new
-classes plus 3 extended). Skim: `CC4NodesFileReader` and `DseNodeWorkloads` (comment-only), `NoopIndex` (message
-text) and the `compatstatus` printing. `DseSchemaLoadTest` (665 lines) tests the loading of the DSE schema
-(`LocalStrategy` keyspaces and system keyspace definitions). No production change in this patch touches that loading.
+**Size and shape:** production ~613 lines in the new `Dse6NonCoreTraces.java` plus ~80 lines in 9 existing files
+(plumbing, comments and message text); test harness ~11 lines in `Instance.java`; tests ~1,780 lines (2 new classes
+plus 3 extended). Two commits; the second adds the refusal of unloadable index classes. Skim: `CC4NodesFileReader` and
+`DseNodeWorkloads` (comment-only) and the `compatstatus` printing. `DseSchemaLoadTest` (665 lines) tests the loading of
+the DSE schema (`LocalStrategy` keyspaces and system keyspace definitions). No production change in this patch touches
+that loading.
 
 **Gating:**
 * `DatabaseDescriptor.isDse6CompatibilityMode()`; the override `ignore_dse_peer_workloads` covers `nodes/peers` only.
+  `cassandra.index.unknown_custom_class.ignore` exempts an index class that is not found (not one that is found but
+  unusable).
 * Always-on changes for a cluster that never had DSE:
-  * `compatstatus` prints "Non-core DSE traces : not checked".
+  * `compatstatus` prints "Non-core DSE traces : not checked", and the MBean attribute `DseNonCoreTraces` is null.
   * The `SecondaryIndexManager.dseOnlyIndexRefusal` text gains a sentence.
 
 **Where to look**
 * `src/java/org/apache/cassandra/service/CassandraDaemon.java` — `setup`: the check runs right after
-  `Schema.instance.loadFromDisk()` and before `Keyspace.open`. Does `loadFromDisk` call `IndexMetadata.validate`
-  (which now throws for a Search class in the mode)? If it does, a Search index aborts the schema load with the index
-  message before the grouped refusal can list every trace. The in-JVM test asserts the grouped text, so the answer
-  appears to be no, but this was not established from the code.
-* `src/java/org/apache/cassandra/service/Dse6NonCoreTraces.java` — `addWorkloadTraces` / `nonCore`: `Unknown` is
-  not treated as a trace, so that an entry for a peer already upgraded does not block the next node. Could a Search
-  or Analytics peer ever be recorded as `Unknown` by DSE?
+  `Schema.instance.loadFromDisk()` and before `Keyspace.open`. P06 now leaves `IndexMetadata.validate` as before the
+  series (it throws for any class not found), and no call of `validate` was found in `Schema` or `SchemaKeyspace`; the
+  in-JVM test asserts the grouped text. That no other path of the schema load validates index classes is not
+  established.
+* `src/java/org/apache/cassandra/service/Dse6NonCoreTraces.java` — `addUnloadableIndexTraces` / `indexClassLoad`
+  (second commit): a custom index whose class, after alias expansion, is not found (unless the ignore property is
+  set), or is found but is not a concrete `Index`, public in its class file, with a public `(ColumnFamilyStore,
+  IndexMetadata)` constructor, is refused. The classes are loaded without initialization, so one whose static
+  initializer fails is not seen. This reimplements what `SecondaryIndexManager.createInstance` and
+  `FBUtilities.classForName` do; can the two drift (class loader, trusted implementations)?
+* `Dse6NonCoreTraces.java` — `addWorkloadTraces` / `nonCore`: `Unknown` is not treated as a trace, so that an entry
+  for a peer already upgraded does not block the next node. Could a Search or Analytics peer ever be recorded as
+  `Unknown` by DSE?
 * `Dse6NonCoreTraces.java` — `NON_CORE_KEYSPACES` and the list of keyspaces that are not traces (`solr_admin`,
   `dse_system`, …): the classification rests on the DSE 6.9.26 schema fixture. Is it the same on DSE 6.8 and on
   clusters with a renamed DSEFS keyspace, which the javadoc says is not detected?
 * `Dse6NonCoreTraces.java` — `verifyAtStartup`: `keyspacesWithGraphEngine` reads `system_schema.keyspaces` with
   `executeInternal` directly, not through `Schema`. Is that correct before `Keyspace.open` of `system_schema`?
-* `src/java/org/apache/cassandra/index/SecondaryIndexManager.java` — `createInstance`, and
-  `src/java/org/apache/cassandra/schema/IndexMetadata.java` — `validate`: in the mode a Search class is refused
-  before the `INDEX_UNKNOWN_IGNORE` branch, so the property no longer rescues it. Is that precedence intended?
+* `src/java/org/apache/cassandra/index/SecondaryIndexManager.java` — `createInstance`: in the mode a DSE Search class
+  is refused before the `INDEX_UNKNOWN_IGNORE` branch, so the property no longer rescues it. Per its javadoc, only an
+  index that gets past the startup check (a schema change received from a peer) reaches it.
 
 **Modified or deleted existing code**
-* `SecondaryIndexManager.createInstance`, `IndexMetadata.validate`, `NoopIndex` message text. Added by this series
-  (P06). The `INDEX_UNKNOWN_IGNORE` branch, 11158a02cf3, 2025, CNDB-15582, now comes second in the mode.
+* `SecondaryIndexManager.createInstance` and the `dseOnlyIndexRefusal` text. Added by this series (P06). The
+  `INDEX_UNKNOWN_IGNORE` branch, 11158a02cf3, 2025, CNDB-15582, now comes second in the mode. `IndexMetadata` and
+  `NoopIndex` are no longer touched.
 * `CC4NodesFileReader` and `DseNodeWorkloads` comments. Added by this series (an earlier `HCD-608` patch).
 * `CassandraDaemon.setup` — an inserted block; no existing line changed.
 
 **Failure and rollback risks**
 * The node has written its first files (imported node metadata, local metadata, commit log segments) before the
   refusal. The javadoc names a rollback as the way back to DSE, so a refused node needs the rollback procedure, not
-  just a DSE restart.
+  just a DSE restart. The same holds for an index of a class this software cannot load (second commit).
 * `nodes/peers` entries can be stale and this software never rewrites the file. The override is the only way out
   and stays needed until the flag is dropped (per the refusal text).
 * `dse.yaml` relocations (the DSEFS keyspace name, `solr_data_dir`, the Advanced Replication directory) are not seen.
   The patch states this as a known gap.
+* With `cassandra.index.unknown_custom_class.ignore` set, an index of a class not found passes the check and loads as
+  a `NoopIndex` in the mode, which ignores writes; that index is not refused at any point of the upgrade.
 
 **Test integrity**
 * Existing tests changed:
-  * `Dse6IndexClassesTest`: the expected messages are updated to the new texts (drop on DSE before the upgrade); a
-    comment is updated.
+  * `Dse6IndexClassesTest`: the expected messages are updated to the new texts; a DSE class that is not a Search one
+    and a test that refuses every DSE Search class in the mode whatever the properties are added.
   * `CompatStatusTest`: the expected output order is extended with the new line.
   * `Dse6GuardsTest`: new tests only; the class comment is reworded. No assertion was weakened.
 * New tests:
-  * `Dse6NonCoreTracesTest` (`CQLTester`) installs the real DSE `nodes/` fixtures (`DseFixtures.installNodesDirectory`)
-    and edits their workload fields.
+  * `Dse6NonCoreTracesTest` (`CQLTester`, 20 tests) installs the real DSE `nodes/` fixtures
+    (`DseFixtures.installNodesDirectory`) and edits their workload fields. Its index-class cases use SASI, fabricated
+    classes (not an index, an interface, an abstract index, a package-private class, a protected nested class, no
+    constructor), the DSE SAI alias and the ignore property; a class found whose dependency is missing is not tested
+    (per the commit message).
   * The `Dse6GuardsTest` cases are real in-JVM starts. The Search index row is inserted by hand into
-    `system_schema.indexes`, and `solr.data` is an empty directory.
+    `system_schema.indexes`, and `solr.data` is an empty directory. The unloadable index class has no in-JVM case.
   * `noneModeIsUnchanged` checks that `NONE` ignores the traces.
   * `DseSchemaLoadTest` parses the DSE 6.9.26 `describe-schema.txt` fixture into `system_schema` rows.
 * Not covered by any test in the patch: a real DSE Search schema row (with options beyond `class_name`/`target`), a
@@ -304,24 +391,32 @@ text) and the `compatstatus` printing. `DseSchemaLoadTest` (665 lines) tests the
   established).
 
 **Suggested reviewer questions**
-* Can `Schema.loadFromDisk` throw on a DSE Search index before `Dse6NonCoreTraces.verifyAtStartup` runs, for example
-  through `TableMetadata.validate`?
 * Is excluding `Unknown` safe, or should an `Unknown` entry in `nodes/local` (this node's own record) count as a trace?
 * Should `DseSchemaLoadTest` move to the patch whose production code it exercises?
+* Should `indexClassLoad` call the loading code of `SecondaryIndexManager` rather than restate its rules?
+* Rule R2 (arguable): the check exempts an index class that is not found when
+  `cassandra.index.unknown_custom_class.ignore` is set, so such an index runs as a `NoopIndex` in the mode, a case the
+  preflight tool blocks (`UNLOADABLE_CLASS`). The P06 review kept the property's behaviour in every mode; should the
+  mode refuse it all the same?
+* Rule R2 (arguable): the DSE Search branch of `SecondaryIndexManager.createInstance` refuses again what the startup
+  check refuses, for a schema change received from a peer. With the schema exchange with DSE peers closed (P14) and
+  DDL frozen (P15), is that path reachable?
 
 ## Group notes
-* Order: P16 builds on P06's `CassandraAuthorizer.readDseLoneWriteGrant` / `dseLoneWriteGrantsScanned` API and
-  changes the meaning of P06's `loneDseWriteGrantsSource`. P17 rewrites P06's index branches in
-  `SecondaryIndexManager.createInstance`, `IndexMetadata.validate` and the `NoopIndex` text (DSE Search moves from
-  "load as no-op" to "refuse"). Read P06's index hunks with P17's open alongside.
+* Order: P16 uses P06's pure helpers `CassandraAuthorizer.dseLoneWriteGrantName` and `isKnownResourceName`; P06 no
+  longer keeps a list of lone DSE grants for it. P17 adds a mode-only DSE Search refusal to P06's
+  `SecondaryIndexManager.createInstance` branch; P06 left `IndexMetadata.validate` and `NoopIndex` as before the
+  series, so P17 does not touch them.
 * P06 makes the authorizer ignore DSE `RESTRICT` and `rows/` grants silently, in every mode. P16 is the only guard
   that turns this into a refusal, and only in `DSE_6` mode. After the switch to `NONE`, a `RESTRICT` left in
   `system_auth` is ignored without any check.
 * `CassandraDaemon.setup` now runs three new DSE checks at three points: P17 after the schema load, the first P16
   pass before `initServer`, and the second P16 pass after the join. `Instance.java` mirrors them, with the second P16
-  pass ordered differently from production.
-* All three patches extend `MessagingServiceMBean`/`NodeProbe`/`CompatStatus` with one attribute each, and add an
-  `AttributeNotFoundException` fallback for an older server. The pattern is duplicated, not shared.
+  pass ordered differently from production. P06's index fill is scheduled from `doAuthSetup` and runs only outside
+  the mode, so it never overlaps these checks on one start.
+* P16 and P17 extend `MessagingServiceMBean`/`NodeProbe`/`CompatStatus` with one attribute each, read through the
+  existing `CompatStatus.ifReported` fallback for an older server. P06 no longer extends them.
 * Dependencies outside the group: `DseUpgradeGuards.startStatusLog` and the schema freeze (P15);
   `Dse6UpgradeNodesPersistence` and the `nodes/` readers (an earlier `HCD-608` patch); the HCD 1.2 mixed-cluster
-  harness used by `Dse6AccessControlMixedTest`.
+  harness used by `Dse6AccessControlMixedTest`; the deferred `system_auth` tables of P14, which create the reverse
+  index the P06 fill writes to.
