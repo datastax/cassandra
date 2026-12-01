@@ -314,12 +314,17 @@ public class SerializationHeader
         // LIVE DeletionTime has localDeletionTime=Long.MAX_VALUE which overflows the 32-bit delta encoding
         // (Long.MAX_VALUE - minLocalDeletionTime doesn't fit in an int). Write a zero delta instead;
         // the read side recognizes LIVE by markedForDeleteAt == Long.MIN_VALUE.
-        if (dt.isLive() && pre40LiveDeletionTime)
-            out.writeUnsignedVInt32(pre40LiveLocalDeletionTimeDelta());
-        else if (dt.isLive())
-            writeLocalDeletionTime(stats.minLocalDeletionTime, out);
+        if (dt.isLive())
+        {
+            if (pre40LiveDeletionTime)
+                out.writeUnsignedVInt32(pre40LiveLocalDeletionTimeDelta());
+            else
+                writeLocalDeletionTime(stats.minLocalDeletionTime, out);
+        }
         else
+        {
             writeLocalDeletionTime(dt.localDeletionTime(), out);
+        }
     }
 
     /**
@@ -441,7 +446,7 @@ public class SerializationHeader
 
     public long deletionTimeSerializedSize(DeletionTime dt)
     {
-        if (dt.isLive() && pre40LiveDeletionTime)
+        if (pre40LiveDeletionTime && dt.isLive())
             return timestampSerializedSize(dt.markedForDeleteAt())
                    + TypeSizes.sizeofUnsignedVInt(pre40LiveLocalDeletionTimeDelta());
         return timestampSerializedSize(dt.markedForDeleteAt())

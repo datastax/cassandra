@@ -29,7 +29,15 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.stream.Collectors;
 
+import com.google.common.collect.Iterables;
+import io.netty.buffer.ByteBuf;
+import io.netty.buffer.Unpooled;
+import io.netty.channel.ChannelHandlerContext;
+import io.netty.channel.ChannelOutboundHandlerAdapter;
+import io.netty.channel.ChannelPromise;
+import io.netty.channel.embedded.EmbeddedChannel;
 import net.jpountz.lz4.LZ4Factory;
 import org.junit.AfterClass;
 import org.junit.BeforeClass;
@@ -40,6 +48,7 @@ import org.junit.rules.TemporaryFolder;
 import org.apache.cassandra.config.Config;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.DseCompatibilityConfig;
+import org.apache.cassandra.config.StartupChecksOptions;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.cql3.ColumnIdentifier;
 import org.apache.cassandra.db.BufferClusteringBound;
@@ -71,6 +80,11 @@ import org.apache.cassandra.db.rows.ComplexColumnData;
 import org.apache.cassandra.db.rows.EncodingStats;
 import org.apache.cassandra.db.rows.Row;
 import org.apache.cassandra.db.rows.UnfilteredRowIterator;
+import org.apache.cassandra.db.streaming.CassandraIncomingFile;
+import org.apache.cassandra.db.streaming.CassandraOutgoingFile;
+import org.apache.cassandra.db.streaming.CassandraStreamReceiver;
+import org.apache.cassandra.dht.Range;
+import org.apache.cassandra.dht.Token;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.dsecompat.DseFixtures;
 import org.apache.cassandra.io.sstable.Component;
@@ -82,21 +96,32 @@ import org.apache.cassandra.io.sstable.format.SSTableFormat.Components;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.io.sstable.format.SSTableWriter;
 import org.apache.cassandra.io.sstable.format.Version;
+import org.apache.cassandra.io.sstable.format.bti.BtiFormat;
 import org.apache.cassandra.io.sstable.metadata.MetadataCollector;
 import org.apache.cassandra.io.sstable.metadata.StatsMetadata;
+import org.apache.cassandra.io.util.DataInputBuffer;
 import org.apache.cassandra.io.util.DataOutputBuffer;
 import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.io.util.FileUtils;
+import org.apache.cassandra.locator.InetAddressAndPort;
+import org.apache.cassandra.net.AsyncStreamingOutputPlus;
 import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.service.ActiveRepairService;
+import org.apache.cassandra.service.DseStartupChecks;
 import org.apache.cassandra.service.StorageService;
+import org.apache.cassandra.streaming.StreamOperation;
+import org.apache.cassandra.streaming.StreamReaderTest;
+import org.apache.cassandra.streaming.StreamSession;
+import org.apache.cassandra.streaming.StreamSummary;
+import org.apache.cassandra.streaming.messages.StreamMessageHeader;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 import org.apache.cassandra.utils.Throwables;
 import org.apache.cassandra.utils.TimeUUID;
+import org.apache.cassandra.utils.concurrent.Ref;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_ALLOW_DDL;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -622,6 +647,109 @@ public class BigMeWriterTest extends CQLTester
         }
     }
 
+    /**
+     * A stream of a part of a bti sstable (one a node outside the mode writes) is written here at me, through the
+     * reader of a compressed sstable and that of an uncompressed one, and the start check takes what it wrote.
+     */
+    @Test
+    public void aPartialStreamOfABtiSSTableIsWrittenAtMe() throws Throwable
+    {
+        boolean streamEntireSSTables = DatabaseDescriptor.streamEntireSSTables();
+        DatabaseDescriptor.setStreamEntireSSTables(false);
+        try
+        {
+            for (String options : List.of(LZ4_64K, " WITH compression = {'enabled': false}"))
+            {
+                createTable("CREATE TABLE %s (pk int, ck int, v text, PRIMARY KEY (pk, ck))" + options);
+                ColumnFamilyStore cfs = getCurrentColumnFamilyStore();
+                cfs.disableAutoCompaction();
+                for (int pk = 0; pk < 4; pk++)
+                    for (int ck = 0; ck < 2; ck++)
+                        execute("INSERT INTO %s (pk, ck, v) VALUES (?, ?, ?)", pk, ck, "v" + ck);
+                flush();
+                SSTableReader flushed = cfs.getLiveSSTables().iterator().next();
+                Descriptor bti = cfs.newSSTableDescriptor(new File(temporaryFolder.newFolder()),
+                                                          BtiFormat.getInstance().getLatestVersion());
+                rewrite(cfs, flushed, bti, 4);
+                SSTableReader source = SSTableReader.open(cfs, bti, cfs.metadata);
+                try
+                {
+                    assertThat(source.compression).as(options).isEqualTo(options.equals(LZ4_64K));
+                    streamToThisNode(cfs, source);
+                }
+                finally
+                {
+                    source.selfRef().release();
+                    deleteComponents(bti);
+                }
+
+                SSTableReader received = Iterables.getOnlyElement(cfs.getLiveSSTables().stream()
+                                                                     .filter(s -> !s.equals(flushed))
+                                                                     .collect(Collectors.toList()));
+                assertThat(received.descriptor.version.version).as(options).isEqualTo("me");
+                assertThat(contentOf(received)).as(options).isEqualTo(contentOf(flushed));
+            }
+            DseStartupChecks.checkDseArtefacts.execute(new StartupChecksOptions());
+        }
+        finally
+        {
+            DatabaseDescriptor.setStreamEntireSSTables(streamEntireSSTables);
+        }
+    }
+
+    /** Streams every partition of {@code source} to this node, as a stream of a part of an sstable, and receives it. */
+    private static void streamToThisNode(ColumnFamilyStore cfs, SSTableReader source) throws Throwable
+    {
+        InetAddressAndPort self = FBUtilities.getBroadcastAddressAndPort();
+        StreamSession session = StreamReaderTest.setupStreamingSessionForTest();
+        session.prepareReceiving(new StreamSummary(cfs.metadata.id, 1, source.bytesOnDisk()));
+
+        Token min = cfs.getPartitioner().getMinimumToken();
+        List<Range<Token>> ranges = Range.normalize(List.of(new Range<>(min, min)));
+        ByteBuf serialized = Unpooled.buffer();
+        EmbeddedChannel channel = new EmbeddedChannel(new ChannelOutboundHandlerAdapter()
+        {
+            @Override
+            public void write(ChannelHandlerContext ctx, Object msg, ChannelPromise promise) throws Exception
+            {
+                ByteBuf buf = (ByteBuf) msg;
+                serialized.writeBytes(buf, buf.readerIndex(), buf.readableBytes());
+                super.write(ctx, msg, promise);
+            }
+        });
+        Ref<SSTableReader> ref = source.ref();
+        try (AsyncStreamingOutputPlus out = new AsyncStreamingOutputPlus(channel))
+        {
+            CassandraOutgoingFile outgoing = new CassandraOutgoingFile(StreamOperation.BOOTSTRAP, ref,
+                                                                       source.getPositionsForRanges(ranges), ranges,
+                                                                       source.estimatedKeys());
+            outgoing.write(session, out, MessagingService.current_version);
+        }
+        finally
+        {
+            ref.release();
+            channel.finishAndReleaseAll();
+        }
+
+        CassandraIncomingFile incoming = new CassandraIncomingFile(cfs, session,
+                                                                   new StreamMessageHeader(cfs.metadata.id, self,
+                                                                                           session.planId(), false,
+                                                                                           0, 0, 0, null));
+        CassandraStreamReceiver receiver = CassandraStreamReceiver.fromReceiver(session.getAggregator(cfs.metadata.id));
+        try
+        {
+            incoming.read(new DataInputBuffer(serialized.nioBuffer(), false), MessagingService.current_version);
+        }
+        catch (Throwable t)
+        {
+            receiver.abort();
+            throw t;
+        }
+        assertThat(incoming.isEntireSSTable()).isFalse();
+        receiver.received(incoming);
+        receiver.finished();
+    }
+
     private static void assertWrittenForDse51(SSTableReader sstable)
     {
         assertThat(sstable.descriptor.version.version).isEqualTo("me");
@@ -753,6 +881,13 @@ public class BigMeWriterTest extends CQLTester
                 Throwables.maybeFail(writer.commit(txn.commit(null)));
             }
         }
+    }
+
+    /** Deletes the components of {@code descriptor} that exist, so that the start checks of the other tests pass. */
+    private static void deleteComponents(Descriptor descriptor)
+    {
+        for (Component component : descriptor.discoverComponents())
+            descriptor.fileFor(component).tryDelete();
     }
 
     private static int partitionsOf(SSTableReader sstable)
