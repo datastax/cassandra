@@ -499,6 +499,27 @@ public class Dse51RollbackInspectionTest
     }
 
     /**
+     * A batch left in system.batches refuses the rollback: the drain does not replay it, and the restore replaces it.
+     * Batches replayed and removed do not.
+     */
+    @Test
+    public void refusesABatchLeftInSystemBatches() throws IOException
+    {
+        Dse51NodeFixture node = node();
+        Path batches = DseFixtures.dse51().batchesSSTableDirectory();
+        Dse51NodeFixture.copyTree(batches, node.data.resolve("system").resolve(batches.getFileName().toString()));
+        List<UntypedResultSet.Row> left = DseTableReader.readBig(List.of(new File(node.data)), "system", "batches",
+                                                                 List.of("id"), List.of()).rows;
+        assertThat(assertBlocked(node, "PENDING_BATCHES").messages("PENDING_BATCHES"))
+        .isEqualTo("batches in system.batches, which the drain does not replay and the restore replaces: 2");
+
+        // the deletions of the replayed batches, flushed by the drain
+        node.deleteRows("system", "batches", List.of("id"), List.of(),
+                        left.stream().map(r -> row(r.getTimeUUID("id"))).toArray(DseNodeFixture.SchemaRow[]::new));
+        assertThat(assertReady(node).report.findings).noneMatch(f -> f.code.equals("PENDING_BATCHES"));
+    }
+
+    /**
      * Without a complete snapshot of system and system_schema there is nothing to restore; with several pre-hcd-*
      * ones, complete or not, as for --paxos-rollback, the one the restore takes is named with --snapshot, any tag.
      */

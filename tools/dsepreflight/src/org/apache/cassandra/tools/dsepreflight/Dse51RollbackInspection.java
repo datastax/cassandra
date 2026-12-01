@@ -61,8 +61,8 @@ import static org.apache.cassandra.tools.dsepreflight.NodeInspector.rootCause;
  * back to DSE 5.1.51 with the files HCD 2.0 left, before the restore of {@code system} and {@code system_schema}.
  * It blocks on what DSE 5.1.51 could not start on, would lose or misread, or what the check cannot tell; it lists
  * what the rollback removes and keeps. It reads file names, hints descriptors, commit log entries (counted, only
- * their first table id decoded) and {@code system.local}/{@code system.peers} from scratch copies, and never writes
- * to the node's files.
+ * their first table id decoded) and {@code system.local}/{@code system.peers}/{@code system.batches} from scratch
+ * copies, and never writes to the node's files.
  */
 final class Dse51RollbackInspection
 {
@@ -120,6 +120,7 @@ final class Dse51RollbackInspection
         report.peers = null;
         guarded("the inputs", this::recordInputs);
         guarded("the data directories", this::checkDataDirectories);
+        guarded("system.batches", this::checkBatches);
         guarded("the snapshot", this::checkSnapshot);
         guarded("the commit log directory", this::checkCommitLog);
         guarded("the hints directory", this::checkHints);
@@ -246,6 +247,32 @@ final class Dse51RollbackInspection
         List<File> sorted = new ArrayList<>(List.of(files));
         sorted.sort(Comparator.comparing(File::name));
         return sorted;
+    }
+
+    // ---- the batchlog ----
+
+    /**
+     * The batches of {@code system.batches} in the data directories, whose files the restore of {@code system}
+     * replaces with the snapshot's: a drain does not replay the batchlog, so a batch HCD 2.0 still holds (as
+     * coordinator, or for another one) would not be replayed.
+     */
+    private void checkBatches()
+    {
+        DseTableReader.TableRows batches;
+        try
+        {
+            batches = DseTableReader.readBig(layout.dataDirectories, SchemaConstants.SYSTEM_KEYSPACE_NAME,
+                                             SystemKeyspace.BATCHES, List.of("id"), List.of());
+        }
+        catch (IOException | RuntimeException e)
+        {
+            findings.add(blocking("BATCHES_UNREADABLE", "cannot read system.batches of the data directories: " +
+                                                        rootCause(e)));
+            return;
+        }
+        if (!batches.rows.isEmpty())
+            findings.add(blocking("PENDING_BATCHES", "batches in system.batches, which the drain does not replay " +
+                                                     "and the restore replaces: " + batches.rows.size()));
     }
 
     // ---- the snapshot ----
