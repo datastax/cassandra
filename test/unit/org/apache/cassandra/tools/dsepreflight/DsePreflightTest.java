@@ -596,6 +596,7 @@ public class DsePreflightTest
                                                       .with("options", Map.of("class_name", "com.datastax.bdp.search.solr.Cql3SolrSecondaryIndex", "target", "v")));
         Run run = assertBlocked(run(node), "SEARCH_INDEX");
         assertThat(run.messages("SEARCH_INDEX")).contains("lab.wide.wide_solr (com.datastax.bdp.search.solr.Cql3SolrSecondaryIndex)");
+        assertThat(run.findings("UNLOADABLE_CLASS")).isEmpty();
     }
 
     @Test
@@ -4155,14 +4156,38 @@ public class DsePreflightTest
         assertThat(run.report.upgradePath.upgradeSteps).contains("Materialized views: drop lab.no_columns, lab.orphan before the upgrade");
     }
 
+    /**
+     * The index classes an upgraded node refuses, by the test of its startup check: not found, or not usable; SAI,
+     * by its name or DSE 6.8's, is not.
+     */
     @Test
-    public void anIndexClassThatIsNoIndexBlocks() throws IOException
+    public void anIndexClassTheNodeRefusesBlocks() throws IOException
     {
         DseNodeFixture node = node();
         node.writeRows("system_schema", "indexes", KEYSPACES_KEY, INDEXES_KEY,
-                       row("lab", "wide", "not_an_index").with("kind", "CUSTOM").with("options", Map.of("class_name", "java.lang.String", "target", "v")));
+                       customIndex("not_an_index", "java.lang.String"),
+                       customIndex("abstract_index", "org.apache.cassandra.index.internal.CassandraIndex"),
+                       customIndex("interface_index", "org.apache.cassandra.index.Index"),
+                       customIndex("missing_index", "com.example.MissingIndex"),
+                       customIndex("sai_index", "StorageAttachedIndex"),
+                       customIndex("dse_sai_index", "com.datastax.bdp.index.StorageAttachedIndex"));
         Run run = assertBlocked(run(node), "UNLOADABLE_CLASS");
-        assertThat(run.messages("UNLOADABLE_CLASS")).contains("lab.wide.not_an_index (java.lang.String is not an index class)");
+        String cannotLoad = " is not an index class HCD 2.0 can load)";
+        assertThat(run.messages("UNLOADABLE_CLASS"))
+        .startsWith("indexes of a class HCD 2.0 cannot load: ")
+        .contains("lab.wide.abstract_index (org.apache.cassandra.index.internal.CassandraIndex" + cannotLoad)
+        .contains("lab.wide.interface_index (org.apache.cassandra.index.Index" + cannotLoad)
+        .contains("lab.wide.missing_index (com.example.MissingIndex)")
+        .contains("lab.wide.not_an_index (java.lang.String" + cannotLoad)
+        .doesNotContain("lab.wide.sai_index")
+        .doesNotContain("lab.wide.dse_sai_index")
+        .endsWith("; an upgraded node refuses to start with them");
+    }
+
+    private static DseNodeFixture.SchemaRow customIndex(String name, String className)
+    {
+        return row("lab", "wide", name).with("kind", "CUSTOM")
+                                       .with("options", Map.of("class_name", className, "target", "v"));
     }
 
     @Test
