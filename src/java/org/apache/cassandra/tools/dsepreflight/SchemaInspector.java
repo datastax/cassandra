@@ -1959,10 +1959,8 @@ final class SchemaInspector
                                   "DROP SEARCH INDEX ON <keyspace>.<table> on DSE for each, then delete the solr.data directories"));
         if (!sasi.isEmpty())
             findings.add(blocking("SASI_INDEX",
-                                  "SASI indexes: " + list(sasi) + "; HCD 2.0 has no SASI, so an upgraded node loads " +
-                                  "them as indexes that do nothing, the queries using them fail on it, and it " +
-                                  "writes no SASI file for the data it stores: once rolled back to DSE 5.1, such a " +
-                                  "node's indexes miss that data",
+                                  "SASI indexes: " + list(sasi) + "; HCD 2.0 has no SASI, so an upgraded node " +
+                                  "refuses to start with them",
                                   schemaChange(DSE51_BEFORE + "DROP INDEX for each (and create SAI indexes in their " +
                                                "place once no node runs DSE 5.1 and the upgrade is complete, if " +
                                                "needed)")));
