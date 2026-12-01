@@ -20,6 +20,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.net.InetAddress;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -56,6 +57,7 @@ import org.apache.cassandra.service.DseUpgradeMarker;
 import org.apache.cassandra.tools.ToolRunner;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.JsonUtils;
+import org.apache.cassandra.utils.TimeUUID;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.CLIENT_STORAGE_COMPATIBILITY_MODE;
 import static org.apache.cassandra.config.CassandraRelevantProperties.JAVA_IO_TMPDIR;
@@ -694,5 +696,120 @@ public class Dse51PreflightTest
             assertThat(report.findings).noneMatch(f -> f.code.equals("MIXED_RELEASES"));
             assertThat(node.fingerprint()).isEqualTo(before);
         }
+    }
+
+    /** A system.paxos sstable still encrypted by system_info_encryption blocks while the setting is off. */
+    @Test
+    public void systemInfoEncryptedSSTablesBlockWithTheSettingOff() throws IOException
+    {
+        Dse51NodeFixture node = thriftOff();
+        Path source = DseFixtures.dse51().paxosSSTableDirectory();
+        Path paxos = node.data.resolve("system").resolve(source.getFileName().toString());
+        Dse51NodeFixture.copyTree(source, paxos);
+        assertReady(run(node));
+
+        encrypt(paxos.resolve("me-1-big-CompressionInfo.db"));
+        DsePreflightTest.Run run = assertBlocked(run(node), "TDE_TABLE");
+        assertThat(run.messages("TDE_TABLE"))
+        .isEqualTo("sstables of the tables system_info_encryption encrypts, still encrypted or with a " +
+                   "CompressionInfo.db that cannot be read, while the setting is off in dse.yaml: system.paxos: " +
+                   paxos.resolve("me-1-big-CompressionInfo.db") + " (EncryptingLZ4Compressor)");
+
+        // a table created before Cassandra 2.1 keeps its directory without an id
+        Path withoutId = node.data.resolve("system").resolve("paxos");
+        Files.move(paxos, withoutId);
+        assertThat(assertBlocked(run(node), "TDE_TABLE").messages("TDE_TABLE"))
+        .contains("system.paxos: " + withoutId.resolve("me-1-big-CompressionInfo.db") + " (EncryptingLZ4Compressor)");
+    }
+
+    /**
+     * An encrypted system.paxos sstable a committed rewrite replaced, still on disk next to its plain replacement, is
+     * not checked.
+     */
+    @Test
+    public void anEncryptedSSTableACommittedRewriteReplacedIsLeftOut() throws IOException
+    {
+        Dse51NodeFixture node = thriftOff();
+        Path source = DseFixtures.dse51().paxosSSTableDirectory();
+        Path paxos = node.data.resolve("system").resolve(source.getFileName().toString());
+        Dse51NodeFixture.copyTree(source, paxos);
+        List<Path> replaced;
+        try (Stream<Path> files = Files.list(paxos))
+        {
+            replaced = files.filter(f -> f.getFileName().toString().startsWith("me-1-big-")).collect(Collectors.toList());
+        }
+        for (Path file : replaced)
+            Files.copy(file, paxos.resolve(file.getFileName().toString().replace("me-1-big-", "me-2-big-")));
+        encrypt(paxos.resolve("me-1-big-CompressionInfo.db"));
+        assertBlocked(run(node), "TDE_TABLE");
+
+        long updateTime = 0;
+        for (Path file : replaced)
+            updateTime = Math.max(updateTime, Files.getLastModifiedTime(file).toMillis());
+        // a committed rewrite as DSE 5.1 logs it: the update time of the remove record is its sstable's newest file
+        List<String> records = List.of(logRecord("ADD", paxos.resolve("me-2-big").toString(), 0, replaced.size()),
+                                       logRecord("REMOVE", paxos.resolve("me-1-big").toString(), updateTime,
+                                                 replaced.size()),
+                                       "COMMIT:[,0,0][2613697770]");
+        Files.write(paxos.resolve("me_txn_compaction_" + TimeUUID.Generator.nextTimeUUID() + ".log"), records);
+        DsePreflightTest.Run run = assertReady(run(node));
+        assertThat(run.findings("TDE_TABLE")).isEmpty();
+        assertThat(run.findings("TXN_LOG_INVALID")).isEmpty();
+        assertThat(run.findings("TXN_LOG_UNREADABLE")).isEmpty();
+    }
+
+    /** A record of a transaction log, with its checksum. */
+    private static String logRecord(String type, String path, long updateTime, int numFiles)
+    {
+        CRC32 crc = new CRC32();
+        crc.update(path.getBytes(StandardCharsets.UTF_8));
+        crc.update(type.getBytes(StandardCharsets.UTF_8));
+        FBUtilities.updateChecksumInt(crc, (int) updateTime);
+        FBUtilities.updateChecksumInt(crc, (int) (updateTime >>> 32));
+        FBUtilities.updateChecksumInt(crc, numFiles);
+        return type + ":[" + path + ',' + updateTime + ',' + numFiles + "][" + (crc.getValue() & Long.MAX_VALUE) + ']';
+    }
+
+    /** Names a compressor of system_info_encryption at the start of a CompressionInfo.db, as DSE 5.1 writes it. */
+    private static void encrypt(Path compressionInfo) throws IOException
+    {
+        byte[] info = Files.readAllBytes(compressionInfo);
+        int nameEnd = 2 + (((info[0] & 0xFF) << 8) | (info[1] & 0xFF));
+        ByteArrayOutputStream encrypted = new ByteArrayOutputStream();
+        try (DataOutputStream out = new DataOutputStream(encrypted))
+        {
+            out.writeUTF("EncryptingLZ4Compressor");
+            out.write(info, nameEnd, info.length - nameEnd);
+        }
+        Files.write(compressionInfo, encrypted.toByteArray());
+    }
+
+    /**
+     * A transaction log whose records fail verification blocks, one that cannot be read warns; the sstables of their
+     * table directory are not checked for a TOC.txt.
+     */
+    @Test
+    public void aTransactionLogThatFailsVerificationBlocks() throws IOException
+    {
+        Dse51NodeFixture node = thriftOff();
+        Path table = node.data.resolve("system_auth").resolve("role_permissions-3afbe79f219431a7add7f5ab90d8ec9c");
+        String log = "me_txn_compaction_" + TimeUUID.Generator.nextTimeUUID() + ".log";
+        Files.write(table.resolve(log), "not a record\nanother invalid record\n".getBytes(StandardCharsets.UTF_8));
+        Files.write(table.resolve("me-800-big-Data.db"), new byte[0]);
+        DsePreflightTest.Run run = assertBlocked(run(node), "TXN_LOG_INVALID");
+        assertThat(run.codes(Finding.Severity.BLOCKING)).containsExactly("TXN_LOG_INVALID");
+        assertThat(run.findings("TXN_LOG_UNREADABLE")).isEmpty();
+        assertThat(run.messages("TXN_LOG_INVALID")).contains(table + " (" + log + ": Failed to parse [not a record]");
+
+        // a log of an operation this build does not know, next to a compatible sstable without TOC.txt
+        Dse51NodeFixture unknown = thriftOff();
+        Path unknownTable = unknown.data.resolve("system_auth")
+                                       .resolve("role_permissions-3afbe79f219431a7add7f5ab90d8ec9c");
+        Files.write(unknownTable.resolve("me_txn_dsenodesync_" + TimeUUID.Generator.nextTimeUUID() + ".log"),
+                    "ADD:[x,0,1][2]\n".getBytes(StandardCharsets.UTF_8));
+        Files.write(unknownTable.resolve("me-800-big-Data.db"), new byte[0]);
+        DsePreflightTest.Run unknownRun = assertReady(run(unknown));
+        assertThat(unknownRun.messages("TXN_LOG_UNREADABLE")).contains(unknownTable.toString());
+        assertThat(unknownRun.findings("SSTABLE_WITHOUT_TOC")).isEmpty();
     }
 }
