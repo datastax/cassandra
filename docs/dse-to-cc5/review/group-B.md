@@ -20,6 +20,8 @@ Part of the [reviewer triage guide](README.md), which explains the tiers, the re
 
 ## P10 — pre-4.0 message codec, payload serializers and the read guard (#2745)
 
+**Review state:** approved in review on 2026-11-25.
+
 **Tier:** 1 — it changes the internode wire format (message header, params, payload serializers, deletion-time
 encoding) and edits serializer, read and write paths that run on every node, with or without DSE.
 

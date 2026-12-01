@@ -115,6 +115,12 @@ nothing changes at runtime: `BatchlogManager` changes only the text of an ERROR 
 * Should `DseNodesFiles`/`DseNodeRecord` live in the tool package rather than as public classes of
   `org.apache.cassandra.nodes`?
 * Do the `DsePaxosStateTest` changes belong in this patch, or with the guards patch they test?
+* Rule R5 (arguable): `NodeInspector.checkAuthentication` lowers the `dse.yaml` authentication schemes with
+  `toLowerCase()` in the default locale and matches them against the literal set `UNSUPPORTED_SCHEMES` ("ldap",
+  "kerberos"); `NodeInspector.inspectLive` matches `nodesyncservice status` output lowered the same way against
+  "running". Under a Turkish default locale an upper-case `I` lowers to a dotless `ı`, so "RUNNING" would not match.
+  None of the scheme names has an `i`, and whether DSE prints the status in upper case is not established. Should the
+  tool use `Locale.ROOT`, as it already does elsewhere in `NodeInspector` and `NodeLayout`?
 
 ## P23 — preflight tool, schema inspection (#2760)
 
@@ -190,6 +196,19 @@ runtime.
   same input?
 * Is the larger `OPTIONAL_THREADS` list hiding a thread the tool should not start (for example `ScheduledTasks` from
   a code path that should not run in client mode)?
+* Rule R5 (clear against the rule): `SchemaInspector.column` reads `kind` and `clustering_order` with
+  `toUpperCase()` in the default locale and passes them to `ColumnMetadata.Kind.valueOf` and `ClusteringOrder.valueOf`.
+  Under a Turkish default locale `partition_key`, `clustering` and `static` upper-case to a dotted `İ` and `valueOf`
+  throws. `SchemaKeyspace.createColumnFromRow` does the same, so the server shares the exposure; `Locale.ROOT` would
+  avoid it in the tool. `checkTableParams` also lowers the compression class in the default locale before matching
+  "encrypt" (no `i`, so it matches).
+* Rule R2: the `UNLOADABLE_CLASS` finding on indexes still says that "an upgraded node would load them as indexes that
+  do nothing", which is no longer true since the P06 review: an upgraded node refuses them unless the ignore property is
+  set (P06), and the startup check of P17 refuses them first. Its test of the class (found and assignable to `Index`) is
+  also narrower than P17's `Dse6NonCoreTraces.indexClassLoad` (a concrete, public class with the index constructor), so
+  an abstract index class passes the tool and is refused at the start. Should the two apply the same test, and the text
+  follow the new behaviour? (Read on the patch as it stood before its rebuild; the text is unchanged in the rebuilt
+  branch.)
 
 ## P24 — preflight tool, cluster aggregate (#2761)
 

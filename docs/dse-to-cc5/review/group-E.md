@@ -115,6 +115,11 @@ else: the SAI version written is still chosen by the existing `Version.Selector`
   reachable, the pin does not cover it.
 * Should a stale DSE release in a peer row (node since upgraded) be tolerated automatically instead of needing a
   one-off override start?
+* Rule R4 (arguable): `Dse6SaiVersionPin` derives the SAI version the node must write from the DSE release it finds
+  (`nodes/local`, `system.local`, `system.peers`) and refuses the start unless the operator set
+  `cassandra.sai.latest.version` to that value by hand in `jvm-server.options`, where the patch's comment says it is
+  required only until the flag drop (with `NONE` nothing checks it). Could the node pin the version itself in the mode
+  (if the SAI version can still be chosen at that point of the startup), keeping the property as an override?
 
 ## P40 — SAI on-disk format of DSE 6.8 and 6.9, read and written (tests) (#2817)
 

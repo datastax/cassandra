@@ -20,13 +20,20 @@ Part of the [reviewer triage guide](README.md), which explains the tiers, the re
 
 ## P14 — schema exchange and system keyspace definitions (#2752)
 
+**Review state:** approved in review on 2026-12-01. The branch differs from the approved commit in three ways: a
+second commit renames `AuthConfig.refuseWhatNeedsTablesDseLacks` to `validateAgainstDseSystemAuth`, as asked in that
+review (method, javadoc link, caller and test; no other change); the javadoc of
+`CassandraAuthorizer.maintainsResourceIndex` no longer describes a manual rebuild of the reverse index, but points to
+the fill P06 now does; and one test, `CassandraAuthorizerDse6Test.indexOfDseSystemAuthIsFilledWithoutTheMode`, is
+adapted to that fill.
+
 **Tier:** 1 — changes the schema exchange verbs (pull answers and push handling) and how the replicated system
 keyspaces' schema is set up at startup, the persistent schema state that a rollback to DSE must find unchanged.
 
-**Size and shape:** 8 production files (~370 added, ~17 removed), 9 test files (~1050 added), no fixtures. The new
-`DseSystemKeyspaces` is mostly javadoc plus one diff helper. `CassandraAuthorizer` and
-`CassandraAuthorizerDse6Test` change only in javadoc and can be skimmed. The weight is in `DefaultSchemaUpdateHandler`,
-`MigrationCoordinator` and `StorageService.setUpSystemKeyspace`.
+**Size and shape:** 8 production files (~370 added, ~12 removed), 9 test files (~1050 added), no fixtures. The new
+`DseSystemKeyspaces` is mostly javadoc plus one diff helper. `CassandraAuthorizer` changes only in javadoc and can be
+skimmed; `CassandraAuthorizerDse6Test` changes in its class javadoc and one test (see "Test integrity"). The weight is
+in `DefaultSchemaUpdateHandler`, `MigrationCoordinator` and `StorageService.setUpSystemKeyspace`.
 
 **Gating:** every change is behind `DseCompat.enabled()` / `DatabaseDescriptor.isDse6CompatibilityMode()`
 (`internode_compatibility_mode: DSE_6`). For a cluster that never had DSE, nothing changes. Pulls are still answered
@@ -55,7 +62,7 @@ only always-on edits are that indirection and an extra `DseCompat.enabled()` ter
   exists keeps its loaded definition (returns before `Schema.instance.transform`). A missing keyspace is still created
   with this software's definition. Question: can a node in the mode ever lack these keyspaces, and if so, can its
   definition reach DSE through an upgraded peer that pulled it? P15 refuses bootstrap in the mode, which closes this.
-* `src/java/org/apache/cassandra/auth/AuthConfig.java` — `checkDse6CompatibilityMode` / `refuseWhatNeedsTablesDseLacks`
+* `src/java/org/apache/cassandra/auth/AuthConfig.java` — `checkDse6CompatibilityMode` / `validateAgainstDseSystemAuth`
   refuses `CassandraNetworkAuthorizer`, `CassandraCIDRAuthorizer` and both mutual TLS authenticators at startup. Is
   the list complete for every `system_auth` table in `DseSystemKeyspaces.deferredAdditions`, for example a custom role
   manager or other `IAuthorizer` implementations that read new tables?
@@ -82,8 +89,9 @@ only always-on edits are that indirection and an extra `DseCompat.enabled()` ter
   are permitted.
 * `src/java/org/apache/cassandra/auth/AuthConfig.java` — `applyAuth` gains one call. History: 933137fb14d, 2023,
   CASSANDRA-18592 (CIDR authorizer wiring next to the insertion point).
-* `src/java/org/apache/cassandra/auth/CassandraAuthorizer.java` — javadoc of `maintainsResourceIndex` only. The method
-  was added by an earlier patch of this series (P06).
+* `src/java/org/apache/cassandra/auth/CassandraAuthorizer.java` — javadoc of `maintainsResourceIndex` only: in the mode
+  `system_auth` keeps DSE's definition, and an index created at the first start with `NONE` holds no earlier grant
+  until it is filled. The method and the fill were added by an earlier patch of this series (P06).
 
 **Failure and rollback risks**
 * Rollback: the patch's purpose is to keep DSE's `system_auth` / `system_distributed` / `system_traces` definitions
@@ -94,8 +102,9 @@ only always-on edits are that indirection and an extra `DseCompat.enabled()` ter
   start only where their fixed timestamp is newer than DSE's. Not established whether any option stays at DSE's value
   for good.
 * Resource index: the `resource_role_permissons_index` created at the first `NONE` start holds none of the earlier
-  grants until it is rebuilt by hand (javadoc of `maintainsResourceIndex`). DROPs before that rebuild leave stale
-  grants.
+  grants until each node has filled it (P06). Until then, a drop on that node finds its roles by a filtered read of
+  `role_permissions`. The fill is triggered by DSE's `grantables` column, which the update of `system_auth` at that
+  start keeps (asserted by P15's version of `CassandraAuthorizerDse6Test`).
 * Log volume: in a mixed cluster DSE keeps pulling a schema whose version differs from its own. Every such pull is
   answered with nothing and counted. Logging is limited to once per ten minutes, but the DSE-side cost of an endless
   pull loop is not established from this repository.
@@ -103,8 +112,10 @@ only always-on edits are that indirection and an extra `DseCompat.enabled()` ter
   frozen.
 
 **Test integrity**
-* Existing tests changed: `CassandraAuthorizerDse6Test` (added by this series), class javadoc only. No assertion
-  changed in `MigrationCoordinatorTest` or `PartitionDenylistTest`; new tests only.
+* Existing tests changed: `CassandraAuthorizerDse6Test` (added by this series): the class javadoc, and the fill test,
+  which now switches to `NONE` before setting up the replicated system keyspaces, since the mode keeps DSE's definition
+  and the index table is added at the `NONE` start; the same assertions, in a new order. No assertion changed in
+  `MigrationCoordinatorTest` or `PartitionDenylistTest`; new tests only.
 * New tests: `Dse6SystemKeyspacesTest` (in-JVM). Real nodes, but the "DSE" side is an HCD 1.2 node that sends a pull and
   a push at the DSE dialect by hand, because the harness runs without gossip. It also covers the first restart with
   `NONE` and the deferred table appearing. `Dse6SchemaExchangeTest` is a CQLTester-level test of the handler's branch
@@ -135,8 +146,12 @@ shadow rounds, removenode, assassinate, repair, sstable rewrites and import. It 
 every DDL in `AlterSchemaStatement.execute` (the refusing wrapper applies only in `DSE_6` without `allow_ddl`) and a
 refusal inside the repair `PrepareMessage` serializer.
 
-**Size and shape:** 22 production files (~940 added, ~60 removed), of which the new `DseUpgradeGuards` is ~620. 21 test
-files (~2460 added), including `Dse6UpgradeGuardsTest` (~1130) and three in-JVM classes. No fixtures. Javadoc-only
+**Size and shape:** 22 production files (~940 added, ~60 removed), of which the new `DseUpgradeGuards` is ~620. 22 test
+files (~2710 added), including `Dse6UpgradeGuardsTest` (~1130), three in-JVM classes and an in-JVM test added to P06's
+`Dse6ResourceIndexFillTest` (~240). No fixtures. Four commits: the guards, a follow-up on lost nodes, and two test
+commits added with P06's review fixes (DSE's `grantables` column kept at the first start outside the mode; the in-JVM
+sequence of an upgrade before the fill). The production code is the same as before those fixes, except a javadoc of
+`CassandraAuthorizer.grant` (a creator's permissions are written in the mode only with `allow_ddl`). Javadoc-only
 production edits can be skimmed: `CassandraAuthorizer`, `DatabaseDescriptor`, `InternodeCompatibilityMode`,
 `DseCompatRefusals`, `DsePeers` (except `presumedSnapshot`), `DseSystemKeyspaces`, `MigrationCoordinator`, the
 `DefaultSchemaUpdateHandler` log texts, `DseViewHiddenColumnCatalog` and `CassandraRelevantProperties` (except the new
@@ -259,9 +274,16 @@ line and the `PrepareMessage` refusal apply only in `DSE_6`. Always-on changes f
 
 **Test integrity**
 * Existing tests changed (all added by earlier patches of this series):
-  * Comment-only edits: `Dse6GossipTest`, `Dse6ModeSmokeTest`, `Dse6RollbackArtefactsTest`,
-    `CassandraAuthorizerDse6Test`, `Dse6IndexClassesTest`, `MetadataCollectorDse6Test`, `V11SerializationAuditTest`,
-    `DseCommitLogReplayTest`.
+  * Comment-only edits: `Dse6GossipTest`, `Dse6ModeSmokeTest`, `Dse6RollbackArtefactsTest`, `MetadataCollectorDse6Test`,
+    `V11SerializationAuditTest`, `DseCommitLogReplayTest`.
+  * `CassandraAuthorizerDse6Test`: a comment, and the fill test gains assertions: in the mode the setup of the
+    replicated system keyspaces leaves the reverse index missing; without it the table is added and DSE's
+    `grantables` column, the trigger of the fill, is kept. Nothing is removed.
+  * `Dse6IndexClassesTest`: a comment, and the final `DROP INDEX` / `ALTER TABLE` of a test now runs with `allow_ddl`
+    (its loop ends in `DSE_6`, where the schema is frozen). The assertions are unchanged.
+  * `Dse6ResourceIndexFillTest` (P06): the existing test matches the fill thread by name
+    (`nodeN_ResourceIndexFill:M`), checks that the thread is gone once every node filled, and checks the role found
+    in the index rather than the shape of the result. Tightened, not weakened.
   * `Dse6SchemaExchangeTest`: expected log texts updated to the new wording.
   * `DseViewHiddenColumnCatalogTest`, `DseViewHiddenColumnsTest`, `DseViewUpdatesFixtureTest`: switch the mode to `NONE`
     around `importNewSSTables` (now refused in `DSE_6`) and restore it. The assertions are unchanged, but the import
@@ -277,6 +299,14 @@ line and the `PrepareMessage` refusal apply only in `DSE_6`. Always-on changes f
   * `Dse6LostDseNodeTest` and `Dse6LostNodeOfThisSoftwareTest`: in-JVM, but the lost node is a gossip state injected
     on node 1, and the silence is lowered to one second after startup, below the floor the startup check enforces.
     Failure detection and real heartbeat relay are not exercised.
+  * `Dse6ResourceIndexFillTest.indexIsCreatedAndFilledAtTheFirstStartWithoutTheMode`: in-JVM, three nodes of this
+    software only, with `storage_compatibility_mode: HCD_1`. Their first start stands for DSE: `AuthKeyspace.metadata()`
+    is intercepted (ByteBuddy) to create DSE 6.9.26's `system_auth` tables and columns (`role_permissions` with
+    `grantables` and `restricted`, no reverse index, no `network_permissions`; table parameters are this software's),
+    and no fill is scheduled. A restart in `DSE_6` keeps those definitions; grants are made through the authorizer and
+    one is written as DSE writes it; a restart with `NONE` (the upgrade marker ignored through
+    `ignore_dse_peers`) adds the missing tables and fills the index on every node. It extends `TestBaseImpl`, so it
+    runs in the regular in-JVM split. No DSE node and no DSE-written `system_auth` sstable are involved.
 * Not covered by any test in the patch:
   * A real DSE (or HCD 1.2 with gossip) peer driving `pre40Peers` on a `NONE` node.
   * The `PrepareMessage` serializer refusal on the inbound side of a real connection.
