@@ -531,8 +531,8 @@ public class CassandraOnHeapGraph<T> implements Accountable
         var indexWriterBuilder = (PARALLEL_FLUSH_WRITING
                                   ? new OnDiskParallelGraphIndexWriter.Builder(builder.getGraph(), indexFile.toPath())
                                     .withStartOffset(termsOffset)
-                                    .withParallelWorkerThreads(CassandraRelevantProperties.SAI_ENCODE_AND_WRITE_VECTOR_GRAPH_IN_PARALLEL_NUM_THREADS.getInt())
-                                    .withParallelDirectBuffers(CassandraRelevantProperties.SAI_ENCODE_AND_WRITE_VECTOR_GRAPH_IN_PARALLEL_USE_DIRECT_BUFFERS.getBoolean())
+                                    .withParallelWorkerThreads(parallelFlushWorkerThreads())
+                                    .withParallelDirectBuffers(parallelFlushDirectBuffers())
                                   : new OnDiskGraphIndexWriter.Builder(builder.getGraph(), indexFile.toPath()).withStartOffset(termsOffset))
             .withVersion(context.version().onDiskFormat().jvectorFileFormatVersion())
             .withMapper(ordinalMapper)
@@ -542,6 +542,22 @@ public class CassandraOnHeapGraph<T> implements Accountable
             indexWriterBuilder.with(new FusedPQ(context.getIndexWriterConfig().getAnnMaxDegree(), (ProductQuantization) compressor));
 
         return indexWriterBuilder.build();
+    }
+
+    /** The parallel writer's thread count at flush and index build: the flush setting if set, else compaction's. */
+    @VisibleForTesting
+    static int parallelFlushWorkerThreads()
+    {
+        return CassandraRelevantProperties.SAI_ENCODE_AND_WRITE_VECTOR_GRAPH_IN_PARALLEL_FLUSH_NUM_THREADS
+               .getInt(CassandraRelevantProperties.SAI_ENCODE_AND_WRITE_VECTOR_GRAPH_IN_PARALLEL_NUM_THREADS.getInt());
+    }
+
+    /** Whether the parallel writer uses direct buffers at flush and index build: the flush setting if set, else compaction's. */
+    @VisibleForTesting
+    static boolean parallelFlushDirectBuffers()
+    {
+        return CassandraRelevantProperties.SAI_ENCODE_AND_WRITE_VECTOR_GRAPH_IN_PARALLEL_FLUSH_USE_DIRECT_BUFFERS
+               .getBoolean(CassandraRelevantProperties.SAI_ENCODE_AND_WRITE_VECTOR_GRAPH_IN_PARALLEL_USE_DIRECT_BUFFERS.getBoolean());
     }
 
     static SegmentMetadata.ComponentMetadataMap createMetadataMap(long termsOffset, long termsLength, long postingsOffset, long postingsLength, long pqOffset, long pqLength)
