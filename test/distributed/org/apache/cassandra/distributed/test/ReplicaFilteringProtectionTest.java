@@ -20,7 +20,6 @@ package org.apache.cassandra.distributed.test;
 
 import java.io.IOException;
 import java.util.Collections;
-import java.util.concurrent.TimeUnit;
 
 import org.junit.AfterClass;
 import org.junit.BeforeClass;
@@ -34,6 +33,7 @@ import org.apache.cassandra.cql3.statements.SelectStatement;
 import org.apache.cassandra.db.ConsistencyLevel;
 import org.apache.cassandra.db.Keyspace;
 import org.apache.cassandra.distributed.Cluster;
+import org.apache.cassandra.distributed.api.Feature;
 import org.apache.cassandra.distributed.api.IInvokableInstance;
 import org.apache.cassandra.distributed.api.SimpleQueryResult;
 import org.apache.cassandra.distributed.test.sai.SAIUtil;
@@ -47,7 +47,6 @@ import org.apache.cassandra.transport.ProtocolVersion;
 import org.apache.cassandra.transport.messages.ResultMessage;
 import org.assertj.core.api.Assertions;
 import org.assertj.core.api.ListAssert;
-import org.awaitility.Awaitility;
 
 import static org.apache.cassandra.config.ReplicaFilteringProtectionOptions.DEFAULT_FAIL_THRESHOLD;
 import static org.apache.cassandra.config.ReplicaFilteringProtectionOptions.DEFAULT_WARN_THRESHOLD;
@@ -74,7 +73,7 @@ public class ReplicaFilteringProtectionTest extends TestBaseImpl
     {
         cluster = init(Cluster.build()
                               .withNodes(REPLICAS)
-                              .withConfig(config -> config.set("hinted_handoff_enabled", false)).start());
+                              .withConfig(config -> config.with(Feature.NETWORK, Feature.GOSSIP).set("hinted_handoff_enabled", false)).start());
 
         // Make sure we start w/ the correct defaults:
         cluster.get(1).runOnInstance(() -> assertEquals(DEFAULT_WARN_THRESHOLD, StorageService.instance.getCachedReplicaRowsWarnThreshold()));
@@ -373,8 +372,7 @@ public class ReplicaFilteringProtectionTest extends TestBaseImpl
         String tableName = "static_only_with_newer_deletion";
         String table = createTable(tableName, "(k1 int, k2 int, c int, s int static, PRIMARY KEY ((k1, k2), c))");
         cluster.schemaChange("CREATE INDEX k2_idx ON " + table + " (k2) USING 'sai'");
-        cluster.forEach(i -> Awaitility.waitAtMost(30, TimeUnit.SECONDS)
-                                       .until(() -> SAIUtil.isIndexQueryable(i, KEYSPACE, tableName, "k2_idx")));
+        SAIUtil.waitForIndexQueryableOnAllNodes(cluster, KEYSPACE);
         write(1, "INSERT INTO %s (k1, k2, s) VALUES (9, 1, 7) USING TIMESTAMP 1", table);
         write(2, "DELETE FROM %s USING TIMESTAMP 2 WHERE k1 = 9 AND k2 = 1", table);
         cluster.get(2).flush(KEYSPACE);

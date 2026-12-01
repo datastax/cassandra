@@ -290,7 +290,7 @@ class ShortReadRowsProtection extends Transformation implements MoreRows<Unfilte
             while (wrapped.hasNext())
             {
                 Unfiltered unfiltered = wrapped.next();
-                int cmp = metadata().comparator.compare(unfiltered.clustering(), closingBound);
+                int cmp = wrapped.metadata().comparator.compare(unfiltered.clustering(), closingBound);
                 if (isReverseOrder() ? cmp < 0 : cmp > 0)
                 {
                     if (null == openDeletion)

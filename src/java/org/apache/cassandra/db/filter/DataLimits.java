@@ -241,7 +241,7 @@ public abstract class DataLimits
      * row so far is the row at {@code lastClustering} of {@code partitionKey}.
      * <p>
      * Only GROUP BY limits can tell, as their counters only count a group once the next one starts, and don't stop at
-     * the row or byte limit when they only count, or count outside of an iteration. The merged result needs no more
+     * the row or byte limit when they only count, or count manually. The merged result needs no more
      * rows from the replica when it has as many rows or bytes as the row or byte limit, or as many groups as the limit
      * with its open group and the open group has all the rows of the replica: when the replica's last row is in a later
      * group, or is the last row of the open group and the replica stopped at the end of a group or of its data, which
@@ -249,13 +249,14 @@ public abstract class DataLimits
      * group is the last group of the previous page, of which the merged result has no row, it has all the rows of a
      * replica whose response to the command has no row: the next row of that replica starts a new group.
      *
-     * @param firstResponseCounter the counter of the replica's response to the command, if the replica returned nothing
+     * @param mergedCounter the counter of the merged result, which counts the rows of the responses of all the replicas
+     * @param replicaCounter the counter of the replica's response to the command, if the replica returned nothing
      * else, or {@code null}
      * @param partitionKey the partition of the replica's last row, or {@code null} if the replica returned no row
      * @param lastClustering the clustering of the replica's last row, or {@code null} if the replica returned no row
      */
     public boolean isCompleteWithLastRowOf(Counter mergedCounter,
-                                           @Nullable Counter firstResponseCounter,
+                                           @Nullable Counter replicaCounter,
                                            @Nullable DecoratedKey partitionKey,
                                            @Nullable Clustering<?> lastClustering,
                                            ClusteringComparator comparator,
@@ -440,8 +441,9 @@ public abstract class DataLimits
         }
 
         /**
-         * Starts counting the rows of the given partition outside of an iteration, closing the previous partition, as
-         * when the counter is applied to the partitions of an iterator. Partitions must come in order, each one once.
+         * Starts counting the rows of the given partition, closing the previous partition. This and
+         * {@link #countRow(Row)} are a manual alternative to the {@code applyTo} methods, which count the partitions and
+         * rows of an iterator as it is consumed. Partitions must come in order, each one once.
          */
         public void countPartitionStart(DecoratedKey partitionKey)
         {
@@ -1121,14 +1123,14 @@ public abstract class DataLimits
 
         @Override
         public boolean isCompleteWithLastRowOf(Counter mergedCounter,
-                                               @Nullable Counter firstResponseCounter,
+                                               @Nullable Counter replicaCounter,
                                                @Nullable DecoratedKey partitionKey,
                                                @Nullable Clustering<?> lastClustering,
                                                ClusteringComparator comparator,
                                                boolean reversed)
         {
             GroupByAwareCounter merged = (GroupByAwareCounter) mergedCounter;
-            GroupByAwareCounter replica = (GroupByAwareCounter) firstResponseCounter;
+            GroupByAwareCounter replica = (GroupByAwareCounter) replicaCounter;
 
             // the merged result has as many rows, or bytes, as the row or byte limit
             if (merged.rowsCounted >= rowLimit || merged.bytesCounted >= bytesLimit)
@@ -1211,9 +1213,13 @@ public abstract class DataLimits
             protected boolean hasReturnedRowsFromCurrentPartition;
 
             /**
-             * The partition key and clustering of the last row counted.
+             * The partition key of the last row counted.
              */
             protected DecoratedKey lastRowPartitionKey;
+
+            /**
+             * The clustering of the last row counted.
+             */
             protected Clustering<?> lastRowClustering;
 
             private GroupByAwareCounter(long nowInSec,

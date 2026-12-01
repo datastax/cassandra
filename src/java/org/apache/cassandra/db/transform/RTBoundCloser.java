@@ -83,7 +83,7 @@ public final class RTBoundCloser extends Transformation<UnfilteredRowIterator>
      * Tracks the last row that the limits read in the current partition after its last RT bound marker. GROUP BY limits
      * only know that a group is complete when they read a row of the next group, which they don't return.
      */
-    public final static class LastReadRow extends Transformation<UnfilteredRowIterator>
+    public static final class LastReadRow extends Transformation<UnfilteredRowIterator>
     {
         private Clustering<?> clustering;
 
@@ -115,7 +115,7 @@ public final class RTBoundCloser extends Transformation<UnfilteredRowIterator>
      * starts, as that partition still returns its first item. The groups that the limits counted all belong to the
      * previous partitions, so that RT covers none of their rows.
      */
-    private final static class TrailingOpenMarkerRemover implements WrappingUnfilteredRowIterator
+    private static final class TrailingOpenMarkerRemover implements WrappingUnfilteredRowIterator
     {
         private final UnfilteredRowIterator wrapped;
         private final LastReadRow lastReadRow;

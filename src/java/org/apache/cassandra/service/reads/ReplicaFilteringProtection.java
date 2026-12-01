@@ -283,6 +283,11 @@ public class ReplicaFilteringProtection<E extends Endpoints<E>>
                 if (versions[i] == null || (merged.isStatic() && versions[i].isEmpty()))
                     silentRowAt[i] = true;
 
+            markReplicasSilentAboutColumns(merged, versions);
+        }
+
+        private void markReplicasSilentAboutColumns(Row merged, Row[] versions)
+        {
             // Even if there are no completely missing rows, replicas may still be silent about individual
             // columns, so we need to check for divergence at the column level:
             for (ColumnMetadata column : merged.isStatic() ? columns.statics : columns.regulars)
@@ -601,7 +606,7 @@ public class ReplicaFilteringProtection<E extends Endpoints<E>>
                 counter.countRow(row);
         }
 
-        // The second phase purges the merged rows before filtering them
+        // Merged rows with no live data don't count for the limit, as the second phase purges them
         private Row purge(Row merged)
         {
             return merged.purge(DeletionPurger.PURGE_ALL, command.nowInSec(), command.metadata().enforceStrictLiveness());
