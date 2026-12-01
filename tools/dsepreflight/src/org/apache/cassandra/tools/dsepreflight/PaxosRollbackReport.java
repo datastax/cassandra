@@ -26,7 +26,8 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 
 /**
  * The report of the Paxos rollback mode ({@link PaxosRollback}), written as JSON with {@code --json}: the partitions
- * with an open Paxos round in the {@code system.paxos} sstables of a node to roll back to DSE, and the reads they need.
+ * with an open Paxos round, or with a commit the snapshot lacks, in the {@code system.paxos} sstables of a node to roll
+ * back to DSE, and the reads they need.
  */
 @JsonIgnoreProperties(ignoreUnknown = true)
 @JsonInclude(JsonInclude.Include.NON_NULL)
@@ -34,13 +35,16 @@ public final class PaxosRollbackReport
 {
     public static final int FORMAT_VERSION = 1;
     public static final String KIND = "paxos_rollback";
-    /** {@link #result}: no partition has an open round */
+    /** {@link #result}: no partition is listed */
     public static final String NOTHING_TO_READ = "NOTHING_TO_READ";
-    /** {@link #result}: every open round is covered by the reads listed (or needs none) */
+    /** {@link #result}: every partition listed is covered by the reads listed (or needs none) */
     public static final String READS_LISTED = "READS_LISTED";
-    /** {@link #result}: open rounds, none of which needs a read (replication factor 2, or LocalStrategy) */
+    /**
+     * {@link #result}: partitions listed, none of which needs a read (LocalStrategy, or commits the snapshot does not hold
+     * where this node is the whole quorum)
+     */
     public static final String NO_READ_NEEDED = "NO_READ_NEEDED";
-    /** {@link #result}: some open rounds need a decision of the operator, or the report lists {@link #problems} */
+    /** {@link #result}: some partitions listed need a decision of the operator, or the report lists {@link #problems} */
     public static final String NEEDS_ATTENTION = "NEEDS_ATTENTION";
 
     /** What to do for a partition at one serial consistency. */
@@ -48,13 +52,24 @@ public final class PaxosRollbackReport
     {
         /** the read is listed */
         READ,
-        /** no read is needed: every quorum at that consistency includes all the other replicas */
+        /**
+         * no read is needed: the keyspace is local to each node, or the partition is listed only for commits the snapshot
+         * does not hold and this node is the whole quorum
+         */
         SKIPPED,
+        /**
+         * the read is listed apart, to run through this node once DSE runs on it and before another replica of the keyspace
+         * is rolled back: no quorum can be formed at that consistency while this node is down (replication factor 2)
+         */
+        AFTER_START,
         /** the node is the whole quorum at that consistency: no read protects the round */
         CANNOT_PROTECT,
         /** no read is listed: SERIAL and LOCAL_SERIAL may be different quorums, and the table's is not given */
         CHOOSE,
-        /** no read is listed: the partition cannot be located, or the replication contradicts this node */
+        /**
+         * no read is listed: the partition cannot be located, the replication contradicts this node, or the QUORUM of the
+         * replication factor is above the replicas a read can reach
+         */
         MANUAL
     }
 
@@ -115,6 +130,9 @@ public final class PaxosRollbackReport
     /** the cqlsh file of the LOCAL_SERIAL reads, next to {@link #cqlFile}; null when none was */
     @JsonProperty("cql_local_serial_file")
     public String cqlLocalSerialFile;
+    /** the cqlsh file of the {@link Action#AFTER_START} reads, next to {@link #cqlFile}; null when none was */
+    @JsonProperty("cql_after_start_file")
+    public String cqlAfterStartFile;
 
     /** One directory of {@code system.paxos} read. */
     @JsonIgnoreProperties(ignoreUnknown = true)
@@ -153,7 +171,7 @@ public final class PaxosRollbackReport
         public String format;
         @JsonProperty("rows")
         public long rows;
-        /** the rows with an open round */
+        /** the rows listed: with an open round, or with a commit the snapshot does not hold */
         @JsonProperty("open_rows")
         public long openRows;
         /** why it could not be read; null when it was */
@@ -161,7 +179,7 @@ public final class PaxosRollbackReport
         public String error;
     }
 
-    /** A partition with an open round in at least one sstable. */
+    /** A partition with a row listed in at least one sstable: an open round, or a commit the snapshot does not hold. */
     @JsonIgnoreProperties(ignoreUnknown = true)
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public static final class Partition
@@ -188,7 +206,7 @@ public final class PaxosRollbackReport
         /** the notes on the partition: a key component rendered as a blob */
         @JsonProperty("notes")
         public List<String> notes = new ArrayList<>();
-        /** the open rows, one per sstable */
+        /** the rows listed, one per sstable */
         @JsonProperty("open_rows")
         public List<OpenRow> openRows = new ArrayList<>();
 
@@ -197,7 +215,7 @@ public final class PaxosRollbackReport
         boolean needsAttention()
         {
             for (Read read : reads)
-                if (read.action != Action.READ && read.action != Action.SKIPPED)
+                if (read.action != Action.READ && read.action != Action.SKIPPED && read.action != Action.AFTER_START)
                     return true;
             return false;
         }
@@ -228,7 +246,10 @@ public final class PaxosRollbackReport
         }
     }
 
-    /** A row of {@code system.paxos} with an open round, in one sstable. */
+    /**
+     * A row of {@code system.paxos} listed, in one sstable: one with an open round, or one whose commit the snapshot does
+     * not hold ({@link #commitNotInSnapshot}).
+     */
     @JsonIgnoreProperties(ignoreUnknown = true)
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public static final class OpenRow
@@ -237,12 +258,16 @@ public final class PaxosRollbackReport
         public String source;
         @JsonProperty("sstable")
         public String sstable;
-        /** by {@code proposal_version}: {@code DSE} (256 and up), {@code HCD 2.0} (12 to 255), or {@code unknown} */
+        /**
+         * by {@code proposal_version} ({@code most_recent_commit_version} for {@link #commitNotInSnapshot}): {@code DSE}
+         * (256 and up), {@code HCD 2.0} (12 to 255), or {@code unknown}
+         */
         @JsonProperty("written_by")
         public String writtenBy;
-        /** {@code proposal_version}; null when the row has none */
+        /** {@code proposal_version} ({@code most_recent_commit_version} for {@link #commitNotInSnapshot}); null if none */
         @JsonProperty("version")
         public Integer version;
+        /** null for {@link #commitNotInSnapshot} */
         @JsonProperty("proposal_ballot")
         public String proposalBallot;
         /** null when the row has no commit */
@@ -251,6 +276,9 @@ public final class PaxosRollbackReport
         /** whether the proposal changes nothing (a serial read, an LWT that did not apply); null when unknown */
         @JsonProperty("empty_proposal")
         public Boolean emptyProposal;
+        /** true when the row is listed for its commit, which the snapshot does not hold or holds at an earlier ballot */
+        @JsonProperty("commit_not_in_snapshot")
+        public Boolean commitNotInSnapshot;
         @JsonProperty("note")
         public String note;
     }

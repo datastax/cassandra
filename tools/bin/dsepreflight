@@ -16,7 +16,8 @@
 
 # The preflight inspection of a DataStax Enterprise 6.8/6.9 node before its in-place upgrade to HCD 2.0.
 # Read-only; runs from the unpacked HCD 2.0 tarball, DSE running or stopped. With --paxos-rollback, on a node to roll
-# back to DSE after the drain and before the restore: the open Paxos rounds and their serial reads. See --help.
+# back to DSE after the drain and before the restore: the open Paxos rounds, the commits its restore drops, and their
+# serial reads. See --help.
 
 # A DSE node's environment (CASSANDRA_HOME, CASSANDRA_CONF, CASSANDRA_INCLUDE, JVM_OPTS, JAVA_AGENT) is ignored: the
 # tool runs with the jars and configuration of the installation it is called from (not through a link).

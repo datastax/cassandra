@@ -295,6 +295,33 @@ public class PaxosRollbackTest
         return node;
     }
 
+    /** Makes the nodes files of {@code node} list three nodes in dc1, this node's, and three in dc2. */
+    private static void twoDataCentersOfThreeNodes(DseNodeFixture node) throws IOException
+    {
+        node.editPeers(peers -> peers.get(0).put("data_center", "dc2"));
+        for (int lastOctet : new int[]{ 198, 199, 200 })
+            addPeer(node, lastOctet);
+        node.editPeers(peers -> peers.get(4).put("data_center", "dc1"));
+    }
+
+    /**
+     * Adds to nodes/peers a copy of its first peer, in its data center, with the address 192.168.57.{@code lastOctet}
+     * (as DSE writes an address: its bytes) and a host id of its own.
+     */
+    private static void addPeer(DseNodeFixture node, int lastOctet) throws IOException
+    {
+        byte[] address = { (byte) 192, (byte) 168, 57, (byte) lastOctet };
+        node.editPeers(peers -> {
+            Map<String, Object> peer = new LinkedHashMap<>(peers.get(0));
+            for (String key : List.of("peer", "broadcast_address", "listen_address"))
+                if (peer.containsKey(key))
+                    peer.put(key, address);
+            // DSE writes a host id as its two longs
+            peer.put("host_id", List.of(0L, (long) lastOctet));
+            peers.add(peer);
+        });
+    }
+
     private static Map<String, String> simple(int replicationFactor)
     {
         return Map.of("class", SIMPLE, "replication_factor", Integer.toString(replicationFactor));
@@ -573,8 +600,18 @@ public class PaxosRollbackTest
         assertThat(run.report.sstables).hasSize(1);
         assertThat(run.report.sstables.get(0).source).isEqualTo("data directory");
         assertThat(run.report.sstables.get(0).format).isEqualTo("bti bb");
-        assertThat(run.report.sstables.get(0).openRows).isEqualTo(3);
-        assertThat(run.report.partitions).extracting(p -> p.rowKey).containsExactly(hex(intKey(2)), hex(intKey(3)), hex(intKey(5)));
+        assertThat(run.report.sstables.get(0).openRows).isEqualTo(7);
+        // the open rounds, and the commits of HCD 2.0, which the snapshot (empty: DSE had no Paxos state) does not hold
+        assertThat(run.report.partitions).extracting(p -> p.rowKey).containsExactly(hex(intKey(1)), hex(intKey(2)), hex(intKey(3)), hex(intKey(4)),
+                                                                                    hex(intKey(5)), hex(intKey(6)), hex(intKey(7)));
+        for (int id : new int[]{ 1, 4, 6, 7 })
+        {
+            PaxosRollbackReport.Partition committed = run.partition(RF3, hex(intKey(id)));
+            assertThat(committed.openRows).hasSize(1);
+            assertThat(committed.openRows.get(0).commitNotInSnapshot).isTrue();
+            assertThat(committed.openRows.get(0).proposalBallot).isNull();
+            assertThat(only(committed).action).isEqualTo(Action.READ);
+        }
 
         PaxosRollbackReport.Partition two = run.partition(RF3, hex(intKey(2)));
         assertThat(two.keyspace).isEqualTo("rf3");
@@ -594,6 +631,7 @@ public class PaxosRollbackTest
         assertThat(row.note).isNull();
         assertThat(row.proposalBallot).isEqualTo(p2.toString());
         assertThat(row.mostRecentCommitAt).isEqualTo(c1.toString());
+        assertThat(row.commitNotInSnapshot).isNull();
 
         PaxosRollbackReport.OpenRow three = run.partition(RF3, hex(intKey(3))).openRows.get(0);
         assertThat(three.emptyProposal).isTrue();
@@ -603,9 +641,13 @@ public class PaxosRollbackTest
         String serial = PaxosRollback.cql(run.report, PaxosRollback.SERIAL);
         assertThat(new String(Files.readAllBytes(cql), StandardCharsets.UTF_8)).isEqualTo(serial);
         assertThat(serial).endsWith("CONSISTENCY SERIAL;\n" +
+                                    "SELECT id FROM rf3.px WHERE id = 1 LIMIT 1;\n" +
                                     "SELECT id FROM rf3.px WHERE id = 2 LIMIT 1;\n" +
                                     "SELECT id FROM rf3.px WHERE id = 3 LIMIT 1;\n" +
-                                    "SELECT id FROM rf3.px WHERE id = 5 LIMIT 1;\n")
+                                    "SELECT id FROM rf3.px WHERE id = 4 LIMIT 1;\n" +
+                                    "SELECT id FROM rf3.px WHERE id = 5 LIMIT 1;\n" +
+                                    "SELECT id FROM rf3.px WHERE id = 6 LIMIT 1;\n" +
+                                    "SELECT id FROM rf3.px WHERE id = 7 LIMIT 1;\n")
                           .contains("Run it through another node, with every other replica of these partitions up")
                           .contains("Do not start DSE before every read has succeeded.");
         Path local = temporaryFolder.getRoot().toPath().resolve("reads-local-serial.cql");
@@ -614,13 +656,17 @@ public class PaxosRollbackTest
                                                                                  .doesNotContain("CONSISTENCY");
         assertThat(run.report.cqlFile).isEqualTo(cql.toAbsolutePath().toString());
         assertThat(run.report.cqlLocalSerialFile).isEqualTo(local.toAbsolutePath().toString());
+        assertThat(new String(Files.readAllBytes(temporaryFolder.getRoot().toPath().resolve("reads-after-start.cql")), StandardCharsets.UTF_8))
+            .endsWith("-- No read is needed after DSE starts.\n");
         assertThat(run.out).contains("Precondition, not verified by the tool: HCD 2.0 stopped after a successful drain")
-                           .contains("Result: READS_LISTED (3 partitions with an open round; reads listed: 3 at SERIAL, 0 at LOCAL_SERIAL; 0 need no read, " +
+                           .contains("Result: READS_LISTED (7 partitions listed; reads listed: 7 at SERIAL, 0 at LOCAL_SERIAL, 0 after DSE starts; 0 need no read, " +
                                      "0 cannot be protected, 0 need their serial consistency, 0 to handle by hand)")
                            .contains("  rf3.px\n    READ at SERIAL: keyspace rf3: SimpleStrategy, replication factor 3; ")
                            .contains("    id = 3: READ at SERIAL\n")
                            .contains("open in data directory, " + new File(run.report.sstables.get(0).path).name() +
                                      ", written by HCD 2.0 (version " + version + "): empty proposal " + p2 + ", no commit")
+                           .contains("commit in data directory, " + new File(run.report.sstables.get(0).path).name() + ", written by HCD 2.0 (version " +
+                                     version + "): " + timeUuid(base + 1) + ", which the snapshot does not hold")
                            .contains("cqlsh input written to " + cql.toAbsolutePath() + " (SERIAL) and " + local.toAbsolutePath());
     }
 
@@ -682,14 +728,18 @@ public class PaxosRollbackTest
         Run run = assertExit(run(node), DsePreflight.EXIT_READY);
         assertThat(node.fingerprint()).as("the node's files after the run").isEqualTo(before);
         assertThat(run.report.sstables).extracting(s -> s.source + " " + s.rows + " " + s.openRows)
-                                       .containsExactly("data directory 16 15", "data directory 3 0", "snapshot " + TAG + " 3 2");
+                                       .containsExactly("data directory 16 15", "data directory 3 3", "snapshot " + TAG + " 3 2");
         assertRollbackDumpPartitions(run);
     }
 
-    /** The 15 open partitions of the rollback dump: HCD 2.0's in the data directory, DSE's {@code bb-3} in the snapshot. */
+    /**
+     * The 15 partitions of the rollback dump listed: HCD 2.0's in the data directory, DSE's {@code bb-3} in the snapshot;
+     * the open rows, and the commits of HCD 2.0's {@code bb-8} (ids 10, 11 and 20), which the snapshot does not hold.
+     */
     private static void assertRollbackDumpPartitions(Run run)
     {
-        // ids 10 and 11 (DSE), 20 to 22 (HCD 2.0, non-empty), 100 to 109 (HCD 2.0, empty); not id 12 (no proposal ballot)
+        // ids 10 and 11 (DSE), 20 to 22 (HCD 2.0, non-empty), 100 to 109 (HCD 2.0, empty); not id 12 (no proposal ballot,
+        // and the commit of the snapshot)
         List<Integer> ids = new ArrayList<>(List.of(10, 11, 20, 21, 22));
         for (int id = 100; id < 110; id++)
             ids.add(id);
@@ -702,13 +752,17 @@ public class PaxosRollbackTest
             if (id < 20)
             {
                 // open in DSE's sstable of the snapshot and in HCD 2.0's compaction of it, written by DSE
-                assertThat(rows).extracting(r -> r.source + " " + r.writtenBy + " " + r.version + " " + r.emptyProposal)
-                                .containsExactlyInAnyOrder("data directory DSE 1024 false", "snapshot " + TAG + " DSE 1024 false");
+                assertThat(rows).extracting(r -> r.source + " " + r.writtenBy + " " + r.version + " " + r.emptyProposal + " " + r.commitNotInSnapshot)
+                                .containsExactlyInAnyOrder("data directory DSE 1024 false null", "snapshot " + TAG + " DSE 1024 false null",
+                                                           "data directory HCD 2.0 12 null true");
             }
             else
             {
-                assertThat(rows).extracting(r -> r.source + " " + r.writtenBy + " " + r.version + " " + r.emptyProposal)
-                                .containsExactly("data directory HCD 2.0 12 " + (id >= 100));
+                List<String> expected = new ArrayList<>(List.of("data directory HCD 2.0 12 " + (id >= 100) + " null"));
+                if (id == 20)
+                    expected.add("data directory HCD 2.0 12 null true");
+                assertThat(rows).extracting(r -> r.source + " " + r.writtenBy + " " + r.version + " " + r.emptyProposal + " " + r.commitNotInSnapshot)
+                                .containsExactlyInAnyOrderElementsOf(expected);
             }
         }
         PaxosRollbackReport.OpenRow ten = run.partition(RF3, hex(intKey(10))).openRows.stream().filter(r -> r.source.startsWith("snapshot")).findFirst().get();
@@ -779,10 +833,13 @@ public class PaxosRollbackTest
         }
         assertThat(run.partitions(DseFixtures.PAXOS_LWT_TABLE_ID)).isEmpty();
 
+        // the proposal, and the commit, which the snapshot does not hold
         PaxosRollbackReport.Partition eight = run.partition(RF3, hex(intKey(8)));
-        assertThat(eight.openRows).hasSize(1);
+        assertThat(eight.openRows).hasSize(2);
         assertThat(eight.openRows.get(0).emptyProposal).isFalse();
         assertThat(eight.openRows.get(0).mostRecentCommitAt).isNull();
+        assertThat(eight.openRows.get(1).commitNotInSnapshot).isTrue();
+        assertThat(eight.openRows.get(1).mostRecentCommitAt).isEqualTo(timeUuid(base + 10).toString());
     }
 
     /**
@@ -872,7 +929,11 @@ public class PaxosRollbackTest
             assertThat(row.emptyProposal).isEqualTo(id == 9002);
             assertThat(row.note).isNull();
         }
-        assertThat(run.partitions(RF3)).isEmpty();
+        // HCD 2.0's commit, which the snapshot does not hold: listed, the restore drops it
+        PaxosRollbackReport.Partition committed = run.partition(RF3, hex(intKey(8)));
+        assertThat(only(committed).action).isEqualTo(Action.READ);
+        assertThat(committed.openRows).extracting(r -> r.source + ' ' + r.writtenBy + ' ' + r.commitNotInSnapshot + ' ' + r.proposalBallot)
+                                      .containsExactly("data directory HCD 2.0 true null");
     }
 
     /**
@@ -920,6 +981,83 @@ public class PaxosRollbackTest
             reader.selfRef().release();
         }
         return commits;
+    }
+
+    /**
+     * The commits outside the snapshot that the snapshot does not hold, or holds at an earlier ballot: the restore drops
+     * them, so they are listed, as the open rounds are.
+     */
+    @Test
+    public void listsTheCommitsTheSnapshotDoesNotHold() throws IOException
+    {
+        DseNodeFixture node = nodeWithEmptyPaxosSnapshot();
+        addKeyspace(node, "rf5", simple(5));
+        UUID rf5 = UUID.fromString("13131313-bf41-11f1-9b7d-b57cc343566d");
+        addTable(node, "rf5", "t", rf5, List.of(column("id", "int")));
+        snapshotSchema(node);
+        addPeer(node, 198);
+        addPeer(node, 199);
+        TableMetadata paxos = paxosMetadata(true);
+        UUID c1 = timeUuid(base);
+        UUID c2 = timeUuid(base + 10);
+        UUID notTime = UUID.fromString("1b6a5b3e-1c2d-4e5f-8a9b-0c1d2e3f4a5b");
+        writeSSTable(paxosSnapshot(node), paxos, BtiFormat.getInstance(),
+                     List.of(commit(paxos, intKey(1), RF3, c1, update(1, 1, HCD_VERSION), HCD_VERSION),
+                             commit(paxos, intKey(2), RF3, c1, update(2, 1, HCD_VERSION), HCD_VERSION),
+                             commit(paxos, intKey(3), RF3, c2, update(3, 1, HCD_VERSION), HCD_VERSION),
+                             commit(paxos, intKey(5), RF3, c1, update(5, 1, HCD_VERSION), HCD_VERSION)));
+        writeSSTable(paxosDirectory(node), paxos, BtiFormat.getInstance(),
+                     List.of(// the snapshot's commit: not listed
+                             commit(paxos, intKey(1), RF3, c1, update(1, 1, HCD_VERSION), HCD_VERSION),
+                             // a later commit than the snapshot's: listed
+                             commit(paxos, intKey(2), RF3, c2, update(2, 2, HCD_VERSION), HCD_VERSION),
+                             // an earlier commit than the snapshot's: not listed
+                             commit(paxos, intKey(3), RF3, c1, update(3, 2, HCD_VERSION), HCD_VERSION),
+                             // a commit ballot that is not a time UUID: listed
+                             cells(paxos, intKey(4), RF3, micros(c1), "most_recent_commit_at", notTime, "most_recent_commit", update(4, 1, HCD_VERSION),
+                                   "most_recent_commit_version", HCD_VERSION),
+                             // a commit of the snapshot only (id 5) is not listed
+                             commit(paxos, intKey(6), rf5, c2, update(6, 1, HCD_VERSION), HCD_VERSION),
+                             // a commit where this node is the whole quorum: listed, no read needed
+                             commit(paxos, intKey(7), RF1, c2, update(7, 1, HCD_VERSION), HCD_VERSION)));
+
+        Run run = assertExit(run(node), DsePreflight.EXIT_READY);
+        assertThat(run.report.partitions).extracting(p -> p.keyspace + ' ' + p.where).containsExactly("rf1 id = 7", "rf3 id = 2", "rf3 id = 4", "rf5 id = 6");
+        PaxosRollbackReport.Read single = only(run.partition(RF1, hex(intKey(7))));
+        assertThat(single.action).isEqualTo(Action.SKIPPED);
+        assertThat(single.reason).endsWith("total replication factor 1: this node is the whole quorum, so no other replica holds a proposal");
+        assertThat(run.out).doesNotContain("WARNING");
+        PaxosRollbackReport.Partition later = run.partition(RF3, hex(intKey(2)));
+        assertThat(only(later).action).isEqualTo(Action.READ);
+        assertThat(later.notes).isEmpty();
+        assertThat(later.openRows).hasSize(1);
+        PaxosRollbackReport.OpenRow row = later.openRows.get(0);
+        assertThat(row.source).isEqualTo("data directory");
+        assertThat(row.commitNotInSnapshot).isTrue();
+        assertThat(row.mostRecentCommitAt).isEqualTo(c2.toString());
+        assertThat(row.proposalBallot).isNull();
+        assertThat(row.emptyProposal).isNull();
+        assertThat(row.writtenBy).isEqualTo("HCD 2.0");
+        assertThat(row.version).isEqualTo(HCD_VERSION);
+        assertThat(row.note).isNull();
+        assertThat(run.partition(RF3, hex(intKey(4))).openRows.get(0).note)
+            .isEqualTo("the commit's ballot is not a time UUID, so it cannot be compared with the snapshot's");
+        assertThat(only(run.partition(rf5, hex(intKey(6)))).reason).endsWith("total replication factor 5");
+        assertThat(run.report.sstables).extracting(s -> s.source + ' ' + s.rows + ' ' + s.openRows).containsExactly("data directory 6 4", "snapshot " + TAG + " 4 0");
+        assertThat(run.out).startsWith("DSE 6 rollback: open Paxos rounds of this node and the commits the restore drops (")
+                           .contains(run.report.sstables.get(0).path + " (" + run.report.sstables.get(0).format + ", 6 rows, 4 listed)\n");
+        assertThat(run.out).contains("    id = 2: READ at SERIAL\n      commit in data directory, " + new File(run.report.sstables.get(0).path).name() +
+                                     ", written by HCD 2.0 (version " + HCD_VERSION + "): " + c2 + ", which the snapshot does not hold\n");
+        assertThat(PaxosRollback.cql(run.report, PaxosRollback.SERIAL)).endsWith("CONSISTENCY SERIAL;\n" +
+                                                                                 "SELECT id FROM rf3.px WHERE id = 2 LIMIT 1;\n" +
+                                                                                 "SELECT id FROM rf3.px WHERE id = 4 LIMIT 1;\n" +
+                                                                                 "SELECT id FROM rf5.t WHERE id = 6 LIMIT 1;\n");
+
+        // one node: no read is needed for any of the commits
+        node.editPeers(List::clear);
+        Run one = assertExit(run(node), DsePreflight.EXIT_READY);
+        assertThat(one.report.result).isEqualTo(PaxosRollbackReport.NO_READ_NEEDED);
+        assertThat(one.report.partitions).hasSize(4).allMatch(p -> only(p).action == Action.SKIPPED);
     }
 
     @Test
@@ -1036,8 +1174,9 @@ public class PaxosRollbackTest
         assertThat(run.report.result).isEqualTo(PaxosRollbackReport.NEEDS_ATTENTION);
         assertThat(run.reads(RF3, intKey(1))).containsExactly("SERIAL READ");
         PaxosRollbackReport.Read rf2 = only(run.partition(RF2, hex(intKey(1))));
-        assertThat(rf2.action).isEqualTo(Action.SKIPPED);
-        assertThat(rf2.reason).endsWith("total replication factor 2: every quorum includes all the other replicas");
+        assertThat(rf2.action).isEqualTo(Action.AFTER_START);
+        assertThat(rf2.reason).endsWith("total replication factor 2: no quorum without this node, so the read runs through it once DSE runs, " +
+                                        "before another replica is rolled back");
         PaxosRollbackReport.Read rf1 = only(run.partition(RF1, hex(intKey(1))));
         assertThat(rf1.action).isEqualTo(Action.CANNOT_PROTECT);
         assertThat(rf1.reason).endsWith("total replication factor 1: this node is the whole quorum");
@@ -1051,17 +1190,92 @@ public class PaxosRollbackTest
                                      .endsWith("total replication factor 3");
         assertThat(run.out).contains("CANNOT BE PROTECTED at SERIAL")
                            .contains("WARNING: some open rounds cannot be protected")
-                           .contains("2 need no read, 1 cannot be protected, 0 need their serial consistency, 0 to handle by hand");
+                           .contains("reads listed: 3 at SERIAL, 0 at LOCAL_SERIAL, 1 after DSE starts; 1 need no read, 1 cannot be protected, 0 need " +
+                                     "their serial consistency, 0 to handle by hand");
         assertThat(PaxosRollback.cql(run.report, PaxosRollback.SERIAL)).contains("SELECT id FROM rf3.px WHERE id = 1 LIMIT 1;")
                                                                        .contains("SELECT id FROM everywhere.t WHERE id = 1 LIMIT 1;")
                                                                        .doesNotContain("rf2.t").doesNotContain("rf1.t").doesNotContain("local_ks");
+        assertThat(PaxosRollback.cqlAfterStart(run.report)).endsWith("CONSISTENCY SERIAL;\nSELECT id FROM rf2.t WHERE id = 1 LIMIT 1;\n");
+
+        // three nodes in dc1 and two in dc2: LOCAL_QUORUM of EverywhereStrategy is 3 of all 5 replicas, and two dc1 replicas are up without this node
+        for (int lastOctet : new int[]{ 198, 199 })
+            addPeer(node, lastOctet);
+        node.editPeers(peers -> peers.subList(2, 4).forEach(peer -> peer.put("data_center", "dc2")));
+        Run localSerial = assertExit(run(node, "--serial-consistency", "everywhere=LOCAL_SERIAL"), DsePreflight.EXIT_BLOCKED);
+        PaxosRollbackReport.Read twoDataCenters = only(localSerial.partition(EVERYWHERE, hex(intKey(1))));
+        assertThat(twoDataCenters.action).isEqualTo(Action.MANUAL);
+        assertThat(twoDataCenters.reason).isEqualTo("keyspace everywhere: EverywhereStrategy (5 nodes in the nodes files, 3 in data center dc1); " +
+                                                    "--serial-consistency everywhere=LOCAL_SERIAL: LOCAL_QUORUM counts all 5 replicas and needs 3 in data " +
+                                                    "center dc1, and 2 are up without this node");
+        Run serial = assertExit(run(node, "--serial-consistency", "everywhere=SERIAL"), DsePreflight.EXIT_BLOCKED);
+        assertThat(serial.reads(EVERYWHERE, intKey(1))).containsExactly("SERIAL READ");
+    }
+
+    @Test
+    public void countsAReplicationFactorAboveTheNodesAsTheNodes() throws IOException
+    {
+        DseNodeFixture node = nodeWithEmptyPaxosSnapshot();
+        UUID rf4 = UUID.fromString("14141414-bf41-11f1-9b7d-b57cc343566d");
+        UUID rf5 = UUID.fromString("15151515-bf41-11f1-9b7d-b57cc343566d");
+        addKeyspace(node, "rf4", simple(4));
+        addKeyspace(node, "rf5", simple(5));
+        addTable(node, "rf4", "t", rf4, List.of(column("id", "int")));
+        addTable(node, "rf5", "t", rf5, List.of(column("id", "int")));
+        snapshotSchema(node);
+        TableMetadata paxos = paxosMetadata(true);
+        List<PartitionUpdate> updates = new ArrayList<>();
+        for (UUID cfId : List.of(RF3, RF2, DC1_ONLY, rf4, rf5, MULTI))
+            updates.add(emptyProposal(paxos, cfId, intKey(1)));
+        writeSSTable(paxosDirectory(node), paxos, BtiFormat.getInstance(), updates);
+
+        // three nodes: QUORUM of replication factor 4 or 5 is 3, and two replicas are up without this node
+        Run three = assertExit(run(node), DsePreflight.EXIT_BLOCKED);
+        assertThat(three.reads(RF3, intKey(1))).containsExactly("SERIAL READ");
+        assertThat(three.reads(rf4, intKey(1))).containsExactly("SERIAL MANUAL");
+        PaxosRollbackReport.Read five = only(three.partition(rf5, hex(intKey(1))));
+        assertThat(five.action).isEqualTo(Action.MANUAL);
+        assertThat(five.reason).isEqualTo("keyspace rf5: SimpleStrategy, replication factor 5 (3 nodes in the nodes files); every replica is in this node's " +
+                                          "data center, so SERIAL and LOCAL_SERIAL are the same quorum: total replication factor 5 on 3 replicas: QUORUM needs 3, " +
+                                          "and 2 are up without this node");
+        assertThat(PaxosRollback.cql(three.report, PaxosRollback.SERIAL)).doesNotContain("rf4.t").doesNotContain("rf5.t");
+
+        // a data center without nodes still has replicas in the schema: QUORUM counts them, LOCAL_QUORUM does not
+        assertThat(three.reads(MULTI, intKey(1))).containsExactly("null CHOOSE");
+        assertThat(only(three.partition(MULTI, hex(intKey(1)))).reason).startsWith("keyspace multi: NetworkTopologyStrategy {dc1=3, dc2=3} (0 nodes in data " +
+                                                                                    "center dc2 in the nodes files): SERIAL and LOCAL_SERIAL may be different quorums");
+        Run serial = assertExit(run(node, "--serial-consistency", "multi=SERIAL"), DsePreflight.EXIT_BLOCKED);
+        assertThat(only(serial.partition(MULTI, hex(intKey(1)))).reason).endsWith("total replication factor 6 on 3 replicas: QUORUM needs 4, and 2 are " +
+                                                                                  "up without this node");
+        Run localSerial = assertExit(run(node, "--serial-consistency", "multi=LOCAL_SERIAL"), DsePreflight.EXIT_BLOCKED);
+        assertThat(localSerial.reads(MULTI, intKey(1))).containsExactly("LOCAL_SERIAL READ");
+
+        // two nodes: replication factor 3 is 2 replicas, and no quorum can be formed without this node
+        node.editPeers(peers -> peers.remove(0));
+        Run two = assertExit(run(node), DsePreflight.EXIT_BLOCKED);
+        assertThat(only(two.partition(rf4, hex(intKey(1)))).reason).endsWith("total replication factor 4 on 2 replicas: QUORUM needs 3, and 2 exist");
+        assertThat(PaxosRollback.cqlAfterStart(two.report)).doesNotContain("rf4.t").doesNotContain("rf5.t");
+        PaxosRollbackReport.Read simple = only(two.partition(RF3, hex(intKey(1))));
+        assertThat(simple.action).isEqualTo(Action.AFTER_START);
+        assertThat(simple.reason).startsWith("keyspace rf3: SimpleStrategy, replication factor 3 (2 nodes in the nodes files); every replica is in this " +
+                                             "node's data center, so SERIAL and LOCAL_SERIAL are the same quorum: total replication factor 2: ");
+        PaxosRollbackReport.Read nts = only(two.partition(DC1_ONLY, hex(intKey(1))));
+        assertThat(nts.action).isEqualTo(Action.AFTER_START);
+        assertThat(nts.reason).startsWith("keyspace dc1_only: NetworkTopologyStrategy {dc1=3} (2 nodes in data center dc1 in the nodes files); ");
+        assertThat(only(two.partition(RF2, hex(intKey(1)))).reason).startsWith("keyspace rf2: SimpleStrategy, replication factor 2; ");
+
+        // one node: it is the whole quorum
+        node.editPeers(List::clear);
+        Run one = assertExit(run(node), DsePreflight.EXIT_BLOCKED);
+        assertThat(one.report.partitions).filteredOn(p -> !"multi".equals(p.keyspace)).allMatch(p -> only(p).action == Action.CANNOT_PROTECT);
+        assertThat(only(one.partition(RF2, hex(intKey(1)))).reason).startsWith("keyspace rf2: SimpleStrategy, replication factor 2 (1 node in the nodes files); ");
+        assertThat(PaxosRollback.cql(one.report, PaxosRollback.SERIAL)).endsWith("-- No read is needed at SERIAL.\n");
     }
 
     @Test
     public void needsTheSerialConsistencyWhereTheQuorumsDiffer() throws IOException
     {
         DseNodeFixture node = nodeWithEmptyPaxosSnapshot();
-        node.editPeers(peers -> peers.get(0).put("data_center", "dc2"));
+        twoDataCentersOfThreeNodes(node);
         TableMetadata paxos = paxosMetadata(true);
         List<PartitionUpdate> updates = new ArrayList<>();
         for (UUID cfId : List.of(MULTI, MULTI_LOCAL1, SIMPLE_MULTI, DC1_ONLY, UNKNOWN_CLASS))
@@ -1107,10 +1321,10 @@ public class PaxosRollbackTest
                                                                                          "SELECT id FROM simple_multi.t WHERE id = 1 LIMIT 1;\n" +
                                                                                          "SELECT id FROM unknown_class.t WHERE id = 1 LIMIT 1;\n");
         assertThat(new String(Files.readAllBytes(cql.resolveSibling("multi-local-serial.cql")), StandardCharsets.UTF_8))
-            .contains("Run it through another node of data center dc1, with every replica of that data center up")
+            .contains("Run it through another node of data center dc1, with every other replica of these partitions in that data center up")
             .endsWith("CONSISTENCY LOCAL_SERIAL;\nSELECT id FROM multi.t WHERE id = 1 LIMIT 1;\n");
 
-        // at LOCAL_SERIAL, a local replication factor of 1 cannot be protected, and one of 2 needs no read
+        // at LOCAL_SERIAL, a local replication factor of 1 cannot be protected
         Run local = assertExit(run(node, "--serial-consistency", "*=LOCAL_SERIAL"), DsePreflight.EXIT_BLOCKED);
         assertThat(local.reads(MULTI_LOCAL1, intKey(1))).containsExactly("LOCAL_SERIAL CANNOT_PROTECT");
         assertThat(local.reads(SIMPLE_MULTI, intKey(1))).containsExactly("LOCAL_SERIAL READ");
@@ -1122,7 +1336,7 @@ public class PaxosRollbackTest
     public void checksTheDataCenter() throws IOException
     {
         DseNodeFixture node = nodeWithEmptyPaxosSnapshot();
-        node.editPeers(peers -> peers.get(0).put("data_center", "dc2"));
+        twoDataCentersOfThreeNodes(node);
         TableMetadata paxos = paxosMetadata(true);
         writeSSTable(paxosDirectory(node), paxos, BtiFormat.getInstance(), List.of(emptyProposal(paxos, DC1_ONLY, intKey(1)), emptyProposal(paxos, MULTI, intKey(1)),
                                                                                     emptyProposal(paxos, NO_REPLICA, intKey(1))));
@@ -1492,6 +1706,8 @@ public class PaxosRollbackTest
                           "most_recent_commit_version", HCD_VERSION));
         updates.add(cells(paxos, intKey(5), RF3, micros(commit), TTL, "proposal_ballot", commit, "proposal", update(5, 2, HCD_VERSION), "proposal_version", 11));
         writeSSTable(paxosDirectory(node), paxos, BtiFormat.getInstance(), updates);
+        // the snapshot holds the same commits: only the open rounds are listed
+        writeSSTable(paxosSnapshot(node), paxos, BtiFormat.getInstance(), updates);
 
         Run run = assertExit(run(node), DsePreflight.EXIT_READY);
         assertThat(run.report.partitions).extracting(p -> p.where).containsExactly("id = 1", "id = 5");
@@ -1531,15 +1747,64 @@ public class PaxosRollbackTest
     }
 
     @Test
-    public void noReadIsNeededWhereEveryQuorumIncludesTheOtherReplicas() throws IOException
+    public void noReadIsNeededForALocalKeyspace() throws IOException
     {
         DseNodeFixture node = nodeWithEmptyPaxosSnapshot();
         TableMetadata paxos = paxosMetadata(true);
-        writeSSTable(paxosDirectory(node), paxos, BtiFormat.getInstance(), List.of(emptyProposal(paxos, RF2, intKey(1)), emptyProposal(paxos, LOCAL, intKey(1))));
+        writeSSTable(paxosDirectory(node), paxos, BtiFormat.getInstance(), List.of(emptyProposal(paxos, LOCAL, intKey(1)), emptyProposal(paxos, LOCAL, intKey(2))));
         Run run = assertExit(run(node), DsePreflight.EXIT_READY);
         assertThat(run.report.result).isEqualTo(PaxosRollbackReport.NO_READ_NEEDED);
         assertThat(run.report.partitions).hasSize(2).allMatch(p -> only(p).action == Action.SKIPPED);
-        assertThat(run.out).contains("Result: NO_READ_NEEDED (2 partitions with an open round; reads listed: 0 at SERIAL, 0 at LOCAL_SERIAL; 2 need no read");
+        assertThat(run.out).contains("Result: NO_READ_NEEDED (2 partitions listed; reads listed: 0 at SERIAL, 0 at LOCAL_SERIAL, 0 after DSE starts; 2 need no read");
+    }
+
+    /**
+     * A total replication factor of 2 at SERIAL, or a local one of 2 at LOCAL_SERIAL: no quorum can be formed while this
+     * node is down, so the reads are written apart, to run through this node once DSE runs on it.
+     */
+    @Test
+    public void listsTheReadsOfReplicationFactor2ForAfterDseStarts() throws IOException
+    {
+        DseNodeFixture node = nodeWithEmptyPaxosSnapshot();
+        twoDataCentersOfThreeNodes(node);
+        addKeyspace(node, "local2", Map.of("class", NTS, "dc1", "2", "dc2", "3"));
+        UUID local2 = UUID.fromString("14141414-bf41-11f1-9b7d-b57cc343566d");
+        addTable(node, "local2", "t", local2, List.of(column("id", "int")));
+        snapshotSchema(node);
+        TableMetadata paxos = paxosMetadata(true);
+        writeSSTable(paxosDirectory(node), paxos, BtiFormat.getInstance(),
+                     List.of(emptyProposal(paxos, RF2, intKey(1)), emptyProposal(paxos, RF2, intKey(2)), emptyProposal(paxos, local2, intKey(3)),
+                             emptyProposal(paxos, MULTI, intKey(4))));
+
+        Path cql = temporaryFolder.getRoot().toPath().resolve("reads.cql");
+        Run run = assertExit(run(node, "--serial-consistency", "rf2=SERIAL", "--serial-consistency", "*=LOCAL_SERIAL", "--cql", cql.toString()),
+                             DsePreflight.EXIT_READY);
+        assertThat(run.report.result).isEqualTo(PaxosRollbackReport.READS_LISTED);
+        assertThat(run.reads(RF2, intKey(1))).containsExactly("SERIAL AFTER_START");
+        assertThat(run.reads(local2, intKey(3))).containsExactly("LOCAL_SERIAL AFTER_START");
+        assertThat(only(run.partition(local2, hex(intKey(3)))).reason).endsWith("replication factor in data center dc1 2: no quorum without this node, so " +
+                                                                                "the read runs through it once DSE runs, before another replica is rolled " +
+                                                                                "back");
+        assertThat(run.reads(MULTI, intKey(4))).containsExactly("LOCAL_SERIAL READ");
+
+        Path afterStart = temporaryFolder.getRoot().toPath().resolve("reads-after-start.cql");
+        String text = new String(Files.readAllBytes(afterStart), StandardCharsets.UTF_8);
+        assertThat(text).isEqualTo(PaxosRollback.cqlAfterStart(run.report))
+                        .contains("-- Run it through this node once DSE runs on it")
+                        .contains("another replica of these keyspaces is rolled back")
+                        .endsWith("CONSISTENCY SERIAL;\n" +
+                                  "SELECT id FROM rf2.t WHERE id = 1 LIMIT 1;\n" +
+                                  "SELECT id FROM rf2.t WHERE id = 2 LIMIT 1;\n" +
+                                  "CONSISTENCY LOCAL_SERIAL;\n" +
+                                  "SELECT id FROM local2.t WHERE id = 3 LIMIT 1;\n");
+        assertThat(run.report.cqlAfterStartFile).isEqualTo(afterStart.toAbsolutePath().toString());
+        // the reads before DSE starts leave them out
+        assertThat(new String(Files.readAllBytes(cql), StandardCharsets.UTF_8)).endsWith("-- No read is needed at SERIAL.\n");
+        assertThat(new String(Files.readAllBytes(cql.resolveSibling("reads-local-serial.cql")), StandardCharsets.UTF_8))
+            .endsWith("CONSISTENCY LOCAL_SERIAL;\nSELECT id FROM multi.t WHERE id = 4 LIMIT 1;\n");
+        assertThat(run.out).contains("reads listed: 0 at SERIAL, 1 at LOCAL_SERIAL, 3 after DSE starts; 0 need no read")
+                           .contains("and to " + afterStart.toAbsolutePath() + " (through this node): run it once DSE runs on this node, before another " +
+                                     "replica of its keyspaces is rolled back.");
     }
 
     @Test

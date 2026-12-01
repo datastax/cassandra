@@ -63,7 +63,7 @@ public final class DsePreflight
                                 "       dsepreflight --aggregate <directory> [--json <file>]   " +
                                 "check the reports of a cluster\n" +
                                 "       dsepreflight --paxos-rollback [options]   " +
-                                "list the open Paxos rounds of a node to roll back to DSE";
+                                "list the open Paxos rounds and lost commits of a node to roll back to DSE";
     /** The options of the Paxos rollback mode only. */
     static final List<String> PAXOS_ROLLBACK_ONLY = List.of("snapshot", "dc", "serial-consistency", "cql");
     /** The options the Paxos rollback mode does not take. */
@@ -269,22 +269,27 @@ public final class DsePreflight
         }
         String serial = PaxosRollback.cql(report, PaxosRollback.SERIAL);
         String localSerial = PaxosRollback.cql(report, PaxosRollback.LOCAL_SERIAL);
+        String afterStart = PaxosRollback.cqlAfterStart(report);
         if (cmd.hasOption("cql"))
         {
-            // both files of an earlier run go first, so that neither is taken for this run's
+            // the files of an earlier run go first, so that none is taken for this run's
             Path file = Path.of(cmd.getOptionValue("cql")).toAbsolutePath();
             Path localFile = PaxosRollback.localSerialFile(file);
+            Path afterStartFile = PaxosRollback.afterStartFile(file);
             report.cqlFile = file.toString();
             report.cqlLocalSerialFile = localFile.toString();
+            report.cqlAfterStartFile = afterStartFile.toString();
             Files.deleteIfExists(file);
             Files.deleteIfExists(localFile);
+            Files.deleteIfExists(afterStartFile);
             writeAtomically(file, serial.getBytes(StandardCharsets.UTF_8));
             writeAtomically(localFile, localSerial.getBytes(StandardCharsets.UTF_8));
+            writeAtomically(afterStartFile, afterStart.getBytes(StandardCharsets.UTF_8));
         }
         if (cmd.hasOption("json"))
             writeAtomically(Path.of(cmd.getOptionValue("json")),
                             JsonUtils.JSON_OBJECT_PRETTY_WRITER.writeValueAsBytes(report));
-        PaxosRollback.print(report, serial, localSerial, out);
+        PaxosRollback.print(report, serial, localSerial, afterStart, out);
         return PaxosRollbackReport.NEEDS_ATTENTION.equals(report.result) ? EXIT_BLOCKED : EXIT_READY;
     }
 
@@ -456,7 +461,8 @@ public final class DsePreflight
         options.addOption(Option.builder().longOpt("paxos-rollback")
                                 .desc("instead of inspecting a DSE node: on a node to roll back to DSE, after the " +
                                       "drain of HCD 2.0 and before the restore of system, list the partitions with " +
-                                      "an open Paxos round and write the serial reads that complete them").build());
+                                      "an open Paxos round, and those with a commit of HCD 2.0 the snapshot does not " +
+                                      "hold, and write the serial reads that protect them").build());
         options.addOption(Option.builder().longOpt("snapshot").hasArg().argName("tag")
                                 .desc("with --paxos-rollback: the snapshot the rollback restores; default the only " +
                                       "pre-hcd-* snapshot of the node").build());
@@ -468,9 +474,10 @@ public final class DsePreflight
                                       "tables of a keyspace are written at, needed where the two are different " +
                                       "quorums; keyspace * for every keyspace not named (repeat for each)").build());
         options.addOption(Option.builder().longOpt("cql").hasArg().argName("file")
-                                .desc("with --paxos-rollback: write the SERIAL reads to this file and the " +
-                                      "LOCAL_SERIAL reads to <file>-local-serial.cql, <file> without its .cql " +
-                                      "(--cql reads.cql: reads-local-serial.cql), for cqlsh -f").build());
+                                .desc("with --paxos-rollback: write the SERIAL reads to this file, the " +
+                                      "LOCAL_SERIAL reads to <file>-local-serial.cql and the reads to run once DSE " +
+                                      "runs on the node (replication factor 2) to <file>-after-start.cql, <file> " +
+                                      "without its .cql (--cql reads.cql: reads-local-serial.cql), for cqlsh -f").build());
         options.addOption(Option.builder("h").longOpt("help").desc("print this help").build());
         return options;
     }
@@ -482,11 +489,12 @@ public final class DsePreflight
                                       "\nInspects a DSE 6.8/6.9 node, read-only, before its upgrade to HCD 2.0. " +
                                       "With --aggregate, checks the JSON reports of the nodes of a cluster " +
                                       "together. With --paxos-rollback, lists the open Paxos rounds of a node to " +
-                                      "roll back to DSE and writes their serial reads.\n\n",
+                                      "roll back to DSE and the commits its restore drops, and writes their serial " +
+                                      "reads.\n\n",
                                       options, 2, 2,
                                       "\nExit codes: 0 ready (warnings allowed), " +
                                       "1 blocking findings or cluster not ready, " +
-                                      "2 usage or inspection error. With --paxos-rollback: 0 every open round is " +
+                                      "2 usage or inspection error. With --paxos-rollback: 0 every partition listed is " +
                                       "covered by the reads listed or needs none, 1 the report needs attention, " +
                                       "2 usage or inspection error.");
         writer.flush();

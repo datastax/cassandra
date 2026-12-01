@@ -69,8 +69,16 @@ import org.apache.cassandra.utils.FBUtilities;
  * Paxos round in the {@code system.paxos} sstables of the data directories and of the {@code pre-hcd-<timestamp>}
  * snapshot, each sstable read on its own, and writes the serial reads that complete those rounds through another node.
  * A row is open when its proposal ballot is live and later than its commit, or its commit expires first within
- * {@link #COMMIT_EXPIRY_MARGIN_SECONDS}. Read-only: it opens trie sstables only, without validation, and writes only
- * the files of {@code --json} and {@code --cql}.
+ * {@link #COMMIT_EXPIRY_MARGIN_SECONDS}. It also lists the partitions whose commit in the data directories the snapshot
+ * does not hold, or holds at an earlier ballot: the restore drops it, and Paxos v1 replays a proposal another replica
+ * accepted before that commit unless a replica of the prepare quorum reports a later one. Read-only: it opens trie
+ * sstables only, without validation, and writes only the files of {@code --json} and {@code --cql}.
+ * <p>
+ * Paxos counts the replicas that exist, so a replication factor above the nodes of the nodes files counts as those
+ * nodes. Where no quorum can be formed without this node (2 replicas) the read runs through this node once DSE runs on
+ * it, before another replica is rolled back. A serial read commits a proposal it replays and reads the data at
+ * {@code QUORUM} ({@code LOCAL_QUORUM}) of the schema's factor, so no read is listed where that quorum is above the
+ * replicas the read can reach.
  */
 final class PaxosRollback
 {
@@ -134,11 +142,14 @@ final class PaxosRollback
     {
         final String label;
         final File directory;
+        /** the snapshot the rollback restores */
+        final boolean snapshot;
 
-        Source(String label, File directory)
+        Source(String label, File directory, boolean snapshot)
         {
             this.label = label;
             this.directory = directory;
+            this.snapshot = snapshot;
         }
     }
 
@@ -184,20 +195,39 @@ final class PaxosRollback
         /** the number of replicas in this node's data center; null when unknown, with {@link #unknown} */
         @Nullable
         final Integer local;
+        /** the replication factor of the schema, which QUORUM counts from; null when {@link #total} is */
+        @Nullable
+        final Integer totalFactor;
+        /** the factor LOCAL_QUORUM counts from: the schema's in this node's data center; null when {@link #local} is */
+        @Nullable
+        final Integer localFactor;
+        /** whether LOCAL_QUORUM counts the replicas of every data center, as for {@code EverywhereStrategy} */
+        final boolean localQuorumOfAll;
         /** why {@link #total} or {@link #local} is unknown */
         @Nullable
         final String unknown;
-        /** whether every replica is in this node's data center: then SERIAL and LOCAL_SERIAL are the same quorum */
+        /** whether the schema places every replica in this node's data center: then SERIAL and LOCAL_SERIAL agree */
         final boolean localOnly;
         /** a keyspace whose data never leaves a node ({@code LocalStrategy}) */
         final boolean nodeLocal;
 
-        Replication(String description, @Nullable Integer total, @Nullable Integer local, @Nullable String unknown,
+        Replication(String description, @Nullable Integer total, @Nullable Integer local,
+                    @Nullable Integer totalFactor, @Nullable Integer localFactor, @Nullable String unknown,
                     boolean localOnly, boolean nodeLocal)
+        {
+            this(description, total, local, totalFactor, localFactor, false, unknown, localOnly, nodeLocal);
+        }
+
+        Replication(String description, @Nullable Integer total, @Nullable Integer local,
+                    @Nullable Integer totalFactor, @Nullable Integer localFactor, boolean localQuorumOfAll,
+                    @Nullable String unknown, boolean localOnly, boolean nodeLocal)
         {
             this.description = description;
             this.total = total;
             this.local = local;
+            this.totalFactor = totalFactor;
+            this.localFactor = localFactor;
+            this.localQuorumOfAll = localQuorumOfAll;
             this.unknown = unknown;
             this.localOnly = localOnly;
             this.nodeLocal = nodeLocal;
@@ -208,8 +238,13 @@ final class PaxosRollback
     private final PaxosRollbackReport report = new PaxosRollbackReport();
     private final Map<String, Map<String, String>> keyspaces = new HashMap<>();
     private final Map<UUID, Table> tables = new HashMap<>();
-    /** the partitions with an open row, by cf_id then row_key in hex */
+    /** the partitions with a row listed, by cf_id then row_key in hex */
     private final Map<String, PaxosRollbackReport.Partition> partitions = new TreeMap<>();
+    /**
+     * The latest commit of each partition (keyed as {@link #partitions}) in the {@code system.paxos} sstables of the
+     * snapshot, as the timestamp of its ballot; a commit whose ballot is not a time UUID is left out.
+     */
+    private final Map<String, Long> snapshotCommits = new HashMap<>();
     /** the number of nodes in each data center by the nodes files; null when they cannot tell */
     @Nullable
     private Map<String, Integer> nodesByDataCenter;
@@ -253,7 +288,11 @@ final class PaxosRollback
         readSchema(snapshot);
         checkDataCenter();
         checkSerialConsistencies();
-        for (Source source : sources(snapshot))
+        List<Source> sources = sources(snapshot);
+        for (Source source : sources)
+            if (source.snapshot)
+                readCommits(source);
+        for (Source source : sources)
             scan(source);
         boolean attention = !report.problems.isEmpty();
         for (PaxosRollbackReport.Partition partition : partitions.values())
@@ -267,7 +306,8 @@ final class PaxosRollback
                                          .thenComparing(p -> p.table == null ? "" : p.table)
                                          .thenComparing(p -> p.cfId)
                                          .thenComparing(p -> p.rowKey));
-        boolean reads = !readAt(report, SERIAL).isEmpty() || !readAt(report, LOCAL_SERIAL).isEmpty();
+        boolean reads = !readAt(report, SERIAL).isEmpty() || !readAt(report, LOCAL_SERIAL).isEmpty() ||
+                        !readAfterStart(report, SERIAL).isEmpty() || !readAfterStart(report, LOCAL_SERIAL).isEmpty();
         report.result = attention ? PaxosRollbackReport.NEEDS_ATTENTION
                                   : report.partitions.isEmpty() ? PaxosRollbackReport.NOTHING_TO_READ
                                   : reads ? PaxosRollbackReport.READS_LISTED : PaxosRollbackReport.NO_READ_NEEDED;
@@ -353,11 +393,11 @@ final class PaxosRollback
             Arrays.sort(listed, Comparator.comparing(File::toString));
             for (File tableDirectory : listed)
             {
-                sources.add(new Source(DATA_DIRECTORY, tableDirectory));
+                sources.add(new Source(DATA_DIRECTORY, tableDirectory, false));
                 File snapshotDirectory = new File(new File(tableDirectory, Directories.SNAPSHOT_SUBDIR), snapshot);
                 if (snapshotDirectory.isDirectory())
                 {
-                    sources.add(new Source("snapshot " + snapshot, snapshotDirectory));
+                    sources.add(new Source("snapshot " + snapshot, snapshotDirectory, true));
                     snapshotFound = true;
                 }
             }
@@ -651,16 +691,19 @@ final class PaxosRollback
             report.sstables.add(sstable);
             try
             {
-                // streamed: only the open rows are kept
+                // streamed: only the rows listed are kept
                 DseTableReader.readSSTable(descriptor, PAXOS_KEY, PAXOS_CLUSTERING, (row, cells) -> {
                     sstable.rows++;
+                    UUID cfId = row.getUUID("cf_id");
+                    String rowKey = ByteBufferUtil.bytesToHex(row.getBytes("row_key"));
                     PaxosRollbackReport.OpenRow open = openRow(row, cells, nowInSeconds, source.label,
                                                                descriptor.baseFile().name());
+                    if (open == null && !source.snapshot)
+                        open = commitNotInSnapshot(row, snapshotCommits.get(cfId + "/" + rowKey), source.label,
+                                                   descriptor.baseFile().name());
                     if (open == null)
                         return;
                     sstable.openRows++;
-                    UUID cfId = row.getUUID("cf_id");
-                    String rowKey = ByteBufferUtil.bytesToHex(row.getBytes("row_key"));
                     partitions.computeIfAbsent(cfId + "/" + rowKey, k -> {
                         PaxosRollbackReport.Partition p = new PaxosRollbackReport.Partition();
                         p.cfId = cfId.toString();
@@ -677,6 +720,76 @@ final class PaxosRollback
             report.rowsRead += sstable.rows;
             directory.rows += sstable.rows;
         }
+    }
+
+    /**
+     * Reads the commits of the {@code system.paxos} sstables of a snapshot directory into {@link #snapshotCommits}. An
+     * sstable that cannot be listed or read is skipped: {@link #scan} reports it, and its commits count as missing.
+     */
+    private void readCommits(Source source)
+    {
+        List<Descriptor> descriptors;
+        try
+        {
+            descriptors = DseTableReader.sstablesIn(source.directory);
+        }
+        catch (RuntimeException e)
+        {
+            return;
+        }
+        for (Descriptor descriptor : descriptors)
+        {
+            try
+            {
+                DseTableReader.readSSTable(descriptor, PAXOS_KEY, PAXOS_CLUSTERING, (row, cells) -> {
+                    UUID commit = row.has("most_recent_commit_at") ? row.getUUID("most_recent_commit_at") : null;
+                    if (commit == null || commit.version() != 1)
+                        return;
+                    String key = row.getUUID("cf_id") + "/" + ByteBufferUtil.bytesToHex(row.getBytes("row_key"));
+                    snapshotCommits.merge(key, commit.timestamp(), Math::max);
+                });
+            }
+            catch (IOException | RuntimeException e)
+            {
+                // reported by the scan
+            }
+        }
+    }
+
+    /**
+     * The commit of a row outside the snapshot that the snapshot does not hold, or holds at an earlier ballot; null if
+     * there is none. A serial read of the partition through another node sends it to the replicas of its quorum.
+     *
+     * @param snapshotCommit the latest commit of the partition in the snapshot; null when none
+     */
+    @Nullable
+    private static PaxosRollbackReport.OpenRow commitNotInSnapshot(UntypedResultSet.Row row,
+                                                                   @Nullable Long snapshotCommit, String source,
+                                                                   String sstable)
+    {
+        if (!row.has("most_recent_commit_at"))
+            return null;
+        UUID commit = row.getUUID("most_recent_commit_at");
+        boolean timeUuid = commit.version() == 1;
+        if (timeUuid && snapshotCommit != null && commit.timestamp() <= snapshotCommit)
+            return null;
+        PaxosRollbackReport.OpenRow lost = new PaxosRollbackReport.OpenRow();
+        lost.source = source;
+        lost.sstable = sstable;
+        lost.mostRecentCommitAt = commit.toString();
+        lost.commitNotInSnapshot = true;
+        lost.version = row.has("most_recent_commit_version") ? row.getInt("most_recent_commit_version") : null;
+        lost.writtenBy = writtenBy(lost.version);
+        if (!timeUuid)
+            lost.note = "the commit's ballot is not a time UUID, so it cannot be compared with the snapshot's";
+        return lost;
+    }
+
+    /** Which product wrote a row of {@code system.paxos}, by its {@code proposal_version} or commit version. */
+    private static String writtenBy(@Nullable Integer version)
+    {
+        return version == null || version < MessagingService.VERSION_40 ? "unknown"
+               : version >= DseCompat.DSE_60_VERSION ? DSE : HCD;
     }
 
     /**
@@ -716,8 +829,7 @@ final class PaxosRollback
         open.mostRecentCommitAt = commit == null ? null : commit.toString();
         Integer proposalVersion = row.has("proposal_version") ? row.getInt("proposal_version") : null;
         open.version = proposalVersion;
-        open.writtenBy = proposalVersion == null || proposalVersion < MessagingService.VERSION_40 ? "unknown"
-                         : proposalVersion >= DseCompat.DSE_60_VERSION ? DSE : HCD;
+        open.writtenBy = writtenBy(proposalVersion);
         ByteBuffer update = row.has("proposal") ? row.getBytes("proposal") : null;
         int decodingVersion = proposalVersion == null ? -1 : decodingVersion(proposalVersion);
         if (update == null || !update.hasRemaining() || proposalVersion == null)
@@ -813,16 +925,19 @@ final class PaxosRollback
         }
         String given = options.serialConsistencies.get(table.keyspace);
         String override = given != null ? given : options.serialConsistencies.get(ALL_KEYSPACES);
+        boolean commitsOnly = true;
+        for (PaxosRollbackReport.OpenRow row : partition.openRows)
+            commitsOnly &= Boolean.TRUE.equals(row.commitNotInSnapshot);
         if (override != null)
         {
             partition.reads.add(read(override, replication, "--serial-consistency " +
                                                             (given != null ? table.keyspace : ALL_KEYSPACES) + '=' +
-                                                            override));
+                                                            override, commitsOnly));
         }
         else if (replication.localOnly)
         {
             partition.reads.add(read(SERIAL, replication, "every replica is in this node's data center, so SERIAL " +
-                                                          "and LOCAL_SERIAL are the same quorum"));
+                                                          "and LOCAL_SERIAL are the same quorum", commitsOnly));
         }
         else
         {
@@ -842,10 +957,14 @@ final class PaxosRollback
     }
 
     /**
-     * The read at one serial consistency: none at 2 replicas (every quorum holds the others), no protection at 1
-     * (this node is the whole quorum), else the read, also when the replicas cannot be counted.
+     * The read at one serial consistency: no protection at 1 replica (this node is the whole quorum), and none needed
+     * there for commits only; none where QUORUM (LOCAL_QUORUM) of the schema's factor is above the replicas a read can
+     * reach; a read after DSE starts at 2 (no quorum without this node); else the read, also when the replicas cannot
+     * be counted.
+     *
+     * @param commitsOnly whether the partition is listed only for commits the snapshot does not hold
      */
-    private PaxosRollbackReport.Read read(String consistency, Replication replication, String why)
+    private PaxosRollbackReport.Read read(String consistency, Replication replication, String why, boolean commitsOnly)
     {
         String prefix = replication.description + "; " + why + ": ";
         if (replication.nodeLocal)
@@ -857,11 +976,27 @@ final class PaxosRollback
         if (replicas == null)
             return new PaxosRollbackReport.Read(consistency, Action.READ, prefix + replication.unknown);
         if (replicas == 1)
-            return new PaxosRollbackReport.Read(consistency, Action.CANNOT_PROTECT,
-                                                prefix + what + " 1: this node is the whole quorum");
+            return new PaxosRollbackReport.Read(consistency, commitsOnly ? Action.SKIPPED : Action.CANNOT_PROTECT,
+                                                prefix + what + " 1: this node is the whole quorum" +
+                                                (commitsOnly ? ", so no other replica holds a proposal" : ""));
+        // a replayed proposal is committed, and the data read, at QUORUM (LOCAL_QUORUM) of the schema's factor
+        int factor = serial ? replication.totalFactor : replication.localFactor;
+        int reachable = replicas == 2 ? replicas : replicas - 1;
+        if (factor / 2 + 1 > reachable)
+            return new PaxosRollbackReport.Read(consistency, Action.MANUAL,
+                                                prefix + (!serial && replication.localQuorumOfAll
+                                                          ? "LOCAL_QUORUM counts all " + factor + " replicas and " +
+                                                            "needs " + (factor / 2 + 1) + " in data center " +
+                                                            report.dataCenter
+                                                          : what + ' ' + factor + " on " + replicas + " replicas: " +
+                                                            (serial ? "QUORUM" : "LOCAL_QUORUM") + " needs " +
+                                                            (factor / 2 + 1)) +
+                                                (replicas == 2 ? ", and 2 exist" : ", and " + reachable +
+                                                                                   " are up without this node"));
         if (replicas == 2)
-            return new PaxosRollbackReport.Read(consistency, Action.SKIPPED,
-                                                prefix + what + " 2: every quorum includes all the other replicas");
+            return new PaxosRollbackReport.Read(consistency, Action.AFTER_START,
+                                                prefix + what + " 2: no quorum without this node, so the read runs " +
+                                                "through it once DSE runs, before another replica is rolled back");
         return new PaxosRollbackReport.Read(consistency, Action.READ, prefix + what + ' ' + replicas);
     }
 
@@ -871,7 +1006,10 @@ final class PaxosRollback
         return className.startsWith(prefix) ? className.substring(prefix.length()) : className;
     }
 
-    /** The replication of a keyspace, from its schema row, this node's data center and the nodes files. */
+    /**
+     * The replication of a keyspace, from its schema row, this node's data center and the nodes files; a factor above
+     * the nodes the nodes files list (in a data center for {@code NetworkTopologyStrategy}) counts as those nodes.
+     */
     private Replication replication(String keyspace)
     {
         Map<String, String> options = keyspaces.getOrDefault(keyspace, Map.of());
@@ -886,40 +1024,75 @@ final class PaxosRollback
             {
                 case SIMPLE_STRATEGY:
                 {
-                    int replicas = ReplicationFactor.fromString(options.get("replication_factor")).allReplicas;
-                    String description = prefix + "SimpleStrategy, replication factor " + replicas;
+                    int factor = ReplicationFactor.fromString(options.get("replication_factor")).allReplicas;
+                    String description = prefix + "SimpleStrategy, replication factor " + factor;
+                    int replicas = factor;
+                    if (nodesByDataCenter != null)
+                    {
+                        int nodes = 0;
+                        for (int n : nodesByDataCenter.values())
+                            nodes += n;
+                        if (nodes < factor)
+                        {
+                            replicas = nodes;
+                            description += " (" + count(nodes, "node", "nodes") + " in the nodes files)";
+                        }
+                    }
                     if (singleDataCenter)
-                        return new Replication(description, replicas, replicas, null, true, false);
-                    return new Replication(description, replicas, null,
+                        return new Replication(description, replicas, replicas, factor, factor, null, true, false);
+                    return new Replication(description, replicas, null, factor, null,
                                            dataCenter == null ? dataCenterUnknown
                                                               : "the nodes files do not show a single data center",
                                            false, false);
                 }
                 case NETWORK_TOPOLOGY_STRATEGY:
                 {
-                    Map<String, Integer> byDataCenter = new TreeMap<>();
-                    int total = 0;
+                    Map<String, Integer> factors = new TreeMap<>();
                     // the schema stores one entry per data center; replication_factor is a CREATE KEYSPACE shorthand
                     for (Map.Entry<String, String> entry : options.entrySet())
                     {
                         if ("class".equals(entry.getKey()) || "replication_factor".equals(entry.getKey()))
                             continue;
-                        int replicas = ReplicationFactor.fromString(entry.getValue()).allReplicas;
-                        byDataCenter.put(entry.getKey(), replicas);
-                        total += replicas;
+                        factors.put(entry.getKey(), ReplicationFactor.fromString(entry.getValue()).allReplicas);
                     }
-                    String description = prefix + "NetworkTopologyStrategy " + byDataCenter;
+                    String description = prefix + "NetworkTopologyStrategy " + factors;
+                    Map<String, Integer> byDataCenter = new TreeMap<>(factors);
+                    if (nodesByDataCenter != null)
+                    {
+                        List<String> fewer = new ArrayList<>();
+                        for (Map.Entry<String, Integer> entry : byDataCenter.entrySet())
+                        {
+                            int nodes = nodesByDataCenter.getOrDefault(entry.getKey(), 0);
+                            if (nodes < entry.getValue())
+                            {
+                                fewer.add(count(nodes, "node", "nodes") + " in data center " + entry.getKey());
+                                entry.setValue(nodes);
+                            }
+                        }
+                        if (!fewer.isEmpty())
+                            description += " (" + String.join(", ", fewer) + " in the nodes files)";
+                    }
+                    int total = 0;
+                    int totalFactor = 0;
+                    for (String dc : factors.keySet())
+                    {
+                        total += byDataCenter.get(dc);
+                        totalFactor += factors.get(dc);
+                    }
                     if (dataCenter == null)
-                        return new Replication(description, total, null, dataCenterUnknown, false, false);
+                        return new Replication(description, total, null, totalFactor, null, dataCenterUnknown, false,
+                                               false);
                     int local = byDataCenter.getOrDefault(dataCenter, 0);
-                    return new Replication(description, total, local, null, local > 0 && local == total, false);
+                    int localFactor = factors.getOrDefault(dataCenter, 0);
+                    return new Replication(description, total, local, totalFactor, localFactor, null,
+                                           local > 0 && localFactor == totalFactor, false);
                 }
                 case EVERYWHERE_STRATEGY:
                 {
-                    // DSE's strategy of a replica on every node
+                    // DSE's strategy of a replica on every node; LOCAL_QUORUM counts them all
                     String description = prefix + "EverywhereStrategy";
                     if (nodesByDataCenter == null || dataCenter == null)
-                        return new Replication(description, null, null,
+                        return new Replication(description, null, null, null, null,
                                                "the nodes files do not tell how many nodes each data center has",
                                                false, false);
                     int total = 0;
@@ -928,18 +1101,18 @@ final class PaxosRollback
                     int local = nodesByDataCenter.getOrDefault(dataCenter, 0);
                     return new Replication(description + " (" + total + " nodes in the nodes files, " + local +
                                            " in data center " + dataCenter + ')',
-                                           total, local, null, local == total, false);
+                                           total, local, total, total, true, null, local == total, false);
                 }
                 case LOCAL_STRATEGY:
-                    return new Replication(prefix + "LocalStrategy", null, null, null, true, true);
+                    return new Replication(prefix + "LocalStrategy", null, null, null, null, null, true, true);
                 default:
-                    return new Replication(prefix + "replication " + options, null, null,
+                    return new Replication(prefix + "replication " + options, null, null, null, null,
                                            "the replication class " + className + " is unknown", false, false);
             }
         }
         catch (RuntimeException e)
         {
-            return new Replication(prefix + "replication " + options, null, null,
+            return new Replication(prefix + "replication " + options, null, null, null, null,
                                    "the replication cannot be read (" + e.getMessage() + ')', false, false);
         }
     }
@@ -1047,6 +1220,59 @@ final class PaxosRollback
         return cql.resolveSibling(local);
     }
 
+    /** The file of the reads to run once DSE runs on this node, next to the file of the SERIAL reads {@code cql}. */
+    static Path afterStartFile(Path cql)
+    {
+        String name = cql.getFileName().toString();
+        return cql.resolveSibling((name.endsWith(".cql") ? name.substring(0, name.length() - 4) : name) +
+                                  "-after-start.cql");
+    }
+
+    /** The partitions read at {@code consistency} once DSE runs on this node. */
+    private static List<PaxosRollbackReport.Partition> readAfterStart(PaxosRollbackReport report, String consistency)
+    {
+        List<PaxosRollbackReport.Partition> read = new ArrayList<>();
+        for (PaxosRollbackReport.Partition partition : report.partitions)
+            for (PaxosRollbackReport.Read r : partition.reads)
+                if (consistency.equals(r.consistency) && r.action == Action.AFTER_START)
+                    read.add(partition);
+        return read;
+    }
+
+    /** The cqlsh input of the reads to run through this node once DSE runs on it, at both serial consistencies. */
+    static String cqlAfterStart(PaxosRollbackReport report)
+    {
+        StringBuilder out = new StringBuilder();
+        if (PaxosRollbackReport.NEEDS_ATTENTION.equals(report.result))
+            out.append(attention(report, null));
+        out.append("-- Serial reads of ").append(report.hostname)
+           .append(" to run once DSE runs on it again after its rollback.\n");
+        out.append("-- Written by ").append(NodeReport.TOOL).append(' ').append(report.softwareVersion)
+           .append(" at ").append(report.generatedAt).append(".\n");
+        out.append("-- ").append(validity(report)).append('\n');
+        out.append("-- Run it through this node once DSE runs on it, with every other replica of these partitions up, ")
+           .append("and before\n")
+           .append("-- another replica of these keyspaces is rolled back: cqlsh <this node> -f <this file>.\n");
+        out.append("-- Run it again until no statement fails.\n");
+        List<PaxosRollbackReport.Partition> serial = readAfterStart(report, SERIAL);
+        List<PaxosRollbackReport.Partition> localSerial = readAfterStart(report, LOCAL_SERIAL);
+        if (serial.isEmpty() && localSerial.isEmpty())
+        {
+            out.append("-- No read is needed after DSE starts.\n");
+            return out.toString();
+        }
+        for (String consistency : List.of(SERIAL, LOCAL_SERIAL))
+        {
+            List<PaxosRollbackReport.Partition> partitions = SERIAL.equals(consistency) ? serial : localSerial;
+            if (partitions.isEmpty())
+                continue;
+            out.append("CONSISTENCY ").append(consistency).append(";\n");
+            for (PaxosRollbackReport.Partition partition : partitions)
+                out.append(partition.select).append('\n');
+        }
+        return out.toString();
+    }
+
     /** The partitions whose read at {@code consistency} is listed. */
     private static List<PaxosRollbackReport.Partition> readAt(PaxosRollbackReport report, String consistency)
     {
@@ -1069,7 +1295,8 @@ final class PaxosRollback
         if (PaxosRollbackReport.NEEDS_ATTENTION.equals(report.result))
             out.append(attention(report, consistency));
         out.append("-- ").append(consistency).append(" reads completing the open Paxos rounds of ")
-           .append(report.hostname).append(" before its rollback to DSE.\n");
+           .append(report.hostname).append(", and sending on the commits its restore drops, before its rollback to ")
+           .append("DSE.\n");
         out.append("-- Written by ").append(NodeReport.TOOL).append(' ').append(report.softwareVersion)
            .append(" at ").append(report.generatedAt).append(".\n");
         out.append("-- ").append(validity(report)).append('\n');
@@ -1078,7 +1305,8 @@ final class PaxosRollback
                .append("cqlsh <node> -f <this file>.\n");
         else
             out.append("-- Run it through another node of data center ").append(dataCenter)
-               .append(", with every replica of that data center up: cqlsh <node> -f <this file>.\n");
+               .append(", with every other replica of these partitions in that data center up: ")
+               .append("cqlsh <node> -f <this file>.\n");
         out.append("-- Run it again until no statement fails. Do not start DSE before every read has succeeded.\n");
         List<PaxosRollbackReport.Partition> partitions = readAt(report, consistency);
         if (partitions.isEmpty())
@@ -1092,15 +1320,18 @@ final class PaxosRollback
         return out.toString();
     }
 
-    /** The first line of a cqlsh file of a report that needs attention: what the file leaves out. */
-    private static String attention(PaxosRollbackReport report, String consistency)
+    /**
+     * The first line of a cqlsh file of a report that needs attention: what the file leaves out; {@code consistency} is
+     * null for the file of both.
+     */
+    private static String attention(PaxosRollbackReport report, @Nullable String consistency)
     {
         long undecided = 0;
         for (PaxosRollbackReport.Partition partition : report.partitions)
         {
             for (PaxosRollbackReport.Read read : partition.reads)
             {
-                if ((read.consistency == null || consistency.equals(read.consistency)) &&
+                if ((read.consistency == null || consistency == null || consistency.equals(read.consistency)) &&
                     (read.action == Action.CHOOSE || read.action == Action.MANUAL ||
                      read.action == Action.CANNOT_PROTECT))
                 {
@@ -1157,10 +1388,11 @@ final class PaxosRollback
         return count(directory.sstables, "sstable", "sstables") + ", " + count(directory.rows, "row", "rows");
     }
 
-    static void print(PaxosRollbackReport report, String serialCql, String localSerialCql, PrintStream out)
+    static void print(PaxosRollbackReport report, String serialCql, String localSerialCql, String afterStartCql,
+                      PrintStream out)
     {
-        out.println("DSE 6 rollback: open Paxos rounds of this node (" + NodeReport.TOOL + ' ' +
-                    report.softwareVersion + ')');
+        out.println("DSE 6 rollback: open Paxos rounds of this node and the commits the restore drops (" +
+                    NodeReport.TOOL + ' ' + report.softwareVersion + ')');
         out.println("Precondition, not verified by the tool: HCD 2.0 stopped after a successful drain, " +
                     "DSE not started.");
         out.println(validity(report));
@@ -1184,7 +1416,7 @@ final class PaxosRollback
         for (PaxosRollbackReport.SSTable sstable : report.sstables)
             out.println("  " + sstable.source + ": " + sstable.path + " (" + sstable.format +
                         (sstable.error != null ? ", unreadable: " + sstable.error
-                                               : ", " + sstable.rows + " rows, " + sstable.openRows + " open") + ')');
+                                               : ", " + sstable.rows + " rows, " + sstable.openRows + " listed") + ')');
         if (report.sstables.isEmpty())
             out.println("  none");
         out.println();
@@ -1193,9 +1425,10 @@ final class PaxosRollback
         for (PaxosRollbackReport.Partition partition : report.partitions)
             for (PaxosRollbackReport.Read read : partition.reads)
                 counts.merge(read.action, 1, Integer::sum);
-        out.println("Result: " + report.result + " (" + report.partitions.size() + " partitions with an open " +
-                    "round; reads listed: " + readAt(report, SERIAL).size() + " at SERIAL, " +
-                    readAt(report, LOCAL_SERIAL).size() + " at LOCAL_SERIAL; " +
+        out.println("Result: " + report.result + " (" + report.partitions.size() + " partitions listed; reads " +
+                    "listed: " + readAt(report, SERIAL).size() + " at SERIAL, " +
+                    readAt(report, LOCAL_SERIAL).size() + " at LOCAL_SERIAL, " +
+                    counts.getOrDefault(Action.AFTER_START, 0) + " after DSE starts; " +
                     counts.getOrDefault(Action.SKIPPED, 0) + " need no read, " +
                     counts.getOrDefault(Action.CANNOT_PROTECT, 0) + " cannot be protected, " +
                     counts.getOrDefault(Action.CHOOSE, 0) + " need their serial consistency, " +
@@ -1206,7 +1439,7 @@ final class PaxosRollback
         if (!report.partitions.isEmpty())
         {
             out.println();
-            out.println("Partitions with an open round, by table (what to do, then the open rows):");
+            out.println("Partitions listed, by table (what to do, then the rows listed):");
             String table = null;
             List<PaxosRollbackReport.Read> tableReads = List.of();
             for (PaxosRollbackReport.Partition partition : report.partitions)
@@ -1231,13 +1464,20 @@ final class PaxosRollback
                 for (String note : partition.notes)
                     out.println("      note: " + note);
                 for (PaxosRollbackReport.OpenRow row : partition.openRows)
-                    out.println("      open in " + row.source + ", " + row.sstable + ", written by " + row.writtenBy +
-                                (row.version == null ? "" : " (version " + row.version + ')') + ": " +
-                                (Boolean.TRUE.equals(row.emptyProposal) ? "empty proposal " : "proposal ") +
-                                row.proposalBallot +
-                                (row.mostRecentCommitAt == null ? ", no commit"
-                                                                : " after commit " + row.mostRecentCommitAt) +
-                                (row.note == null ? "" : "; " + row.note));
+                {
+                    String writer = row.source + ", " + row.sstable + ", written by " + row.writtenBy +
+                                    (row.version == null ? "" : " (version " + row.version + ')');
+                    if (Boolean.TRUE.equals(row.commitNotInSnapshot))
+                        out.println("      commit in " + writer + ": " + row.mostRecentCommitAt +
+                                    ", which the snapshot does not hold" + (row.note == null ? "" : "; " + row.note));
+                    else
+                        out.println("      open in " + writer + ": " +
+                                    (Boolean.TRUE.equals(row.emptyProposal) ? "empty proposal " : "proposal ") +
+                                    row.proposalBallot +
+                                    (row.mostRecentCommitAt == null ? ", no commit"
+                                                                    : " after commit " + row.mostRecentCommitAt) +
+                                    (row.note == null ? "" : "; " + row.note));
+                }
             }
         }
         if (counts.containsKey(Action.CANNOT_PROTECT))
@@ -1250,7 +1490,9 @@ final class PaxosRollback
         if (report.cqlFile != null)
         {
             out.println("cqlsh input written to " + report.cqlFile + " (SERIAL) and " + report.cqlLocalSerialFile +
-                        " (LOCAL_SERIAL): run them as their headers say, before DSE starts.");
+                        " (LOCAL_SERIAL): run them as their headers say, before DSE starts; and to " +
+                        report.cqlAfterStartFile + " (through this node): run it once DSE runs on this node, before " +
+                        "another replica of its keyspaces is rolled back.");
         }
         else
         {
@@ -1259,6 +1501,9 @@ final class PaxosRollback
             out.println();
             out.println("cqlsh input of the LOCAL_SERIAL reads (written to a second file with --cql):");
             out.print(localSerialCql);
+            out.println();
+            out.println("cqlsh input of the reads once DSE runs on this node (written to a third file with --cql):");
+            out.print(afterStartCql);
         }
     }
 
