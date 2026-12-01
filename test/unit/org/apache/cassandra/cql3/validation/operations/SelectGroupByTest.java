@@ -547,7 +547,7 @@ public class SelectGroupByTest extends CQLTester
     }
 
     @Test
-    public void testGroupByWithLimitAfterRangeTombstone() throws Throwable
+    public void testGroupByWithLimitAfterRangeTombstone()
     {
         for (boolean flush : new boolean[]{ false, true })
         {

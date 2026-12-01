@@ -1,13 +1,11 @@
 /*
- * Licensed to the Apache Software Foundation (ASF) under one
- * or more contributor license agreements.  See the NOTICE file
- * distributed with this work for additional information
- * regarding copyright ownership.  The ASF licenses this file
- * to you under the Apache License, Version 2.0 (the
- * "License"); you may not use this file except in compliance
- * with the License.  You may obtain a copy of the License at
+ * Copyright IBM Corp.
  *
- *     http://www.apache.org/licenses/LICENSE-2.0
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
  * Unless required by applicable law or agreed to in writing, software
  * distributed under the License is distributed on an "AS IS" BASIS,
@@ -21,7 +19,6 @@ package org.apache.cassandra.distributed.test;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Iterator;
 import java.util.List;
 
 import org.junit.AfterClass;
@@ -36,6 +33,8 @@ import org.apache.cassandra.metrics.TableMetrics;
 
 import static org.apache.cassandra.distributed.api.Feature.GOSSIP;
 import static org.apache.cassandra.distributed.api.Feature.NETWORK;
+import static org.apache.cassandra.distributed.shared.AssertUtils.assertRows;
+import static org.apache.cassandra.distributed.shared.AssertUtils.row;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
@@ -97,19 +96,19 @@ public class GroupByShortReadProtectionTest extends TestBaseImpl
                 CLUSTER.forEach(node -> node.flush(KEYSPACE));
             String when = flush ? " after flush" : "";
             checkAll("shadowed_groups", "SELECT c, count(*) FROM %s WHERE k = 0 GROUP BY k, c LIMIT 2", when, PAGE_SIZES, mismatches,
-                     "[8, 1]", "[9, 1]");
+                     row(8, 1L), row(9, 1L));
             checkAll("shadowed_groups", "SELECT c, count(*) FROM %s WHERE k = 0 AND a = 1 GROUP BY k, c LIMIT 2", when, PAGE_SIZES, mismatches,
-                     "[8, 1]", "[9, 1]");
+                     row(8, 1L), row(9, 1L));
             checkAll("shadowed_groups", "SELECT c, count(*) FROM %s WHERE k = 0 AND b = 2 GROUP BY k, c LIMIT 2 ALLOW FILTERING", when, PAGE_SIZES, mismatches,
-                     "[8, 1]", "[9, 1]");
+                     row(8, 1L), row(9, 1L));
             checkAll("shadowed_groups", "SELECT c, count(*) FROM %s WHERE k = 0 GROUP BY k, c", when, PAGE_SIZES, mismatches,
-                     "[8, 1]", "[9, 1]", "[10, 1]", "[11, 1]");
+                     row(8, 1L), row(9, 1L), row(10, 1L), row(11, 1L));
             checkAll("shadowed_groups", "SELECT k, count(*) FROM %s WHERE a = 1 GROUP BY k", when, PAGE_SIZES, mismatches,
-                     "[1, 4]", "[0, 4]");
+                     row(1, 4L), row(0, 4L));
             checkAll("shadowed_groups", "SELECT k, c, count(*) FROM %s WHERE a = 1 GROUP BY k, c LIMIT 3", when, PAGE_SIZES, mismatches,
-                     "[1, 8, 1]", "[1, 9, 1]", "[1, 10, 1]");
+                     row(1, 8, 1L), row(1, 9, 1L), row(1, 10, 1L));
             checkAll("shadowed_groups", "SELECT k, c, count(*) FROM %s GROUP BY k, c LIMIT 3", when, PAGE_SIZES, mismatches,
-                     "[1, 8, 1]", "[1, 9, 1]", "[1, 10, 1]");
+                     row(1, 8, 1L), row(1, 9, 1L), row(1, 10, 1L));
         }
         assertThat(mismatches).isEmpty();
     }
@@ -133,7 +132,7 @@ public class GroupByShortReadProtectionTest extends TestBaseImpl
         List<String> mismatches = new ArrayList<>();
         // the first five partitions in token order among partitions 5 to 14
         checkAll("cross_deletions", "SELECT pk, count(*) FROM %s GROUP BY pk LIMIT 5", "", new int[]{ 0, 1, 2, 3, 5, 6, 10 }, mismatches,
-                 "[5, 6]", "[10, 6]", "[13, 6]", "[11, 6]", "[8, 6]");
+                 row(5, 6L), row(10, 6L), row(13, 6L), row(11, 6L), row(8, 6L));
         assertThat(mismatches).isEmpty();
     }
 
@@ -156,11 +155,11 @@ public class GroupByShortReadProtectionTest extends TestBaseImpl
 
         List<String> mismatches = new ArrayList<>();
         checkAll("multi_row_groups", "SELECT k, count(*), max(x) FROM %s GROUP BY k LIMIT 2", "", new int[]{ 0, 100 }, mismatches,
-                 "[1, 10, 0]", "[8, 10, 7]");
+                 row(1, 10L, 0), row(8, 10L, 7));
         checkAll("multi_row_groups", "SELECT k, count(*), max(x) FROM %s GROUP BY k LIMIT 3", "", new int[]{ 0, 100 }, mismatches,
-                 "[1, 10, 0]", "[8, 10, 7]", "[0, 10, 9]");
+                 row(1, 10L, 0), row(8, 10L, 7), row(0, 10L, 9));
         checkAll("multi_row_groups", "SELECT k, count(*), max(x) FROM %s GROUP BY k", "", new int[]{ 0, 1, 2, 3 }, mismatches,
-                 "[1, 10, 0]", "[8, 10, 7]", "[0, 10, 9]", "[2, 10, 0]");
+                 row(1, 10L, 0), row(8, 10L, 7), row(0, 10L, 9), row(2, 10L, 0));
         assertThat(mismatches).isEmpty();
     }
 
@@ -196,11 +195,11 @@ public class GroupByShortReadProtectionTest extends TestBaseImpl
                     CLUSTER.forEach(node -> node.flush(KEYSPACE));
                 String when = (deleted ? " with a partition deletion" : "") + (flush ? " after flush" : "");
                 checkAll(table, "SELECT k, c, s, count(*) FROM %s GROUP BY k, c LIMIT 3", when, new int[]{ 0, 100 }, mismatches,
-                         "[5, 2, 105, 1]", "[5, 3, 105, 1]", "[1, 0, 101, 1]");
+                         row(5, 2, 105, 1L), row(5, 3, 105, 1L), row(1, 0, 101, 1L));
                 checkAll(table, "SELECT k, c, s, count(*) FROM %s GROUP BY k, c", when, new int[]{ 3 }, mismatches,
-                         "[5, 2, 105, 1]", "[5, 3, 105, 1]", "[1, 0, 101, 1]", "[1, 1, 101, 1]", "[8, null, 108, 1]");
+                         row(5, 2, 105, 1L), row(5, 3, 105, 1L), row(1, 0, 101, 1L), row(1, 1, 101, 1L), row(8, null, 108, 1L));
                 checkAll(table, "SELECT k, c, s, count(*) FROM %s WHERE s = 101 GROUP BY k, c LIMIT 3 ALLOW FILTERING", when, new int[]{ 0, 3 }, mismatches,
-                         "[1, 0, 101, 1]", "[1, 1, 101, 1]");
+                         row(1, 0, 101, 1L), row(1, 1, 101, 1L));
             }
         }
         assertThat(mismatches).isEmpty();
@@ -228,8 +227,8 @@ public class GroupByShortReadProtectionTest extends TestBaseImpl
             write(table, ALL_NODES, "INSERT INTO %s (k, s) VALUES (8, 108) USING TIMESTAMP 2");
             write(table, ALL_NODES, "INSERT INTO %s (k, c, d, a, b, x) VALUES (8, 0, 0, 1, 2, 0) USING TIMESTAMP 2");
             String when = deleted ? " with a partition deletion" : "";
-            checkAll(table, "SELECT k, s, count(*) FROM %s GROUP BY k LIMIT 1", when, new int[]{ 0, 100 }, mismatches, "[1, 101, 1]");
-            checkAll(table, "SELECT k, s, count(*) FROM %s GROUP BY k", when, new int[]{ 0, 1 }, mismatches, "[1, 101, 1]", "[8, 108, 1]");
+            checkAll(table, "SELECT k, s, count(*) FROM %s GROUP BY k LIMIT 1", when, new int[]{ 0, 100 }, mismatches, row(1, 101, 1L));
+            checkAll(table, "SELECT k, s, count(*) FROM %s GROUP BY k", when, new int[]{ 0, 1 }, mismatches, row(1, 101, 1L), row(8, 108, 1L));
         }
         assertThat(mismatches).isEmpty();
     }
@@ -269,7 +268,7 @@ public class GroupByShortReadProtectionTest extends TestBaseImpl
             for (String query : queries)
             {
                 String select = String.format(query, KEYSPACE + ".candidate_groups");
-                List<String> expected = toStrings(CLUSTER.coordinator(1).execute(select, ConsistencyLevel.ONE));
+                Object[][] expected = CLUSTER.coordinator(1).execute(select, ConsistencyLevel.ONE);
                 assertThat(expected).as(select).isNotEmpty();
                 for (ConsistencyLevel cl : ABOVE_ONE)
                     for (int pageSize : PAGE_SIZES)
@@ -314,11 +313,11 @@ public class GroupByShortReadProtectionTest extends TestBaseImpl
             {
                 String select = String.format(query, KEYSPACE + ".agreeing_groups");
                 String limited = select.replace(" ALLOW FILTERING", "") + " LIMIT 2" + (select.endsWith(" ALLOW FILTERING") ? " ALLOW FILTERING" : "");
-                List<String> expected = toStrings(CLUSTER.coordinator(1).execute(select, ConsistencyLevel.ONE));
+                Object[][] expected = CLUSTER.coordinator(1).execute(select, ConsistencyLevel.ONE);
                 for (ConsistencyLevel cl : ABOVE_ONE)
                 {
                     long before = protectionRequests("agreeing_groups");
-                    check(limited, when, cl, 0, expected.subList(0, 2), mismatches);
+                    check(limited, when, cl, 0, Arrays.copyOf(expected, 2), mismatches);
                     for (int pageSize : new int[]{ 1, 2, 10 })
                         check(select, when, cl, pageSize, expected, mismatches);
                     long requests = protectionRequests("agreeing_groups") - before;
@@ -349,7 +348,7 @@ public class GroupByShortReadProtectionTest extends TestBaseImpl
                                           "SELECT c, count(*) FROM %s WHERE a = 1 GROUP BY k, c LIMIT 2" })
         {
             long before = protectionRequests("filtered_groups");
-            checkAll("filtered_groups", query, "", new int[]{ 0 }, mismatches, "[1, 1]", "[2, 1]");
+            checkAll("filtered_groups", query, "", new int[]{ 0 }, mismatches, row(1, 1L), row(2, 1L));
             long requests = protectionRequests("filtered_groups") - before;
             // one short read protection request to nodes 1 and 3, and one replica filtering protection request
             if (requests > 3)
@@ -386,39 +385,25 @@ public class GroupByShortReadProtectionTest extends TestBaseImpl
     }
 
     // The data of most tests differs between replicas, so only ALL gives a known result.
-    private static void checkAll(String table, String query, String when, int[] pageSizes, List<String> mismatches, String... expected)
+    private static void checkAll(String table, String query, String when, int[] pageSizes, List<String> mismatches, Object[]... expected)
     {
         String select = String.format(query, KEYSPACE + '.' + table);
         for (int pageSize : pageSizes)
-            check(select, when, ConsistencyLevel.ALL, pageSize, Arrays.asList(expected), mismatches);
+            check(select, when, ConsistencyLevel.ALL, pageSize, expected, mismatches);
     }
 
-    private static void check(String select, String when, ConsistencyLevel cl, int pageSize, List<String> expected, List<String> mismatches)
+    private static void check(String select, String when, ConsistencyLevel cl, int pageSize, Object[][] expected, List<String> mismatches)
     {
-        List<String> actual;
         try
         {
-            actual = pageSize == 0 ? toStrings(CLUSTER.coordinator(1).execute(select, cl))
-                                   : toStrings(CLUSTER.coordinator(1).executeWithPaging(select, cl, pageSize));
+            if (pageSize == 0)
+                assertRows(CLUSTER.coordinator(1).execute(select, cl), expected);
+            else
+                assertRows(CLUSTER.coordinator(1).executeWithPaging(select, cl, pageSize), expected);
         }
         catch (Throwable t)
         {
-            actual = List.of("ERROR " + t);
+            mismatches.add(select + when + " at " + cl + (pageSize == 0 ? "" : " page size " + pageSize) + ": " + t);
         }
-        if (!expected.equals(actual))
-            mismatches.add(select + when + " at " + cl + (pageSize == 0 ? "" : " page size " + pageSize) + ": expected " + expected + " but got " + actual);
-    }
-
-    private static List<String> toStrings(Object[][] rows)
-    {
-        return toStrings(Arrays.asList(rows).iterator());
-    }
-
-    private static List<String> toStrings(Iterator<Object[]> rows)
-    {
-        List<String> result = new ArrayList<>();
-        while (rows.hasNext())
-            result.add(Arrays.toString(rows.next()));
-        return result;
     }
 }

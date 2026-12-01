@@ -116,7 +116,7 @@ public class GroupByTest extends TestBaseImpl
     {
         try (Cluster cluster = init(builder().withNodes(2).start()))
         {
-            cluster.schemaChange(withKeyspace("CREATE TABLE %s.tbl (pk int, ck0 int, ck1 int, PRIMARY KEY (pk, ck0, ck1))"));
+            cluster.schemaChange(withKeyspace("CREATE TABLE %s.tbl (pk int, ck0 int, ck1 int, PRIMARY KEY (pk, ck0, ck1)) WITH read_repair = 'NONE'"));
             ICoordinator coordinator = cluster.coordinator(1);
 
             // a range tombstone on both nodes
@@ -241,6 +241,8 @@ public class GroupByTest extends TestBaseImpl
     @Test
     public void groupByWithSrpAfterRangeTombstoneKeepsClusteringOrder() throws Throwable
     {
+        // The initializer installs a check on node 1 that fails the read if short read protection returns an item that
+        // sorts before the previous one, which the rows of the query alone wouldn't show.
         try (Cluster cluster = init(builder().withNodes(3).withInstanceInitializer(ClusteringOrderChecker::install).start()))
         {
             String[] deletions = { "ck0 > 1", "ck0 < 4", "ck0 > 1 AND ck0 < 4" };

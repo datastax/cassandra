@@ -200,13 +200,13 @@ public class StrictFilteringTest extends TestBaseImpl
         CLUSTER.get(1).executeInternal(withKeyspace("INSERT INTO %s.no_srp_at_limit(k, c, a) VALUES (0, 2, 1) USING TIMESTAMP 5"));
         CLUSTER.get(2).executeInternal(withKeyspace("INSERT INTO %s.no_srp_at_limit(k, c, a) VALUES (0, 3, 1) USING TIMESTAMP 6"));
 
-        Long srpRequestsBefore = CLUSTER.get(1).callOnInstance(() -> Keyspace.open(KEYSPACE).getColumnFamilyStore("no_srp_at_limit").metric.shortReadProtectionRequests.getCount());
+        long srpRequestsBefore = shortReadProtectionRequests("no_srp_at_limit");
 
         String select = withKeyspace("SELECT * FROM %s.no_srp_at_limit WHERE k = 0 AND a = 1 LIMIT 1");
         Object[][] initialRows = CLUSTER.coordinator(1).execute(select, ConsistencyLevel.ALL);
         assertRows(initialRows, row(0, 2, 1));
 
-        Long srpRequestsAfter = CLUSTER.get(1).callOnInstance(() -> Keyspace.open(KEYSPACE).getColumnFamilyStore("no_srp_at_limit").metric.shortReadProtectionRequests.getCount());
+        long srpRequestsAfter = shortReadProtectionRequests("no_srp_at_limit");
         assertEquals(srpRequestsBefore, srpRequestsAfter);
     }
 
@@ -225,14 +225,14 @@ public class StrictFilteringTest extends TestBaseImpl
 
         CLUSTER.get(1).executeInternal(withKeyspace("INSERT INTO %s.necessary_short_read(k, c, a) VALUES (0, 4, 1) USING TIMESTAMP 9"));
 
-        Long srpRequestsBefore = CLUSTER.get(1).callOnInstance(() -> Keyspace.open(KEYSPACE).getColumnFamilyStore("necessary_short_read").metric.shortReadProtectionRequests.getCount());
+        long srpRequestsBefore = shortReadProtectionRequests("necessary_short_read");
 
         String select = withKeyspace("SELECT * FROM %s.necessary_short_read WHERE k = 0 AND a = 1 LIMIT 1");
         Object[][] initialRows = CLUSTER.coordinator(1).execute(select, ConsistencyLevel.ALL);
         assertRows(initialRows, row(0, 4, 1));
 
-        Long srpRequestsAfter = CLUSTER.get(1).callOnInstance(() -> Keyspace.open(KEYSPACE).getColumnFamilyStore("necessary_short_read").metric.shortReadProtectionRequests.getCount());
-        assertEquals(srpRequestsBefore + 2L, srpRequestsAfter.longValue());
+        long srpRequestsAfter = shortReadProtectionRequests("necessary_short_read");
+        assertEquals(srpRequestsBefore + 2L, srpRequestsAfter);
     }
 
     @Test
@@ -258,16 +258,19 @@ public class StrictFilteringTest extends TestBaseImpl
             assertEquals(select, srpRequestsBefore, shortReadProtectionRequests("no_srp_over_partitions"));
 
             select = withKeyspace("SELECT k, c FROM %s.no_srp_over_partitions WHERE " + filter);
-            srpRequestsBefore = shortReadProtectionRequests("no_srp_over_partitions");
-            Iterator<Object[]> pagedRows = CLUSTER.coordinator(1).executeWithPaging(select, ConsistencyLevel.ALL, 3);
-            int rowCount = 0;
-            while (pagedRows.hasNext())
+            for (int pageSize = 1; pageSize <= 10; pageSize++)
             {
-                pagedRows.next();
-                rowCount++;
+                srpRequestsBefore = shortReadProtectionRequests("no_srp_over_partitions");
+                Iterator<Object[]> pagedRows = CLUSTER.coordinator(1).executeWithPaging(select, ConsistencyLevel.ALL, pageSize);
+                int rowCount = 0;
+                while (pagedRows.hasNext())
+                {
+                    pagedRows.next();
+                    rowCount++;
+                }
+                assertEquals(select, 40, rowCount);
+                assertEquals(select, srpRequestsBefore, shortReadProtectionRequests("no_srp_over_partitions"));
             }
-            assertEquals(select, 40, rowCount);
-            assertEquals(select, srpRequestsBefore, shortReadProtectionRequests("no_srp_over_partitions"));
         }
     }
 
