@@ -34,6 +34,7 @@ import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.cql3.CQLTester;
+import org.apache.cassandra.cql3.ColumnIdentifier;
 import org.apache.cassandra.cql3.PageSize;
 import org.apache.cassandra.cql3.UntypedResultSet;
 import org.apache.cassandra.db.ConsistencyLevel;
@@ -187,9 +188,17 @@ public class CassandraAuthorizerDse6Test extends CQLTester
 
             // nothing is filled in the mode, where system_auth keeps DSE's definition; the first start without it adds
             // the table, and until it is filled a dropped resource finds the role in the permissions
+            StorageService.instance.setUpDistributedSystemKeyspaces();
+            assertThat(Schema.instance.getTableMetadata(SchemaConstants.AUTH_KEYSPACE_NAME,
+                                                        AuthKeyspace.RESOURCE_ROLE_INDEX)).isNull();
             assertThat(CassandraAuthorizer.fillsResourceIndex()).isFalse();
             DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
             StorageService.instance.setUpDistributedSystemKeyspaces();
+            // the trigger of the fill, DSE's grantables column, is kept by the update of system_auth
+            assertThat(Schema.instance.getTableMetadata(SchemaConstants.AUTH_KEYSPACE_NAME,
+                                                        AuthKeyspace.RESOURCE_ROLE_INDEX)).isNotNull();
+            assertThat(Schema.instance.getTableMetadata(SchemaConstants.AUTH_KEYSPACE_NAME, AuthKeyspace.ROLE_PERMISSIONS)
+                                      .getColumn(ColumnIdentifier.getInterned("grantables", true))).isNotNull();
             assertThat(CassandraAuthorizer.resourceIndexFillPending()).isTrue();
             assertThat(DatabaseDescriptor.getAuthorizer().revokeAllOn(DataResource.table(KEYSPACE, dropped))).containsExactly(RoleResource.role(role));
 
