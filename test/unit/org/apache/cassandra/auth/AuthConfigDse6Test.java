@@ -81,14 +81,14 @@ public class AuthConfigDse6Test
     @Test
     public void defaultsAndPasswordAuthenticationAreAccepted()
     {
-        assertThatCode(() -> AuthConfig.refuseWhatNeedsTablesDseLacks(new AllowAllAuthenticator(), ALLOW_ALL_NETWORK, ALLOW_ALL_CIDR)).doesNotThrowAnyException();
-        assertThatCode(() -> AuthConfig.refuseWhatNeedsTablesDseLacks(PASSWORD, ALLOW_ALL_NETWORK, ALLOW_ALL_CIDR)).doesNotThrowAnyException();
+        assertThatCode(() -> AuthConfig.validateAgainstDseSystemAuth(new AllowAllAuthenticator(), ALLOW_ALL_NETWORK, ALLOW_ALL_CIDR)).doesNotThrowAnyException();
+        assertThatCode(() -> AuthConfig.validateAgainstDseSystemAuth(PASSWORD, ALLOW_ALL_NETWORK, ALLOW_ALL_CIDR)).doesNotThrowAnyException();
     }
 
     @Test
     public void networkAuthorizerIsRefused()
     {
-        assertThatThrownBy(() -> AuthConfig.refuseWhatNeedsTablesDseLacks(PASSWORD, NETWORK, ALLOW_ALL_CIDR))
+        assertThatThrownBy(() -> AuthConfig.validateAgainstDseSystemAuth(PASSWORD, NETWORK, ALLOW_ALL_CIDR))
         .isInstanceOf(ConfigurationException.class)
         .hasMessage("storage_compatibility_mode DSE_6_8 refused: " + NETWORK_REFUSAL);
     }
@@ -96,7 +96,7 @@ public class AuthConfigDse6Test
     @Test
     public void cidrAuthorizerIsRefused()
     {
-        assertThatThrownBy(() -> AuthConfig.refuseWhatNeedsTablesDseLacks(PASSWORD, ALLOW_ALL_NETWORK, CIDR))
+        assertThatThrownBy(() -> AuthConfig.validateAgainstDseSystemAuth(PASSWORD, ALLOW_ALL_NETWORK, CIDR))
         .isInstanceOf(ConfigurationException.class)
         .hasMessage("storage_compatibility_mode DSE_6_8 refused: " + CIDR_REFUSAL);
     }
@@ -105,7 +105,7 @@ public class AuthConfigDse6Test
     public void mutualTlsAuthenticatorsAreRefused()
     {
         for (IAuthenticator authenticator : new IAuthenticator[]{ mock(MutualTlsAuthenticator.class), mock(MutualTlsWithPasswordFallbackAuthenticator.class) })
-            assertThatThrownBy(() -> AuthConfig.refuseWhatNeedsTablesDseLacks(authenticator, ALLOW_ALL_NETWORK, ALLOW_ALL_CIDR))
+            assertThatThrownBy(() -> AuthConfig.validateAgainstDseSystemAuth(authenticator, ALLOW_ALL_NETWORK, ALLOW_ALL_CIDR))
             .isInstanceOf(ConfigurationException.class)
             .hasMessage("storage_compatibility_mode DSE_6_8 refused: " + authenticatorRefusal(authenticator));
     }
@@ -121,7 +121,7 @@ public class AuthConfigDse6Test
     @Test
     public void everyRefusedSettingIsNamedAtOnce()
     {
-        assertThatThrownBy(() -> AuthConfig.refuseWhatNeedsTablesDseLacks(PASSWORD, NETWORK, CIDR))
+        assertThatThrownBy(() -> AuthConfig.validateAgainstDseSystemAuth(PASSWORD, NETWORK, CIDR))
         .isInstanceOf(ConfigurationException.class)
         .hasMessage("storage_compatibility_mode DSE_6_8 refused: " + NETWORK_REFUSAL + ". " + CIDR_REFUSAL);
     }
