@@ -17,6 +17,7 @@
 package org.apache.cassandra.db;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashMap;
@@ -27,10 +28,11 @@ import org.junit.Test;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.db.marshal.AbstractType;
+import org.apache.cassandra.db.marshal.Int32Type;
+import org.apache.cassandra.db.marshal.UTF8Type;
 import org.apache.cassandra.dsecompat.DseFixtures;
-import org.apache.cassandra.schema.DroppedColumn;
+import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.TableMetadata;
-import org.apache.cassandra.utils.ByteBufferUtil;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -42,9 +44,12 @@ public class Dse51SystemTablesTest
         DatabaseDescriptor.daemonInitialization();
     }
 
-    /** {@code system.local} and {@code system.peers} record the five columns as dropped, with their types. */
+    /**
+     * The definitions of {@code system.local} and {@code system.peers} omit the five from their regular and dropped
+     * columns. A reader of either table takes the five as dropped regular columns of their types; no other table does.
+     */
     @Test
-    public void theLocalAndPeersTablesRecordTheColumnsDse51AddsAsDropped()
+    public void theFiveAreReadAsDroppedColumnsOfBothTablesOnly()
     {
         assertThat(Dse51SystemTables.COLUMNS.keySet())
         .containsExactly("workload", "workloads", "graph", "dse_version", "server_id");
@@ -52,13 +57,42 @@ public class Dse51SystemTablesTest
         {
             for (Map.Entry<String, AbstractType<?>> column : Dse51SystemTables.COLUMNS.entrySet())
             {
-                DroppedColumn dropped = table.droppedColumns.get(ByteBufferUtil.bytes(column.getKey()));
+                ByteBuffer name = UTF8Type.instance.decompose(column.getKey());
+                assertThat(table.getColumn(name)).as("%s in %s", column.getKey(), table).isNull();
+                assertThat(table.droppedColumns).as("%s in %s", column.getKey(), table).doesNotContainKey(name);
+                ColumnMetadata dropped = Dse51SystemTables.droppedColumn(table, name);
                 assertThat(dropped).as("%s in %s", column.getKey(), table).isNotNull();
-                assertThat(dropped.column.type).isEqualTo(column.getValue());
-                assertThat(dropped.droppedTime).isEqualTo(Long.MAX_VALUE);
+                assertThat(dropped.kind).isEqualTo(ColumnMetadata.Kind.REGULAR);
+                assertThat(dropped.isDropped()).isTrue();
+                assertThat(dropped.type).isEqualTo(column.getValue());
+                assertThat(Dse51SystemTables.droppedColumn(table, name, column.getValue())).isEqualTo(dropped);
+                assertThat(Dse51SystemTables.droppedColumn(table, name, Int32Type.instance)).isNull();
             }
+            assertThat(Dse51SystemTables.droppedColumn(table, UTF8Type.instance.decompose("rpc_address"))).isNull();
         }
-        assertThat(SystemKeyspace.PeersV2.droppedColumns).isEmpty();
+        assertThat(SystemKeyspace.Local.droppedColumns.keySet())
+        .containsExactly(UTF8Type.instance.decompose("thrift_version"));
+        assertThat(SystemKeyspace.LegacyPeers.droppedColumns).isEmpty();
+        assertThat(Dse51SystemTables.droppedColumn(SystemKeyspace.PeersV2, UTF8Type.instance.decompose("dse_version")))
+        .isNull();
+    }
+
+    /**
+     * The CQL of both tables with their internals ({@code DESCRIBE ... WITH INTERNALS}) does not name the five; it
+     * lists {@code thrift_version} for {@code system.local}.
+     */
+    @Test
+    public void theCqlWithInternalsDoesNotNameTheFive()
+    {
+        for (TableMetadata table : new TableMetadata[]{ SystemKeyspace.Local, SystemKeyspace.LegacyPeers })
+        {
+            String cql = table.toCqlString(true, false);
+            for (String column : Dse51SystemTables.COLUMNS.keySet())
+                assertThat(cql).as("%s in %s", column, table).doesNotContain(column);
+        }
+        assertThat(SystemKeyspace.Local.toCqlString(true, false))
+        .contains("DROPPED COLUMN RECORD thrift_version text USING TIMESTAMP " + Long.MAX_VALUE);
+        assertThat(SystemKeyspace.LegacyPeers.toCqlString(true, false)).doesNotContain("DROPPED COLUMN RECORD");
     }
 
     /** The types are those of the headers of the compacted system.local and system.peers sstables DSE 5.1.51 wrote. */

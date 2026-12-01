@@ -1273,14 +1273,6 @@ public class TableMetadata implements SchemaElement
             return this;
         }
 
-        /** Records {@code columns}, names to types, as {@link #recordDeprecatedSystemColumn} does. */
-        public Builder recordDeprecatedSystemColumns(Map<String, AbstractType<?>> columns)
-        {
-            for (Map.Entry<String, AbstractType<?>> column : columns.entrySet())
-                recordDeprecatedSystemColumn(column.getKey(), column.getValue());
-            return this;
-        }
-
         public Builder recordColumnDrop(ColumnMetadata column, long timeMicros)
         {
             return recordColumnDrop(new DroppedColumn(column.asDropped(), timeMicros));

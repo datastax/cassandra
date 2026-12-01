@@ -449,8 +449,8 @@ public class SerializationHeaderTest
 
     /**
      * The header of an sstable of {@code system.peers} or {@code system.local} that names the five columns DSE 5.1
-     * adds is read, the five as dropped regular columns of their types; another unknown column is refused, and so are
-     * the five for a table without their record.
+     * adds is read, the five as dropped regular columns of their types; one of the five with another type, and any
+     * other unknown column, is refused, and so are the five for another table.
      */
     @Test
     public void theColumnsDse51AddsToTheLocalAndPeersTablesAreReadAsDropped() throws UnknownColumnException
@@ -483,12 +483,24 @@ public class SerializationHeaderTest
             assertThatThrownBy(() -> unknown.toHeader("unknown", table, version, false))
             .isInstanceOf(UnknownColumnException.class)
             .hasMessage("Unknown column foo during deserialization");
+
+            for (String name : Dse51SystemTables.COLUMNS.keySet())
+            {
+                TableMetadata withOtherType = table.unbuild().addRegularColumn(name, Int32Type.instance).build();
+                SerializationHeader.Component otherType = SerializationHeader.makeWithoutStats(withOtherType)
+                                                                             .toComponent();
+                assertThatThrownBy(() -> otherType.toHeader("other type", table, version, false))
+                .isInstanceOf(UnknownColumnException.class)
+                .hasMessage("Unknown column " + name + " during deserialization");
+            }
         }
     }
 
     /**
-     * The columns of an update of {@code system.peers} naming a column DSE 5.1 adds are read, that column as dropped;
-     * another unknown column is refused. {@code DseCommitLogReplayTest} replays the updates DSE 5.1.51 wrote.
+     * The columns of an update of {@code system.peers} naming a column DSE 5.1 adds are read below messaging version
+     * 4.0, as in the commit log segments DSE 5.1 wrote, that column as dropped; at a later version that column is
+     * refused, and another unknown column at any version. {@code DseCommitLogReplayTest} replays the updates DSE 5.1.51
+     * wrote.
      */
     @Test
     public void anUpdateNamingAColumnDse51AddsIsRead() throws IOException
@@ -499,11 +511,13 @@ public class SerializationHeaderTest
         Columns written = Columns.from(Arrays.asList(withDse51Columns.getColumn(dataCenter),
                                                      withDse51Columns.getColumn(UTF8Type.instance.decompose("graph"))));
         Columns unknown = Columns.of(withColumnFoo(peers).getColumn(UTF8Type.instance.decompose("foo")));
-        Columns read = deserializeColumns(written, peers);
+        Columns read = deserializeColumns(written, peers, MessagingService.VERSION_30);
         assertThat(named(read, "data_center")).isEqualTo(peers.getColumn(dataCenter));
         assertThat(named(read, "graph").isDropped()).isTrue();
         assertThat(named(read, "graph").type).isEqualTo(BooleanType.instance);
-        assertThatThrownBy(() -> deserializeColumns(unknown, peers))
+        assertThatThrownBy(() -> deserializeColumns(written, peers, MessagingService.current_version))
+        .hasMessage("Unknown column graph during deserialization of system.peers");
+        assertThatThrownBy(() -> deserializeColumns(unknown, peers, MessagingService.VERSION_30))
         .hasMessage("Unknown column foo during deserialization of system.peers");
     }
 
@@ -550,14 +564,16 @@ public class SerializationHeaderTest
     }
 
     /** {@code columns} written as an update writes them, read back with {@code metadata}. */
-    private static Columns deserializeColumns(Columns columns, TableMetadata metadata) throws IOException
+    private static Columns deserializeColumns(Columns columns, TableMetadata metadata, int version) throws IOException
     {
+        SerializationHeader header = new SerializationHeader(false, metadata, new RegularAndStaticColumns(Columns.NONE, columns),
+                                                             EncodingStats.NO_STATS);
         try (DataOutputBuffer out = new DataOutputBuffer())
         {
-            Columns.serializer.serialize(columns, out);
+            SerializationHeader.serializer.serializeForMessaging(header, null, out, false);
             try (DataInputBuffer in = new DataInputBuffer(out.getData(), 0, out.getLength()))
             {
-                return Columns.serializer.deserialize(in, metadata);
+                return SerializationHeader.serializer.deserializeForMessaging(in, metadata, null, false, version).columns().regulars;
             }
         }
     }

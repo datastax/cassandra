@@ -56,6 +56,7 @@ import org.apache.cassandra.io.sstable.metadata.MetadataType;
 import org.apache.cassandra.io.util.DataInputPlus;
 import org.apache.cassandra.io.util.DataOutputPlus;
 import org.apache.cassandra.net.DseCompat;
+import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.serializers.AbstractTypeSerializer;
@@ -693,6 +694,9 @@ public class SerializationHeader
                         // fail deserialization because of that. So we grab a "fake" ColumnDefinition that ensure proper
                         // deserialization. The column will be ignored later on anyway.
                         ColumnMetadata droppedColumn = metadata.getDroppedColumn(name, isStatic);
+                        // the columns DSE 5.1 adds to system.local and system.peers, in every mode
+                        if (droppedColumn == null && !isStatic)
+                            droppedColumn = Dse51SystemTables.droppedColumn(metadata, name, type);
                         if (droppedColumn == null)
                             throw new UnknownColumnException("Unknown column " + UTF8Type.instance.getString(name) + " during deserialization");
 
@@ -838,7 +842,7 @@ public class SerializationHeader
             }
         }
 
-        public SerializationHeader deserializeForMessaging(DataInputPlus in, TableMetadata metadata, ColumnFilter selection, boolean hasStatic) throws IOException
+        public SerializationHeader deserializeForMessaging(DataInputPlus in, TableMetadata metadata, ColumnFilter selection, boolean hasStatic, int version) throws IOException
         {
             EncodingStats stats = EncodingStats.serializer.deserialize(in);
 
@@ -848,8 +852,9 @@ public class SerializationHeader
             Columns statics, regulars;
             if (selection == null)
             {
-                statics = hasStatic ? Columns.serializer.deserialize(in, metadata) : Columns.NONE;
-                regulars = Columns.serializer.deserialize(in, metadata);
+                boolean pre40 = version < MessagingService.VERSION_40;
+                statics = hasStatic ? Columns.serializer.deserialize(in, metadata, pre40) : Columns.NONE;
+                regulars = Columns.serializer.deserialize(in, metadata, pre40);
             }
             else
             {

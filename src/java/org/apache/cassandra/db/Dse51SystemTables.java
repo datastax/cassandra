@@ -16,24 +16,35 @@
 
 package org.apache.cassandra.db;
 
+import java.nio.ByteBuffer;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import javax.annotation.Nullable;
 
+import org.apache.cassandra.cql3.ColumnIdentifier;
 import org.apache.cassandra.db.marshal.AbstractType;
 import org.apache.cassandra.db.marshal.BooleanType;
 import org.apache.cassandra.db.marshal.SetType;
 import org.apache.cassandra.db.marshal.UTF8Type;
+import org.apache.cassandra.schema.ColumnMetadata;
+import org.apache.cassandra.schema.SchemaConstants;
+import org.apache.cassandra.schema.TableMetadata;
+import org.apache.cassandra.utils.ByteBufferUtil;
 
 /**
  * The five columns DataStax Enterprise 5.1 adds to {@code system.local} and {@code system.peers}, which its sstables
- * and commit log segments of those tables name. Both tables record them as dropped system columns, in every mode, so
- * that what DSE 5.1 wrote is read with their cells skipped.
+ * and commit log segments of those tables name. The definitions of the two tables do not name them: where an sstable
+ * header, or the columns of an update of either table read below messaging version 4.0, are read, the five are taken
+ * as dropped columns ({@link #droppedColumn}) and their cells are skipped ({@code DeserializationHelper#isDropped}), in
+ * every mode, so that what DSE 5.1 wrote is read.
  */
 public final class Dse51SystemTables
 {
     /** The names and types of the five columns; none may ever become a live column of these tables. */
     public static final Map<String, AbstractType<?>> COLUMNS = columns();
+    private static final Map<ByteBuffer, ColumnIdentifier> NAMES = names();
 
     private Dse51SystemTables()
     {
@@ -48,5 +59,45 @@ public final class Dse51SystemTables
         columns.put("dse_version", UTF8Type.instance);
         columns.put("server_id", UTF8Type.instance);
         return Collections.unmodifiableMap(columns);
+    }
+
+    private static Map<ByteBuffer, ColumnIdentifier> names()
+    {
+        Map<ByteBuffer, ColumnIdentifier> names = new HashMap<>();
+        for (String name : COLUMNS.keySet())
+            names.put(ByteBufferUtil.bytes(name), ColumnIdentifier.getInterned(name, true));
+        return Collections.unmodifiableMap(names);
+    }
+
+    /** Whether {@code metadata} is {@code system.local} or {@code system.peers}, which DSE 5.1 adds the five to. */
+    public static boolean hasDse51Columns(TableMetadata metadata)
+    {
+        return SchemaConstants.SYSTEM_KEYSPACE_NAME.equals(metadata.keyspace) &&
+               (SystemKeyspace.LOCAL.equals(metadata.name) || SystemKeyspace.LEGACY_PEERS.equals(metadata.name));
+    }
+
+    /**
+     * {@code name}, one of the five, as a dropped regular column of {@code system.local} or {@code system.peers}; null
+     * for another name or table, or a name the table defines. A reader skips its cells whatever their timestamp.
+     */
+    @Nullable
+    public static ColumnMetadata droppedColumn(TableMetadata metadata, ByteBuffer name)
+    {
+        ColumnIdentifier identifier = NAMES.get(name);
+        if (identifier == null || !hasDse51Columns(metadata) || metadata.getColumn(name) != null)
+            return null;
+        return ColumnMetadata.droppedColumn(metadata.keyspace, metadata.name, identifier,
+                                            COLUMNS.get(identifier.toString()), ColumnMetadata.Kind.REGULAR, null);
+    }
+
+    /**
+     * As {@link #droppedColumn(TableMetadata, ByteBuffer)} for a column of an sstable header of type {@code type}; null
+     * unless {@code type} is the type DSE 5.1 writes, so that another type is refused as an unknown column.
+     */
+    @Nullable
+    public static ColumnMetadata droppedColumn(TableMetadata metadata, ByteBuffer name, AbstractType<?> type)
+    {
+        ColumnMetadata column = droppedColumn(metadata, name);
+        return column != null && column.type.equals(type) ? column : null;
     }
 }
