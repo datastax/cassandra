@@ -482,8 +482,7 @@ public final class Dse6NonCoreTraces
     }
 
     /** Whether {@code SecondaryIndexManager} can build an index of a class, and if not whether it finds the class. */
-    @VisibleForTesting
-    enum IndexClassLoad
+    public enum IndexClassLoad
     {
         LOADABLE,
         /** loaded as a no-op index with {@code cassandra.index.unknown_custom_class.ignore} */
@@ -495,10 +494,9 @@ public final class Dse6NonCoreTraces
     /**
      * How {@code SecondaryIndexManager} loads {@code className}: an index needs a concrete class, public in its class
      * file, with a public constructor taking the table's store and the index metadata. Checked without initializing
-     * the class.
+     * the class: the preflight tool runs it too.
      */
-    @VisibleForTesting
-    static IndexClassLoad indexClassLoad(String className)
+    public static IndexClassLoad indexClassLoad(String className)
     {
         Class<?> type;
         try
