@@ -74,9 +74,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 public class DsePreflightTest
 {
     /**
-     * An id of the project's plan an operator cannot look up, which no text of the tool may hold: a decision ("decision
-     * 3i", "decisions 3i and 3l"), a collection answer or question ("A58", "A06.01", "Q48"), a proposed runbook change
-     * ("R10", "R-e") or a local run ("L04").
+     * An id of the project's plan an operator cannot look up, which no text of the tool may hold: a decision
+     * ("decision" or "decisions" and a number with optional letters), a collection answer or question (A or Q and two
+     * or three digits, an answer with an optional dotted part), a proposed runbook change (R and digits, or R- and a
+     * letter) or a local run (L and two digits).
      */
     private static final Pattern PLAN_DECISION_ID = Pattern.compile("(?i:\\bdecisions? [0-9]+[a-z]*\\b)|\\b(A[0-9]{2,3}(\\.[0-9]+)?|Q[0-9]{2,3}|R[0-9]+|R-[a-z]|L[0-9]{2})\\b");
     /** An absolute path, as the texts quote the node's directories and files: a slash at the start of a word. */
@@ -782,6 +783,10 @@ public class DsePreflightTest
         bytes[5] ^= 1;
         Files.write(flipped, bytes);
         assertThat(assertReady(run(cut)).messages("HINTS_UNREADABLE")).contains(damaged + " (IOException: the checksum of its header does not match)");
+        // parameters that are not JSON: the message does not quote them
+        writeDseHintsHeader(flipped, "{\"compression\": s3cr3t}");
+        assertThat(assertReady(run(cut)).messages("HINTS_UNREADABLE")).contains(damaged + " (IOException: its parameters are not valid JSON)")
+                                                                      .doesNotContain("s3cr3t");
     }
 
     /** The header of a DSE hints file, as DSE writes it: version -1, a timestamp, a host id and the parameters given as JSON. */
@@ -1130,17 +1135,46 @@ public class DsePreflightTest
         assertThat(run.messages("TXN_LOG_UNREADABLE")).contains(table.toString()).contains("dsenodesync");
         assertThat(run.codes(Finding.Severity.BLOCKING)).doesNotContain("INSPECTION_ERROR", "UNREADABLE_INPUT");
 
-        // a log of a known operation with a damaged record: its parts are ignored, the scan goes on
+        // the same next to a compatible sstable without TOC.txt, which may still be being written
+        DseNodeFixture unknown = node();
+        Path unknownTable = Files.createDirectories(unknown.data.resolve("lab").resolve("wide-a6472ef0b80b11f1acb39d12a1a4d70a"));
+        Files.write(unknownTable.resolve("bb-1-bti-Data.db"), new byte[0]);
+        Files.write(unknownTable.resolve("bb_txn_dsenodesync_" + TimeUUID.Generator.nextTimeUUID() + ".log"), "ADD:[x,0,1][2]\n".getBytes(StandardCharsets.UTF_8));
+        Run unknownRun = assertReady(run(unknown));
+        assertThat(unknownRun.messages("TXN_LOG_UNREADABLE")).contains(unknownTable.toString());
+        assertThat(unknownRun.findings("SSTABLE_WITHOUT_TOC")).isEmpty();
+
+        // a log of a known operation with a torn last record, which LogFile#verify accepts: no fallback
         DseNodeFixture damaged = node();
         Path damagedTable = Files.createDirectories(damaged.data.resolve("lab").resolve("wide-a6472ef0b80b11f1acb39d12a1a4d70a"));
         Files.write(damagedTable.resolve("mc-1-big-Data.db"), new byte[0]);
         Files.write(damagedTable.resolve("mc-1-big-TOC.txt"), new byte[0]);
         Files.write(damagedTable.resolve("bb_txn_compaction_" + TimeUUID.Generator.nextTimeUUID() + ".log"), "not a record\n".getBytes(StandardCharsets.UTF_8));
         Run damagedRun = assertBlocked(run(damaged), "SSTABLE_FORMAT");
-        // the damaged record is ignored (OnTxnErr.IGNORE): no fallback
         assertThat(damagedRun.findings("TXN_LOG_UNREADABLE")).isEmpty();
+        assertThat(damagedRun.findings("TXN_LOG_INVALID")).isEmpty();
         assertThat(damagedRun.messages("SSTABLE_FORMAT")).contains("lab.wide: 1 (mc-1-big-Data.db)");
         assertThat(damagedRun.codes(Finding.Severity.BLOCKING)).doesNotContain("INSPECTION_ERROR", "UNREADABLE_INPUT");
+
+        // a log of a known operation whose records before the last fail verification, next to a compatible sstable
+        DseNodeFixture failing = node();
+        Path failingTable = Files.createDirectories(failing.data.resolve("lab").resolve("wide-a6472ef0b80b11f1acb39d12a1a4d70a"));
+        String failingLog = "bb_txn_compaction_" + TimeUUID.Generator.nextTimeUUID() + ".log";
+        Files.write(failingTable.resolve(failingLog), "not a record\nanother invalid record\n".getBytes(StandardCharsets.UTF_8));
+        Files.write(failingTable.resolve("bb-1-bti-Data.db"), new byte[0]);
+        Run failingRun = assertBlocked(run(failing), "TXN_LOG_INVALID");
+        assertThat(failingRun.codes(Finding.Severity.BLOCKING)).containsExactly("TXN_LOG_INVALID");
+        assertThat(failingRun.findings("TXN_LOG_UNREADABLE")).isEmpty();
+        assertThat(failingRun.findings("TXN_LOG_INVALID")).hasSize(1);
+        assertThat(failingRun.messages("TXN_LOG_INVALID")).contains(failingTable + " (" + failingLog + ": Failed to parse [not a record]");
+
+        // a log that holds the same record twice: the error is the duplicate's
+        DseNodeFixture duplicated = node();
+        Path duplicatedTable = Files.createDirectories(duplicated.data.resolve("lab").resolve("wide-a6472ef0b80b11f1acb39d12a1a4d70a"));
+        String duplicatedLog = "bb_txn_compaction_" + TimeUUID.Generator.nextTimeUUID() + ".log";
+        Files.write(duplicatedTable.resolve(duplicatedLog), "ADD:[x,0,1][2]\nADD:[x,0,1][2]\n".getBytes(StandardCharsets.UTF_8));
+        Run duplicatedRun = assertBlocked(run(duplicated), "TXN_LOG_INVALID");
+        assertThat(duplicatedRun.messages("TXN_LOG_INVALID")).contains(duplicatedTable + " (" + duplicatedLog + ": Duplicated record)");
     }
 
     @Test

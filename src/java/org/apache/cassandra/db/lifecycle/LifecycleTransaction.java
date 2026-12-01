@@ -31,6 +31,8 @@ import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BiPredicate;
 
+import javax.annotation.Nullable;
+
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Predicate;
 import com.google.common.collect.ImmutableList;
@@ -765,6 +767,25 @@ public class LifecycleTransaction extends Transactional.AbstractTransactional im
     public static List<File> getFiles(Path folder, BiPredicate<File, Directories.FileType> filter, Directories.OnTxnErr onTxnErr)
     {
         return ILogTransactionsFactory.instance.createLogAwareFileLister().list(folder, filter, onTxnErr);
+    }
+
+    /**
+     * For an error of {@link #getFiles} with {@link Directories.OnTxnErr#THROW} on a transaction log whose records fail
+     * verification: the name of the log's file and the errors of its records, else null.
+     */
+    @Nullable
+    public static String invalidTransactionLog(Throwable error)
+    {
+        for (Throwable cause = error; cause != null; cause = cause.getCause())
+        {
+            if (cause instanceof LogTransaction.CorruptTransactionLogException)
+            {
+                LogFile log = ((LogTransaction.CorruptTransactionLogException) cause).txnFile;
+                List<String> errors = log.recordErrors();
+                return log.getFilePaths().get(0).name() + ": " + (errors.isEmpty() ? "failed verification" : String.join("; ", errors));
+            }
+        }
+        return null;
     }
 
     /**

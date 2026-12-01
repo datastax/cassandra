@@ -116,6 +116,8 @@ final class NodeInspector
     private final Map<String, Long> liveBytesByDataDirectory = new LinkedHashMap<>();
     /** the table directories whose transaction logs could not be read */
     private final List<String> unreadableTransactionLogs = new ArrayList<>();
+    /** the table directories whose transaction logs fail verification, with the log and its records' errors */
+    private final List<String> invalidTransactionLogs = new ArrayList<>();
 
     NodeInspector(NodeLayout layout)
     {
@@ -763,6 +765,10 @@ final class NodeInspector
             findings.add(warning("TXN_LOG_UNREADABLE",
                                  "transaction logs that cannot be read, every sstable of their directory checked: " +
                                  list(unreadableTransactionLogs)));
+        if (!invalidTransactionLogs.isEmpty())
+            findings.add(blocking("TXN_LOG_INVALID",
+                                  "transaction logs whose records fail verification, every sstable of their directory " +
+                                  "checked: " + list(invalidTransactionLogs)));
         report.inputs.put("live_sstable_bytes", new LinkedHashMap<>(liveBytesByDataDirectory));
         checkDiskSpace();
     }
@@ -790,19 +796,29 @@ final class NodeInspector
             }
             bytes += file.length();
         }
-        // committed sstables only, so a flush or compaction in progress is no finding; an unreadable transaction log
-        // falls back to every Data.db file, which may include replaced sstables (TXN_LOG_UNREADABLE)
+        // committed sstables only, so a flush or compaction in progress is no finding; a transaction log that cannot be
+        // read or fails verification falls back to every Data.db file, which may include replaced sstables and ones
+        // still being written, so those are not checked for a TOC.txt (TXN_LOG_UNREADABLE, TXN_LOG_INVALID). Each copy
+        // of a log is verified alone: copies on several data directories that each verify but disagree are no finding
+        // here, and fail the start.
         List<File> committed;
+        boolean listedThroughLogs = true;
         try
         {
             committed = LifecycleTransaction.getFiles(directory.toPath(),
                                                       (file, type) -> type == Directories.FileType.FINAL && file.name().endsWith("-Data.db"),
-                                                      Directories.OnTxnErr.IGNORE);
+                                                      Directories.OnTxnErr.THROW);
         }
         catch (RuntimeException e)
         {
-            unreadableTransactionLogs.add(directory + " (" + rootCause(e) + ')');
+            // the tool does not log what verification found, so the entry names the log and its records' errors
+            String invalidLog = LifecycleTransaction.invalidTransactionLog(e);
+            if (invalidLog != null)
+                invalidTransactionLogs.add(directory + " (" + invalidLog + ')');
+            else
+                unreadableTransactionLogs.add(directory + " (" + rootCause(e) + ')');
             committed = List.of(directory.listUnchecked(f -> f.isFile() && f.name().endsWith("-Data.db")));
+            listedThroughLogs = false;
         }
         for (File file : committed)
         {
@@ -810,7 +826,7 @@ final class NodeInspector
             String problem = sstableProblem(name);
             if (problem != null)
                 problems.computeIfAbsent(problem, p -> new TreeMap<>()).computeIfAbsent(table, t -> new ArrayList<>()).add(name);
-            if (!new File(directory, name.substring(0, name.length() - "Data.db".length()) + "TOC.txt").exists())
+            if (listedThroughLogs && !new File(directory, name.substring(0, name.length() - "Data.db".length()) + "TOC.txt").exists())
                 problems.computeIfAbsent(WITHOUT_TOC, p -> new TreeMap<>()).computeIfAbsent(table, t -> new ArrayList<>()).add(name);
         }
         return bytes;
@@ -908,7 +924,8 @@ final class NodeInspector
     private void inspectHints()
     {
         File directory = layout.hintsDirectory;
-        if (!directory.isDirectory())
+        // a path whose attributes cannot be read is not absent: the listing below reports it
+        if (Files.notExists(directory.toPath()))
         {
             findings.add(info("HINTS", "no hints directory at " + directory));
             return;
@@ -991,7 +1008,7 @@ final class NodeInspector
     /**
      * The parameters (compression or encryption) of a DSE hints file's descriptor, read as {@code HintsDescriptor}
      * lays it out, whose reader is not public; empty for an empty file.
-     * @throws IOException when the descriptor is cut short or fails a checksum
+     * @throws IOException when the descriptor is cut short, fails a checksum or holds no valid JSON
      */
     @VisibleForTesting
     static Map<String, Object> hintsFileParameters(Path file) throws IOException
@@ -1020,7 +1037,15 @@ final class NodeInspector
             crc.update(parameters, 0, length);
             if (in.readInt() != (int) crc.getValue())
                 throw new IOException("the checksum of its parameters does not match");
-            return JsonUtils.fromJsonMap(parameters);
+            try
+            {
+                return JsonUtils.fromJsonMap(parameters);
+            }
+            catch (RuntimeException e)
+            {
+                // not the parser's message, which can quote the parameters
+                throw new IOException("its parameters are not valid JSON");
+            }
         }
     }
 
