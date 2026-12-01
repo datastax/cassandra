@@ -125,8 +125,7 @@ public class ShortReadPartitionsProtection extends Transformation<UnfilteredRowI
                                                                          (cmd) -> executeReadCommand(cmd, sharedReplicaPlan),
                                                                          singleResultCounter,
                                                                          mergedResultCounter,
-                                                                         () -> firstResponse != null && firstResponse.hasNext(),
-                                                                         firstResponse != null);
+                                                                         firstResponse);
         if (firstResponse != null)
             lastRowsProtection = protection;
         return Transformation.apply(MoreRows.extend(partition, protection), protection);
@@ -171,9 +170,6 @@ public class ShortReadPartitionsProtection extends Transformation<UnfilteredRowI
          */
         assert !command.isLimitedToOnePartition();
 
-        boolean inFirstResponse = firstResponse != null;
-        firstResponse = null;
-
         /*
          * If the returned result doesn't have enough rows/partitions to satisfy even the original limit, don't ask for more.
          *
@@ -184,10 +180,10 @@ public class ShortReadPartitionsProtection extends Transformation<UnfilteredRowI
             return null;
 
         // the merged result needs no more rows from the replica (GROUP BY, see DataLimits#isCompleteWithLastRowOf)
-        if (inFirstResponse && (lastRowsProtection != null
-                                ? lastRowsProtection.isCompleteWithLastRow()
-                                : command.limits().isCompleteWithLastRowOf(mergedResultCounter, singleResultCounter, null, null,
-                                                                           command.metadata().comparator, command.isReversed())))
+        if (firstResponse != null && (lastRowsProtection != null
+                                      ? lastRowsProtection.isCompleteWithLastRow()
+                                      : command.limits().isCompleteWithLastRowOf(mergedResultCounter, singleResultCounter, null, null,
+                                                                                 command.metadata().comparator, command.isReversed())))
             return null;
 
         /*
@@ -196,6 +192,7 @@ public class ShortReadPartitionsProtection extends Transformation<UnfilteredRowI
          */
         if (rangeExhausted())
             return null;
+        firstResponse = null;
         partitionsFetched = false;
         rangeFetched = true;
 
