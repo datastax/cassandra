@@ -67,6 +67,11 @@ public interface SearchableIndex extends Closeable
      * unwrap it. Nothing prunes sstables by term range at the moment (removed in CNDB-10629); if that is reintroduced,
      * this convention must be kept consistent between writing, combining and reading. See
      * {@code ClusteringKeyIndexTest#reversedBigintClusteringTermRange}.
+     * <p>
+     * Known exception: for {@code inet}, {@code TypeUtil.compare} unwraps a reversed type and compares the raw bytes in
+     * natural order, while {@code TypeUtil.comparator} returns the reversed type, so the sstable-wide combine and the
+     * segment values would disagree. It is unreachable while building an index on a {@code DESC} inet clustering column
+     * fails (riptano/cndb#20425), and must be resolved when that is fixed.
      */
     ByteBuffer minTerm();
 
