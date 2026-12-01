@@ -821,26 +821,26 @@ public enum CassandraRelevantProperties
     SAI_ENABLE_JVECTOR_DELETES("cassandra.sai.enable_jvector_deletes", "true"),
     SAI_ENABLE_LTM_CONSTRUCTION("cassandra.sai.ltm_construction", "true"),
     SAI_ENABLE_RERANK_FLOOR("cassandra.sai.rerank_floor", "true"),
-    // When building a compaction graph, encode layer 0 nodes in parallel and subsequently use async io for writes.
-    // This feature is experimental, so defaults to false.
+    // When writing a vector graph built from sstables (compaction, index build, streaming), encode layer 0 nodes in
+    // parallel and subsequently use async io for writes. Defaults to false.
     SAI_ENCODE_AND_WRITE_VECTOR_GRAPH_IN_PARALLEL_ENABLED("cassandra.sai.vector.encode_and_write_graph_in_parallel.enabled", "false"),
-    // When writing a vector graph at memtable flush or index build, use the parallel graph writer that compaction uses
-    // above. It is separate from the compaction setting so that each can be turned off on its own. Defaults to false.
+    // When writing a memtable's vector graph at flush, use the parallel graph writer above. It is separate from the
+    // setting above so that each can be turned off on its own. Defaults to false.
     SAI_ENCODE_AND_WRITE_VECTOR_GRAPH_IN_PARALLEL_FLUSH_ENABLED("cassandra.sai.vector.encode_and_write_graph_in_parallel.flush.enabled", "false"),
-    // The number of threads for the parallel graph writer at memtable flush and index build. When not set, the
-    // compaction value below (num_threads) is used.
+    // The total number of threads the parallel graph writer may use at memtable flush, shared evenly by the flushes that
+    // can run at once (memtable_flush_writers per data directory), at least 1 each. Defaults to half the available
+    // processors.
     SAI_ENCODE_AND_WRITE_VECTOR_GRAPH_IN_PARALLEL_FLUSH_NUM_THREADS("cassandra.sai.vector.encode_and_write_graph_in_parallel.flush.num_threads"),
-    // Whether the parallel graph writer uses direct buffers at memtable flush and index build. When not set, the
-    // compaction value below (use_direct_buffers) is used.
+    // Whether the parallel graph writer uses direct buffers at memtable flush. When not set, the value below
+    // (use_direct_buffers) is used.
     SAI_ENCODE_AND_WRITE_VECTOR_GRAPH_IN_PARALLEL_FLUSH_USE_DIRECT_BUFFERS("cassandra.sai.vector.encode_and_write_graph_in_parallel.flush.use_direct_buffers"),
     // When parallel graph encoding is enabled, the number of threads to use for encoding. Defaults to 0, meaning
-    // use all available processors as reported by the JVM. Also used at memtable flush and index build unless
-    // flush.num_threads is set.
+    // use all available processors as reported by the JVM.
     SAI_ENCODE_AND_WRITE_VECTOR_GRAPH_IN_PARALLEL_NUM_THREADS("cassandra.sai.vector.encode_and_write_graph_in_parallel.num_threads", "0"),
     // When parallel graph encoding is enabled, whether to use director buffers. Defaults to false, meaning heap
     // buffers are used. A buffer will be allocated per encoding thread. The size of each buffer is the size
     // of the encoded graph node at layer 0, which varies based on graph feature settings. Also used at memtable flush
-    // and index build unless flush.use_direct_buffers is set.
+    // unless flush.use_direct_buffers is set.
     SAI_ENCODE_AND_WRITE_VECTOR_GRAPH_IN_PARALLEL_USE_DIRECT_BUFFERS("cassandra.sai.vector.encode_and_write_graph_in_parallel.use_direct_buffers", "false"),
 
     /**
