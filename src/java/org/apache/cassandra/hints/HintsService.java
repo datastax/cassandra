@@ -31,10 +31,12 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
+import javax.annotation.Nullable;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.ImmutableMap;
 import org.apache.cassandra.db.Keyspace;
+import org.apache.cassandra.db.Mutation;
 import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.locator.ReplicaLayout;
 import org.apache.cassandra.utils.concurrent.Future;
@@ -183,6 +185,16 @@ public final class HintsService implements HintsServiceMBean
 
         StorageMetrics.totalHints.inc(hostIds.size());
         return true;
+    }
+
+    /**
+     * Why {@link #tryWrite(Collection, Hint)} would not store a hint of {@code mutation} ({@link Dse51Hints}), without
+     * counting or logging it; null when it would, and outside {@code DSE_5_1}.
+     */
+    @Nullable
+    public String refusal(Mutation mutation)
+    {
+        return Dse51Hints.refusal(mutation, bufferPool.maxHintSize());
     }
 
     /**

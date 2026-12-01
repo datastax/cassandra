@@ -29,11 +29,14 @@ import javax.annotation.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import org.apache.cassandra.db.Mutation;
 import org.apache.cassandra.db.partitions.PartitionUpdate;
 import org.apache.cassandra.io.util.WrappedDataOutputStreamPlus;
 import org.apache.cassandra.net.DseCompatRefusals;
 import org.apache.cassandra.utils.NoSpamLogger;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
+
+import static org.apache.cassandra.utils.Clock.Global.currentTimeMillis;
 
 /**
  * In {@code storage_compatibility_mode: DSE_5_1} hints are written at messaging version 11, for DSE 5.1 after a
@@ -82,6 +85,19 @@ public final class Dse51Hints
                          "DSE 5.1 compatibility mode: a hint for {} of {} was not stored: {}; repair the tables",
                          hostIds, tables, refusal.reason);
         return true;
+    }
+
+    /**
+     * In {@code DSE_5_1}, why {@link #refuse} would refuse a hint of {@code mutation}, without counting or logging it;
+     * null when it would not, and in the other modes.
+     */
+    @Nullable
+    static String refusal(Mutation mutation, int maxHintSize)
+    {
+        if (StorageCompatibilityMode.current() != StorageCompatibilityMode.DSE_5_1)
+            return null;
+        Refusal refusal = refusal(Hint.create(mutation, currentTimeMillis()), maxHintSize);
+        return refusal == null ? null : refusal.reason;
     }
 
     /** Why the hint cannot be buffered at the messaging version of the mode, null when it can. */

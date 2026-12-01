@@ -479,7 +479,8 @@ public class Dse51RollbackInspectionTest
     /**
      * A version-1 file DSE 5.1.51 would set aside as corrupt (its disk failure policy then stops the node) or never
      * deliver blocks, and is not kept: an entry size whose checksum does not match, zeros after its last entry, a
-     * negative size, a compression DSE 5.1.51 cannot build or that is not a class with options, an encryption.
+     * negative size, a compression DSE 5.1.51 cannot build or that is not a class with options (null among them), an
+ * encryption.
      */
     @Test
     public void refusesHintsFilesDse51WouldSetAsideOrNeverDeliver() throws IOException
@@ -530,6 +531,7 @@ public class Dse51RollbackInspectionTest
         damaged.put("{\"compression\":{\"class_name\":\"\"}}",
                     "its compression {class_name=} is not one DSE 5.1.51 builds: it names no class");
         damaged.put("{\"compression\":\"LZ4Compressor\"}", "its compression LZ4Compressor is not a class with options");
+        damaged.put("{\"compression\":null}", "its compression null is not a class with options");
         damaged.put("{\"compression\":{\"class_name\":\"LZ4Compressor\",\"parameters\":\"fast\"}}",
                     "the options fast of its compression are not a map");
         for (Map.Entry<String, String> parameters : damaged.entrySet())

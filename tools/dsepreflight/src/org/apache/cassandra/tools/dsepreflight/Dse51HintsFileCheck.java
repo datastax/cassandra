@@ -124,9 +124,10 @@ public final class Dse51HintsFileCheck
             if (params.containsKey("encryption"))
                 return new Outcome(null, "its descriptor has an encryption parameter, which this check does not read",
                                    null);
-            Object compression = params.get("compression");
-            if (compression == null)
+            // DSE 5.1.51's descriptor reader fails on a null compression, and the node stops at start
+            if (!params.containsKey("compression"))
                 return readEntries(in, null);
+            Object compression = params.get("compression");
             if (!(compression instanceof Map))
                 return damaged("its compression " + compression + " is not a class with options");
             Object className = ((Map<?, ?>) compression).get(ParameterizedClass.CLASS_NAME);

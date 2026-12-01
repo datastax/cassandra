@@ -157,6 +157,7 @@ import org.apache.cassandra.utils.MBeanWrapper;
 import org.apache.cassandra.utils.MonotonicClock;
 import org.apache.cassandra.utils.NoSpamLogger;
 import org.apache.cassandra.utils.Pair;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 import org.apache.cassandra.utils.TimeUUID;
 import org.apache.cassandra.utils.concurrent.CountDownLatch;
 import org.apache.cassandra.utils.concurrent.UncheckedInterruptedException;
@@ -1338,9 +1339,13 @@ public class StorageProxy implements StorageProxyMBean
         }
         catch (WriteTimeoutException|WriteFailureException ex)
         {
-            if (consistencyLevel == ConsistencyLevel.ANY)
+            // a hint the DSE 5.1 mode refuses is not stored, so it does not make the write at ANY
+            List<? extends IMutation> toHint = consistencyLevel == ConsistencyLevel.ANY
+                                               ? mutationsToHintAtAny(mutations, responseHandlers)
+                                               : null;
+            if (toHint != null)
             {
-                hintMutations(mutations);
+                hintMutations(toHint);
             }
             else
             {
@@ -1391,6 +1396,33 @@ public class StorageProxy implements StorageProxyMBean
             updateCoordinatorWriteLatencyTableMetric(mutations, latency);
             CostCalculator.populateCostSensors(sensors);
         }
+    }
+
+    /**
+     * The mutations to hint for a write at ANY that was not acknowledged: all of them, or in
+     * {@code storage_compatibility_mode: DSE_5_1} those not yet acknowledged by their handler, and null when a hint of
+     * one of these would not be stored ({@link HintsService#refusal}).
+     */
+    @Nullable
+    private static List<? extends IMutation> mutationsToHintAtAny(List<? extends IMutation> mutations,
+                                                                  List<AbstractWriteResponseHandler<IMutation>> responseHandlers)
+    {
+        if (StorageCompatibilityMode.current() != StorageCompatibilityMode.DSE_5_1)
+            return mutations;
+        List<IMutation> toHint = new ArrayList<>(mutations.size());
+        for (int i = 0; i < mutations.size(); i++)
+        {
+            IMutation mutation = mutations.get(i);
+            if (mutation instanceof CounterMutation)
+                continue;
+            if (i < responseHandlers.size() && responseHandlers.get(i).isCompleted()
+                && !responseHandlers.get(i).isCompletedExceptionally())
+                continue;
+            if (HintsService.instance.refusal((Mutation) mutation) != null)
+                return null;
+            toHint.add(mutation);
+        }
+        return toHint;
     }
 
     /**

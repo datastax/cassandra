@@ -314,7 +314,7 @@ public class Dse51HintsWriterTest extends CQLTester
         assertDeliveredAfterTheFlagDrop(file, written);
     }
 
-    /** The hints of DSE 5.1.51's file decode and encode again at 11, and at 10, byte for byte. */
+    /** The hints of DSE 5.1.51's file decode at 11 and encode at 10, and decode at 10 and encode at 11, alike. */
     @Test
     public void theHintsDse51WroteDecodeAndEncodeAgainAtElevenAndTenByteForByte() throws Throwable
     {
@@ -328,9 +328,9 @@ public class Dse51HintsWriterTest extends CQLTester
             assertThat(records).hasSize(Dse51Fixtures.FIXTURE_HINTS);
             for (byte[] record : records)
             {
-                assertThat(serializedAt(deserializedAt(record, V11), V11)).isEqualTo(record);
-                assertThat(serializedAt(deserializedAt(record, MessagingService.VERSION_30),
-                                        MessagingService.VERSION_30)).isEqualTo(record);
+                // each encoded at the other version, as a mutation keeps the bytes it was decoded from for its version
+                assertThat(serializedAt(deserializedAt(record, V11), MessagingService.VERSION_30)).isEqualTo(record);
+                assertThat(serializedAt(deserializedAt(record, MessagingService.VERSION_30), V11)).isEqualTo(record);
             }
         }
         finally
