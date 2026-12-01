@@ -36,6 +36,7 @@ import org.apache.cassandra.db.filter.ColumnFilter;
 import org.apache.cassandra.db.marshal.FloatType;
 import org.apache.cassandra.db.marshal.VectorType;
 import org.apache.cassandra.db.rows.Row;
+import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.index.sai.SAIUtil;
 import org.apache.cassandra.index.sai.StorageAttachedIndex;
 import org.apache.cassandra.index.sai.disk.v2.V2VectorIndexSearcher;
@@ -43,6 +44,8 @@ import org.apache.cassandra.index.sai.disk.vector.JVectorVersionUtil;
 import org.apache.cassandra.index.sai.disk.vector.VectorCompression;
 import org.apache.cassandra.io.sstable.SSTableReadsListener;
 
+import static org.apache.cassandra.config.CassandraRelevantProperties.SAI_ENCODE_AND_WRITE_VECTOR_GRAPH_IN_PARALLEL_FLUSH_NUM_THREADS;
+import static org.apache.cassandra.config.CassandraRelevantProperties.SAI_ENCODE_AND_WRITE_VECTOR_GRAPH_IN_PARALLEL_FLUSH_USE_DIRECT_BUFFERS;
 import static org.apache.cassandra.index.sai.disk.vector.CassandraOnHeapGraph.MIN_PQ_ROWS;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
@@ -54,7 +57,7 @@ import static org.junit.Assert.assertTrue;
  * ({@code cassandra.sai.vector.encode_and_write_graph_in_parallel.flush.enabled}), and checks that each writer's
  * segment holds every row's vector at its ordinal, has the expected features and reaches a reasonable recall. The
  * "with holes" tests add rows without a vector, rows sharing a vector, overwrites and deletes, which leave new ordinals
- * with no vector (holes) that both writers must write as placeholders.
+ * with no vector (holes) that both writers must write as placeholders, and set the flush-specific writer settings.
  */
 public class VectorParallelFlushTest extends VectorTester.Versioned
 {
@@ -104,20 +107,37 @@ public class VectorParallelFlushTest extends VectorTester.Versioned
         testIndexBuild(true);
     }
 
+    /**
+     * The "with holes" cases also cover the flush-specific writer settings (2 threads, direct buffers); the others use
+     * the settings shared with compaction.
+     */
+    private static WithProperties flushWriterSettings(boolean flushSpecific)
+    {
+        WithProperties properties = new WithProperties();
+        return flushSpecific
+               ? properties.set(SAI_ENCODE_AND_WRITE_VECTOR_GRAPH_IN_PARALLEL_FLUSH_NUM_THREADS, 2)
+                           .set(SAI_ENCODE_AND_WRITE_VECTOR_GRAPH_IN_PARALLEL_FLUSH_USE_DIRECT_BUFFERS, true)
+               : properties.clear(SAI_ENCODE_AND_WRITE_VECTOR_GRAPH_IN_PARALLEL_FLUSH_NUM_THREADS)
+                           .clear(SAI_ENCODE_AND_WRITE_VECTOR_GRAPH_IN_PARALLEL_FLUSH_USE_DIRECT_BUFFERS);
+    }
+
     private void testFlush(boolean withHoles)
     {
         for (boolean parallel : new boolean[]{ false, true })
         {
             SAIUtil.setParallelFlushWriting(parallel);
-            createTable("CREATE TABLE %s (pk int PRIMARY KEY, v vector<float, " + DIMENSION + ">)");
-            String indexName = createVectorIndex("%s", "v", Map.of(), enableHierarchy);
-            disableCompaction();
-            List<float[]> vectors = withHoles ? insertRowsWithHoles() : insertRows();
-            flush();
+            try (WithProperties properties = flushWriterSettings(withHoles))
+            {
+                createTable("CREATE TABLE %s (pk int PRIMARY KEY, v vector<float, " + DIMENSION + ">)");
+                String indexName = createVectorIndex("%s", "v", Map.of(), enableHierarchy);
+                disableCompaction();
+                List<float[]> vectors = withHoles ? insertRowsWithHoles() : insertRows();
+                flush();
 
-            // the memtable's index is built for searching, which never writes NVQ
-            validateSegment(indexName, false, parallel, withHoles);
-            validateRecall(vectors, parallel);
+                // the memtable's index is built for searching, which never writes NVQ
+                validateSegment(indexName, false, parallel, withHoles);
+                validateRecall(vectors, parallel);
+            }
         }
     }
 
@@ -126,14 +146,17 @@ public class VectorParallelFlushTest extends VectorTester.Versioned
         for (boolean parallel : new boolean[]{ false, true })
         {
             SAIUtil.setParallelFlushWriting(parallel);
-            createTable("CREATE TABLE %s (pk int PRIMARY KEY, v vector<float, " + DIMENSION + ">)");
-            disableCompaction();
-            List<float[]> vectors = withHoles ? insertRowsWithHoles() : insertRows();
-            flush();
-            String indexName = createVectorIndex("%s", "v", Map.of(), enableHierarchy);
+            try (WithProperties properties = flushWriterSettings(withHoles))
+            {
+                createTable("CREATE TABLE %s (pk int PRIMARY KEY, v vector<float, " + DIMENSION + ">)");
+                disableCompaction();
+                List<float[]> vectors = withHoles ? insertRowsWithHoles() : insertRows();
+                flush();
+                String indexName = createVectorIndex("%s", "v", Map.of(), enableHierarchy);
 
-            validateSegment(indexName, JVectorVersionUtil.shouldWriteNVQ(DIMENSION, version), parallel, withHoles);
-            validateRecall(vectors, parallel);
+                validateSegment(indexName, JVectorVersionUtil.shouldWriteNVQ(DIMENSION, version), parallel, withHoles);
+                validateRecall(vectors, parallel);
+            }
         }
     }
 
