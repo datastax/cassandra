@@ -17,8 +17,9 @@
 package org.apache.cassandra.service;
 
 import java.util.ArrayList;
-import java.util.HashSet;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
@@ -27,6 +28,7 @@ import org.apache.cassandra.cql3.UntypedResultSet;
 import org.apache.cassandra.cql3.statements.schema.IndexTarget;
 import org.apache.cassandra.exceptions.StartupException;
 import org.apache.cassandra.io.util.File;
+import org.apache.cassandra.locator.LocalStrategy;
 import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.net.DseCompatRefusals;
 import org.apache.cassandra.nodes.Dse6UpgradeNodesPersistence;
@@ -79,21 +81,23 @@ public final class DseNonCoreTraces
         if (local != null)
             for (String trace : nonCore(local))
                 found.add("this node's " + trace);
-        String query = String.format("SELECT keyspace_name, graph_engine FROM %s.%s",
+        String query = String.format("SELECT keyspace_name, graph_engine, replication FROM %s.%s",
                                      SchemaConstants.SCHEMA_KEYSPACE_NAME, SchemaKeyspaceTables.KEYSPACES);
         boolean dse51 = DseCompat.isDse51();
         UntypedResultSet rows = QueryProcessor.executeInternal(query);
-        Set<String> keyspaces = new HashSet<>();
+        Map<String, String> replicationClasses = new HashMap<>();
         for (UntypedResultSet.Row row : rows)
-            keyspaces.add(row.getString("keyspace_name"));
+            replicationClasses.put(row.getString("keyspace_name"), row.getFrozenTextMap("replication").get("class"));
         for (UntypedResultSet.Row row : rows)
         {
             String keyspace = row.getString("keyspace_name");
             if (NON_CORE_KEYSPACES.contains(keyspace) || dse51 && DSE51_NON_CORE_KEYSPACES.contains(keyspace))
                 found.add("keyspace " + keyspace);
-            // DSE 5.1 has no graph_engine: a graph is the keyspaces <graph>, <graph>_system and <graph>_pvt
+            // DSE 5.1 has no graph_engine: a graph is the keyspaces <graph>, <graph>_system and <graph>_pvt, the last
+            // of LocalStrategy, which no CQL statement creates
             if (row.has("graph_engine") ||
-                dse51 && keyspaces.contains(keyspace + "_system") && keyspaces.contains(keyspace + "_pvt"))
+                dse51 && replicationClasses.containsKey(keyspace + "_system") &&
+                isLocalStrategy(replicationClasses.get(keyspace + "_pvt")))
                 found.add("graph keyspace " + keyspace);
         }
         for (String name : Schema.instance.getKeyspaces())
@@ -134,6 +138,12 @@ public final class DseNonCoreTraces
         if (node.workload != null && isNonCore(node.workload))
             found.add("workload " + node.workload);
         return found;
+    }
+
+    private static boolean isLocalStrategy(String replicationClass)
+    {
+        return LocalStrategy.class.getName().equals(replicationClass) ||
+               LocalStrategy.class.getSimpleName().equals(replicationClass);
     }
 
     private static boolean isNonCore(String workload)
