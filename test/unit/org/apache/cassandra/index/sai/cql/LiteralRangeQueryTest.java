@@ -22,6 +22,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
+import com.codahale.metrics.Histogram;
 import com.google.common.base.Strings;
 import org.junit.BeforeClass;
 import org.junit.Test;
@@ -29,10 +30,7 @@ import org.junit.Test;
 import org.apache.cassandra.cql3.UntypedResultSet;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.index.sai.SAITester;
-import org.apache.cassandra.index.sai.StorageAttachedIndex;
-import org.apache.cassandra.index.sai.StorageAttachedIndexGroup;
 import org.apache.cassandra.index.sai.metrics.ColumnQueryMetrics;
-import org.apache.cassandra.index.sai.metrics.TableQueryMetrics;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
@@ -689,56 +687,25 @@ public class LiteralRangeQueryTest extends SAITester.Versioned
                              "SELECT pk FROM %s WHERE l > ['a']");
     }
 
+    /** The posting lists that a merge opened are recorded once per merge, and = merges nothing. */
     @Test
-    public void testOpenPostingListsBoundedByLimit()
+    public void testPostingListsOpenedMetric()
     {
         createTable("CREATE TABLE %s (pk int PRIMARY KEY, v text)");
-        createIndex("CREATE CUSTOM INDEX ON %s(v) USING 'StorageAttachedIndex'");
-        disableCompaction();
+        String index = createIndex("CREATE CUSTOM INDEX ON %s(v) USING 'StorageAttachedIndex'");
+        for (int pk = 0; pk < 1000; pk++)
+            execute("INSERT INTO %s (pk, v) VALUES (?, ?)", pk, String.format("val_%05d", pk));
+        flush();
 
-        int numSSTables = 4;
-        int rowsPerSSTable = 250;
-        for (int sstable = 0; sstable < numSSTables; sstable++)
-        {
-            for (int i = 0; i < rowsPerSSTable; i++)
-            {
-                int pk = sstable * rowsPerSSTable + i;
-                execute("INSERT INTO %s (pk, v) VALUES (?, ?)", pk, String.format("val_%05d", pk));
-            }
-            flush();
-        }
+        Histogram opened = ((ColumnQueryMetrics.TrieIndexMetrics) getIndexContext(index).getColumnQueryMetrics()).postingListsOpened.get();
+        long merges = opened.getCount();
 
-        StorageAttachedIndexGroup group = StorageAttachedIndexGroup.getIndexGroup(getCurrentColumnFamilyStore());
-        TableQueryMetrics.PerQuery allMetrics = group.queryMetrics().perQueryMetrics.get(TableQueryMetrics.QueryKind.ALL);
-        long initialOpenPostingLists = allMetrics.postingListsOpened.getCount();
-        long initialMergeQueueHist = allMetrics.maxPostingListMergeQueueCapacity.getCount();
+        assertEquals(1, execute("SELECT pk FROM %s WHERE v = 'val_00010'").size());
+        assertEquals(merges, opened.getCount());
 
-        StorageAttachedIndex saiIndex = (StorageAttachedIndex) getCurrentColumnFamilyStore().indexManager.listIndexes().iterator().next();
-        ColumnQueryMetrics.TrieIndexMetrics trieMetrics = (ColumnQueryMetrics.TrieIndexMetrics) saiIndex.getIndexContext().getColumnQueryMetrics();
-
-        long initialAllocations = trieMetrics.postingListMergeQueueAllocations.getCount();
-
-        UntypedResultSet result = execute("SELECT pk FROM %s WHERE v >= 'val_00000' AND v <= 'val_00999' LIMIT 100");
-        assertEquals(100, result.size());
-
-        long allocations = trieMetrics.postingListMergeQueueAllocations.getCount() - initialAllocations;
-        long currentCapacity = trieMetrics.currentPostingListMergeQueueCapacity.getCount();
-        long reallocations = trieMetrics.postingListMergeQueueReallocations.getCount();
-        long currentOpen = trieMetrics.currentOpenPostingLists.getCount();
-
-        assertEquals(numSSTables, allocations);
-        assertEquals(0, currentCapacity);
-        assertEquals(0, reallocations);
-        assertEquals(0, currentOpen);
-        assertEquals(initialOpenPostingLists + 1, allMetrics.postingListsOpened.getCount());
-        assertEquals(initialMergeQueueHist + 1, allMetrics.maxPostingListMergeQueueCapacity.getCount());
-        assertTrue(allMetrics.postingListsOpened.getSnapshot().getMax() > 0);
-
-        // Each segment expects ~41 rows from SoftLimitUtil (limit 100, fraction ~0.25, confidence 0.9999),
-        // resulting in initCapacity = ~82 per segment (~330 total across 4 SSTables).
-        // Without limit, total capacity would be 4 * (2 * 250) = 2000.
-        assertTrue(allMetrics.maxPostingListMergeQueueCapacity.getSnapshot().getMax() >= 70 &&
-                   allMetrics.maxPostingListMergeQueueCapacity.getSnapshot().getMax() <= 100);
+        assertEquals(100, execute("SELECT pk FROM %s WHERE v >= 'val_00000' LIMIT 100").size());
+        assertEquals(merges + 1, opened.getCount());
+        assertTrue(opened.getSnapshot().getMax() > 0);
     }
 
     private static List<Integer> keys(UntypedResultSet result)

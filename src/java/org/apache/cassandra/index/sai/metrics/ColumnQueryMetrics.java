@@ -22,6 +22,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.LongAdder;
 
 import com.codahale.metrics.Counter;
+import com.codahale.metrics.Histogram;
 import com.codahale.metrics.Meter;
 import com.codahale.metrics.Timer;
 import io.github.jbellis.jvector.graph.SearchResult;
@@ -46,10 +47,9 @@ public abstract class ColumnQueryMetrics extends AbstractMetrics
         @SuppressWarnings("OptionalUsedAsFieldOrParameterType")
         public final Optional<Timer> termsTraversalTotalTime;
 
-        public final Counter postingListMergeQueueAllocations;
-        public final Counter postingListMergeQueueReallocations;
-        public final Counter currentPostingListMergeQueueCapacity;
-        public final Counter currentOpenPostingLists;
+        /** The number of posting lists that each merge of a range, prefix or pattern search opened. */
+        @SuppressWarnings("OptionalUsedAsFieldOrParameterType")
+        public final Optional<Histogram> postingListsOpened;
 
         public final QueryEventListener.PostingListEventListener postingsListener;
 
@@ -62,13 +62,11 @@ public abstract class ColumnQueryMetrics extends AbstractMetrics
                                       : Optional.empty();
 
             Meter postingDecodes = Metrics.meter(createMetricName("PostingDecodes", TRIE_POSTINGS_TYPE));
+            postingListsOpened = CassandraRelevantProperties.SAI_HISTOGRAMS_ENABLED.getBoolean()
+                                 ? Optional.of(Metrics.histogram(createMetricName("PostingListsOpened", TRIE_POSTINGS_TYPE), false))
+                                 : Optional.empty();
 
-            postingListMergeQueueAllocations = Metrics.counter(createMetricName("PostingListMergeQueueAllocations", TRIE_POSTINGS_TYPE));
-            postingListMergeQueueReallocations = Metrics.counter(createMetricName("PostingListMergeQueueReallocations", TRIE_POSTINGS_TYPE));
-            currentPostingListMergeQueueCapacity = Metrics.counter(createMetricName("CurrentPostingListMergeQueueCapacity", TRIE_POSTINGS_TYPE));
-            currentOpenPostingLists = Metrics.counter(createMetricName("CurrentOpenPostingLists", TRIE_POSTINGS_TYPE));
-
-            postingsListener = new PostingListEventsMetrics(postingDecodes, currentOpenPostingLists);
+            postingsListener = new PostingListEventsMetrics(postingDecodes);
         }
 
         @Override
@@ -81,19 +79,15 @@ public abstract class ColumnQueryMetrics extends AbstractMetrics
         }
 
         @Override
-        public void onPostingListMergeQueueCapacityChange(int oldCapacity, int newCapacity)
-        {
-            if (oldCapacity == 0)
-                postingListMergeQueueAllocations.inc();
-            else if (newCapacity > 0)
-                postingListMergeQueueReallocations.inc();
-            currentPostingListMergeQueueCapacity.inc((long) newCapacity - oldCapacity);
-        }
-
-        @Override
         public QueryEventListener.PostingListEventListener postingListEventListener()
         {
             return postingsListener;
+        }
+
+        @Override
+        public void onPostingListsMerged(int postingListsOpened)
+        {
+            this.postingListsOpened.ifPresent(histogram -> histogram.update(postingListsOpened));
         }
     }
 
@@ -108,7 +102,6 @@ public abstract class ColumnQueryMetrics extends AbstractMetrics
         public final Optional<Timer> intersectionLatency;
         public final Meter postingsNumPostings;
         public final Meter intersectionEarlyExits;
-        public final Counter currentOpenPostingLists;
 
         private final QueryEventListener.PostingListEventListener postingsListener;
 
@@ -124,9 +117,8 @@ public abstract class ColumnQueryMetrics extends AbstractMetrics
             postingsNumPostings = Metrics.meter(createMetricName("NumPostings", BKD_POSTINGS_TYPE));
 
             Meter postingDecodes = Metrics.meter(createMetricName("PostingDecodes", BKD_POSTINGS_TYPE));
-            currentOpenPostingLists = Metrics.counter(createMetricName("CurrentOpenPostingLists", BKD_POSTINGS_TYPE));
 
-            postingsListener = new PostingListEventsMetrics(postingDecodes, currentOpenPostingLists);
+            postingsListener = new PostingListEventsMetrics(postingDecodes);
         }
 
         @Override
@@ -160,17 +152,10 @@ public abstract class ColumnQueryMetrics extends AbstractMetrics
     private static class PostingListEventsMetrics implements QueryEventListener.PostingListEventListener
     {
         private final Meter postingDecodes;
-        private final Counter currentOpen;
 
         private PostingListEventsMetrics(Meter postingDecodes)
         {
-            this(postingDecodes, null);
-        }
-
-        private PostingListEventsMetrics(Meter postingDecodes, Counter currentOpen)
-        {
             this.postingDecodes = postingDecodes;
-            this.currentOpen = currentOpen;
         }
 
         @Override
@@ -180,20 +165,6 @@ public abstract class ColumnQueryMetrics extends AbstractMetrics
         public void postingDecoded(long postingsDecoded)
         {
             postingDecodes.mark(postingsDecoded);
-        }
-
-        @Override
-        public void onPostingListOpen()
-        {
-            if (currentOpen != null)
-                currentOpen.inc();
-        }
-
-        @Override
-        public void onPostingListClose()
-        {
-            if (currentOpen != null)
-                currentOpen.dec();
         }
     }
 
