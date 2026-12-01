@@ -16,10 +16,14 @@
 
 package org.apache.cassandra.distributed.test.dsecompat;
 
+import java.util.HashSet;
+import java.util.Set;
+
 import org.junit.Test;
 
 import org.apache.cassandra.distributed.UpgradeableCluster;
 import org.apache.cassandra.distributed.api.ConsistencyLevel;
+import org.apache.cassandra.distributed.api.NodeToolResult;
 
 import static org.apache.cassandra.distributed.api.ConsistencyLevel.ALL;
 import static org.apache.cassandra.distributed.api.ConsistencyLevel.ONE;
@@ -83,6 +87,12 @@ public class MixedModeBatchTest extends DseDialectTestBase
     {
         for (String ks : new String[]{ KEYSPACE, KS2 })
         {
+            // the rows the DELETE of the batch removes
+            StringBuilder existing = new StringBuilder("BEGIN UNLOGGED BATCH\n");
+            for (int i = 0; i < KEYS_PER_BATCH; i++)
+                existing.append(String.format("INSERT INTO %s.wide (k, c, v) VALUES (%d, 0, 'old');%n", ks, base + i));
+            cluster.coordinator(coordinator).execute(existing.append("APPLY BATCH").toString(), ALL);
+
             StringBuilder batch = new StringBuilder(logged ? "BEGIN BATCH\n" : "BEGIN UNLOGGED BATCH\n");
             for (int i = 0; i < KEYS_PER_BATCH; i++)
             {
@@ -98,24 +108,45 @@ public class MixedModeBatchTest extends DseDialectTestBase
             for (int i = 0; i < KEYS_PER_BATCH; i++)
             {
                 int k = base + i;
-                // every statement of the batch reached exactly the replicas of its key: RF of them hold the rows
+                // every statement of the batch reached exactly the replicas of its key
                 String names = "SELECT v FROM " + ks + ".names WHERE k = " + k;
                 String wide = "SELECT c, s, v FROM " + ks + ".wide WHERE k = " + k;
+                Set<Integer> replicas = replicas(cluster, ks, k);
+                assertThat(replicas).as("replicas of key %s in %s", k, ks).hasSize(replicationFactor);
                 awaitAsserted(() -> {
-                    int holders = 0;
                     for (int node = 1; node <= cluster.size(); node++)
                     {
-                        Object[][] rows = cluster.get(node).executeInternal(names);
-                        if (rows.length == 0)
-                            continue;
-                        holders++;
-                        assertRows(rows, row("n" + k));
-                        assertRows(cluster.get(node).executeInternal(wide), row(1, "s" + k, "w" + k));
+                        if (replicas.contains(node))
+                        {
+                            assertRows(cluster.get(node).executeInternal(names), row("n" + k));
+                            assertRows(cluster.get(node).executeInternal(wide), row(1, "s" + k, "w" + k));
+                        }
+                        else
+                        {
+                            assertRows(cluster.get(node).executeInternal(names));
+                            assertRows(cluster.get(node).executeInternal(wide));
+                        }
                     }
-                    assertThat(holders).as("replicas of key %s in %s", k, ks).isEqualTo(replicationFactor);
                 });
             }
         }
+    }
+
+    /** The nodes {@code nodetool getendpoints} of node 1 names for the key of the {@code names} table. */
+    private static Set<Integer> replicas(UpgradeableCluster cluster, String ks, int k)
+    {
+        NodeToolResult result = cluster.get(1).nodetoolResult("getendpoints", ks, "names", String.valueOf(k));
+        result.asserts().success();
+        Set<String> endpoints = new HashSet<>();
+        for (String line : result.getStdout().split("\n"))
+            if (!line.trim().isEmpty())
+                endpoints.add(line.trim());
+        Set<Integer> replicas = new HashSet<>();
+        for (int node = 1; node <= cluster.size(); node++)
+            if (endpoints.contains(cluster.get(node).broadcastAddress().getAddress().getHostAddress()))
+                replicas.add(node);
+        assertThat(replicas).as("nodes of the endpoints %s of key %s in %s", endpoints, k, ks).hasSize(endpoints.size());
+        return replicas;
     }
 
     /** A counter batch coordinated by each node, the counters read back from every replica. */
