@@ -828,6 +828,10 @@ public enum CassandraRelevantProperties
     // When building a compaction graph, encode layer 0 nodes in parallel and subsequently use async io for writes.
     // This feature is experimental, so defaults to false.
     SAI_ENCODE_AND_WRITE_VECTOR_GRAPH_IN_PARALLEL_ENABLED("cassandra.sai.vector.encode_and_write_graph_in_parallel.enabled", "false"),
+    // When writing a vector graph at memtable flush or index build, use the parallel graph writer that compaction uses
+    // above, with the thread count and buffer settings below. It is separate from the compaction setting so that each
+    // can be turned off on its own. This feature is experimental, so defaults to false.
+    SAI_ENCODE_AND_WRITE_VECTOR_GRAPH_IN_PARALLEL_FLUSH_ENABLED("cassandra.sai.vector.encode_and_write_graph_in_parallel.flush.enabled", "false"),
     // When parallel graph encoding is enabled, the number of threads to use for encoding. Defaults to 0, meaning
     // use all available processors as reported by the JVM.
     SAI_ENCODE_AND_WRITE_VECTOR_GRAPH_IN_PARALLEL_NUM_THREADS("cassandra.sai.vector.encode_and_write_graph_in_parallel.num_threads", "0"),
