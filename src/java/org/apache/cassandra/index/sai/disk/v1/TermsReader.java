@@ -513,8 +513,7 @@ public class TermsReader implements Closeable
                 int initCapacity = (int) Math.min(Math.max(2L * expectedRows.getAsInt(), minLazyPostingLists), maxLazyPostingLists);
                 return new LazyMergePostingList(new RangePostingLists(postingsInput, postingsSummaryInput),
                                                 initCapacity,
-                                                maxLazyPostingLists,
-                                                listener::onPostingListMergeQueueCapacityChange);
+                                                maxLazyPostingLists);
             }
             catch (Throwable t)
             {
@@ -532,6 +531,7 @@ public class TermsReader implements Closeable
         {
             private final IndexInput postingsInput;
             private final IndexInput postingsSummaryInput;
+            private int opened = 0;
 
             RangePostingLists(IndexInput postingsInput, IndexInput postingsSummaryInput)
             {
@@ -548,6 +548,7 @@ public class TermsReader implements Closeable
             @Override
             public PostingList open(long postingsOffset) throws IOException
             {
+                opened++;
                 // All the users of the summary input seek before they read, so the readers can share it.
                 var blocksSummary = new PostingsReader.BlocksSummary(postingsSummaryInput,
                                                                      postingsOffset,
@@ -562,6 +563,7 @@ public class TermsReader implements Closeable
             @Override
             public void close() throws IOException
             {
+                listener.onPostingListsMerged(opened);
                 FileUtils.close(postingsInput, postingsSummaryInput);
             }
         }

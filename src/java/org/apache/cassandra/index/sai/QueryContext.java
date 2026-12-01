@@ -103,29 +103,8 @@ public class QueryContext
     /** Number of times the query has advanced into a trie (literal or key) posting list. */
     private long triePostingsDecodes = 0;
 
-    /** Total capacity of all LazyMergePostingLists allocated during the query across all trie segments. */
-    private long totalPostingListMergeQueueCapacity = 0;
-
-    /** Maximum capacity of a LazyMergePostingList candidate queue observed during the query across all trie segments. */
-    private long maxPostingListMergeQueueCapacity = 0;
-
-    /** Number of merge queue allocations. */
-    private long postingListMergeQueueAllocations = 0;
-
-    /** Number of merge queue reallocations (resizes). */
-    private long postingListMergeQueueReallocations = 0;
-
-    /** Number of trie posting lists opened during the query. */
+    /** Number of posting lists that the merges of range, prefix and pattern searches on trie (literal) segments opened. */
     private long triePostingListsOpened = 0;
-
-    /** Number of trie posting lists closed during the query. */
-    private long triePostingListsClosed = 0;
-
-    /** Number of trie posting lists open now. */
-    private long openTriePostingLists = 0;
-
-    /** Maximum number of trie posting lists open at the same time during the query. */
-    private long maxOpenTriePostingLists = 0;
 
     /** Number of BKD (numeric) segments visited by the query. */
     private long bkdSegmentsHit = 0;
@@ -296,71 +275,10 @@ public class QueryContext
         triePostingsDecodes += val;
     }
 
-    public void onPostingListMergeQueueCapacityChange(int oldCapacity, int newCapacity)
+    public void addTriePostingListsOpened(long val)
     {
         checkThreadOwnership();
-        if (oldCapacity == 0)
-            postingListMergeQueueAllocations++;
-        else if (newCapacity > 0)
-            postingListMergeQueueReallocations++;
-
-        if (newCapacity > oldCapacity)
-            totalPostingListMergeQueueCapacity += (newCapacity - oldCapacity);
-
-        if (newCapacity > maxPostingListMergeQueueCapacity)
-            maxPostingListMergeQueueCapacity = newCapacity;
-    }
-
-    public long maxPostingListMergeQueueCapacity()
-    {
-        return maxPostingListMergeQueueCapacity;
-    }
-
-    public void onTriePostingListOpen()
-    {
-        checkThreadOwnership();
-        triePostingListsOpened++;
-        openTriePostingLists++;
-        if (openTriePostingLists > maxOpenTriePostingLists)
-            maxOpenTriePostingLists = openTriePostingLists;
-    }
-
-    public void onTriePostingListClose()
-    {
-        checkThreadOwnership();
-        triePostingListsClosed++;
-        assert openTriePostingLists > 0 : "Open posting lists counter underflow";
-        openTriePostingLists--;
-    }
-
-    public long totalPostingListMergeQueueCapacity()
-    {
-        return totalPostingListMergeQueueCapacity;
-    }
-
-    public long postingListMergeQueueAllocations()
-    {
-        return postingListMergeQueueAllocations;
-    }
-
-    public long postingListMergeQueueReallocations()
-    {
-        return postingListMergeQueueReallocations;
-    }
-
-    public long triePostingListsOpened()
-    {
-        return triePostingListsOpened;
-    }
-
-    public long triePostingListsClosed()
-    {
-        return triePostingListsClosed;
-    }
-
-    public long maxOpenTriePostingLists()
-    {
-        return maxOpenTriePostingLists;
+        triePostingListsOpened += val;
     }
 
     public void addBkdSegmentsHit(long val)
@@ -514,13 +432,7 @@ public class QueryContext
         public final long trieSegmentsHit;
         public final long triePostingsSkips;
         public final long triePostingsDecodes;
-        public final long totalPostingListMergeQueueCapacity;
-        public final long maxPostingListMergeQueueCapacity;
-        public final long postingListMergeQueueAllocations;
-        public final long postingListMergeQueueReallocations;
         public final long triePostingListsOpened;
-        public final long triePostingListsClosed;
-        public final long maxOpenTriePostingLists;
         public final long bkdSegmentsHit;
         public final long bkdPostingListsHit;
         public final long bkdPostingsSkips;
@@ -555,13 +467,7 @@ public class QueryContext
             trieSegmentsHit = context.trieSegmentsHit;
             triePostingsSkips = context.triePostingsSkips;
             triePostingsDecodes = context.triePostingsDecodes;
-            totalPostingListMergeQueueCapacity = context.totalPostingListMergeQueueCapacity;
-            maxPostingListMergeQueueCapacity = context.maxPostingListMergeQueueCapacity;
-            postingListMergeQueueAllocations = context.postingListMergeQueueAllocations;
-            postingListMergeQueueReallocations = context.postingListMergeQueueReallocations;
             triePostingListsOpened = context.triePostingListsOpened;
-            triePostingListsClosed = context.triePostingListsClosed;
-            maxOpenTriePostingLists = context.maxOpenTriePostingLists;
             bkdSegmentsHit = context.bkdSegmentsHit;
             bkdPostingListsHit = context.bkdPostingListsHit;
             bkdPostingsSkips = context.bkdPostingsSkips;
@@ -595,13 +501,7 @@ public class QueryContext
             appendMetric(sb, indent, "trieSegmentsHit", trieSegmentsHit);
             appendMetric(sb, indent, "triePostingsSkips", triePostingsSkips);
             appendMetric(sb, indent, "triePostingsDecodes", triePostingsDecodes);
-            appendMetric(sb, indent, "totalPostingListMergeQueueCapacity", totalPostingListMergeQueueCapacity);
-            appendMetric(sb, indent, "maxPostingListMergeQueueCapacity", maxPostingListMergeQueueCapacity);
-            appendMetric(sb, indent, "postingListMergeQueueAllocations", postingListMergeQueueAllocations);
-            appendMetric(sb, indent, "postingListMergeQueueReallocations", postingListMergeQueueReallocations);
             appendMetric(sb, indent, "triePostingListsOpened", triePostingListsOpened);
-            appendMetric(sb, indent, "triePostingListsClosed", triePostingListsClosed);
-            appendMetric(sb, indent, "maxOpenTriePostingLists", maxOpenTriePostingLists);
             appendMetric(sb, indent, "bkdSegmentsHit", bkdSegmentsHit);
             appendMetric(sb, indent, "bkdPostingListsHit", bkdPostingListsHit);
             appendMetric(sb, indent, "bkdPostingsSkips", bkdPostingsSkips);
