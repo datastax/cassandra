@@ -21,13 +21,11 @@ package org.apache.cassandra.service.reads;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Collections;
 import java.util.List;
 import java.util.NavigableSet;
 import java.util.concurrent.TimeUnit;
 import java.util.Queue;
 import java.util.function.Function;
-import java.util.function.UnaryOperator;
 
 import javax.annotation.Nullable;
 import javax.annotation.concurrent.NotThreadSafe;
@@ -52,7 +50,6 @@ import org.apache.cassandra.db.filter.DataLimits;
 import org.apache.cassandra.db.filter.RowFilter;
 import org.apache.cassandra.db.marshal.Redaction;
 import org.apache.cassandra.db.partitions.PartitionIterator;
-import org.apache.cassandra.db.partitions.PartitionIterators;
 import org.apache.cassandra.db.partitions.UnfilteredPartitionIterator;
 import org.apache.cassandra.db.partitions.UnfilteredPartitionIterators;
 import org.apache.cassandra.db.rows.EncodingStats;
@@ -66,8 +63,6 @@ import org.apache.cassandra.db.rows.UnfilteredRowIterators;
 import org.apache.cassandra.exceptions.OverloadedException;
 import org.apache.cassandra.exceptions.ReadTimeoutException;
 import org.apache.cassandra.exceptions.UnavailableException;
-import org.apache.cassandra.index.sai.utils.InMemoryPartitionIterator;
-import org.apache.cassandra.index.sai.utils.PartitionInfo;
 import org.apache.cassandra.locator.Endpoints;
 import org.apache.cassandra.locator.EndpointsForToken;
 import org.apache.cassandra.locator.Replica;
@@ -157,8 +152,7 @@ public class ReplicaFilteringProtection<E extends Endpoints<E>>
                                E sources,
                                int cachedRowsWarnThreshold,
                                int cachedRowsFailThreshold,
-                               DataLimits.Counter firstPhaseCounter,
-                               UnaryOperator<PartitionIterator> preCountFilter)
+                               DataLimits.Counter firstPhaseCounter)
     {
         this.keyspace = keyspace;
         this.command = command;
@@ -186,7 +180,7 @@ public class ReplicaFilteringProtection<E extends Endpoints<E>>
 
         mergeListener = new QueryMergeListener();
 
-        completeRows = command.limits().isUnlimited() ? null : new CompleteRows(firstPhaseCounter, preCountFilter);
+        completeRows = command.limits().isUnlimited() ? null : new CompleteRows(firstPhaseCounter);
     }
 
     private UnfilteredPartitionIterator executeReadCommand(ReadCommand cmd, Replica source, ReplicaPlan.Shared<EndpointsForToken, ReplicaPlan.ForTokenRead> replicaPlan)
@@ -538,7 +532,10 @@ public class ReplicaFilteringProtection<E extends Endpoints<E>>
     private class CompleteRows
     {
         private final DataLimits.Counter counter;
-        private final UnaryOperator<PartitionIterator> preCountFilter;
+        // the partition-level (static and partition key) and row-level parts of the row filter, as RowFilter#filter does
+        private final RowFilter.FilterElement partitionLevelFilter;
+        private final RowFilter.FilterElement rowLevelFilter;
+        private final boolean filtersRows;
 
         private DecoratedKey partitionKey;
         // the merged static row of the partition, or null if some replica is silent about it
@@ -549,10 +546,14 @@ public class ReplicaFilteringProtection<E extends Endpoints<E>>
         // limit, take the place of the rows after them
         private boolean mayHaveUncountedRows;
 
-        private CompleteRows(DataLimits.Counter counter, UnaryOperator<PartitionIterator> preCountFilter)
+        private CompleteRows(DataLimits.Counter counter)
         {
             this.counter = counter;
-            this.preCountFilter = preCountFilter;
+            RowFilter rowFilter = command.rowFilter();
+            // key columns are immutable and never need to participate in replica filtering
+            this.filtersRows = rowFilter.hasNonKeyExpression();
+            this.partitionLevelFilter = rowFilter.root().partitionLevelTree();
+            this.rowLevelFilter = rowFilter.root().rowLevelTree();
         }
 
         private void startPartition(DecoratedKey key)
@@ -612,23 +613,18 @@ public class ReplicaFilteringProtection<E extends Endpoints<E>>
          */
         private boolean isKept(@Nullable Row row)
         {
-            try (PartitionIterator partitions = preCountFilter.apply(PartitionIterators.singletonIterator(partition(row))))
-            {
-                if (!partitions.hasNext())
-                    return false;
+            if (!filtersRows)
+                return true;
 
-                try (RowIterator partition = partitions.next())
-                {
-                    return partition != null && (row == null || partition.hasNext());
-                }
-            }
-        }
+            TableMetadata metadata = command.metadata();
+            long nowInSec = command.nowInSec();
+            if (!partitionLevelFilter.isSatisfiedBy(metadata, partitionKey, staticRow, nowInSec))
+                return false;
 
-        private RowIterator partition(@Nullable Row row)
-        {
-            PartitionInfo partitionInfo = PartitionInfo.create(partitionKey, staticRow, command.metadata().regularAndStaticColumns());
-            List<Row> partitionRows = row == null ? Collections.emptyList() : Collections.singletonList(row);
-            return new InMemoryPartitionIterator.InMemoryRowIterator(command, partitionInfo, partitionRows);
+            // a partition without rows is dropped if the filter has row-level expressions
+            return row == null
+                   ? rowLevelFilter.isEmpty()
+                   : rowLevelFilter.isSatisfiedBy(metadata, partitionKey, row, nowInSec);
         }
     }
 
