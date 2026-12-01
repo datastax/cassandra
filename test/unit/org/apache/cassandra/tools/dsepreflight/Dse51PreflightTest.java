@@ -361,6 +361,33 @@ public class Dse51PreflightTest
     }
 
     /**
+     * A custom index of another class than SASI that HCD 2.0 cannot load, not found or not an index: UNLOADABLE_CLASS,
+     * as on a DSE 6 node (the markers of the node inspection leave them to the schema inspection).
+     */
+    @Test
+    public void anIndexClassTheNodeRefusesBlocks() throws IOException
+    {
+        Dse51NodeFixture node = schemaChangesMade(schemaAsCaptured());
+        node.writeRows(SchemaInspector.SCHEMA, "indexes", KEYSPACES_KEY, List.of("table_name", "index_name"),
+                       customIndex("missing_index", "com.example.MissingIndex"),
+                       customIndex("string_index", "java.lang.String"));
+        DsePreflightTest.Run run = assertBlocked(run(node), "UNLOADABLE_CLASS");
+        assertThat(run.messages("UNLOADABLE_CLASS"))
+        .startsWith("indexes of a class HCD 2.0 cannot load: ")
+        .contains("test_ks.sasi_t.missing_index (com.example.MissingIndex)")
+        .contains("test_ks.sasi_t.string_index (java.lang.String is not an index class HCD 2.0 can load)")
+        .endsWith("; an upgraded node refuses to start with them");
+        assertThat(run.findings("SASI_INDEX")).isEmpty();
+        assertThat(run.findings("INSPECTION_ERROR")).isEmpty();
+    }
+
+    private static DseNodeFixture.SchemaRow customIndex(String name, String className)
+    {
+        return row("test_ks", "sasi_t", name).with("kind", "CUSTOM")
+                                             .with("options", Map.of("class_name", className, "target", "v"));
+    }
+
+    /**
      * Node 1's schema as DSE 5.1.51 left it: its two compact tables, its SASI index, its table restricted to rows, its
      * view restricted to rows (on node 1 only, which ran RESTRICT ROWS on it) and the row of system_schema.tables the
      * failed UNRESTRICT ROWS on the view left there, each blocking; DSE's proxy grants a warning. In the mixed phase
@@ -386,7 +413,9 @@ public class Dse51PreflightTest
                    "to allow it");
         assertThat(run.findings("COMPACT_STORAGE").get(0).remedy)
         .startsWith("on DSE 5.1, before the first node is upgraded: ALTER TABLE ... DROP COMPACT STORAGE for each");
-        assertThat(run.messages("SASI_INDEX")).startsWith("SASI indexes: test_ks.sasi_t.sasi_t_v; HCD 2.0 has no SASI");
+        assertThat(run.messages("SASI_INDEX"))
+        .isEqualTo("SASI indexes: test_ks.sasi_t.sasi_t_v; HCD 2.0 has no SASI, so an upgraded node refuses to start " +
+                   "with them");
         assertThat(run.findings("SASI_INDEX").get(0).remedy)
         .startsWith("on DSE 5.1, before the first node is upgraded: DROP INDEX for each");
 
