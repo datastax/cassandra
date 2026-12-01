@@ -140,12 +140,12 @@ public class Dse6DialectSmokeTest extends DseDialectTestBase
      * 4.0 application-state ordinals without translation, and the harness makes the upgraded nodes do the same with it
      * ({@link DseDialectTestBase}).
      * <p>
-     * It still cannot run: the cluster starts as three HCD 1.2 nodes at version 11, which gossip needs to connect over
+     * It cannot run: the cluster starts as three HCD 1.2 nodes at version 11, which gossip needs to connect over
      * real sockets, and HCD 1.2 forced to version 11 refuses an inbound pre-4.0 connection from a peer requesting 11 (its
      * inbound handshake asserts "cndb-6.8 peer with bad requestMessagingVersion: 11 == 10": with its messaging version
      * overridden it accepts only its minimum, 10), so the first node's shadow round fails with "Unable to gossip with any
-     * peers". The other tests of the harness run without the network, with the in-JVM message delivery. Gossip with a
-     * real DSE node is covered by the unit tests against the DSE states of {@code test/data/dse-compat}.
+     * peers". The other tests of the harness run without the network, with the in-JVM message delivery. The DSE gossip
+     * encoding is covered by the unit tests against the DSE states of {@code test/data/dse-compat}.
      */
     @Test
     @Ignore("HCD 1.2 at version 11 refuses inbound pre-4.0 connections requesting 11, so an HCD 1.2 cluster with gossip never forms (see javadoc)")

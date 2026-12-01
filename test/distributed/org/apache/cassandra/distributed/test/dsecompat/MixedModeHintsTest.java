@@ -115,11 +115,16 @@ public class MixedModeHintsTest extends DseDialectTestBase
      * An HCD 1.2 node coordinates while the upgraded node is down; the upgraded node then restarts in the DSE 6
      * mode among HCD 1.2 peers.
      */
-    @Ignore("HCD 1.2, like Cassandra 3.0 to 4.0 and DSE 6, dispatches hints only to a peer that gossips its own " +
-            "schema version (HintsDispatchTrigger, HintsEndpointProvider.isSameSchemaVersion), and a node of this " +
-            "software in the DSE 6 mode computes a different schema version for the same schema (checked with " +
-            "nodetool describecluster), so these hints stay on the HCD 1.2 node until the versions agree. This " +
-            "software has no such check, hence the other direction works.")
+    @Ignore("Not reproducible in this harness. HCD 1.2, like Cassandra 3.0 to 4.0 and DSE 6, dispatches hints only " +
+            "to a peer that gossips the same schema version as the sender (HintsDispatchTrigger, " +
+            "HintsEndpointProvider.isSameSchemaVersion); the nodes run without gossip, so an HCD 1.2 node has no " +
+            "schema version for any peer and dispatches no hint at all. With the HCD 1.2 node's own schema version " +
+            "set as the recipient's (Gossiper.injectApplicationState), its dispatch fails instead: started at " +
+            "messaging version 11, HCD 1.2 writes its hints files at descriptor version 11, which " +
+            "HintsDescriptor.messagingVersion does not accept (AssertionError). Separately, nodetool " +
+            "describecluster shows another schema version on a node in the DSE 6 mode than on the HCD 1.2 nodes for " +
+            "the same schema. This software has no schema version check on hints dispatch, hence the other direction " +
+            "works.")
     @Test
     public void hintsFromHcdToUpgradedNode() throws Throwable
     {
