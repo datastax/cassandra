@@ -35,7 +35,7 @@ public class IndexMetadataTurkishLocaleTest
 
     static
     {
-        Locale.setDefault(new Locale("tr", "TR"));
+        Locale.setDefault(Locale.forLanguageTag("tr-TR"));
     }
 
     @AfterClass
@@ -47,6 +47,8 @@ public class IndexMetadataTurkishLocaleTest
     @Test
     public void testDse68StorageAttachedIndexAlias()
     {
+        // the default locale lower-cases I to a dotless i
+        assertThat("I".toLowerCase()).isEqualTo("\u0131");
         assertThat(IndexMetadata.expandAliases("com.datastax.bdp.index.StorageAttachedIndex")).isEqualTo(StorageAttachedIndex.class.getCanonicalName());
     }
 }
