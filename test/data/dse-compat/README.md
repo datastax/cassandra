@@ -8,14 +8,16 @@ DSE node), and are read through `org.apache.cassandra.dsecompat.DseFixtures`. Tw
 | Directory suffix | DSE build | `RELEASE_VERSION` | relative messaging version | origin |
 |---|---|---|---|---|
 | `dse-6.8.65` | 6.8.65, the public release | `4.0.0.6865` | 4 | a three-node test cluster (DC `dc1`) |
-| `dse-6.9.26` | 6.9.26, the public release | `4.0.0.6926` | 6 | four different clusters, see below |
+| `dse-6.9.26` | 6.9.26, the public release | `4.0.0.6926` | 6 | five different clusters, see below |
 
-The 6.9.26 fixtures come from four clusters: `nodes/dse-6.9.26/` from a two-node cluster on the loopback
-interface (127.0.0.1 and 127.0.0.2, DC `Cassandra`, cluster `Test Cluster`), `schema/` from a single-node
-cluster on the loopback interface (127.0.0.1, DC `Cassandra`), while `handshake/`, `sstables/`, `commitlog/`
-and `hints/` were taken on a three-node test cluster running 6.9.26, and `nodes/dse-6.9.26-2dc/` and
-`nodes/dse-6.9.26-2dc-mixed/` on a six-node test cluster of two data centers. The test clusters ran on virtual
-machines on a private network; everything needed to reproduce the fixtures is spelled out below.
+The 6.9.26 fixtures come from five clusters: `nodes/dse-6.9.26/` from a two-node cluster on the loopback
+interface (127.0.0.1 and 127.0.0.2, DC `Cassandra`, cluster `Test Cluster`),
+`schema/dse-6.9.26/describe-schema.txt` from a single-node cluster on the loopback interface (127.0.0.1,
+DC `Cassandra`), `schema/dse-6.9.26/sstables/` from a single-node cluster of the Docker image
+`datastax/dse-server:6.9.26`, while `handshake/`, `sstables/`, `commitlog/` and `hints/` were taken on a
+three-node test cluster running 6.9.26, and `nodes/dse-6.9.26-2dc/` and `nodes/dse-6.9.26-2dc-mixed/` on a
+six-node test cluster of two data centers. The test clusters ran on virtual machines on a private network;
+everything needed to reproduce the fixtures is spelled out below.
 
 ## `nodes/<version>/`
 
@@ -389,6 +391,37 @@ system_auth/role_permissions-3afbe79f219431a7add7f5ab90d8ec9c`, at the same time
 grants are those DSE made and those made by `GRANT` statements, among them the `PROXY.LOGIN` and
 `PROXY.EXECUTE` DSE grants the creator of a role gets (`cassandra` on `roles/dseadmin`). The preflight inspection
 (`org.apache.cassandra.tools.dsepreflight`) reads it as it reads a node.
+
+## `schema/dse-6.9.26/sstables/`
+
+The same directories (`system_schema`, including `hidden_columns`, `vertices`, `edges` and `views`, and
+`system_auth/role_permissions-3afbe79f219431a7add7f5ab90d8ec9c`) of a single-node DSE 6.9.26 cluster, taken
+on 2026-11-30 from the Docker image `datastax/dse-server:6.9.26` (image digest
+`sha256:a6d048477075702a7932df6a59a40dda116b1a0b8d7c6abce3458ecf00e46482`; its `ds_version.txt` says
+`DSVersion=6.9.26`, its `ds_branch.txt` `6.9.26-rc1`, commit `fc0a495d65948f6d9cf0c06a39645fbf8dd45555`). The
+node ran with `CLUSTER_NAME="Test Cluster"`, `DC=Cassandra`, `RACK=rack1`, `NUM_TOKENS=8` and a `dse.yaml` that
+enables `authentication_options`, `authorization_options` and `role_management_options` (mode `internal`);
+then, as `cassandra` in `cqlsh`:
+
+```
+CREATE KEYSPACE lab WITH replication = {'class': 'NetworkTopologyStrategy', 'Cassandra': 1};
+CREATE TABLE lab.plain (id int PRIMARY KEY, v text);
+CREATE KEYSPACE vec WITH replication = {'class': 'NetworkTopologyStrategy', 'Cassandra': 1};
+CREATE TABLE vec.items (id int PRIMARY KEY, embedding vector<float, 3>, note text);
+CREATE CUSTOM INDEX items_ann ON vec.items (embedding) USING 'StorageAttachedIndex' WITH OPTIONS = {'similarity_function': 'dot_product'};
+CREATE ROLE app WITH PASSWORD = 'app' AND LOGIN = true;
+GRANT SELECT ON KEYSPACE lab TO app;
+GRANT MODIFY ON KEYSPACE vec TO app;
+```
+
+followed by `nodetool flush system_schema` and `nodetool flush system_auth`, and copied with
+`tar -C /var/lib/cassandra/data -cf - --exclude=snapshots --exclude=backups system_schema
+system_auth/role_permissions-3afbe79f219431a7add7f5ab90d8ec9c`. DSE stored the column type as
+`vector<float, 3>` and the index options as `{'class_name': 'StorageAttachedIndex', 'similarity_function':
+'dot_product', 'target': 'embedding'}`; `role_permissions` holds the grants of `cassandra` on what it created
+(among them `PROXY.EXECUTE` and `PROXY.LOGIN` on `roles/app`) and those of `app`, `MODIFY` stored under that
+name (DSE warns that it is deprecated). `system_auth` keeps DSE's default replication, `SimpleStrategy` with
+one replica. The cluster name and data center are those of `nodes/dse-6.9.26/`, so the two make one node.
 
 ## `conf/dse-6.8.65/`
 

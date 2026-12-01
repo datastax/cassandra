@@ -109,6 +109,26 @@ final class DseNodeFixture
     /** As {@link #create(Path, Path)}, keeping the materialized view of the fixture with {@code withView}. */
     private static DseNodeFixture create(Path root, Path nodesSource, boolean withView) throws IOException
     {
+        return create(root, nodesSource, DseFixtures.DseVersion.DSE_6_8_65, withView);
+    }
+
+    /**
+     * A DSE 6.9.26 node: the {@code local} and {@code peers} files of {@code nodes/dse-6.9.26} and the schema of
+     * {@link DseFixtures#schemaDataDirectory(DseFixtures.DseVersion)}, both of a cluster {@code Test Cluster} with the
+     * data center {@code Cassandra}, with DSE 6.9.26 installed; the configuration is the 6.8.65 node's.
+     */
+    static DseNodeFixture createDse6926(Path root) throws IOException
+    {
+        Path nodes = Files.createDirectories(root.resolve("nodes-source"));
+        Files.copy(DseFixtures.nodesLocal(DseFixtures.DseVersion.DSE_6_9_26), nodes.resolve("local"));
+        Files.copy(DseFixtures.nodesPeers(DseFixtures.DseVersion.DSE_6_9_26), nodes.resolve("peers"));
+        DseNodeFixture node = create(root.resolve("node"), nodes, DseFixtures.DseVersion.DSE_6_9_26, true);
+        Files.write(node.dseHome.resolve("ds_version.txt"), "DSVersion=6.9.26\n".getBytes(StandardCharsets.UTF_8));
+        return node;
+    }
+
+    private static DseNodeFixture create(Path root, Path nodesSource, DseFixtures.DseVersion schemaVersion, boolean withView) throws IOException
+    {
         DseNodeFixture node = new DseNodeFixture(root);
         Files.createDirectories(node.conf);
         Files.createDirectories(node.dseHome);
@@ -120,7 +140,7 @@ final class DseNodeFixture
         Files.copy(source.resolve("dse.yaml"), node.conf.resolve("dse.yaml"));
         Files.copy(source.resolve("cassandra-rackdc.properties"), node.conf.resolve("cassandra-rackdc.properties"));
         Files.copy(source.resolve("ds_version.txt"), node.dseHome.resolve("ds_version.txt"));
-        copyTree(DseFixtures.schemaDataDirectory(), node.data);
+        copyTree(DseFixtures.schemaDataDirectory(schemaVersion), node.data);
         Path nodes = Files.createDirectories(node.metadata.resolve("nodes"));
         Files.copy(nodesSource.resolve("local"), nodes.resolve("local"));
         Files.copy(nodesSource.resolve("peers"), nodes.resolve("peers"));

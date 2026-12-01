@@ -614,6 +614,27 @@ public class DsePreflightTest
     }
 
     @Test
+    public void aDse6926SchemaBlocksOnlyOnItsVectorTable() throws IOException
+    {
+        // system_schema and system_auth as DSE 6.9.26 wrote them: lab.plain, and vec.items with a vector column and an SAI index on it
+        DseNodeFixture node = DseNodeFixture.createDse6926(temporaryFolder.newFolder().toPath());
+        Run run = assertBlocked(run(node), SchemaInspector.VECTOR_COLUMN);
+        assertThat(run.codes(Finding.Severity.BLOCKING)).containsExactly(SchemaInspector.VECTOR_COLUMN);
+        assertThat(run.messages(SchemaInspector.VECTOR_COLUMN))
+            .isEqualTo(VECTOR_MESSAGE + "vec.items has the vector column embedding (vector<float, 3>); the indexes on " +
+                       "it: vec.items.items_ann (StorageAttachedIndex, similarity_function dot_product)");
+        @SuppressWarnings("unchecked")
+        List<String> names = (List<String>) ((Map<String, Object>) run.report.inputs.get("schema")).get("keyspace_names");
+        assertThat(names).contains("lab", "vec");
+
+        // without vec.items, the rest of the schema loads
+        node.deletePartitions("system_schema", "tables", KEYSPACES_KEY, TABLES_KEY, "vec");
+        node.deletePartitions("system_schema", "columns", KEYSPACES_KEY, COLUMNS_KEY, "vec");
+        node.deletePartitions("system_schema", "indexes", KEYSPACES_KEY, INDEXES_KEY, "vec");
+        assertReady(run(node));
+    }
+
+    @Test
     public void quotedNamesMapTargetsUnparsedTargetsAndUnloadableTables() throws IOException
     {
         DseNodeFixture node = node();
