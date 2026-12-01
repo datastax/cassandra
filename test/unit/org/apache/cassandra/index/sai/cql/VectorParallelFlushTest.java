@@ -53,11 +53,12 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 /**
- * Writes vector indexes at memtable flush and at index build with both the sequential and the parallel graph writer
- * ({@code cassandra.sai.vector.encode_and_write_graph_in_parallel.flush.enabled}), and checks that each writer's
+ * Writes vector indexes at memtable flush ({@code cassandra.sai.vector.encode_and_write_graph_in_parallel.flush.enabled})
+ * and at index build from sstables ({@code cassandra.sai.vector.encode_and_write_graph_in_parallel.enabled}) with both the
+ * sequential and the parallel graph writer, the other setting set the opposite way, and checks that each writer's
  * segment holds every row's vector at its ordinal, has the expected features and reaches a reasonable recall. The
  * "with holes" tests add rows without a vector, rows sharing a vector, overwrites and deletes, which leave new ordinals
- * with no vector (holes) that both writers must write as placeholders, and set the flush-specific writer settings.
+ * with no vector (holes) that both writers must write as placeholders.
  */
 public class VectorParallelFlushTest extends VectorTester.Versioned
 {
@@ -108,8 +109,8 @@ public class VectorParallelFlushTest extends VectorTester.Versioned
     }
 
     /**
-     * The "with holes" cases also cover the flush-specific writer settings (2 threads, direct buffers); the others use
-     * the settings shared with compaction.
+     * The "with holes" flush case also covers the flush-specific writer settings (2 threads in total, direct buffers);
+     * the others use the defaults.
      */
     private static WithProperties flushWriterSettings(boolean flushSpecific)
     {
@@ -126,6 +127,7 @@ public class VectorParallelFlushTest extends VectorTester.Versioned
         for (boolean parallel : new boolean[]{ false, true })
         {
             SAIUtil.setParallelFlushWriting(parallel);
+            SAIUtil.setParallelEncodingWriting(!parallel);
             try (WithProperties properties = flushWriterSettings(withHoles))
             {
                 createTable("CREATE TABLE %s (pk int PRIMARY KEY, v vector<float, " + DIMENSION + ">)");
@@ -141,22 +143,23 @@ public class VectorParallelFlushTest extends VectorTester.Versioned
         }
     }
 
+    /**
+     * An index build writes a graph built from sstables, so it uses compaction's setting, not the flush setting.
+     */
     private void testIndexBuild(boolean withHoles)
     {
         for (boolean parallel : new boolean[]{ false, true })
         {
-            SAIUtil.setParallelFlushWriting(parallel);
-            try (WithProperties properties = flushWriterSettings(withHoles))
-            {
-                createTable("CREATE TABLE %s (pk int PRIMARY KEY, v vector<float, " + DIMENSION + ">)");
-                disableCompaction();
-                List<float[]> vectors = withHoles ? insertRowsWithHoles() : insertRows();
-                flush();
-                String indexName = createVectorIndex("%s", "v", Map.of(), enableHierarchy);
+            SAIUtil.setParallelEncodingWriting(parallel);
+            SAIUtil.setParallelFlushWriting(!parallel);
+            createTable("CREATE TABLE %s (pk int PRIMARY KEY, v vector<float, " + DIMENSION + ">)");
+            disableCompaction();
+            List<float[]> vectors = withHoles ? insertRowsWithHoles() : insertRows();
+            flush();
+            String indexName = createVectorIndex("%s", "v", Map.of(), enableHierarchy);
 
-                validateSegment(indexName, JVectorVersionUtil.shouldWriteNVQ(DIMENSION, version), parallel, withHoles);
-                validateRecall(vectors, parallel);
-            }
+            validateSegment(indexName, JVectorVersionUtil.shouldWriteNVQ(DIMENSION, version), parallel, withHoles);
+            validateRecall(vectors, parallel);
         }
     }
 
