@@ -30,6 +30,9 @@ deletes nothing.
 
 ## P35 — preflight tool, node inspection (#2789)
 
+**Rebuilt:** after the P06 review: its markers leave the unloadable index classes to the schema inspection, a javadoc
+follows, and `Dse51PreflightTest` is adapted.
+
 **Tier:** 2 — a new offline, read-only inspection of DSE 5.1 nodes inside the tool. The only server-side edits widen
 the visibility of constants and refactor the DSE_5_1 start check (`Dse6NonCoreTraces`, added by this series in P33)
 so the tool can share it. Its behaviour should be unchanged.
@@ -62,7 +65,10 @@ extract helpers from `Dse6NonCoreTraces.verifyDse51AtStartup`, which runs only i
 * `service/Dse6NonCoreTraces.java` — `verifyDse51AtStartup`, `addDse51WorkloadTrace`, `addDse51SearchIndexTrace`,
   `Dse51Markers`. Start-check loops (P33) were moved into helpers that the server and the tool share. Check that the
   start-time refusal still lists the same traces in the same order. `columns.peer` became
-  `columns.nodeWorkloads().peer`, built in `StoredColumns.nodeWorkloads()` from the same `peer` field.
+  `columns.nodeWorkloads().peer`, built in `StoredColumns.nodeWorkloads()` from the same `peer` field. The markers
+  never yield the custom indexes of a class this software cannot load (P33's refusal since the P06 review): they are
+  left to the schema inspection, which reports them only from P36 on, so at this patch the tool does not report them
+  on a DSE 5.1 node (an `INSPECTION_ERROR` if a marker ever named that group).
 * `tools/dsepreflight/NodeInspector.java` — `checkPartitioner`, `checkDseYamlFeatures`, `checkAuthentication`,
   `scanDataDirectories`, `scanTableDirectory`, `checkDiskSpace`, `checkLiveCommands/Status/Schema/...`. The DSE 6
   inspection (P22) was split into static helpers "moved ... as it was". Confirm that the DSE 6 order of checks is kept,
@@ -112,8 +118,14 @@ extract helpers from `Dse6NonCoreTraces.verifyDse51AtStartup`, which runs only i
   instead of choosing one inspection?
 * Does the `Dse51Markers` API, used offline, keep exactly the rule of `verifyDse51AtStartup`? Is the comparison in
   `Dse6NonCoreTracesTest` enough to keep the two from drifting apart?
+* Rule R5 (arguable, carried from P22): the refactored `NodeInspector.inspectLive` still matches the
+  `nodesyncservice status` output lowered with `toLowerCase()` in the default locale against "running" (and
+  `checkAuthentication`, harmless).
 
 ## P36 — preflight tool, schema inspection and cluster aggregate (#2790)
+
+**Rebuilt:** after the P06 review: a new commit makes `SASI_INDEX` say that an upgraded node refuses to start, and
+`UNLOADABLE_CLASS` follows the rebuilt P23.
 
 **Tier:** 2 — DSE 5.1 schema checks and DSE 5.1 report aggregation inside the tool. The server-side edits only make
 helpers public and add new public helpers (`Dse51ColumnTypes`, `Dse6NonCoreTraces`), plus one sentence in a DSE_5_1
@@ -124,7 +136,10 @@ about 420, `ClusterAggregate` about 240). Server code about +70/−15. Tests abo
 1340, new `ClusterAggregateTest` cases about 340). The mixed-phase remedy strings can be skimmed.
 
 **Gating:** `SchemaInspector.forDse51(...)` runs only from the DSE 5.1 inspection (P35 routing). The aggregate
-changes only its header and its text when DSE 5.1 reports are present. For clusters that never had DSE: nothing
+changes only its header and its text when DSE 5.1 reports are present. Since the P06 review the findings `SASI_INDEX`
+and `UNLOADABLE_CLASS` say that an upgraded node refuses to start with such indexes (before: that it loads them as
+indexes that do nothing); `UNLOADABLE_CLASS` uses the node's own test (`Dse6NonCoreTraces.indexClassLoad`) on DSE 5.1
+nodes too. For clusters that never had DSE: nothing
 changes. `Dse51ColumnTypes.unreadableColumns` becomes public, and `PREFLIGHT_CODE` is added. The refusal text of
 `Dse51ColumnTypes` (DSE_5_1 only) gains "which the preflight inspection of a DSE 5.1 node blocks on as COLUMN_TYPE".
 `Dse6NonCoreTraces` gains `dse51TracedKeyspaces`, `isDse51CompactionTrace` and `Dse51Markers.dsefsKeyspace`, and
@@ -168,10 +183,11 @@ extracts `isDse51GraphPrivateKeyspace` (same rule).
   findings `THRIFT, COMPACT_STORAGE, SASI_INDEX, ROW_LEVEL_ACCESS, RESTRICTED_VIEW, VIEW_TABLE_ROW` in any order,
   where it expected exactly `THRIFT`, because the schema is now checked. Inside this group, `Dse51PreflightTest`
   (added in P35) loses `theAggregateRefusesTheReportsOfDse51Nodes`, whose behaviour was removed; it is replaced by
-  `ClusterAggregateTest` cases. It also loses the "remedy not validated" text assertions (decision on item 64).
-* New tests: `Dse51PreflightTest` cases run on the captured DSE 5.1.51 schema. Some schema rows (a custom column type,
-  restricted tables and views, UDFs) are written by this software as `me` sstables, not captured from DSE.
-  `ClusterAggregateTest` builds reports in memory and as JSON files.
+  `ClusterAggregateTest` cases. It also loses the "remedy not validated" text assertions.
+* New tests: `Dse51PreflightTest` cases run on the captured DSE 5.1.51 schema, including
+  `anIndexClassTheNodeRefusesBlocks` (a class not found and one that is no index) and the whole `SASI_INDEX` text. Some
+  schema rows (a custom column type, restricted tables and views, UDFs) are written by this software as `me` sstables,
+  not captured from DSE. `ClusterAggregateTest` builds reports in memory and as JSON files.
 * Not covered by any test in the patch: nothing found beyond the mixed-phase detection relying on
   `system.peers`.
 
@@ -183,6 +199,8 @@ extracts `isDse51GraphPrivateKeyspace` (same rule).
   intended product limit, also enforced by the server?
 * Should `dse51TracedKeyspaces` and `isDse51CompactionTrace` be derived from the same tables as the start check, so
   that they cannot drift apart, rather than restating them?
+* Rule R5 (carried from P23): `SchemaInspector.column`, with its default-locale `toUpperCase()` before
+  `ColumnMetadata.Kind.valueOf`, now also reads DSE 5.1's `system_schema.columns`.
 
 ## P37 — preflight tool, Paxos rollback and rollback inspection (#2791)
 

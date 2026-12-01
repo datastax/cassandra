@@ -52,6 +52,8 @@ never had DSE.
 
 ## P28 — the DSE_5_1 mode and the 5.1 peer identity (#2782)
 
+**Rebuilt:** after the P06 review: the rename `AuthConfig.validateAgainstDseSystemAuth` is applied; no other change.
+
 **Tier:** 2 — a new `DSE_5_1` value of `internode_compatibility_mode` whose effects are refused starts and refused
 settings; the shared DSE 6 code it refactors must keep its DSE 6 behaviour byte for byte.
 
@@ -89,7 +91,7 @@ path opens. For a cluster that never had DSE: no behaviour change; the text of t
   messaging version 10 or 11 decides alone, so any pre-4.0 peer is a DSE 5.1 peer; otherwise release `3.11.3.x` or
   `dse_version` `5.1.<n>`. No production caller in P28–P30; check the rule where it is first used.
 * `src/java/org/apache/cassandra/auth/AuthConfig.java` — `checkDse51CompatibilityMode`,
-  `refuseWhatNeedsTablesDseLacks(mode, …)`: the same three refusals as DSE 6. Is the DSE_6 text unchanged (the network
+  `validateAgainstDseSystemAuth(mode, …)`: the same three refusals as DSE 6. Is the DSE_6 text unchanged (the network
   authorizer branch keeps `DseSystemKeyspaces.DEFERRED` and "until then")?
 * `src/java/org/apache/cassandra/service/StorageProxy.java` — `setPaxosVariant`: in DSE_5_1 a non-v1 variant is
   "refused" here, but `DseUpgradeGuards.refuseWhileUpgrading` returns early because `upgradeInProgress()` is false
@@ -100,7 +102,7 @@ path opens. For a cluster that never had DSE: no behaviour change; the text of t
 * `DatabaseDescriptor.applyInternodeCompatibilityMode`, `applyDse6SSTableOutput`, `isDse6PaxosVariant`,
   `checkPaxosVariantAllowed` — generalised to DSE_5_1 — History: added by this series (P02; the
   Paxos check by the DSE 6 operational guards patch, P15).
-* `AuthConfig.refuseWhatNeedsTablesDseLacks`, `dse6Refusal` → `dseRefusal`, `storage50Tables` — History: added by this
+* `AuthConfig.validateAgainstDseSystemAuth`, `dse6Refusal` → `dseRefusal`, `storage50Tables` — History: added by this
   series (DSE 6 schema exchange patch, P14).
 * `StartupChecks.checkDsePeersWithoutFlag` — message formats the mode — History: added by this series (P05, 2026).
 * `StorageProxy.setPaxosVariant` — gate widened from `isDse6CompatibilityMode` to `isDseCompatibilityMode` —
@@ -345,6 +347,10 @@ for a cluster that never had DSE:
   `dse51-system-columns` and its `.unreadable-*` copies after the upgrade?
 * Should the replay without the mode, which stops on the unknown column `dse_version`, give an actionable error naming
   `DSE_5_1`?
+* Rule R3 (arguable): the `system.local` and `system.peers` rows this node rewrites in the mode lose the values of
+  DSE 5.1's five columns, which a node rolled back to DSE 5.1 reads. The patch states that DSE 5.1 adds the columns
+  again at every start and rewrites them; can the node keep the values in the rows it writes instead, as DSE 5.1 stores
+  them?
 
 ## Group notes (P27 to P30)
 * The four patches build on the DSE 6 series (P02 flag, P05 startup checks and marker, the DSE 6 commit log/hints and
@@ -366,6 +372,9 @@ for a cluster that never had DSE:
   `persistLocalMetadata` → commit log replay (P29 move-aside of version-6 segments, P30 replay of the five columns).
 
 ## P31 — messaging, peers, guards and schema with DSE 5.1 nodes (#2785)
+
+**Rebuilt:** after the P06 review: javadocs of `CassandraAuthorizer` and `CompatStatus`, and the `compatstatus` help
+text, no longer mention the manual rebuild of the reverse index or the lone DSE grants; no change in behaviour.
 
 **Tier:** 1 — it opens the pre-4.0 wire path (codec, connections, inbound framing) to `DSE_5_1`, changes how stored
 batches and Paxos rows at messaging versions 10 and 11 are decoded with `NONE` and in `DSE_5_1` (not in `DSE_6`),
@@ -621,39 +630,73 @@ outside `DSE_5_1`.
 
 ## P33 — grants, access controls, non-core features and indexes (#2787)
 
+**Rebuilt:** after the P06 review: no no-op index in `DSE_5_1` (SASI and any other unknown class are refused as without
+the mode), the startup check refuses index classes this software cannot load in `DSE_5_1` too, the authorizer's DSE
+rules (`readByDse`) cover both modes, the scans for lone DSE 6 write grants are off in `DSE_5_1`, and a new commit
+records in `DSE_5_1` that the node owes the fill of the reverse permissions index.
+
 **Tier:** 1 — it adds startup refusals that read `system_schema` and `system.local`/`system.peers` before the schema
 is loaded and that run after the node has joined the ring. It changes the deserialization of a row filter (wire), the
-`GRANT` path of `CassandraAuthorizer`, and `SchemaKeyspace.fetchKeyspace`, all behind `DSE_5_1`.
+`GRANT`/`REVOKE` path of `CassandraAuthorizer` and `SchemaKeyspace.fetchKeyspace` behind `DSE_5_1`, and it writes a
+durable row in `system."IndexInfo"` in `DSE_5_1` that decides, after the flag drop, whether the node fills the
+reverse permissions index and how a dropped resource finds its grants.
 
-**Size and shape:** 22 production and config files, about +1,450 / -200 lines. Almost all of it is in
-`Dse6NonCoreTraces` (+506) and `Dse6AccessControlCheck` (+377). The smaller edits are `SchemaKeyspace`,
-`CassandraAuthorizer`, `RowFilter`, `CreateIndexStatement`, `CassandraDaemon`, `DseUpgradeGuards`, `NoopIndex`,
-`SecondaryIndexManager` and `IndexMetadata`. The remaining production files (`InternodeCompatibilityMode`,
-`CassandraRelevantProperties`, `MessagingServiceMBean`, `DseViewWireFormat`, `Dse51GossipStates`, the yaml files)
-change only javadoc or text.
-17 test files, about +2,000 lines, including the test harness `distributed/impl/Instance.java`.
+**Size and shape:** 21 production and config files, about +1,180 / −190 lines. Most of it is in `Dse6NonCoreTraces`
+(+504) and `Dse6AccessControlCheck` (+329). The smaller edits are `CassandraAuthorizer` (+84: the DSE rules in both
+modes and the record of the fill owed), `SchemaKeyspace`, `RowFilter`, `CreateIndexStatement`, `CassandraDaemon`,
+`DseUpgradeGuards`, `StorageService` (4 lines in `doAuthSetup`), `SecondaryIndexManager` (one gate), `DseCompat` (a new
+constant), `MessagingServiceMBeanImpl` (a gate) and `CompatStatus` (gates). The remaining production files
+(`InternodeCompatibilityMode`, `CassandraRelevantProperties`, `MessagingServiceMBean`, `DseViewWireFormat`,
+`Dse51GossipStates`, the yaml files) change only javadoc or text. 19 test files, about +2,760 lines, including the test
+harness `distributed/impl/Instance.java`. Five commits; the last one is the fill owed.
 
 **Gating:** new branches check `DatabaseDescriptor.isDse51CompatibilityMode()` / `DseCompat.isDse51()`. The `DSE_6`
-sites that move to `DseCompat.enabled()` or `isDseCompatibilityMode()` are the `Dse6AccessControlCheck` passes and
-`recheck`, the Search index refusal and the no-op index loading in `SecondaryIndexManager`, `IndexMetadata.validate`
-and `NoopIndex`, the custom-class check in `CreateIndexStatement`, `getDseNonCoreTraces`, and
-`CassandraAuthorizer.writesDsePermissionsOnly`. For a cluster that never had DSE nothing changes. The three calls
-added to `CassandraDaemon.setup` (`verifyDse51AtStartup`, `verifyDse51SchemaRowsAtStartup`,
-`verifyDse51GossipedWorkloads`) return at once outside `DSE_5_1`. `DseUpgradeGuards.logStatus` calls
+sites that move to a "DSE mode" gate (`DseCompat.enabled()`, `isDseCompatibilityMode()`) are the
+`Dse6AccessControlCheck` passes and `recheck`, the DSE Search refusal in `SecondaryIndexManager.createInstance`,
+`getDseNonCoreTraces`, the `compatstatus` lines for the non-core traces and the access controls (`CompatStatus`),
+`CassandraAuthorizer.readByDse` (data resources: only the permissions DSE has are written, `MODIFY` written as `MODIFY`,
+`REVOKE MODIFY` removing every DSE name) and `CassandraAuthorizer.fillsResourceIndex` (no fill in either mode).
+`IndexMetadata`, `NoopIndex` and the custom-class handling of `CreateIndexStatement` are not touched: an unknown index
+class is refused in `DSE_5_1` as without the mode, unless `cassandra.index.unknown_custom_class.ignore` is set. The
+three calls added to `CassandraDaemon.setup` (`verifyDse51AtStartup`, `verifyDse51SchemaRowsAtStartup`,
+`verifyDse51GossipedWorkloads`) return at once outside `DSE_5_1`; `DseUpgradeGuards.logStatus` calls
 `recheckDse51GossipedWorkloads` on every run in the DSE modes. The `DSE_6` texts are meant to be unchanged byte for
-byte.
+byte. For a cluster that never had DSE the only change is a cost: `CassandraAuthorizer.resourceIndexFillPending`, called
+by `setup` and by every `revokeAllOn` (a dropped keyspace, table, function or role), now makes one local read of
+`system."IndexInfo"` when `role_permissions` has no `grantables` column, finds no record and gives the same answer as
+before.
 
 **Where to look**
+* `src/java/org/apache/cassandra/auth/CassandraAuthorizer.java` — `recordResourceIndexFillOwed`,
+  `resourceIndexFillPending`, `fillsResourceIndex` (last commit). Points to check:
+  * Where it is written: `StorageService.doAuthSetup`, in `DSE_5_1` only, whatever authorizer is configured, after
+    `system_auth` is set up (when `doAuthSetup` sets up the schema) and before the role manager's setup; on a node with
+    a `role_permissions` table and no record yet. It writes the row
+    `(system_auth, resource_role_permissons_index_fill_owed)` with `SystemKeyspace.setIndexBuilt`
+    (`INSERT … IF NOT EXISTS`, then a blocking flush of `IndexInfo`), so it survives every restart, and it is never
+    deleted, not even once the fill is recorded.
+  * The trigger outside the mode: the fill is pending when `role_permissions` has DSE 6's `grantables` column or this
+    record exists, and the fill itself is not recorded. The fill is scheduled by `CassandraAuthorizer.setup` only, and
+    in no DSE mode (P06's executor, retries and drain behaviour). Until then
+    `revokeAllOn` filters `role_permissions`, in `DSE_5_1` too even when DSE 5.1's `system_auth` has the index table,
+    which the patch does not trust because DSE 5.1 is not known to maintain it.
+  * Two limits: the patch states that a node added after the upgrade records nothing, trusts the index and relies on
+    the fill of the nodes that ran in the mode, the index being one replicated table. Not stated by the patch: a DSE
+    5.1 node started without the mode writes no record either (P29's start check refuses a start without the mode once
+    the DSE 5.1 marker or peers record exists, which such a node does not have; whether anything else refuses that
+    first start is not established). The operator runbook requires every node to start in the mode.
 * `src/java/org/apache/cassandra/service/CassandraDaemon.java` — `setup`: two checks run before
   `SystemKeyspace.persistLocalMetadata` and `Schema.instance.loadFromDisk` (reading `system_schema` with
   `executeInternal`), and one runs after `StorageService.initServer` and `Gossiper.waitToSettle`. A refusal there
   exits a node that has already joined and announced itself. Is that acceptable, and what does it leave in the
   peers' gossip state?
-* `src/java/org/apache/cassandra/service/Dse6AccessControlCheck.java` — `verifyAfterJoin` and the retry loop (new
-  `failedOnTheRequest`, `dse51Fallback`, `isDse51PermissionsTable`): in `DSE_5_1`, when the cluster-wide read fails
-  on the request, the node falls back to its own replica, which is less strict than `DSE_6`. The safety argument is
-  in the class javadoc: DSE 5.1 has no RESTRICT or delegation, and `rows/` grants matter only with the schema key. Is
-  that argument sound, given that `rows/` grants on other replicas are then unchecked until the 10-minute recheck?
+* `src/java/org/apache/cassandra/service/Dse6AccessControlCheck.java` — `verifyAfterJoin` and the retry loop
+  (`failedOnTheRequest`, `dse51Fallback`, `isDse51PermissionsTable`): in `DSE_5_1`, when the cluster-wide read still
+  fails on the request at the end of the wait, the node checks its own replica and starts with a WARN, which is less
+  strict than `DSE_6`. The safety argument is in the class javadoc: DSE 5.1 has no RESTRICT or delegation, and `rows/`
+  grants matter only with the schema key. Is that argument sound, given that `rows/` grants on other replicas are then
+  unchecked until the 10-minute recheck? `tracksLoneWriteGrants` is false in `DSE_5_1`: the patch states that DSE 5.1
+  has neither `UPDATE` nor `TRUNCATE`.
 * `src/java/org/apache/cassandra/service/Dse6AccessControlCheck.java` — `verifyDse51SchemaRowsAtStartup` and
   `src/java/org/apache/cassandra/schema/SchemaKeyspace.java` — `fetchKeyspace`, `refuseDse51TableRowsOfViews`: they
   detect a `system_schema.tables` row sharing a view's name or id. The second one throws `ConfigurationException`
@@ -665,20 +708,24 @@ byte.
   serialize-side throw is unreachable?
 * `src/java/org/apache/cassandra/service/Dse6NonCoreTraces.java` — `verifyDse51AtStartup`, `addDse51KeyspaceTraces`
   (graph detection by three keyspace names, `_pvt` with `LocalStrategy`), `addCompactionTrace` (DTCS, tiered
-  storage, in-memory), `verifyDse51GossipedWorkloads`, `recheckDse51GossipedWorkloads`. Are there false positives on
-  user keyspaces, and do these checks read the stored rows correctly when columns are missing (`row.has(...)`)?
-* `src/java/org/apache/cassandra/auth/CassandraAuthorizer.java` — `grant`, `writesDsePermissionsOnly` vs
-  `writesDseModify`: in `DSE_5_1`, `MODIFY` is written as `MODIFY` (not `UPDATE`+`TRUNCATE`), and `UNMASK`/
-  `SELECT_MASKED` are refused or left out. Check that the two predicates are not swapped anywhere `revoke` or the
-  read path uses them.
+  storage, in-memory), `unloadable` (the custom index classes, aliases expanded, with P17's `indexClassLoad`),
+  `verifyDse51GossipedWorkloads`, `recheckDse51GossipedWorkloads`. Are there false positives on user keyspaces, and
+  do these checks read the stored rows correctly when columns are missing (`row.has(...)`)?
+* `src/java/org/apache/cassandra/auth/CassandraAuthorizer.java` — `grant`, `revoke`, `readByDse`: in `DSE_5_1`, as in
+  `DSE_6`, `MODIFY` is written as `MODIFY` and `UNMASK`/`SELECT_MASKED` are refused or left out; the patch states that
+  DSE 5.1 has neither `UPDATE` nor `TRUNCATE`, so `MODIFY` is its only form. The refusal texts name the mode through
+  `DseCompat.textMode()`.
 * `src/java/org/apache/cassandra/cql3/statements/schema/CreateIndexStatement.java` — `apply`: SAI is refused in
-  `DSE_5_1` even with `allow_ddl`. The check compares `className` to `StorageAttachedIndex`, so check that the
-  default `sai` alias and `USING 'sai'` both resolve to that name before the comparison.
+  `DSE_5_1` even with `allow_ddl`, and counted. The check compares `className` to `StorageAttachedIndex`, so check that
+  the default `sai` alias and `USING 'sai'` both resolve to that name before the comparison.
 * `src/java/org/apache/cassandra/service/DseUpgradeGuards.java` — `schedulePeriodicTasks`, `logStatus`: the
   access-control recheck is scheduled in `DSE_5_1` again (P31 had excluded it), and the gossiped-workload recheck
   runs on the status executor.
 
 **Modified or deleted existing code**
+* `src/java/org/apache/cassandra/service/StorageService.java` — `doAuthSetup`: one call before the role manager's
+  setup. — History: 879b694d346, 2015, CASSANDRA-7653 (role-based access control) introduced the auth setup; the
+  invariant is that nothing writes before the replicated `system_auth` is set up, which the call keeps.
 * `src/java/org/apache/cassandra/service/CassandraDaemon.java` — `setup`: new steps around the first write to
   `system.local`. — History: 360541f16a1, 2016, CASSANDRA-11742 (persist local metadata before anything else
   writes to `SystemKeyspace`). The new steps only read, so the "first write" invariant holds if `executeInternal` on
@@ -689,9 +736,9 @@ byte.
 * `src/java/org/apache/cassandra/db/filter/RowFilter.java` — `Expression.Serializer.serialize/deserialize` (USER
   kind). — History: the USER kind is Apache Cassandra 3.x's; the deserialize lines were last touched by b73199b7fd3,
   2023.
-* `src/java/org/apache/cassandra/auth/CassandraAuthorizer.java`, `index/NoopIndex.java`,
-  `index/SecondaryIndexManager.java` (no-op and Search branches), `schema/IndexMetadata.java`,
-  `CreateIndexStatement` custom-class check — added by this series (P06).
+* `src/java/org/apache/cassandra/auth/CassandraAuthorizer.java`, `index/SecondaryIndexManager.java` (Search branch),
+  `CreateIndexStatement` (one new refusal) — added by this series (P06, P17). `system."IndexInfo"` gains a row whose
+  name is no index: the table was meant for built secondary indexes (P06 already records the fill there).
 * `src/java/org/apache/cassandra/service/Dse6AccessControlCheck.java` — added by this series (P16).
   `Dse6NonCoreTraces.java` — added by this series (P17). `DseUpgradeGuards` periodic tasks — added by this series
   (P15, P31). `DseViewWireFormat` — added by this series (P20). `Dse51GossipStates` — added by this series (P32).
@@ -707,15 +754,24 @@ byte.
 * `refuseDse51TableRowsOfViews` in `fetchKeyspace` turns a DSE 5.1 schema anomaly into a `ConfigurationException` on
   any later schema read. The startup check runs first, so this is reachable only if the row appears later. DSE schema
   changes do not reach this node, so it is probably unreachable, but this is not established.
-* Rollback: none of these checks writes data. The refusal texts direct operators to roll back to DSE 5.1 and change
-  schema there only "if no other node runs this software".
+* The fill owed: until a node that ran in the mode has recorded the fill, each drop of a resource on it filters
+  `role_permissions` at the auth read consistency level (in the mode as after it). A node added after the upgrade, or a
+  DSE 5.1 node started without the mode, trusts the index; if it drops a resource before any node has completed the
+  fill, the grants on that resource stay and reattach to a resource created again with the same name. The runbooks (P39,
+  F4) forbid any `DROP` until every node has logged the fill and the full repair has run; no code enforces it.
+* Rollback to DSE 5.1: the patch states that a rolled-back node gets the `system` tables of its snapshot back, which
+  removes the row, and that DSE reads no row of `IndexInfo` it has no index of. Neither is established from this
+  repository; the first rests on the rollback procedure.
+* Rollback, other checks: none of them writes data. The refusal texts direct operators to roll back to DSE 5.1 and
+  change schema or grants there only "if no other node runs this software".
 
 **Test integrity**
 * Existing tests changed:
   * `Dse6GuardsTest`: the assertion that the `DSE_5_1` status line has no access-control recheck (`grep(...).isEmpty()`)
     is replaced by assertions that the recheck is scheduled, plus `compatstatus` lines. This reverses P31's
     expectation, as intended by this patch.
-  * `CompatStatusTest`: 4 changed lines for the `DSE_5_1` non-core line.
+  * `CompatStatusTest`: changed lines for the `DSE_5_1` non-core line and the source of the local fallback.
+  * `Dse6ResourceIndexFillTest` (P06, P15): a third in-JVM case for DSE 5.1, below. The DSE 6 cases are unchanged.
   * The others only add cases.
 * New tests:
   * Captured DSE 5.1.51 RLAC reads (`rlac-read`, fixtures of P27) go through the real inbound handler on an
@@ -724,11 +780,21 @@ byte.
     `DseLocalKeyspacesTest`.
   * `Dse6AccessControlCheckTest` and `Dse6NonCoreTracesTest` pass the scans and the stored columns in as functions or
     lists. They mock the cluster-wide read failure rather than exercise it.
+  * `CassandraAuthorizerDse6Test`: the record written once in `DSE_5_1` on a `system_auth` without the index and with
+    it, kept after the fill, never in `DSE_6`; no fill in either mode; filtering, then the index; a cluster that never
+    ran DSE records and schedules nothing and trusts the index.
+  * `Dse6ResourceIndexFillTest.indexIsFilledAtTheFirstStartWithoutTheModeAfterAnUpgradeFromDse51`: three nodes of this
+    software whose `AuthKeyspace.metadata()` is intercepted to give DSE 5.1.51's `system_auth`; restarted in `DSE_5_1`,
+    node 3 with `AllowAllAuthorizer`; then without the mode, all on `CassandraAuthorizer`, where every node fills once
+    and a dropped table finds its grants through the index. No DSE 5.1 node and no `system_auth` sstable written by DSE
+    5.1 are involved; it extends `TestBaseImpl`, so it runs in the regular in-JVM split (P34 adapts it to its storage
+    mode).
   * In-JVM: `Dse51ModeSmokeTest`, `Dse6ViewStartupTest` and `Dse6GuardsTest` run only nodes of this software. The
     smoke test covers the fallback WARN with a 6 s wait.
 * Not covered by any test in the patch: the post-join refusal on gossiped non-core workloads in a real multi-node
-  cluster with a DSE 5.1 peer (unit-level only), the `SchemaKeyspace.fetchKeyspace` refusal at runtime, and the
-  serialize-side `IllegalStateException` for a USER expression.
+  cluster with a DSE 5.1 peer (unit-level only), the `SchemaKeyspace.fetchKeyspace` refusal at runtime, the
+  serialize-side `IllegalStateException` for a USER expression, a rollback to DSE 5.1 with the record present, and a
+  node added after the upgrade dropping a resource before the fill.
 
 **Suggested reviewer questions**
 * Should `verifyDse51GossipedWorkloads` run before `initServer` (on shadow-round state), so that the node never joins
@@ -739,6 +805,25 @@ byte.
   node that started cleanly?
 * Does the graph detection in `Dse6NonCoreTraces` (three keyspaces `<g>`, `<g>_system`, `<g>_pvt`) match how DSE 5.1
   names them, and are short and long compaction class names enough for DSE's tiered-storage and in-memory classes?
+* The fill owed: should a node that owes nothing also filter `role_permissions` until some node has recorded the fill
+  (for example while any peer still owes it), so that a node added after the upgrade cannot trust an index not yet
+  filled?
+* Should the record be removed once the fill is recorded, so that `system."IndexInfo"` holds no permanent row that
+  names no index?
+* Rule R2 (arguable): with `cassandra.index.unknown_custom_class.ignore` set, `Dse6NonCoreTraces.verifyDse51AtStartup`
+  lets a SASI index (a class not found here) through, and `SecondaryIndexManager` loads it as a `NoopIndex` in
+  `DSE_5_1`, a case the preflight tool blocks (`SASI_INDEX`). Such a node writes no SASI component. What DSE 5.1 does
+  after a rollback with sstables that lack one (index them, or answer SASI queries without their rows) is not
+  established (rule R3 too). Should the mode refuse it whatever the property?
+* Rule R2 (arguable): the DSE Search branch of `SecondaryIndexManager.createInstance` now applies in `DSE_5_1` too,
+  after the startup check refuses the same indexes; and `SchemaKeyspace.refuseDse51TableRowsOfViews` repeats
+  `verifyDse51SchemaRowsAtStartup` on every schema read. With no schema exchange with DSE 5.1 nodes and DDL frozen,
+  are these paths reachable, and if not, can they go?
+* Rule R1 (arguable): in `DSE_5_1` the `compatstatus` lines "Non-core DSE traces" and "DSE access controls ignored"
+  (MBean attributes `DseNonCoreTraces`, `DseAccessControlCheck`) report what the startup checks found, which on a
+  running node is mostly "none", since a trace or a control refuses the start; the non-core line can also show what the
+  periodic check of the gossiped workloads found. The operator documents (P39) quote both lines as checks for DSE 6
+  only; the DSE 5.1 runbook quotes neither. In `DSE_5_1`, is each worth its reporting surface?
 
 ## Group notes (P31 to P33)
 * P31, P32 and P33 only make sense merged together. P31 alone lets a `DSE_5_1` node exchange messages with DSE 5.1
@@ -754,8 +839,10 @@ byte.
   (`EndpointState`, `Gossiper` echo retries, `DseTlsPorts`, `seedDseDialectPeers`, `Dse6AccessControlCheck`). Read
   the final state at P33 rather than each step. The access-control recheck in `DseUpgradeGuards.schedulePeriodicTasks`
   is excluded in P31 and restored in P33, and `Dse6GuardsTest` flips its assertion accordingly.
-* The only changes that reach `NONE` are in P31 (`storedDecodingVersion` for 10/11). The only change that reaches
-  `DSE_6` is P31's start refusal on DSE 5.1 files. All other behaviour is `DSE_5_1`-only.
+* The changes that reach `NONE` are P31's (`storedDecodingVersion` for 10/11) and P33's fill of the reverse
+  permissions index on a node that ran in `DSE_5_1`, with its local read of `system."IndexInfo"` on every node (the
+  only cost on a cluster that never ran DSE). The changes that reach `DSE_6` are P31's start refusal on DSE 5.1 files
+  and P33's gates moved to "any DSE mode", which keep the `DSE_6` behaviour. All other behaviour is `DSE_5_1`-only.
 * The "DSE 5.1 peer" identity (`DseCompat.isDse51Peer`, version 10 or 11) comes from P28, `Dse51SystemTables.stored()`
   from P30, and the captured messages and schema sstables used as test inputs from P27. P32 refuses version 10 that
   P28 and P31 still accept as identifying a DSE 5.1 peer.
@@ -764,6 +851,9 @@ byte.
   asserted only on what this software writes.
 
 ## P34 — the writer of big `me` sstables and the `DSE_5_1` storage compatibility mode (#2788)
+
+**Rebuilt:** after the P06 review: its first commit also runs the in-JVM DSE 5.1 fill test of P33 in the `DSE_5_1`
+storage mode.
 
 **Tier:** 1 — it changes the sstable write path (version selection, Data/CompressionInfo/Filter/Statistics layouts,
 row encoding of LIVE deletion times), adds a storage compatibility mode, and changes one always-on behaviour: the
@@ -922,6 +1012,10 @@ nothing writes those versions. For a cluster that never had DSE, these changes a
     `Dse6GuardsTest` no longer expects `upgradesstables` to be refused in `DSE_5_1` (the refusal counter changes
     accordingly).
   - `Instance.java` (dtest harness) mirrors the new `CassandraDaemon` start checks.
+  - `Dse6ResourceIndexFillTest` (the DSE 5.1 case of P33): its nodes now run in `DSE_5_1`, storage mode included,
+    from their first start, the first ones checking only their own replica
+    (`dse_restrictions_local_check_only`), and go back to `HCD_1` storage for the start without the mode. The
+    assertions are unchanged.
   - No assertion was found weakened beyond these semantic changes.
 * New tests:
   - `BigMeWriterTest.theSSTablesOfDse51AreWrittenAsDse51WroteThem` is the strongest proof. Six user sstables written
@@ -953,6 +1047,10 @@ nothing writes those versions. For a cluster that never had DSE, these changes a
   is it reverted after the flag drop without a restart?
 * `DSE_5_1(3)` makes every `isBefore(5)` rule apply. Was each of them (system table layouts, `PartitionerDefinedOrder`,
   CIDR/role tables) reviewed for DSE 5.1 rather than only for HCD 1?
+* Rule R4 (arguable): `RepairMessageVerbHandler` refuses incremental repair in the storage mode, and its text says to
+  rewrite the `me` sstables with `nodetool upgradesstables` after the flag drop. Could the node rewrite them itself
+  after the flag drop (the existing `automatic_sstable_upgrade` setting, if it covers `me`, which is not established),
+  rather than leave it as a manual step?
 
 ## P38 — the writer of hints files version 1 (#2806)
 

@@ -130,9 +130,9 @@ eight flushes each). Fixtures can be skimmed (`--stat` only); the README is the 
   `.` (the Javadoc cites `-x`)?
 * Rule R3 (clear against the rule, deliberate in the patch): `SerializationHeader.make` and
   `SSTableWriter.Builder.setSerializationHeader` drop DSE's hidden column from the header of every view sstable this
-  software writes, so its rows carry no hidden cell, which DSE reads as dead after a rollback (P20 and P26 store
-  inbound and replayed view rows the same way). Could the writer keep the column and its cells as DSE stores them,
-  instead of requiring the views to be rebuilt after a rollback?
+  software writes, so its rows carry no hidden cell, which, as the patch states (`DseViewHiddenColumns` javadoc), DSE
+  considers dead after a rollback (P20 and P26 store inbound and replayed view rows the same way). Could the writer keep
+  the column and its cells as DSE stores them, instead of requiring the views to be rebuilt after a rollback?
 
 ## P20 — materialized view data exchanged with DSE 6 peers (#2756)
 
@@ -317,9 +317,9 @@ the update fails to decode as before. For a cluster that never had DSE: nothing 
   failed for that reason?
 * Rule R2 (arguable): `DseViewWireFormat.resolveStoredHiddenColumn` explains in its WARN a catalog that cannot be
   read or that refuses the view, and `inboundHiddenColumn` decodes such an update untranslated; but
-  `DseViewHiddenColumnCatalog.checkViewsAtStartup` (P07) refuses the start in the mode on exactly those views, before
-  the commit log replay. Which views can still reach these branches (one created later with `allow_ddl`?), and if
-  none, can they go?
+  `DseViewHiddenColumnCatalog.checkViewsAtStartup` (P07) refuses the start in the mode on most of those views (an
+  unreadable catalog, a view with another hidden column), before the commit log replay. Which views still reach these
+  branches (one the catalog lists nothing for, one created later with `allow_ddl`)? If none, can they go?
 
 ## Group notes
 * The patches must be applied in order P07 → P20 → P26. P20 reuses P07's `SerializationHeader.dseViewLivenessColumn`
