@@ -282,7 +282,14 @@ final class Dse51RollbackInspection
                             tables.add(qualified);
                     }
         }
-        // the default is the only pre-hcd-* snapshot, complete or not, as for --paxos-rollback
+        // the default is the only pre-hcd-* snapshot, complete or not, under any table of system or system_schema, as
+        // for --paxos-rollback
+        for (String keyspace : List.of(SchemaConstants.SYSTEM_KEYSPACE_NAME, SchemaConstants.SCHEMA_KEYSPACE_NAME))
+            for (File dataDirectory : layout.dataDirectories)
+                for (File tableDirectory : listed(new File(dataDirectory, keyspace), File::isDirectory))
+                    for (File snapshotDirectory : listed(new File(tableDirectory, Directories.SNAPSHOT_SUBDIR),
+                                                         File::isDirectory))
+                        tablesByTag.computeIfAbsent(snapshotDirectory.name(), t -> new TreeSet<>());
         String restored = snapshot;
         if (restored == null)
         {

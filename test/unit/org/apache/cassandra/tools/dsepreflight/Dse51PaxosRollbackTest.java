@@ -274,6 +274,36 @@ public class Dse51PaxosRollbackTest
         return builder.build();
     }
 
+    /** A commit of a partition of the table {@code table}, as Paxos v1 saves it, at {@code version}. */
+    private static PartitionUpdate commit(TableMetadata paxos, int id, UUID table, UUID ballot, int version)
+    {
+        PartitionUpdate.SimpleBuilder builder = PartitionUpdate.simpleBuilder(paxos, ByteBufferUtil.bytes(id))
+                                                               .timestamp((ballot.timestamp() - UUID_EPOCH_OFFSET) / 10)
+                                                               .ttl(TTL);
+        builder.row(ByteBufferUtil.bytes(table))
+               .add("most_recent_commit", emptyUpdate(id))
+               .add("most_recent_commit_at", ByteBufferUtil.bytes(ballot))
+               .add("most_recent_commit_version", version);
+        return builder.build();
+    }
+
+    /** Adds a keyspace of the replication given, with a table {@code t} of the id given, to the schema of the node. */
+    private static void addKeyspace(Dse51NodeFixture node, String keyspace, Map<String, String> replication, UUID table)
+    throws IOException
+    {
+        List<String> keyspaceKey = List.of("keyspace_name");
+        node.writeRows("system_schema", "keyspaces", keyspaceKey, List.of(),
+                       DseNodeFixture.row(keyspace).with("durable_writes", true).with("replication", replication));
+        node.writeRows("system_schema", "tables", keyspaceKey, List.of("table_name"),
+                       DseNodeFixture.row(keyspace, "t").with("id", table).with("flags", Set.of("compound")));
+        node.writeRows("system_schema", "columns", keyspaceKey, List.of("table_name", "column_name"),
+                       DseNodeFixture.row(keyspace, "t", "id").with("clustering_order", "none")
+                                     .with("column_name_bytes", ByteBufferUtil.bytes("id"))
+                                     .with("kind", "partition_key")
+                                     .with("position", 0)
+                                     .with("type", "int"));
+    }
+
     /**
      * An update of {@code test_ks.lwt} with no row, serialized at {@link MessagingService#VERSION_40}, whose layout is
      * the 3.0 one DSE 5.1 writes at 10 and 11 ({@link DseCompat#storedDecodingVersion}).
@@ -557,21 +587,7 @@ public class Dse51PaxosRollbackTest
     {
         Dse51NodeFixture node = node();
         UUID everywhere = UUID.fromString("ffffffff-d9c8-11f1-9d05-ff904c15f3ab");
-        List<String> keyspaceKey = List.of("keyspace_name");
-        node.writeRows("system_schema", "keyspaces", keyspaceKey, List.of(),
-                       DseNodeFixture.row("everywhere")
-                                     .with("durable_writes", true)
-                                     .with("replication", Map.of("class",
-                                                                 "org.apache.cassandra.locator.EverywhereStrategy")));
-        node.writeRows("system_schema", "tables", keyspaceKey, List.of("table_name"),
-                       DseNodeFixture.row("everywhere", "t").with("id", everywhere)
-                                     .with("flags", Set.of("compound")));
-        node.writeRows("system_schema", "columns", keyspaceKey, List.of("table_name", "column_name"),
-                       DseNodeFixture.row("everywhere", "t", "id").with("clustering_order", "none")
-                                     .with("column_name_bytes", ByteBufferUtil.bytes("id"))
-                                     .with("kind", "partition_key")
-                                     .with("position", 0)
-                                     .with("type", "int"));
+        addKeyspace(node, "everywhere", Map.of("class", "org.apache.cassandra.locator.EverywhereStrategy"), everywhere);
         TableMetadata hcd = paxosMetadata(true);
         PartitionUpdate.SimpleBuilder builder = PartitionUpdate.simpleBuilder(hcd, ByteBufferUtil.bytes(7))
                                                                .timestamp(FBUtilities.timestampMicros()).ttl(TTL);
@@ -590,6 +606,83 @@ public class Dse51PaxosRollbackTest
             assertThat(r.reason).startsWith("keyspace everywhere: EverywhereStrategy (3 nodes in the system tables " +
                                             "of the snapshot, 3 in data center Cassandra)");
         });
+    }
+
+    /**
+     * The commits of the data directory that the snapshot's big sstables lack, or hold at an earlier ballot, are listed
+     * with the product that wrote them; the replication factors are counted against the nodes of the snapshot's
+     * system.local and system.peers: 2 is read once DSE 5.1 runs on the node, 5 on 3 nodes cannot be read.
+     */
+    @Test
+    public void listsTheCommitsTheRestoreDropsAndCountsTheSnapshotsNodes() throws IOException
+    {
+        Dse51NodeFixture node = node();
+        UUID two = UUID.fromString("22222222-d9c8-11f1-9d05-ff904c15f3ab");
+        UUID five = UUID.fromString("55555555-d9c8-11f1-9d05-ff904c15f3ab");
+        String simple = "org.apache.cassandra.locator.SimpleStrategy";
+        addKeyspace(node, "two", Map.of("class", simple, "replication_factor", "2"), two);
+        addKeyspace(node, "five", Map.of("class", simple, "replication_factor", "5"), five);
+        TableMetadata dse = paxosMetadata(false);
+        TableMetadata hcd = paxosMetadata(true);
+        writeSSTable(paxosSnapshot(node), dse,
+                     List.of(commit(dse, 20, LWT, timeUuid(base), MessagingService.VERSION_3014),
+                             commit(dse, 22, LWT, timeUuid(base + 20), MessagingService.VERSION_3014)));
+        writeSSTable(paxosDirectory(node), hcd,
+                     List.of(commit(hcd, 20, LWT, timeUuid(base + 10), MessagingService.VERSION_40),
+                             commit(hcd, 21, LWT, timeUuid(base + 10), MessagingService.VERSION_40),
+                             commit(hcd, 22, LWT, timeUuid(base + 20), MessagingService.VERSION_40),
+                             commit(hcd, 30, two, timeUuid(base + 10), MessagingService.VERSION_40),
+                             commit(hcd, 31, five, timeUuid(base + 10), MessagingService.VERSION_40)));
+        // a commit DSE 5.1 left in the data directory before the upgrade, after the snapshot
+        writeSSTable(paxosDirectory(node), dse, List.of(commit(dse, 23, LWT, timeUuid(base + 10),
+                                                               MessagingService.VERSION_3014)));
+
+        Path cql = temporaryFolder.getRoot().toPath().resolve("reads.cql");
+        Run run = run(node, "--cql", cql.toString());
+        assertThat(run.exitCode).as("%s%s", run.out, run.err).isEqualTo(DsePreflight.EXIT_BLOCKED);
+        assertThat(run.report.problems).isEmpty();
+        // 22: the snapshot holds the same commit
+        assertThat(run.report.partitions).extracting(p -> p.keyspace + ' ' + p.rowKey)
+                                         .containsExactlyInAnyOrder("five " + hex(31), "test_ks " + hex(20),
+                                                                    "test_ks " + hex(21), "test_ks " + hex(23),
+                                                                    "two " + hex(30));
+        assertThat(run.open(ByteBufferUtil.bytes(20)).commitNotInSnapshot).isTrue();
+        assertThat(run.open(ByteBufferUtil.bytes(20)).writtenBy).isEqualTo("HCD 2.0");
+        assertThat(run.open(ByteBufferUtil.bytes(23)).writtenBy).isEqualTo("DSE 5.1");
+        assertThat(run.open(ByteBufferUtil.bytes(21)).source).isEqualTo("data directory");
+
+        PaxosRollbackReport.Read rf2 = read(run, "two");
+        assertThat(rf2.action).isEqualTo(PaxosRollbackReport.Action.AFTER_START);
+        assertThat(rf2.reason).startsWith("keyspace two: SimpleStrategy, replication factor 2; ");
+        PaxosRollbackReport.Read rf5 = read(run, "five");
+        assertThat(rf5.action).isEqualTo(PaxosRollbackReport.Action.MANUAL);
+        assertThat(rf5.reason).startsWith("keyspace five: SimpleStrategy, replication factor 5 (3 nodes in the system " +
+                                          "tables of the snapshot); ")
+                              .endsWith("5 on 3 replicas: QUORUM needs 3, and 2 are up without this node");
+        assertThat(new String(Files.readAllBytes(PaxosRollback.afterStartFile(cql)), StandardCharsets.UTF_8))
+        .contains("CONSISTENCY SERIAL;\nSELECT id FROM two.t WHERE id = 30 LIMIT 1;\n");
+        assertThat(new String(Files.readAllBytes(cql), StandardCharsets.UTF_8))
+        .contains("CONSISTENCY SERIAL;\n" +
+                  "SELECT id FROM test_ks.lwt WHERE id = 20 LIMIT 1;\n" +
+                  "SELECT id FROM test_ks.lwt WHERE id = 21 LIMIT 1;\n" +
+                  "SELECT id FROM test_ks.lwt WHERE id = 23 LIMIT 1;\n")
+        .doesNotContain("two.t", "five.t");
+    }
+
+    private static String hex(int id)
+    {
+        return ByteBufferUtil.bytesToHex(ByteBufferUtil.bytes(id));
+    }
+
+    /** The one read of the one partition of a keyspace. */
+    private static PaxosRollbackReport.Read read(Run run, String keyspace)
+    {
+        PaxosRollbackReport.Partition partition = run.report.partitions.stream()
+                                                                       .filter(p -> keyspace.equals(p.keyspace))
+                                                                       .findFirst()
+                                                                       .orElseThrow(AssertionError::new);
+        assertThat(partition.reads).hasSize(1);
+        return partition.reads.get(0);
     }
 
     /** After a complete restore of system, every system sstable is the snapshot's: the run is refused. */

@@ -265,7 +265,8 @@ public final class PaxosRollbackReport
         public String sstable;
         /**
          * by {@code proposal_version} ({@code most_recent_commit_version} for {@link #commitNotInSnapshot}):
-         * {@code DSE} (256 and up), {@code HCD 2.0} (12 to 255), or {@code unknown}
+         * {@code DSE} (256 and up; {@code DSE 5.1} at 10 and 11 for a node going back to DSE 5.1), {@code HCD 2.0}
+         * (12 to 255), or {@code unknown}
          */
         @JsonProperty("written_by")
         public String writtenBy;

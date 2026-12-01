@@ -78,11 +78,11 @@ import org.apache.cassandra.utils.TimeUUID;
  * trie sstables are opened in place, DSE 5.1 big ones ({@link Options#dse51}) from scratch copies, and the data centers
  * of DSE 5.1 come from the snapshot.
  * <p>
- * Paxos counts the replicas that exist, so a replication factor above the nodes of the nodes files counts as those
- * nodes. Where no quorum can be formed without this node (2 replicas) the read runs through this node once DSE runs on
- * it, before another replica is rolled back. A serial read commits a proposal it replays and reads the data at
- * {@code QUORUM} ({@code LOCAL_QUORUM}) of the schema's factor, so no read is listed where that quorum is above the
- * replicas the read can reach.
+ * Paxos counts the replicas that exist, so a replication factor above the nodes of the nodes files (the system tables
+ * of the snapshot for DSE 5.1) counts as those nodes. Where no quorum can be formed without this node (2 replicas) the
+ * read runs through this node once DSE runs on it, before another replica is rolled back. A serial read commits a
+ * proposal it replays and reads the data at {@code QUORUM} ({@code LOCAL_QUORUM}) of the schema's factor, so no read
+ * is listed where that quorum is above the replicas the read can reach.
  */
 final class PaxosRollback
 {
@@ -840,7 +840,7 @@ final class PaxosRollback
                                                                    descriptor.baseFile().name(), options.dse51);
                     if (listed == null && !source.snapshot)
                         listed = commitNotInSnapshot(row, snapshotCommits.get(key), source.label,
-                                                     descriptor.baseFile().name());
+                                                     descriptor.baseFile().name(), options.dse51);
                     if (listed == null)
                         return;
                     sstable.rowsListed++;
@@ -886,7 +886,7 @@ final class PaxosRollback
     @Nullable
     private static PaxosRollbackReport.ListedRow commitNotInSnapshot(UntypedResultSet.Row row,
                                                                      @Nullable TimeUUID snapshotCommit, String source,
-                                                                     String sstable)
+                                                                     String sstable, boolean dse51)
     {
         if (!row.has("most_recent_commit_at"))
             return null;
@@ -903,15 +903,21 @@ final class PaxosRollback
         lost.mostRecentCommitAt = commit.toString();
         lost.commitNotInSnapshot = true;
         lost.version = row.has("most_recent_commit_version") ? row.getInt("most_recent_commit_version") : null;
-        lost.writtenBy = writtenBy(lost.version);
+        lost.writtenBy = writtenBy(lost.version, dse51);
         if (!timeUuid)
             lost.note = "the commit's ballot is not a time UUID, so it cannot be compared with the snapshot's";
         return lost;
     }
 
-    /** Which product wrote a row of {@code system.paxos}, by its {@code proposal_version} or commit version. */
-    private static String writtenBy(@Nullable Integer version)
+    /**
+     * Which product wrote a row of {@code system.paxos}, by its {@code proposal_version} or commit version: DSE 5.1 at
+     * 10 or 11 for a node going back to it ({@code dse51}).
+     */
+    private static String writtenBy(@Nullable Integer version, boolean dse51)
     {
+        if (dse51)
+            return version == null || decodingVersion(version, true) < 0 ? "unknown"
+                   : version < MessagingService.VERSION_40 ? DSE_51 : HCD;
         return version == null || version < MessagingService.VERSION_40 ? "unknown"
                : version >= DseCompat.DSE_60_VERSION ? DSE : HCD;
     }
@@ -954,9 +960,7 @@ final class PaxosRollback
         Integer proposalVersion = row.has("proposal_version") ? row.getInt("proposal_version") : null;
         open.version = proposalVersion;
         int decodingVersion = proposalVersion == null ? -1 : decodingVersion(proposalVersion, dse51);
-        open.writtenBy = dse51 ? (decodingVersion < 0 ? "unknown"
-                                  : proposalVersion < MessagingService.VERSION_40 ? DSE_51 : HCD)
-                         : writtenBy(proposalVersion);
+        open.writtenBy = writtenBy(proposalVersion, dse51);
         ByteBuffer update = row.has("proposal") ? row.getBytes("proposal") : null;
         if (update == null || !update.hasRemaining() || proposalVersion == null)
         {
@@ -1169,7 +1173,7 @@ final class PaxosRollback
                         if (nodes < factor)
                         {
                             replicas = nodes;
-                            description += " (" + count(nodes, "node", "nodes") + " in the nodes files)";
+                            description += " (" + count(nodes, "node", "nodes") + " in " + nodesSource + ')';
                         }
                     }
                     if (singleDataCenter)
@@ -1204,7 +1208,7 @@ final class PaxosRollback
                             }
                         }
                         if (!fewer.isEmpty())
-                            description += " (" + String.join(", ", fewer) + " in the nodes files)";
+                            description += " (" + String.join(", ", fewer) + " in " + nodesSource + ')';
                     }
                     int total = 0;
                     int totalFactor = 0;

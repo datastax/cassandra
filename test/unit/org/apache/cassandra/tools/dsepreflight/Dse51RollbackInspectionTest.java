@@ -506,6 +506,14 @@ public class Dse51RollbackInspectionTest
     public void checksTheSnapshotOfTheSystemTables() throws IOException
     {
         Dse51NodeFixture node = node();
+        // a snapshot of another table of system is a candidate too, as for the Paxos rollback mode
+        String paxosOnly = "pre-hcd-20261109T100000Z";
+        Path paxosSnapshot = Files.createDirectories(node.data.resolve("system")
+                                                              .resolve("paxos-b7b7f0c2fd0a34108c053ef614bb7c2d")
+                                                              .resolve("snapshots").resolve(paxosOnly));
+        assertThat(assertBlocked(node, "SNAPSHOT_AMBIGUOUS").messages("SNAPSHOT_AMBIGUOUS"))
+        .isEqualTo("several pre-hcd-* snapshots: " + TAG + ", " + paxosOnly);
+        Files.delete(paxosSnapshot);
         String later = "pre-hcd-20261108T100000Z";
         for (String keyspace : List.of("system", "system_schema"))
             Dse51PaxosRollbackTest.snapshotKeyspace(node.data.resolve(keyspace), later);
