@@ -124,8 +124,11 @@ nothing changes at runtime: `BatchlogManager` changes only the text of an ERROR 
 
 ## P23 — preflight tool, schema inspection (#2760)
 
+**Rebuilt:** after the P06 review: one javadoc adapted, and a new commit that makes the finding
+`UNLOADABLE_CLASS` on indexes use the node's own test and say that an upgraded node refuses to start with them.
+
 **Tier:** 2 — schema and access-control checks inside the offline tool; the shared production classes it touches get
-javadoc, one visibility widening and one new pure accessor.
+javadoc, two visibility widenings and one new pure accessor.
 
 **Size and shape:** production: 1 new file `SchemaInspector` (about 1,980 lines); tool files changed about 600 lines
 (`NodeInspector` +426, `DseTableReader` +133, `DsePreflight`, `NodeReport`); 4 shared production files about 35 lines.
@@ -134,7 +137,8 @@ Tests: `DsePreflightTest` +3,200, `DseNodeFixture` +64, `DsePreflightToolTest` +
 `DseTableReader.metadataFromHeaders`) cannot.
 
 **Gating:** only when the tool runs. For a cluster that never had DSE: `SchemaKeyspace.createTableParamsFromRow`
-becomes `public` (no behaviour change); `Dse6NonCoreTraces.nonCoreKeyspaceFeature` is a new read-only accessor of the
+becomes `public` (no behaviour change); `Dse6NonCoreTraces.indexClassLoad` and its enum `IndexClassLoad` become
+`public`; `Dse6NonCoreTraces.nonCoreKeyspaceFeature` is a new read-only accessor of the
 existing `NON_CORE_KEYSPACES` map; `CassandraAuthorizer` and `DseViewHiddenColumns` are javadoc only. Nothing changes at
 runtime.
 
@@ -149,6 +153,10 @@ runtime.
   at runtime (they are the same static methods, so only the inputs differ)?
 * `SchemaInspector` vector checks (`VECTOR_COLUMN`, `checkVectorColumns`) and TDE checks (`TDE_TABLE`) — blocking
   findings; confirm the conditions match the server refusals of earlier patches.
+* `SchemaInspector` index classes (`UNLOADABLE_CLASS`): each custom index class, aliases expanded and DSE Search
+  apart, goes through `Dse6NonCoreTraces.indexClassLoad`, the test of the node's startup check (P17), so the tool and
+  the node agree on which classes are unusable. The tool reports a class that is not found whatever
+  `cassandra.index.unknown_custom_class.ignore` says, where the node then loads a `NoopIndex`: stricter, not looser.
 * `DseTableReader.metadataFromHeaders` — the table is described by the union of the serialization headers (first type
   met for a name). Can two DSE sstables of one system table carry different types for one column, and does "first met"
   then decode wrongly?
@@ -162,6 +170,8 @@ runtime.
   HCD-601, added the keyspace and table names for the compression warning). Invariant: the method was private to the
   schema load; making it public lets other callers build `TableParams` from rows that did not come through
   `SchemaKeyspace`, which can throw `ConfigurationException` on unknown classes (documented).
+* `src/java/org/apache/cassandra/service/Dse6NonCoreTraces.java` — `indexClassLoad` and `IndexClassLoad` made `public`
+  for the tool, no other change — History: added by this series (P17).
 * `src/java/org/apache/cassandra/service/Dse6NonCoreTraces.java` — new `nonCoreKeyspaceFeature(String)` — History: the
   map was added by this series (patch "refusal of non-core DSE features", P17).
 * `src/java/org/apache/cassandra/auth/CassandraAuthorizer.java` — javadoc of `dseLoneWriteGrantName`,
@@ -202,13 +212,6 @@ runtime.
   throws. `SchemaKeyspace.createColumnFromRow` does the same, so the server shares the exposure; `Locale.ROOT` would
   avoid it in the tool. `checkTableParams` also lowers the compression class in the default locale before matching
   "encrypt" (no `i`, so it matches).
-* Rule R2: the `UNLOADABLE_CLASS` finding on indexes still says that "an upgraded node would load them as indexes that
-  do nothing", which is no longer true since the P06 review: an upgraded node refuses them unless the ignore property is
-  set (P06), and the startup check of P17 refuses them first. Its test of the class (found and assignable to `Index`) is
-  also narrower than P17's `Dse6NonCoreTraces.indexClassLoad` (a concrete, public class with the index constructor), so
-  an abstract index class passes the tool and is refused at the start. Should the two apply the same test, and the text
-  follow the new behaviour? (Read on the patch as it stood before its rebuild; the text is unchanged in the rebuilt
-  branch.)
 
 ## P24 — preflight tool, cluster aggregate (#2761)
 

@@ -138,8 +138,8 @@ rebuilt from the new `HOST_ID_REGEX` constant (same expression).
 * Are compressed or encrypted DSE hints files ruled out by the preflight tool, since the converter only keeps them in
   place with a WARN?
 * Rule R3 (arguable): `DseHintsConverter` rewrites DSE's hints files in this software's format and deletes the DSE
-  files, which a node rolled back to DSE does not read, so the hints not yet delivered are lost on a rollback. Could
-  the dispatcher read DSE's files in place until the flag drop, and convert them only then?
+  files, which, the patch states, a node rolled back to DSE does not read, so the hints not yet delivered are lost on a
+  rollback. Could the dispatcher read DSE's files in place until the flag drop, and convert them only then?
 
 ## P19 — batchlog and Paxos state stored by DSE (#2753)
 

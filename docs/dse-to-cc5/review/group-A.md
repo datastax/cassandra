@@ -141,6 +141,8 @@ only always-on edits are that indirection and an extra `DseCompat.enabled()` ter
 
 ## P15 — operational guards and the schema freeze (#2755)
 
+**Rebuilt:** after the P06 review: two test commits added for P06's fill, the production code unchanged.
+
 **Tier:** 1 — adds checks to existing lifecycle and topology entry points that run on every cluster: startup join,
 shadow rounds, removenode, assassinate, repair, sstable rewrites and import. It also adds a schema-freeze test to
 every DDL in `AlterSchemaStatement.execute` (the refusing wrapper applies only in `DSE_6` without `allow_ddl`) and a
@@ -150,12 +152,12 @@ refusal inside the repair `PrepareMessage` serializer.
 files (~2710 added), including `Dse6UpgradeGuardsTest` (~1130), three in-JVM classes and an in-JVM test added to P06's
 `Dse6ResourceIndexFillTest` (~240). No fixtures. Four commits: the guards, a follow-up on lost nodes, and two test
 commits added with P06's review fixes (DSE's `grantables` column kept at the first start outside the mode; the in-JVM
-sequence of an upgrade before the fill). The production code is the same as before those fixes, except a javadoc of
-`CassandraAuthorizer.grant` (a creator's permissions are written in the mode only with `allow_ddl`). Javadoc-only
-production edits can be skimmed: `CassandraAuthorizer`, `DatabaseDescriptor`, `InternodeCompatibilityMode`,
-`DseCompatRefusals`, `DsePeers` (except `presumedSnapshot`), `DseSystemKeyspaces`, `MigrationCoordinator`, the
-`DefaultSchemaUpdateHandler` log texts, `DseViewHiddenColumnCatalog` and `CassandraRelevantProperties` (except the new
-key).
+sequence of an upgrade before the fill). The production code is the same as before those fixes. Its one javadoc edit of
+`CassandraAuthorizer.grant` (a creator's permissions are written in the mode only with `allow_ddl`) now applies to P06's
+rewritten javadoc. Javadoc-only production edits can be skimmed: `CassandraAuthorizer`, `DatabaseDescriptor`,
+`InternodeCompatibilityMode`, `DseCompatRefusals`, `DsePeers` (except `presumedSnapshot`), `DseSystemKeyspaces`,
+`MigrationCoordinator`, the `DefaultSchemaUpdateHandler` log texts, `DseViewHiddenColumnCatalog` and
+`CassandraRelevantProperties` (except the new key).
 
 **Gating:** the upgrade counts as in progress while `DseUpgradeGuards.upgradeInProgress()` is true: in `DSE_6` mode, or
 while `pre40Peers()` is not empty. `pre40Peers()` lists any entry of `MessagingService.versions` whose value maps below
