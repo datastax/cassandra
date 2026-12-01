@@ -58,8 +58,19 @@ public interface SearchableIndex extends Closeable
 
     long maxSSTableRowId();
 
+    /**
+     * The smallest term in this index, in the order of the indexed column's type. For a column with a reversed type
+     * (a {@code DESC} clustering column) that is the reversed order, so {@code minTerm()} is numerically the
+     * <em>largest</em> value and {@code maxTerm()} the smallest. Segment min/max terms are stored in the same order.
+     * <p>
+     * Anything that compares these terms must use the column's own type (see {@code TypeUtil.compare}) and must not
+     * unwrap it. Nothing prunes sstables by term range at the moment (removed in CNDB-10629); if that is reintroduced,
+     * this convention must be kept consistent between writing, combining and reading. See
+     * {@code ClusteringKeyIndexTest#reversedBigintClusteringTermRange}.
+     */
     ByteBuffer minTerm();
 
+    /** @see #minTerm() */
     ByteBuffer maxTerm();
 
     DecoratedKey minKey();
