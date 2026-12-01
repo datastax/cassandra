@@ -16,12 +16,18 @@
 
 package org.apache.cassandra.tools.dsepreflight;
 
+import java.io.IOException;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import javax.annotation.Nullable;
 
 import org.junit.Test;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.config.ParameterizedClass;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.cql3.QueryProcessor;
 import org.apache.cassandra.db.ColumnFamilyStore;
@@ -29,6 +35,7 @@ import org.apache.cassandra.db.SystemKeyspace;
 import org.apache.cassandra.db.commitlog.CommitLog;
 import org.apache.cassandra.db.commitlog.CommitLogDescriptor;
 import org.apache.cassandra.db.compaction.CompactionManager;
+import org.apache.cassandra.io.compress.LZ4Compressor;
 import org.apache.cassandra.io.util.File;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -37,18 +44,37 @@ import static org.assertj.core.api.Assertions.assertThat;
  * The rule of the rollback check on the commit log ({@link Dse51RollbackInspection#countEntries}), on segments this
  * software writes: an entry per mutation but for those of the tables a refused start writes, and none once the tables
  * are flushed, the segments recycled and the commit log shut down, the steps of a drain, here in the storage mode
- * {@code NONE}.
+ * {@code NONE}. The rollback check does not refuse {@code commitlog_compression}, so the drain runs without
+ * compression and with it.
  */
 public class Dse51RollbackCommitLogTest extends CQLTester
 {
     /** The entries of every segment of the commit log directory, and the errors of their reads. */
     private static int entries(List<String> errors)
     {
+        return entries(errors, new HashSet<>());
+    }
+
+    /**
+     * As {@link #entries(List)}; the compressor of each segment that holds entries is added to {@code compressors}
+     * ({@code none} without one).
+     */
+    private static int entries(List<String> errors, Set<String> compressors)
+    {
         int entries = 0;
         File[] segments = DatabaseDescriptor.getCommitLogLocation().tryList(f -> CommitLogDescriptor.isValid(f.name()));
         assertThat(segments).isNotNull();
         for (File segment : segments)
-            entries += Dse51RollbackInspection.countEntries(segment, errors);
+        {
+            int segmentEntries = Dse51RollbackInspection.countEntries(segment, errors);
+            if (segmentEntries == 0)
+                continue;
+            entries += segmentEntries;
+            ParameterizedClass compression = CommitLogDescriptor.fromHeader(segment,
+                                                                            DatabaseDescriptor.getEncryptionContext())
+                                                                .compression;
+            compressors.add(compression == null ? "none" : compression.class_name);
+        }
         return entries;
     }
 
@@ -91,28 +117,61 @@ public class Dse51RollbackCommitLogTest extends CQLTester
     @Test
     public void aDrainLeavesNoMutationInTheCommitLog() throws Throwable
     {
-        createTable("CREATE TABLE %s (k int PRIMARY KEY, v int)");
-        CompactionManager.instance.disableAutoCompaction();
-        for (int i = 0; i < 10; i++)
-            execute("INSERT INTO %s (k, v) VALUES (?, ?)", i, i);
-        CommitLog.instance.sync(true);
-        List<String> errors = new ArrayList<>();
-        assertThat(entries(errors)).as("the entries before the drain").isGreaterThanOrEqualTo(10);
-        assertThat(errors).isEmpty();
+        aDrainLeavesNoMutation(null);
+    }
 
-        // what the drain does to the commit log: every table flushed, the segments recycled, the commit log shut down
-        for (ColumnFamilyStore cfs : ColumnFamilyStore.all())
-            cfs.forceBlockingFlush(ColumnFamilyStore.FlushReason.UNIT_TESTS);
-        CommitLog.instance.forceRecycleAllSegments();
-        CommitLog.instance.shutdownBlocking();
+    @Test
+    public void aDrainLeavesNoMutationInACompressedCommitLog() throws Throwable
+    {
+        aDrainLeavesNoMutation(new ParameterizedClass(LZ4Compressor.class.getName(), Map.of()));
+    }
+
+    /** The drain, with the commit log written with {@code compression}; the configured one is restored after it. */
+    private void aDrainLeavesNoMutation(@Nullable ParameterizedClass compression) throws Throwable
+    {
+        ParameterizedClass configured = DatabaseDescriptor.getCommitLogCompression();
+        restartCommitLog(compression);
         try
         {
-            assertThat(entries(errors)).as("the entries after the drain").isZero();
+            createTable("CREATE TABLE %s (k int PRIMARY KEY, v int)");
+            CompactionManager.instance.disableAutoCompaction();
+            for (int i = 0; i < 10; i++)
+                execute("INSERT INTO %s (k, v) VALUES (?, ?)", i, i);
+            CommitLog.instance.sync(true);
+            List<String> errors = new ArrayList<>();
+            Set<String> compressors = new HashSet<>();
+            assertThat(entries(errors, compressors)).as("the entries before the drain").isGreaterThanOrEqualTo(10);
             assertThat(errors).isEmpty();
+            assertThat(compressors).containsExactly(compression == null ? "none" : compression.class_name);
+
+            // what the drain does to the commit log: every table flushed, the segments recycled, the commit log shut
+            // down
+            for (ColumnFamilyStore cfs : ColumnFamilyStore.all())
+                cfs.forceBlockingFlush(ColumnFamilyStore.FlushReason.UNIT_TESTS);
+            CommitLog.instance.forceRecycleAllSegments();
+            CommitLog.instance.shutdownBlocking();
+            try
+            {
+                assertThat(entries(errors, compressors)).as("the entries after the drain").isZero();
+                assertThat(errors).isEmpty();
+            }
+            finally
+            {
+                CommitLog.instance.restartUnsafe();
+            }
         }
         finally
         {
-            CommitLog.instance.restartUnsafe();
+            restartCommitLog(configured);
         }
+    }
+
+    /** Restarts the commit log, its segments deleted, to write new ones with {@code compression}. */
+    private static void restartCommitLog(@Nullable ParameterizedClass compression) throws IOException
+    {
+        DatabaseDescriptor.setCommitLogCompression(compression);
+        // the disk access mode depends on the compression; a stale one leaves the restarted commit log without segments
+        DatabaseDescriptor.initializeCommitLogDiskAccessMode();
+        CommitLog.instance.resetUnsafe(true);
     }
 }
