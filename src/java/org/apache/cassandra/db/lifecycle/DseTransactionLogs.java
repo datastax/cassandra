@@ -38,7 +38,8 @@ import org.apache.cassandra.utils.TimeUUID;
  * it does not know, so the type is always {@code compaction}: the records alone say which files a start deletes. The
  * time of a remove record includes the stats file, as DSE requires. After the mode such a record is accepted only
  * while its time is still the latest of the sstable's files: leave the mode on a drained node. In {@code DSE_5_1} a
- * record names the sstable by its absolute path, as DSE 5.1 does ({@link #recordPath}).
+ * record names the sstable by its absolute path, as DSE 5.1 does ({@link #recordPath}); in every mode the files of such
+ * a record are found by the URI of that path ({@link #uriOfRecordPath}).
  */
 final class DseTransactionLogs
 {
@@ -103,6 +104,16 @@ final class DseTransactionLogs
             return uri;
         String path = PathUtils.getPath(uri).toString();
         return path.endsWith(String.valueOf(Component.SEPARATOR)) ? path.substring(0, path.length() - 1) : path;
+    }
+
+    /**
+     * Whether a record names its sstable by a path as DSE 5.1 and {@code DSE_5_1} write it ({@link #recordPath}):
+     * without the trailing component separator, with which the URIs of this software and the paths of Apache Cassandra
+     * end.
+     */
+    static boolean isDse51RecordPath(String path)
+    {
+        return path.isEmpty() || path.charAt(path.length() - 1) != Component.SEPARATOR;
     }
 
     /** The URI by which {@link LogRecord#getExistingFiles(java.util.Set)} finds the files of a record path. */

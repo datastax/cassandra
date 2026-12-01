@@ -337,22 +337,22 @@ public class DseTransactionLogsTest
     }
 
     /**
-     * Without {@code DSE_5_1} the records of the same log, which name absolute paths, are not matched to their files:
-     * the log is completed without the check of their update time, its files changed or not, as before this mode. A
-     * node leaves the mode drained, after a start in the mode has completed any log left by a crash.
+     * Without {@code DSE_5_1} the records of the same log, which name absolute paths, are still matched to their files:
+     * the log is completed, and refused when the input's files were restored after the records.
      */
     @Test
-    public void aLogDse51WroteIsCompletedUncheckedInTheOtherModes() throws IOException
+    public void aLogDse51WroteIsCheckedInTheOtherModes() throws IOException
     {
         for (StorageCompatibilityMode mode : StorageCompatibilityMode.values())
         {
             if (mode.isDse51())
                 continue;
-            for (int change : new int[]{ 0, OTHER_FILES_RESTORED })
-            {
-                List<ILoggingEvent> logged = startOnTheLogDse51Wrote(true, change, mode, true);
-                assertThat(logged).as("%s", mode).noneMatch(e -> e.getFormattedMessage().contains("updateTime"));
-            }
+            startOnTheLogDse51Wrote(true, 0, mode, true);
+            List<ILoggingEvent> logged = startOnTheLogDse51Wrote(true, OTHER_FILES_RESTORED, mode, false);
+            assertThat(logged).as("%s", mode)
+                              .anyMatch(e -> e.getLevel() == Level.ERROR &&
+                                             e.getFormattedMessage().contains("Unexpected files detected for sstable " +
+                                                                              "[me-1-big"));
         }
     }
 
@@ -389,15 +389,25 @@ public class DseTransactionLogsTest
     }
 
     /**
-     * After the flag drop, a committed compaction written in DSE_5_1 is completed without the check of its records,
-     * which name absolute paths (see {@link #aLogDse51WroteIsCompletedUncheckedInTheOtherModes}).
+     * After the flag drop, a committed compaction written in DSE_5_1 is completed: its remove record, which names an
+     * absolute path, is matched to its files and accepted through the legacy branch of {@link LogFile#verifyRecord}.
      */
     @Test
     public void aCommittedTransactionWrittenInDse51ModeIsCompletedAtTheNextStartAfterTheFlagDrop() throws IOException
     {
         StorageCompatibilityMode none = StorageCompatibilityMode.NONE;
         List<ILoggingEvent> logged = startOnACommittedMajorCompactionWrittenInDse51(none, 0, true);
-        assertThat(logged).noneMatch(e -> e.getLevel() == Level.WARN);
+        assertThat(logged).anyMatch(e -> e.getLevel() == Level.WARN &&
+                                         e.getFormattedMessage().contains("Found a legacy log record"));
+    }
+
+    @Test
+    public void filesRestoredAfterTheRecordStopTheStartAfterTheDse51FlagDrop() throws IOException
+    {
+        StorageCompatibilityMode none = StorageCompatibilityMode.NONE;
+        List<ILoggingEvent> logged = startOnACommittedMajorCompactionWrittenInDse51(none, OTHER_FILES_RESTORED, false);
+        assertThat(logged).anyMatch(e -> e.getLevel() == Level.ERROR &&
+                                         e.getFormattedMessage().contains("Unexpected files detected"));
     }
 
     /**
