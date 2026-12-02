@@ -133,6 +133,10 @@ eight flushes each). Fixtures can be skimmed (`--stat` only); the README is the 
   software writes, so its rows carry no hidden cell, which, as the patch states (`DseViewHiddenColumns` javadoc), DSE
   considers dead after a rollback (P20 and P26 store inbound and replayed view rows the same way). Could the writer keep
   the column and its cells as DSE stores them, instead of requiring the views to be rebuilt after a rollback?
+* Rule R8 (arguable): `sstableloader` still refuses a DSE view sstable (`DseViewHiddenColumns` javadoc: it builds its
+  table metadata without the view kind), while the start, and `nodetool import` and `nodetool refresh` outside the
+  upgrade (P15 refuses them during it), read it with the hidden-column rule. Should the loader accept it too, or the
+  difference be stated as intended?
 
 ## P20 — materialized view data exchanged with DSE 6 peers (#2756)
 

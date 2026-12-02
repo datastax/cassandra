@@ -53,6 +53,7 @@ never had DSE.
 ## P28 — the DSE_5_1 mode and the 5.1 peer identity (#2782)
 
 **Rebuilt:** after the P06 review: the rename `AuthConfig.validateAgainstDseSystemAuth` is applied; no other change.
+After the P15 review: the class comment of `Dse6StartupChecksTest` no longer names the lost-node silence.
 
 **Tier:** 2 — a new `DSE_5_1` value of `internode_compatibility_mode` whose effects are refused starts and refused
 settings; the shared DSE 6 code it refactors must keep its DSE 6 behaviour byte for byte.
@@ -375,6 +376,8 @@ for a cluster that never had DSE:
 
 **Rebuilt:** after the P06 review: javadocs of `CassandraAuthorizer` and `CompatStatus`, and the `compatstatus` help
 text, no longer mention the manual rebuild of the reverse index or the lone DSE grants; no change in behaviour.
+After the P15 review: the lost-node silence is gone with P15, so its DSE 5.1 texts and tests are gone too; the remedy
+of a removal refused without the mode names `DSE_5_1` too, and the bulk-load refusal names DSE 5.1 in the mode.
 
 **Tier:** 1 — it opens the pre-4.0 wire path (codec, connections, inbound framing) to `DSE_5_1`, changes how stored
 batches and Paxos rows at messaging versions 10 and 11 are decoded with `NONE` and in `DSE_5_1` (not in `DSE_6`),
@@ -384,10 +387,10 @@ adds a new refusal to `DSE_6` starts, and touches the hot inbound message path (
 (`DseCompat.enabled()` to `DseCompat.isDse6()` or the reverse) and text changes that make messages name "DSE 5.1"
 (`DseCompat.source()` / `textMode()`). The new logic sits in about ten files: `InboundMessageHandler`, `Message`,
 `DataLimits`, `ReadCommand`, `RowFilter`, `DsePeers`, `Dse51Compressors`, `AlterSchemaStatement`,
-`DefaultSchemaUpdateHandler`, `StartupChecks`, `DseCompat`. 31 test files (+3,250 lines: 5 new unit classes, 26
+`DefaultSchemaUpdateHandler`, `StartupChecks`, `DseCompat`. 32 test files (+3,300 lines: 5 new unit classes, 27
 modified). The comment-only edits in `HandshakeProtocol`, `InboundConnectionInitiator`, `OutboundConnection*`,
 `ForwardingInfo`, `FrameDecoder`, `LegacyFlag`, `ParamType`, `RequestCallbacks`, `PagingState`, `ColumnFilter`,
-`Mutation`, `CounterMutation`, `PrepareMessage` and the yaml files can be skimmed.
+`Mutation`, `CounterMutation`, `PrepareMessage`, `StreamDeserializingTask` and the yaml files can be skimmed.
 
 **Gating:** `DseCompat.enabled()` now means `DatabaseDescriptor.isDseCompatibilityMode()` (`DSE_6` or `DSE_5_1`).
 Before this patch it meant `DSE_6` only, so every pre-4.0 path, operational guard and schema freeze of the DSE 6 work
@@ -498,8 +501,9 @@ These changes reach nodes that are not in `DSE_5_1`:
   * `DsePaxosRowsTest`: the `NONE` identity assertion on `storedDecodingVersion` is changed for 10/11.
   * `DsePeersRecordTest`: "nothing records a peer in `DSE_5_1`" is replaced by recording assertions.
   * `CompatStatusTest`: "not tracked / not maintained" in `DSE_5_1` is replaced by counts.
-  * `V11SerializationAuditTest`, `Dse6StartupChecksTest`, `DseBatchlogReplayTest`: expected texts are parameterised
-    by mode.
+  * `V11SerializationAuditTest`, `DseBatchlogReplayTest`: expected texts are parameterised by mode.
+  * `Dse6UpgradeGuardsTest`, `Dse6LostDseNodeTest`: the expected remedy of a removal refused without the mode names
+    `DSE_5_1` too.
   * The others only add cases.
 * New tests:
   * Real DSE 5.1.51 captures (fixtures of P27): `Dse51RepairMessageTest` feeds captured repair messages through
@@ -508,7 +512,9 @@ These changes reach nodes that are not in `DSE_5_1`:
   * Hand-modified bytes made from captures: the `CLEANUP` type, type 9, the empty payload, the multi-frame split and
     the Thrift-flagged read in `Dse51RepairMessageTest`.
   * `Dse51PeersTest`, `Dse51UpgradeGuardsTest` and `Dse51SchemaExchangeTest` (`CQLTester`) drive gossip states and
-    versions set by the test.
+    versions set by the test. `Dse51UpgradeGuardsTest` asserts the bulk-load refusal in `DSE_5_1` and, with `NONE`
+    while a DSE 5.1 peer is recorded at 11, the refusal of the three removals and of a bulk load; with `NONE` those
+    texts name DSE 6, as every text of a node without the mode does.
   * In-JVM: `Dse51ModeSmokeTest`, `Dse51CompressorsStartupTest` and `Dse6GuardsTest` run only nodes of this
     software. No DSE 5.1 process takes part.
 * Not covered by any test in the patch: whether a real DSE 5.1 coordinator accepts `pre40FailureResponse` and stops
@@ -522,8 +528,8 @@ These changes reach nodes that are not in `DSE_5_1`:
   `inferMessageSizePre40` returning a size does not guarantee that the params are in the buffer.
 * Should a refused schema change from a peer drop the whole mutation batch, or only the offending tables, given the
   pull loop it creates?
-* The `DSE_6` refusal on DSE 5.1 files is an exception to "DSE_6 is unchanged". Is `Files.exists` (fail open on an
-  unreadable directory) the right choice here when `NONE` fails closed?
+* Rule R9 (arguable): the `DSE_6` refusal on DSE 5.1 files is an exception to "DSE_6 is unchanged". Is `Files.exists`
+  (fail open on an unreadable directory) the right choice here when `NONE` fails closed?
 
 ## P32 — handshake, gossip and TLS ports with DSE 5.1 nodes (#2786)
 
@@ -633,7 +639,8 @@ outside `DSE_5_1`.
 **Rebuilt:** after the P06 review: no no-op index in `DSE_5_1` (SASI and any other unknown class are refused as without
 the mode), the startup check refuses index classes this software cannot load in `DSE_5_1` too, the authorizer's DSE
 rules (`readByDse`) cover both modes, the scans for lone DSE 6 write grants are off in `DSE_5_1`, and a new commit
-records in `DSE_5_1` that the node owes the fill of the reverse permissions index.
+records in `DSE_5_1` that the node owes the fill of the reverse permissions index. After the P15 review: no change of
+its own.
 
 **Tier:** 1 — it adds startup refusals that read `system_schema` and `system.local`/`system.peers` before the schema
 is loaded and that run after the node has joined the ring. It changes the deserialization of a row filter (wire), the
@@ -799,8 +806,9 @@ before.
 **Suggested reviewer questions**
 * Should `verifyDse51GossipedWorkloads` run before `initServer` (on shadow-round state), so that the node never joins
   a ring it will leave?
-* Is the `DSE_5_1` local-replica fallback consistent with "fail closed" elsewhere in the series, and should it
-  require the explicit `dse_restrictions_local_check_only` flag, as `DSE_6` does?
+* Rule R9 (arguable): is the `DSE_5_1` local-replica fallback consistent with "fail closed" elsewhere in the series,
+  and should it require the explicit `dse_restrictions_local_check_only` flag, as `DSE_6` does? The node starts on what
+  its own replica shows when it could not read the cluster-wide table.
 * Can `refuseDse51TableRowsOfViews` in `fetchKeyspace` break `nodetool` or the driver's schema reads at runtime on a
   node that started cleanly?
 * Does the graph detection in `Dse6NonCoreTraces` (three keyspaces `<g>`, `<g>_system`, `<g>_pvt`) match how DSE 5.1
@@ -853,7 +861,10 @@ before.
 ## P34 — the writer of big `me` sstables and the `DSE_5_1` storage compatibility mode (#2788)
 
 **Rebuilt:** after the P06 review: its first commit also runs the in-JVM DSE 5.1 fill test of P33 in the `DSE_5_1`
-storage mode.
+storage mode. After the P15 review: the yaml comments and javadocs say the guards of the mode refuse every import,
+refresh and bulk load; the javadoc of `CassandraEntireSSTableStreamReader.dse51Refusal` says the streams that reach a
+node in the mode during the upgrade are those of the removal of a lost node; the commit message no longer leaves
+`sstableloader` open.
 
 **Tier:** 1 — it changes the sstable write path (version selection, Data/CompressionInfo/Filter/Statistics layouts,
 row encoding of LIVE deletion times), adds a storage compatibility mode, and changes one always-on behaviour: the
@@ -985,8 +996,8 @@ nothing writes those versions. For a cluster that never had DSE, these changes a
   covered only by that check.
 * The patch states it does not refuse times past 2038 in the `me` writer itself. CASSANDRA-14092 overflowed times
   read from DSE 5.1 sstables are written back as read on flush, compaction, scrub and streaming. Only `Upgrader`
-  refuses. As the commit says, `sstablescrub`/`sstablesplit`/`sstableloader` from an `oa` source into the mode are
-  left open.
+  refuses. As the commit says, `sstablescrub` and `sstablesplit` run with the node's configuration on an `oa` source
+  are left open; a bulk load (`sstableloader`) into a node in the mode is refused by the guards of the upgrade (P15).
 * `Dse51ColumnTypes.sstableTypeName` throws `IllegalStateException` while serializing a header. A flush or compaction
   of a table with a refused type fails there. Its disk/commit log consequences in a running node are not
   established. Start, DDL and schema-apply checks are meant to make this unreachable.
@@ -1051,8 +1062,16 @@ nothing writes those versions. For a cluster that never had DSE, these changes a
   rewrite the `me` sstables with `nodetool upgradesstables` after the flag drop. Could the node rewrite them itself
   after the flag drop (the existing `automatic_sstable_upgrade` setting, if it covers `me`, which is not established),
   rather than leave it as a manual step?
+* Rule R8 (arguable): the refusal of a deletion time past the 2038 cap applies to `sstableupgrade` (`Upgrader`) only;
+  `sstablescrub` and `sstablesplit`, run with the node's configuration, write `me` from the same input and are left
+  open, and so are flush, compaction, scrub and streaming in the node, where the commit states a refusal in the writer
+  would fail them. Should the offline tools refuse such a time too, or the commit's exception be stated for each of
+  them?
 
 ## P38 — the writer of hints files version 1 (#2806)
+
+**Rebuilt:** after the P15 review: the javadoc of `StorageCompatibilityMode.DSE_5_1` lists the bulk load among the
+operations the guards of the mode refuse; no other change.
 
 **Tier:** 1 — it changes the hints write path: the on-disk hints version, the messaging version of buffered hints, the
 refusal of hints before buffering, and the `StorageProxy` hint accounting at `ANY`.
