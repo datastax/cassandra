@@ -827,9 +827,8 @@ public enum CassandraRelevantProperties
     // When writing a memtable's vector graph at flush, use the parallel graph writer above. It is separate from the
     // setting above so that each can be turned off on its own. Defaults to false.
     SAI_ENCODE_AND_WRITE_VECTOR_GRAPH_IN_PARALLEL_FLUSH_ENABLED("cassandra.sai.vector.encode_and_write_graph_in_parallel.flush.enabled", "false"),
-    // The total number of threads the parallel graph writer may use at memtable flush, shared evenly by the flushes that
-    // can run at once (memtable_flush_writers per data directory), at least 1 each. Defaults to half the available
-    // processors.
+    // The number of threads in the pool that runs the parallel graph writes of all memtable flushes, at least 1. Defaults
+    // to half the available processors.
     SAI_ENCODE_AND_WRITE_VECTOR_GRAPH_IN_PARALLEL_FLUSH_NUM_THREADS("cassandra.sai.vector.encode_and_write_graph_in_parallel.flush.num_threads"),
     // Whether the parallel graph writer uses direct buffers at memtable flush. When not set, the value below
     // (use_direct_buffers) is used.
