@@ -101,7 +101,6 @@ public final class CreateIndexStatement extends AlterSchemaStatement
     public static final String KEYSPACE_DOES_NOT_MATCH_INDEX = "Keyspace name '%s' doesn't match index name '%s'";
     public static final String MUST_SPECIFY_INDEX_IMPLEMENTATION = "Must specify index implementation via USING";
     public static final String FIELD_INDEX_NOT_SAI = "Cannot create index on field %s: indexes on the fields of UDTs and tuples are only supported by storage-attached indexes (USING 'sai')";
-    public static final String FIELD_INDEX_ON_VECTOR = "Cannot create index on field %s: vector fields can't be indexed";
     public static final String FIELD_INDEX_ON_DURATION = "Cannot create index on field %s: secondary indexes are not supported on durations";
     public static final String FIELD_INDEX_ON_DURATION_CONTAINER = "Cannot create index on field %s: secondary indexes are not supported on values containing durations";
 
@@ -376,8 +375,8 @@ public final class CreateIndexStatement extends AlterSchemaStatement
         assert target.fieldPath != null;
         String name = target.column.toCQLString() + '.' + FieldPath.toCQLString(target.fieldNames);
 
-        String className = kind == IndexMetadata.Kind.CUSTOM ? IndexMetadata.expandAliases(attrs.customClass) : CassandraIndex.class.getName();
-        if (!StorageAttachedIndex.class.getName().equals(className))
+        // only the storage-attached indexes (and their subclasses) index fields
+        if (kind != IndexMetadata.Kind.CUSTOM || !isStorageAttachedIndex(IndexMetadata.expandAliases(attrs.customClass)))
             throw ire(FIELD_INDEX_NOT_SAI, name);
 
         if (table.isCompactTable())
@@ -395,9 +394,6 @@ public final class CreateIndexStatement extends AlterSchemaStatement
         FieldPath path = target.fieldPath;
         AbstractType<?> leafType = path.leafType(column.type).unwrap();
 
-        if (leafType.isVector())
-            throw ire(FIELD_INDEX_ON_VECTOR, name);
-
         if (leafType.referencesDuration())
         {
             if (leafType.isCollection() || leafType.isTuple() || leafType.isUDT())
@@ -410,11 +406,21 @@ public final class CreateIndexStatement extends AlterSchemaStatement
         if (target.type == Type.FULL && !leafType.isCollection())
             throw ire(FULL_ON_FROZEN_COLLECTIONS);
 
+        // the grammar has no keys() nor entries() on fields
         if (!leafType.isCollection() && target.type != Type.SIMPLE)
             throw ire(NON_COLLECTION_SIMPLE_INDEX, target.type, name);
+    }
 
-        if (target.type == Type.KEYS || target.type == Type.KEYS_AND_VALUES)
-            throw ire(CREATE_WITH_NON_MAP_TYPE, target.type, name);
+    private static boolean isStorageAttachedIndex(String className)
+    {
+        try
+        {
+            return StorageAttachedIndex.class.isAssignableFrom(FBUtilities.classForName(className, "Index"));
+        }
+        catch (ConfigurationException e)
+        {
+            return false;
+        }
     }
 
     private String generateIndexName(KeyspaceMetadata keyspace, List<IndexTarget> targets)

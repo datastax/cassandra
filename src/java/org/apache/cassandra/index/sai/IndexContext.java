@@ -1060,16 +1060,20 @@ public class IndexContext
 
     public boolean supports(Operator op)
     {
-        // IS NOT NULL on a field: an index on the field has a term when the field is set (null and unset values are
-        // not indexed, empty values only for the literal types, as RowFilter.FieldExpression#isSet), so the scan of
-        // all its terms serves it, whatever the order of the terms. The exception is a value whose term (the analyzed
-        // value, for an index with an analyzer) exceeds the maximum term size of the index: it is skipped at index
-        // time with a warning, so the rows with such a value are missing from the results, as from those of every
-        // other operator the index serves. Not when it indexes the values of a leaf collection (an empty collection
-        // is set but has no term) nor with an index_analyzer or query_analyzer (a value may have no token). Never on whole
-        // columns, for which IS NOT NULL is only a materialized view restriction.
+        // IS NOT NULL on a field selects the fields that have a value. An index on the field has a term for each
+        // value, so the scan of all its terms serves it, whatever the order of the terms, with two exceptions, as for
+        // every other operator the index serves: a value whose term exceeds the maximum term size of the index (skipped
+        // at index time with a warning), and an empty value of a type other than the strings (not indexed). The rows
+        // with such values are only found with ALLOW FILTERING. The restriction is not served by an index on the values
+        // of a leaf collection (an empty collection has no term) nor with an index_analyzer or query_analyzer (a value
+        // may have no token). Never on whole columns, for which IS NOT NULL is only a materialized view restriction.
         if (op == Operator.IS_NOT)
             return fieldPath != null && !unpacksLeafCollection && !hasCustomAnalyzer();
+
+        // An index with an analyzer on a field serves the : operator only: the other operators compare the values of
+        // the field, so that the result of a query doesn't depend on the indexes.
+        if (fieldPath != null && isAnalyzed)
+            return op == Operator.ANALYZER_MATCHES;
 
         if (op.isLike())
             return supportsLikeQueries();

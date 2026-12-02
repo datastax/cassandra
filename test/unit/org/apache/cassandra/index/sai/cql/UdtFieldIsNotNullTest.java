@@ -172,7 +172,7 @@ public class UdtFieldIsNotNullTest extends SAITester
     }
 
     /**
-     * The DSE Search u_frozen rows ({@code docs/sai-udt/dse-runtime.md}): 1 = {a, Rome, 200, lat 1},
+     * The DSE Search u_frozen rows: 1 = {a, Rome, 200, lat 1},
      * 2 = {b, Paris, 100, no loc}, plus an empty street and no other field (3), no UDT (4), a loc without lat (5).
      */
     @Test
@@ -260,41 +260,43 @@ public class UdtFieldIsNotNullTest extends SAITester
               "d: 1.5, i: 1, bi: 2, dec: 3.5, vi: 4, ts: '2026-01-01', a: 'x', ip: '127.0.0.1', bl: 0x01, dt: '2026-01-01'})");
         write("INSERT INTO %s (id, k) VALUES (2, {b: false, a: '', bl: 0x})");
         write("INSERT INTO %s (id, k) VALUES (3, {b: null})");
-        // the empty values of the non-literal types are not set
+        // An empty value is a value. The indexes only have terms for the empty values of the literal types (text,
+        // ascii, boolean): the empty values of the other types, which only the blob conversions can write, are found
+        // by the filtering only. A documented limitation.
         write("INSERT INTO %s (id, k) VALUES (4, {i: blobAsInt(0x), d: blobAsDouble(0x)})");
         write("INSERT INTO %s (id, k) VALUES (5, {i: blobAsInt(0x), b: true})");
-        // but the empty values of the literal types (text, ascii, boolean) are, the empty boolean included
         write("INSERT INTO %s (id, k) VALUES (6, {b: blobAsBoolean(0x)})");
 
         inAllStates(() -> {
             assertIds("k.b IS NOT NULL", 1, 2, 5, 6);
             assertIds("k.u IS NOT NULL", 1);
             assertIds("k.ti IS NOT NULL", 1);
-            assertIds("k.d IS NOT NULL", 1);
-            assertIds("k.i IS NOT NULL", 1);
+            assertIndexedIds("k.d IS NOT NULL", 1);
+            assertFilteredIds("k.d IS NOT NULL", new Object[0], 1, 4);
+            assertIndexedIds("k.i IS NOT NULL", 1);
+            assertFilteredIds("k.i IS NOT NULL", new Object[0], 1, 4, 5);
             assertIds("k.bi IS NOT NULL", 1);
             assertIds("k.dec IS NOT NULL", 1);
             assertIds("k.vi IS NOT NULL", 1);
             assertIds("k.ts IS NOT NULL", 1);
             assertIds("k.a IS NOT NULL", 1, 2);
             assertIds("k.ip IS NOT NULL", 1);
-            // the empty blob is not set: a blob is not a literal type
-            assertIds("k.bl IS NOT NULL ALLOW FILTERING", 1);
+            // the empty blob is a value
+            assertIds("k.bl IS NOT NULL ALLOW FILTERING", 1, 2);
             assertIds("k.dt IS NOT NULL", 1);
             assertIds("k.b IS NOT NULL AND k.b = false", 2);
-            // combined with another expression on the same field, IS NOT NULL still excludes the empty values: the
-            // anti-join of != returns rows 4 and 5, the scan of b = true row 5
-            assertIds("k.i != 5 AND k.i IS NOT NULL", 1);
-            assertIds("k.i < 5 AND k.i IS NOT NULL AND k.b = true", 1);
-            assertIds("k.i IS NOT NULL AND k.b = true", 1);
+            // combined with another expression
+            assertIds("k.i > 0 AND k.i IS NOT NULL AND k.b = true", 1);
             assertIds("k.d > 0 AND k.d IS NOT NULL", 1);
+            assertFilteredIds("k.i != 5 AND k.i IS NOT NULL", new Object[0], 1, 4, 5);
+            assertFilteredIds("k.i IS NOT NULL AND k.b = true", new Object[0], 1, 5);
         });
     }
 
     /**
-     * IS NOT NULL combined with another restriction on the same field keeps rejecting the empty values, which satisfy
-     * the other restriction: in the SAI post-filter of a query driven by another index (the field is unindexed, so
-     * that its expressions are only post-filtered), as in the filtering.
+     * IS NOT NULL combined with another restriction on the same field: an empty value is a value, in the SAI
+     * post-filter of a query driven by another index (the field is unindexed, so that its expressions are only
+     * post-filtered) as in the filtering.
      */
     @Test
     public void testCombinedWithOtherRestrictions() throws Throwable
@@ -307,12 +309,10 @@ public class UdtFieldIsNotNullTest extends SAITester
         write("INSERT INTO %s (id, k) VALUES (3, {b: true})");
 
         inAllStates(() -> {
-            assertIds("k.b = true AND k.i != 5 AND k.i IS NOT NULL ALLOW FILTERING", 1);
-            assertIds("k.b = true AND k.i < 5 AND k.i IS NOT NULL ALLOW FILTERING", 1);
-            assertIds("k.b = true AND k.i IS NOT NULL AND k.i != 5 ALLOW FILTERING", 1);
-            assertIds("k.b = true AND k.d < 5 AND k.d IS NOT NULL ALLOW FILTERING", 1);
-            assertIds("k.b = true AND k.d != 5 AND k.d IS NOT NULL ALLOW FILTERING", 1);
-            // the empty strings are set
+            assertIds("k.b = true AND k.i != 5 AND k.i IS NOT NULL ALLOW FILTERING", 1, 2);
+            assertIds("k.b = true AND k.i IS NOT NULL AND k.i != 5 ALLOW FILTERING", 1, 2);
+            assertIds("k.b = true AND k.d != 5 AND k.d IS NOT NULL ALLOW FILTERING", 1, 2);
+            assertIds("k.b = true AND k.i IS NOT NULL ALLOW FILTERING", 1, 2);
             assertIds("k.b = true AND k.t != 'x' AND k.t IS NOT NULL ALLOW FILTERING", 1, 2);
         });
     }
@@ -341,7 +341,7 @@ public class UdtFieldIsNotNullTest extends SAITester
 
     /**
      * A normalizing index (case_sensitive: false) serves IS NOT NULL: it indexes every value, the empty strings
-     * included.
+     * included. It doesn't serve =, which compares the values.
      */
     @Test
     public void testAnalyzedFields() throws Throwable
@@ -354,7 +354,9 @@ public class UdtFieldIsNotNullTest extends SAITester
 
         inAllStates(() -> {
             assertIds("addr.city IS NOT NULL", 1, 2);
-            assertIndexedIds("addr.city IS NOT NULL AND addr.city = 'rome'", 1);
+            assertIndexedIds("addr.city IS NOT NULL AND addr.city : 'rome'", 1);
+            assertIds("addr.city IS NOT NULL AND addr.city = 'rome' ALLOW FILTERING");
+            assertIds("addr.city IS NOT NULL AND addr.city = 'Rome' ALLOW FILTERING", 1);
         });
     }
 

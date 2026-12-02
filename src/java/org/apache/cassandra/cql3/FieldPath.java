@@ -22,7 +22,6 @@ import java.util.List;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.LongConsumer;
-import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -32,15 +31,21 @@ import com.google.common.collect.ImmutableList;
 
 import org.apache.cassandra.db.TypeSizes;
 import org.apache.cassandra.db.marshal.AbstractType;
+import org.apache.cassandra.db.marshal.ByteBufferAccessor;
+import org.apache.cassandra.db.marshal.CollectionType;
+import org.apache.cassandra.db.marshal.ListType;
 import org.apache.cassandra.db.marshal.MapType;
+import org.apache.cassandra.db.marshal.SetType;
 import org.apache.cassandra.db.marshal.TupleType;
 import org.apache.cassandra.db.marshal.UserType;
+import org.apache.cassandra.db.marshal.ValueAccessor;
 import org.apache.cassandra.db.rows.Cell;
 import org.apache.cassandra.db.rows.CellPath;
 import org.apache.cassandra.db.rows.ComplexColumnData;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.io.util.DataInputPlus;
 import org.apache.cassandra.io.util.DataOutputPlus;
+import org.apache.cassandra.serializers.CollectionSerializer;
 import org.apache.cassandra.serializers.MarshalException;
 import org.apache.cassandra.utils.ByteBufferUtil;
 
@@ -333,10 +338,37 @@ public final class FieldPath
      */
     public static void forEachElement(CollectionType<?> type, ByteBuffer value, Consumer<ByteBuffer> consumer)
     {
-        anyElement(type, value, element -> {
-            consumer.accept(element);
-            return false;
-        });
+        ValueAccessor<ByteBuffer> accessor = ByteBufferAccessor.instance;
+        int count = CollectionSerializer.readCollectionSize(value, accessor);
+        int offset = CollectionSerializer.sizeOfCollectionSize();
+        for (int i = 0; i < count; i++)
+        {
+            if (type.kind == CollectionType.Kind.MAP)
+                offset += CollectionSerializer.skipValue(value, accessor, offset);
+
+            ByteBuffer element = CollectionSerializer.readValue(value, accessor, offset);
+            offset += CollectionSerializer.sizeOfValue(element, accessor);
+            if (element != null)
+                consumer.accept(element);
+        }
+    }
+
+    /**
+     * @return the type of the elements of a list or a set, or of the values of a map
+     */
+    public static AbstractType<?> elementsType(CollectionType<?> type)
+    {
+        switch (type.kind)
+        {
+            case LIST:
+                return ((ListType<?>) type).getElementsType();
+            case SET:
+                return ((SetType<?>) type).getElementsType();
+            case MAP:
+                return ((MapType<?, ?>) type).getValuesType();
+            default:
+                throw new AssertionError("Unknown collection kind " + type.kind);
+        }
     }
 
     /**
