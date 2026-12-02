@@ -1733,20 +1733,41 @@ public class DatabaseDescriptor
      * Reads {@code internode_compatibility_mode} (the {@code cassandra.internode_compatibility_mode} property wins
      * over the yaml) and, for {@link InternodeCompatibilityMode#DSE_6}, checks (and for the sstable settings
      * forces) the settings DSE 6 needs to read, after a rollback, what this node writes:
-     * {@code storage_compatibility_mode: HCD_1}, the {@code bti} sstable format at trie version {@code bb}, numeric
-     * sstable generations, the default compression selector, {@code flush_compression} {@code fast} or {@code table}
-     * and {@code paxos_variant: v1}. Must run before the sstable formats are loaded, because the trie version is read
-     * once when {@code BtiFormat} initialises.
+     * {@code storage_compatibility_mode} {@code DSE_6_8} or {@code DSE_6_9} (which also selects the SAI on-disk
+     * version), the {@code bti} sstable format at trie version {@code bb}, numeric sstable generations, the default
+     * compression selector, {@code flush_compression} {@code fast} or {@code table} and {@code paxos_variant: v1}. Must
+     * run before the sstable formats are loaded, because the trie version is read once when {@code BtiFormat}
+     * initialises.
      * <p>
      * Tools and clients do not speak the internode protocol, so for them the mode stays {@code NONE}; they still
-     * inherit its on-disk half (trie version {@code bb}, numeric generations, the compressor checks), because what an
-     * offline tool such as {@code sstablescrub} writes during the upgrade must stay readable by DSE like what the node
-     * writes.
+     * inherit its on-disk half (trie version {@code bb}, numeric generations, the compressor checks, the SAI version
+     * of the configured storage mode, which a client that does not read {@code cassandra.yaml} lacks:
+     * {@link #getSaiStorageCompatibilityMode()}), because what an offline tool such as {@code sstablescrub} writes
+     * during the upgrade must stay readable by DSE like what the node writes.
+     * <p>
+     * A DSE 6 storage mode is refused without {@code DSE_6}, for the node and for tools alike: the two are set and
+     * dropped together.
      */
     @VisibleForTesting
     static void applyInternodeCompatibilityMode(Config conf)
     {
         InternodeCompatibilityMode mode = requestedInternodeCompatibilityMode(conf);
+
+        // a tool runs with the storage mode NONE, so its configuration is what is checked
+        StorageCompatibilityMode configuredStorageMode = isClientOrToolInitialized()
+                                                         ? (conf == null ? null : conf.storage_compatibility_mode)
+                                                         : storageCompatibilityMode;
+        if (configuredStorageMode != null && configuredStorageMode.isDse6() && !mode.isDse6())
+        {
+            String message = String.format("storage_compatibility_mode %s requires internode_compatibility_mode " +
+                                           "DSE_6, found %s: the two are set and dropped together; set " +
+                                           "internode_compatibility_mode: DSE_6 as well, or " +
+                                           "storage_compatibility_mode: HCD_1, in conf/cassandra.yaml (the system " +
+                                           "property cassandra.internode_compatibility_mode wins over it), then " +
+                                           "restart the node or run the tool again",
+                                           configuredStorageMode, mode);
+            throw new ConfigurationException(message, false);
+        }
 
         if (isClientOrToolInitialized())
         {
@@ -1759,9 +1780,16 @@ public class DatabaseDescriptor
 
         if (mode.isDse6())
         {
-            if (storageCompatibilityMode != StorageCompatibilityMode.HCD_1)
-                throw new ConfigurationException(String.format("internode_compatibility_mode DSE_6 requires storage_compatibility_mode HCD_1, found %s: " +
-                                                               "DSE 6 cannot read data written in a newer storage format", storageCompatibilityMode), false);
+            if (!storageCompatibilityMode.isDse6())
+            {
+                String message = String.format("internode_compatibility_mode DSE_6 requires " +
+                                               "storage_compatibility_mode DSE_6_8 or DSE_6_9, found %s: DSE 6 " +
+                                               "cannot read data written in a newer storage format; set " +
+                                               "storage_compatibility_mode: DSE_6_8 for a cluster upgraded from DSE " +
+                                               "6.8, or DSE_6_9 from DSE 6.9, in conf/cassandra.yaml",
+                                               storageCompatibilityMode);
+                throw new ConfigurationException(message, false);
+            }
             Config.PaxosVariant paxosVariant = conf == null ? Config.PaxosVariant.v1 : conf.paxos_variant;
             if (!isDse6PaxosVariant(paxosVariant))
                 throw new ConfigurationException(dse6PaxosVariantRefusal(paxosVariant), false);
@@ -5701,6 +5729,18 @@ public class DatabaseDescriptor
     public static void setStorageCompatibilityMode(StorageCompatibilityMode mode)
     {
         storageCompatibilityMode = mode;
+    }
+
+    /**
+     * The storage compatibility mode that selects the SAI on-disk version: the node's mode, or the configured one for
+     * tools and clients, which run with the storage mode {@code NONE} but must write SAI indexes as the node does (a
+     * client that does not read {@code cassandra.yaml} has none, and keeps {@code NONE}).
+     */
+    public static StorageCompatibilityMode getSaiStorageCompatibilityMode()
+    {
+        if (isClientOrToolInitialized() && conf != null && conf.storage_compatibility_mode != null)
+            return conf.storage_compatibility_mode;
+        return storageCompatibilityMode;
     }
 
     public static InternodeCompatibilityMode getInternodeCompatibilityMode()

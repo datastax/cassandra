@@ -43,7 +43,7 @@ public class Dse6TrieVersionInitialisedEarlyTest
 
             Config config = DatabaseDescriptor.loadConfig();
             config.internode_compatibility_mode = InternodeCompatibilityMode.DSE_6;
-            config.storage_compatibility_mode = StorageCompatibilityMode.HCD_1;
+            config.storage_compatibility_mode = StorageCompatibilityMode.DSE_6_8;
             config.paxos_variant = Config.PaxosVariant.v1;
             config.sstable.selected_format = "bti";
 

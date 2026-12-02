@@ -22,7 +22,8 @@ package org.apache.cassandra.config;
  * {@link #DSE_6} is a transitional mode for the in-place upgrade of a DataStax Enterprise 6.9 (or 6.8)
  * cluster. It keeps the node's on-disk output readable by DSE so that a node can be rolled back (trie
  * sstables of version {@link #DSE_6_TRIE_INDEX_FORMAT_VERSION} with numeric generations), and requires
- * {@code storage_compatibility_mode: HCD_1}, the {@code bti} sstable format and {@code paxos_variant: v1}.
+ * {@code storage_compatibility_mode} {@code DSE_6_8} or {@code DSE_6_9} (the one of the DSE release, which also
+ * selects the SAI on-disk version), the {@code bti} sstable format and {@code paxos_variant: v1}.
  * Offline tools and clients inherit the on-disk half only.
  * <p>
  * The mode is removed with a rolling restart once every node runs this software.

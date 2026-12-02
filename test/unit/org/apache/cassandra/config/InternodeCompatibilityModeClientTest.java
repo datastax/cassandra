@@ -24,6 +24,7 @@ import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import org.apache.cassandra.distributed.shared.WithProperties;
+import org.apache.cassandra.index.sai.disk.format.Version;
 import org.apache.cassandra.io.sstable.format.bti.BtiFormat;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE;
@@ -72,6 +73,8 @@ public class InternodeCompatibilityModeClientTest
             // the default of a client configuration is true
             assertThat(new Config().uuid_sstable_identifiers_enabled).isTrue();
             assertThat(DatabaseDescriptor.isUUIDSSTableIdentifiersEnabled()).isFalse();
+            // a client has no storage mode to take the SAI version from
+            assertThat(Version.current("ks")).isEqualTo(Version.Selector.DEFAULT_VERSION);
         }
     }
 }

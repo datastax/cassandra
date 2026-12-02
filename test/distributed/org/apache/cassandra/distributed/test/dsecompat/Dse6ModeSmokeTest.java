@@ -34,8 +34,6 @@ import org.apache.cassandra.distributed.api.ConsistencyLevel;
 import org.apache.cassandra.distributed.api.NodeToolResult;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.distributed.test.TestBaseImpl;
-import org.apache.cassandra.exceptions.StartupException;
-import org.apache.cassandra.service.Dse6SaiVersionPin;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL;
 import static org.apache.cassandra.config.CassandraRelevantProperties.SAI_CURRENT_VERSION;
@@ -44,7 +42,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * A node running with {@code internode_compatibility_mode: DSE_6} writes what a DSE 6 node can read: trie
- * sstables of version {@code bb} with numeric generations. A node without the flag keeps writing the current
+ * sstables of version {@code bb} with numeric generations, and SAI indexes in the version of the DSE release
+ * ({@code aa} with {@code storage_compatibility_mode: DSE_6_8}). A node without the flag keeps writing the current
  * version with uuid identifiers.
  * <p>
  * As on a real upgrade, the node enters the mode on a restart, on data it wrote before (first started without the
@@ -66,11 +65,9 @@ public class Dse6ModeSmokeTest extends TestBaseImpl
     }
 
     @Test
-    public void formerDseNodeWritesBbSstablesWithNumericGenerations() throws Throwable
+    public void formerDseNodeWritesWhatItsDseReleaseReads() throws Throwable
     {
-        // the SAI on-disk version must be pinned in DSE_6 mode; this node stores no DSE release, so the pin is taken as set,
-        // for the whole life of the cluster
-        try (WithProperties properties = new WithProperties().clear(TRIE_INDEX_FORMAT_VERSION).set(SAI_CURRENT_VERSION, "aa");
+        try (WithProperties properties = new WithProperties().clear(TRIE_INDEX_FORMAT_VERSION);
              Cluster cluster = Cluster.build(1)
                                       .withDynamicPortAllocation(true)
                                       .withConfig(c -> c.set("storage_compatibility_mode", "HCD_1")
@@ -84,68 +81,36 @@ public class Dse6ModeSmokeTest extends TestBaseImpl
             }
             cluster.get(1).shutdown().get();
             cluster.get(1).config().set("internode_compatibility_mode", "DSE_6")
+                                   .set("storage_compatibility_mode", "DSE_6_8")
                                    .set("uuid_sstable_identifiers_enabled", true); // forced off by the mode
             cluster.get(1).startup();
 
             List<String> dataFiles;
             try (WithProperties ddl = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL, true))
             {
-                dataFiles = writeAndFlush(cluster);
+                dataFiles = writeAndFlush(cluster, true);
             }
             // one sstable per data directory of the instance: trie version bb, numeric generations
-            assertThat(dataFiles).allMatch(f -> f.matches("bb-[0-9]+-bti-Data\\.db"), "trie version bb, numeric generation: " + dataFiles);
+            List<String> data = dataFiles.stream().filter(f -> f.endsWith("-Data.db")).collect(Collectors.toList());
+            assertThat(data).isNotEmpty();
+            assertThat(data).allMatch(f -> f.matches("bb-[0-9]+-bti-Data\\.db"),
+                                      "trie version bb, numeric generation: " + data);
+            // SAI components of version aa, which use the names of that version
+            List<String> sai = dataFiles.stream().filter(f -> f.contains("-SAI")).collect(Collectors.toList());
+            assertThat(sai).isNotEmpty();
+            assertThat(sai).allMatch(f -> f.matches("bb-[0-9]+-bti-SAI_[^+]+\\.db"), "SAI version aa: " + sai);
 
             NodeToolResult status = cluster.get(1).nodetoolResult("compatstatus");
             status.asserts().success();
             String out = status.getStdout();
             assertThat(out).contains("Internode compatibility mode : DSE_6");
-            assertThat(out).contains("Storage compatibility mode   : HCD_1");
+            assertThat(out).contains("Storage compatibility mode   : DSE_6_8");
             assertThat(out).contains("SSTable format written       : bti-bb");
 
             // announced once the written version is verified, with that version: once, at the start in the mode
             assertThat(cluster.get(1).logs().grep("Running in internode_compatibility_mode DSE_6: the node writes trie bb sstables " +
                                                   "with numeric generations and requires paxos_variant v1, until the flag is " +
                                                   "dropped").getResult()).hasSize(1);
-
-            assertSaiVersionPinned(cluster, out);
-        }
-    }
-
-    /** The SAI on-disk version pin of a node in DSE_6 mode: shown by compatstatus, logged, and enforced by the startup check. */
-    private static void assertSaiVersionPinned(Cluster cluster, String compatStatus)
-    {
-        assertThat(compatStatus).contains("SAI version pinned           : aa, set explicitly; the DSE release the cluster ran cannot be determined: " +
-                                          "no DSE 6 release (4.0.0.<build>) is stored for this node or its saved peers\n");
-        assertThat(cluster.get(1).logs().grep("DSE 6 compatibility mode: SAI on-disk version pinned to aa \\(cassandra.sai.latest.version\\), " +
-                                              "set explicitly").getResult()).hasSize(1);
-        // without the pin the same check refuses the start; it is run inside the instance, since a refused start of an
-        // in-JVM instance exits the test JVM
-        try (WithProperties unpinned = new WithProperties().clear(SAI_CURRENT_VERSION))
-        {
-            assertThat(cluster.get(1).callOnInstance(Dse6ModeSmokeTest::saiVersionPinRefusal))
-            .isEqualTo("internode_compatibility_mode DSE_6 refused: the SAI on-disk version is not pinned (cassandra.sai.latest.version " +
-                       "is not set, so this node writes version " + SAI_CURRENT_VERSION.getDefaultValue() + ") and the DSE release " +
-                       "the cluster ran cannot be determined (no DSE 6 release (4.0.0.<build>) is stored for this node or its saved " +
-                       "peers). Add -Dcassandra.sai.latest.version=aa " +
-                       "for DSE 6.8 or -Dcassandra.sai.latest.version=ca for DSE 6.9 to conf/jvm-server.options (or JVM_EXTRA_OPTS), " +
-                       "matching the DSE release of the cluster, and restart; a node rolled back to DSE must read the SAI index files " +
-                       "this node writes, and DSE ignores the index files of a version it does not know and rebuilds those indexes " +
-                       "at startup; -Dcassandra.internode_compatibility_mode.ignore_sai_version_pin=true starts the node despite " +
-                       "this check (with a warning), for a node that will not be rolled back to DSE");
-        }
-    }
-
-    /** The startup check of the SAI on-disk version pin, run inside an instance: its refusal, or null when it accepts the start. */
-    private static String saiVersionPinRefusal()
-    {
-        try
-        {
-            Dse6SaiVersionPin.verifyAtStartup();
-            return null;
-        }
-        catch (StartupException e)
-        {
-            return e.getMessage();
         }
     }
 
@@ -163,17 +128,29 @@ public class Dse6ModeSmokeTest extends TestBaseImpl
             List<String> lines = Arrays.stream(status.getStdout().split("\n")).map(String::trim).collect(Collectors.toList());
             assertThat(lines).anyMatch(l -> l.startsWith("Peers with a known version"));
 
-            List<String> dataFiles = writeAndFlush(cluster);
+            List<String> dataFiles = writeAndFlush(cluster, true);
             // the default trie version, cc, and uuid sstable identifiers (enabled by the in-JVM default configuration)
-            assertThat(dataFiles).allMatch(f -> f.matches("cc-[0-9a-z]{4}_[0-9a-z]{4}_[0-9a-z]{18}-bti-Data\\.db"),
-                                           "trie version cc, uuid identifier: " + dataFiles);
+            List<String> data = dataFiles.stream().filter(f -> f.endsWith("-Data.db")).collect(Collectors.toList());
+            assertThat(data).isNotEmpty();
+            assertThat(data).allMatch(f -> f.matches("cc-[0-9a-z]{4}_[0-9a-z]{4}_[0-9a-z]{18}-bti-Data\\.db"),
+                                      "trie version cc, uuid identifier: " + data);
+            // SAI components of the default version
+            String saiVersion = "-SAI+" + SAI_CURRENT_VERSION.getString() + "+";
+            List<String> sai = dataFiles.stream().filter(f -> f.contains("-SAI")).collect(Collectors.toList());
+            assertThat(sai).isNotEmpty();
+            assertThat(sai).allMatch(f -> f.contains(saiVersion), "SAI version " + saiVersion + ": " + sai);
         }
     }
 
-    /** Writes a few rows to a new table, flushes it and returns the names of the data files of the keyspace. */
-    private static List<String> writeAndFlush(Cluster cluster)
+    /**
+     * Writes a few rows to a new table, with an SAI index on request, flushes it and returns the names of the data
+     * files of the keyspace, with the SAI components when there is an index.
+     */
+    private static List<String> writeAndFlush(Cluster cluster, boolean saiIndex)
     {
         cluster.schemaChange(withKeyspace("CREATE TABLE %s.t (id int PRIMARY KEY, v text)"));
+        if (saiIndex)
+            cluster.schemaChange(withKeyspace("CREATE CUSTOM INDEX ON %s.t(v) USING 'StorageAttachedIndex'"));
         for (int i = 0; i < 10; i++)
             cluster.coordinator(1).execute(withKeyspace("INSERT INTO %s.t (id, v) VALUES (?, ?)"), ConsistencyLevel.ONE, i, "v" + i);
         cluster.get(1).flush(KEYSPACE);
@@ -188,7 +165,7 @@ public class Dse6ModeSmokeTest extends TestBaseImpl
                     continue;
                 for (File table : tables)
                     for (String f : table.list())
-                        if (f.endsWith("-Data.db"))
+                        if (f.endsWith("-Data.db") || (saiIndex && f.contains("-SAI")))
                             files.add(f);
             }
             return files;
