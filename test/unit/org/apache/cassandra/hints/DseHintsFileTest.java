@@ -139,7 +139,7 @@ public class DseHintsFileTest
         byte[] before = Files.readAllBytes(dseFile);
 
         assertThat(HintsDescriptor.isHintFileName(dseFile)).isFalse();
-        assertThat(HintsCatalog.dseHintsFiles(directory)).containsExactly(dseFile);
+        assertThat(DseHintsConverter.dseHintsFiles(directory)).containsExactly(dseFile);
 
         loadAndCollectWarnings(directory, mode, 0);
 
