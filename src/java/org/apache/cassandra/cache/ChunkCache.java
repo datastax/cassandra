@@ -28,7 +28,6 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicIntegerFieldUpdater;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantLock;
@@ -105,10 +104,11 @@ public class ChunkCache
     private static final int CHUNK_CACHE_REBUFFER_WAIT_TIMEOUT_MS = CassandraRelevantProperties.CHUNK_CACHE_REBUFFER_WAIT_TIMEOUT_MS.getInt();
     private static final int CHUNK_CACHE_POOL_WAIT_TIMEOUT_MS = CassandraRelevantProperties.CHUNK_CACHE_POOL_WAIT_TIMEOUT_MS.getInt();
     private static final int CHUNK_CACHE_COMPACTION_POOL_WAIT_TIMEOUT_MS = CassandraRelevantProperties.CHUNK_CACHE_COMPACTION_POOL_WAIT_TIMEOUT_MS.getInt();
-    private static final int CHUNK_CACHE_RECLAIM_WAIT_TIMEOUT_MS = CassandraRelevantProperties.CHUNK_CACHE_RECLAIM_WAIT_TIMEOUT_MS.getInt();
 
     /** MiB, byte form of {@link #FIXED_RESERVED_POOL_SPACE_IN_MB}: the floor the reserved pool space can shrink to. */
     private static final long FIXED_RESERVED_POOL_SPACE_IN_BYTES = 1024L * 1024L * FIXED_RESERVED_POOL_SPACE_IN_MB;
+    /** Min window time between two consecutive sync reclaims. */
+    private static final long SYNC_RECLAIM_MIN_WINDOW_NANOS = 10_000_000;
 
     /** Scheduler cadence for the decaying-max sampler/shrink evaluation; see {@link #shrinkReserveTick()}. */
     private static final long SHRINK_TICK_INTERVAL_MS = CassandraRelevantProperties.CHUNK_CACHE_RESERVE_SHRINK_INTERVAL_MS.getInt();
@@ -131,9 +131,8 @@ public class ChunkCache
         try
         {
             logger.info("-Dcassandra.chunkcache.async_cleanup={} dse.chunk.cache.cleaner.threads={} " +
-                        "fixed_reserved_pool_space_in_mb={} pool_wait_timeout_ms={} reclaim_wait_timeout_ms={}",
-                        ASYNC_CLEANUP, CLEANER_THREADS, FIXED_RESERVED_POOL_SPACE_IN_MB,
-                        CHUNK_CACHE_POOL_WAIT_TIMEOUT_MS, CHUNK_CACHE_RECLAIM_WAIT_TIMEOUT_MS);
+                        "fixed_reserved_pool_space_in_mb={} pool_wait_timeout_ms={}",
+                        ASYNC_CLEANUP, CLEANER_THREADS, FIXED_RESERVED_POOL_SPACE_IN_MB, CHUNK_CACHE_POOL_WAIT_TIMEOUT_MS);
             PERFORM_CLEANUP_TASK_CLASS = Class.forName("com.github.benmanes.caffeine.cache.BoundedLocalCache$PerformCleanupTask");
         }
         catch (ClassNotFoundException e)
@@ -168,8 +167,9 @@ public class ChunkCache
      */
     private final AtomicLong reservedBytes;
 
-    private final ReentrantLock reclaimLock = new ReentrantLock();
-    private final AtomicLong reclaimEpoch = new AtomicLong();
+    private final ReentrantLock reclaimAndGrowLock = new ReentrantLock();
+    /** Timestamp of the last cleanUp. This is used to ensure we don't call synchronous cleanUp if it was already called recently. */
+    private volatile long lastReclaimTimestampNanos;
 
     /**
      * Hard ceiling on {@link #reservedBytes}: at most 3/4 of {@link #totalPoolBytes}, guaranteeing at least 1/4 of
@@ -178,9 +178,6 @@ public class ChunkCache
      * newly inserted entry would immediately exceed the cap and be evicted before callers can reference it).
      */
     private final long maxReservedBytes;
-
-    /** Single-flight guard so concurrent misses don't each trigger their own reserve doubling. */
-    private final AtomicBoolean growInProgress = new AtomicBoolean(false);
 
     /**
      * Serializes the "update {@link #reservedBytes}, then push the corresponding {@code maximumWeight} to
@@ -242,9 +239,6 @@ public class ChunkCache
         }
         reservedBytes = new AtomicLong(initialReservedBytes);
         long initialMaxWeight = Math.max(0, totalPoolBytes - reservedBytes.get());
-        if (cacheSizeInMB < FIXED_RESERVED_POOL_SPACE_IN_MB)
-            logger.warn("File cache size {} MiB is less than the reserved pool space {} MiB. " +
-                        "No chunks will be cached.", cacheSizeInMB, FIXED_RESERVED_POOL_SPACE_IN_MB);
         cleanupExecutor = ParkedExecutor.createParkedExecutor("ChunkCacheCleanup", CLEANER_THREADS);
         enabled = initialMaxWeight > 0;
         bufferPool = pool;
@@ -271,7 +265,10 @@ public class ChunkCache
     private void executeCleanup(Runnable r)
     {
         if (ASYNC_CLEANUP && r.getClass() == PERFORM_CLEANUP_TASK_CLASS && FORCE_INLINE_CLEANUP.get() == null)
-            cleanupExecutor.execute(r);
+            cleanupExecutor.execute(() -> {
+                r.run();
+                lastReclaimTimestampNanos = Clock.Global.nanoTime();
+            });
         else
             r.run();
     }
@@ -304,9 +301,6 @@ public class ChunkCache
      * → {@link #tryGrowReserve} (only the winner thread) →
      * {@link #reclaimSync} → tryGet → optional WaitQueue park until success or hard timeout.
      * <p>
-     * Reclaim-lock wait ({@link #CHUNK_CACHE_RECLAIM_WAIT_TIMEOUT_MS}) and pool wait
-     * ({@link #poolWaitTimeoutMs()}) are independent budgets. Time spent waiting for the reclaim
-     * lock is not deducted from the subsequent {@link #awaitAllocateChunk} wait for pages.
      *
      * @throws BufferPoolExhaustedException on timeout / still exhausted
      */
@@ -316,70 +310,31 @@ public class ChunkCache
         if (chunk != null)
             return chunk;
 
-        long epoch = reclaimEpoch.get();
-        // Prevent reclaim stampede. Calling reclaim from all the threads
-        // can cause contention on Caffeine's internal locks without providing
-        // any additional benefit.
-        if (reclaimLock.tryLock())
-        {
-            try
+
+            // To prevent thread stampede and waistful work we allow only one thread to reclaim and if still needed
+            // grow the reserve. Other threads will proceed to awaitAllocateChunk.
+            if(reclaimAndGrowLock.tryLock())
             {
-                reclaimSync();
-                reclaimEpoch.incrementAndGet();
-            }
-            finally
-            {
-                reclaimLock.unlock();
-            }
-        }
-        else
-        {
-            try
-            {
-                if (reclaimLock.tryLock(CHUNK_CACHE_RECLAIM_WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS))
+                try
                 {
-                    try
+                    reclaimSync();
+                    chunk = allocateChunk(chunkSize, position);
+                    if (chunk != null)
                     {
-                        if (epoch == reclaimEpoch.get())
-                        {
-                            reclaimSync();
-                            reclaimEpoch.incrementAndGet();
-                        }
+                        metrics.recordReclaimRetrySuccess();
+                        return chunk;
                     }
-                    finally
+
+                    if (tryGrowReserve())
                     {
-                        reclaimLock.unlock();
+                        chunk = allocateChunk(chunkSize, position);
+                        if (chunk != null)
+                            return chunk;
                     }
                 }
-            }
-            catch (InterruptedException e)
-            {
-                // ignore
-            }
-            finally
-            {
-                bufferPool.recycleFreeLocalChunks();
-            }
-        }
-
-        chunk = allocateChunk(chunkSize, position);
-        if (chunk != null)
-        {
-            metrics.recordReclaimRetrySuccess();
-            return chunk;
-        }
-
-        // Pool still exhausted after reclaim: grow the reserve so future allocations have more headroom.
-        // tryGrowReserve() itself forces a synchronous reclaim (while still holding growInProgress) so Caffeine
-        // evicts down to the new, lower maximumWeight before we retry — and before any concurrent grow attempt
-        // can see (and compound on) the not-yet-converged reservedBytes value.
-        if (tryGrowReserve())
-        {
-            chunk = allocateChunk(chunkSize, position);
-            if (chunk != null)
-            {
-                metrics.recordReclaimRetrySuccess();
-                return chunk;
+                finally
+                {
+                    reclaimAndGrowLock.unlock();
             }
         }
 
@@ -389,59 +344,50 @@ public class ChunkCache
 
     /**
      * Reactively doubles {@link #reservedBytes} (withheld from the cache's {@code maximumWeight}) when the pool
-     * is exhausted, so future allocations have more headroom. Single-flight ({@link #growInProgress}) so a burst
-     * of concurrent misses triggers at most one doubling at a time. Never grows past {@link #maxReservedBytes}
+     * is exhausted, so future allocations have more headroom. Never grows past {@link #maxReservedBytes}
      * (3/4 of {@link #totalPoolBytes}), so at least 1/4 of the pool always remains available as cache capacity.
      * <p>
-     * {@link #growInProgress} is held through the post-grow {@link #reclaimSync()} (not just the doubling itself)
+     * {@link #reclaimAndGrowLock} is held through the process of setting max weight (which also does eviction)
      * so a concurrent caller's own grow attempt can't CAS in and compound on a {@link #reservedBytes} value that
      * hasn't converged (i.e. Caffeine hasn't yet evicted down to the new, lower {@code maximumWeight}) yet.
      *
      * @return true if the reserve was grown, false if not
      */
-    private boolean tryGrowReserve()
+    @VisibleForTesting
+    boolean tryGrowReserve()
     {
-        if (!growInProgress.compareAndSet(false, true))
-            return false;
-        try
-        {
-            /**
-             * We need to synchronize here to avoid racing when growing and shrinking the reserve.
-             * The lock approach is on the cold path since shrinkReserveTick() is rare.
-             */
-            synchronized (reserveAdjustLock)
-            {
-                long current = reservedBytes.get();
-                long grown = Math.min(maxReservedBytes, current * 2);
-                if (grown <= current)
-                {
-                    noSpamLogger.warn("Chunk cache reserved pool space is already at the maximum allowed reserve " +
-                                           "({}, 3/4 of the pool); cannot grow further without leaving less than 1/4 " +
-                                           "of the pool for caching. Increase file_cache_size_in_mb or reduce concurrent_reads.", FBUtilities.prettyPrintMemory(maxReservedBytes));
-                    return false;
-                }
-                else
-                {
-                    reservedBytes.set(grown);
-                    shrinkDecayingMax.update(grown);
 
-                    long newMaxWeight = Math.max(0, totalPoolBytes - grown);
-                    synchronousCache.policy().eviction().ifPresent(e -> e.setMaximum(newMaxWeight));
-                    logger.info("Chunk cache pool exhausted: grew reserved pool space to {} (cache capacity now {}).",
-                                 FBUtilities.prettyPrintMemory(grown), FBUtilities.prettyPrintMemory(newMaxWeight));
-                    metrics.recordReserveGrow();
-                }
-            }
-            // Force synchronous eviction down to the new maximumWeight before releasing growInProgress, so the
-            // grow's effect is converged and visible before any concurrent grow attempt can proceed. Done outside
-            // reserveAdjustLock since it doesn't touch reservedBytes/maximumWeight and can be comparatively slow.
-            reclaimSync();
-        }
-        finally
+        /**
+         * We need to synchronize here to avoid racing when growing and shrinking the reserve.
+         * The lock approach is on the cold path since shrinkReserveTick() is rare.
+         */
+        synchronized (reserveAdjustLock)
         {
-            growInProgress.set(false);
+            long current = reservedBytes.get();
+            long grown = Math.min(maxReservedBytes, current * 2);
+            if (grown <= current)
+            {
+                noSpamLogger.warn("Chunk cache reserved pool space is already at the maximum allowed reserve " +
+                                       "({}, 3/4 of the pool); cannot grow further without leaving less than 1/4 " +
+                                       "of the pool for caching. Increase file_cache_size_in_mb or reduce concurrent_reads.", FBUtilities.prettyPrintMemory(maxReservedBytes));
+                return false;
+            }
+            else
+            {
+                reservedBytes.set(grown);
+                shrinkDecayingMax.update(grown);
+
+                long newMaxWeight = Math.max(0, totalPoolBytes - grown);
+                // Setting new maximumWeight will trigger synchronous eviction to converge to the new weight
+                // Because setting new max weight requires an eviction lock we might wait for currently running
+                // eviction to complete.
+                synchronousCache.policy().eviction().ifPresent(e -> e.setMaximum(newMaxWeight));
+                logger.info("Chunk cache pool exhausted: grew reserved pool space to {} (cache capacity now {}).",
+                             FBUtilities.prettyPrintMemory(grown), FBUtilities.prettyPrintMemory(newMaxWeight));
+                metrics.recordReserveGrow();
+                return true;
+            }
         }
-        return true;
     }
 
     /**
@@ -461,6 +407,9 @@ public class ChunkCache
         shrinkDecayingMax.update(nonCachePressure);
         synchronized (reserveAdjustLock)
         {
+            // If a concurrent grow ran just before this lock was acquired, it reset shrinkDecayingMax
+            // to the new (higher) reserve, causing target >= current to be true so we bail out
+            // instead of immediately undoing the grow.
             long target = Math.max(FIXED_RESERVED_POOL_SPACE_IN_BYTES, shrinkDecayingMax.get());
             long current = reservedBytes.get();
             if (target >= current)
@@ -565,12 +514,16 @@ public class ChunkCache
     @VisibleForTesting
     void reclaimSync()
     {
-        metrics.recordSyncReclaim();
         long t0 = Clock.Global.nanoTime();
+        if (t0 - lastReclaimTimestampNanos < SYNC_RECLAIM_MIN_WINDOW_NANOS)
+            return;
+
+        metrics.recordSyncReclaim();
         FORCE_INLINE_CLEANUP.set(Boolean.TRUE);
         try
         {
             synchronousCache.cleanUp();
+            lastReclaimTimestampNanos = Clock.Global.nanoTime();
         }
         finally
         {

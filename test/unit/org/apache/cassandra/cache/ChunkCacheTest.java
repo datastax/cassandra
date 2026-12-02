@@ -803,10 +803,9 @@ public class ChunkCacheTest
             assertTrue(held.size() > 0);
             assertEquals(0L, pool.overflowMemoryInBytes());
             // The final (failing) allocation does: reclaimSync() in allocateForCache(), then, since everything is
-            // pinned and nothing was reclaimed, tryGrowReserve() grows the reserve and performs its own internal
-            // reclaimSync() to converge before giving up and parking/throwing — i.e. 2 sync reclaims for that one
+            // pinned and nothing was reclaimed, tryGrowReserve() grows the reserve before giving up and parking/throwing
             // exhaustion event.
-            assertEquals(2, chunkCache.metrics.syncReclaims());
+            assertEquals(1, chunkCache.metrics.syncReclaims());
             // Doubling the reserve (reservedMb -> 2*reservedMb) overshoots the 3/4-of-pool cap (1.5*reservedMb),
             // so it saturates at the cap: capacity() settles at exactly 1/4 of totalPoolBytes, never 0.
             assertEquals(poolBytes / 4, chunkCache.capacity());
@@ -1155,10 +1154,8 @@ public class ChunkCacheTest
             assertTrue(held.size() > 0);
             assertEquals(0L, pool.overflowMemoryInBytes());
             // The final (failing) allocation does: reclaimSync() in allocateForCache(), then, since everything is
-            // pinned and nothing was reclaimed, tryGrowReserve() grows the reserve and performs its own internal
-            // reclaimSync() to converge before giving up and parking/throwing — i.e. 2 sync reclaims for that one
-            // exhaustion event.
-            assertEquals(2, chunkCache.metrics.syncReclaims());
+            // pinned and nothing was reclaimed, tryGrowReserve() grows the reserve before parking.
+            assertEquals(1, chunkCache.metrics.syncReclaims());
             // Doubling the reserve (reservedMb -> 2*reservedMb) overshoots the 3/4-of-pool cap (1.5*reservedMb),
             // so it saturates at the cap: capacity() settles at exactly 1/4 of totalPoolBytes, never 0.
             assertEquals(poolBytes / 4, chunkCache.capacity());

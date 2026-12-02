@@ -52,7 +52,13 @@ class DecayingMax
      */
     void update(long sample)
     {
-        value.updateAndGet(prev -> Math.max(sample, (long) (prev * factor)));
+        value.updateAndGet(prev -> {
+            // When a new peak/higher sample arrives, immediately jump to it
+            if (sample > prev)
+                return sample;
+            // When load drops below the peak, decay the difference gradually towards the sample
+            return (long) (sample + (prev - sample) * factor);
+        });
     }
 
     long get()

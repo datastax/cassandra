@@ -174,28 +174,21 @@ public enum CassandraRelevantProperties
      */
     CHUNK_CACHE_COMPACTION_POOL_WAIT_TIMEOUT_MS("cassandra.chunk_cache_compaction_pool_wait_timeout_ms", "10000"),
     /**
-     * After tryGet + sync reclaim + tryGet still fails, how long a miss loader may wait for pool
-     * pages freed by other readers. Independent of {@link #CHUNK_CACHE_RECLAIM_WAIT_TIMEOUT_MS}.
+     * After tryGet + sync reclaim + grow still fails, how long a miss loader may wait for pool
+     * pages freed by other readers.
      * On timeout the read fails with BufferPoolExhaustedException.
      */
-    CHUNK_CACHE_POOL_WAIT_TIMEOUT_MS("cassandra.chunk_cache_pool_wait_timeout_ms", "100"),
+    CHUNK_CACHE_POOL_WAIT_TIMEOUT_MS("cassandra.chunk_cache_pool_wait_timeout_ms", "1000"),
     /**
      * This property allows configuring the maximum time that CachingRebufferer.rebuffer will wait when waiting for a
      * CompletableFuture fetched from the cache to complete. This is part of a migitation for DBPE-13261.
      */
     CHUNK_CACHE_REBUFFER_WAIT_TIMEOUT_MS("cassandra.chunk_cache_rebuffer_wait_timeout_ms", "30000"),
     /**
-     * How long a miss loader may wait to acquire the reclaim lock for a coalesced sync reclaim.
-     * Independent of {@link #CHUNK_CACHE_POOL_WAIT_TIMEOUT_MS}: this bounds waiting for Caffeine
-     * cleanup, not waiting for pool pages. On timeout the loader skips reclaim and continues to
-     * grow / park on the pool wait.
-     */
-    CHUNK_CACHE_RECLAIM_WAIT_TIMEOUT_MS("cassandra.chunk_cache_reclaim_wait_timeout_ms", "3000"),
-    /**
      * Decay factor in (0, 1) applied every {@link #CHUNK_CACHE_RESERVE_SHRINK_INTERVAL_MS} to the watermark used to
      * decide the chunk-cache reserve shrink target. Smaller values shrink more aggressively.
      */
-    CHUNK_CACHE_RESERVE_SHRINK_FACTOR("cassandra.chunk_cache_reserve_shrink_factor", "0.5"),
+    CHUNK_CACHE_RESERVE_SHRINK_FACTOR("cassandra.chunk_cache_reserve_shrink_factor", "0.8"),
     /**
      * Interval between scheduled checks that may shrink the chunk-cache reserved pool space back down (by at most
      * half per tick) toward its fixed floor ({@code ChunkCache.FIXED_RESERVED_POOL_SPACE_IN_MB}).

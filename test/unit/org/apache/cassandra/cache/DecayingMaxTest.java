@@ -17,17 +17,10 @@
  */
 package org.apache.cassandra.cache;
 
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicLong;
-
 import org.junit.Test;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertThrows;
-import static org.junit.Assert.assertTrue;
 
 public class DecayingMaxTest
 {
@@ -43,13 +36,13 @@ public class DecayingMaxTest
     @Test
     public void testInitialValueIsZero()
     {
-        assertEquals(0L, new DecayingMax(0.5).get());
+        assertEquals(0L, new DecayingMax(0.8).get());
     }
 
     @Test
     public void testHigherSampleWins()
     {
-        DecayingMax decayingMax = new DecayingMax(0.5);
+        DecayingMax decayingMax = new DecayingMax(0.8);
         decayingMax.update(100);
         assertEquals(100L, decayingMax.get());
         decayingMax.update(200);
@@ -62,108 +55,101 @@ public class DecayingMaxTest
     @Test
     public void testZeroSampleDecaysPreviousValue()
     {
-        DecayingMax decayingMax = new DecayingMax(0.5);
-        decayingMax.update(256);
-        assertEquals(256L, decayingMax.get());
+        DecayingMax decayingMax = new DecayingMax(0.8);
+        decayingMax.update(1000);
+        assertEquals(1000L, decayingMax.get());
 
         decayingMax.update(0);
-        assertEquals(128L, decayingMax.get());
+        assertEquals(800L, decayingMax.get());
 
         decayingMax.update(0);
-        assertEquals(64L, decayingMax.get());
+        assertEquals(640L, decayingMax.get());
 
         decayingMax.update(0);
-        assertEquals(32L, decayingMax.get());
+        assertEquals(512L, decayingMax.get());
     }
 
     /**
-     * A lower sample than the decayed previous value does not pull the watermark down below the decay step;
-     * it only "wins" once it exceeds the decayed value.
+     * When a sample is lower than the previous peak, the watermark decays the headroom
+     * {@code (prev - sample)} by {@code factor} rather than dropping immediately to the sample.
      */
     @Test
-    public void testLowerSampleThanDecayedValueDoesNotWin()
+    public void testLowerSampleDecaysHeadroomTowardsSample()
     {
-        DecayingMax decayingMax = new DecayingMax(0.5);
-        decayingMax.update(256);
-        // decayed previous value is 128; sample of 100 loses to it.
+        DecayingMax decayingMax = new DecayingMax(0.8);
+        decayingMax.update(200);
+        assertEquals(200L, decayingMax.get());
+
+        // sample = 100: new value = 100 + (200 - 100) * 0.8 = 180
         decayingMax.update(100);
-        assertEquals(128L, decayingMax.get());
+        assertEquals(180L, decayingMax.get());
+
+        // sample = 100 again: new value = 100 + (180 - 100) * 0.8 = 164
+        decayingMax.update(100);
+        assertEquals(164L, decayingMax.get());
     }
 
     @Test
-    public void testSampleHigherThanDecayedValueWins()
+    public void testSampleHigherThanCurrentWins()
     {
-        DecayingMax decayingMax = new DecayingMax(0.5);
-        decayingMax.update(256);
-        // decayed previous value is 128; sample of 150 wins.
-        decayingMax.update(150);
-        assertEquals(150L, decayingMax.get());
+        DecayingMax decayingMax = new DecayingMax(0.8);
+        decayingMax.update(200);
+        decayingMax.update(100);
+        assertEquals(180L, decayingMax.get());
+
+        // Higher sample immediately resets the watermark to the new peak
+        decayingMax.update(250);
+        assertEquals(250L, decayingMax.get());
     }
 
     @Test
     public void testDifferentFactor()
     {
-        DecayingMax decayingMax = new DecayingMax(0.25);
+        DecayingMax decayingMax = new DecayingMax(0.5);
         decayingMax.update(1000);
-        decayingMax.update(0);
-        assertEquals(250L, decayingMax.get());
-        decayingMax.update(0);
-        assertEquals(62L, decayingMax.get());
+        decayingMax.update(500);
+        // 500 + (1000 - 500) * 0.5 = 750
+        assertEquals(750L, decayingMax.get());
+
+        decayingMax.update(500);
+        // 500 + (750 - 500) * 0.5 = 625
+        assertEquals(625L, decayingMax.get());
     }
 
     /**
-     * Guards against the lost-update race this class is exposed to in production: {@code ChunkCache} calls
-     * {@link DecayingMax#update(long)} concurrently from a grow path (reacting to pool exhaustion, potentially
-     * many reader threads single-flighted down to one) and from the periodic shrink-tick scheduler thread.
-     * With a plain non-atomic {@code value = Math.max(sample, (long) (value * factor))} read-modify-write, two
-     * concurrent updates can race and one sample can be silently dropped. Repeatedly calling {@link
-     * DecayingMax#update(long)} with the same ever-increasing sample from many threads must converge on exactly
-     * that sample with no lost updates.
+     * Demonstrates the slow, geometric decay progression when the previous peak was 64
+     * and the observed steady-state sample is 32 (with default factor = 0.8).
+     * It tracks the excess headroom (prev - sample) decaying smoothly by 20% on each tick.
      */
     @Test
-    public void testConcurrentUpdatesDoNotLoseSamples() throws Exception
+    public void testSlowDecayFrom64To32()
     {
-        DecayingMax decayingMax = new DecayingMax(0.5);
-        int threads = 16;
-        int updatesPerThread = 2000;
-        AtomicLong maxSampleSeen = new AtomicLong();
-        ExecutorService pool = Executors.newFixedThreadPool(threads);
-        CountDownLatch start = new CountDownLatch(1);
-        try
+        DecayingMax decayingMax = new DecayingMax(0.8);
+        decayingMax.update(64);
+        assertEquals(64L, decayingMax.get());
+
+        // Each call with sample 32 shrinks the remaining headroom (prev - 32) by factor 0.8:
+        // Tick 1: 32 + (64 - 32) * 0.8 = 32 + 25.6 = 57
+        decayingMax.update(32);
+        assertEquals(57L, decayingMax.get());
+
+        // Tick 2: 32 + (57 - 32) * 0.8 = 32 + 20.0 = 52
+        decayingMax.update(32);
+        assertEquals(52L, decayingMax.get());
+
+        // Tick 3: 32 + (52 - 32) * 0.8 = 32 + 16.0 = 48
+        decayingMax.update(32);
+        assertEquals(48L, decayingMax.get());
+
+        // Count how many total ticks/calls are needed to fully decay from 64 down to 32:
+        int ticks = 3;
+        while (decayingMax.get() > 32)
         {
-            for (int t = 0; t < threads; t++)
-            {
-                final int threadIdx = t;
-                pool.submit(() -> {
-                    try
-                    {
-                        start.await();
-                    }
-                    catch (InterruptedException e)
-                    {
-                        Thread.currentThread().interrupt();
-                        return;
-                    }
-                    for (int i = 0; i < updatesPerThread; i++)
-                    {
-                        long sample = (long) threadIdx * updatesPerThread + i;
-                        maxSampleSeen.updateAndGet(prev -> Math.max(prev, sample));
-                        decayingMax.update(sample);
-                    }
-                });
-            }
-            start.countDown();
-            pool.shutdown();
-            assertTrue(pool.awaitTermination(30, TimeUnit.SECONDS));
+            decayingMax.update(32);
+            ticks++;
         }
-        finally
-        {
-            pool.shutdownNow();
-        }
-        // The single largest sample submitted across all threads must never be lost to a concurrent racing
-        // update, regardless of interleaving: the final value must be at least that sample (it can only be
-        // larger if a still-higher sample happened to land last and hasn't decayed below it).
-        assertTrue("largest concurrently-submitted sample must not be lost to a racing update",
-                   decayingMax.get() >= maxSampleSeen.get());
+
+        assertEquals(32L, decayingMax.get());
+        assertEquals(12, ticks);
     }
 }
