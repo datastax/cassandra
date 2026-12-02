@@ -21,6 +21,7 @@
 
 package org.apache.cassandra.index.sai;
 
+import java.io.IOException;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.Map;
@@ -40,13 +41,16 @@ import org.slf4j.LoggerFactory;
 import org.apache.cassandra.db.DecoratedKey;
 import org.apache.cassandra.db.compaction.CompactionInterruptedException;
 import org.apache.cassandra.db.compaction.OperationType;
+import org.apache.cassandra.db.rows.Row;
 import org.apache.cassandra.db.lifecycle.LifecycleTransaction;
 import org.apache.cassandra.db.lifecycle.Tracker;
 import org.apache.cassandra.index.SecondaryIndexBuilder;
+import org.apache.cassandra.index.sai.disk.PrimaryKeyMap;
 import org.apache.cassandra.index.sai.disk.StorageAttachedIndexWriter;
 import org.apache.cassandra.index.sai.disk.format.ComponentsBuildId;
 import org.apache.cassandra.index.sai.disk.format.IndexComponents;
 import org.apache.cassandra.index.sai.disk.format.IndexDescriptor;
+import org.apache.cassandra.index.sai.disk.format.OnDiskFormat;
 import org.apache.cassandra.io.sstable.Component;
 import org.apache.cassandra.io.sstable.Descriptor;
 import org.apache.cassandra.io.sstable.SSTableIdentityIterator;
@@ -163,47 +167,48 @@ public class StorageAttachedIndexBuilder extends SecondaryIndexBuilder
             for (StorageAttachedIndex index : indexes)
                 prepareForRebuild(indexDescriptor.perIndexComponents(index.getIndexContext()), replacedComponents);
 
+            // the per-SSTable components that this build doesn't write must have the row ids it gives
+            boolean reusesPerSSTableComponents = perIndexComponentsOnly && !isFullRebuild && metadata.hasStaticColumns()
+                                                 && indexDescriptor.perSSTableComponents().isComplete();
+
             long keyCount = SSTableReader.getApproximateKeyCount(Set.of(sstable));
             indexWriter = new StorageAttachedIndexWriter(indexDescriptor, metadata, indexes, txn, keyCount, perIndexComponentsOnly, group.table().metric);
-
             indexWriter.begin();
 
-            long previousBytesRead = 0;
+            long bytesProcessedBefore = bytesProcessed;
+            long emptyStaticRows = indexPartitions(sstable, dataFile, indexWriter, indexDescriptor, false);
 
-            try (KeyIterator keys = sstable.keyIterator())
+            if (reusesPerSSTableComponents && emptyStaticRows > 0)
             {
-                while (keys.hasNext())
+                long existingRowCount = perSSTableRowCount(sstable, indexDescriptor);
+                if (existingRowCount != indexWriter.rowCount())
                 {
-                    if (isStopRequested())
-                    {
-                        logger.debug(indexDescriptor.logMessage("Index build has been stopped. Reason: {}"), trigger());
-                        throw new CompactionInterruptedException(getProgress(), trigger());
-                    }
+                    // Index builds of earlier versions gave a row id to the empty static rows, unlike flushes and
+                    // compactions, and so do the per-SSTable components they wrote.
+                    if (existingRowCount != indexWriter.rowCount() + emptyStaticRows)
+                        throw new IllegalStateException(String.format("The per-SSTable components of %s have %d rows, but the index " +
+                                                                      "build found %d rows and %d empty static rows. Rebuild all the " +
+                                                                      "indexes of the table with nodetool rebuild_index.",
+                                                                      sstable.descriptor, existingRowCount, indexWriter.rowCount(),
+                                                                      emptyStaticRows));
 
-                    DecoratedKey key = keys.next();
-                    long position = sstable.getPosition(key, SSTableReader.Operator.EQ);
+                    logger.info(logMessage("The per-SSTable components of {} were written by an index build of an earlier " +
+                                           "version, which gave a row id to the empty static rows. Building {} again with the " +
+                                           "same row ids."),
+                                sstable.descriptor, indexes);
+                    indexWriter.abort(null, false);
+                    for (StorageAttachedIndex index : indexes)
+                        prepareForRebuild(indexDescriptor.perIndexComponents(index.getIndexContext()), replacedComponents);
 
-                    indexWriter.startPartition(key, position, position);
-
-                    dataFile.seek(position);
-                    ByteBufferUtil.readWithShortLength(dataFile); // key
-
-                    try (SSTableIdentityIterator partition = SSTableIdentityIterator.create(sstable, dataFile, key))
-                    {
-                        // if the row has statics attached, it has to be indexed separately
-                        if (metadata.hasStaticColumns())
-                            indexWriter.nextUnfilteredCluster(partition.staticRow());
-
-                        while (partition.hasNext())
-                            indexWriter.nextUnfilteredCluster(partition.next());
-                    }
-                    long bytesRead = keys.getBytesRead();
-                    bytesProcessed += bytesRead - previousBytesRead;
-                    previousBytesRead = bytesRead;
+                    indexWriter = new StorageAttachedIndexWriter(indexDescriptor, metadata, indexes, txn, keyCount, true, group.table().metric);
+                    indexWriter.begin();
+                    bytesProcessed = bytesProcessedBefore;
+                    indexPartitions(sstable, dataFile, indexWriter, indexDescriptor, true);
                 }
-
-                completeSSTable(txn, indexWriter, indexDescriptor, sstable, indexes, perSSTableFileLock, replacedComponents);
             }
+
+            completeSSTable(txn, indexWriter, indexDescriptor, sstable, indexes, perSSTableFileLock, replacedComponents);
+
             long timeTaken = Clock.Global.nanoTime() - startTimeNanos;
             group.table().metric.updateStorageAttachedIndexBuildTime(timeTaken);
             logger.trace("Completed indexing sstable {} in {} seconds", sstable.descriptor, TimeUnit.NANOSECONDS.toSeconds(timeTaken));
@@ -252,6 +257,81 @@ public class StorageAttachedIndexBuilder extends SecondaryIndexBuilder
                 inProgress.remove(sstable);
                 perSSTableFileLock.decrement();
             }
+        }
+    }
+
+    /**
+     * Gives the rows of the SSTable to the index writer.
+     *
+     * @param indexEmptyStaticRows whether to give a row id to the empty static rows, as index builds of earlier versions
+     * did, to match the per-SSTable components they wrote
+     * @return the number of empty static rows
+     */
+    private long indexPartitions(SSTableReader sstable,
+                                 RandomAccessReader dataFile,
+                                 StorageAttachedIndexWriter indexWriter,
+                                 IndexDescriptor indexDescriptor,
+                                 boolean indexEmptyStaticRows) throws IOException
+    {
+        long emptyStaticRows = 0;
+        long previousBytesRead = 0;
+
+        try (KeyIterator keys = sstable.keyIterator())
+        {
+            while (keys.hasNext())
+            {
+                if (isStopRequested())
+                {
+                    logger.debug(indexDescriptor.logMessage("Index build has been stopped. Reason: {}"), trigger());
+                    throw new CompactionInterruptedException(getProgress(), trigger());
+                }
+
+                DecoratedKey key = keys.next();
+                long position = sstable.getPosition(key, SSTableReader.Operator.EQ);
+
+                indexWriter.startPartition(key, position, position);
+
+                dataFile.seek(position);
+                ByteBufferUtil.readWithShortLength(dataFile); // key
+
+                try (SSTableIdentityIterator partition = SSTableIdentityIterator.create(sstable, dataFile, key))
+                {
+                    // if the row has statics attached, it has to be indexed separately
+                    // an empty static row isn't a row: it must not take a row id, as it doesn't take one in a flush
+                    // or a compaction, which may have written the row ids this build has to match
+                    if (metadata.hasStaticColumns())
+                    {
+                        Row staticRow = partition.staticRow();
+                        if (staticRow.isEmpty())
+                            emptyStaticRows++;
+
+                        if (indexEmptyStaticRows)
+                            indexWriter.nextUnfilteredCluster(staticRow);
+                        else
+                            indexWriter.staticRow(staticRow);
+                    }
+
+                    while (partition.hasNext())
+                        indexWriter.nextUnfilteredCluster(partition.next());
+                }
+                long bytesRead = keys.getBytesRead();
+                bytesProcessed += bytesRead - previousBytesRead;
+                previousBytesRead = bytesRead;
+            }
+        }
+        return emptyStaticRows;
+    }
+
+    /**
+     * @return the number of rows in the existing per-SSTable components of the SSTable
+     */
+    private long perSSTableRowCount(SSTableReader sstable, IndexDescriptor indexDescriptor) throws IOException
+    {
+        IndexComponents.ForRead components = indexDescriptor.perSSTableComponents();
+        OnDiskFormat onDiskFormat = components.onDiskFormat();
+        try (PrimaryKeyMap.Factory factory = onDiskFormat.newPrimaryKeyMapFactory(components, onDiskFormat.newPrimaryKeyFactory(metadata.comparator), sstable))
+        {
+            return factory.count();
         }
     }
 
