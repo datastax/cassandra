@@ -572,7 +572,14 @@ public class CassandraOnHeapGraph<T> implements Accountable
         var graphAccessManager = searchers.get();
         var searcher = graphAccessManager.get();
         searcher.usePruning(usePruning);
-        searcher.setView(builder().getGraph().getView());
+        var view = builder().getGraph().getView();
+        searcher.setView(view);
+        if (view.entryNode() == null)
+        {
+            // the graph's first insert has not completed: there is nothing to search, or to resume
+            graphAccessManager.release();
+            return CloseableIterator.emptyIterator();
+        }
         try
         {
             var ssf = liveIndex != null ? liveIndex.searchScoreProviderFor(queryVector)
