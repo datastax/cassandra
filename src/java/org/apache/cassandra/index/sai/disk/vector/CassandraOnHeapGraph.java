@@ -72,8 +72,8 @@ import io.github.jbellis.jvector.vector.types.FloatArray;
 import io.github.jbellis.jvector.vector.types.VectorFloat;
 import io.github.jbellis.jvector.vector.types.VectorTypeSupport;
 import org.agrona.collections.IntHashSet;
+import org.apache.cassandra.concurrent.ExecutorPlus;
 import org.apache.cassandra.config.CassandraRelevantProperties;
-import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.db.compaction.CompactionSSTable;
 import org.apache.cassandra.db.marshal.VectorType;
 import org.apache.cassandra.db.memtable.Memtable;
@@ -105,6 +105,7 @@ import org.apache.cassandra.utils.CloseableIterator;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.lucene.util.StringHelper;
 
+import static org.apache.cassandra.concurrent.ExecutorFactory.Global.executorFactory;
 import static org.apache.cassandra.utils.Clock.Global.nanoTime;
 import static org.apache.cassandra.index.sai.disk.vector.JVectorVersionUtil.NUM_SUB_VECTORS;
 
@@ -543,12 +544,13 @@ public class CassandraOnHeapGraph<T> implements Accountable
         // As in CompactionGraph, JVector gets the local file: the parallel writer opens an AsynchronousFileChannel on
         // this path, which a non-local file system provider may not support for writes.
         var path = indexFile.toJavaIOFile().toPath();
-        int parallelThreads = forSearching ? parallelFlushWorkerThreads() : CompactionGraph.PARALLEL_ENCODING_WRITING_NUM_THREADS;
+        int parallelThreads = forSearching ? parallelFlushThreads() : CompactionGraph.PARALLEL_ENCODING_WRITING_NUM_THREADS;
         boolean parallelDirectBuffers = forSearching ? parallelFlushDirectBuffers() : CompactionGraph.PARALLEL_ENCODING_WRITING_USE_DIRECT_BUFFERS;
         var indexWriterBuilder = (useParallelWriter(forSearching)
                                   ? new OnDiskParallelGraphIndexWriter.Builder(builder.getGraph(), path)
                                     .withStartOffset(termsOffset)
                                     .withParallelWorkerThreads(parallelThreads)
+                                    .withExecutor(forSearching ? parallelFlushWriterPool() : null)
                                     .withParallelDirectBuffers(parallelDirectBuffers)
                                   : new OnDiskGraphIndexWriter.Builder(builder.getGraph(), path).withStartOffset(termsOffset))
             .withVersion(context.version().onDiskFormat().jvectorFileFormatVersion())
@@ -577,16 +579,29 @@ public class CassandraOnHeapGraph<T> implements Accountable
     }
 
     /**
-     * The parallel writer's thread count at memtable flush: the node-wide total (flush.num_threads, by default half the
-     * available processors) split evenly across the flushes that can run at once, and at least 1.
+     * The number of threads shared by the parallel writes of all memtable flushes: flush.num_threads, by default half the
+     * available processors, and at least 1.
      */
     @VisibleForTesting
-    static int parallelFlushWorkerThreads()
+    static int parallelFlushThreads()
     {
-        int total = CassandraRelevantProperties.SAI_VECTOR_FLUSH_ENCODE_AND_WRITE_GRAPH_IN_PARALLEL_NUM_THREADS
-                    .getInt(FBUtilities.getAvailableProcessors() / 2);
-        int concurrentFlushes = DatabaseDescriptor.getFlushWriters() * DatabaseDescriptor.getNonLocalSystemKeyspacesDataFileLocations().length;
-        return Math.max(1, total / Math.max(1, concurrentFlushes));
+        return Math.max(1, CassandraRelevantProperties.SAI_VECTOR_FLUSH_ENCODE_AND_WRITE_GRAPH_IN_PARALLEL_NUM_THREADS
+                           .getInt(FBUtilities.getAvailableProcessors() / 2));
+    }
+
+    /**
+     * The pool that runs the parallel writes of all memtable flushes, created on first use. Flushes write from their own
+     * threads, never from this pool's, so a write cannot wait on tasks queued behind it. The writers do not shut it down.
+     */
+    @VisibleForTesting
+    public static ExecutorPlus parallelFlushWriterPool()
+    {
+        return ParallelFlushWriterPool.INSTANCE;
+    }
+
+    private static class ParallelFlushWriterPool
+    {
+        private static final ExecutorPlus INSTANCE = executorFactory().pooled("VectorFlushGraphWriter", parallelFlushThreads());
     }
 
     /** Whether the parallel writer uses direct buffers at memtable flush: the flush setting if set, else compaction's. */
