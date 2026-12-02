@@ -106,6 +106,14 @@ Upgrading
     - Queries with OR over static columns, or over static and regular columns together, now return the right rows:
       before, they could miss rows or return extra ones. Until all nodes are upgraded, such queries may still miss
       rows or return extra ones when the coordinator, or every replica contacted, runs an older version.
+    - Indexes on a component of the partition key now find partitions that only have a static row after a compaction
+      or an index build. The on-disk format doesn't change: sstables written earlier by those operations don't have
+      these entries until they are compacted again, or the index is rebuilt.
+    - Creating a SAI index on a table with static columns and existing sstables, while another SAI index exists, could
+      fail or build an index that misses rows if some partition had no static row. This no longer happens. An index
+      built that way must be rebuilt with nodetool rebuild_index. Index builds now number the rows as flushes and
+      compactions do; on sstables whose shared SAI components were written by an index build of an earlier version,
+      a new index build detects it and indexes the sstable again with the numbering of those components.
     - Breaking change in CQL LIKE patterns: every '%' is now a wildcard wherever it appears (previously only the
       leading and trailing ones), '_' is now a single-character wildcard (previously a literal character), and a
       pattern without wildcards matches only equal values. Queries whose pattern contains '_' or an inner '%' may

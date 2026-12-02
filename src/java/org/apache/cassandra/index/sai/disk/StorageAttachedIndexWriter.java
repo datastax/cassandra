@@ -185,6 +185,35 @@ public class StorageAttachedIndexWriter implements SSTableFlushObserver
         }
     }
 
+    /**
+     * Gives a row id to an empty static row without indexing it. Index builds of earlier versions did so, and this is to
+     * match the row ids of the per-SSTable components they wrote.
+     */
+    public void emptyStaticRow(Row staticRow)
+    {
+        if (aborted) return;
+
+        try
+        {
+            perSSTableWriter.nextRow(primaryKeyFactory.create(currentKey, staticRow.clustering()));
+            sstableRowId++;
+        }
+        catch (Throwable t)
+        {
+            logger.error(indexDescriptor.logMessage("Failed to record an empty static row during an index build"), t);
+            abort(t, true);
+            throw Throwables.unchecked(t);
+        }
+    }
+
+    /**
+     * @return the number of rows given a row id so far
+     */
+    public long rowCount()
+    {
+        return sstableRowId;
+    }
+
     @Override
     public void onSSTableWriterSwitched()
     {
@@ -353,6 +382,21 @@ public class StorageAttachedIndexWriter implements SSTableFlushObserver
         // flushes can handle it correctly.
         if (fromIndex)
             throw Throwables.unchecked(accumulator);
+    }
+
+    /**
+     * Discards what has been written by an index build that needs to start again. It's only for the builds that reuse
+     * the per-SSTable components.
+     */
+    public void discard()
+    {
+        assert perSSTableWriter == PerSSTableWriter.NONE;
+
+        if (aborted)
+            return;
+
+        aborted = true;
+        perIndexWriters.forEach(PerIndexWriter::discard);
     }
 
     private void addRow(Row row) throws IOException, TrieSpaceExhaustedException
