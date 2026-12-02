@@ -75,6 +75,9 @@ public class LiteralRangeQueryBench extends SAITester
     /** Above what the rows and their index entries take, so that the memtable is not flushed for its size. */
     private static final int MEMTABLE_SPACE_MIB = 3072;
 
+    /** The number of random ranges that the queries cycle through, a power of 2. */
+    private static final int RANGES = 1024;
+
     /**
      * The number of rows with the same indexed term, that is the size of the posting list of a term: 1 for an index
      * of unique values.
@@ -104,6 +107,10 @@ public class LiteralRangeQueryBench extends SAITester
     private int terms;
     private String textQuery;
     private String numericQuery;
+    /** The bounds of the ranges, made in the setup so that the queries don't format or box them. */
+    private final Object[][] textBounds = new Object[RANGES][];
+    private final Object[][] numericBounds = new Object[RANGES][];
+    private int range;
 
     @Setup(Level.Trial)
     public void setup() throws Throwable
@@ -158,6 +165,13 @@ public class LiteralRangeQueryBench extends SAITester
             checkRows(execute(textQuery, text(lowerBound(first)), text(upperBound(first))));
             checkRows(execute(numericQuery, (long) lowerBound(first), (long) upperBound(first)));
         }
+
+        for (int i = 0; i < RANGES; i++)
+        {
+            int first = 1 + ThreadLocalRandom.current().nextInt(terms - matchingTerms - 1);
+            textBounds[i] = new Object[]{ text(lowerBound(first)), text(upperBound(first)) };
+            numericBounds[i] = new Object[]{ (long) lowerBound(first), (long) upperBound(first) };
+        }
     }
 
     @TearDown(Level.Trial)
@@ -181,15 +195,15 @@ public class LiteralRangeQueryBench extends SAITester
     @Benchmark
     public Object textRange()
     {
-        int first = firstMatchingTerm();
-        return execute(textQuery, text(lowerBound(first)), text(upperBound(first)));
+        range = (range + 1) & (RANGES - 1);
+        return execute(textQuery, textBounds[range]);
     }
 
     @Benchmark
     public Object numericRange()
     {
-        int first = firstMatchingTerm();
-        return execute(numericQuery, (long) lowerBound(first), (long) upperBound(first));
+        range = (range + 1) & (RANGES - 1);
+        return execute(numericQuery, numericBounds[range]);
     }
 
     private void checkNotFlushed(String when)
@@ -216,11 +230,6 @@ public class LiteralRangeQueryBench extends SAITester
         int expected = Math.min(limit, matchingTerms * rowsPerTerm);
         if (rows.size() != expected)
             throw new IllegalStateException(String.format("The query returned %d rows instead of %d", rows.size(), expected));
-    }
-
-    private int firstMatchingTerm()
-    {
-        return 1 + ThreadLocalRandom.current().nextInt(terms - matchingTerms - 1);
     }
 
     private int lowerBound(int firstMatchingTerm)
