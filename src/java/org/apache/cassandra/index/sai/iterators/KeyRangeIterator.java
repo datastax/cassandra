@@ -88,6 +88,10 @@ public abstract class KeyRangeIterator extends AbstractGuavaIterator<PrimaryKey>
      * be skipped forwards until finding either:
      *   1) an element equal to or bigger than next
      *   2) the end of the iterator
+     * <p>
+     * A skip never moves the iterator backwards: a target that isn't after the last computed key or the target of an
+     * earlier skip is ignored. This includes a key without clustering, such as a static key, which compares as equal
+     * to the rows of its partition, after some of them were computed: in the order of the iterator it is before them.
      *
      * @param nextToken value to skip the iterator forward until matching
      */
