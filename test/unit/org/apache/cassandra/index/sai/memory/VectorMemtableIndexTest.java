@@ -18,6 +18,8 @@
 
 package org.apache.cassandra.index.sai.memory;
 
+import java.lang.ref.WeakReference;
+import java.lang.reflect.Field;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -26,7 +28,10 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentSkipListMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
@@ -34,6 +39,10 @@ import java.util.stream.IntStream;
 import org.junit.Before;
 import org.junit.BeforeClass;
 import org.junit.Test;
+
+import io.github.jbellis.jvector.graph.GraphIndexBuilder;
+import io.github.jbellis.jvector.util.Bits;
+import io.github.jbellis.jvector.vector.VectorizationProvider;
 
 import org.apache.cassandra.cql3.Operator;
 import org.apache.cassandra.db.Clustering;
@@ -55,6 +64,7 @@ import org.apache.cassandra.index.sai.IndexContext;
 import org.apache.cassandra.index.sai.QueryContext;
 import org.apache.cassandra.index.sai.SAITester;
 import org.apache.cassandra.index.sai.cql.VectorTester;
+import org.apache.cassandra.index.sai.disk.vector.CassandraOnHeapGraph;
 import org.apache.cassandra.index.sai.disk.vector.VectorMemtableIndex;
 import org.apache.cassandra.index.sai.plan.Orderer;
 import org.apache.cassandra.index.sai.utils.PrimaryKeyWithScore;
@@ -66,6 +76,7 @@ import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.concurrent.OpOrder;
+import org.awaitility.Awaitility;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.MEMTABLE_SHARD_COUNT;
 import static org.junit.Assert.assertEquals;
@@ -202,6 +213,55 @@ public class VectorMemtableIndexTest extends SAITester
         });
         assertTrue("Expected at least " + expectedVectorsReturned + " results but got " + actualVectorsReturned,
                    actualVectorsReturned.get() >= expectedVectorsReturned.get() * expectedRecall);
+    }
+
+    @Test
+    public void releasedGraphIsNotPinnedBySearchThreads() throws Exception
+    {
+        // search from a thread that outlives the index, as request threads do
+        ExecutorService searchThread = Executors.newSingleThreadExecutor();
+        try
+        {
+            WeakReference<Object> graphRef = searchOnce(searchThread);
+            memtableIndex = null;
+            Awaitility.await("released graph is collected while its search thread lives")
+                      .atMost(10, TimeUnit.SECONDS)
+                      .until(() -> {
+                          System.gc();
+                          return graphRef.get() == null;
+                      });
+        }
+        finally
+        {
+            searchThread.shutdownNow();
+        }
+    }
+
+    private WeakReference<Object> searchOnce(ExecutorService searchThread) throws Exception
+    {
+        memtableIndex = new VectorMemtableIndex(indexContext, cfs.getCurrentMemtable());
+        for (int pk = 0; pk < 200; pk++)
+            addRow(pk, randomVectorSerialized());
+        CassandraOnHeapGraph<?> graph = (CassandraOnHeapGraph<?>) field(VectorMemtableIndex.class, "graph").get(memtableIndex);
+        GraphIndexBuilder builder = (GraphIndexBuilder) field(CassandraOnHeapGraph.class, "builder").get(graph);
+
+        float[] query = new float[dimensionCount];
+        randomVectorSerialized().asFloatBuffer().get(query);
+        var queryVector = VectorizationProvider.getInstance().getVectorTypeSupport().createFloatVector(query);
+        searchThread.submit(() -> {
+            try (var results = graph.search(new QueryContext(), queryVector, 10, 10, 0, false, Bits.ALL))
+            {
+                assertTrue(results.hasNext());
+            }
+        }).get();
+        return new WeakReference<>(builder.getGraph());
+    }
+
+    private static Field field(Class<?> type, String name) throws NoSuchFieldException
+    {
+        Field field = type.getDeclaredField(name);
+        field.setAccessible(true);
+        return field;
     }
 
     @Test
