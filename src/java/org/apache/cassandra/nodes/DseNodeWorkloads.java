@@ -29,7 +29,7 @@ import javax.annotation.Nullable;
  * and {@code workload}, the legacy single string ({@code Cassandra}, {@code SearchAnalytics}, ...). This software does
  * not import them: {@link Dse6UpgradeNodesPersistence#localWorkloadsInNodesDirectory()} and
  * {@link Dse6UpgradeNodesPersistence#peerWorkloadsInNodesDirectory()} read them from the files DSE wrote, which stay in
- * place in {@code internode_compatibility_mode: DSE_6}.
+ * place in the DSE 6 compatibility mode.
  */
 public final class DseNodeWorkloads
 {

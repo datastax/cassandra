@@ -373,11 +373,11 @@ public class Version implements Comparable<Version>
 
         /**
          * Default version selector that uses the same version for all keyspaces: the one the DSE release of a DSE 6
-         * storage compatibility mode writes ({@link DatabaseDescriptor#getSaiStorageCompatibilityMode()}), otherwise
-         * {@link #DEFAULT_VERSION}.
+         * storage compatibility mode writes ({@link DatabaseDescriptor#getConfiguredStorageCompatibilityMode()}),
+         * otherwise {@link #DEFAULT_VERSION}.
          */
         Selector DEFAULT = keyspace -> {
-            switch (DatabaseDescriptor.getSaiStorageCompatibilityMode())
+            switch (DatabaseDescriptor.getConfiguredStorageCompatibilityMode())
             {
                 case DSE_6_8:
                     return AA;

@@ -53,9 +53,9 @@ import org.apache.cassandra.utils.TimeUUID;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * In {@code internode_compatibility_mode: DSE_6} the transaction logs carry the name, and the remove records the update
+ * In the DSE 6 compatibility mode the transaction logs carry the name, and the remove records the update
  * time, that DSE 6 completes at its start after a rollback ({@link DseTransactionLogs}), and this software still
- * reads them back, in that mode and after the flag drop; with {@code NONE} both are unchanged.
+ * reads them back, in that mode and once the node has left it; outside the mode both are unchanged.
  */
 public class DseTransactionLogsTest
 {

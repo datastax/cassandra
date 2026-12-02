@@ -53,6 +53,7 @@ import org.apache.cassandra.locator.IEndpointSnitch;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.locator.SimpleSnitch;
 import org.apache.cassandra.utils.FBUtilities;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS;
 import static org.apache.cassandra.config.CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION;
@@ -71,13 +72,15 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 public class Dse6StartupChecksTest
 {
     private static final StartupChecksOptions OPTIONS = new StartupChecksOptions();
-    private static final String DSE_REFUSAL = "cannot enter DSE_6 compatibility mode: the node already ran without it";
+    private static final String DSE_REFUSAL = "cannot enter storage_compatibility_mode DSE_6_8: the node already ran " +
+                                              "without it";
     private static WithProperties trieVersion;
 
     private File[] dataDirectoriesBefore;
     private File commitLogBefore;
     private File metadataBefore;
     private InternodeCompatibilityMode modeBefore;
+    private StorageCompatibilityMode storageModeBefore;
 
     private Path root;
     private Path dataDir1;
@@ -104,6 +107,8 @@ public class Dse6StartupChecksTest
     public void setUp() throws IOException
     {
         modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
+        storageModeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.HCD_1);
         dataDirectoriesBefore = DatabaseDescriptor.getAllDataFileLocations();
         commitLogBefore = DatabaseDescriptor.getCommitLogLocation();
         metadataBefore = DatabaseDescriptor.getMetadataDirectory();
@@ -122,6 +127,7 @@ public class Dse6StartupChecksTest
     public void tearDown()
     {
         DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
+        DatabaseDescriptor.setStorageCompatibilityMode(storageModeBefore);
         DatabaseDescriptor.setDataDirectories(dataDirectoriesBefore);
         DatabaseDescriptor.setCommitLogLocation(commitLogBefore);
         DatabaseDescriptor.setMetadataDirectory(metadataBefore);
@@ -136,11 +142,13 @@ public class Dse6StartupChecksTest
 
     private static void dse6()
     {
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
     }
 
     private static void none()
     {
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.HCD_1);
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
     }
 
@@ -482,7 +490,7 @@ public class Dse6StartupChecksTest
         assertThat(DseUpgradeMarker.writeIfAbsent()).isTrue();
         assertThatThrownBy(() -> StartupChecks.checkDsePeersWithoutFlag.execute(OPTIONS))
         .isInstanceOf(StartupException.class)
-        .hasMessageContaining("internode_compatibility_mode is NONE but the DSE 6 upgrade marker")
+        .hasMessageContaining("storage_compatibility_mode is HCD_1 but the DSE 6 upgrade marker")
         .hasMessageContaining(DseUpgradeMarker.FILE_NAME + " is present: DSE 6 peers may still be in the cluster")
         .hasMessageContaining("once every node runs this software, delete the marker")
         .hasMessageContaining("ignore_dse_peers=true")
@@ -574,7 +582,8 @@ public class Dse6StartupChecksTest
         assertThat(warnings).hasSize(1);
         assertThat(warnings.get(0).getFormattedMessage())
         .isEqualTo("Unable to write the content of the DSE 6 upgrade marker " + DseUpgradeMarker.path() + "; the file exists, " +
-                   "which is all that matters: a later start with internode_compatibility_mode NONE is refused while it does");
+                   "which is all that matters: a later start without storage_compatibility_mode DSE_6_8 or DSE_6_9 " +
+                   "is refused while it does");
         assertThat(warnings.get(0).getThrowableProxy().getMessage()).isEqualTo(failure);
         assertThat(DseUpgradeMarker.exists()).isTrue();
     }
@@ -640,11 +649,13 @@ public class Dse6StartupChecksTest
         writePeersRecord("10.0.0.2:7000", "10.0.0.3:7000");
         assertThatThrownBy(() -> StartupChecks.checkDsePeersWithoutFlag.execute(OPTIONS))
         .isInstanceOf(StartupException.class)
-        .hasMessage("internode_compatibility_mode is NONE but the record of DSE 6 peers " + DsePeersRecord.path() + " listing " +
-                    "[10.0.0.2:7000, 10.0.0.3:7000] is present: DSE 6 peers may still be in the cluster. Set internode_compatibility_mode: " +
-                    "DSE_6 (with storage_compatibility_mode DSE_6_8 or DSE_6_9), or the record empties itself once " +
+        .hasMessage("storage_compatibility_mode is HCD_1 but the record of DSE 6 peers " + DsePeersRecord.path() +
+                    " listing " +
+                    "[10.0.0.2:7000, 10.0.0.3:7000] is present: DSE 6 peers may still be in the cluster. Set " +
+                    "storage_compatibility_mode: DSE_6_8 or DSE_6_9, or the record empties itself once " +
                     "this node has seen every listed peer at messaging version 4.0 or later " +
-                    "(run once more with DSE_6 after the last upgrade); delete it by hand only after checking that the listed peers " +
+                    "(run once more with storage_compatibility_mode DSE_6_8 or DSE_6_9 after the last upgrade); " +
+                    "delete it by hand only after checking that the listed peers " +
                     "have left the cluster, or start with -Dcassandra.internode_compatibility_mode.ignore_dse_peers=true");
 
         // both sources present: both named, both remedies given
@@ -681,10 +692,10 @@ public class Dse6StartupChecksTest
         Files.createDirectories(DsePeersRecord.path());
         assertThatThrownBy(() -> StartupChecks.checkDsePeersWithoutFlag.execute(OPTIONS))
         .isInstanceOf(StartupException.class)
-        .hasMessageStartingWith("internode_compatibility_mode is NONE but the record of DSE 6 peers " + DsePeersRecord.path() + " cannot be read (")
-        .hasMessageContaining("): DSE 6 peers may still be in the cluster. Set internode_compatibility_mode: " +
-                              "DSE_6 (with storage_compatibility_mode DSE_6_8 or DSE_6_9), or make the record " +
-                              "readable, or start with ")
+        .hasMessageStartingWith("storage_compatibility_mode is HCD_1 but the record of DSE 6 peers " +
+                                DsePeersRecord.path() + " cannot be read (")
+        .hasMessageContaining("): DSE 6 peers may still be in the cluster. Set storage_compatibility_mode: " +
+                              "DSE_6_8 or DSE_6_9, or make the record readable, or start with ")
         .satisfies(e -> assertThat(((StartupException) e).returnCode).isEqualTo(StartupException.ERR_WRONG_CONFIG));
     }
 

@@ -198,7 +198,7 @@ public final class DseCompat
      * The messaging version to decode bytes a node stored in a system table next to the messaging version they were
      * serialized at ({@code system.paxos}, {@code system.batches}) with. A version below {@link #DSE_60_VERSION} is this
      * software's and is returned as it is. A DSE 6 version, left in the table by DSE before the node was upgraded, is mapped
-     * to the layout DSE wrote at that version, in every {@code internode_compatibility_mode}: the rows outlive the mode. DSE
+     * to the layout DSE wrote at that version, in every storage compatibility mode: the rows outlive the mode. DSE
      * serializes mutations and partition updates at the WRITES version of its messaging version (the DSE 6.8.65 rows of
      * {@code test/data/dse-compat/paxos} carry the maximum timestamp only that version writes; for the other DSE versions
      * this follows from DSE's version matrix, see {@link #DSE_60_VERSION}): DSE_68 from DSE 6.8 on, which is
