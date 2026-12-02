@@ -55,6 +55,7 @@ import org.apache.cassandra.db.rows.Row;
 import org.apache.cassandra.index.Index;
 import org.apache.cassandra.index.sai.disk.StorageAttachedIndexWriter;
 import org.apache.cassandra.index.sai.disk.format.IndexComponent;
+import org.apache.cassandra.index.sai.disk.vector.CassandraOnHeapGraph;
 import org.apache.cassandra.index.sai.disk.format.IndexComponents;
 import org.apache.cassandra.index.sai.disk.format.IndexDescriptor;
 import org.apache.cassandra.index.sai.disk.format.Version;
@@ -223,6 +224,19 @@ public class StorageAttachedIndexGroup implements Index.Group, INotificationCons
 
         return indexers.isEmpty() ? null : new StorageAttachedIndex.IndexerAdapter()
         {
+            @Override
+            public void begin()
+            {
+                CassandraOnHeapGraph.discardPendingStoredCells();
+            }
+
+            @Override
+            public void finish()
+            {
+                // the memtable has stored this write's cells, so memtable vector indexes can refer to them
+                CassandraOnHeapGraph.attachStoredCells();
+            }
+
             @Override
             public void insertRow(Row row)
             {
