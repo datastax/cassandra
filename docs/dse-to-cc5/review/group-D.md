@@ -253,12 +253,15 @@ the catalog lists exactly the derived hidden column. Always-on changes for a clu
 
 ## P26 — view updates DSE stored on its own disk (#2764)
 
+**Rebuilt:** after the P08 review: in `DseCommitLogReplayTest`, `dseSegment` delegates to the segment builder P08 now
+adds (`segment`); no other change.
+
 **Tier:** 1 — changes how commit log replay, batchlog replay and hints conversion decode stored DSE mutations
 (`Columns`, `SerializationHeader.deserializeForMessaging`) at `VERSION_DSE_68`.
 
 **Size and shape:** 6 production files (~210 added lines; mostly `DseViewWireFormat` +138 and
 `DseViewHiddenColumnCatalog` +45; one-line hooks in `Columns`, `SerializationHeader`; Javadoc in
-`UnfilteredSerializer`, `DseHintsConverter`); 6 test files (~950 lines), including the new in-JVM
+`UnfilteredSerializer`, `DseHintsConverter`); 6 test files (~920 lines), including the new in-JVM
 `Dse6StoredViewUpdatesTest`. No fixtures.
 
 **Gating:** `DseViewWireFormat.translatesStored`: `metadata.isView() && version == MessagingService.VERSION_DSE_68 &&

@@ -20,6 +20,10 @@ Part of the [reviewer triage guide](README.md), which explains the tiers, the re
 
 ## P27 — test fixtures written by DSE 5.1.51 (#2781)
 
+**Rebuilt:** after the P08 review: the javadoc of `Dse51Fixtures.hintsFile` says the captured hints are past their
+gc grace seconds (864000) ten days after DSE wrote them, so a reader that skips such hints reads them at a time of its
+own; no other change.
+
 **Tier:** 3 — test data and test helpers only; no production path changed.
 
 **Size and shape:** 0 production files. 3 test files (`Dse51Fixtures` new, ~490 lines; `DseFixturesTest` +597 lines,
@@ -142,16 +146,26 @@ path opens. For a cluster that never had DSE: no behaviour change; the text of t
 
 ## P29 — startup checks, upgrade marker, commit log, hints and transaction logs (#2783)
 
+**Rebuilt:** after the P08 review: in `DSE_5_1` a DSE 5.1 segment (version 6) read by the startup replay without
+failed mutations is deleted after the replay's flush, with the INFO line of P08 naming DataStax Enterprise 5.1,
+instead of being renamed `.replayed`; the yaml text says so. The javadoc of DSE 5.1's hints files is on
+`DseHintsConverter.dseHintsFiles`, where P08 now lists DSE's hints files. In the commit on the fixtures,
+`DseHintsContentTest` reads the captured hints with the clock set to the file's timestamp (they are past their gc grace
+ten days after DSE wrote them, so at the current time the test read none), and the new
+`theHintsDse51WroteAreNoLongerLive` asserts that none is read at the current time. `DseReplayedSegmentTest` checks the
+DSE 5.1 selection by file name only, and `Dse51ModeSmokeTest` no longer lists the commit log directory; its class
+comment says the node replays its own segments "not as DSE 5.1's".
+
 **Tier:** 1 — changes the on-disk transaction log records, the commit log segment handling and the sstable statistics
 written in DSE_5_1, adds start refusals for `NONE` nodes, and changes one hints read path in every mode.
 
-**Size and shape:** 18 production files, ~650 added / ~230 removed (`StartupChecks` +233/−98; `DseTransactionLogs`
-+86; `DsePeersRecord` +79; `DseUpgradeMarker` +59; `HintsDispatcher` +39; `DatabaseDescriptor` +31; `CommitLog` +19;
-`LogRecord`, `LogFile`, `HintsDescriptor`, `HintsCatalog`, `MetadataCollector`, `Dse6SaiVersionPin`,
-`Dse51Compressors`, `Config`, `InternodeCompatibilityMode`, both `conf/*.yaml`). 18 test files, ~2,170 lines (new
-`Dse51StartupChecksTest` 501, `LogTransactionDse51Test`, `DseHintsFileTest` 205, in-JVM `Dse51ModeSmokeTest`; large
-additions to `DseTransactionLogsTest` +546, `DseCommitLogReplayTest` +184, `DseHintsContentTest` +135). Four commits.
-Javadoc/yaml/log-text changes can be skimmed; the lifecycle and hints hunks cannot.
+**Size and shape:** 18 production files, ~645 added / ~215 removed (`StartupChecks` +233/−98; `DseTransactionLogs`
++86; `DsePeersRecord` +79; `DseUpgradeMarker` +59; `HintsDispatcher` +39; `DatabaseDescriptor` +31; `CommitLog` +13;
+`LogRecord`, `LogFile`, `HintsDescriptor`, `DseHintsConverter`, `MetadataCollector`, `Dse6SaiVersionPin`,
+`Dse51Compressors`, `Config`, `InternodeCompatibilityMode`, both `conf/*.yaml`). 20 test files, ~2,180 lines (new
+`Dse51StartupChecksTest` 501, `LogTransactionDse51Test`, in-JVM `Dse51ModeSmokeTest`; large additions to
+`DseTransactionLogsTest` +546, `DseHintsFileTest` +205, `DseCommitLogReplayTest` +153, `DseHintsContentTest` +186).
+Four commits. Javadoc/yaml/log-text changes can be skimmed; the lifecycle and hints hunks cannot.
 
 **Gating:** `DSE_5_1` via `isDse51CompatibilityMode()` (node only), and the new `isDseSSTableOutput()` /
 `isDse51SSTableOutput()` (node and offline tools that read the yaml). Always-on changes for a cluster that never had
@@ -182,9 +196,9 @@ DSE:
   `isSSTableWrittenWithoutDse51Mode`, `isCommitLogSegmentWrittenWithoutDse51Mode`) and `refuseWhileDsePeersMayRemain`:
   the big version is compared as a string with `"oa"`; any commit log version above `VERSION_40` is refused. Do these
   rules match every file the node and its tools write in the mode?
-* `src/java/org/apache/cassandra/db/commitlog/CommitLog.java` — `moveAsideReplayedDseSegment`: in DSE_5_1 every
-  replayed version-6 segment is renamed `.replayed`. Any version-6 segment (Apache 3.x too) is treated as DSE 5.1's; is
-  that the intent?
+* `src/java/org/apache/cassandra/db/commitlog/CommitLog.java` — `isReplayedDseSegmentToDelete`: in DSE_5_1 every
+  version-6 segment read by the startup replay without failed mutations is deleted after the replay's flush. Any
+  version-6 segment (Apache 3.x too) is treated as DSE 5.1's; is that the intent?
 * `src/java/org/apache/cassandra/hints/HintsDescriptor.java` — `loadStatsComponent`: always-on catch change. Confirm
   nothing downstream relied on the old ERROR path.
 * `src/java/org/apache/cassandra/io/sstable/metadata/MetadataCollector.java` —
@@ -200,7 +214,7 @@ DSE:
   replaced by the "ends with the format" argument in the comment.
 * `HintsDescriptor.loadStatsComponent` — catch widened — History: `c5bbd0838fc`, 2024, CNDB-9185 (hints-on-disk
   metrics) added the statistics component and its `FileNotFoundException` fallback; statistics feed metrics only.
-* `CommitLog.moveAsideReplayedDseSegment`, `HintsDispatcher.warnUnacknowledgedByDse6` → `warnUnacknowledgedByDse` —
+* `CommitLog.isReplayedDseSegmentToDelete`, `HintsDispatcher.warnUnacknowledgedByDse6` → `warnUnacknowledgedByDse` —
   History: added by this series (DSE 6 commit log and hints patch, P08).
 * `StartupChecks.checkDse6Artefacts`, `checkDsePeersWithoutFlag` (body moved to `refuseWhileDsePeersMayRemain`),
   `writeUpgradeMarker`, `checkDse6Ec2NamingScheme`, `loadDsePeersRecord`; `DseUpgradeMarker`, `DsePeersRecord`
@@ -223,14 +237,17 @@ DSE:
 * Marker write failure is logged, not thrown (`writeUpgradeMarker`), as in DSE 6: a node can leave the mode without the
   `NONE` refusal if the marker could not be created.
 * Any `NONE` node whose metadata directory holds a stray `dse51-upgrade-in-progress` is refused at start.
+* Commit log: in `DSE_5_1` a version-6 segment is deleted after the replay's flush whatever `hasInvalidMutations` says;
+  its writes to DSE 5.1-only tables that DSE 5.1 had not flushed are lost with it.
 
 **Test integrity**
 * Existing tests changed: `Dse6StartupChecksTest` (marker content assertion strengthened from `contains` to exact
   `startsWith`/`endsWith`); `Dse51ModeConfigTest` (the P28 assertion "no DSE 6 transaction logs or histograms"
   replaced by `isDseSSTableOutput()`/`isDse51SSTableOutput()` true); `Dse51CompressorsTest` (expected refusal text
-  updated); other existing files only gain cases.
-* New tests: real files and real startup checks in `Dse51StartupChecksTest`, `DseHintsFileTest` (captured hints file,
-  and a file of this software without companion, in `NONE`), `LogTransactionDse51Test` (runs every
+  updated); `DseHintsFileTest` gains the DSE 5.1 hints files (the generated one and the captured one, loaded in
+  every mode) and a file of this software without its statistics companion, in `NONE`; other existing files only gain
+  cases.
+* New tests: real files and real startup checks in `Dse51StartupChecksTest`, `LogTransactionDse51Test` (runs every
   `LogTransactionTest` case in DSE_5_1), in-JVM `Dse51ModeSmokeTest`. `DseTransactionLogsTest` checks the record builder
   line by line against both captured logs; its three tests on a committed log use the captured log rewritten into a
   test directory with paths changed and checksums recomputed (input not byte-identical to DSE's).
@@ -246,17 +263,22 @@ DSE:
   component should still be an ERROR (e.g. a corrupted hints directory), and should it be a separate change?
 * Should `checkDse6Artefacts` in DSE_5_1 reject `nb`/`oa` sstables once a later patch makes the node write a format
   DSE 5.1 reads, and is the `"oa"` string comparison robust for future versions?
-* Does treating every version-6 commit log segment as DSE 5.1's (renamed aside after replay) risk hiding a segment
-  that should be replayed again after a failed start?
+* Does treating every version-6 commit log segment as DSE 5.1's (deleted after the replay's flush) risk losing the
+  skipped mutations of a segment that is not DSE 5.1's? A segment with failed mutations is kept.
 
 ## P30 — system.local and system.peers written by DSE 5.1 (#2784)
+
+**Rebuilt:** after the P08 review: the replay tests in `DSE_5_1` assert that each DSE 5.1 segment is deleted, with one
+INFO line of `CommitLog` per segment that ends with the deletion sentence (`assertDse51SegmentsDeletedLines`), where
+they asserted the WARN of the rename; the class comment of `Dse51ModeSmokeTest` says the node replays its own segments
+"not as DSE 5.1's"; no change of production code.
 
 **Tier:** 1 — changes the definitions of `system.local` and `system.peers` in every mode (five recorded dropped
 columns) and touches the row deserialization path (`Columns.deserialize`, `SerializationHeader`) and startup order.
 
 **Size and shape:** 8 production files, ~830 added (new `db/Dse51SystemTables` 739; `CommitLogReader` +32; `Columns`
 +16; `StartupChecks` +16; `CassandraDaemon` +13; `TableMetadata` +11; `SerializationHeader` +5/−2; `SystemKeyspace`
-+4). 6 test files, ~2,430 lines (new `Dse51SystemTablesTest` 1,519; `DseCommitLogReplayTest` +568/−18;
++4). 6 test files, ~2,450 lines (new `Dse51SystemTablesTest` 1,519; `DseCommitLogReplayTest` +591/−19;
 `SerializationHeaderTest` +148; in-JVM `Dse51ModeSmokeTest` +128; `Dse51StartupChecksTest` +54; `Instance` +12).
 Two commits. The logging and record format code in `Dse51SystemTables` can be skimmed after the read path.
 
@@ -327,7 +349,7 @@ for a cluster that never had DSE:
   renamed aside; a rename failure logs an ERROR and every later start re-reads from sstables.
 
 **Test integrity**
-* Existing tests changed: `DseCommitLogReplayTest` — the P29 test `dse51ModeReplaysADse51SegmentAndMovesItAside` now
+* Existing tests changed: `DseCommitLogReplayTest` — the P29 test `dse51ModeReplaysADse51SegmentAndDeletesIt` now
   replays the captured segment instead of a generated one (with stronger counts); `noneModeKeepsADse51Segment…` is
   kept, and new tests show the captured segments stop the replay in `NONE` and `DSE_6`; `Dse51StartupChecksTest`
   updates one expected ERROR text; `Dse51ModeSmokeTest` javadoc changed.
@@ -352,6 +374,10 @@ for a cluster that never had DSE:
   DSE 5.1's five columns, which a node rolled back to DSE 5.1 reads. The patch states that DSE 5.1 adds the columns
   again at every start and rewrites them; can the node keep the values in the rows it writes instead, as DSE 5.1 stores
   them?
+* Rule R1 (arguable, a file kept on disk): the `.unreadable-<time>` copies of a record that cannot be read
+  (`Dse51SystemTables.renameAside`) are never loaded, `deleteRecordOfAnEarlierUpgrade` keeps them, and they are deleted
+  by hand when the mode is dropped (the WARN of P31 in `DsePeers` says so; P37's rollback check reports them as kept).
+  Is the WARN that names the unreadable record enough, with the record deleted by the node instead of kept?
 
 ## Group notes (P27 to P30)
 * The four patches build on the DSE 6 series (P02 flag, P05 startup checks and marker, the DSE 6 commit log/hints and
@@ -370,7 +396,8 @@ for a cluster that never had DSE:
   are outside this group and should be reviewed against these definitions.
 * Startup ordering to keep in mind across P29 and P30: startup checks (P29 artefact refusal, then the post action that
   deletes the old record and writes the marker) → `Dse51SystemTables.loadOrReadAtStart` (P30) →
-  `persistLocalMetadata` → commit log replay (P29 move-aside of version-6 segments, P30 replay of the five columns).
+  `persistLocalMetadata` → commit log replay (P29 deletion of version-6 segments after the replay's flush, P30 replay
+  of the five columns).
 
 ## P31 — messaging, peers, guards and schema with DSE 5.1 nodes (#2785)
 
@@ -378,6 +405,9 @@ for a cluster that never had DSE:
 text, no longer mention the manual rebuild of the reverse index or the lone DSE grants; no change in behaviour.
 After the P15 review: the lost-node silence is gone with P15, so its DSE 5.1 texts and tests are gone too; the remedy
 of a removal refused without the mode names `DSE_5_1` too, and the bulk-load refusal names DSE 5.1 in the mode.
+After the P08 review: the yaml text says DSE 5.1's replayed commit log segments are deleted after the replay's flush,
+and the class comment of `Dse51ModeSmokeTest` says the node replays its own segments "not as DSE 5.1's"; no change in
+behaviour.
 
 **Tier:** 1 — it opens the pre-4.0 wire path (codec, connections, inbound framing) to `DSE_5_1`, changes how stored
 batches and Paxos rows at messaging versions 10 and 11 are decoded with `NONE` and in `DSE_5_1` (not in `DSE_6`),
@@ -532,6 +562,9 @@ These changes reach nodes that are not in `DSE_5_1`:
   (fail open on an unreadable directory) the right choice here when `NONE` fails closed?
 
 ## P32 — handshake, gossip and TLS ports with DSE 5.1 nodes (#2786)
+
+**Rebuilt:** after the P08 review: its sentence in the class comment of `Dse51ModeSmokeTest` is rewrapped; no other
+change.
 
 **Tier:** 1 — it changes the wire for `DSE_5_1`: handshake version choice and refusals, gossip state selection and
 content (a new published DSE state, ordinal filtering), the internode TLS port choice, and refusal of the plain-text
@@ -864,7 +897,9 @@ before.
 storage mode. After the P15 review: the yaml comments and javadocs say the guards of the mode refuse every import,
 refresh and bulk load; the javadoc of `CassandraEntireSSTableStreamReader.dse51Refusal` says the streams that reach a
 node in the mode during the upgrade are those of the removal of a lost node; the commit message no longer leaves
-`sstableloader` open.
+`sstableloader` open. After the P08 review: the yaml text says DSE 5.1's replayed commit log segments are deleted after
+the replay's flush, and the class comment of `Dse51ModeSmokeTest` says the node replays its own segments "not as DSE
+5.1's"; no change in behaviour.
 
 **Tier:** 1 — it changes the sstable write path (version selection, Data/CompressionInfo/Filter/Statistics layouts,
 row encoding of LIVE deletion times), adds a storage compatibility mode, and changes one always-on behaviour: the
@@ -1071,18 +1106,20 @@ nothing writes those versions. For a cluster that never had DSE, these changes a
 ## P38 — the writer of hints files version 1 (#2806)
 
 **Rebuilt:** after the P15 review: the javadoc of `StorageCompatibilityMode.DSE_5_1` lists the bulk load among the
-operations the guards of the mode refuse; no other change.
+operations the guards of the mode refuse; no other change. After the P08 review: it also edits the javadoc of
+`DseHintsConverter.dseHintsFiles`, where P29 now documents DSE 5.1's hints files: they are decoded at messaging version
+11 with `storage_compatibility_mode: DSE_5_1`; no change in behaviour.
 
 **Tier:** 1 — it changes the hints write path: the on-disk hints version, the messaging version of buffered hints, the
 refusal of hints before buffering, and the `StorageProxy` hint accounting at `ANY`.
 
-**Size and shape:** 17 production files (~1,010 added / 65 removed lines), the yaml (~17 lines of comments), 13 test
+**Size and shape:** 18 production files (~1,015 added / 66 removed lines), the yaml (~17 lines of comments), 13 test
 files (~2,065 added / 40 removed lines). Three new production files: `hints/Dse51Hints.java` (~195),
 `hints/Dse51HintsCompression.java` (~130) and `tools/dsepreflight/Dse51HintsFileCheck.java` (~415, offline tool
 only). The Tier 1 files are `HintsDescriptor`, `HintsBuffer`, `HintsBufferPool`, `HintsService`, `StorageProxy` and
-`UnfilteredSerializer`. These can be skimmed: `ReadResponse` and `SerializationHeader` (javadoc only), and the comments
-in `BatchlogManager`, `HintVerbHandler` and `HintsDispatchExecutor`. `Dse51RollbackInspection` and
-`Dse51HintsFileCheck` belong to the preflight tool (Tier 2).
+`UnfilteredSerializer`. These can be skimmed: `ReadResponse`, `SerializationHeader` and `DseHintsConverter` (javadoc
+only), and the comments in `BatchlogManager`, `HintVerbHandler` and `HintsDispatchExecutor`. `Dse51RollbackInspection`
+and `Dse51HintsFileCheck` belong to the preflight tool (Tier 2).
 
 **Gating:** `storage_compatibility_mode: DSE_5_1` (`StorageCompatibilityMode.current() == DSE_5_1`), which P34 ties to
 `internode_compatibility_mode: DSE_5_1`. The `hints_compression` start check is gated by the internode mode, node path
@@ -1144,7 +1181,7 @@ these changes are always on:
 * `Dse51RollbackInspection.java` — `checkHints`: added by this series (P37). A file named differently from its
   descriptor now blocks (`HINTS_DAMAGED`); before, it was accepted and attributed by descriptor.
 * `BatchlogManager.java`, `HintVerbHandler.java`, `ReadResponse.java`, `SerializationHeader.java`,
-  `StorageCompatibilityMode.java`: comments and javadoc only.
+  `StorageCompatibilityMode.java`, `DseHintsConverter.java`: comments and javadoc only.
 
 **Failure and rollback risks**
 * Silent data-path change in the mode: a refused hint is dropped for all targets. It is counted in `compatstatus` and

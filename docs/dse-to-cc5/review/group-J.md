@@ -31,7 +31,9 @@ deletes nothing.
 ## P35 — preflight tool, node inspection (#2789)
 
 **Rebuilt:** after the P06 review: its markers leave the unloadable index classes to the schema inspection, a javadoc
-follows, and `Dse51PreflightTest` is adapted.
+follows, and `Dse51PreflightTest` is adapted. After the P08 review: `Dse51NodeInspector.inspectCommitLog` no longer
+reports segments already replayed by HCD 2.0 (the `COMMITLOG` note on `*.log.replayed` files is gone), and
+`Dse51PreflightTest` no longer writes such a file.
 
 **Tier:** 2 — a new offline, read-only inspection of DSE 5.1 nodes inside the tool. The only server-side edits widen
 the visibility of constants and refactor the DSE_5_1 start check (`Dse6NonCoreTraces`, added by this series in P33)
@@ -204,14 +206,20 @@ extracts `isDse51GraphPrivateKeyspace` (same rule).
 
 ## P37 — preflight tool, Paxos rollback and rollback inspection (#2791)
 
+**Rebuilt:** after the P08 review: in the first commit the rollback check neither skips nor lists `*.log.replayed`
+files: every `CommitLog-<v>-<id>.log` segment is listed for removal and read. In the last of its four commits,
+`MARKER_NOT_FOUND` takes as evidence of a start past the startup checks only the record `dse51-system-columns` ("as
+these files show: <names> (the record it writes after those checks)"), and, for a metadata directory that does not
+exist, the segments of a version other than DSE 5.1's 6 ("it holds <a segment|segments> HCD 2.0 wrote, <names>").
+
 **Tier:** 2 — a new read-only rollback check (`--rollback-check`) and a DSE 5.1 path of `--paxos-rollback`. On the
 server side, three log texts now come from constants with the same output, including one in upstream
 `StartupChecks.verify`, which runs on every cluster. One DSE_5_1 refusal changes its rollback instruction, and the
 operator's rollback procedure depends on that instruction.
 
-**Size and shape:** tool code about +1620/−100 (new `Dse51RollbackInspection.java` about 1050, `PaxosRollback`
+**Size and shape:** tool code about +1600/−100 (new `Dse51RollbackInspection.java` about 1030, `PaxosRollback`
 about 270, `DsePreflight` about 125). Server code about +50/−25 (`StartupChecks`, `DseUpgradeMarker`,
-`Dse6NonCoreTraces`, `Dse51SystemTables` javadoc). Tests about +2000 (`Dse51RollbackInspectionTest` about 1120,
+`Dse6NonCoreTraces`, `Dse51SystemTables` javadoc). Tests about +1980 (`Dse51RollbackInspectionTest` about 1100,
 `Dse51PaxosRollbackTest` about 580, `Dse51RollbackCommitLogTest` 80).
 
 **Gating:** `--rollback-check` runs only when `isDse51Node` holds, and refuses otherwise ("inspected as a DSE 6
@@ -233,13 +241,14 @@ The DSE_5_1 refusal in `Dse6NonCoreTraces` now tells the rollback to delete only
   instead of relying on the operator running the tool?
 * `tools/dsepreflight/Dse51RollbackInspection.java` — `checkCommitLog` and `countEntries`. A subclass of
   `CommitLogReader` (overriding the upstream `protected readMutation`) counts entries without decoding them, and any
-  entry blocks with COMMITLOG_UNFLUSHED. Segments ending in `.replayed` are skipped. Question: is "a drain leaves no
-  entry" true for HCD 2.0's commit log in DSE_5_1 mode, including compressed or encrypted segments, for which
-  `CommitLogReader` needs the configuration? This was not established; the only test uses the unit-test defaults.
+  entry blocks with COMMITLOG_UNFLUSHED. Question: is "a drain leaves no entry" true for HCD 2.0's commit log in
+  DSE_5_1 mode, including compressed or encrypted segments, for which `CommitLogReader` needs the configuration?
+  This was not established; the only test uses the unit-test defaults.
 * `tools/dsepreflight/Dse51RollbackInspection.java` — `checkMetadataDirectory`, `startShown`,
-  `markerNotFoundRemedy`. The check refuses when the DSE 5.1 marker is missing and infers "HCD 2.0 started" from
-  `.replayed` DSE 5.1 segments, `dse51-system-columns`, or segments of another version. Question: are these inferences
-  sound? The remedies tell the operator to create the marker by hand.
+  `markerNotFoundRemedy`. The check refuses when the DSE 5.1 marker is missing; it infers a start past the startup
+  checks from `dse51-system-columns` alone and, for a metadata directory that does not exist, a start from a segment of
+  a version other than 6. Question: are these inferences sound? The remedies tell the operator to create the marker by
+  hand.
 * `tools/dsepreflight/Dse51RollbackInspection.java` — `checkDataDirectories`, `checkSnapshot`, `checkHints`,
   `targets`. Refuses sstables that are not big `me` with a numeric generation, leftover transaction logs, hints that
   are not version 1, and a missing or incomplete `pre-hcd-*` snapshot. Question: does this list cover every file that

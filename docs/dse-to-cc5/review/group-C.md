@@ -20,25 +20,28 @@ Part of the [reviewer triage guide](README.md), which explains the tiers, the re
 
 ## P08 — DSE's commit log segments and hints files at the first start (#2744)
 
-**Tier:** 1 — it renames commit log segments after the startup replay and converts, writes and deletes hints files on
-disk during the node start, on the thread that starts hints dispatch.
+**Review state:** changes requested in review (2026-12-02); the answer is one more commit, and this brief describes
+the patch with it: a DSE segment read by the startup replay is deleted after the flush instead of being renamed
+`<name>.replayed` and kept, and the listing of DSE hints files moves from `HintsCatalog` to `DseHintsConverter`.
 
-**Size and shape:** production: one new file (`DseHintsConverter`, ~980 lines) and ~170 added lines in six existing
-files (`CommitLog`, `AbstractCommitLogSegmentManager`, `CommitLogSegmentManagerCDC`, `HintsCatalog`,
-`HintsDescriptor`, `HintsDispatcher`, `HintsService`), 2 deleted lines. Tests: ~3090 added lines in six files (five
-new, one existing file extended). No new fixture files (the tests use the DSE 6.8.65 and 6.9.26 fixtures already in
-the tree through `DseFixtures`). The log-message-heavy parts of `DseHintsConverter` (`warnDropped`, `reason`,
-`appendReason`, `deleteOrphanCompanions` logging) and the `HintsDescriptor`/`HintsCatalog` regex refactor can be
-skimmed.
+**Tier:** 1 — it deletes DSE's commit log segments after the startup replay and converts, writes and deletes hints
+files on disk during the node start, on the thread that starts hints dispatch.
+
+**Size and shape:** production: one new file (`DseHintsConverter`, ~1000 lines) and ~75 added lines in five existing
+files (`CommitLog`, `HintsCatalog`, `HintsDescriptor`, `HintsDispatcher`, `HintsService`), 2 deleted lines. Tests:
+~2960 added lines in six files (five new, one existing file extended). No new fixture files (the tests use the
+DSE 6.8.65 and 6.9.26 fixtures already in the tree through `DseFixtures`). The log-message-heavy parts of
+`DseHintsConverter` (`warnDropped`, `reason`, `appendReason`, `deleteOrphanCompanions` logging), the
+`HintsDescriptor` regex refactor and the `HintsCatalog.getHintsDirectory` accessor can be skimmed.
 
 **Gating:** `DatabaseDescriptor.isDse6CompatibilityMode()` (`internode_compatibility_mode: DSE_6`) for both the
-segment rename (`CommitLog.moveAsideReplayedDseSegment`, additionally only for `FlushReason.STARTUP` and only for
-segments whose file name carries version 680) and the hints conversion (`DseHintsConverter.convertIfDse6`). The
-unacknowledged-hints WARN in `HintsDispatcher` is gated on the peer's messaging version (`DseCompat.isPre40Layout`).
-For a cluster that never had DSE: no behaviour change; always-on code paths are a mode check in
-`HintsService.startDispatch`, a version check per replayed segment in `CommitLog.recoverSegmentsOnDiskNoArchive`, a
-version check on page failure in `HintsDispatcher.sendHintsAndAwait`, and the `HintsDescriptor.pattern` regex
-rebuilt from the new `HOST_ID_REGEX` constant (same expression).
+segment deletion (`CommitLog.isReplayedDseSegmentToDelete`, called only for `FlushReason.STARTUP`, and true only for
+segments without failed mutations whose file name carries version 680) and the hints conversion
+(`DseHintsConverter.convertIfDse6`). The unacknowledged-hints WARN in `HintsDispatcher` is gated on the peer's
+messaging version (`DseCompat.isPre40Layout`). For a cluster that never had DSE: no behaviour change; always-on code
+paths are a mode check in `HintsService.startDispatch`, a mode check per segment read by the startup replay in
+`CommitLog.recoverSegmentsOnDiskNoArchive`, a version check on page failure in `HintsDispatcher.sendHintsAndAwait`,
+and the `HintsDescriptor.pattern` regex rebuilt from the new `HOST_ID_REGEX` constant (same expression).
 
 **Where to look**
 * `src/java/org/apache/cassandra/hints/DseHintsConverter.java` — `convert`: per-file all-or-nothing conversion with
@@ -60,15 +63,14 @@ rebuilt from the new `HOST_ID_REGEX` constant (same expression).
   `synchronized` method before `isDispatchPaused.set(false)`, so it delays the node start by the conversion time.
   Is a large hints directory (many GB) acceptable on this path, and can live hint writes for the same host race
   `freeDescriptor` (name chosen from the DSE file's timestamp, retried on `FileAlreadyExistsException`)?
-* `src/java/org/apache/cassandra/db/commitlog/CommitLog.java` — `moveAsideReplayedDseSegment`: renames every
-  version-680 segment without failed mutations to `<name>.replayed` after the replay flush, bypassing
-  `commitLogSegmentHandler` (the default handler or one installed through `setCommitLogSegmentHandler`). Confirm
-  that no custom handler (for example the one a downstream project installs) depends on seeing every replayed
-  segment, and that `CommitLogDescriptor.isValid` never matches the `.replayed` name.
-* `src/java/org/apache/cassandra/db/commitlog/CommitLogSegmentManagerCDC.java` —
-  `handleMovedAsideReplayedSegment`/`deleteUntrackedCdcLink`: the CDC hard link of a moved-aside segment is cleaned
-  up under its original name. Confirm a tracked CDC link (index file present) of a DSE segment is still consumable
-  after its commit log file was renamed.
+* `src/java/org/apache/cassandra/db/commitlog/CommitLog.java` — `recoverSegmentsOnDiskNoArchive` and
+  `isReplayedDseSegmentToDelete`: a version-680 segment without failed mutations goes to
+  `segmentManager.handleReplayedSegment` after the replay flush as fully replayed (`hasInvalidMutations` false, even
+  when mutations of unknown tables were skipped in it), so the default `CommitLogSegmentHandler` deletes it and the CDC
+  segment manager deletes its untracked `cdc_raw` link (stock code). The INFO line is logged only when the file is
+  gone afterwards (`!f.exists()`), so a handler installed through `setCommitLogSegmentHandler` that keeps the segment
+  gets no line. Does any custom handler (for example the one a downstream project installs) rely on the invalid flag
+  of a DSE segment?
 * `src/java/org/apache/cassandra/hints/HintsDispatcher.java` — `warnUnacknowledgedByDse6`: WARN only, no change to
   the `Action.ABORT` outcome. The patch states that DSE 6.9 does not acknowledge a hint it drops and assumes the same
   of 6.8, so one such hint blocks the file and later files for that peer until expiry. Is a WARN enough, or should
@@ -76,59 +78,63 @@ rebuilt from the new `HOST_ID_REGEX` constant (same expression).
 
 **Modified or deleted existing code**
 * `src/java/org/apache/cassandra/db/commitlog/CommitLog.java` — `recoverSegmentsOnDiskNoArchive`: the per-file
-  `segmentManager.handleReplayedSegment(...)` call is now preceded by the DSE move-aside branch (`continue` when the
-  segment was renamed). — History: 2b3fe1cc69b (2024, commit subject `cassandra-8773`) and 496fa97caec (2025, CNDB-15916
-  / CNDB-11565) introduced the invalid/failed-mutation flags so that segments with skipped mutations of unknown tables
-  are kept for a later replay and not replayed over and over. Invariant at risk: a kept segment is the only copy of its
-  unapplied mutations; the patch deliberately discards that for DSE-only tables (the renamed file is no longer
-  replayed).
-* `src/java/org/apache/cassandra/db/commitlog/CommitLogSegmentManagerCDC.java` — `handleReplayedSegment`: CDC link
-  cleanup extracted into `deleteUntrackedCdcLink`, behaviour unchanged for the existing path. — History: not
-  established for these lines.
+  `segmentManager.handleReplayedSegment(...)` call always runs; for a DSE segment to delete it gets
+  `hasInvalidMutations` cleared, and the INFO line follows the deletion. — History: 2b3fe1cc69b (2024, commit subject
+  `cassandra-8773`) and 496fa97caec (2025, CNDB-15916 / CNDB-11565) introduced the invalid/failed-mutation flags so
+  that segments with skipped mutations of unknown tables are kept for a later replay and not replayed over and over.
+  Invariant at risk: a kept segment is the only copy of its unapplied mutations; the patch deliberately discards that
+  for DSE-only tables (the deleted segment is not replayed again).
 * `src/java/org/apache/cassandra/hints/HintsDescriptor.java` — `pattern`: rebuilt from `HOST_ID_REGEX`, same
   expression. — History: not needed (pure refactor).
 * `src/java/org/apache/cassandra/hints/HintsDispatcher.java` — `sendHintsAndAwait`: added a WARN before
   `return Action.ABORT`; return value unchanged.
+* `src/java/org/apache/cassandra/hints/HintsService.java` — `startDispatch`: a call to
+  `DseHintsConverter.convertAtDispatchStart(catalog)` before dispatch is unpaused (a no-op outside `DSE_6`). — History:
+  not needed.
 
 **Failure and rollback risks**
 * Rollback to DSE after the first start: the DSE hints files are deleted once converted, and the new files carry
   this software's name and descriptor, which (per the patch's own log text) DSE does not read; hints not yet
-  dispatched at rollback time are lost and need a repair. Same for `.replayed` segments: DSE does not replay them
-  and the class comment says writes to DSE-only tables not flushed by DSE are lost either way.
+  dispatched at rollback time are lost and need a repair.
+* Commit log: a DSE segment is deleted after the flush of what it replayed; its writes to DSE-only tables that DSE had
+  not flushed are lost with it, at the first start. P08's javadoc does not say so; the class comment of P13's
+  `Dse6RollbackArtefactsTest` does. The class comment of `DseCommitLogReplayTest` states that only a DSE node not
+  drained before the switch leaves a segment behind.
 * Crash between the new file and the DSE file deletion: documented as "delivered twice, never lost", which depends
   on the best-effort `SyncUtil.trySyncDir` before the commit point holding; a lost directory sync after the DSE file
   delete reached disk would lose the hints. Not tested (cannot be, in a unit test).
 * A DSE file that cannot be converted (checksum, cut record, unknown layout) stays in place and fails identically
   at every start, with a WARN each time; nothing escalates it. The node starts.
-* Commit log: if the rename fails, the default handler keeps a segment with skipped unknown-table mutations, and it
-  is replayed at every start, resurrecting rows whose tombstones were purged since; the WARN says so but the node
-  keeps running.
-* Commit log: the move-aside decision ignores `hasInvalidMutations`; a DSE segment whose mutations of tables that do
-  exist here were skipped for another reason (not an unknown table) is still renamed. Not established whether such a
-  case exists.
+* Commit log: the deletion ignores `hasInvalidMutations`; a DSE segment whose mutations of tables that do exist here
+  were skipped for another reason (not an unknown table) is still deleted. Not established whether such a case exists.
+* Commit log: a failed deletion is the stock handler's (`FileUtils.deleteWithConfirm` throws), as for any segment of
+  this software.
 * Hints dispatch: `DseHintsConverter` returns `null` without doing anything in mode `NONE`, so a node switched from
   DSE straight into `NONE` keeps the DSE files forever, unread.
 
 **Test integrity**
-* Existing tests changed: `test/unit/org/apache/cassandra/db/commitlog/CommitLogSegmentManagerCDCTest.java` — two
-  tests added (`testMovedAsideReplayedSegmentCleansUpItsUntrackedCdcLink`,
-  `testStartupReplayInDse6ModeMovesTheDseSegmentAsideAndCleansUpItsCdcLink`); no existing assertion changed or
+* Existing tests changed: `test/unit/org/apache/cassandra/db/commitlog/CommitLogSegmentManagerCDCTest.java` — one
+  test added (`testStartupReplayInDse6ModeDeletesTheDseSegmentAndItsCdcLink`); no existing assertion changed or
   removed.
 * New tests: `DseCommitLogReplayTest` replays the captured DSE 6.8.65 and 6.9.26 segments (real files) in both modes.
   `DseHintsContentTest` decodes the captured hints files. `DseHintsConversionTest` (~60 cases) converts hints files
   written by `DseFixtures.writeDseHintsFile`, which rebuilds the descriptor header (host id, timestamp, version,
   parameters) around content taken from the captured fixtures; failure cases inject faults through the
   `DseHintsFileLister`, `HintsWriterOpener` and `dseFileDeleter` test seams and through hand-cut or bit-flipped bytes.
-  `DseHintsFileTest` checks that the catalog ignores DSE file names. `DseReplayedSegmentTest` drives
-  `moveAsideReplayedDseSegment` directly on header-only segments. `dse6ModeConvertsWhenTheHintsDispatchStarts` runs
-  the real `HintsService.startDispatch` call site with a "never alive" endpoint, so nothing is dispatched.
+  `DseHintsFileTest` checks that the catalog ignores DSE file names. `DseReplayedSegmentTest` checks the selection
+  of `isReplayedDseSegmentToDelete` only (file names, no file); the replay of the captured segments in
+  `DseCommitLogReplayTest` goes through `recoverSegmentsOnDiskNoArchive` and asserts their deletion; the INFO line is
+  asserted for the 6.8.65 segment and a header-only DSE segment (`dse6ModeDeletesEveryDseSegmentOfTheStartupReplay`).
+  `dse6ModeConvertsWhenTheHintsDispatchStarts` runs the real `HintsService.startDispatch` call site with a "never
+  alive" endpoint, so nothing is dispatched.
 * Not covered by any test in the patch: delivery of a converted hints file to a live peer (no in-JVM cluster test);
-  `HintsDispatcher.warnUnacknowledgedByDse6` (no test references it); a real node restart after the segment rename
-  (stated by the `DseCommitLogReplayTest` class comment); interaction with a custom `CommitLogSegmentHandler`.
+  `HintsDispatcher.warnUnacknowledgedByDse6` (no test references it); a real node restart after the segment deletion
+  (stated by the `DseCommitLogReplayTest` class comment; P13's in-JVM `Dse6RollbackArtefactsTest` covers it);
+  interaction with a custom `CommitLogSegmentHandler`.
 
 **Suggested reviewer questions**
-* Is renaming DSE segments regardless of `hasInvalidMutations` the right trade, given that the original keep-segment
-  logic (CNDB-15916) exists precisely so that skipped mutations are not lost?
+* Deleting DSE segments regardless of `hasInvalidMutations` gives up the keep-segment logic of CNDB-15916 for DSE's
+  segments: is the loss of the writes to DSE-only tables that DSE had not flushed acceptable without a drain?
 * Should the hints conversion be moved off the startup path (or bounded), given it runs synchronously inside
   `HintsService.startDispatch` before the node finishes starting?
 * Is the string match in `DseHintsConverter.isUnknownColumn` acceptable, or should `Columns.Serializer` throw a typed

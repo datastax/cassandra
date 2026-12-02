@@ -31,6 +31,9 @@ under the fixture node, before and after a run).
 
 ## P22 — preflight tool, node inspection (#2759)
 
+**Rebuilt:** after the P08 review: no `COMMITLOG` note on segments already replayed by HCD 2.0 (a `*.log.replayed`
+file), and `NodeInspector.COMMITLOG_FILE` matches `CommitLog-<v>-<id>.log` only.
+
 **Tier:** 2 — a new, explicitly invoked, read-only offline tool; the three existing production files it touches get a
 log message wording change (DSE 6 mode only), one new enum constant and a javadoc edit.
 
