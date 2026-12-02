@@ -154,6 +154,36 @@ public class MemtableKeyRangeIteratorSkipToTest extends SAITester
         }
     }
 
+    /**
+     * A static key equals the rows of its partition with {@code compareTo}, so a skip to one of them after reading the
+     * static key must not be taken for a skip backwards.
+     */
+    @Test
+    public void testSkipToRowAfterReadingStaticKey() throws IOException
+    {
+        createTable("CREATE TABLE %s (pk int, ck int, s int static, v int, PRIMARY KEY(pk, ck))");
+        PrimaryKey.Factory factory = rowAwareFactory();
+        DecoratedKey partition = sortedKeys().get(0);
+        PrimaryKey staticKey = factory.create(partition, Clustering.STATIC_CLUSTERING);
+
+        PrimaryKeys keys = new PrimaryKeys();
+        keys.addAndIncrementFrequency(staticKey);
+        for (int ck = 0; ck < 3; ck++)
+            keys.addAndIncrementFrequency(row(factory, partition, ck));
+
+        // an index that has the keys of the rows and the static ones, as those on partition key columns do
+        try (TrieMemoryIndex.SortedSetKeyRangeIterator iterator = new TrieMemoryIndex.SortedSetKeyRangeIterator(keys.keys(), false))
+        {
+            PrimaryKey first = iterator.next();
+            assertTrue(first.isStaticRow());
+            iterator.skipTo(row(factory, partition, 2));
+            PrimaryKey second = iterator.next();
+            assertFalse(second.isStaticRow());
+            assertEquals(row(factory, partition, 2), second);
+            assertFalse(iterator.hasNext());
+        }
+    }
+
     private PrimaryKey.Factory rowAwareFactory()
     {
         return PrimaryKey.factory(getCurrentColumnFamilyStore().metadata().comparator, Version.LATEST.onDiskFormat().indexFeatureSet());
@@ -172,7 +202,7 @@ public class MemtableKeyRangeIteratorSkipToTest extends SAITester
         PrimaryKeys keys = new PrimaryKeys();
         for (int ck = 0; ck < 3; ck++)
             keys.addAndIncrementFrequency(row(factory, partition, ck));
-        return new TrieMemoryIndex.SortedSetKeyRangeIterator(keys.keys());
+        return new TrieMemoryIndex.SortedSetKeyRangeIterator(keys.keys(), false);
     }
 
     private List<DecoratedKey> sortedKeys()

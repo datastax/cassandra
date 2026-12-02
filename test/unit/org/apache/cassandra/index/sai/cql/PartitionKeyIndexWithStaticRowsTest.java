@@ -209,4 +209,32 @@ public class PartitionKeyIndexWithStaticRowsTest extends SAITester
             assertRows(execute("SELECT k1 FROM %s WHERE b = ?", k), row(k));
         }
     }
+
+    /**
+     * The same term of an index on a key component can be in a partition with a static row and in one without it.
+     */
+    @Test
+    public void testIndexOnPartitionKeyComponentIntersectionWithStaticRows() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k1 int, k2 int, ck int, s int static, a int, PRIMARY KEY((k1, k2), ck))");
+        createIndex(String.format(SAI, "k1"));
+        createIndex(String.format(SAI, "a"));
+        disableCompaction(KEYSPACE);
+
+        for (int k2 = 0; k2 < 50; k2++)
+        {
+            if (k2 % 2 == 0)
+                execute("INSERT INTO %s (k1, k2, s) VALUES (1, ?, 1)", k2);
+            for (int ck = 0; ck < 10; ck++)
+                execute("INSERT INTO %s (k1, k2, ck, a) VALUES (1, ?, ?, ?)", k2, ck, ck);
+        }
+
+        CheckedFunction assertions = () -> assertThat(execute("SELECT k2, ck FROM %s WHERE k1 = 1 AND a = 5").size()).isEqualTo(50);
+
+        assertions.apply();
+        flush();
+        assertions.apply();
+        compact();
+        assertions.apply();
+    }
 }

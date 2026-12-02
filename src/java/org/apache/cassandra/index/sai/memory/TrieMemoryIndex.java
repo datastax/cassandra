@@ -31,6 +31,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashSet;
 import java.util.HashMap;
+import java.util.Comparator;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -411,7 +412,7 @@ public class TrieMemoryIndex extends MemoryIndex
         {
             return KeyRangeIterator.empty();
         }
-        return new FilteringKeyRangeIterator(new SortedSetKeyRangeIterator(primaryKeys.keys()), keyRange);
+        return new FilteringKeyRangeIterator(new SortedSetKeyRangeIterator(primaryKeys.keys(), indexContext.getDefinition().isStatic()), keyRange);
     }
 
     /**
@@ -602,9 +603,9 @@ public class TrieMemoryIndex extends MemoryIndex
             this.keySets = new SortingSingletonOrSetIterator(keySets);
         }
 
-        static Builder builder(AbstractBounds<PartitionPosition> keyRange, PrimaryKey.Factory factory, int capacity)
+        static Builder builder(AbstractBounds<PartitionPosition> keyRange, PrimaryKey.Factory factory, int capacity, boolean isStaticColumn)
         {
-            return new Builder(keyRange, factory, capacity);
+            return new Builder(keyRange, factory, capacity, isStaticColumn);
         }
 
         @Override
@@ -635,10 +636,11 @@ public class TrieMemoryIndex extends MemoryIndex
             private final PrimaryKey min;
             private final PrimaryKey max;
             private long count;
+            private final boolean isStaticColumn;
 
-
-            Builder(AbstractBounds<PartitionPosition> keyRange, PrimaryKey.Factory factory, int capacity)
+            Builder(AbstractBounds<PartitionPosition> keyRange, PrimaryKey.Factory factory, int capacity, boolean isStaticColumn)
             {
+                this.isStaticColumn = isStaticColumn;
                 this.min = factory.createTokenOnly(keyRange.left.getToken());
                 this.max = factory.createTokenOnly(keyRange.right.getToken());
                 this.keySets = new ArrayList<>(capacity);
@@ -654,7 +656,7 @@ public class TrieMemoryIndex extends MemoryIndex
                 if (size == 1)
                     keySets.add(keys.first());
                 else
-                    keySets.add(new SortedSetKeyRangeIterator(keys, min, max, size));
+                    keySets.add(new SortedSetKeyRangeIterator(keys, min, max, size, isStaticColumn));
 
                 count += size;
             }
@@ -683,17 +685,20 @@ public class TrieMemoryIndex extends MemoryIndex
         private PrimaryKey lastComputedKey;
         // the target of the last skip, which is the lower bound of primaryKeySet
         private PrimaryKey skippedTo;
+        private final boolean isStaticColumn;
 
-        public SortedSetKeyRangeIterator(SortedSet<PrimaryKey> source)
+        public SortedSetKeyRangeIterator(SortedSet<PrimaryKey> source, boolean isStaticColumn)
         {
             super(source.first(), source.last(), source.size());
             this.primaryKeySet = source;
+            this.isStaticColumn = isStaticColumn;
         }
 
-        private SortedSetKeyRangeIterator(SortedSet<PrimaryKey> source, PrimaryKey min, PrimaryKey max, long count)
+        private SortedSetKeyRangeIterator(SortedSet<PrimaryKey> source, PrimaryKey min, PrimaryKey max, long count, boolean isStaticColumn)
         {
             super(min, max, count);
             this.primaryKeySet = source;
+            this.isStaticColumn = isStaticColumn;
         }
 
 
@@ -710,23 +715,25 @@ public class TrieMemoryIndex extends MemoryIndex
         @Override
         protected void performSkipTo(PrimaryKey nextKey)
         {
-            // Avoid going backwards. This compares with compareTo, unlike the check below: a static key equals the rows of
-            // its partition, so skipping to it after reading one of them is ignored.
-            if (lastComputedKey != null && nextKey.compareTo(lastComputedKey) <= 0)
-                return;
-
-            // If this set holds static-row keys, convert the skip target to the static form of
-            // the same partition so that tailSet does not skip past the static key.  This mirrors
-            // the identical conversion in PostingListKeyRangeIterator.performSkipTo().
-            if (!primaryKeySet.isEmpty() && primaryKeySet.first().isStaticRow() && !nextKey.isStaticRow())
+            // An index on a static column only has static-row keys, so convert the skip target to the static form
+            // of the same partition so that tailSet does not skip past the static key. This mirrors the identical
+            // conversion in PostingListKeyRangeIterator.performSkipTo(). Other indexes can have static-row keys too,
+            // an index on a partition key column does, but they also have the keys of the rows, and going back to
+            // the start of the partition would return keys smaller than the target.
+            if (isStaticColumn && !nextKey.isStaticRow())
                 nextKey = nextKey.forStaticRow();
+
+            // Avoid going backwards. Compare with the order of the set, where a static key is smaller than the rows of
+            // its partition, unlike compareTo: a skip to a row after reading the static key must be done.
+            Comparator<? super PrimaryKey> comparator = primaryKeySet.comparator();
+            if (lastComputedKey != null && comparator.compare(nextKey, lastComputedKey) <= 0)
+                return;
 
             // A skip can follow another one with no key computed in between, and have a smaller target: an intersection
             // with an index on a static column skips to the static key of a partition after skipping to one of its
-            // rows. The set is a tail set from the previous target, and tailSet throws below its bound. Compare with
-            // the order of the set, where a static key is smaller than the rows of its partition, unlike compareTo.
+            // rows. The set is a tail set from the previous target, and tailSet throws below its bound.
             // A target equal to the bound, like a token only key, is still in range.
-            if (skippedTo != null && primaryKeySet.comparator().compare(nextKey, skippedTo) < 0)
+            if (skippedTo != null && comparator.compare(nextKey, skippedTo) < 0)
                 return;
 
             skippedTo = nextKey;
@@ -781,7 +788,7 @@ public class TrieMemoryIndex extends MemoryIndex
             throw new IllegalStateException("Automaton matching is only supported on non-composite literal indexes");
 
         var capacity = Math.max(MINIMUM_QUEUE_SIZE, lastQueueSize.get());
-        var mergingIteratorBuilder = MergingKeyRangeIterator.builder(keyBounds, indexContext.keyFactory(), capacity);
+        var mergingIteratorBuilder = MergingKeyRangeIterator.builder(keyBounds, indexContext.keyFactory(), capacity, indexContext.getDefinition().isStatic());
         lastQueueSize.set(mergingIteratorBuilder.size());
 
         acceptedEntries(subtrie.entrySet().iterator(), automaton).forEachRemaining(entry -> mergingIteratorBuilder.add(entry.getValue()));
@@ -794,7 +801,7 @@ public class TrieMemoryIndex extends MemoryIndex
     private KeyRangeIterator iterateSubtrie(Trie<PrimaryKeys> subtrie, Expression expression, AbstractBounds<PartitionPosition> keyRange)
     {
         var capacity = Math.max(MINIMUM_QUEUE_SIZE, lastQueueSize.get());
-        var mergingIteratorBuilder = MergingKeyRangeIterator.builder(keyBounds, indexContext.keyFactory(), capacity);
+        var mergingIteratorBuilder = MergingKeyRangeIterator.builder(keyBounds, indexContext.keyFactory(), capacity, indexContext.getDefinition().isStatic());
         lastQueueSize.set(mergingIteratorBuilder.size());
 
         if (!version.onOrAfter(Version.DB) && TypeUtil.isComposite(expression.validator))
