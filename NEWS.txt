@@ -109,33 +109,16 @@ New features
       fields; no restrictions on the fields of the elements of collections of UDTs or tuples. Field restrictions are only accepted in SELECT WHERE clauses (not in the WHERE clauses of UPDATE,
       DELETE or materialized views).
     - SAI indexes on the fields of UDT and tuple columns: CREATE INDEX ON t (addr.city) USING 'sai' indexes one field
-      (leaf) of a frozen or non-frozen UDT column, at any nesting depth (p.home.loc.lat); the components of a tuple are
-      named field1, field2, ... (t.field2), as in DSE Search. Collection fields can be indexed too (addr.tags,
-      CONTAINS; full(addr.tags) for the whole frozen value). The default index name is t_addr_city_idx. Each index
-      has its own options ('case_sensitive', 'normalize', 'ascii', analyzers).
-      WHERE clauses restrict fields with =, !=, <, <=, >, >=, IN, NOT IN, LIKE, : (analyzed match), CONTAINS / NOT
-      CONTAINS (collection fields) and IS NOT NULL, served by the field indexes or with ALLOW FILTERING. A field
-      without a value satisfies no restriction, != and NOT IN included. As on columns,
-      the results of LIKE, ranges, != and NOT IN don't depend on the analyzers of the indexes (those of =, :,
-      CONTAINS and NOT CONTAINS do): indexes with an analyzer ('case_sensitive': false, 'normalize', 'ascii',
-      'index_analyzer', 'query_analyzer') don't serve LIKE, the ranges, != and NOT IN, which compare the raw
-      values.
-      The DSE Search tuple queries ({!tuple}addr.city:Rome, ...) map to these restrictions, see the SAI documentation
-      page "Indexes on UDT and tuple fields".
-      Limitations: no IS NULL restriction; no restrictions on the fields of the elements of collections of UDTs or
-      tuples; no paths through map keys, no map-entry restrictions (m['k'] = v) on
-      fields, no KEYS or ENTRIES indexes on fields; no ORDER BY, BM25 or ANN on fields, and no vector or duration
-      fields; ALTER TYPE ... RENAME of a
-      field used by an index is refused (drop the index first; ALTER TYPE ... ADD is fine); there is no shorthand to
-      index all the fields of a column, create one index per field; as on columns, a value whose term is larger than
-      the maximum term size of its index (8 KiB by default, after the analyzer for an analyzed index) isn't indexed,
-      so the queries served by the index, IS NOT NULL included, don't return its row. Field restrictions are only
-      accepted in SELECT WHERE clauses (not in the WHERE clauses of UPDATE, DELETE or materialized views).
-    - The system views system_views.indexes and system_views.sai_column_indexes have two new columns: field_path, the
-      path to the indexed field with the raw field names, as column_name (city for an index on addr.city, loc.lat for
-      addr.loc.lat), null for an index on a whole column; and target, the index target in canonical CQL form
-      (addr.city, values(addr.tags), full(addr.tags), values(m), "Addr"."City").
-    - Drivers show the target of an index on a field (addr.city) as the column name in their index metadata.
+      of a frozen or non-frozen UDT or tuple column, at any nesting depth (p.home.loc.lat, t.field2); addr.tags
+      indexes the values of a collection field, full(addr.tags) its whole value. The field indexes serve =, !=, <, <=,
+      >, >=, IN, NOT IN, LIKE, CONTAINS / NOT CONTAINS and IS NOT NULL on the fields; the restrictions that no index
+      serves need ALLOW FILTERING and give the same rows. An index with an analyzer on a field serves the : operator
+      only: = on a field is never analyzed, unlike on columns.
+      Limitations: one index per field; no analyzers, KEYS or ENTRIES indexes on collection fields; no vector or
+      duration fields; no ORDER BY, BM25 or ANN on fields; ALTER TYPE ... RENAME of an indexed field is refused. See
+      the SAI documentation page "Indexes on UDT and tuple fields", which also maps the DSE Search tuple queries.
+    - The system views system_views.indexes and system_views.sai_column_indexes have two new columns: field_path
+      (the path to the indexed field, null for an index on a column) and target (the index target in CQL form).
 
 Upgrading
 ---------

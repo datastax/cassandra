@@ -43,7 +43,6 @@ import org.apache.cassandra.db.marshal.Int32Type;
 import org.apache.cassandra.db.marshal.ListType;
 import org.apache.cassandra.db.marshal.UTF8Type;
 import org.apache.cassandra.index.sai.SAITester;
-import org.apache.cassandra.index.sai.analyzer.AnalyzerEqOperatorSupport;
 import org.apache.cassandra.service.ClientState;
 import org.apache.cassandra.service.ClientWarn;
 import org.apache.cassandra.utils.FBUtilities;
@@ -54,7 +53,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * CQL {@code WHERE} restrictions on the fields of UDT and tuple columns, served by the storage-attached indexes on
- * these fields or by filtering (HCD-653, phase P2: single-valued paths, not through collections).
+ * these fields or by filtering (single-valued paths, not through collections).
  * <p>
  * Every query on an indexed field is also run with {@code ALLOW FILTERING} on a twin table without any index, which
  * must give the same rows: the results of the index path and those of the filtering path are the same.
@@ -335,10 +334,19 @@ public class UdtFieldQueryTest extends SAITester
         insertAddresses();
 
         inAllStates(() -> {
-            assertIndexedIds("addr.city = 'rome'", 1, 3);
-            assertIndexedIds("addr.city = 'ROME'", 1, 3);
+            // an index with an analyzer serves the : operator only
             assertIndexedIds("addr.city : 'rome'", 1, 3);
-            assertIndexedIds("addr.city = 'rome' OR addr.city = 'PARIS'", 1, 2, 3);
+            assertIndexedIds("addr.city : 'ROME'", 1, 3);
+            assertIndexedIds("addr.city : 'rome' OR addr.city : 'PARIS'", 1, 2, 3);
+            assertIndexedIds("addr.city : 'rome' AND addr.zip > 200 ALLOW FILTERING", 3);
+            // the = and IN compare the values, with ALLOW FILTERING, as without any index
+            for (String equality : new String[]{ "addr.city = 'rome'", "addr.city IN ('rome', 'paris')" })
+                assertInvalidMessage(String.format(StatementRestrictions.HAS_UNSUPPORTED_INDEX_RESTRICTION_MESSAGE_SINGLE, "addr.city"),
+                                     "SELECT id FROM %s WHERE " + equality);
+            assertIds("addr.city = 'rome' ALLOW FILTERING");
+            assertIds("addr.city = 'Rome' ALLOW FILTERING", 1, 3);
+            assertIds("addr.city IN ('Rome', 'paris') ALLOW FILTERING", 1, 3);
+            assertIds("addr.city = 'rome' OR addr.city = 'Paris' ALLOW FILTERING", 2);
             // an index with an analyzer doesn't serve LIKE, as on a column
             assertInvalidMessage("Index on column addr.city does not support LIKE restrictions",
                                  "SELECT id FROM %s WHERE addr.city LIKE 'ro%%'");
@@ -358,63 +366,44 @@ public class UdtFieldQueryTest extends SAITester
     }
 
     /**
-     * The {@code =} on a field with an analyzed index behaves as on a column, following the
-     * {@code equals_behaviour_when_analyzed} option of the index on the field and the index hints: MATCH (the
-     * default) makes it a {@code :} with a client warning naming the field and the index, UNSUPPORTED leaves it to
-     * the filtering of the raw values, and an analyzed and a raw index on the same field make it ambiguous unless the
-     * hints select one of them.
+     * The {@code =} on a field never goes through an analyzer, unlike the {@code =} on a column with an analyzed
+     * index: the rows of a query don't depend on the indexes on the field. An analyzed and a raw index on the same
+     * field are not ambiguous: the raw one serves the {@code =}, the analyzed one the {@code :}.
      */
     @Test
-    public void testFieldEqualityWithAnalyzers() throws Throwable
+    public void testFieldEqualityIsNeverAnalyzed() throws Throwable
     {
-        // MATCH, the default
         createTables("CREATE TABLE %s (id int PRIMARY KEY, addr " + udt(address) + ')');
         index("addr.city", " WITH OPTIONS = {'case_sensitive': 'false'}");
-        insertAddresses();
-        String matchWarning = String.format(AnalyzerEqOperatorSupport.EQ_RESTRICTION_ON_ANALYZED_WARNING, "addr.city", currentTable() + "_addr_city_idx");
-        // on the indexed table only: the twin table without index compares the raw values, by design
-        inAllStates(() -> {
-            assertThat(rowsAndWarnings("addr.city = 'ROME'", 1, 3)).contains(matchWarning);
-            assertThat(rowsAndWarnings("addr.city : 'ROME'", 1, 3)).doesNotContain(matchWarning);
-            assertThat(rowsAndWarnings("addr.zip = 200 ALLOW FILTERING", 1)).doesNotContain(matchWarning);
-        });
-
-        // UNSUPPORTED: the index doesn't serve the =, the filtering compares the raw values
-        createTables("CREATE TABLE %s (id int PRIMARY KEY, addr " + udt(address) + ')');
-        index("addr.city", " WITH OPTIONS = {'case_sensitive': 'false', 'equals_behaviour_when_analyzed': 'unsupported'}");
+        index("addr.zip");
         insertAddresses();
         inAllStates(() -> {
-            assertInvalidMessage(String.format(StatementRestrictions.HAS_UNSUPPORTED_INDEX_RESTRICTION_MESSAGE_SINGLE, "addr.city"),
-                                 "SELECT id FROM %s WHERE addr.city = 'Rome'");
-            assertIds("addr.city = 'ROME' ALLOW FILTERING");
-            assertIds("addr.city = 'Rome' ALLOW FILTERING", 1, 3);
-            assertIndexedIds("addr.city : 'ROME'", 1, 3);
+            // after a search on another index, and alone
+            assertThat(rowsAndWarnings("addr.zip >= 200 AND addr.city = 'ROME' ALLOW FILTERING")).isEmpty();
+            assertThat(rowsAndWarnings("addr.zip >= 200 AND addr.city = 'Rome' ALLOW FILTERING", 1, 3)).isEmpty();
+            assertThat(rowsAndWarnings("addr.city = 'Rome' ALLOW FILTERING", 1, 3)).isEmpty();
+            assertThat(rowsAndWarnings("addr.city : 'ROME'", 1, 3)).isEmpty();
+            assertIds("addr.zip >= 200 AND addr.city = 'ROME' ALLOW FILTERING");
+            assertIds("addr.zip >= 200 AND addr.city = 'Rome' ALLOW FILTERING", 1, 3);
         });
 
-        // AMBIGUOUS: an analyzed and a raw index on the field, without hints
+        // an analyzed and a raw index on the field
         createTables("CREATE TABLE %s (id int PRIMARY KEY, addr " + udt(address) + ')');
         String analyzed = currentTable() + "_analyzed_idx";
         String raw = currentTable() + "_raw_idx";
         createIndex("CREATE INDEX " + analyzed + " ON %s(addr.city) USING 'sai' WITH OPTIONS = {'case_sensitive': 'false'}");
         createIndex("CREATE INDEX " + raw + " ON %s(addr.city) USING 'sai'");
         insertAddresses();
-        String ambiguous = String.format(AnalyzerEqOperatorSupport.EQ_AMBIGUOUS_ERROR, "addr.city", analyzed, raw, analyzed);
-        assertInvalidMessage(ambiguous, "SELECT id FROM %s WHERE addr.city = 'Rome'");
-        assertInvalidMessage(ambiguous, "SELECT id FROM %s WHERE addr.city = 'Rome' ALLOW FILTERING");
         inAllStates(() -> {
-            // the hints select the index, and with it the meaning of the =
-            assertIndexedIds("addr.city = 'ROME' WITH included_indexes = {" + raw + '}');
+            assertIds("addr.city = 'ROME'");
+            assertIds("addr.city = 'Rome'", 1, 3);
+            assertIds("addr.city IN ('Rome', 'paris')", 1, 3);
             assertIndexedIds("addr.city = 'Rome' WITH included_indexes = {" + raw + '}', 1, 3);
             assertIndexedIds("addr.city = 'Rome' WITH excluded_indexes = {" + analyzed + '}', 1, 3);
-            assertIndexedIds("addr.city = 'ROME' WITH included_indexes = {" + analyzed + '}', 1, 3);
-            assertIndexedIds("addr.city = 'ROME' WITH excluded_indexes = {" + raw + '}', 1, 3);
-            // the other operators aren't ambiguous: the raw index serves the ranges, the analyzed one ':'
             assertIndexedIds("addr.city >= 'P' AND addr.city < 'S'", 1, 2, 3);
             assertIndexedIds("addr.city : 'ROME'", 1, 3);
         });
-        String analyzedWarning = String.format(AnalyzerEqOperatorSupport.EQ_RESTRICTION_ON_ANALYZED_WARNING, "addr.city", analyzed);
-        assertThat(rowsAndWarnings("addr.city = 'ROME' WITH included_indexes = {" + analyzed + '}', 1, 3)).contains(analyzedWarning);
-        assertThat(rowsAndWarnings("addr.city = 'Rome' WITH included_indexes = {" + raw + '}', 1, 3)).doesNotContain(analyzedWarning);
+        assertThat(rowsAndWarnings("addr.city = 'Rome'", 1, 3)).isEmpty();
     }
 
     /**
@@ -658,9 +647,8 @@ public class UdtFieldQueryTest extends SAITester
         flushBoth();
         // the whole value is overwritten: the old terms in the first SSTable must be filtered out
         write("INSERT INTO %s (id, addr) VALUES (1, {city: 'Milan', zip: 3})");
-        // the value is deleted; on a non-frozen UDT, by deleting its fields (the deletion of a whole non-frozen
-        // column, flushed in a different SSTable than its cells, isn't filtered by SAI, see the P2 notes in implementation-notes.md)
-        write(frozen ? "DELETE addr FROM %s WHERE id = 2" : "DELETE addr.city, addr.zip FROM %s WHERE id = 2");
+        // the value is deleted
+        write("DELETE addr FROM %s WHERE id = 2");
 
         CheckedFunction check = () -> {
             assertIds("addr.city = 'Rome'");
@@ -1075,32 +1063,6 @@ public class UdtFieldQueryTest extends SAITester
                              "SELECT id FROM %s WHERE \"Addr\".\"City\" IN (?, ?)", "Rome", ByteBufferUtil.UNSET_BYTE_BUFFER);
     }
 
-    /**
-     * The warning for the CONTAINS restrictions served by several indexes names the field, once per field.
-     */
-    @Test
-    public void testMultipleIndexesWarningPerField()
-    {
-        String type = createType("CREATE TYPE %s (tags frozen<set<text>>, labels frozen<set<text>>)");
-        createTables("CREATE TABLE %s (id int PRIMARY KEY, x " + udt(type) + ')');
-        for (String field : new String[]{ "tags", "labels" })
-        {
-            index("x." + field);
-            createIndex("CREATE INDEX " + currentTable() + '_' + field + "_analyzed_idx ON %s(x." + field + ") USING 'sai' WITH OPTIONS = {'case_sensitive': 'false'}");
-        }
-        write("INSERT INTO %s (id, x) VALUES (1, {tags: {'a'}, labels: {'b'}})");
-
-        // each field gets its own warning, naming the field
-        for (String field : new String[]{ "tags", "labels" })
-        {
-            com.datastax.driver.core.ResultSet result = executeNet("SELECT id FROM %s WHERE x." + field + " CONTAINS '" + (field.equals("tags") ? 'a' : 'b') + "'");
-            assertThat(result.all()).hasSize(1);
-            String expected = String.format(SingleColumnRestriction.ContainsRestriction.MULTIPLE_INDEXES_WARNING,
-                                            "x." + field, currentTable() + '_' + "x_" + field + "_idx");
-            assertThat(result.getExecutionInfo().getWarnings()).contains(expected);
-        }
-    }
-
     @Test
     public void testPreparedStatements() throws Throwable
     {
@@ -1214,7 +1176,7 @@ public class UdtFieldQueryTest extends SAITester
     }
 
     /**
-     * The single-UDT rows of the DSE Search reference run ({@code docs/sai-udt/dse-runtime.md}), with the
+     * The single-UDT rows of the DSE Search reference run, with the
      * {@code solr_query} of each CQL query.
      */
     @Test

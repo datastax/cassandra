@@ -94,20 +94,17 @@ public class IndexTarget
         private final Type type;
         // the field names inside the parentheses of values(...)/full(...), or after the column of a simple target
         private final List<FieldIdentifier> path;
-        // the field names after values(...), which then designates the elements of a collection
-        private final List<FieldIdentifier> elementPath;
 
         private Raw(ColumnIdentifier column, Type type)
         {
-            this(column, type, null, null);
+            this(column, type, null);
         }
 
-        private Raw(ColumnIdentifier column, Type type, @Nullable List<FieldIdentifier> path, @Nullable List<FieldIdentifier> elementPath)
+        private Raw(ColumnIdentifier column, Type type, @Nullable List<FieldIdentifier> path)
         {
             this.column = column;
             this.type = type;
             this.path = path == null ? Collections.emptyList() : path;
-            this.elementPath = elementPath == null ? Collections.emptyList() : elementPath;
         }
 
         public static Raw simpleIndexOn(ColumnIdentifier c)
@@ -120,7 +117,7 @@ public class IndexTarget
          */
         public static Raw simpleIndexOn(ColumnIdentifier c, @Nullable List<FieldIdentifier> path)
         {
-            return new Raw(c, Type.SIMPLE, path, null);
+            return new Raw(c, Type.SIMPLE, path);
         }
 
         public static Raw valuesOf(ColumnIdentifier c)
@@ -129,11 +126,11 @@ public class IndexTarget
         }
 
         /**
-         * @return the target {@code values(c.path).elementPath}
+         * @return the target {@code values(c.path)}
          */
-        public static Raw valuesOf(ColumnIdentifier c, @Nullable List<FieldIdentifier> path, @Nullable List<FieldIdentifier> elementPath)
+        public static Raw valuesOf(ColumnIdentifier c, @Nullable List<FieldIdentifier> path)
         {
-            return new Raw(c, Type.VALUES, path, elementPath);
+            return new Raw(c, Type.VALUES, path);
         }
 
         public static Raw keysOf(ColumnIdentifier c)
@@ -156,7 +153,7 @@ public class IndexTarget
          */
         public static Raw fullCollection(ColumnIdentifier c, @Nullable List<FieldIdentifier> path)
         {
-            return new Raw(c, Type.FULL, path, null);
+            return new Raw(c, Type.FULL, path);
         }
 
         public IndexTarget prepare(TableMetadata table)
@@ -167,37 +164,18 @@ public class IndexTarget
             // 'CREATE INDEX on table(values(collection));' is optional). So we correct the target type
             // when the target column is a collection & the target type is SIMPLE.
             ColumnMetadata columnDef = table.getExistingColumn(column);
-            if (path.isEmpty() && elementPath.isEmpty())
+            if (path.isEmpty())
             {
                 Type actualType = (type == Type.SIMPLE && columnDef.type.isCollection()) ? Type.VALUES : type;
                 return new IndexTarget(columnDef.name, actualType);
             }
 
             Type leafType = type;
-            if (!elementPath.isEmpty())
-            {
-                // values(c.path).elementPath: the elements of the collection reached by c.path, which are implicit in
-                // the canonical form c.path.elementPath
-                AbstractType<?> collectionType = path.isEmpty() ? columnDef.type.unwrap() : FieldPath.resolve(columnDef.type, path).leafType(columnDef.type);
-                if (!collectionType.isCollection())
-                    throw new InvalidRequestException(String.format("Cannot use values() on %s of type %s, which is not a collection",
-                                                                    targetName(columnDef, path), collectionType.asCQL3Type()));
-                leafType = Type.SIMPLE;
-            }
-
-            List<FieldIdentifier> names = new ArrayList<>(path.size() + elementPath.size());
-            names.addAll(path);
-            names.addAll(elementPath);
-            FieldPath fieldPath = FieldPath.resolve(columnDef.type, names);
+            FieldPath fieldPath = FieldPath.resolve(columnDef.type, path);
             // the same rule as for columns applies to the leaf: a simple target on a collection means its values
             if (leafType == Type.SIMPLE && fieldPath.leafType(columnDef.type).isCollection())
                 leafType = Type.VALUES;
             return new IndexTarget(columnDef.name, leafType, fieldPath.names(columnDef.type), fieldPath);
-        }
-
-        private static String targetName(ColumnMetadata column, List<FieldIdentifier> path)
-        {
-            return path.isEmpty() ? column.name.toCQLString() : column.name.toCQLString() + '.' + FieldPath.toCQLString(path);
         }
     }
 

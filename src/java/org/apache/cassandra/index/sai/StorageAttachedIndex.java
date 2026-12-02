@@ -114,6 +114,13 @@ import static org.apache.cassandra.index.sai.disk.v1.IndexWriterConfig.MAX_TOP_K
 public class StorageAttachedIndex implements Index
 {
     public static final String NAME = "sai";
+    public static final String ANALYZER_ON_COLLECTION_FIELD_MESSAGE =
+    "Cannot create a storage-attached index with an analyzer on collection field: %s";
+
+    public static final String EQUALS_BEHAVIOUR_ON_FIELD_MESSAGE =
+    "The option %s is not supported by the indexes on fields: an index with an analyzer on a field serves " +
+    "the : operator only, and = always compares the values of the field: %s";
+
     public static final String NGRAM_WITHOUT_QUERY_ANALYZER_WARNING =
     "Using an ngram analyzer without defining a query_analyzer. " +
     "This means that the same ngram analyzer will be applied to both indexed and queried column values. " +
@@ -345,6 +352,17 @@ public class StorageAttachedIndex implements Index
 
         if (target.hasFieldPath() && type.isVector())
             throw new InvalidRequestException("Cannot create a storage-attached index on vector field: " + targetColumn);
+
+        // The = on a field always compares the values, so that the result of a query doesn't depend on the indexes: an
+        // index with an analyzer on a field serves the : operator only. CONTAINS compares the values too, and there is
+        // no : on collections: no analyzers on collection fields.
+        if (target.hasFieldPath() && isAnalyzed)
+        {
+            if (target.fieldPath.leafType(target.column.type).isCollection())
+                throw new InvalidRequestException(String.format(ANALYZER_ON_COLLECTION_FIELD_MESSAGE, targetColumn));
+            if (options.containsKey(AnalyzerEqOperatorSupport.OPTION))
+                throw new InvalidRequestException(String.format(EQUALS_BEHAVIOUR_ON_FIELD_MESSAGE, AnalyzerEqOperatorSupport.OPTION, targetColumn));
+        }
 
         // Validate analyzers by building them
         try (AbstractAnalyzer.AnalyzerFactory analyzerFactory = AbstractAnalyzer.fromOptions(targetColumn, type, options))

@@ -47,6 +47,7 @@ import org.apache.cassandra.exceptions.SyntaxException;
 import org.apache.cassandra.index.sai.IndexContext;
 import org.apache.cassandra.index.sai.QueryContext;
 import org.apache.cassandra.index.sai.SAITester;
+import org.apache.cassandra.index.sai.StorageAttachedIndex;
 import org.apache.cassandra.index.sai.SSTableIndex;
 import org.apache.cassandra.index.sai.iterators.KeyRangeIterator;
 import org.apache.cassandra.index.sai.memory.MemtableIndex;
@@ -66,7 +67,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 /**
  * DDL and index building of the storage-attached indexes on the fields of UDT and tuple columns (HCD-653).
  * <p>
- * The schemas and the accepted shapes are those of the DSE Search reference run ({@code docs/sai-udt/dse-runtime.md}).
+ * The schemas and the accepted shapes are those of the DSE Search reference run.
  * Queries on fields are not supported yet, so the content of the indexes is checked by searching the memtable and
  * SSTable indexes directly, and through the SAI system views.
  */
@@ -192,11 +193,14 @@ public class UdtFieldIndexDDLTest extends SAITester
         execute("INSERT INTO %s (id, addr) VALUES (1, {city: 'Rome'})");
         assertIndexContent(() -> assertMatches("city_idx", "rome", 1));
 
-        // an analyzer on a frozen collection field is refused, as on frozen collection columns
-        assertInvalidMessage("because it's a frozen collection",
+        // no analyzers on collection fields: CONTAINS compares the values, and there is no : on collections
+        assertInvalidMessage(String.format(StorageAttachedIndex.ANALYZER_ON_COLLECTION_FIELD_MESSAGE, "full(addr.tags)"),
                              "CREATE INDEX ON %s(full(addr.tags)) USING 'sai' WITH OPTIONS = {'case_sensitive': 'false'}");
-        // but not on its values
-        createIndex("CREATE INDEX tags_idx ON %s(addr.tags) USING 'sai' WITH OPTIONS = {'case_sensitive': 'false'}");
+        assertInvalidMessage(String.format(StorageAttachedIndex.ANALYZER_ON_COLLECTION_FIELD_MESSAGE, "values(addr.tags)"),
+                             "CREATE INDEX ON %s(addr.tags) USING 'sai' WITH OPTIONS = {'case_sensitive': 'false'}");
+        // = on a field is never analyzed: the option that configures it on columns is refused
+        assertInvalidMessage(String.format(StorageAttachedIndex.EQUALS_BEHAVIOUR_ON_FIELD_MESSAGE, "equals_behaviour_when_analyzed", "addr.street"),
+                             "CREATE INDEX ON %s(addr.street) USING 'sai' WITH OPTIONS = {'case_sensitive': 'false', 'equals_behaviour_when_analyzed': 'match'}");
         // a tokenizing analyzer on a single field is allowed
         createIndex("CREATE INDEX street_idx ON %s(addr.street) USING 'sai' WITH OPTIONS = {'index_analyzer': 'standard'}");
     }
@@ -331,7 +335,7 @@ public class UdtFieldIndexDDLTest extends SAITester
         assertInvalidMessage("Undefined column name nope", "CREATE INDEX ON %s(nope.x) USING 'sai'");
 
         // vector and duration fields
-        assertInvalidMessage("vector fields can't be indexed", "CREATE INDEX ON %s(o.v) USING 'sai'");
+        assertInvalidMessage("Cannot create a storage-attached index on vector field: o.v", "CREATE INDEX ON %s(o.v) USING 'sai'");
         assertInvalidMessage("secondary indexes are not supported on durations", "CREATE INDEX ON %s(o.d) USING 'sai'");
         assertInvalidMessage("secondary indexes are not supported on durations", "CREATE INDEX ON %s(t.field2) USING 'sai'");
         assertInvalidMessage("not supported on values containing durations", "CREATE INDEX ON %s(o.wd) USING 'sai'");
@@ -348,14 +352,12 @@ public class UdtFieldIndexDDLTest extends SAITester
         assertInvalidMessage("mismatched input '.'", "CREATE INDEX ON %s(entries(addr.tags)) USING 'sai'");
 
         // values() and full()
-        assertInvalidMessage("Cannot use values() on addr of type", "CREATE INDEX ON %s(values(addr).city) USING 'sai'");
-        assertInvalidMessage("Cannot use values() on addr.loc of type", "CREATE INDEX ON %s(values(addr.loc).lat) USING 'sai'");
+        assertInvalidSyntaxMessage("mismatched input '.'", "CREATE INDEX ON %s(values(addr).city) USING 'sai'");
         assertInvalidMessage("Cannot create values() index on addr.city", "CREATE INDEX ON %s(values(addr.city)) USING 'sai'");
         assertInvalidMessage(CreateIndexStatement.FULL_ON_FROZEN_COLLECTIONS, "CREATE INDEX ON %s(full(addr.city)) USING 'sai'");
 
         // the fields of the elements of a collection
         assertInvalidMessage("neither a user-defined type nor a tuple", "CREATE INDEX ON %s(addrs.city) USING 'sai'");
-        assertInvalidMessage("neither a user-defined type nor a tuple", "CREATE INDEX ON %s(values(addrs).city) USING 'sai'");
 
         // only SAI
         assertInvalidMessage("only supported by storage-attached indexes", "CREATE INDEX ON %s(addr.city) USING 'legacy_local_table'");

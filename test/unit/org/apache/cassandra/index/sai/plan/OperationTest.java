@@ -151,13 +151,14 @@ public class OperationTest extends IndexingSchemaLoader
     }
 
     /**
-     * IS NOT NULL on a field is combined with the previous expression on the field, whatever the operator of that
-     * expression and the order of the restrictions: it sorts strictly after every other operator, also after those
-     * without a priority of their own, such as ':' (with the priority of the default case, the IS NOT NULL written
-     * first would be an expression of its own).
+     * IS NOT NULL on a field is combined with the previous expression on the field served by the same index,
+     * whatever the order of the restrictions: it sorts strictly after every other operator, also after those without
+     * a priority of their own, such as ':' (with the priority of the default case, the IS NOT NULL written first
+     * would be an expression of its own). The index has an analyzer, so it doesn't serve '=', which stays an
+     * expression of its own.
      */
     @Test
-    public void testFieldIsNotNullCombinedWithAnyOperator()
+    public void testFieldIsNotNullCombinedWithExpressionOfSameIndex()
     {
         ColumnMetadata t = FIELD_BACKEND.metadata().getColumn(UTF8Type.instance.decompose("t"));
         FieldPath field1 = FieldPath.resolve(t.type, Arrays.asList(FieldIdentifier.forUnquoted("field1")));
@@ -173,11 +174,14 @@ public class OperationTest extends IndexingSchemaLoader
                 List<Expression> analyzed = new ArrayList<>(Operation.analyzeGroup(controllerField, Operation.OperationType.AND, expressions).values());
 
                 String description = operator + (isNotNullFirst ? " after IS NOT NULL" : " before IS NOT NULL");
+                if (operator == Operator.EQ)
+                {
+                    Assert.assertEquals(description, 2, analyzed.size());
+                    continue;
+                }
+                // the merged expression keeps the operation of the other one
                 Assert.assertEquals(description, 1, analyzed.size());
-                // the merged expression keeps the operation of the other one: MATCH for ':' (also for an analyzed '=',
-                // which the CQL layer turns into ':' with the default equals behaviour), EQ for an '='
-                Expression.Op expected = operator == Operator.EQ ? Expression.Op.EQ : Expression.Op.MATCH;
-                Assert.assertEquals(description, expected, analyzed.get(0).getOp());
+                Assert.assertEquals(description, Expression.Op.MATCH, analyzed.get(0).getOp());
                 Assert.assertTrue(description, analyzed.get(0).isNotNull());
             }
         }
