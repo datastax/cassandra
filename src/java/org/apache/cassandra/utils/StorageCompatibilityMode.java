@@ -48,14 +48,16 @@ public enum StorageCompatibilityMode
     HCD_1(4),
 
     /**
-     * As {@link #HCD_1}, for a node upgraded in place from DSE 6.8 ({@code internode_compatibility_mode: DSE_6}), and
-     * SAI indexes are written in the on-disk version DSE 6.8 writes, {@code aa} (the default SAI version selector).
+     * As {@link #HCD_1}, for a node upgraded in place from DSE 6.8: the DSE 6 compatibility mode
+     * ({@link org.apache.cassandra.config.InternodeCompatibilityMode#DSE_6}), with SAI indexes written in the on-disk
+     * version DSE 6.8 writes, {@code aa} (the default SAI version selector).
      */
     DSE_6_8(4),
 
     /**
-     * As {@link #HCD_1}, for a node upgraded in place from DSE 6.9 ({@code internode_compatibility_mode: DSE_6}), and
-     * SAI indexes are written in the on-disk version DSE 6.9 writes, {@code ca} (the default SAI version selector).
+     * As {@link #HCD_1}, for a node upgraded in place from DSE 6.9: the DSE 6 compatibility mode
+     * ({@link org.apache.cassandra.config.InternodeCompatibilityMode#DSE_6}), with SAI indexes written in the on-disk
+     * version DSE 6.9 writes, {@code ca} (the default SAI version selector).
      */
     DSE_6_9(4),
 

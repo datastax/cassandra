@@ -41,17 +41,16 @@ import static org.apache.cassandra.config.CassandraRelevantProperties.TRIE_INDEX
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * A node running with {@code internode_compatibility_mode: DSE_6} writes what a DSE 6 node can read: trie
- * sstables of version {@code bb} with numeric generations, and SAI indexes in the version of the DSE release
- * ({@code aa} with {@code storage_compatibility_mode: DSE_6_8}). A node without the flag keeps writing the current
- * version with uuid identifiers.
+ * A node running with {@code storage_compatibility_mode: DSE_6_8} writes what a DSE 6.8 node can read: trie
+ * sstables of version {@code bb} with numeric generations, and SAI indexes of version {@code aa}. A node in another
+ * storage mode keeps writing the current version with uuid identifiers.
  * <p>
  * As on a real upgrade, the node enters the mode on a restart, on data it wrote before (first started without the
  * mode on DSE-readable storage settings).
  * <p>
  * The mode sets {@code cassandra.trie_index_format_version} as a system property, which the in-JVM
  * instances share: every test restores it, so that the order of the tests does not matter. The tests run
- * in name order, the DSE_6 one first, so that a leak of the property into the NONE one would fail it.
+ * in name order, the DSE 6 one first, so that a leak of the property into the other one would fail it.
  */
 @FixMethodOrder(MethodSorters.NAME_ASCENDING)
 public class Dse6ModeSmokeTest extends TestBaseImpl
@@ -60,7 +59,7 @@ public class Dse6ModeSmokeTest extends TestBaseImpl
     public void clearTrieVersion()
     {
         // the WithProperties of each test restores the property already; this also covers a test that forgets it,
-        // since an instance in DSE_6 sets it in the JVM it shares with the other instances
+        // since an instance in the DSE 6 mode sets it in the JVM it shares with the other instances
         TRIE_INDEX_FORMAT_VERSION.clearValue(); // checkstyle: suppress nearby 'clearValueSystemPropertyUsage'
     }
 
@@ -80,8 +79,7 @@ public class Dse6ModeSmokeTest extends TestBaseImpl
                 init(cluster);
             }
             cluster.get(1).shutdown().get();
-            cluster.get(1).config().set("internode_compatibility_mode", "DSE_6")
-                                   .set("storage_compatibility_mode", "DSE_6_8")
+            cluster.get(1).config().set("storage_compatibility_mode", "DSE_6_8")
                                    .set("uuid_sstable_identifiers_enabled", true); // forced off by the mode
             cluster.get(1).startup();
 
@@ -103,28 +101,31 @@ public class Dse6ModeSmokeTest extends TestBaseImpl
             NodeToolResult status = cluster.get(1).nodetoolResult("compatstatus");
             status.asserts().success();
             String out = status.getStdout();
-            assertThat(out).contains("Internode compatibility mode : DSE_6");
             assertThat(out).contains("Storage compatibility mode   : DSE_6_8");
             assertThat(out).contains("SSTable format written       : bti-bb");
 
             // announced once the written version is verified, with that version: once, at the start in the mode
-            assertThat(cluster.get(1).logs().grep("Running in internode_compatibility_mode DSE_6: the node writes trie bb sstables " +
-                                                  "with numeric generations and requires paxos_variant v1, until the flag is " +
-                                                  "dropped").getResult()).hasSize(1);
+            String announced = "Running in storage_compatibility_mode DSE_6_8: the node writes trie bb sstables with " +
+                               "numeric generations and requires paxos_variant v1, until " +
+                               "storage_compatibility_mode is changed";
+            assertThat(cluster.get(1).logs().grep(announced).getResult()).hasSize(1);
         }
     }
 
     @Test
-    public void noneModeIsUnchanged() throws Throwable
+    public void nonDseStorageModeIsUnchanged() throws Throwable
     {
         try (WithProperties properties = new WithProperties().clear(TRIE_INDEX_FORMAT_VERSION);
-             Cluster cluster = init(Cluster.build(1).withDynamicPortAllocation(true).start()))
+             Cluster cluster = init(Cluster.build(1)
+                                           .withDynamicPortAllocation(true)
+                                           .withConfig(c -> c.set("storage_compatibility_mode", "HCD_1"))
+                                           .start()))
         {
             NodeToolResult status = cluster.get(1).nodetoolResult("compatstatus");
             status.asserts().success();
-            assertThat(status.getStdout()).contains("Internode compatibility mode : NONE");
+            assertThat(status.getStdout()).contains("Storage compatibility mode   : HCD_1");
             assertThat(status.getStdout()).contains("SSTable format written       : bti-cc");
-            assertThat(cluster.get(1).logs().grep("Running in internode_compatibility_mode").getResult()).isEmpty();
+            assertThat(cluster.get(1).logs().grep("Running in storage_compatibility_mode").getResult()).isEmpty();
             List<String> lines = Arrays.stream(status.getStdout().split("\n")).map(String::trim).collect(Collectors.toList());
             assertThat(lines).anyMatch(l -> l.startsWith("Peers with a known version"));
 

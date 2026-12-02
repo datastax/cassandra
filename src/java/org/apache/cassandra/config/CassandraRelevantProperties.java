@@ -175,6 +175,12 @@ public enum CassandraRelevantProperties
      * CompletableFuture fetched from the cache to complete. This is part of a migitation for DBPE-13261.
      */
     CHUNK_CACHE_REBUFFER_WAIT_TIMEOUT_MS("cassandra.chunk_cache_rebuffer_wait_timeout_ms", "30000"),
+    /**
+     * The {@code storage_compatibility_mode} whose on-disk output a client that reads no cassandra.yaml writes
+     * ({@code CQLSSTableWriter}, the bulk loader): {@code DSE_6_8} or {@code DSE_6_9} for what DSE 6 reads. Read by
+     * clients only; it wins over the storage mode of a {@code Config} supplied to the client initialisation.
+     */
+    CLIENT_STORAGE_COMPATIBILITY_MODE("cassandra.client.storage_compatibility_mode"),
     CLOCK_GLOBAL("cassandra.clock"),
     CLOCK_MONOTONIC_APPROX("cassandra.monotonic_clock.approx"),
     CLOCK_MONOTONIC_PRECISE("cassandra.monotonic_clock.precise"),
@@ -564,24 +570,19 @@ public enum CassandraRelevantProperties
     INDEX_UNKNOWN_IGNORE("cassandra.index.unknown_custom_class.ignore"),
     INITIAL_TOKEN("cassandra.initial_token"),
     /**
-     * Overrides {@code internode_compatibility_mode} of cassandra.yaml (values {@code NONE}, {@code DSE_6});
-     * for tests and for entering the DSE 6 compatibility mode without editing the configuration.
-     */
-    INTERNODE_COMPATIBILITY_MODE("cassandra.internode_compatibility_mode"),
-    /**
-     * Reserved for schema changes in {@code internode_compatibility_mode: DSE_6}: nothing reads it yet; the tests of the
-     * mode set it.
+     * Reserved for schema changes in the DSE 6 compatibility mode ({@code storage_compatibility_mode} {@code DSE_6_8}
+     * or {@code DSE_6_9}): nothing reads it yet; the tests of the mode set it.
      */
     INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL("cassandra.internode_compatibility_mode.allow_ddl", "false"),
     /**
-     * The DSE version for a node in {@code internode_compatibility_mode: DSE_6} to give DSE nodes as its
+     * The DSE version for a node in the DSE 6 compatibility mode to give DSE nodes as its
      * {@code dse_version}: 6.8.0 or 6.8.1, below 6.8.2, so that DSE nodes send the range reads of index queries with a
      * verb this software understands, or {@code none} for none. {@code DseCompat#gossipedDseVersion} reads it and
      * refuses any other value.
      */
     INTERNODE_COMPATIBILITY_MODE_DSE_VERSION("cassandra.internode_compatibility_mode.dse_version", "6.8.1"),
     /**
-     * Let a node start with {@code internode_compatibility_mode: NONE} although the DSE 6 upgrade marker file
+     * Let a node start outside the DSE 6 compatibility mode although the DSE 6 upgrade marker file
      * or the record of DSE 6 peers is still present in its metadata directory (for example a marker left behind,
      * or a DSE 6 peer that was removed while this node was down).
      */

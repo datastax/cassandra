@@ -61,7 +61,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 /**
  * The CC4 node-metadata reader against files written by real DSE 6.8.65 and 6.9.26 nodes (among them
  * the files of every node of a DSE 6.9.26 cluster of two data centers), and the import of
- * {@link Dse6UpgradeNodesPersistence} in {@code internode_compatibility_mode: DSE_6}: DSE's files stay in place for a
+ * {@link Dse6UpgradeNodesPersistence} in the DSE 6 compatibility mode: DSE's files stay in place for a
  * rollback, the import happens once per version of DSE's files, and the marker recording it is bound to the host id
  * and to the size, modification time and CRC32 of the files it covers. The imports in {@code NONE} and those of the
  * shared helpers take the class the node takes ({@link Nodes#nodesDirectoryImport()}): without the mode and without a

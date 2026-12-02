@@ -37,12 +37,11 @@ import org.apache.cassandra.utils.SyncUtil;
  * The file that says "this node is part of an in-place upgrade from DataStax Enterprise 6 that has not
  * been completed": {@code <metadata_directory>/dse-upgrade-in-progress}.
  * <p>
- * The node writes it on its first start in {@code internode_compatibility_mode: DSE_6}. While it exists, a
- * start with {@code internode_compatibility_mode: NONE} is refused, because DSE peers may still be in the
- * cluster and a node without the mode cannot talk to them. The operator deletes it once every node of the
- * cluster runs this software, before dropping the mode. No release-version heuristics are used to detect
- * DSE peers at startup: the marker and the record of DSE 6 peers ({@link DsePeersRecord}) are the only
- * evidence the check of a start with {@code NONE} uses.
+ * The node writes it on its first start in the DSE 6 compatibility mode. While it exists, a start outside the mode
+ * is refused, because DSE peers may still be in the cluster and a node without the mode cannot talk to them. The
+ * operator deletes it once every node of the cluster runs this software, before dropping the mode. No
+ * release-version heuristics are used to detect DSE peers at startup: the marker and the record of DSE 6 peers
+ * ({@link DsePeersRecord}) are the only evidence the check of a start outside the mode uses.
  */
 public final class DseUpgradeMarker
 {
@@ -79,7 +78,8 @@ public final class DseUpgradeMarker
         // like a failure to write it
         Supplier<String> content = () -> "DSE 6 in-place upgrade in progress on this node since " + FBUtilities.now() + " (" +
                                          FBUtilities.getBroadcastAddressAndPort() + "). Delete this file only after every node " +
-                                         "of the cluster runs this software, before restarting with internode_compatibility_mode: NONE.\n";
+                                         "of the cluster runs this software, before restarting with " +
+                                         "storage_compatibility_mode: HCD_1 (or a later mode).\n";
         return writeIfAbsent(content, (channel, bytes) -> {
             while (bytes.hasRemaining())
                 channel.write(bytes);

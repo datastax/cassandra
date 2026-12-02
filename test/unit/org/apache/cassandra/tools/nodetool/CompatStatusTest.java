@@ -43,6 +43,7 @@ import org.apache.cassandra.tools.NodeProbe;
 import org.apache.cassandra.tools.Output;
 import org.apache.cassandra.tools.ToolRunner;
 import org.apache.cassandra.utils.FBUtilities;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -78,7 +79,6 @@ public class CompatStatusTest extends CQLTester
             ToolRunner.ToolResult tool = ToolRunner.invokeNodetool("compatstatus");
             tool.assertOnCleanExit();
             String out = tool.getStdout();
-            assertThat(out).contains("Internode compatibility mode : " + DatabaseDescriptor.getInternodeCompatibilityMode().name());
             assertThat(out).contains("Storage compatibility mode   : " + DatabaseDescriptor.getStorageCompatibilityMode().name());
             SSTableFormat<?, ?> format = DatabaseDescriptor.getSelectedSSTableFormat();
             assertThat(out).contains("SSTable format written       : " + format.name() + '-' + format.getLatestVersion().version);
@@ -86,8 +86,9 @@ public class CompatStatusTest extends CQLTester
             assertThat(lines).contains(String.format("  %-45s %d", "127.0.0.42:7000", MessagingService.current_version));
             assertThat(lines).contains(String.format("  %-45s %d  (pre-4.0 dialect)", "127.0.0.43:7000", MessagingService.VERSION_3014));
             assertThat(out).contains("(1 speaking the pre-4.0 dialect)");
-            // NONE: the record of DSE peers is not kept, and nothing was refused
-            assertThat(out).contains("DSE 6 peers on record        : not maintained (internode_compatibility_mode NONE)\n");
+            // outside the DSE 6 mode: the record of DSE peers is not kept, and nothing was refused
+            assertThat(out).contains("DSE 6 peers on record        : not maintained (storage_compatibility_mode " +
+                                     DatabaseDescriptor.getStorageCompatibilityMode() + ")\n");
             assertThat(out).contains("Requests refused (upgrade)   : 0\n");
         }
         finally
@@ -136,7 +137,9 @@ public class CompatStatusTest extends CQLTester
         InetAddressAndPort dsePeer = InetAddressAndPort.getByName("127.0.0.44:7000");
         boolean localKnown = knowLocalEndpoint();
         InternodeCompatibilityMode modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
+        StorageCompatibilityMode storageModeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         DseCompatRefusals.reset();
         try
         {
@@ -148,7 +151,7 @@ public class CompatStatusTest extends CQLTester
             ToolRunner.ToolResult tool = ToolRunner.invokeNodetool("compatstatus");
             tool.assertOnCleanExit();
             String out = tool.getStdout();
-            assertThat(out).contains("Internode compatibility mode : DSE_6");
+            assertThat(out).contains("Storage compatibility mode   : DSE_6_8");
             assertThat(Arrays.asList(out.split("\\R"))).contains(String.format("  %-45s %d  (pre-4.0 dialect)", "127.0.0.44:7000", MessagingService.VERSION_3014));
             assertThat(out).contains("(1 speaking the pre-4.0 dialect)");
             assertThat(out).contains("Requests refused (upgrade)   : 3");
@@ -161,6 +164,7 @@ public class CompatStatusTest extends CQLTester
             forgetLocalEndpoint(localKnown);
             DseCompatRefusals.reset();
             DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
+            DatabaseDescriptor.setStorageCompatibilityMode(storageModeBefore);
         }
         assertThat(MessagingService.instance().versions.minClusterVersion).isEqualTo(MessagingService.current_version);
     }
@@ -171,7 +175,9 @@ public class CompatStatusTest extends CQLTester
         InetAddressAndPort dsePeer = InetAddressAndPort.getByName("127.0.0.44:7000");
         boolean localKnown = knowLocalEndpoint();
         InternodeCompatibilityMode modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
+        StorageCompatibilityMode storageModeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         DsePeersRecord.clear();
         try
         {
@@ -187,6 +193,7 @@ public class CompatStatusTest extends CQLTester
             MessagingService.instance().versions.reset(dsePeer);
             forgetLocalEndpoint(localKnown);
             DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
+            DatabaseDescriptor.setStorageCompatibilityMode(storageModeBefore);
             DsePeersRecord.clear();
         }
         assertThat(MessagingService.instance().versions.minClusterVersion).isEqualTo(MessagingService.current_version);
@@ -208,7 +215,8 @@ public class CompatStatusTest extends CQLTester
             List<String> lines = Arrays.asList(tool.getStdout().split("\\R"));
             assertThat(lines).anyMatch(line -> line.matches("Peers with a known version   : \\d+ \\(0 speaking the pre-4.0 dialect, 1 DSE 6 node\\(s\\) known from gossip only\\)"))
                              .contains(String.format("  %-45s %d  (DSE 6 node known from gossip only)", "127.0.0.46:7000", 1536))
-                             .contains("DSE 6 peers on record        : not maintained (internode_compatibility_mode NONE)");
+                             .contains("DSE 6 peers on record        : not maintained (storage_compatibility_mode " +
+                                       DatabaseDescriptor.getStorageCompatibilityMode() + ")");
             assertThat(DsePeersRecord.peers()).isEmpty();
         }
         finally
@@ -227,8 +235,7 @@ public class CompatStatusTest extends CQLTester
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         PrintStream out = new PrintStream(bytes, true, StandardCharsets.UTF_8);
         Mockito.when(probe.output()).thenReturn(new Output(out, out));
-        Mockito.when(probe.getInternodeCompatibilityMode()).thenReturn("DSE_6");
-        Mockito.when(probe.getStorageCompatibilityMode()).thenReturn("NONE");
+        Mockito.when(probe.getStorageCompatibilityMode()).thenReturn("DSE_6_9");
         Mockito.when(probe.getSSTableFormatVersion()).thenReturn("bti-da");
         Mockito.when(probe.getEndpointMessagingVersions()).thenReturn(Map.of("127.0.0.45:7000", MessagingService.VERSION_3014));
         Mockito.when(probe.getDsePeersOnRecord()).thenThrow(new UndeclaredThrowableException(new AttributeNotFoundException("DsePeersOnRecord")));
@@ -237,8 +244,7 @@ public class CompatStatusTest extends CQLTester
         new CompatStatus().execute(probe);
 
         assertThat(Arrays.asList(bytes.toString(StandardCharsets.UTF_8).split("\\R")))
-        .containsExactly("Internode compatibility mode : DSE_6",
-                         "Storage compatibility mode   : NONE",
+        .containsExactly("Storage compatibility mode   : DSE_6_9",
                          "SSTable format written       : bti-da",
                          "Peers with a known version   : 1 (1 speaking the pre-4.0 dialect)",
                          String.format("  %-45s %d  (pre-4.0 dialect)", "127.0.0.45:7000", MessagingService.VERSION_3014),
@@ -258,19 +264,21 @@ public class CompatStatusTest extends CQLTester
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         PrintStream out = new PrintStream(bytes, true, StandardCharsets.UTF_8);
         Mockito.when(probe.output()).thenReturn(new Output(out, out));
-        Mockito.when(probe.getInternodeCompatibilityMode()).thenThrow(new UndeclaredThrowableException(new AttributeNotFoundException("InternodeCompatibilityMode")));
+        AttributeNotFoundException notFound = new AttributeNotFoundException("StorageCompatibilityMode");
+        Mockito.when(probe.getStorageCompatibilityMode()).thenThrow(new UndeclaredThrowableException(notFound));
 
         new CompatStatus().execute(probe);
 
         assertThat(bytes.toString(StandardCharsets.UTF_8))
-        .isEqualTo(String.format("Internode compatibility mode : unknown (this node does not report its compatibility status)%n"));
+        .isEqualTo(String.format("Storage compatibility mode   : unknown (this node does not report its " +
+                                 "compatibility status)%n"));
         Mockito.verify(probe).output();
-        Mockito.verify(probe).getInternodeCompatibilityMode();
+        Mockito.verify(probe).getStorageCompatibilityMode();
         Mockito.verifyNoMoreInteractions(probe);
 
         // any other failure is not hidden
         UndeclaredThrowableException other = new UndeclaredThrowableException(new IOException("connection lost"));
-        Mockito.doThrow(other).when(probe).getInternodeCompatibilityMode();
+        Mockito.doThrow(other).when(probe).getStorageCompatibilityMode();
         assertThatThrownBy(() -> new CompatStatus().execute(probe)).isSameAs(other);
     }
 

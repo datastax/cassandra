@@ -296,12 +296,6 @@ public class MessagingServiceMBeanImpl implements MessagingServiceMBean
     }
 
     @Override
-    public String getInternodeCompatibilityMode()
-    {
-        return DatabaseDescriptor.getInternodeCompatibilityMode().name();
-    }
-
-    @Override
     public String getStorageCompatibilityMode()
     {
         return DatabaseDescriptor.getStorageCompatibilityMode().name();
