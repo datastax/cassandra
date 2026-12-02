@@ -736,7 +736,7 @@ syntax_rules += r'''
                  ;
 <selectStatement> ::= "SELECT" ( "JSON" )? <selectClause>
                         "FROM" (cf=<columnFamilyName> | mv=<materializedViewName>)
-                          ( "WHERE" <whereClause> )?
+                          ( "WHERE" <selectWhereClause> )?
                           ( "GROUP" "BY" <groupByClause> ( "," <groupByClause> )* )?
                           ( "ORDER" "BY" <orderByClause> ( "," <orderByClause> )* )?
                           ( "PER" "PARTITION" "LIMIT" perPartitionLimit=<wholenumber> )?
@@ -752,6 +752,15 @@ syntax_rules += r'''
                              ")" ("=" | "<" | ">" | "<=" | ">=") <tokenDefinition>
              | [rel_lhs]=<cident> "IN" "(" <term> ( "," <term> )* ")"
              ;
+<selectWhereClause> ::= <selectRelation> ( "AND" <selectRelation> )*
+                      ;
+<selectRelation> ::= <relation>
+                   | [rel_lhs]=<cident> <relFieldPath> ( "=" | "<" | ">" | "<=" | ">=" | "!=" | "LIKE" | "CONTAINS" | "NOT" "CONTAINS" ) <term>
+                   | [rel_lhs]=<cident> <relFieldPath> "IS" "NOT" "NULL"
+                   | [rel_lhs]=<cident> <relFieldPath> "NOT"? "IN" "(" <term> ( "," <term> )* ")"
+                   ;
+<relFieldPath> ::= "." [rel_field]=<identifier> ( "." <identifier> )*
+                 ;
 <selectClause> ::= "DISTINCT"? <selector> ("AS" <cident>)? ("," <selector> ("AS" <cident>)?)*
                  | "*"
                  ;
@@ -892,6 +901,15 @@ def relation_token_subject_completer(ctxt, cass):
 
 @completer_for('relation', 'rel_lhs')
 def select_relation_lhs_completer(ctxt, cass):
+    return _relation_lhs_candidates(ctxt, cass)
+
+
+@completer_for('selectRelation', 'rel_lhs')
+def select_field_relation_lhs_completer(ctxt, cass):
+    return _relation_lhs_candidates(ctxt, cass)
+
+
+def _relation_lhs_candidates(ctxt, cass):
     layout = get_table_meta(ctxt, cass)
     filterable = set()
     already_filtered_on = list(map(dequote_name, ctxt.get_binding('rel_lhs', ())))
@@ -908,6 +926,63 @@ def select_relation_lhs_completer(ctxt, cass):
     for idx in layout.indexes.values():
         filterable.add(idx.index_options["target"])
     return list(map(maybe_escape_name, filterable))
+
+
+def _strip_frozen(cql_type):
+    cql_type = cql_type.strip()
+    while cql_type.startswith('frozen<') and cql_type.endswith('>'):
+        cql_type = cql_type[len('frozen<'):-1].strip()
+    return cql_type
+
+
+def _type_arguments(cql_type):
+    """ Splits the arguments of a parameterized type: map<text, frozen<address>> gives [text, frozen<address>]. """
+    inner = cql_type[cql_type.index('<') + 1:-1]
+    args, depth, start = [], 0, 0
+    for i, c in enumerate(inner):
+        if c == '<':
+            depth += 1
+        elif c == '>':
+            depth -= 1
+        elif c == ',' and depth == 0:
+            args.append(inner[start:i].strip())
+            start = i + 1
+    args.append(inner[start:].strip())
+    return args
+
+
+def _field_names(ctxt, cass, cql_type):
+    """
+    Returns the names of the fields of a UDT or tuple type (field1, field2, ... for a tuple).
+    """
+    cql_type = _strip_frozen(cql_type)
+    if cql_type.startswith('tuple<'):
+        return ['field%d' % (i + 1) for i in range(len(_type_arguments(cql_type)))]
+    if '<' in cql_type or cql_type in simple_cql_types:
+        return []
+    ks = ctxt.get_binding('ksname', None)
+    if ks is not None:
+        ks = dequote_name(ks)
+    try:
+        user_type = cass.get_usertype_layout(ks, cql_type)
+    except Exception:
+        return []
+    return [maybe_escape_name(field_name) for (field_name, field_type) in user_type]
+
+
+def _relation_column_type(ctxt, cass):
+    layout = get_table_meta(ctxt, cass)
+    column = dequote_name(ctxt.get_binding('rel_lhs', ())[-1])
+    if column not in layout.columns:
+        return None
+    return layout.columns[column].cql_type
+
+
+@completer_for('relFieldPath', 'rel_field')
+def select_relation_field_completer(ctxt, cass):
+    """ The fields of the column, after "column." """
+    cql_type = _relation_column_type(ctxt, cass)
+    return [] if cql_type is None else _field_names(ctxt, cass, cql_type)
 
 
 explain_completion('selector', 'colname')
