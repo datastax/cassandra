@@ -19,7 +19,6 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -29,21 +28,14 @@ import com.google.common.collect.ImmutableList;
 
 import org.apache.cassandra.db.TypeSizes;
 import org.apache.cassandra.db.marshal.AbstractType;
-import org.apache.cassandra.db.marshal.ByteBufferAccessor;
-import org.apache.cassandra.db.marshal.CollectionType;
-import org.apache.cassandra.db.marshal.ListType;
-import org.apache.cassandra.db.marshal.MapType;
-import org.apache.cassandra.db.marshal.SetType;
 import org.apache.cassandra.db.marshal.TupleType;
 import org.apache.cassandra.db.marshal.UserType;
-import org.apache.cassandra.db.marshal.ValueAccessor;
 import org.apache.cassandra.db.rows.Cell;
 import org.apache.cassandra.db.rows.CellPath;
 import org.apache.cassandra.db.rows.ComplexColumnData;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.io.util.DataInputPlus;
 import org.apache.cassandra.io.util.DataOutputPlus;
-import org.apache.cassandra.serializers.CollectionSerializer;
 import org.apache.cassandra.serializers.MarshalException;
 import org.apache.cassandra.utils.ByteBufferUtil;
 
@@ -85,7 +77,8 @@ public final class FieldPath
     {
         assert !steps.isEmpty() : "A field path must have at least one step";
         this.steps = steps;
-        // the cell path of a field is its position, which, unlike its name, doesn't change with ALTER TYPE
+        // the cell path of a field is its position, which, unlike its name, doesn't change with ALTER TYPE (the
+        // encoding of UserType#cellPathForField)
         this.firstFieldCellPath = CellPath.create(ByteBufferUtil.bytes((short) steps.get(0).position));
     }
 
@@ -123,19 +116,26 @@ public final class FieldPath
                 position = userType.fieldPosition(name);
                 if (position < 0)
                     throw new InvalidRequestException(String.format("Undefined field %s in %s of type %s",
-                                                                    name, describe(prefix), userType.getNameAsString()));
+                                                                    name,
+                                                                    describe(prefix),
+                                                                    userType.getNameAsString()));
             }
             else if (type.isTuple())
             {
                 TupleType tupleType = (TupleType) type;
                 position = tupleFieldPosition(name);
                 if (position < 0 || position >= tupleType.size())
-                    throw new InvalidRequestException(String.format("Undefined field %s in %s of type %s: tuple components are named field1 to field%d",
-                                                                    name, describe(prefix), tupleType.asCQL3Type(), tupleType.size()));
+                    throw new InvalidRequestException(String.format("Undefined field %s in %s of type %s: " +
+                                                                    "tuple components are named field1 to field%d",
+                                                                    name,
+                                                                    describe(prefix),
+                                                                    tupleType.asCQL3Type(),
+                                                                    tupleType.size()));
             }
             else
             {
-                throw new InvalidRequestException(String.format("Cannot access field %s of %s of type %s, which is neither a user-defined type nor a tuple",
+                throw new InvalidRequestException(String.format("Cannot access field %s of %s of type %s, " +
+                                                                "which is neither a user-defined type nor a tuple",
                                                                 name, describe(prefix), type.asCQL3Type()));
             }
 
@@ -336,46 +336,6 @@ public final class FieldPath
     }
 
     /**
-     * @return whether the predicate accepts some element of a serialized frozen list or set, or some value of a
-     * serialized frozen map; the {@code null} elements are skipped, and the visit stops at the first accepted element
-     */
-    public static boolean anyElement(CollectionType<?> type, ByteBuffer value, Predicate<ByteBuffer> predicate)
-    {
-        ValueAccessor<ByteBuffer> accessor = ByteBufferAccessor.instance;
-        int count = CollectionSerializer.readCollectionSize(value, accessor);
-        int offset = CollectionSerializer.sizeOfCollectionSize();
-        for (int i = 0; i < count; i++)
-        {
-            if (type.kind == CollectionType.Kind.MAP)
-                offset += CollectionSerializer.skipValue(value, accessor, offset);
-
-            ByteBuffer element = CollectionSerializer.readValue(value, accessor, offset);
-            offset += CollectionSerializer.sizeOfValue(element, accessor);
-            if (element != null && predicate.test(element))
-                return true;
-        }
-        return false;
-    }
-
-    /**
-     * @return the type of the elements of a list or a set, or of the values of a map
-     */
-    public static AbstractType<?> elementsType(CollectionType<?> type)
-    {
-        switch (type.kind)
-        {
-            case LIST:
-                return ((ListType<?>) type).getElementsType();
-            case SET:
-                return ((SetType<?>) type).getElementsType();
-            case MAP:
-                return ((MapType<?, ?>) type).getValuesType();
-            default:
-                throw new AssertionError("Unknown collection kind " + type.kind);
-        }
-    }
-
-    /**
      * @param column the specification of the column the path starts from
      * @return the specification of the field reached by this path: its type is the {@link #leafType leaf type} and
      * its name is the dotted path in CQL form, the column name and the field names quoted when needed
@@ -384,10 +344,9 @@ public final class FieldPath
      */
     public ColumnSpecification leafSpecification(ColumnSpecification column)
     {
-        return new ColumnSpecification(column.ksName,
-                                       column.cfName,
-                                       new ColumnIdentifier(column.name.toCQLString() + '.' + toCQLString(column.type), true),
-                                       leafType(column.type));
+        String name = column.name.toCQLString() + '.' + toCQLString(column.type);
+        ColumnIdentifier identifier = new ColumnIdentifier(name, true);
+        return new ColumnSpecification(column.ksName, column.cfName, identifier, leafType(column.type));
     }
 
     /**
@@ -493,10 +452,12 @@ public final class FieldPath
         {
             // UserType extends TupleType, but only isUDT() is true for it
             if (!type.isTuple() && !type.isUDT())
-                throw new IllegalStateException(String.format("Cannot read field %d of non-tuple type %s", position, type.asCQL3Type()));
+                throw new IllegalStateException(String.format("Cannot read field %d of non-tuple type %s",
+                                                              position, type.asCQL3Type()));
             TupleType tuple = (TupleType) type;
             if (position >= tuple.size())
-                throw new IllegalStateException(String.format("Cannot read field %d of type %s with %d fields", position, type.asCQL3Type(), tuple.size()));
+                throw new IllegalStateException(String.format("Cannot read field %d of type %s with %d fields",
+                                                              position, type.asCQL3Type(), tuple.size()));
             return tuple.type(position);
         }
 

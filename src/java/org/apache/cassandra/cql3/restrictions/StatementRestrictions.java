@@ -22,7 +22,6 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashSet;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.NavigableSet;
 import java.util.Optional;
@@ -113,10 +112,6 @@ public class StatementRestrictions
     public static final String INDEX_DOES_NOT_SUPPORT_LIKE_MESSAGE = "Index on column %s does not support LIKE restrictions.";
 
     public static final String INDEX_DOES_NOT_SUPPORT_ANALYZER_MATCHES_MESSAGE = "Index on column %s does not support ':' restrictions.";
-
-    public static final String FIELD_REQUIRES_ALLOW_FILTERING_MESSAGE = ALLOW_FILTERING_MESSAGE +
-            "No index serves the restrictions on %s. " +
-            "If you want to execute this query despite the performance unpredictability, use ALLOW FILTERING";
 
     public static final String FIELD_RESTRICTIONS_ONLY_IN_SELECT_MESSAGE =
     "Restrictions on fields of UDT and tuple columns are only supported in SELECT statements: %s";
@@ -935,13 +930,7 @@ public class StatementRestrictions
         if (unsupported.isEmpty())
         {
             if (requiresAllowFilteringIfNotSpecified(table))
-            {
-                // name the restricted fields that no index serves, the field indexes being created one by one
-                Set<String> unindexedFields = getUnindexedFields(table, indexHints, columnRestrictions);
-                if (!unindexedFields.isEmpty() && Guardrails.allowFilteringEnabled.isEnabled(state))
-                    throw invalidRequest(FIELD_REQUIRES_ALLOW_FILTERING_MESSAGE, String.join(", ", unindexedFields));
                 throw invalidRequest(allowFilteringMessage(state));
-            }
         }
         else
         {
@@ -1496,23 +1485,6 @@ public class StatementRestrictions
         return restriction instanceof SingleColumnRestriction
                ? ((SingleColumnRestriction) restriction).targetName()
                : restriction.getFirstColumn().toString();
-    }
-
-    /**
-     * @return the names of the restricted fields that no index serves
-     */
-    private static Set<String> getUnindexedFields(TableMetadata table, IndexHints indexHints, Iterable<Restriction> restrictions)
-    {
-        IndexRegistry indexRegistry = IndexRegistry.obtain(table);
-        Set<String> fields = new LinkedHashSet<>();
-        for (Restriction restriction : restrictions)
-        {
-            if (restriction instanceof SingleRestriction
-                && ((SingleRestriction) restriction).fieldPath() != null
-                && !restriction.hasSupportingIndex(indexRegistry, indexHints))
-                fields.add(targetName(restriction));
-        }
-        return fields;
     }
 
     /**

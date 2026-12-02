@@ -405,7 +405,7 @@ public interface IndexRegistry
 
     default Optional<Index> getBestIndexFor(RowFilter.Expression expression)
     {
-        return getBestIndexFor(expression.column(), expression.operator());
+        return getBestIndexFor(expression, IndexHints.NONE);
     }
 
     Optional<Index> getBestIndexFor(ColumnMetadata column, Operator operator, IndexHints hints);
@@ -497,22 +497,13 @@ public interface IndexRegistry
      */
     default EqBehaviorIndexes getEqBehavior(ColumnMetadata cm, IndexHints hints)
     {
-        return getEqBehavior(cm, null, hints);
-    }
-
-    /**
-     * As {@link #getEqBehavior(ColumnMetadata, IndexHints)}, for an EQ restriction on a field of the column if the
-     * path isn't {@code null}: only the indexes on that field are considered.
-     */
-    default EqBehaviorIndexes getEqBehavior(ColumnMetadata cm, @Nullable FieldPath fieldPath, IndexHints hints)
-    {
         Set<Index> eqOnlyIndexes = new HashSet<>();
         Set<Index> eqAndMatchIndexes = new HashSet<>();
 
         for (Index index : listNotExcludedIndexes(hints))
         {
-            boolean supportsEq = index.supportsExpression(cm, fieldPath, Operator.EQ);
-            boolean supportsMatches = index.supportsExpression(cm, fieldPath, Operator.ANALYZER_MATCHES);
+            boolean supportsEq = index.supportsExpression(cm, Operator.EQ);
+            boolean supportsMatches = index.supportsExpression(cm, Operator.ANALYZER_MATCHES);
             // This is an edge case due to the NON_DAEMON IndexRegistry, which doesn't have index metadata and
             // which uses regular equality by convention.
             boolean hasIndexMetadata = index.getIndexMetadata() != null;

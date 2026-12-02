@@ -475,8 +475,9 @@ public class RowFilterTest
     public void testMutableIntersectionsOnFields()
     {
         UserType multiCell = new UserType("testks", UTF8Type.instance.decompose("place"),
-                                          Arrays.asList(FieldIdentifier.forUnquoted("city"), FieldIdentifier.forUnquoted("zip")),
-                                          Arrays.asList(UTF8Type.instance, Int32Type.instance), true);
+                                          Arrays.asList(FieldIdentifier.forUnquoted("city"), FieldIdentifier.forUnquoted("zip"),
+                                                        FieldIdentifier.forUnquoted("home")),
+                                          Arrays.asList(UTF8Type.instance, Int32Type.instance, ADDRESS.freeze()), true);
         TableMetadata metadata = TableMetadata.builder("testks", "testcf")
                                               .addPartitionKeyColumn("pk", Int32Type.instance)
                                               .addClusteringColumn("c", TUPLE)
@@ -506,6 +507,14 @@ public class RowFilterTest
         builder.add(p, path(p.type, "zip"), Operator.LT, Int32Type.instance.decompose(5));
         assertFalse(builder.build().isMutableIntersection());
         builder.add(p, path(p.type, "city"), Operator.EQ, UTF8Type.instance.decompose("Rome"));
+        assertTrue(builder.build().isMutableIntersection());
+
+        // the fields nested in a field of a non-frozen UDT: a single cell
+        builder = RowFilter.builder(true);
+        builder.add(p, path(p.type, "home", "city"), Operator.EQ, UTF8Type.instance.decompose("Rome"));
+        builder.add(p, path(p.type, "home", "zip"), Operator.GT, Int32Type.instance.decompose(1));
+        assertFalse(builder.build().isMutableIntersection());
+        builder.add(p, path(p.type, "zip"), Operator.GT, Int32Type.instance.decompose(1));
         assertTrue(builder.build().isMutableIntersection());
 
         // a frozen UDT field and a non-frozen UDT field: different columns
@@ -566,11 +575,17 @@ public class RowFilterTest
         assertFieldExpressionRejected(metadata, version, addr,
                                       out -> { out.writeUnsignedVInt32(1); out.writeByte(0); out.writeUnsignedVInt32(9); },
                                       "Invalid field path");
+        // the operators that the field doesn't support: CONTAINS on a field that isn't a collection (zip), and the
+        // operators on map keys
+        PathWriter zip = out -> { out.writeUnsignedVInt32(1); out.writeByte(0); out.writeUnsignedVInt32(1); };
+        assertFieldExpressionRejected(metadata, version, addr, Operator.CONTAINS, zip, "Unsupported operator CONTAINS on field addr.zip");
+        assertFieldExpressionRejected(metadata, version, addr, Operator.NOT_CONTAINS, zip, "Unsupported operator NOT CONTAINS on field addr.zip");
+        assertFieldExpressionRejected(metadata, version, addr, Operator.CONTAINS_KEY, zip, "Unsupported operator CONTAINS KEY on field addr.zip");
     }
 
     /**
      * IS NOT NULL on a field (operator IS_NOT, no operand): a round trip, the CQL form, and the filtering, where the
-     * empty strings are set but the empty values of the other types are not.
+     * empty values are set.
      */
     @Test
     public void testFieldIsNotNull() throws IOException
@@ -614,11 +629,15 @@ public class RowFilterTest
         assertTrue(lat.isSatisfiedBy(metadata, key, noCity, 1));
         assertFalse(lat.isSatisfiedBy(metadata, key, emptyCity, 1));
 
-        // the empty values: set for the literal types only
-        assertTrue(RowFilter.FieldExpression.isSet(UTF8Type.instance, ByteBufferUtil.EMPTY_BYTE_BUFFER));
-        assertFalse(RowFilter.FieldExpression.isSet(Int32Type.instance, ByteBufferUtil.EMPTY_BYTE_BUFFER));
-        assertTrue(RowFilter.FieldExpression.isSet(Int32Type.instance, Int32Type.instance.decompose(0)));
-        assertFalse(RowFilter.FieldExpression.isSet(UTF8Type.instance, null));
+        // an empty value is a value, whatever the type
+        ByteBuffer emptyZip = TupleType.buildValue(new ByteBuffer[]{ null, ByteBufferUtil.EMPTY_BYTE_BUFFER });
+        Row emptyZipRow = BTreeRow.create(clustering, LivenessInfo.EMPTY, Row.Deletion.LIVE,
+                                          BTree.singleton(new BufferCell(addr, 1, Cell.NO_TTL, Cell.NO_DELETION_TIME, emptyZip, null)));
+        RowFilter.Builder zipBuilder = RowFilter.builder(false);
+        zipBuilder.add(addr, path(addr.type, "zip"), Operator.IS_NOT, ByteBufferUtil.EMPTY_BYTE_BUFFER);
+        RowFilter.Expression zip = zipBuilder.build().expressions().get(0);
+        assertTrue(zip.isSatisfiedBy(metadata, key, emptyZipRow, 1));
+        assertFalse(zip.isSatisfiedBy(metadata, key, emptyCity, 1));
     }
 
     private interface PathWriter
@@ -628,12 +647,22 @@ public class RowFilterTest
 
     private static void assertFieldExpressionRejected(TableMetadata metadata, int version, ColumnMetadata column, PathWriter path, String error) throws IOException
     {
+        assertFieldExpressionRejected(metadata, version, column, Operator.EQ, path, error);
+    }
+
+    private static void assertFieldExpressionRejected(TableMetadata metadata,
+                                                      int version,
+                                                      ColumnMetadata column,
+                                                      Operator operator,
+                                                      PathWriter path,
+                                                      String error) throws IOException
+    {
         try (DataOutputBuffer out = new DataOutputBuffer())
         {
             // the kind byte, the column name, the operator, the path and the value
             out.writeByte(101);
             ByteBufferUtil.writeWithShortLength(column.name.bytes, out);
-            Operator.EQ.writeTo(out);
+            operator.writeTo(out);
             path.write(out);
             ByteBufferUtil.writeWithShortLength(Int32Type.instance.decompose(1), out);
             try (DataInputBuffer in = new DataInputBuffer(out.buffer(), false))

@@ -327,7 +327,12 @@ public final class SingleColumnRelation extends Relation
     {
         ColumnMetadata columnDef = table.getExistingColumn(entity);
         if (fieldNames != null)
-            return newFieldEQRestriction(table, columnDef, boundNames, indexHints);
+        {
+            // the = on a field always compares the values: the analyzers of the indexes are only for the : operator
+            FieldPath path = fieldPath(columnDef);
+            Term term = toTerm(toReceivers(columnDef, path), value, table.keyspace, boundNames);
+            return new SingleColumnRestriction.EQRestriction(columnDef, path, term);
+        }
         if (mapKey == null)
         {
             Term term = toTerm(toReceivers(columnDef), value, table.keyspace, boundNames);
@@ -361,35 +366,6 @@ public final class SingleColumnRelation extends Relation
         Term entryKey = toTerm(Collections.singletonList(receivers.get(0)), mapKey, table.keyspace, boundNames);
         Term entryValue = toTerm(Collections.singletonList(receivers.get(1)), value, table.keyspace, boundNames);
         return new SingleColumnRestriction.ContainsRestriction(columnDef, entryKey, entryValue, false);
-    }
-
-    /**
-     * The EQ restriction on a field: as for a column, it's an analyzer match if the index on the field is configured
-     * to transform EQ into MATCH (see {@link IndexRegistry#getEqBehavior}).
-     */
-    private Restriction newFieldEQRestriction(TableMetadata table, ColumnMetadata columnDef, VariableSpecifications boundNames, IndexHints indexHints)
-    {
-        FieldPath path = fieldPath(columnDef);
-        Term term = toTerm(toReceivers(columnDef, path), value, table.keyspace, boundNames);
-        IndexRegistry.EqBehaviorIndexes ebi = IndexRegistry.obtain(table).getEqBehavior(columnDef, path, indexHints);
-        if (ebi.behavior == IndexRegistry.EqBehavior.EQ)
-            return new SingleColumnRestriction.EQRestriction(columnDef, path, term);
-
-        if (ebi.behavior == IndexRegistry.EqBehavior.MATCH)
-        {
-            ClientWarn.instance.warn(String.format(AnalyzerEqOperatorSupport.EQ_RESTRICTION_ON_ANALYZED_WARNING,
-                                                   entityAsString(),
-                                                   Index.joinNames(ebi.matchIndexes)),
-                                     entityAsString());
-            return new SingleColumnRestriction.AnalyzerMatchesRestriction(columnDef, path, term);
-        }
-
-        assert ebi.behavior == IndexRegistry.EqBehavior.AMBIGUOUS;
-        throw invalidRequest(AnalyzerEqOperatorSupport.EQ_AMBIGUOUS_ERROR,
-                             entityAsString(),
-                             Index.joinNames(ebi.matchIndexes),
-                             Index.joinNames(ebi.eqIndexes),
-                             ebi.matchIndexes.iterator().next().getIndexMetadata().name);
     }
 
     @Override

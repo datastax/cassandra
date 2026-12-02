@@ -68,12 +68,15 @@ public abstract class SingleColumnRestriction implements SingleRestriction
 
     /**
      * The path to the restricted field of the column for a restriction on a field of a UDT or tuple column, or
-     * {@code null} for a restriction on the whole column. The restrictions on the fields of a column are only
-     * served by the indexes on these fields, and they're never merged with the restrictions on the column or on its
-     * other fields (see {@link RestrictionSet.Builder}).
+     * {@code null} for a restriction on the whole column. The restrictions on the fields of a column are never merged
+     * with the restrictions on the column or on its other fields (see {@link RestrictionSet.Builder}).
      */
     @Nullable
     protected final FieldPath fieldPath;
+
+    /** The name of the restricted field in CQL form ({@code addr.city}), {@code null} for a restriction on a column. */
+    @Nullable
+    private final ColumnIdentifier fieldIdentifier;
 
     public SingleColumnRestriction(ColumnMetadata columnDef)
     {
@@ -84,6 +87,9 @@ public abstract class SingleColumnRestriction implements SingleRestriction
     {
         this.columnDef = columnDef;
         this.fieldPath = fieldPath;
+        this.fieldIdentifier = fieldPath == null
+                               ? null
+                               : new ColumnIdentifier(columnDef.name.toCQLString() + '.' + fieldPath.toCQLString(columnDef.type), true);
     }
 
     /**
@@ -92,7 +98,7 @@ public abstract class SingleColumnRestriction implements SingleRestriction
      */
     protected ColumnIdentifier targetIdentifier()
     {
-        return fieldPath == null ? columnDef.name : new ColumnIdentifier(targetName(), true);
+        return fieldPath == null ? columnDef.name : fieldIdentifier;
     }
 
     @Override
@@ -108,9 +114,7 @@ public abstract class SingleColumnRestriction implements SingleRestriction
      */
     public String targetName()
     {
-        return fieldPath == null
-               ? columnDef.name.toString()
-               : columnDef.name.toCQLString() + '.' + fieldPath.toCQLString(columnDef.type);
+        return fieldPath == null ? columnDef.name.toString() : fieldIdentifier.toString();
     }
 
     /**
@@ -1063,9 +1067,8 @@ public abstract class SingleColumnRestriction implements SingleRestriction
 
     /**
      * {@code IS NOT NULL} on a field of a UDT or tuple column ({@code addr.city IS NOT NULL}): the field is set (see
-     * {@link RowFilter.FieldExpression}), for a path through collections in some element. Unlike the
-     * {@code IS NOT NULL} of the materialized views, it selects rows, served by an index on the field (all its terms)
-     * or by filtering. It's never merged with the other restrictions on the field, which imply it.
+     * {@link RowFilter.FieldExpression}). Unlike the {@code IS NOT NULL} of the materialized views, it selects rows.
+     * It's never merged with the other restrictions on the field, which imply it.
      */
     public static final class FieldIsNotNullRestriction extends SingleColumnRestriction
     {

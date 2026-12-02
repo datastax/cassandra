@@ -285,12 +285,13 @@ public class RowFilter
                     targets = new HashSet<>(exprs.size());
 
                 // the fields of a non-frozen (multi-cell) UDT are different cells, so each is a mutable target of its
-                // own; those of a frozen column are parts of a single cell, so they're the same target as the column.
+                // own, with the fields nested in it (they are frozen); the fields of a frozen column are parts of a
+                // single cell, so they're the same target as the column.
                 FieldPath fieldPath = e.fieldPath();
                 if (fieldPath == null || !e.column.type.isMultiCell())
                     targets.add(e.column);
                 else
-                    targets.add(List.of(e.column, fieldPath));
+                    targets.add(Pair.create(e.column, fieldPath.steps().get(0)));
                 if (targets.size() > 1)
                     return true;
             }
@@ -2088,6 +2089,29 @@ public class RowFilter
                 throw new InvalidRequestException(String.format("Invalid field path %s for column %s of type %s: %s",
                                                                 fieldPath, column.name, column.type.asCQL3Type(), e.getMessage()));
             }
+            // the coordinator only builds these expressions with supported operators; a replica checks what it reads
+            if (!supportsOperator(fieldType, operator))
+                throw new InvalidRequestException(String.format("Unsupported operator %s on field %s of type %s",
+                                                                operator, targetCQLString(), fieldType.asCQL3Type()));
+        }
+
+        private static boolean supportsOperator(AbstractType<?> fieldType, Operator operator)
+        {
+            switch (operator)
+            {
+                case CONTAINS:
+                case NOT_CONTAINS:
+                    return fieldType.isCollection();
+                case CONTAINS_KEY:
+                case NOT_CONTAINS_KEY:
+                case ANN:
+                case BM25:
+                case ORDER_BY_ASC:
+                case ORDER_BY_DESC:
+                    return false;
+                default:
+                    return true;
+            }
         }
 
         @Override
@@ -2099,8 +2123,11 @@ public class RowFilter
         @Override
         public void validate()
         {
-            checkNotNull(value, "Unsupported null value for field %s", targetCQLString());
-            checkBindValueSet(value, "Unsupported unset value for field %s", targetCQLString());
+            // the name of the field is only built for the messages
+            if (value == null)
+                throw new InvalidRequestException("Unsupported null value for field " + targetCQLString());
+            if (value == ByteBufferUtil.UNSET_BYTE_BUFFER)
+                throw new InvalidRequestException("Unsupported unset value for field " + targetCQLString());
         }
 
         @Override
@@ -2131,51 +2158,16 @@ public class RowFilter
             switch (operator)
             {
                 case IS_NOT:
-                    return isSet(fieldType, fieldValue);
+                    // the field is set: it has a value, even an empty one
+                    return fieldValue != null;
                 case CONTAINS:
-                    return contains(fieldValue);
+                    // the field is a frozen collection
+                    return fieldValue != null && Operator.CONTAINS.isSatisfiedBy(fieldType, fieldValue, value);
                 case NOT_CONTAINS:
-                    return !contains(fieldValue);
-                case CONTAINS_KEY:
-                case NOT_CONTAINS_KEY:
-                case ANN:
-                case BM25:
-                case ORDER_BY_ASC:
-                case ORDER_BY_DESC:
-                    throw new AssertionError("Unsupported operator on a field: " + operator);
+                    return fieldValue == null || !Operator.CONTAINS.isSatisfiedBy(fieldType, fieldValue, value);
                 default:
                     return isSatisfiedBy(fieldType, fieldValue);
             }
-        }
-
-        /**
-         * Whether a field is set, for {@code IS NOT NULL}: it has a value, which the indexes on the field index (the
-         * empty values only for the literal types, as the indexes do, see {@code TypeUtil.skipsEmptyValue}).
-         */
-        @VisibleForTesting
-        public static boolean isSet(AbstractType<?> fieldType, @Nullable ByteBuffer fieldValue)
-        {
-            return fieldValue != null && (fieldValue.hasRemaining() || !TypeUtil.skipsEmptyValue(fieldType));
-        }
-
-        /**
-         * @return whether the value of the field, a frozen collection, contains the value of this expression
-         */
-        private boolean contains(@Nullable ByteBuffer fieldValue)
-        {
-            if (fieldValue == null)
-                return false;
-
-            assert fieldType.isCollection() : "CONTAINS on non-collection field " + targetCQLString();
-            if (analyzer == null)
-                return Operator.CONTAINS.isSatisfiedBy(fieldType, fieldValue, value);
-
-            // as for the elements of non-frozen collection columns (see SimpleExpression#contains)
-            CollectionType<?> collectionType = (CollectionType<?>) fieldType;
-            AbstractType<?> elementType = FieldPath.elementsType(collectionType);
-            List<ByteBuffer> queriedTokens = analyzer.queriedTokens();
-            return FieldPath.anyElement(collectionType, fieldValue, element ->
-                Operator.ANALYZER_MATCHES.isSatisfiedByAnalyzed(elementType, analyzer.indexedTokens(element), queriedTokens));
         }
 
         @Override
