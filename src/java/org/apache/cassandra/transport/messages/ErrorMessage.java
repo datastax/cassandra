@@ -460,12 +460,6 @@ public class ErrorMessage extends Message.Response
         return new ErrorMessage(new ServerError(e), streamId);
     }
 
-    @Override
-    public String toString()
-    {
-        return toString(Redaction.NONE);
-    }
-
     /**
      * The message of the exception is only added when no redaction is requested, since it can contain sensitive data,
      * such as the values that made a function fail.

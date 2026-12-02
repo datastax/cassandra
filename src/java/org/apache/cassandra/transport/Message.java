@@ -360,6 +360,12 @@ public abstract class Message
                 throw new IllegalArgumentException();
         }
 
+        @Override
+        public final String toString()
+        {
+            return toString(Redaction.REDACT);
+        }
+
         /**
          * Returns a string representation of this response. Responses that can contain sensitive data, such as the
          * message of an error, should redact it when asked to do so. Redaction should be applied when the
@@ -370,7 +376,7 @@ public abstract class Message
          */
         public String toString(Redaction redaction)
         {
-            return toString();
+            return super.toString();
         }
 
         public Message setTracingId(TimeUUID tracingId)
