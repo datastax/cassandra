@@ -132,7 +132,7 @@ DSE 6 patches. Its briefs say so where it applies.
 |---|---|---|---|---|---|
 | P06 | [#2741](https://github.com/datastax/cassandra/pull/2741), changes requested, answered in [#2855](https://github.com/datastax/cassandra/pull/2855) | [F](group-F.md) | 1 | yes | Parsing of every `system_auth.role_permissions` row in every mode; a background fill of the reverse permissions index after the first start without the mode; loading of index classes and `CREATE INDEX` in every mode |
 | P07 | [#2742](https://github.com/datastax/cassandra/pull/2742) | [D](group-D.md) | 1 | yes | Sstable read path and the header every sstable writer is built with, in every mode |
-| P08 | [#2744](https://github.com/datastax/cassandra/pull/2744) | [C](group-C.md) | 1 | minor | Renames commit log segments after replay; converts, writes and deletes hints files during the start |
+| P08 | [#2744](https://github.com/datastax/cassandra/pull/2744), changes requested, answered in the same pull request | [C](group-C.md) | 1 | minor | Deletes DSE's commit log segments after the replay's flush; converts, writes and deletes hints files during the start |
 | P09 | [#2743](https://github.com/datastax/cassandra/pull/2743) | [E](group-E.md) | 1 | minor | Startup check that fixes the SAI on-disk version of every index file written in the mixed phase |
 | P10 | [#2745](https://github.com/datastax/cassandra/pull/2745), approved | [B](group-B.md) | 1 | yes | Internode message encoding; serializer, read and write paths that run on every node |
 | P11 | [#2748](https://github.com/datastax/cassandra/pull/2748) | [B](group-B.md) | 1 | yes | Handshake on both sides, framing, reconnection, and the handshake timeout of every node |
@@ -274,7 +274,7 @@ a JDK 11 and access to the `hcd-1.2.3` branch; the type supports no splits).
 **Earlier decisions that the series reverses on purpose.** Each is stated by its patch; the reviewer should confirm
 the reason still holds:
 
-* P08 renames replayed DSE commit log segments even when they hold mutations of unknown tables, against the
+* P08 deletes replayed DSE commit log segments even when they hold mutations of unknown tables, against the
   keep-the-segment rule of CNDB-15916;
 * P10 drops the reconciliation flag towards DSE replicas, giving up the protection of CASSANDRA-19018 for SAI reads
   above consistency level ONE during the upgrade;
@@ -315,7 +315,8 @@ found in those documents.
 
 When a reviewer finds a rule of the existing code that this guide did not apply, it is added here: the rule in up to
 three lines, then a line `Found in <Pnn> by <reviewer>, <date>. Re-checked: <patches, or "pending">.`, continued as
-needed. The patches not yet reviewed are checked again against it. Format:
+needed. The patches not yet reviewed are checked again against it. A rule a later review finds again gets a line
+`Found again in <Pnn> by <reviewer>, <date> (<what>).`, followed by the re-check it needs. Format:
 
 ```
 R<n>. <the rule, in up to three lines>
@@ -326,14 +327,18 @@ Each rule below was drawn from a change requested in review. A re-check reads th
 not yet reviewed: P07 to P38 and P40 except P10 and P14 (P13, P21, P27 and P40 have no production code). The DSE 6
 patches were re-checked on 2026-12-01 before P23 to P25 were rebuilt, and P23 again after its rebuild; the DSE 5.1
 patches, P27 to P38, on 2026-12-01 as rebuilt after the P06 review. R6 to R9 were checked on 2026-12-02 against the
-patches as rebuilt after the P15 review: P07 to P38 and P40 except P10, P14 and P15. A candidate is a question in the
-brief of its patch, not a finding.
+patches as rebuilt after the P15 review: P07 to P38 and P40 except P10, P14 and P15. P08's answer to its review and
+the patches rebuilt after it have not been re-checked against R1 to R9. A candidate is a question in the brief of its
+patch, not a finding.
 
-R1. Keep no state and no reporting surface (a list, a JMX attribute, a `nodetool` line, a periodic log) for something
-that no decision of the code or of the runbook reads: a WARN when the case is met is enough, and the preflight tool
-inspects the data before the upgrade.
+R1. Keep no state and no reporting surface (a list, a file kept on disk, a JMX attribute, a `nodetool` line, a
+periodic log) for something that no decision of the code or of the runbook reads: a WARN when the case is met is
+enough, and the preflight tool inspects the data before the upgrade.
 Found in P06 by Jeremiah, 2026-11-30. Re-checked: P07–P38 and P40 but P10 and P14, arguable candidates in P16, P17 and
 P33, see those briefs (P33 also turns the scan for lone DSE 6 write grants off in `DSE_5_1`).
+Found again in P08 by Zhao, 2026-12-02 (a replayed DSE segment renamed `<name>.replayed` and kept, read by nothing,
+deleted by hand at a rollback and when the mode is dropped). Re-checked for a file kept on disk: pending (one
+candidate already noted in P30, see its brief).
 
 R2. No runtime path for a case the preflight tool or a startup check already refuses: no no-op stand-in, no fallback
 that lets it run. A second refusal of the same case is kept only for what the first one cannot see, says what that is,
@@ -351,6 +356,8 @@ R4. What a node can do by itself during the upgrade or when it ends (fill a tabl
 is done by the node, not left as a manual step of the runbook.
 Found in P06 by Jeremiah, 2026-11-30. Re-checked: P07–P38 and P40 but P10 and P14, arguable candidates in P09 and P34,
 see those briefs.
+Found again in P08 by Zhao, 2026-12-02 (the two manual deletions of the `*.log.replayed` files, at a rollback and when
+the mode is dropped: the node now deletes the segment after the replay's flush).
 
 R5. Case-insensitive matching of names builds both sides with the same call (the same `toLowerCase` or `toUpperCase`
 on the key and on the lookup, or `equalsIgnoreCase`); no literal lowered or upper-cased by hand on one side only.

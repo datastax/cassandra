@@ -20,6 +20,9 @@ Part of the [reviewer triage guide](README.md), which explains the tiers, the re
 
 ## P13 — in-JVM mixed-cluster harness on HCD 1.2 nodes (#2751)
 
+**Rebuilt:** after the P08 review: `Dse6RollbackArtefactsTest` asserts the DSE segment deleted at the start, with its
+INFO line, and its class comment lists only this software's segments for deletion after the drain.
+
 **Tier:** 3 — test code and build/CI scripts only; no file under `src/` or `conf/` is changed. The CI script change
 removes tests from the regular `jvm-dtest` split, which matters for coverage, not for runtime.
 
