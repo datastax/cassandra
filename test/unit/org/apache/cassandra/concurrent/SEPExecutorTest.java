@@ -287,4 +287,25 @@ public class SEPExecutorTest
         }
     }
 
+    @Test
+    public void testMaybeExecuteImmediatelyRunsInlineAndCountsCompletion() throws Exception
+    {
+        SharedExecutorPool sharedPool = new SharedExecutorPool("TestPool");
+        try
+        {
+            LocalAwareExecutorPlus executor = sharedPool.newExecutor(1, "TEST", "TEST");
+            Thread caller = Thread.currentThread();
+            AtomicBoolean ranOnCaller = new AtomicBoolean();
+            long before = executor.getCompletedTaskCount();
+
+            executor.maybeExecuteImmediately(() -> ranOnCaller.set(Thread.currentThread() == caller));
+
+            Assert.assertTrue("Task was not run on the calling thread", ranOnCaller.get());
+            Assert.assertEquals("Inline task was not counted as completed", before + 1, executor.getCompletedTaskCount());
+        }
+        finally
+        {
+            sharedPool.shutdownAndWait(1, TimeUnit.SECONDS);
+        }
+    }
 }
