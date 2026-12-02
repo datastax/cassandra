@@ -39,6 +39,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import io.github.jbellis.jvector.graph.SearchResult;
+import io.github.jbellis.jvector.graph.StreamingAffineInt8Index;
 import io.github.jbellis.jvector.util.Bits;
 import io.github.jbellis.jvector.vector.VectorSimilarityFunction;
 import io.github.jbellis.jvector.vector.VectorizationProvider;
@@ -101,6 +102,45 @@ public class VectorMemtableIndex extends AbstractMemtableIndex
         super(indexContext, mt, version);
         this.columnQueryMetrics = (ColumnQueryMetrics.VectorIndexMetrics) indexContext.getColumnQueryMetrics();
         this.graph = new CassandraOnHeapGraph<>(indexContext, true, mt, version);
+    }
+
+    /** Whether this index builds its graph with compressed codes and reranks with full-precision vectors. */
+    public boolean hasCompressedLiveIndex()
+    {
+        return graph.hasCompressedLiveIndex();
+    }
+
+    /** The number of distinct vectors that keep their own full-precision copy rather than reading the memtable's. */
+    @VisibleForTesting
+    public int vectorsHoldingCopies()
+    {
+        return graph.vectorsHoldingCopies();
+    }
+
+    @VisibleForTesting
+    public boolean isReachable(VectorFloat<?> vector) throws IOException
+    {
+        return graph.isReachable(vector);
+    }
+
+    /** The Affine INT8 model this index started from; null when it started cold, and for other indexes. */
+    @VisibleForTesting
+    public StreamingAffineInt8Index.Model liveIndexStartModel()
+    {
+        return graph.liveIndexStartModel();
+    }
+
+    /** Stops the live index's background work before the memtable frees its vectors; see {@link IndexContext}. */
+    public void closeLiveIndex()
+    {
+        graph.closeLiveIndex();
+    }
+
+    /** The number of distinct vectors this index holds. */
+    @VisibleForTesting
+    public int distinctVectors()
+    {
+        return graph.size();
     }
 
     @Override

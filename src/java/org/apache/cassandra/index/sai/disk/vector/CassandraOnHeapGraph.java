@@ -21,11 +21,14 @@ package org.apache.cassandra.index.sai.disk.vector;
 import java.io.DataOutput;
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.BitSet;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.EnumMap;
+import java.util.List;
 import java.util.Map;
 import java.util.SplittableRandom;
 import java.util.concurrent.ConcurrentMap;
@@ -47,6 +50,8 @@ import io.github.jbellis.jvector.graph.GraphSearcher;
 import io.github.jbellis.jvector.graph.ImmutableGraphIndex;
 import io.github.jbellis.jvector.graph.RandomAccessVectorValues;
 import io.github.jbellis.jvector.graph.SearchResult;
+import io.github.jbellis.jvector.graph.StreamingAffineInt8Index;
+import io.github.jbellis.jvector.graph.StreamingIndex;
 import io.github.jbellis.jvector.graph.disk.OnDiskGraphIndexWriter;
 import io.github.jbellis.jvector.graph.disk.OnDiskParallelGraphIndexWriter;
 import io.github.jbellis.jvector.graph.disk.OrdinalMapper;
@@ -56,6 +61,7 @@ import io.github.jbellis.jvector.graph.disk.feature.FeatureId;
 import io.github.jbellis.jvector.graph.disk.feature.FusedPQ;
 import io.github.jbellis.jvector.graph.disk.feature.InlineVectors;
 import io.github.jbellis.jvector.graph.disk.feature.NVQ;
+import io.github.jbellis.jvector.graph.similarity.BuildScoreProvider;
 import io.github.jbellis.jvector.graph.similarity.DefaultSearchScoreProvider;
 import io.github.jbellis.jvector.quantization.CompressedVectors;
 import io.github.jbellis.jvector.quantization.PQVectors;
@@ -78,6 +84,7 @@ import org.apache.cassandra.concurrent.ExecutorPlus;
 import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.db.compaction.CompactionSSTable;
 import org.apache.cassandra.db.marshal.VectorType;
+import org.apache.cassandra.db.Clustering;
 import org.apache.cassandra.db.memtable.Memtable;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.index.sai.IndexContext;
@@ -96,10 +103,12 @@ import org.apache.cassandra.index.sai.disk.v5.V5VectorPostingsWriter;
 import org.apache.cassandra.index.sai.disk.v5.V5VectorPostingsWriter.Structure;
 import org.apache.cassandra.index.sai.disk.vector.VectorCompression.CompressionType;
 import org.apache.cassandra.index.sai.metrics.ColumnQueryMetrics;
+import org.apache.cassandra.index.sai.utils.PrimaryKey;
 import org.apache.cassandra.index.sai.utils.PrimaryKeyWithSortKey;
 import org.apache.cassandra.index.sai.utils.SAICodecUtils;
 import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.io.util.SequentialWriter;
+import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.tracing.Tracing;
 import org.apache.cassandra.utils.ByteBufferUtil;
@@ -137,8 +146,18 @@ public class CassandraOnHeapGraph<T> implements Accountable
     // We use the metable reference for easier tracing.
     private final String source;
     private final ColumnQueryMetrics.VectorIndexMetrics columnQueryMetrics;
-    private final ConcurrentVectorValues vectorValues;
+    private final RamAwareVectorValues vectorValues;
+    // the memtable's vectors read in place, when a compressed memtable index's memtable keeps values in place; null otherwise
+    private final MemtableVectorValues memtableVectors;
+    // the compressed live index (Affine INT8) a memtable index builds and searches its graph
+    // with; null for full-precision memtable indexes and indexes built for writing
+    private final StreamingIndex<VectorFloat<?>> liveIndex;
+    // the Affine INT8 model liveIndex started from; null when it started cold, and for other indexes
+    private final StreamingAffineInt8Index.Model liveModel;
+    // null when the graph is built by liveIndex; see builder()
     private final GraphIndexBuilder builder;
+    private final Memtable memtable;
+    private final ColumnMetadata column;
     private final VectorType.VectorSerializer serializer;
     private final VectorSimilarityFunction similarityFunction;
     private final ConcurrentMap<VectorFloat<?>, VectorPostings<T>> postingsMap;
@@ -179,16 +198,27 @@ public class CassandraOnHeapGraph<T> implements Accountable
         var termComparator = context.getValidator();
         serializer = (VectorType.VectorSerializer) termComparator.getSerializer();
         var dimension = ((VectorType<?>) termComparator).dimension;
-        vectorValues = new ConcurrentVectorValues(dimension);
         similarityFunction = indexConfig.getSimilarityFunction();
+        this.memtable = memtable;
+        this.column = context.getDefinition();
+        // A memtable index builds its graph with compressed codes (Affine INT8 by default) and reranks with
+        // full-precision vectors, read from the memtable's stored cells where the memtable keeps them in place.
+        // Indexes built for writing (compaction, index builds), versions without V5 postings and the fp setting keep
+        // today's full-precision graph.
+        boolean compressedLive = forSearching && memtable != null && usesCompressedLiveIndex(context.version());
+        memtableVectors = compressedLive ? new MemtableVectorValues(dimension) : null;
+        vectorValues = memtableVectors != null ? memtableVectors : new ConcurrentVectorValues(dimension);
         sourceModel = indexConfig.getSourceModel();
         // We need to be able to inexpensively distinguish different vectors, with a slower path
         // that identifies vectors that are equal but not the same reference.  A comparison-
         // based Map (which only needs to look at vector elements until a difference is found)
         // is thus a better option than hash-based (which has to look at all elements to compute the hash).
-        postingsMap = new ConcurrentSkipListMap<>((a, b) -> {
-            return Arrays.compare(((FloatArray) a).array(), ((FloatArray) b).array());
-        });
+        //
+        // An index that reads the memtable's vectors keys its maps with one MemtableVector per distinct vector, ordered
+        // by hash first so that most comparisons read no floats.
+        postingsMap = memtableVectors != null
+                      ? new ConcurrentSkipListMap<>((a, b) -> MemtableVector.compare((MemtableVector) a, (MemtableVector) b))
+                      : new ConcurrentSkipListMap<>((a, b) -> Arrays.compare(((FloatArray) a).array(), ((FloatArray) b).array()));
         postingsByOrdinal = new DenseIntMap<>(1024);
         deletedOrdinals = new IntHashSet();
         this.forSearching = forSearching;
@@ -204,15 +234,34 @@ public class CassandraOnHeapGraph<T> implements Accountable
             logger.warn("Hierarchical graphs configured but SAI version {} writes JVector format {}. " +
                         "Skipping setting for {}", version, jvectorVersion, indexConfig.getIndexName());
 
+        int maxDegree = indexConfig.getAnnMaxDegree();
+        int beamWidth = indexConfig.getConstructionBeamWidth();
+        float overflow = indexConfig.getNeighborhoodOverflow(1.0f); // no overflow means add will be a bit slower but flush will be faster
+        float alpha = indexConfig.getAlpha(dimension > 3 ? 1.2f : 2.0f);
+        boolean hierarchy = indexConfig.isHierarchyEnabled() && jvectorVersion >= 4;
         JVectorVersionUtil.applyGraphBuilderSettings();
-        builder = new GraphIndexBuilder(vectorValues,
-                                        similarityFunction,
-                                        indexConfig.getAnnMaxDegree(),
-                                        indexConfig.getConstructionBeamWidth(),
-                                        indexConfig.getNeighborhoodOverflow(1.0f), // no overflow means add will be a bit slower but flush will be faster
-                                        indexConfig.getAlpha(dimension > 3 ? 1.2f : 2.0f),
-                                        indexConfig.isHierarchyEnabled() && jvectorVersion >= 4);
-        searchers = ExplicitThreadLocal.withInitial(() -> new GraphSearcherAccessManager(new GraphSearcher(builder.getGraph())));
+        if (compressedLive)
+        {
+            builder = null;
+            Function<BuildScoreProvider, GraphIndexBuilder> builders =
+                scores -> new GraphIndexBuilder(scores, dimension, maxDegree, beamWidth, overflow, alpha, hierarchy);
+            int trainingVectors = CassandraRelevantProperties.SAI_VECTOR_LIVE_INDEX_TRAINING_VECTORS.getInt();
+            // Affine INT8 starts from the model of the column's previous memtable index, when there is one
+            // (none after a restart), and otherwise fixes its mean from its own first vectors
+            var options = new StreamingAffineInt8Index.Options();
+            options.trainingCount = Math.max(trainingVectors, 0);
+            liveModel = context.getLiveIndexModel();
+            liveIndex = liveModel != null
+                        ? StreamingAffineInt8Index.withModel(vectorValues, liveModel, builders, options)
+                        : StreamingAffineInt8Index.coldStart(vectorValues, similarityFunction, builders, options);
+        }
+        else
+        {
+            liveModel = null;
+            liveIndex = null;
+            builder = new GraphIndexBuilder(vectorValues, similarityFunction, maxDegree, beamWidth, overflow, alpha, hierarchy);
+        }
+        searchers = ExplicitThreadLocal.withInitial(() -> new GraphSearcherAccessManager(new GraphSearcher(builder().getGraph())));
     }
 
     public int size()
@@ -276,10 +325,94 @@ public class CassandraOnHeapGraph<T> implements Accountable
             sum[d] += scratch.get(d);
     }
 
-    /** The graph builder. */
+    /** The graph builder: the live index's, whose graph is empty while it is cold, or this index's own. */
     GraphIndexBuilder builder()
     {
-        return builder;
+        return liveIndex != null ? liveIndex.builder() : builder;
+    }
+
+    /** The Affine INT8 model this index started from; null when it started cold, and for other indexes. */
+    @VisibleForTesting
+    public StreamingAffineInt8Index.Model liveIndexStartModel()
+    {
+        return liveModel;
+    }
+
+    /**
+     * The mean of the vectors added to the live index, which it keeps as they arrive, so NVQ needs no pass over the
+     * vectors at flush; null without a live index or vectors.
+     */
+    private VectorFloat<?> liveIndexVectorMean()
+    {
+        if (liveIndex instanceof StreamingAffineInt8Index)
+            return ((StreamingAffineInt8Index) liveIndex).mean();
+        return null;
+    }
+
+    /**
+     * Stops the live index's background work (training, encoding), which reads the memtable's vectors; called before
+     * the memtable is discarded and frees them.
+     */
+    public void closeLiveIndex()
+    {
+        if (liveIndex != null)
+            liveIndex.close();
+    }
+
+    /** Whether this index builds its graph with compressed codes and reranks with full precision. */
+    public boolean hasCompressedLiveIndex()
+    {
+        return liveIndex != null;
+    }
+
+    /**
+     * The number of distinct vectors that keep their own full-precision copy: every vector, unless the memtable keeps
+     * values in place, in which case only those whose stored cell was not found (or whose write has not completed).
+     */
+    @VisibleForTesting
+    public int vectorsHoldingCopies()
+    {
+        return memtableVectors != null ? memtableVectors.vectorsHoldingCopies() : vectorValues.size();
+    }
+
+    /**
+     * Whether a search of the live graph can reach {@code vector}'s node from the entry node. Concurrent inserts can
+     * leave a node no other node links to until the graph is cleaned up at flush; a cold live index scores every
+     * vector, so all of them are reachable.
+     */
+    @VisibleForTesting
+    public boolean isReachable(VectorFloat<?> vector) throws IOException
+    {
+        int ordinal = getOrdinal(vector);
+        if (ordinal < 0 || (liveIndex != null && !liveIndex.hasModel()))
+            return true;
+        var graph = builder().getGraph();
+        try (var view = graph.getView())
+        {
+            var entry = view.entryNode();
+            if (entry == null)
+                return false;
+            var seen = new BitSet();
+            var queue = new ArrayDeque<Integer>();
+            seen.set(entry.node);
+            queue.add(entry.node);
+            while (!queue.isEmpty())
+            {
+                int node = queue.poll();
+                if (node == ordinal)
+                    return true;
+                for (var neighbors = view.getNeighborsIterator(0, node); neighbors.hasNext(); )
+                {
+                    int next = neighbors.nextInt();
+                    if (!seen.get(next))
+                    {
+                        seen.set(next);
+                        queue.add(next);
+                    }
+                }
+            }
+            return false;
+        }
     }
 
     public boolean isEmpty()
@@ -292,7 +425,7 @@ public class CassandraOnHeapGraph<T> implements Accountable
      */
     public int getOrdinal(VectorFloat<?> vector)
     {
-        VectorPostings<T> postings = postingsMap.get(vector);
+        VectorPostings<T> postings = postingsMap.get(mapKey(vector));
         // There is a small race from when the postings list is created to when it is assigned an ordinal,
         // so we do not assert that the ordinal is set here
         return postings == null ? -1 : postings.getOrdinal(false);
@@ -343,14 +476,24 @@ public class CassandraOnHeapGraph<T> implements Accountable
         // Store a cached reference to the vector for brute force computations later. There is a small race
         // condition here: if inserts for the same PrimaryKey add different vectors, vectorsByKey might
         // become out of sync with the graph.
+        // An index that reads the memtable's vectors keys its maps and its vector store with one MemtableVector per
+        // distinct vector, which reads the memtable's stored cell once the write completes.
+        VectorFloat<?> stored = vector;
+        if (memtableVectors != null)
+        {
+            var lookup = new MemtableVector(vector);
+            VectorFloat<?> existing = existingKey(lookup);
+            stored = existing != null ? existing : lookup;
+        }
+
         if (vectorsByKey != null)
         {
-            vectorsByKey.put(key, vector);
+            vectorsByKey.put(key, stored);
             // The size of the entries themselves are counted below, so just count the two extra references
             bytesUsed += RamUsageEstimator.NUM_BYTES_OBJECT_REF * 2L;
         }
 
-        VectorPostings<T> postings = postingsMap.get(vector);
+        VectorPostings<T> postings = postingsMap.get(stored);
         // if the vector is already in the graph, all that happens is that the postings list is updated
         // otherwise, we add the vector in this order:
         // 1. to the postingsMap
@@ -362,17 +505,25 @@ public class CassandraOnHeapGraph<T> implements Accountable
         {
             postings = new VectorPostings<>(key);
             // since we are using ConcurrentSkipListMap, it is NOT correct to use computeIfAbsent here
-            if (postingsMap.putIfAbsent(vector, postings) == null)
+            if (postingsMap.putIfAbsent(stored, postings) == null)
             {
                 // we won the race to add the new entry; assign it an ordinal and add to the other structures
                 int ordinal = nextOrdinal.getAndIncrement();
                 postings.setOrdinal(ordinal);
                 bytesUsed += RamEstimation.concurrentHashMapRamUsed(1); // the new posting Map entry
-                bytesUsed += vectorValues.add(ordinal, vector);
+                if (memtableVectors != null)
+                {
+                    bytesUsed += memtableVectors.add(ordinal, (MemtableVector) stored);
+                    awaitStoredCell((MemtableVector) stored, key);
+                }
+                else
+                {
+                    bytesUsed += ((ConcurrentVectorValues) vectorValues).add(ordinal, vector);
+                }
                 bytesUsed += postings.ramBytesUsed();
                 var success = postingsByOrdinal.compareAndPut(ordinal, null, postings);
                 assert success : "postingsByOrdinal already contains an entry for ordinal " + ordinal;
-                bytesUsed += builder.addGraphNode(ordinal, vector);
+                bytesUsed += liveIndex != null ? liveIndex.add(ordinal) : builder.addGraphNode(ordinal, vector);
 
                 // If necessary, check if the vector is unit length.
                 if (!sourceModel.hasKnownUnitLengthVectors() && allVectorsAreUnitLength)
@@ -383,7 +534,10 @@ public class CassandraOnHeapGraph<T> implements Accountable
             }
             else
             {
-                postings = postingsMap.get(vector);
+                postings = postingsMap.get(stored);
+                // another write added the same vector first; point this key at its entry
+                if (memtableVectors != null && vectorsByKey != null)
+                    vectorsByKey.put(key, existingKey(stored));
             }
         }
         // postings list already exists, just add the new key (if it's not already in the list)
@@ -404,7 +558,9 @@ public class CassandraOnHeapGraph<T> implements Accountable
     {
         if (vectorsByKey == null)
             throw new IllegalStateException("vectorsByKey is not initialized");
-        return vectorsByKey.get(key);
+        VectorFloat<?> vector = vectorsByKey.get(key);
+        // callers score the vector, which needs a vector of the provider's own type
+        return vector instanceof MemtableVector ? ((MemtableVector) vector).vector() : vector;
     }
 
     public void remove(ByteBuffer term, T key)
@@ -413,7 +569,7 @@ public class CassandraOnHeapGraph<T> implements Accountable
 
         var rawVector = serializer.deserializeFloatArray(term);
         VectorFloat<?> v = vts.createFloatVector(rawVector);
-        var postings = postingsMap.get(v);
+        var postings = postingsMap.get(mapKey(v));
         if (postings == null)
         {
             // it's possible for this to be called against a different memtable than the one
@@ -425,9 +581,74 @@ public class CassandraOnHeapGraph<T> implements Accountable
         hasDeletions = true;
         postings.remove(key);
         if (vectorsByKey != null)
+        {
             // On updates to a row, we call add then remove, so we must pass the key's value to ensure we only remove
-            // the deleted vector from vectorsByKey
-            vectorsByKey.remove(key, v);
+            // the deleted vector from vectorsByKey. An index keyed by MemtableVector holds its own object, equal to v
+            // in content.
+            VectorFloat<?> current = memtableVectors == null ? v : vectorsByKey.get(key);
+            if (current != null && (memtableVectors == null || MemtableVector.compare((MemtableVector) current, (MemtableVector) mapKey(v)) == 0))
+                vectorsByKey.remove(key, current);
+        }
+    }
+
+    /** The postings map's key for a vector: a MemtableVector for an index that reads the memtable's vectors. */
+    private VectorFloat<?> mapKey(VectorFloat<?> vector)
+    {
+        return memtableVectors == null || vector instanceof MemtableVector ? vector : new MemtableVector(vector);
+    }
+
+    /** The postings map's key already held for a vector with the same floats, or null. */
+    private VectorFloat<?> existingKey(VectorFloat<?> vector)
+    {
+        var map = (ConcurrentSkipListMap<VectorFloat<?>, VectorPostings<T>>) postingsMap;
+        VectorFloat<?> key = mapKey(vector);
+        VectorFloat<?> candidate = map.ceilingKey(key);
+        return candidate != null && map.comparator().compare(candidate, key) == 0 ? candidate : null;
+    }
+
+    // Vectors that this thread's current write added to memtable indexes that read the memtable's vectors, attached to
+    // the memtable's stored cells once the write completes (see attachStoredCells)
+    private static final ThreadLocal<List<Runnable>> pendingStoredCells = ThreadLocal.withInitial(ArrayList::new);
+
+    private void awaitStoredCell(MemtableVector vector, T key)
+    {
+        if (!(key instanceof PrimaryKey))
+            return;
+        PrimaryKey primaryKey = (PrimaryKey) key;
+        pendingStoredCells.get().add(() -> {
+            Clustering<?> clustering = column.isStatic() ? Clustering.STATIC_CLUSTERING : primaryKey.clustering();
+            long released = memtableVectors.attach(vector, memtable.getStoredCellValue(primaryKey.partitionKey(), clustering, column));
+            // the incoming copy was charged to the memtable when added; return it now that the stored copy is read
+            if (released > 0)
+                memtable.markExtraOnHeapUsed(-released, null);
+        });
+    }
+
+    /**
+     * Points the vectors that this thread's write added to memtable indexes at the memtable's stored cells. Called once
+     * the write completes, after the memtable has stored its cells (also when the write failed, in which case a cell
+     * that was not stored is not found and its vector keeps its own copy).
+     */
+    public static void attachStoredCells()
+    {
+        List<Runnable> pending = pendingStoredCells.get();
+        if (pending.isEmpty())
+            return;
+        try
+        {
+            for (Runnable attach : pending)
+                attach.run();
+        }
+        finally
+        {
+            pending.clear();
+        }
+    }
+
+    /** Drops attachments left by an earlier write on this thread, before a write starts; see {@link #attachStoredCells}. */
+    public static void discardPendingStoredCells()
+    {
+        pendingStoredCells.get().clear();
     }
 
     /**
@@ -446,10 +667,21 @@ public class CassandraOnHeapGraph<T> implements Accountable
             rerankK = limit;
 
         Bits bits = hasDeletions ? BitsUtil.bitsIgnoringDeleted(toAccept, postingsByOrdinal) : toAccept;
+        if (liveIndex != null && !liveIndex.hasModel())
+        {
+            // A cold live index has no graph yet; it scores every vector it has recorded exactly, a bounded number, so
+            // the results hold every accepted vector in order and need no resuming.
+            long start = nanoTime();
+            var result = liveIndex.search(queryVector, Math.max(limit, vectorValues.size()), rerankK, bits);
+            long elapsed = nanoTime() - start;
+            context.addAnnGraphSearchLatency(elapsed);
+            // exact scores, so a threshold search keeps exactly the vectors at or above it
+            return CloseableIterator.wrap(Arrays.stream(result.getNodes()).filter(n -> threshold <= 0 || n.score >= threshold).iterator());
+        }
         var graphAccessManager = searchers.get();
         var searcher = graphAccessManager.get();
         searcher.usePruning(usePruning);
-        var view = builder.getGraph().getView();
+        var view = builder().getGraph().getView();
         searcher.setView(view);
         if (view.entryNode() == null)
         {
@@ -459,7 +691,8 @@ public class CassandraOnHeapGraph<T> implements Accountable
         }
         try
         {
-            var ssf = DefaultSearchScoreProvider.exact(queryVector, similarityFunction, vectorValues);
+            var ssf = liveIndex != null ? liveIndex.searchScoreProviderFor(queryVector)
+                                        : DefaultSearchScoreProvider.exact(queryVector, similarityFunction, vectorValues);
             long start = nanoTime();
             var result = searcher.search(ssf, limit, rerankK, threshold, Float.NEGATIVE_INFINITY, bits);
             long elapsed = nanoTime() - start;
@@ -494,6 +727,9 @@ public class CassandraOnHeapGraph<T> implements Accountable
      */
     public boolean preFlush(ToIntFunction<T> postingTransformer)
     {
+        // a cold live index fixes its model and builds its graph now, on the vectors it has
+        if (liveIndex != null)
+            liveIndex.prepareForFlush();
         var it = postingsMap.entrySet().iterator();
         while (it.hasNext()) {
             var entry = it.next();
@@ -502,7 +738,7 @@ public class CassandraOnHeapGraph<T> implements Accountable
             if (vp.isEmpty() || vp.shouldAppendDeletedOrdinal())
                 deletedOrdinals.add(vp.getOrdinal());
         }
-        return deletedOrdinals.size() < builder.getGraph().size();
+        return deletedOrdinals.size() < builder().getGraph().size();
     }
 
     /**
@@ -517,6 +753,7 @@ public class CassandraOnHeapGraph<T> implements Accountable
 
     public SegmentMetadata.ComponentMetadataMap flush(IndexComponents.ForWrite perIndexComponents) throws IOException
     {
+        var builder = builder();
         // decided now, for the version being written and the current flags; a version without NVQ gets full precision
         boolean writeNvq = writesNvq(perIndexComponents.version());
         int nInProgress = builder.insertsInProgress();
@@ -590,8 +827,11 @@ public class CassandraOnHeapGraph<T> implements Accountable
             if (V5OnDiskFormat.writeV5VectorPostings(perIndexComponents.version()))
             {
                 assert deletedOrdinals.isEmpty(); // V5 format does not support recording deleted ordinals
+                // an index keyed by MemtableVector looks its postings up through the memtable vectors themselves
                 postingsPosition = new V5VectorPostingsWriter<T>(remappedPostings)
-                                   .writePostings(postingsOutput.asSequentialWriter(), vectorValues, postingsMap);
+                                   .writePostings(postingsOutput.asSequentialWriter(),
+                                                  memtableVectors != null ? memtableVectors.mapKeys() : vectorValues,
+                                                  postingsMap);
             }
             else
             {
@@ -622,6 +862,14 @@ public class CassandraOnHeapGraph<T> implements Accountable
                 indexWriter.write(suppliers(view, compressor, nvq, writeFusedPQ));
                 SAICodecUtils.writeFooter(indexWriter.getOutput(), indexWriter.checksum());
                 logger.info("Writing graph took {}ms", (nanoTime() - start) / 1_000_000);
+                // the next Affine INT8 memtable index starts from this one's model, which combines its starting mean
+                // with the mean of its own vectors
+                if (liveIndex instanceof StreamingAffineInt8Index)
+                {
+                    var model = ((StreamingAffineInt8Index) liveIndex).model();
+                    if (model != null)
+                        perIndexComponents.context().setLiveIndexModel(model);
+                }
                 long termsLength = indexWriter.getOutput().position() - termsOffset;
 
                 // write remaining footers/checksums
@@ -644,12 +892,12 @@ public class CassandraOnHeapGraph<T> implements Accountable
         int parallelThreads = forSearching ? parallelFlushThreads() : CompactionGraph.PARALLEL_ENCODING_WRITING_NUM_THREADS;
         boolean parallelDirectBuffers = forSearching ? parallelFlushDirectBuffers() : CompactionGraph.PARALLEL_ENCODING_WRITING_USE_DIRECT_BUFFERS;
         var indexWriterBuilder = (useParallelWriter(forSearching)
-                                  ? new OnDiskParallelGraphIndexWriter.Builder(builder.getGraph(), path)
+                                  ? new OnDiskParallelGraphIndexWriter.Builder(builder().getGraph(), path)
                                     .withStartOffset(termsOffset)
                                     .withParallelWorkerThreads(parallelThreads)
                                     .withExecutor(forSearching ? parallelFlushWriterPool() : null)
                                     .withParallelDirectBuffers(parallelDirectBuffers)
-                                  : new OnDiskGraphIndexWriter.Builder(builder.getGraph(), path).withStartOffset(termsOffset))
+                                  : new OnDiskGraphIndexWriter.Builder(builder().getGraph(), path).withStartOffset(termsOffset))
             .withVersion(version.onDiskFormat().jvectorFileFormatVersion())
             .withMapper(ordinalMapper)
             .with(nvq != null ? new NVQ(nvq) : new InlineVectors(vectorValues.dimension()));
@@ -667,6 +915,13 @@ public class CassandraOnHeapGraph<T> implements Accountable
         lastParallelWriterThreads = parallelThreads;
         lastParallelWriterDirectBuffers = parallelDirectBuffers;
         lastGraphWriterClass = writer.getClass();
+    }
+
+    /** Whether memtable indexes of {@code version} build their graphs with compressed codes, as configured now. */
+    public static boolean usesCompressedLiveIndex(Version version)
+    {
+        return !"fp".equalsIgnoreCase(CassandraRelevantProperties.SAI_VECTOR_LIVE_INDEX.getString())
+               && V5OnDiskFormat.writeV5VectorPostings(version);
     }
 
     /** Whether to write with the parallel writer: the flush setting for a memtable's graph, else compaction's. */
@@ -879,7 +1134,8 @@ public class CassandraOnHeapGraph<T> implements Accountable
 
     public long ramBytesUsed()
     {
-        return postingsBytesUsed() + vectorValues.ramBytesUsed() + builder.getGraph().ramBytesUsed();
+        return postingsBytesUsed() + vectorValues.ramBytesUsed()
+               + (liveIndex != null ? liveIndex.ramBytesUsed() : builder.getGraph().ramBytesUsed());
     }
 
     private long postingsBytesUsed()
@@ -914,7 +1170,7 @@ public class CassandraOnHeapGraph<T> implements Accountable
     @VisibleForTesting
     public void cleanup()
     {
-        builder.cleanup();
+        builder().cleanup();
     }
 
     /**

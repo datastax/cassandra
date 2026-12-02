@@ -1045,6 +1045,15 @@ public enum CassandraRelevantProperties
     // Use non-positive value to disable it. When num of rows in SAI vector memtable index reaches the threshold, it triggers flush
     SAI_VECTOR_FLUSH_THRESHOLD_MAX_ROWS("cassandra.sai.vector_flush_threshold_max_rows", "-1"),
 
+    // How memtable vector indexes build and search their graphs: aint8 (Affine INT8 codes) or fp (full-precision
+    // vectors). aint8 reranks with the full-precision vectors, read from the memtable's stored cells on trie memtables.
+    // Read when each memtable index is created, so a change applies from the next memtable. Flushed segments are written
+    // the same way whatever the memtable index used.
+    SAI_VECTOR_LIVE_INDEX("cassandra.sai.vector.live_index", "aint8"),
+    // Vectors a compressed memtable index records, and searches exactly, before it fixes its model (for Affine INT8,
+    // the mean it centers on) when it has none to start from; 0 uses JVector's default for the index kind
+    SAI_VECTOR_LIVE_INDEX_TRAINING_VECTORS("cassandra.sai.vector.live_index_training_vectors", "0"),
+
     // NVQ number of subvectors. This isn't really expected to change much so we're only exposing
     // it as a global variable in case it's needed.
     SAI_VECTOR_NVQ_NUM_SUB_VECTORS("cassandra.sai.vector.nvq_num_sub_vectors", "2"),
