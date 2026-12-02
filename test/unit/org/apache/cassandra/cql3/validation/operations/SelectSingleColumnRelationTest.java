@@ -1328,8 +1328,10 @@ public class SelectSingleColumnRelationTest extends CQLTester
 
     /**
      * The restrictions on the fields of UDT and tuple columns, filtered without any index (ALLOW FILTERING): on a
-     * frozen and a non-frozen UDT, a tuple component and a nested field. An unset field satisfies no restriction,
-     * {@code !=} included.
+     * frozen and a non-frozen UDT, a tuple component, a nested field and a field inside a list. An unset field
+     * satisfies no restriction, {@code !=} included; inside a list, a restriction is satisfied by some element, and
+     * {@code !=} and {@code NOT IN} by no element (so also without elements). The queries served by the SAI indexes
+     * on fields are in {@code UdtFieldQueryTest} and {@code UdtCollectionFieldQueryTest}.
      */
     @Test
     public void testFieldRestrictionsWithFiltering() throws Throwable
@@ -1364,6 +1366,13 @@ public class SelectSingleColumnRelationTest extends CQLTester
             assertRowsIgnoringOrder(execute("SELECT id FROM %s WHERE n.zip >= 200 AND n.city > 'A' AND f.loc.lat <= 2.0 ALLOW FILTERING"), row(2));
             assertRowsIgnoringOrder(execute("SELECT id FROM %s WHERE f.zip > 200 AND f.zip < 100 ALLOW FILTERING"));
             assertRowsIgnoringOrder(execute("SELECT id FROM %s WHERE n.zip >= 100 AND n.zip <= 100 AND n.zip != 100 ALLOW FILTERING"));
+            assertRowsIgnoringOrder(execute("SELECT id FROM %s WHERE l.city = 'Milan' ALLOW FILTERING"), row(1));
+            assertRowsIgnoringOrder(execute("SELECT id FROM %s WHERE l.zip >= 300 ALLOW FILTERING"), row(2));
+            assertRowsIgnoringOrder(execute("SELECT id FROM %s WHERE l.city IN ('Paris', 'Turin') ALLOW FILTERING"), row(2));
+            assertRowsIgnoringOrder(execute("SELECT id FROM %s WHERE l.city != 'Rome' ALLOW FILTERING"), row(2), row(3), row(4));
+            assertRowsIgnoringOrder(execute("SELECT id FROM %s WHERE l.zip NOT IN (100, 300) ALLOW FILTERING"), row(3), row(4));
+            // the bounds on a field inside a collection may be satisfied by different elements
+            assertRowsIgnoringOrder(execute("SELECT id FROM %s WHERE l.zip > 150 AND l.zip < 150 ALLOW FILTERING"), row(1));
         });
 
         assertInvalidMessage(StatementRestrictions.REQUIRES_ALLOW_FILTERING_MESSAGE,
@@ -1373,9 +1382,6 @@ public class SelectSingleColumnRelationTest extends CQLTester
                              "UPDATE %s SET v = 1 WHERE id = 1 AND f.city = 'Rome'");
         assertInvalidMessage(String.format(StatementRestrictions.FIELD_RESTRICTIONS_ONLY_IN_SELECT_MESSAGE, "n.zip > 1"),
                              "DELETE FROM %s WHERE id = 1 AND n.zip > 1");
-        // not the fields of the elements of a collection
-        assertInvalidMessage("Invalid restriction on l.city: Cannot access field city of the column",
-                             "SELECT id FROM %s WHERE l.city = 'Rome' ALLOW FILTERING");
     }
 
     /**

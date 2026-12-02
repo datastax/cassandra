@@ -150,12 +150,13 @@ public class IndexesSystemViewTest extends SAITester
     {
         String geo = createType("CREATE TYPE %s (lat double, lon double)");
         String address = createType("CREATE TYPE %s (street text, \"City\" text, loc frozen<" + geo + ">, tags frozen<set<text>>)");
-        createTable("CREATE TABLE %s (k int PRIMARY KEY, \"Addr\" frozen<" + address + ">, " +
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, \"Addr\" frozen<" + address + ">, addrs list<frozen<" + address + ">>, " +
                     "t tuple<text, int>, v int, m map<text, int>)");
         String city = createIndex("CREATE INDEX city_idx ON %s(\"Addr\".\"City\") USING 'sai'");
         String lat = createIndex("CREATE INDEX lat_idx ON %s(\"Addr\".loc.lat) USING 'sai'");
         String tags = createIndex("CREATE INDEX tags_idx ON %s(\"Addr\".tags) USING 'sai'");
         String fullTags = createIndex("CREATE INDEX full_tags_idx ON %s(full(\"Addr\".tags)) USING 'sai'");
+        String cities = createIndex("CREATE INDEX cities_idx ON %s(values(addrs).\"City\") USING 'sai'");
         String component = createIndex("CREATE INDEX component_idx ON %s(t.field2) USING 'sai'");
         String whole = createIndex("CREATE INDEX whole_idx ON %s(\"Addr\") USING 'sai'");
         String column = createIndex("CREATE INDEX v_idx ON %s(v) USING 'sai'");
@@ -178,6 +179,7 @@ public class IndexesSystemViewTest extends SAITester
                                     row(lat, "Addr", "loc.lat", "\"Addr\".loc.lat", false),
                                     row(tags, "Addr", "tags", "values(\"Addr\".tags)", true),
                                     row(fullTags, "Addr", "tags", "full(\"Addr\".tags)", true),
+                                    row(cities, "addrs", "City", "addrs.\"City\"", true),
                                     row(component, "t", "field2", "t.field2", false),
                                     row(whole, "Addr", null, "\"Addr\"", true),
                                     row(column, "v", null, "v", false),
