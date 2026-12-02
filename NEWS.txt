@@ -121,6 +121,13 @@ Upgrading
       and filter it with the old semantics.
     - Use range and inequality restrictions on SAI-indexed text, ascii, boolean and uuid columns only once all nodes
       are upgraded: older replicas don't serve them from the index.
+    - SAI queries that restrict a column with an index on a non-literal type, such as int, uuid or inet, by an empty
+      value, such as v < blobAsInt(0x) or l CONTAINS blobAsInt(0x), failed on the replicas with a
+      NullPointerException or an ArrayIndexOutOfBoundsException. The index serves them from its values, which don't
+      include the empty ones: they don't return the rows whose value is empty.
+    - SAI indexes on uuid columns don't hold empty values (blobAsUuid(0x)). The range and inequality restrictions on
+      these columns, which needed ALLOW FILTERING and returned the rows with an empty uuid, are served by the index and
+      don't return them.
     - An SAI ORDER BY query executed as filter-then-sort switches on a replica to the ordered scan of the ordering
       index, post-filtered by the WHERE clause, once the index returns more candidate keys, before the rows are checked,
       than cassandra.sai.max_filter_then_sort_keys, also with hybrid_sort_order: filter_then_sort. The cap applies to

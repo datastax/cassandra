@@ -343,6 +343,7 @@ See xref:reference/cql-commands/create-custom-index.adoc[CREATE CUSTOM INDEX].
 SAI indexes on string columns without an analyzer (`case_sensitive: false`, `normalize`, `ascii`, `index_analyzer` or `query_analyzer`) also serve the range operators `<`, `>`, `<=` and `>=`, and the inequalities `!=` and `NOT IN`.
 The values are ordered by their bytes, that is by Unicode code point, without locale-specific collation: `'Z'` sorts before `'a'`.
 `boolean` and `uuid` columns support the range operators and the inequalities as well.
+The index doesn't hold the empty values of the non-literal types, such as `uuid`: the queries that it serves, ranges and inequalities included, don't return them.
 
 == Can the index's column name have special characters?
 
