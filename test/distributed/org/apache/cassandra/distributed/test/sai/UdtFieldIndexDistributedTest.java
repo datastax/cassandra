@@ -240,6 +240,49 @@ public class UdtFieldIndexDistributedTest extends TestBaseImpl
     }
 
     /**
+     * Replicas with different elements of a non-frozen collection: an element added, or removed, on one replica
+     * only. The restrictions on "some element" and on "no element" ({@code !=}, {@code NOT IN},
+     * {@code NOT CONTAINS ELEMENT}) are those of the reconciled rows at ALL: the coordinator fetches the rows that
+     * some replica didn't return and filters them again, whatever the index that serves the query.
+     */
+    @Test
+    public void testElementLevelDivergence()
+    {
+        createTables("element_divergence");
+        write("INSERT INTO %t (id, addrs) VALUES (41, [{city: 'Turin', zip: 1}])");
+        write("INSERT INTO %t (id, addrs) VALUES (42, [{city: 'Rome', zip: 2}, {city: 'Turin', zip: 1}])");
+        write("INSERT INTO %t (id, addrs) VALUES (43, [{city: 'Genoa', zip: 3}])");
+
+        // node 3 only: row 41 gets an element in Rome, row 42 loses its element in Rome
+        writeOnNode(3, "UPDATE %t SET addrs = addrs + [{city: 'Rome', zip: 2}] WHERE id = 41");
+        writeOnNode(3, "UPDATE %t SET addrs = addrs - [{city: 'Rome', zip: 2}] WHERE id = 42");
+
+        assertIds(ALL, "addrs.city = 'Rome'", 41);
+        assertIds(ALL, "addrs.zip = 2", 41);
+        assertIds(ALL, "addrs CONTAINS ELEMENT (city = 'Rome' AND zip = 2)", 41);
+        assertIds(ALL, "addrs CONTAINS ELEMENT (city = 'Turin' AND zip != 2)", 41, 42);
+        // no element in Rome
+        assertIds(ALL, "addrs.city != 'Rome'", 42, 43);
+        assertIds(ALL, "addrs.city NOT IN ('Rome', 'Genoa')", 42);
+        assertIds(ALL, "addrs.zip NOT IN (2, 9)", 42, 43);
+        assertIds(ALL, "addrs NOT CONTAINS ELEMENT (city = 'Rome')", 42, 43);
+        assertIds(ALL, "addrs NOT CONTAINS ELEMENT (city = 'Rome' AND zip = 2) ALLOW FILTERING", 42, 43);
+        assertIds(ALL, "addrs.city != 'Rome' AND addrs.zip = 1", 42);
+        assertPagedIds(ALL, 1, "addrs.city != 'Rome'", 42, 43);
+        // without the indexes
+        assertIndexedIds(ALL, "addrs.city != 'Rome' ALLOW FILTERING WITH excluded_indexes = {*}", 42, 43);
+        assertIndexedIds(ALL, "addrs CONTAINS ELEMENT (city = 'Rome' AND zip = 2) ALLOW FILTERING WITH excluded_indexes = {*}", 41);
+
+        // the same after the flush of the replicas
+        CLUSTER.forEach(node -> node.flush(KEYSPACE));
+        assertIds(ALL, "addrs.city = 'Rome'", 41);
+        assertIds(ALL, "addrs.city != 'Rome'", 42, 43);
+        assertIds(ALL, "addrs.zip NOT IN (2, 9)", 42, 43);
+        assertIds(ALL, "addrs NOT CONTAINS ELEMENT (city = 'Rome')", 42, 43);
+        assertIds(ALL, "addrs CONTAINS ELEMENT (city = 'Rome' AND zip = 2)", 41);
+    }
+
+    /**
      * Newer values on two of the three replicas: every quorum reads one of them, so the results at QUORUM are the
      * reconciled rows whatever the replicas a coordinator picks; a quorum with node 1 (the old values) needs the
      * coordinator to fetch and re-filter the rows that only node 1 returns, or that only the other node returns.
