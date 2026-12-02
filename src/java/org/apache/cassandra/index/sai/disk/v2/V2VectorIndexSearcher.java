@@ -315,6 +315,7 @@ public class V2VectorIndexSearcher extends IndexSearcher
             // Rerankless search, so we go straight to the NodeQueueRowIdIterator.
             var iter = segmentOrdinalPairs.mapToSegmentRowIdScoreIterator(scoreFunction, context);
             approximateScores.pushMany(iter, segmentOrdinalPairs.size());
+            scoreFunction.release();
             return new NodeQueueRowIdIterator(approximateScores, true);
         }
 
@@ -323,6 +324,7 @@ public class V2VectorIndexSearcher extends IndexSearcher
         // BruteForceRowIdIterator.
         var iter = segmentOrdinalPairs.mapToIndexScoreIterator(scoreFunction, context);
         approximateScores.pushMany(iter, segmentOrdinalPairs.size());
+        scoreFunction.release();
         var reranker = new CloseableReranker(similarityFunction, queryVector, graph.getView());
         return new BruteForceRowIdIterator(approximateScores, segmentOrdinalPairs, reranker, limit, rerankK, graph.usesNVQ(), columnQueryMetrics, context);
     }
