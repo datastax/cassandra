@@ -102,7 +102,12 @@ public final class PrimaryKeyMapIterator extends KeyRangeIterator
     @Override
     protected void performSkipTo(PrimaryKey nextKey)
     {
-        this.currentRowId = keys.ceiling(nextKey);
+        // The ceiling of a key without clustering, such as a static key, is the first entry of its partition, which can
+        // be before the current row: a skip must not return the same keys again.
+        if (currentRowId < 0)
+            return;
+        long rowId = keys.ceiling(nextKey);
+        this.currentRowId = rowId < 0 ? rowId : Math.max(currentRowId, rowId);
     }
 
     @Override

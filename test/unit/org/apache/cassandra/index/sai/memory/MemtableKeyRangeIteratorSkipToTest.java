@@ -35,6 +35,7 @@ import org.apache.cassandra.index.sai.SAITester;
 import org.apache.cassandra.index.sai.disk.format.Version;
 import org.apache.cassandra.index.sai.utils.PrimaryKey;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
@@ -110,6 +111,45 @@ public class MemtableKeyRangeIteratorSkipToTest extends SAITester
             assertRowCount(execute("SELECT k FROM %s WHERE a = 1 AND s NOT CONTAINS 0 AND token(k) < token(?)", last), NUM_KEYS - 2);
             assertRowCount(execute("SELECT k FROM %s WHERE a = 1 AND (b != 0 OR c != 0) AND token(k) < token(?)", last), NUM_KEYS - 2);
         });
+    }
+
+    /**
+     * A skip to the static key of a partition whose rows were returned, as an intersection with an index on a static
+     * column does, must not return those rows again.
+     */
+    @Test
+    public void testSkipToStaticKeyAfterRows() throws IOException
+    {
+        createTable("CREATE TABLE %s (k int, c int, s int static, v int, PRIMARY KEY (k, c))");
+        execute("INSERT INTO %s (k, s) VALUES (0, 0)");
+        for (int c = 0; c < 3; c++)
+            execute("INSERT INTO %s (k, c, v) VALUES (0, ?, 0)", c);
+
+        ColumnFamilyStore cfs = getCurrentColumnFamilyStore();
+        Memtable memtable = cfs.getTracker().getView().getCurrentMemtable();
+        PrimaryKey.Factory factory = PrimaryKey.factory(cfs.metadata().comparator,
+                                                        Version.current(KEYSPACE).onDiskFormat().indexFeatureSet());
+        PartitionPosition min = cfs.getPartitioner().getMinimumToken().minKeyBound();
+        AbstractBounds<PartitionPosition> all = new Range<>(min, min);
+        DecoratedKey key = cfs.decorateKey(Int32Type.instance.decompose(0));
+
+        try (MemtableKeyRangeIterator iterator = new MemtableKeyRangeIterator(memtable, factory, all))
+        {
+            PrimaryKey staticKey = factory.create(key, Clustering.STATIC_CLUSTERING);
+            iterator.skipTo(staticKey);
+            assertEquals(0, clustering(iterator.next()));
+            iterator.skipTo(staticKey);
+            assertEquals(1, clustering(iterator.next()));
+            iterator.skipTo(factory.createTokenOnly(key.getToken()));
+            assertEquals(2, clustering(iterator.next()));
+            iterator.skipTo(staticKey);
+            assertFalse(iterator.hasNext());
+        }
+    }
+
+    private static int clustering(PrimaryKey key)
+    {
+        return Int32Type.instance.compose(key.clustering().bufferAt(0));
     }
 
     private List<DecoratedKey> sortedKeys()

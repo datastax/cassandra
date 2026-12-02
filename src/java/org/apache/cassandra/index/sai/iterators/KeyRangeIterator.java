@@ -88,6 +88,8 @@ public abstract class KeyRangeIterator extends AbstractGuavaIterator<PrimaryKey>
      * be skipped forwards until finding either:
      *   1) an element equal to or bigger than next
      *   2) the end of the iterator
+     * <p>
+     * See {@link #performSkipTo} for the skips to keys that were already passed.
      *
      * @param nextToken value to skip the iterator forward until matching
      */
@@ -106,6 +108,11 @@ public abstract class KeyRangeIterator extends AbstractGuavaIterator<PrimaryKey>
     /**
      * Skip up to nextKey, but leave the internal state in a position where
      * calling computeNext() will return nextKey or the first one after it.
+     * <p>
+     * Implementations must not move backwards: they must ignore a target that isn't after the last computed key or the
+     * target of an earlier skip. {@link PrimaryKey#compareTo} isn't enough to tell, as it finds a key without clustering,
+     * such as a static key, equal to the rows of its partition. In the order of the iterator it is before them, so
+     * a skip to it must be ignored after some of them were computed, but a skip to one of them after it must not.
      */
     protected abstract void performSkipTo(PrimaryKey nextKey);
 
