@@ -642,7 +642,8 @@ public class Dse6StartupChecksTest
         .isInstanceOf(StartupException.class)
         .hasMessage("internode_compatibility_mode is NONE but the record of DSE 6 peers " + DsePeersRecord.path() + " listing " +
                     "[10.0.0.2:7000, 10.0.0.3:7000] is present: DSE 6 peers may still be in the cluster. Set internode_compatibility_mode: " +
-                    "DSE_6, or the record empties itself once this node has seen every listed peer at messaging version 4.0 or later " +
+                    "DSE_6 (with storage_compatibility_mode DSE_6_8 or DSE_6_9), or the record empties itself once " +
+                    "this node has seen every listed peer at messaging version 4.0 or later " +
                     "(run once more with DSE_6 after the last upgrade); delete it by hand only after checking that the listed peers " +
                     "have left the cluster, or start with -Dcassandra.internode_compatibility_mode.ignore_dse_peers=true");
 
@@ -681,7 +682,9 @@ public class Dse6StartupChecksTest
         assertThatThrownBy(() -> StartupChecks.checkDsePeersWithoutFlag.execute(OPTIONS))
         .isInstanceOf(StartupException.class)
         .hasMessageStartingWith("internode_compatibility_mode is NONE but the record of DSE 6 peers " + DsePeersRecord.path() + " cannot be read (")
-        .hasMessageContaining("): DSE 6 peers may still be in the cluster. Set internode_compatibility_mode: DSE_6, or make the record readable, or start with ")
+        .hasMessageContaining("): DSE 6 peers may still be in the cluster. Set internode_compatibility_mode: " +
+                              "DSE_6 (with storage_compatibility_mode DSE_6_8 or DSE_6_9), or make the record " +
+                              "readable, or start with ")
         .satisfies(e -> assertThat(((StartupException) e).returnCode).isEqualTo(StartupException.ERR_WRONG_CONFIG));
     }
 

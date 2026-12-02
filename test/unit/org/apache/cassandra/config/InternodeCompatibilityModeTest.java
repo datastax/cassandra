@@ -17,6 +17,7 @@
 package org.apache.cassandra.config;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 import org.junit.After;
@@ -84,7 +85,7 @@ public class InternodeCompatibilityModeTest
     {
         Config config = new Config();
         config.internode_compatibility_mode = InternodeCompatibilityMode.DSE_6;
-        config.storage_compatibility_mode = StorageCompatibilityMode.HCD_1;
+        config.storage_compatibility_mode = StorageCompatibilityMode.DSE_6_8;
         config.paxos_variant = Config.PaxosVariant.v1;
         config.uuid_sstable_identifiers_enabled = false;
         return config;
@@ -114,16 +115,51 @@ public class InternodeCompatibilityModeTest
         assertThat(DatabaseDescriptor.getInternodeCompatibilityMode()).isEqualTo(InternodeCompatibilityMode.NONE);
     }
 
-    @Test
-    public void dse6RequiresHcd1StorageMode()
+    static String dse6StorageModeRefusal(StorageCompatibilityMode found)
     {
-        for (StorageCompatibilityMode storage : new StorageCompatibilityMode[]{ StorageCompatibilityMode.NONE, StorageCompatibilityMode.UPGRADING, StorageCompatibilityMode.CASSANDRA_4 })
+        return "internode_compatibility_mode DSE_6 requires storage_compatibility_mode DSE_6_8 or DSE_6_9, found " +
+               found + ": DSE 6 cannot read data written in a newer storage format; set storage_compatibility_mode: " +
+               "DSE_6_8 for a cluster upgraded from DSE 6.8, or DSE_6_9 from DSE 6.9, in conf/cassandra.yaml";
+    }
+
+    static String dse6StorageModeWithoutDse6Refusal(StorageCompatibilityMode storage, InternodeCompatibilityMode found)
+    {
+        return "storage_compatibility_mode " + storage + " requires internode_compatibility_mode DSE_6, found " +
+               found + ": the two are set and dropped together; set internode_compatibility_mode: DSE_6 as well, or " +
+               "storage_compatibility_mode: HCD_1, in conf/cassandra.yaml (the system property " +
+               "cassandra.internode_compatibility_mode wins over it), then restart the node or run the tool again";
+    }
+
+    @Test
+    public void dse6RequiresADse6StorageMode()
+    {
+        for (StorageCompatibilityMode storage : StorageCompatibilityMode.values())
         {
             DatabaseDescriptor.setStorageCompatibilityMode(storage);
+            if (storage.isDse6())
+            {
+                DatabaseDescriptor.applyInternodeCompatibilityMode(dse6Config());
+                assertThat(DatabaseDescriptor.isDse6CompatibilityMode()).isTrue();
+                DatabaseDescriptor.setInternodeCompatibilityMode(internodeModeBefore);
+                continue;
+            }
             assertThatThrownBy(() -> DatabaseDescriptor.applyInternodeCompatibilityMode(dse6Config()))
             .isInstanceOf(ConfigurationException.class)
-            .hasMessage("internode_compatibility_mode DSE_6 requires storage_compatibility_mode HCD_1, found " + storage.name() +
-                        ": DSE 6 cannot read data written in a newer storage format");
+            .hasMessage(dse6StorageModeRefusal(storage));
+            assertThat(DatabaseDescriptor.getInternodeCompatibilityMode()).isEqualTo(internodeModeBefore);
+        }
+    }
+
+    @Test
+    public void dse6StorageModeRequiresDse6()
+    {
+        for (StorageCompatibilityMode storage : List.of(StorageCompatibilityMode.DSE_6_8,
+                                                        StorageCompatibilityMode.DSE_6_9))
+        {
+            DatabaseDescriptor.setStorageCompatibilityMode(storage);
+            assertThatThrownBy(() -> DatabaseDescriptor.applyInternodeCompatibilityMode(new Config()))
+            .isInstanceOf(ConfigurationException.class)
+            .hasMessage(dse6StorageModeWithoutDse6Refusal(storage, InternodeCompatibilityMode.NONE));
             assertThat(DatabaseDescriptor.getInternodeCompatibilityMode()).isEqualTo(internodeModeBefore);
         }
     }
@@ -131,7 +167,7 @@ public class InternodeCompatibilityModeTest
     @Test
     public void dse6RequiresBtiFormat()
     {
-        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.HCD_1);
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         Config config = dse6Config();
         config.sstable.selected_format = "big";
         assertThatThrownBy(() -> DatabaseDescriptor.applyInternodeCompatibilityMode(config))
@@ -150,7 +186,7 @@ public class InternodeCompatibilityModeTest
     @Test
     public void dse6RequiresPaxosV1()
     {
-        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.HCD_1);
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         int refused = 0;
         for (Config.PaxosVariant variant : Config.PaxosVariant.values())
         {
@@ -171,7 +207,7 @@ public class InternodeCompatibilityModeTest
     @Test
     public void dse6AcceptsPaxosV1()
     {
-        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.HCD_1);
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         Config config = dse6Config();
         config.paxos_variant = Config.PaxosVariant.v1;
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
@@ -205,7 +241,7 @@ public class InternodeCompatibilityModeTest
     @Test
     public void dse6RefusesAnotherTrieVersionProperty()
     {
-        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.HCD_1);
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         try (WithProperties properties = new WithProperties().set(TRIE_INDEX_FORMAT_VERSION, "cc"))
         {
             assertThatThrownBy(() -> DatabaseDescriptor.applyInternodeCompatibilityMode(dse6Config()))
@@ -243,7 +279,7 @@ public class InternodeCompatibilityModeTest
     @Test
     public void dse6RefusesACustomCompressionSelector()
     {
-        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.HCD_1);
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         try (WithProperties properties = new WithProperties().set(SSTABLE_COMPRESSION_SELECTOR_CLASS, "org.example.CustomSelector"))
         {
             Config config = dse6Config();
@@ -266,7 +302,7 @@ public class InternodeCompatibilityModeTest
     @Test
     public void dse6AcceptsTheDefaultCompressionSelector()
     {
-        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.HCD_1);
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         for (String selector : new String[]{ "", DefaultCompressionSelector.class.getName() })
         {
             try (WithProperties properties = new WithProperties().set(SSTABLE_COMPRESSION_SELECTOR_CLASS, selector))
@@ -284,7 +320,7 @@ public class InternodeCompatibilityModeTest
                                                               Config.FlushCompression.none, "NoopCompressor");
         for (Map.Entry<Config.FlushCompression, String> flushCompression : refused.entrySet())
         {
-            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.HCD_1);
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
             Config config = dse6Config();
             config.flush_compression = flushCompression.getKey();
             config.uuid_sstable_identifiers_enabled = true;
@@ -307,7 +343,7 @@ public class InternodeCompatibilityModeTest
     @Test
     public void dse6AcceptsFastAndTableFlushCompression()
     {
-        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.HCD_1);
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         Config.FlushCompression[] accepted = { null, Config.FlushCompression.fast, Config.FlushCompression.table };
         for (Config.FlushCompression flushCompression : accepted)
         {
@@ -321,7 +357,7 @@ public class InternodeCompatibilityModeTest
     @Test
     public void dse6WithMatchingSettings()
     {
-        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.HCD_1);
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         Config config = dse6Config();
         config.uuid_sstable_identifiers_enabled = true;
         try (WithProperties properties = new WithProperties().set(TRIE_INDEX_FORMAT_VERSION, InternodeCompatibilityMode.DSE_6_TRIE_INDEX_FORMAT_VERSION))
@@ -375,8 +411,7 @@ public class InternodeCompatibilityModeTest
             // the requirements apply to the property route too: storage mode NONE is refused
             assertThatThrownBy(() -> DatabaseDescriptor.applyInternodeCompatibilityMode(config))
             .isInstanceOf(ConfigurationException.class)
-            .hasMessage("internode_compatibility_mode DSE_6 requires storage_compatibility_mode HCD_1, found NONE: " +
-                        "DSE 6 cannot read data written in a newer storage format");
+            .hasMessage(dse6StorageModeRefusal(StorageCompatibilityMode.NONE));
         }
     }
 
@@ -415,7 +450,7 @@ public class InternodeCompatibilityModeTest
     @Test
     public void dse6SetsTheTrieVersionPropertyWhenAbsent()
     {
-        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.HCD_1);
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         // the property is absent (cleared before every test)
         assertThat(TRIE_INDEX_FORMAT_VERSION.isPresent()).isFalse();
         Logger ddLogger = (Logger) LoggerFactory.getLogger(DatabaseDescriptor.class);
@@ -453,7 +488,7 @@ public class InternodeCompatibilityModeTest
     @Test
     public void dse6WarnsWhenForcingNumericGenerations()
     {
-        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.HCD_1);
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         Logger ddLogger = (Logger) LoggerFactory.getLogger(DatabaseDescriptor.class);
         ListAppender<ILoggingEvent> appender = new ListAppender<>();
         appender.start();
@@ -485,7 +520,7 @@ public class InternodeCompatibilityModeTest
     {
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
         Paxos.setPaxosVariant(Config.PaxosVariant.v1);
-        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.HCD_1);
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         for (Config.PaxosVariant variant : Config.PaxosVariant.values())
         {
             if (variant == Config.PaxosVariant.v1)

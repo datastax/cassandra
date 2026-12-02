@@ -25,12 +25,15 @@ import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.exceptions.ConfigurationException;
+import org.apache.cassandra.index.sai.disk.format.Version;
 import org.apache.cassandra.io.sstable.format.bti.BtiFormat;
 import org.apache.cassandra.io.sstable.metadata.MetadataCollector;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.CONFIG_ALLOW_SYSTEM_PROPERTIES;
 import static org.apache.cassandra.config.CassandraRelevantProperties.SSTABLE_COMPRESSION_SELECTOR_CLASS;
 import static org.apache.cassandra.config.CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION;
+import static org.apache.cassandra.config.InternodeCompatibilityModeTest.dse6StorageModeWithoutDse6Refusal;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -45,13 +48,14 @@ public class InternodeCompatibilityModeToolTest
     @Test
     public void toolsInheritTheOnDiskHalfOfDse6()
     {
-        try (WithProperties properties = new WithProperties().clear(TRIE_INDEX_FORMAT_VERSION)
-                                                             .set(CONFIG_ALLOW_SYSTEM_PROPERTIES, true)
-                                                             .with("cassandra.settings.internode_compatibility_mode", "DSE_6",
-                                                                   "cassandra.settings.uuid_sstable_identifiers_enabled", "true",
-                                                                   // the daemon would refuse both; a tool does not check them
-                                                                   "cassandra.settings.storage_compatibility_mode", "NONE",
-                                                                   "cassandra.settings.paxos_variant", "v2"))
+        try (WithProperties properties = new WithProperties()
+                                         .clear(TRIE_INDEX_FORMAT_VERSION)
+                                         .set(CONFIG_ALLOW_SYSTEM_PROPERTIES, true)
+                                         .with("cassandra.settings.internode_compatibility_mode", "DSE_6",
+                                               "cassandra.settings.uuid_sstable_identifiers_enabled", "true",
+                                               "cassandra.settings.storage_compatibility_mode", "DSE_6_8",
+                                               // the daemon would refuse it; a tool does not check it
+                                               "cassandra.settings.paxos_variant", "v2"))
         {
             Logger ddLogger = (Logger) LoggerFactory.getLogger(DatabaseDescriptor.class);
             ListAppender<ILoggingEvent> appender = new ListAppender<>();
@@ -85,6 +89,28 @@ public class InternodeCompatibilityModeToolTest
             assertThat(DatabaseDescriptor.getSelectedSSTableFormat().getLatestVersion().version).isEqualTo(InternodeCompatibilityMode.DSE_6_TRIE_INDEX_FORMAT_VERSION);
             assertThat(DatabaseDescriptor.isUUIDSSTableIdentifiersEnabled()).isFalse();
             assertThat(DatabaseDescriptor.getPaxosVariant()).isEqualTo(Config.PaxosVariant.v2);
+            // a tool runs with the storage mode NONE, but writes SAI indexes in the version of its configured mode
+            assertThat(DatabaseDescriptor.getStorageCompatibilityMode()).isEqualTo(StorageCompatibilityMode.NONE);
+            assertThat(Version.current("ks")).isEqualTo(Version.AA);
+            Config toolConfig = DatabaseDescriptor.getRawConfig();
+            try
+            {
+                toolConfig.storage_compatibility_mode = StorageCompatibilityMode.DSE_6_9;
+                assertThat(Version.current("ks")).isEqualTo(Version.CA);
+                toolConfig.storage_compatibility_mode = StorageCompatibilityMode.HCD_1;
+                assertThat(Version.current("ks")).isEqualTo(Version.Selector.DEFAULT_VERSION);
+            }
+            finally
+            {
+                toolConfig.storage_compatibility_mode = StorageCompatibilityMode.DSE_6_8;
+            }
+
+            // a tool does not check the storage mode DSE_6 requires
+            Config dse6WithNone = new Config();
+            dse6WithNone.internode_compatibility_mode = InternodeCompatibilityMode.DSE_6;
+            dse6WithNone.storage_compatibility_mode = StorageCompatibilityMode.NONE;
+            DatabaseDescriptor.applyInternodeCompatibilityMode(dse6WithNone);
+            assertThat(DatabaseDescriptor.isDse6SSTableOutput()).isTrue();
 
             // the compressor checks are part of the on-disk half: a tool refuses what the daemon refuses
             for (Config.FlushCompression refused : new Config.FlushCompression[]{ Config.FlushCompression.adaptive, Config.FlushCompression.none })
@@ -110,6 +136,14 @@ public class InternodeCompatibilityModeToolTest
                 .hasMessage(InternodeCompatibilityModeTest.compressionSelectorRefusal("org.example.CustomSelector"));
                 assertThat(dse6.uuid_sstable_identifiers_enabled).isTrue();
             }
+
+            // a DSE 6 storage mode is refused without DSE_6, by a tool too
+            Config dse68 = new Config();
+            dse68.storage_compatibility_mode = StorageCompatibilityMode.DSE_6_8;
+            assertThatThrownBy(() -> DatabaseDescriptor.applyInternodeCompatibilityMode(dse68))
+            .isInstanceOf(ConfigurationException.class)
+            .hasMessage(dse6StorageModeWithoutDse6Refusal(StorageCompatibilityMode.DSE_6_8,
+                                                          InternodeCompatibilityMode.NONE));
         }
     }
 }

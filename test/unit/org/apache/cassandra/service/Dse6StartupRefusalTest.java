@@ -145,7 +145,7 @@ public class Dse6StartupRefusalTest
         // the same in the operator's terms: the remedy the refusal names, DSE_6 with the storage mode it requires,
         // finds nothing to refuse
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
-        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.HCD_1);
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         StartupChecks.checkDse6Artefacts.execute(OPTIONS);
     }
 }

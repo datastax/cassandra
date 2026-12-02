@@ -2334,6 +2334,9 @@ drop_compact_storage_enabled: false
 # Possible values are:
 #
 # ** HCD_1: Stays compatible with the 4.x line in features, formats and component versions.
+# ** DSE_6_8, DSE_6_9: As HCD_1, for a cluster upgraded in place from DSE 6.8 or 6.9, and also writes SAI
+#                indexes in the on-disk version of that DSE release; only with internode_compatibility_mode
+#                DSE_6 (see below).
 # ** UPGRADING:   The cluster monitors the version of each node during this interim stage. This has a cost but ensures
 #                all new features, formats, versions, etc. are enabled safely.
 # ** NONE:        Start with all the new features and formats enabled.
@@ -2356,18 +2359,22 @@ storage_compatibility_mode: HCD_1
 # cassandra.trie_index_format_version=bb, and refuses to start if that property names another
 # version) and forces uuid_sstable_identifiers_enabled off, so sstables get numeric generations (set
 # uuid_sstable_identifiers_enabled: false as well to avoid a warning at every start of the node and
-# of the offline tools). It requires storage_compatibility_mode HCD_1, sstable format bti and
+# of the offline tools). It requires storage_compatibility_mode DSE_6_8 for a cluster upgraded from
+# DSE 6.8, or DSE_6_9 from DSE 6.9: both write the formats of HCD_1, and SAI indexes in the on-disk
+# version of that DSE release (aa for DSE 6.8, ca for DSE 6.9). It also requires sstable format bti and
 # paxos_variant v1 (DSE has no Paxos v2, and v1_without_linearizable_reads_or_rejected_writes breaks
 # the linearizability of LWTs against DSE); a runtime change of the Paxos variant to another one is
 # refused. What the node flushes and compacts must use compressors DSE reads: it requires the
 # default compression selector (no -Dcassandra.sstable.compression.selector.class) and
-# flush_compression fast or table. It also requires the SAI on-disk version to be pinned to the one
-# the cluster's DSE release writes, with -Dcassandra.sai.latest.version=aa (DSE 6.8) or =ca (DSE
-# 6.9) in jvm-server.options. Offline tools that read this file (sstablescrub, sstableupgrade,
+# flush_compression fast or table. Offline tools that read this file (sstablescrub, sstableupgrade,
 # sstablesplit, ...) inherit the on-disk half of the mode: they write trie bb sstables with numeric
-# generations too, without the storage mode and paxos checks. Clients that do not read this file
-# (CQLSSTableWriter, sstableloader) inherit it only through the system property below. Remove the
-# setting (or set NONE) with a rolling restart once every node runs this software.
+# generations, and SAI indexes in the version of the storage mode, too, without the storage mode and
+# paxos checks. Clients that do not read this file (CQLSSTableWriter, sstableloader) inherit it
+# only through the system property below, without the SAI version: a client that builds SAI
+# indexes needs -Dcassandra.sai.latest.version=aa (DSE 6.8) or =ca (DSE 6.9). Remove the setting
+# (or set NONE) with a rolling restart once every node runs this software, setting
+# storage_compatibility_mode to HCD_1 (or a later mode) in the same restart: DSE_6_8 and DSE_6_9
+# are refused without DSE_6.
 # The system property cassandra.internode_compatibility_mode overrides this setting.
 # Possible values: NONE (default), DSE_6.
 #
