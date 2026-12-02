@@ -1,4 +1,5 @@
 5.0.9
+ * SAI no longer drops the rows of a collection index whose last term is not indexable when writing SSTable index segments (HCD-653)
  * Support for add and replace in IntervalTree (CASSANDRA-20513)
  * Add SSTableIntervalTree latency metric (CASSANDRA-20502)
  * Fix bloom filter metrics counting the shared per-table BloomFilterTracker once per sstable and ignoring in-flight bloom filter memory of tables without live sstables (CNDB-9370)
