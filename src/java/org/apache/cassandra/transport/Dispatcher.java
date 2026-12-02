@@ -366,7 +366,9 @@ public class Dispatcher implements CQLMessageHandler.MessageConsumer<Message.Req
                     if (ex == null)
                     {
                         toFlush = forFlusher.toFlushItem(channel, request, response);
-                        Message.logger.trace("Responding: {}, v={}", response.toString(Redaction.REDACT), connection.getVersion());
+
+                        if (logger.isTraceEnabled())
+                            Message.logger.trace("Responding: {}, v={}", response.toString(Redaction.REDACT), connection.getVersion());
                     }
                     else
                     {
@@ -448,7 +450,9 @@ public class Dispatcher implements CQLMessageHandler.MessageConsumer<Message.Req
 
         QueryState qstate = connection.validateNewMessage(request.type, connection.getVersion());
 
-        Message.logger.trace("Received: {}, v={}", request.toString(Redaction.REDACT), connection.getVersion());
+        if (logger.isTraceEnabled())
+            Message.logger.trace("Received: {}, v={}", request.toString(Redaction.REDACT), connection.getVersion());
+
         connection.requests.inc();
         ExecutorLocals executorLocals = ExecutorLocals.current();
         try
@@ -492,7 +496,9 @@ public class Dispatcher implements CQLMessageHandler.MessageConsumer<Message.Req
 
         QueryState qstate = connection.validateNewMessage(request.type, connection.getVersion());
 
-        Message.logger.trace("Received: {}, v={}", request.toString(Redaction.REDACT), connection.getVersion());
+        if (logger.isTraceEnabled())
+            Message.logger.trace("Received: {}, v={}", request.toString(Redaction.REDACT), connection.getVersion());
+
         connection.requests.inc();
 
         // Capture ExecutorLocals containing thread-local state (TraceState, ClientWarn, RequestSensors,

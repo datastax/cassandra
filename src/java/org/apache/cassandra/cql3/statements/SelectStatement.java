@@ -2326,8 +2326,6 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
                 }
                 if (!dataRange.isUnrestricted(table))
                     sb.append(dataRange.toCQLString(table, rowFilter, Redaction.REDACT));
-
-                sb.append(clusteringIndexFilter.toCQLString(table, rowFilter, Redaction.REDACT));
             }
         }
         else

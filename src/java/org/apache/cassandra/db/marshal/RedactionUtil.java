@@ -17,6 +17,7 @@
 package org.apache.cassandra.db.marshal;
 
 import java.nio.ByteBuffer;
+import java.util.Locale;
 import javax.annotation.Nullable;
 
 import org.apache.commons.lang3.StringUtils;
@@ -170,7 +171,7 @@ public final class RedactionUtil
             if (start == i)
                 break; // no more words
 
-            String word = cql.substring(start, i).toUpperCase();
+            String word = cql.substring(start, i).toUpperCase(Locale.ROOT);
             if (!ReservedKeywords.isReserved(word))
                 break;
 
