@@ -16,16 +16,23 @@
 
 package org.apache.cassandra.distributed.test.dsecompat;
 
+import java.net.InetSocketAddress;
 import java.net.UnknownHostException;
+import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
+import java.util.regex.Pattern;
 
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 
+import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.InternodeCompatibilityMode;
+import org.apache.cassandra.dht.Range;
+import org.apache.cassandra.dht.Token;
 import org.apache.cassandra.distributed.Cluster;
 import org.apache.cassandra.distributed.api.ConsistencyLevel;
 import org.apache.cassandra.distributed.api.Feature;
@@ -36,8 +43,12 @@ import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.distributed.test.TestBaseImpl;
 import org.apache.cassandra.gms.Gossiper;
 import org.apache.cassandra.locator.InetAddressAndPort;
+import org.apache.cassandra.locator.RangesAtEndpoint;
 import org.apache.cassandra.service.StorageProxy;
 import org.apache.cassandra.service.StorageService;
+import org.apache.cassandra.streaming.StreamOperation;
+import org.apache.cassandra.streaming.StreamPlan;
+import org.apache.cassandra.streaming.StreamResultFuture;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.REPLACE_ADDRESS;
 import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_ALLOW_DDL;
@@ -180,6 +191,16 @@ public class Dse6GuardsTest extends TestBaseImpl
             assertThat(nonLinearizable).isNotNull();
             assertThat(messages(nonLinearizable)).contains("changing paxos_variant to " + nonLinearizableV1 + " " + REFUSED);
             assertThat(node.callOnInstance(() -> StorageProxy.instance.getPaxosVariant())).isEqualTo("v1");
+            // a stream session of sstableloader's operation (BULK_LOAD) opened by node 2 with node 1: node 1 refuses
+            // it with a WARN, and node 2 sees the session failed
+            InetSocketAddress address = node.broadcastAddress();
+            String target = address.getAddress().getHostAddress() + ':' + address.getPort();
+            long mark = node.logs().mark();
+            String bulkLoad = cluster.get(2).callOnInstance(() -> bulkLoadFailure(target));
+            assertThat(bulkLoad).contains("Stream failed");
+            String refusedStream = "Refusing the stream #.* from .*: " + Pattern.quote("bulk load " + REFUSED);
+            assertThat(node.logs().grep(mark, refusedStream).getResult()).hasSize(1);
+            assertThat(node.logs().grep(mark, "ERROR .*[Ss]tream").getResult()).isEmpty();
 
             // the cluster still works: every node is up, the data is still readable
             node.nodetoolResult("status").asserts().success();
@@ -193,7 +214,8 @@ public class Dse6GuardsTest extends TestBaseImpl
             // the peer of this software is not a DSE peer
             assertThat(out).contains("(0 speaking the pre-4.0 dialect)");
             assertThat(out).contains("DSE 6 peers on record        : 0\n");
-            assertThat(out).contains("Requests refused (upgrade)   : 18\n");
+            assertThat(out).contains("Requests refused (upgrade)   : 19\n");
+            assertThat(out).containsPattern("  bulk load +1\n");
             assertThat(out).containsPattern("  changing paxos_variant to v2 +1\n");
             assertThat(out).containsPattern("  changing paxos_variant to v1_without_linearizable_reads_or_rejected_writes +1\n");
             assertThat(out).containsPattern("  assassinate +1\n");
@@ -309,6 +331,34 @@ public class Dse6GuardsTest extends TestBaseImpl
                                                    DSE_NODE + "])");
             shutdownIfRunning(replacing);
         }
+    }
+
+    /**
+     * Runs on node 2: a stream plan with the operation of sstableloader (BULK_LOAD) that asks {@code target} for the
+     * whole ring of the test table; the operation travels in the init message whatever the direction of the data.
+     *
+     * @return the failure of the plan, or null when it succeeded
+     */
+    private static String bulkLoadFailure(String target)
+    {
+        InetAddressAndPort to;
+        try
+        {
+            to = InetAddressAndPort.getByName(target);
+        }
+        catch (UnknownHostException e)
+        {
+            throw new RuntimeException(e);
+        }
+        Token min = DatabaseDescriptor.getPartitioner().getMinimumToken();
+        RangesAtEndpoint full = RangesAtEndpoint.toDummyList(Collections.singleton(new Range<>(min, min)));
+        StreamResultFuture plan = new StreamPlan(StreamOperation.BULK_LOAD)
+                                  .requestRanges(to, KEYSPACE, full,
+                                                 RangesAtEndpoint.toDummyList(Collections.emptyList()), "t")
+                                  .execute();
+        if (!plan.awaitUninterruptibly(1, TimeUnit.MINUTES))
+            return "timed out";
+        return plan.isSuccess() ? null : String.valueOf(plan.cause());
     }
 
     /** A node whose start was refused is usually not running any more; one whose start got further is stopped. */

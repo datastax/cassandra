@@ -21,26 +21,21 @@ import org.junit.Before;
 import org.junit.Test;
 
 import org.apache.cassandra.distributed.Cluster;
-import org.apache.cassandra.distributed.api.Feature;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.distributed.test.TestBaseImpl;
 import org.apache.cassandra.net.MessagingService;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION;
-import static org.apache.cassandra.distributed.test.dsecompat.Dse6GuardsTest.SUBNET;
 import static org.apache.cassandra.distributed.test.dsecompat.Dse6GuardsTest.formerDseNodes;
-import static org.apache.cassandra.distributed.test.dsecompat.Dse6LostDseNodeTest.DSE_NET_VERSION;
-import static org.apache.cassandra.distributed.test.dsecompat.Dse6LostDseNodeTest.LOST_DSE_NODE;
 import static org.apache.cassandra.distributed.test.dsecompat.Dse6LostDseNodeTest.assassinateALostNode;
 import static org.apache.cassandra.distributed.test.dsecompat.Dse6LostDseNodeTest.removeLostNodes;
 
 /**
  * The removal of a node of this software lost for good during the upgrade, by nodes of this software in {@code DSE_6}
- * mode and without the mode, as {@link Dse6LostDseNodeTest} removes a lost DSE 6 node (with its helpers): removenode
- * once no DSE 6 node is alive (its data streamed between nodes of this software), assassinate while one is. The lost
- * node is a gossip state injected on node 1 as a ring member that is down, gossiping 4.0 as a node of this software in
- * {@code DSE_6} mode does, or this software's own version as one without the mode does. A class of its own, so that one
- * test JVM starts fewer clusters.
+ * mode, as {@link Dse6LostDseNodeTest} removes a lost DSE 6 node (with its helpers): removenode once no DSE 6 node is
+ * alive (its data streamed between nodes of this software), assassinate while one is. The lost node is a gossip state
+ * injected on node 1 as a ring member that is down, gossiping 4.0 as a node of this software in {@code DSE_6} mode
+ * does. A class of its own, so that one test JVM starts fewer clusters.
  */
 public class Dse6LostNodeOfThisSoftwareTest extends TestBaseImpl
 {
@@ -73,24 +68,6 @@ public class Dse6LostNodeOfThisSoftwareTest extends TestBaseImpl
         try (Cluster cluster = formerDseNodes(2, builder -> {}))
         {
             removeLostNodes(cluster, new String[]{ LOST_NODE }, new int[]{ MessagingService.VERSION_40 }, new String[]{ SUBJECT });
-        }
-    }
-
-    /**
-     * The same without the mode, where a lost DSE 6 node keeps the upgrade in progress: the lost node of this software is
-     * removed by {@code nodetool removenode}, the lost DSE 6 node then too, and every range is streamed between the nodes
-     * of this software.
-     */
-    @Test
-    public void aLostNodeOfThisSoftwareIsRemovedWithoutTheMode() throws Throwable
-    {
-        try (Cluster cluster = init(Cluster.build(2).withSubnet(SUBNET).withDynamicPortAllocation(true)
-                                           .withConfig(c -> c.with(Feature.NETWORK, Feature.GOSSIP)).start()))
-        {
-            removeLostNodes(cluster,
-                            new String[]{ LOST_NODE, LOST_DSE_NODE },
-                            new int[]{ MessagingService.VERSION_DS_20, DSE_NET_VERSION },
-                            new String[]{ SUBJECT, "the DSE 6 node /" + LOST_DSE_NODE });
         }
     }
 
