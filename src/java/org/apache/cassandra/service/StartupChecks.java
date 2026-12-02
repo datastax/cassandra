@@ -943,10 +943,10 @@ public class StartupChecks
                 evidence.add("the record of DSE 6 peers " + DsePeersRecord.path() +
                              (recordProblem == null ? " listing " + dsePeers + " is present" : " cannot be read (" + recordProblem + ')'));
             String found = String.join(" and ", evidence);
-            if (CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS.getBoolean())
+            if (CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS.getBoolean())
             {
                 logger.warn("{} but ignored ({}=true); DSE 6 peers, if any, will be unreachable",
-                            Character.toUpperCase(found.charAt(0)) + found.substring(1), CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS.getKey());
+                            Character.toUpperCase(found.charAt(0)) + found.substring(1), CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS.getKey());
                 return;
             }
             StringBuilder remedy = new StringBuilder();
@@ -981,7 +981,7 @@ public class StartupChecks
                                                      "storage_compatibility_mode: DSE_6_8 or DSE_6_9, or %s, " +
                                                      "or start with -D%s=true",
                                                      DatabaseDescriptor.getStorageCompatibilityMode(), found, remedy,
-                                                     CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS.getKey()));
+                                                     CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS.getKey()));
         }
     };
 
