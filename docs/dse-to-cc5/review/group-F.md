@@ -208,7 +208,8 @@ the `UntypedResultSet` javadoc.
 ## P16 — startup check of DSE access controls (#2757)
 
 **Rebuilt:** after the P06 review: the patch no longer touches `CassandraAuthorizer` and finds the lone DSE write
-grants itself, with P06's pure helpers.
+grants itself, with P06's pure helpers. After the P15 review: its hunks in `DseUpgradeGuards` and `Dse6GuardsTest`
+sit on P15's bulk-load refusal (19 refusals counted, from P15); no change of its own.
 
 **Tier:** 1 — two passes are added to the `CassandraDaemon.setup` sequence, and the second one blocks for up to
 120 s after the node has joined the ring. A periodic blocking cluster-wide read is also scheduled on the shared
@@ -320,7 +321,7 @@ DSE write grants itself, with P06's pure helpers `dseLoneWriteGrantName` and `is
 ## P17 — refusal of non-core DSE features (#2758)
 
 **Rebuilt:** after the P06 review: no no-op index in the mode any more, and a new commit refuses at startup an index
-class this software cannot load.
+class this software cannot load. After the P15 review: no change of its own.
 
 **Tier:** 2 — a new `DSE_6`-only startup refusal (workloads in DSE's `nodes/*` files, Search indexes, `solr.data`,
 Graph, Analytics, DSEFS/CFS and Advanced Replication keyspaces, and custom indexes of a class this software cannot

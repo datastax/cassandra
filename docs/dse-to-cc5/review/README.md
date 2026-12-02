@@ -139,7 +139,7 @@ DSE 6 patches. Its briefs say so where it applies.
 | P12 | [#2749](https://github.com/datastax/cassandra/pull/2749) | [B](group-B.md) | 1 | minor | Gossip state serialization, the echo and mark-alive path, the published messaging version |
 | P13 | [#2751](https://github.com/datastax/cassandra/pull/2751) | [G](group-G.md) | 3 | no | Test harness and build scripts only |
 | P14 | [#2752](https://github.com/datastax/cassandra/pull/2752), approved | [A](group-A.md) | 1 | minor | Schema pull and push answers; setup of the replicated system keyspaces at startup |
-| P15 | [#2755](https://github.com/datastax/cassandra/pull/2755) | [A](group-A.md) | 1 | yes | Guards on startup, topology, repair and sstable operations of every cluster; a schema-freeze test on every DDL |
+| P15 | [#2755](https://github.com/datastax/cassandra/pull/2755), changes requested, fixes in the same pull request | [A](group-A.md) | 1 | yes | Guards on startup, topology, repair and sstable operations (an incoming bulk load included) of every cluster; a schema-freeze test on every DDL |
 | P16 | [#2757](https://github.com/datastax/cassandra/pull/2757) | [F](group-F.md) | 1 | minor | Two checks in the daemon startup sequence, one blocking after the node joined; a periodic cluster-wide read |
 | P17 | [#2758](https://github.com/datastax/cassandra/pull/2758) | [F](group-F.md) | 2 | minor | A mode-only refusal at startup for traces of non-core DSE features and for index classes this software cannot load |
 | P18 | [#2750](https://github.com/datastax/cassandra/pull/2750) | [B](group-B.md) | 1 | no | Port dialled by outbound connections, a TLS-only listener, no plain-text fallback |
@@ -211,17 +211,18 @@ from the code of each patch. They are the first thing to confirm or refute; the 
   version in `equals`. A new MBean attribute lists DSE peers (empty without the mode), and `nodetool compatstatus`
   prints one more line for it.
 * **P15.** The guarded operations (decommission, move, rebuild, repair, removenode and its force, assassinate, bootstrap
-  resume, `nodetool join` before the bootstrap completes, upgradesstables, recompress_sstables, refresh, import,
-  resetlocalschema, and a switch of `paxos_variant` to a v2 variant) call an upgrade-in-progress test that is also true
-  without the mode when a peer is recorded at a messaging version of 11 or less, or 256 or more; the same test refuses a
-  bootstrap or a replacement at startup. The join refusal of the shadow round and a new startup check (which does
-  nothing unless its property is set) run in every mode. Every DDL evaluates the schema-freeze test; the wrapper that
-  can refuse it applies only in `DSE_6` without `allow_ddl`. On a supported cluster without DSE the test stays false:
-  nodes of this software gossip version 110 (12 in the mode), HCD 1.x nodes gossip 100 to 102, a handshake records 12 to
-  255, and a peer this node has neither gossiped with nor connected to has no entry. The one exception is a node of
-  either line started with the deprecated `ds.current_messaging_version` property at 10 or 11. The test is ungated on
-  purpose: a node without the mode that gossips with upgraded nodes learns the DSE `NET_VERSION` of the DSE nodes still
-  in the cluster and stays guarded; a new node is checked separately against the gossip states of its shadow round.
+  resume, `nodetool join` before the bootstrap completes, upgradesstables, recompress_sstables, refresh, import, an
+  incoming bulk load (`sstableloader`), resetlocalschema, and a switch of `paxos_variant` to a v2 variant) call an
+  upgrade-in-progress test that is also true without the mode when a peer is recorded at a messaging version of 11 or
+  less, or 256 or more; the same test refuses a bootstrap or a replacement at startup. While it is true, a node without
+  the mode refuses removenode, its force and assassinate whatever the node removed. The join refusal of the shadow
+  round runs in every mode. Every DDL evaluates the schema-freeze test; the wrapper that can refuse it applies only in
+  `DSE_6` without `allow_ddl`. On a supported cluster without DSE the test stays false: nodes of this software gossip
+  version 110 (12 in the mode), HCD 1.x nodes gossip 100 to 102, a handshake records 12 to 255, and a peer this node
+  has neither gossiped with nor connected to has no entry. The one exception is a node of either line started with the
+  deprecated `ds.current_messaging_version` property at 10 or 11. The test is ungated on purpose: a node without the
+  mode that gossips with upgraded nodes learns the DSE `NET_VERSION` of the DSE nodes still in the cluster and stays
+  guarded; a new node is checked separately against the gossip states of its shadow round.
 * **P19.** A batch is kept and skipped until the next start, instead of ending the replay cycle, when its mutations
   fail to decode with a runtime error or an assertion, or when its version is missing, is not 4 bytes or is an unknown
   value of the DSE range. A batch stored below version 4.0 that fails with an I/O error is kept instead of dropped; an
@@ -324,8 +325,9 @@ Found in <Pnn> by <reviewer>, <date>. Re-checked: <patches, or "pending">.
 Each rule below was drawn from a change requested in review. A re-check reads the production code of every open patch
 not yet reviewed: P07 to P38 and P40 except P10 and P14 (P13, P21, P27 and P40 have no production code). The DSE 6
 patches were re-checked on 2026-12-01 before P23 to P25 were rebuilt, and P23 again after its rebuild; the DSE 5.1
-patches, P27 to P38, on 2026-12-01 as rebuilt after the P06 review. A candidate is a question in the brief of its patch,
-not a finding.
+patches, P27 to P38, on 2026-12-01 as rebuilt after the P06 review. R6 to R9 were checked on 2026-12-02 against the
+patches as rebuilt after the P15 review: P07 to P38 and P40 except P10, P14 and P15. A candidate is a question in the
+brief of its patch, not a finding.
 
 R1. Keep no state and no reporting surface (a list, a JMX attribute, a `nodetool` line, a periodic log) for something
 that no decision of the code or of the runbook reads: a WARN when the case is met is enough, and the preflight tool
@@ -354,6 +356,28 @@ R5. Case-insensitive matching of names builds both sides with the same call (the
 on the key and on the lookup, or `equalsIgnoreCase`); no literal lowered or upper-cased by hand on one side only.
 Found in P06 by Jeremiah, 2026-11-30. Re-checked: P07–P38 and P40 but P10 and P14, candidates in P22 and P23, carried
 unchanged into P35 and P36, see their briefs; no new one in the DSE 5.1 patches.
+
+R6. A guard does not key on a clock or a timestamp that the guarded operation, or a failed attempt of it, itself
+refreshes: a refused or failed try must not postpone the next one.
+Found in P15 by Zhao, 2026-12-02. Re-checked: P07–P38 and P40 but P10, P14 and P15, no candidate (the clocks the other
+patches add pace retries or warnings, in `DseEchoRetries`, `BatchlogManager` and the preflight tool, not a guard; the
+wait of P16's access-control check has a deadline fixed at its start).
+
+R7. No new tunable threshold (a property, its default, a startup check of it) where the stock safety checks of the
+operation and the operator's confirmation already apply, as they do for `removenode` in any cluster.
+Found in P15 by Zhao, 2026-12-02. Re-checked: P07–P38 and P40 but P10, P14 and P15, no candidate (the one other new
+tunable of a server operation, `dse_restrictions_check_wait_seconds` of P16, bounds the retries of a read that fails
+closed).
+
+R8. A refusal applied to one entry point of an operation applies to every entry point with the same effect:
+`nodetool import`, `nodetool refresh` and an incoming bulk load (`sstableloader`) all add sstables to a node.
+Found in P15 by Zhao, 2026-12-02. Re-checked: P07–P38 and P40 but P10, P14 and P15, arguable candidates in P07 and
+P34, see those briefs.
+
+R9. A guard that cannot observe the state it decides on refuses instead of guessing, and its text names where the
+operation can run (a node without the mode cannot tell a DSE node that is down from one that is up).
+Found in P15 while answering its review, 2026-12-02. Re-checked: P07–P38 and P40 but P10, P14 and P15, arguable
+candidates in P31 and P33, see those briefs.
 
 ## 9. Keeping the guide current
 

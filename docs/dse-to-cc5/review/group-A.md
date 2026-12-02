@@ -141,39 +141,47 @@ only always-on edits are that indirection and an extra `DseCompat.enabled()` ter
 
 ## P15 — operational guards and the schema freeze (#2755)
 
-**Rebuilt:** after the P06 review: two test commits added for P06's fill, the production code unchanged.
+**Review state:** changes requested in review (2026-12-02); the fixes are one more commit, and this brief describes the
+patch with them: an incoming bulk load is refused during the upgrade, the lost-node silence and its property are gone,
+a node without the mode refuses the removals, and `MessagingService` is no longer touched.
+
+**Rebuilt:** after the P06 review: two test commits added for P06's fill.
 
 **Tier:** 1 — adds checks to existing lifecycle and topology entry points that run on every cluster: startup join,
-shadow rounds, removenode, assassinate, repair, sstable rewrites and import. It also adds a schema-freeze test to
-every DDL in `AlterSchemaStatement.execute` (the refusing wrapper applies only in `DSE_6` without `allow_ddl`) and a
-refusal inside the repair `PrepareMessage` serializer.
+shadow rounds, removenode, assassinate, repair, sstable rewrites, import and the start of an incoming bulk load
+(`StreamDeserializingTask`). It also adds a schema-freeze test to every DDL in `AlterSchemaStatement.execute` (the
+refusing wrapper applies only in `DSE_6` without `allow_ddl`) and a refusal inside the repair `PrepareMessage`
+serializer.
 
-**Size and shape:** 22 production files (~940 added, ~60 removed), of which the new `DseUpgradeGuards` is ~620. 22 test
-files (~2710 added), including `Dse6UpgradeGuardsTest` (~1130), three in-JVM classes and an in-JVM test added to P06's
-`Dse6ResourceIndexFillTest` (~240). No fixtures. Four commits: the guards, a follow-up on lost nodes, and two test
-commits added with P06's review fixes (DSE's `grantables` column kept at the first start outside the mode; the in-JVM
-sequence of an upgrade before the fill). The production code is the same as before those fixes. Its one javadoc edit of
-`CassandraAuthorizer.grant` (a creator's permissions are written in the mode only with `allow_ddl`) now applies to P06's
-rewritten javadoc. Javadoc-only production edits can be skimmed: `CassandraAuthorizer`, `DatabaseDescriptor`,
-`InternodeCompatibilityMode`, `DseCompatRefusals`, `DsePeers` (except `presumedSnapshot`), `DseSystemKeyspaces`,
-`MigrationCoordinator`, the `DefaultSchemaUpdateHandler` log texts, `DseViewHiddenColumnCatalog` and
-`CassandraRelevantProperties` (except the new key).
+**Size and shape:** 21 production files (~910 added, ~60 removed), of which the new `DseUpgradeGuards` is ~590. 22 test
+files (~2840 added), including `Dse6UpgradeGuardsTest` (~1120), the new `StreamDeserializingTaskBulkLoadTest` (~160),
+three in-JVM classes and an in-JVM test added to P06's `Dse6ResourceIndexFillTest` (~240). No fixtures. Five commits:
+the guards, a follow-up on lost nodes, two test commits added with P06's review fixes (DSE's `grantables` column kept
+at the first start outside the mode; the in-JVM sequence of an upgrade before the fill), and the fixes of the P15
+review. Its one javadoc edit of `CassandraAuthorizer.grant` (a creator's permissions are written in the mode only
+with `allow_ddl`) now applies to P06's rewritten javadoc. Javadoc-only production edits can be skimmed:
+`CassandraAuthorizer`, `DatabaseDescriptor`, `InternodeCompatibilityMode`, `DseCompatRefusals`, `DsePeers` (except
+`presumedSnapshot`), `DseSystemKeyspaces`, `MigrationCoordinator`, the `DefaultSchemaUpdateHandler` log texts,
+`DseViewHiddenColumnCatalog` and `CassandraRelevantProperties` (the javadoc of `allow_ddl`).
 
 **Gating:** the upgrade counts as in progress while `DseUpgradeGuards.upgradeInProgress()` is true: in `DSE_6` mode, or
 while `pre40Peers()` is not empty. `pre40Peers()` lists any entry of `MessagingService.versions` whose value maps below
 `VERSION_40` through `DseCompat.messagingVersionFromGossip` (11 or less, or 256 and up). The schema freeze, the status
-line and the `PrepareMessage` refusal apply only in `DSE_6`. Always-on changes for a cluster that never had DSE:
+line and the `PrepareMessage` refusal apply only in `DSE_6`, and so does the removal of a lost node: without the mode
+`removenode`, its force and `assassinate` are refused while the upgrade is in progress, whatever the node removed.
+Always-on changes for a cluster that never had DSE:
 * `refuseJoinWithDsePeersInGossip` runs in every mode, in `prepareForReplacement` and in `checkForEndpointCollision`
   (when bootstrap is not complete). It refuses on any shadow-round `NET_VERSION` that maps below 4.0.
-* Each guarded operation calls `upgradeInProgress()`. Without the mode that reads a snapshot of the version map, only
-  when `MessagingService.isInstantiated()`. The guarded operations are decommission, move, rebuild, repair,
-  removenode (also forced), assassinate, `resumeBootstrap`, `joinRing` without a completed bootstrap, upgradesstables,
-  recompress_sstables, both `loadNewSSTables`, `SSTableImporter.importNewSSTables`, resetlocalschema and
-  `StorageProxy.setPaxosVariant`.
+* Each guarded operation calls `upgradeInProgress()`. Without the mode that reads a snapshot of the version map,
+  except in a tool or a client (`DatabaseDescriptor.isClientOrToolInitialized()`), where `pre40Peers()` is empty in
+  every mode; in a daemon-initialised process the read creates the messaging service if it does not exist yet. The
+  guarded operations are decommission, move, rebuild, repair, removenode (also forced), assassinate, `resumeBootstrap`,
+  `joinRing` without a completed bootstrap, upgradesstables, recompress_sstables, both `loadNewSSTables`,
+  `SSTableImporter.importNewSSTables`, an incoming bulk load, resetlocalschema and `StorageProxy.setPaxosVariant`.
+* `StreamDeserializingTask.run`: when a channel without a session receives a `StreamInitMessage` of `BULK_LOAD` (the
+  operation of `sstableloader`), `refusedBulkLoad` calls `upgradeInProgress()`; refused, the node logs a WARN, sends
+  `SESSION_FAILED`, creates no session and closes the channel. Inert while the test is false.
 * `prepareToJoin` checks `upgradeInProgress()` before `MessagingService.listen()`.
-* New startup check `checkLostNodeSilence`, a no-op unless the new property is set.
-* `StorageService.DEFAULT_RING_DELAY_MILLIS` constant.
-* `MessagingService.instantiated` flag.
 * `DsePeersRecord.persistAtDrain()` in `drain`, a no-op without the mode.
 * `AlterSchemaStatement.execute` evaluates `schemaChangesFrozen()` on every DDL.
 
@@ -198,10 +206,14 @@ line and the `PrepareMessage` refusal apply only in `DSE_6`. Always-on changes f
   * Paths that change the schema without `AlterSchemaStatement` are not frozen (for example `CQLSSTableWriter`,
     `SchemaTransformations` users). Is that intended?
 * `src/java/org/apache/cassandra/service/DseUpgradeGuards.java` — `lostNodeKind`, `isLostNode`, `liveDsePeers`,
-  `refuseRemoveNodeWhileUpgrading`, `refuseAssassinateWhileUpgrading`, `refuseForcedRemovalWhileUpgrading`. "Lost"
-  means not alive and `nanoTime() - state.getUpdateTimestamp()` at or above `lostNodeSilenceNanos()`. Question: does
-  `getUpdateTimestamp` advance only on real news, or also on local gossip bookkeeping (for example a restart of the
-  observing node recreating the state), which would make the silence restart unexpectedly?
+  `refuseRemoveNodeWhileUpgrading`, `refuseAssassinateWhileUpgrading`, `refuseForcedRemovalWhileUpgrading`,
+  `refuseRemovalWithoutTheMode`. "Lost" means not alive to this node and of a known kind: a pre-4.0 `NET_VERSION` in
+  gossip or a pre-4.0 recorded version (a DSE 6 node), or a `NET_VERSION` of 4.0 or later (a node of this software);
+  there is no time condition. What stands between an operator's mistake and the removal of a node that is only
+  restarting is the stock checks (`removenode` refuses a node alive to the coordinator; `assassinate` fails when the
+  generation or the heartbeat changes during the ring delay) and the WARN, which says the guard cannot tell a node lost
+  for good from one down for a while. Without the mode the three removals are refused while the upgrade is in
+  progress, before the lost-node test: such a node never completes an echo with a DSE 6 node.
 * `src/java/org/apache/cassandra/service/StorageService.java` — `removeNode` calls the guard before the existing
   `endpoint == null` check. `forceRemoveCompletion` checks `getTokenMetadata().getLeavingEndpoints()`. Confirm that the
   leaving set is exactly the nodes being removed by force.
@@ -210,6 +222,11 @@ line and the `PrepareMessage` refusal apply only in `DSE_6`. Always-on changes f
   called in `drain` right after the messaging shutdown, before the flushes. Check the ordering against
   `ScheduledExecutors.nonPeriodicTasks` shutdown, and that `persist()` (which swallows `IOException`/`FSError`) cannot
   block drain.
+* `src/java/org/apache/cassandra/streaming/StreamDeserializingTask.java` — `refusedBulkLoad`: the `SESSION_FAILED`
+  reply is sent and awaited (`awaitUninterruptibly`) on the deserializing thread, a send failure is logged at DEBUG,
+  and `run` returns, so its `finally` closes the channel. The refusal is counted under "bulk load" once per stream
+  session, so a load with several connections per host is counted and logged several times. The initiator sees the
+  session failed ("Stream failed"), not the reason, which is in the receiver's WARN.
 * `src/java/org/apache/cassandra/repair/messages/PrepareMessage.java` — `refuseDsePeer` runs in `serialize`,
   `deserialize` and `serializedSize`, gated by `DseCompat.enabled()` and `version < VERSION_40`. It throws
   `UnsupportedOperationException` from a serializer. What does the messaging layer do with that on the inbound side:
@@ -232,8 +249,6 @@ line and the `PrepareMessage` refusal apply only in `DSE_6`. Always-on changes f
 * `src/java/org/apache/cassandra/service/StorageService.java` — `drain`, after the messaging shutdown. History:
   7ca997ba351, 2020, CASSANDRA-16276 (drain tolerates a slow messaging shutdown). The new synchronous write sits between
   that block and the flushes.
-* `src/java/org/apache/cassandra/service/StorageService.java` — `getRingDelay`: `30 * 1000` becomes
-  `DEFAULT_RING_DELAY_MILLIS`. History: b8edee15fc0, 2022, STAR-790. No behaviour change.
 * `src/java/org/apache/cassandra/cql3/statements/schema/AlterSchemaStatement.java` — `execute`. History: 2b2c6decfaf,
   2021, CASSANDRA-17044. Invariant: the transformation passed to `Schema.instance.transform` is the statement itself.
 * `src/java/org/apache/cassandra/repair/messages/PrepareMessage.java` — `serializer`. History: f9ff8843774, 2019,
@@ -245,6 +260,9 @@ line and the `PrepareMessage` refusal apply only in `DSE_6`. Always-on changes f
   CASSANDRA-14417.
 * `src/java/org/apache/cassandra/db/SSTableImporter.java` — `importNewSSTables`. History: 0f79427758c, 2018,
   CASSANDRA-14442. This is the single entry for every import path (JMX `importNewSSTables` and refresh).
+* `src/java/org/apache/cassandra/streaming/StreamDeserializingTask.java` — `run`, the derivation of the session from
+  the first message of a channel. History: 6812fddb3e6, 2021, CASSANDRA-16927 (CEP-10 phase 1, the streaming
+  refactor). The refusal runs before `deriveSession`, so a refused bulk load leaves no session behind.
 * `src/java/org/apache/cassandra/gms/Gossiper.java` — `assassinateEndpoint`. History: bf0f80cbb67, 2011,
   CASSANDRA-3337. The guard runs outside the gossip stage, before `runInGossipStageBlocking`.
 * `src/java/org/apache/cassandra/service/StorageService.java` — `decommission`, `move`, `rebuild`, `repair`,
@@ -257,12 +275,22 @@ line and the `PrepareMessage` refusal apply only in `DSE_6`. Always-on changes f
 
 **Failure and rollback risks**
 * Always-on false positive: on a NONE cluster, any peer recorded with a pre-4.0 or 256+ version turns on every guard
-  and refuses bootstrap in the shadow round. It stays that way until the peer leaves gossip. The only way out without
-  removing the peer is `allow_unsafe_join`, which skips only the shadow-round check.
-* Lost-node removal is a heuristic. The default silence is the largest of 30 min, `max_hint_window` and 2x ring delay.
-  The WARN says the operator must confirm that the node is gone. With a short configured silence (floor: 60 s or 2x
-  ring delay), a slowly restarting DSE node could be assassinated. After a rollback to DSE, the node is back in DSE's
-  ring (caveat text).
+  and refuses bootstrap in the shadow round. It stays that way until the peer leaves gossip, and every node without
+  the mode now refuses `removenode`, its force and `assassinate` of it, so no other node can remove it.
+  `allow_unsafe_join` skips only the shadow-round check.
+* Lost-node removal rests on the operator: in `DSE_6`, any node of a known kind that is down to the coordinator can
+  be assassinated or removed by force, and removed with `removenode` once every DSE 6 node in the cluster is lost too
+  (none alive, none known only from the record or presumed), as `removenode` relies on the operator in any cluster.
+  The WARN says to make sure first that the node will not come back. After a rollback to DSE, the node is back in
+  DSE's ring (caveat text). A node without the mode refuses the three removals while the upgrade is in progress; the
+  removal runs from a node in `DSE_6`. A node that saw the lost DSE 6 node in the mode keeps it on its record of DSE 6
+  peers and refuses to start with `NONE` until it is removed (or with `ignore_dse_peers`); only then can a node
+  without the mode replace it (`-Dcassandra.replace_address`), since `refuseJoinWithDsePeersInGossip` does not count
+  the replaced node.
+* Bulk load: a `BULK_LOAD` stream into a node fails while the upgrade is in progress there (in `DSE_6`, or without the
+  mode while a DSE 6 peer is recorded); the initiator of the plan sees a failed session ("Stream failed", in-JVM
+  `StreamPlan` only), what `sstableloader` prints is not established, and the reason is only in the WARN of the
+  receiving node.
 * `removenode` of a lost node while a DSE node "comes back" during streaming: the javadoc accepts ranges without data
   until a full repair after the upgrade. Data stays under-replicated meanwhile.
 * Drain: `persistAtDrain` may add up to 10 s plus a synced write to every drain in `DSE_6` when the record changed.
@@ -290,17 +318,28 @@ line and the `PrepareMessage` refusal apply only in `DSE_6`. Always-on changes f
   * `DseViewHiddenColumnCatalogTest`, `DseViewHiddenColumnsTest`, `DseViewUpdatesFixtureTest`: switch the mode to `NONE`
     around `importNewSSTables` (now refused in `DSE_6`) and restore it. The assertions are unchanged, but the import
     under test no longer runs in the mode.
-  * `Dse6StartupChecksTest` and `DsePeersRecordTest`: additions only.
+  * `DsePeersRecordTest`: additions only. `Dse6StartupChecksTest` is no longer touched (its tests of the silence went
+    with the silence).
   * No upstream test file is modified.
 * New tests:
-  * `Dse6UpgradeGuardsTest`: unit, no mocks; sets versions and gossip states directly.
+  * `Dse6UpgradeGuardsTest`: unit, no mocks; sets versions and gossip states directly. It covers the bulk-load refusal
+    in both modes and the three removals refused without the mode, for a DSE 6 node and a node of this software.
+  * `StreamDeserializingTaskBulkLoadTest`: unit; feeds a serialized `StreamInitMessage` of `BULK_LOAD` to the real
+    task on an embedded channel and asserts the WARN, a one-byte `SESSION_FAILED` reply, no receiving stream, the
+    closed channel and the counter; a repair stream and a bulk load with `NONE` and no DSE peer pass.
   * `Dse6SchemaFreezeTest`: CQLTester, client and internal paths.
   * `DsePeersRecordDrainTest`: per the commit message, it fails without the drain call.
-  * `DseUpgradeGuardsWithoutMessagingTest`.
-  * In-JVM `Dse6GuardsTest`: real nodes of this software restarted in `DSE_6`.
+  * `DseUpgradeGuardsWithoutMessagingTest`: runs as a tool (`toolInitialization`); the guards see no peer in either
+    mode and do not register the messaging MBean.
+  * In-JVM `Dse6GuardsTest`: real nodes of this software restarted in `DSE_6`. Its bulk-load step is a `StreamPlan`
+    of `BULK_LOAD` that node 2 opens with node 1, not the `sstableloader` tool (it requests ranges: the refusal keys
+    on the operation in `StreamInitMessage`, not on the direction of the data).
   * `Dse6LostDseNodeTest` and `Dse6LostNodeOfThisSoftwareTest`: in-JVM, but the lost node is a gossip state injected
-    on node 1, and the silence is lowered to one second after startup, below the floor the startup check enforces.
-    Failure detection and real heartbeat relay are not exercised.
+    on node 1 and marked down by hand (`markDead`). The removals run in `DSE_6`; without the mode,
+    `aNodeWithoutTheModeReplacesALostDseNode` asserts the refusal of `removenode` and `assassinate`
+    (`removenode force` in the unit test only) and replaces the lost DSE 6 node with a node without the mode. Its
+    node 1 never ran in `DSE_6` (no record of DSE 6 peers, no marker), so the refused start with `NONE` of a node that
+    recorded the lost node is not exercised. Failure detection and real heartbeat relay are not exercised.
   * `Dse6ResourceIndexFillTest.indexIsCreatedAndFilledAtTheFirstStartWithoutTheMode`: in-JVM, three nodes of this
     software only, with `storage_compatibility_mode: HCD_1`. Their first start stands for DSE: `AuthKeyspace.metadata()`
     is intercepted (ByteBuddy) to create DSE 6.9.26's `system_auth` tables and columns (`role_permissions` with
@@ -315,6 +354,7 @@ line and the `PrepareMessage` refusal apply only in `DSE_6`. Always-on changes f
   * nodetool's handling of the `IOException` from upgradesstables.
   * `startStatusLog` scheduling in a running node.
   * Freeze bypass through non-`AlterSchemaStatement` schema paths.
+  * The `sstableloader` tool itself, and the bulk-load refusal on an in-JVM node without the mode (unit test only).
 
 **Suggested reviewer questions**
 * Does any deployment of this fork start nodes with `ds.current_messaging_version` at 10 or 11? That is the only way
@@ -322,8 +362,12 @@ line and the `PrepareMessage` refusal apply only in `DSE_6`. Always-on changes f
   unit test `Dse6UpgradeGuardsTest.upgradeIsInProgressWithTheModeOrADsePeer` asserts 110 as inert without the mode, and
   12 only through `pre40Peers()` in the mode; adding 13, 100, 101, 102, 168 and 255, and 11 and 256 as the first counted
   values, would pin the threshold.
-* Does `EndpointState.getUpdateTimestamp` reliably measure "nothing heard" for a node this node cannot reach but others
-  can? What happens to the silence after the observing node restarts?
+* When a DSE 6 node is lost after the other nodes recorded it, each of them refuses to start with `NONE` until it is
+  removed from a node in `DSE_6`, since a node without the mode refuses the removals. Is that order (remove first,
+  then drop the mode) stated in the operator documents, and is `ignore_dse_peers` followed by a replacement an
+  acceptable alternative?
+* `sstableloader` gets only a failed stream: should the refusal reach the tool's output, given that the operator
+  running it may not read the receiving node's log?
 * Should `FrozenSchemaStatement` be rejected up front for statements whose `apply` has side effects (guardrail
   warnings, UDF compilation), instead of applying in full and then refusing?
 * Throwing `UnsupportedOperationException` from `PrepareMessage.serializer.deserialize`: what does inbound messaging do
