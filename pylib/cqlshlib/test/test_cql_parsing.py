@@ -739,6 +739,14 @@ class TestCqlParsing(TestCase):
         self.assertIn('IN', complete('SELECT * FROM ks.tab WHERE addr.city NOT '))
         self.assertIn('ALLOW', complete("SELECT * FROM ks.tab WHERE t.field1 IN ('a', 'b') "))
         self.assertIn('ALLOW', complete("SELECT * FROM ks.tab WHERE addr.city = 'x' AND addr.zip NOT IN (1, 2) "))
+        self.assertIn(':', complete('SELECT * FROM ks.tab WHERE addr.city '))
+        self.assertIn('ALLOW', complete("SELECT * FROM ks.tab WHERE addr.city : 'x' "))
+        # the targets of the indexes on fields
+        self.assertEqual({'city', 'zip', '"Mixed"'}, fields(complete('CREATE INDEX ON ks.tab (addr.')))
+        self.assertEqual({'field1', 'field2'}, fields(complete('CREATE INDEX idx ON ks.tab (t.')))
+        self.assertEqual(set(), fields(complete('CREATE INDEX ON ks.tab (n.')))
+        self.assertTrue({')', '.'} <= complete('CREATE INDEX ON ks.tab (addr.city '))
+        self.assertIn('USING', complete('CREATE INDEX ON ks.tab (addr.city) '))
         # UPDATE and DELETE don't accept field restrictions: their relations are unchanged
         self.assertEqual({'=', '<=', '>=', '>', '<', 'CONTAINS', 'IN', '['}, complete('UPDATE ks.tab SET n = 1 WHERE id '))
         self.assertEqual({'=', '<=', '>=', '>', '<', 'CONTAINS', 'IN', '['}, complete('DELETE FROM ks.tab WHERE id '))
