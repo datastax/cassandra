@@ -755,7 +755,7 @@ syntax_rules += r'''
 <selectWhereClause> ::= <selectRelation> ( "AND" <selectRelation> )*
                       ;
 <selectRelation> ::= <relation>
-                   | [rel_lhs]=<cident> <relFieldPath> ( "=" | "<" | ">" | "<=" | ">=" | "!=" | "LIKE" | "CONTAINS" | "NOT" "CONTAINS" ) <term>
+                   | [rel_lhs]=<cident> <relFieldPath> ( "=" | "<" | ">" | "<=" | ">=" | "!=" | ":" | "LIKE" | "CONTAINS" | "NOT" "CONTAINS" ) <term>
                    | [rel_lhs]=<cident> <relFieldPath> "IS" "NOT" "NULL"
                    | [rel_lhs]=<cident> <relFieldPath> "NOT"? "IN" "(" <term> ( "," <term> )* ")"
                    ;
@@ -1399,13 +1399,16 @@ syntax_rules += r'''
 
 <createIndexStatement> ::= "CREATE" "CUSTOM"? "INDEX" ("IF" "NOT" "EXISTS")? indexname=<idxName>? "ON"
                                cf=<columnFamilyName> "(" (
-                                   col=<cident> |
+                                   col=<cident> <idxFieldPath>? |
                                    "keys(" col=<cident> ")" |
                                    "full(" col=<cident> ")"
                                ) ")"
                                ( "USING" <stringLiteral> ( "WITH" "OPTIONS" "=" <mapLiteral> )? )?
                          ;
 
+
+<idxFieldPath> ::= "." [idx_field]=<identifier> ( "." <identifier> )*
+                 ;
 
 <colList> ::= "(" <cident> ( "," <cident> )* ")"
           ;
@@ -1464,6 +1467,16 @@ def create_index_col_completer(ctxt, cass):
     idx_targets = [idx.index_options["target"] for idx in layout.indexes.values()]
     colnames = [cd.name for cd in list(layout.columns.values()) if cd.name not in idx_targets]
     return list(map(maybe_escape_name, colnames))
+
+
+@completer_for('idxFieldPath', 'idx_field')
+def create_index_field_completer(ctxt, cass):
+    """ The fields of the column, after "column." """
+    layout = get_table_meta(ctxt, cass)
+    column = dequote_name(ctxt.get_binding('col'))
+    if column not in layout.columns:
+        return []
+    return _field_names(ctxt, cass, layout.columns[column].cql_type)
 
 
 syntax_rules += r'''
