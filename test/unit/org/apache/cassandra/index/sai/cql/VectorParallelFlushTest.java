@@ -31,7 +31,7 @@ import io.github.jbellis.jvector.graph.disk.OnDiskParallelGraphIndexWriter;
 import io.github.jbellis.jvector.vector.VectorSimilarityFunction;
 import io.github.jbellis.jvector.vector.VectorizationProvider;
 import io.github.jbellis.jvector.vector.types.VectorTypeSupport;
-import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.Util;
 import org.apache.cassandra.db.Keyspace;
 import org.apache.cassandra.db.RegularAndStaticColumns;
 import org.apache.cassandra.db.Slices;
@@ -48,7 +48,6 @@ import org.apache.cassandra.index.sai.disk.vector.JVectorVersionUtil;
 import org.apache.cassandra.index.sai.disk.vector.VectorCompression;
 import org.apache.cassandra.io.sstable.SSTableReadsListener;
 
-import static org.apache.cassandra.config.CassandraRelevantProperties.SAI_VECTOR_FLUSH_ENCODE_AND_WRITE_GRAPH_IN_PARALLEL_NUM_THREADS;
 import static org.apache.cassandra.config.CassandraRelevantProperties.SAI_VECTOR_FLUSH_ENCODE_AND_WRITE_GRAPH_IN_PARALLEL_USE_DIRECT_BUFFERS;
 import static org.apache.cassandra.index.sai.disk.vector.CassandraOnHeapGraph.MIN_PQ_ROWS;
 import static org.junit.Assert.assertEquals;
@@ -71,7 +70,6 @@ public class VectorParallelFlushTest extends VectorTester.Versioned
     private static final int DIMENSION = 16;
     private static final int ROWS = MIN_PQ_ROWS + 500; // enough for the flush to train PQ
     private static final int ROWS_WITH_HOLES = 2 * MIN_PQ_ROWS; // still enough distinct vectors to train PQ
-    private static final int FLUSH_SPECIFIC_THREADS = 2;
     // compaction's settings are not set in tests: 0 threads (all available processors) and heap buffers
     private static final int COMPACTION_THREADS = 0;
 
@@ -141,8 +139,11 @@ public class VectorParallelFlushTest extends VectorTester.Versioned
                 flush();
             }
             CassandraOnHeapGraph.lastGraphWriterClass = null;
+            long poolTasks = CassandraOnHeapGraph.parallelFlushWriterPool().getCompletedTaskCount();
             compact();
             assertWriter(parallel, COMPACTION_THREADS, false);
+            // a compaction never runs on the shared flush pool
+            assertEquals(poolTasks, CassandraOnHeapGraph.parallelFlushWriterPool().getCompletedTaskCount());
 
             validateSegment(indexName, JVectorVersionUtil.shouldWriteNVQ(DIMENSION, version), parallel, false);
             validateRecall(vectors, parallel);
@@ -150,17 +151,15 @@ public class VectorParallelFlushTest extends VectorTester.Versioned
     }
 
     /**
-     * The "with holes" flush case also covers the flush-specific writer settings (2 threads for each flush, direct
-     * buffers); the others use the defaults.
+     * The "with holes" flush case also covers the flush-specific buffer setting (direct buffers); the others use the
+     * default.
      */
     private static WithProperties flushWriterSettings(boolean flushSpecific)
     {
         WithProperties properties = new WithProperties();
         return flushSpecific
-               ? properties.set(SAI_VECTOR_FLUSH_ENCODE_AND_WRITE_GRAPH_IN_PARALLEL_NUM_THREADS, FLUSH_SPECIFIC_THREADS * concurrentFlushes())
-                           .set(SAI_VECTOR_FLUSH_ENCODE_AND_WRITE_GRAPH_IN_PARALLEL_USE_DIRECT_BUFFERS, true)
-               : properties.clear(SAI_VECTOR_FLUSH_ENCODE_AND_WRITE_GRAPH_IN_PARALLEL_NUM_THREADS)
-                           .clear(SAI_VECTOR_FLUSH_ENCODE_AND_WRITE_GRAPH_IN_PARALLEL_USE_DIRECT_BUFFERS);
+               ? properties.set(SAI_VECTOR_FLUSH_ENCODE_AND_WRITE_GRAPH_IN_PARALLEL_USE_DIRECT_BUFFERS, true)
+               : properties.clear(SAI_VECTOR_FLUSH_ENCODE_AND_WRITE_GRAPH_IN_PARALLEL_USE_DIRECT_BUFFERS);
     }
 
     private void testFlush(boolean withHoles)
@@ -176,11 +175,16 @@ public class VectorParallelFlushTest extends VectorTester.Versioned
                 disableCompaction();
                 List<float[]> vectors = withHoles ? insertRowsWithHoles() : insertRows();
                 CassandraOnHeapGraph.lastGraphWriterClass = null;
+                long poolTasks = CassandraOnHeapGraph.parallelFlushWriterPool().getCompletedTaskCount();
                 flush();
-                if (withHoles)
-                    assertWriter(parallel, FLUSH_SPECIFIC_THREADS, true);
+                // the flush threads are the shared pool's, fixed when it is first used, so only the buffer type is checked
+                assertWriter(parallel, null, withHoles);
+
+                // only the parallel writer runs on the shared flush pool; a pool counts a task shortly after it ends
+                if (parallel)
+                    Util.spinAssertEquals(true, () -> CassandraOnHeapGraph.parallelFlushWriterPool().getCompletedTaskCount() > poolTasks, 10);
                 else
-                    assertWriter(parallel, null, false);
+                    assertEquals(poolTasks, CassandraOnHeapGraph.parallelFlushWriterPool().getCompletedTaskCount());
 
                 // the memtable's index is built for searching, which never writes NVQ
                 validateSegment(indexName, false, parallel, withHoles);
@@ -203,8 +207,12 @@ public class VectorParallelFlushTest extends VectorTester.Versioned
             List<float[]> vectors = withHoles ? insertRowsWithHoles() : insertRows();
             flush();
             CassandraOnHeapGraph.lastGraphWriterClass = null;
+            long poolTasks = CassandraOnHeapGraph.parallelFlushWriterPool().getCompletedTaskCount();
             String indexName = createVectorIndex("%s", "v", Map.of(), enableHierarchy);
             assertWriter(parallel, COMPACTION_THREADS, false);
+
+            // a graph built from sstables never runs on the shared flush pool
+            assertEquals(poolTasks, CassandraOnHeapGraph.parallelFlushWriterPool().getCompletedTaskCount());
 
             validateSegment(indexName, JVectorVersionUtil.shouldWriteNVQ(DIMENSION, version), parallel, withHoles);
             validateRecall(vectors, parallel);
@@ -223,12 +231,6 @@ public class VectorParallelFlushTest extends VectorTester.Versioned
         if (threads != null)
             assertEquals(threads.intValue(), CassandraOnHeapGraph.lastParallelWriterThreads);
         assertEquals(directBuffers, CassandraOnHeapGraph.lastParallelWriterDirectBuffers);
-    }
-
-    /** The number of memtable flushes that can run at once, which share the flush thread total. */
-    private static int concurrentFlushes()
-    {
-        return DatabaseDescriptor.getFlushWriters() * DatabaseDescriptor.getNonLocalSystemKeyspacesDataFileLocations().length;
     }
 
     private List<float[]> insertRows()
