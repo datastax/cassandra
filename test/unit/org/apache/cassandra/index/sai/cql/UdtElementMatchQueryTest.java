@@ -32,7 +32,6 @@ import org.apache.cassandra.cql3.ElementMatchRelation;
 import org.apache.cassandra.cql3.QueryOptions;
 import org.apache.cassandra.cql3.QueryProcessor;
 import org.apache.cassandra.cql3.UntypedResultSet;
-import org.apache.cassandra.cql3.restrictions.ElementMatchRestriction;
 import org.apache.cassandra.cql3.restrictions.StatementRestrictions;
 import org.apache.cassandra.cql3.statements.SelectStatement;
 import org.apache.cassandra.db.ReadCommand;
@@ -41,13 +40,12 @@ import org.apache.cassandra.db.guardrails.Guardrails;
 import org.apache.cassandra.db.marshal.Int32Type;
 import org.apache.cassandra.db.marshal.ListType;
 import org.apache.cassandra.db.marshal.UTF8Type;
+import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.exceptions.RequestFailureException;
 import org.apache.cassandra.index.sai.QueryContext;
 import org.apache.cassandra.index.sai.SAITester;
 import org.apache.cassandra.index.sai.StorageAttachedIndexGroup;
-import org.apache.cassandra.index.sai.analyzer.AnalyzerEqOperatorSupport;
 import org.apache.cassandra.index.sai.disk.v1.V1OnDiskFormat;
-import org.apache.cassandra.index.sai.metrics.TableQueryMetrics;
 import org.apache.cassandra.index.sai.plan.QueryController;
 import org.apache.cassandra.service.ClientState;
 import org.apache.cassandra.transport.messages.ResultMessage;
@@ -66,8 +64,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * satisfying it (the candidates), then the candidate rows are filtered element by element. Every query on the indexed
  * table is also run with {@code ALLOW FILTERING} on a twin table without any index, which must give the same rows.
  * The tests are run on frozen and on non-frozen collections, with the data in the memtables, after a flush and after
- * a compaction. The DSE Search reference results ({@code docs/sai-udt/dse-runtime.md}, {@code solr_query} with the
- * tuple parser) are given next to the CQL queries.
+ * a compaction. The DSE Search reference results ({@code solr_query} with the tuple parser) are given next to the
+ * CQL queries.
  */
 @RunWith(Parameterized.class)
 public class UdtElementMatchQueryTest extends SAITester
@@ -438,6 +436,36 @@ public class UdtElementMatchQueryTest extends SAITester
      * The groups on collections inside UDTs and tuples ({@code direc.names}), inside the elements of other
      * collections ({@code dirs.names}), and the conditions on the collections inside the elements.
      */
+    /**
+     * A collection of collections of UDTs: a path crosses both levels ("some element of some inner list"), but a
+     * group needs a collection whose elements are UDTs or tuples.
+     */
+    @Test
+    public void testCollectionOfCollections() throws Throwable
+    {
+        String address = createType("CREATE TYPE %s (city text, zip int)");
+        String inner = "frozen<list<frozen<" + address + ">>>";
+        createTables("CREATE TABLE %s (id int PRIMARY KEY, ll " + collection(Kind.LIST, inner) + ')');
+        index("ll.city");
+        index("ll.zip");
+
+        write("INSERT INTO %s (id, ll) VALUES (1, [[{city: 'Rome', zip: 100}], [{city: 'Milan', zip: 200}]])");
+        write("INSERT INTO %s (id, ll) VALUES (2, [[{city: 'Turin', zip: 100}, {city: 'Milan', zip: 300}]])");
+        write("INSERT INTO %s (id, ll) VALUES (3, [[]])");
+        write("INSERT INTO %s (id) VALUES (4)");
+
+        inAllStates(() -> {
+            assertIds("ll.city = 'Rome'", 1);
+            assertIds("ll.city = 'Milan'", 1, 2);
+            assertIds("ll.city != 'Rome'", 2, 3, 4);
+            assertIds("ll.city IN ('Rome', 'Turin') AND ll.zip = 300", 2);
+            assertIds("ll.zip = 100 AND ll.zip = 200", 1);
+        });
+
+        assertInvalidMessage("CONTAINS ELEMENT requires a collection of user-defined types or tuples, but ll is of type ",
+                             "SELECT id FROM %s WHERE ll CONTAINS ELEMENT (city = 'Rome' AND zip = 100)");
+    }
+
     @Test
     public void testNestedCollections() throws Throwable
     {
@@ -538,11 +566,9 @@ public class UdtElementMatchQueryTest extends SAITester
     }
 
     /**
-     * The conditions of a group are analyzed by the indexes on their fields as outside groups: the equalities and the
-     * {@code :} are normalized by a case-insensitive index, which doesn't serve LIKE, while the ranges and the
-     * exclusions, which it doesn't serve either, compare the raw values (also with ALLOW FILTERING on the indexed table), as without any index,
-     * and so does the {@code !=} of a NOT CONTAINS ELEMENT with a single equality, except on a field with an analyzed
-     * index, where the group is filtered with the analyzed {@code =} (on zip it is the raw {@code !=}).
+     * A case-insensitive index on a field of the elements serves the {@code :} of the conditions of a group, and only
+     * it: the equalities, the ranges and the exclusions compare the values of the field, with and without indexes. So
+     * a NOT CONTAINS ELEMENT with a single equality is the {@code !=} on its field whatever the indexes.
      */
     @Test
     public void testAnalyzedConditions() throws Throwable
@@ -554,80 +580,42 @@ public class UdtElementMatchQueryTest extends SAITester
         write("INSERT INTO %s (id, addrs) VALUES (2, [{city: 'ROME', zip: 200}])");
         write("INSERT INTO %s (id, addrs) VALUES (3, [{city: 'Paris', zip: 100}])");
 
+        // the != on addrs.city, which the index with an analyzer doesn't serve
+        assertInvalidThrow(InvalidRequestException.class, "SELECT id FROM %s WHERE addrs NOT CONTAINS ELEMENT (city = 'ROME')");
+
         inAllStates(() -> {
             // normalized
-            assertIndexedIds("addrs CONTAINS ELEMENT (city = 'rome' AND zip = 100)", 1);
-            assertIndexedIds("addrs CONTAINS ELEMENT (city = 'rome' AND zip = 200)", 2);
+            assertIndexedIds("addrs CONTAINS ELEMENT (city : 'rome' AND zip = 100)", 1);
+            assertIndexedIds("addrs CONTAINS ELEMENT (city : 'rome' AND zip = 200)", 2);
             assertIndexedIds("addrs CONTAINS ELEMENT (city : 'MILAN' AND zip = 200)", 1);
+            assertIndexedIds("addrs CONTAINS ELEMENT (city : 'rome')", 1, 2);
+            assertIndexedIds("addrs CONTAINS ELEMENT (city : 'rome' OR zip = 100)", 1, 2, 3);
+            assertIndexedIds("addrs NOT CONTAINS ELEMENT (city : 'rome' AND zip = 100) ALLOW FILTERING", 2, 3);
+            assertIndexedIds("addrs NOT CONTAINS ELEMENT (city : 'rome') ALLOW FILTERING", 3);
             assertInvalidMessage(String.format(StatementRestrictions.RESTRICTION_REQUIRES_INDEX_MESSAGE, "LIKE", "addrs.city LIKE 'ro%'"),
                                  "SELECT id FROM %s WHERE addrs CONTAINS ELEMENT (city LIKE 'ro%%' AND zip = 100)");
-            assertIndexedIds("addrs CONTAINS ELEMENT (city = 'rome' AND zip = 100) ALLOW FILTERING", 1);
-            assertIndexedIds("addrs NOT CONTAINS ELEMENT (city = 'rome' AND zip = 100) ALLOW FILTERING", 2, 3);
-            // raw values, as on the twin table
+            // the values of the field, as on the twin table
+            assertIds("addrs CONTAINS ELEMENT (city = 'rome' AND zip = 100)");
+            assertIds("addrs CONTAINS ELEMENT (city = 'Rome' AND zip = 100)", 1);
+            assertIds("addrs CONTAINS ELEMENT (city = 'ROME') ALLOW FILTERING", 2);
             assertIds("addrs CONTAINS ELEMENT (city >= 'p' AND city < 's' AND zip = 200)");
             assertIds("addrs CONTAINS ELEMENT (city >= 'P' AND city < 'S' AND zip = 200)", 2);
             assertIds("addrs CONTAINS ELEMENT (zip = 100 AND city != 'ROME')", 1, 3);
             assertIds("addrs CONTAINS ELEMENT (zip = 100 AND city != 'Rome')", 3);
             assertIds("addrs CONTAINS ELEMENT (zip = 200 AND city NOT IN ('rome', 'x'))", 1, 2);
             assertIds("addrs CONTAINS ELEMENT (zip = 200 AND city NOT IN ('ROME', 'x'))", 1);
-            assertIds("addrs CONTAINS ELEMENT (zip = 100 AND city != 'ROME') ALLOW FILTERING", 1, 3);
-            // a NOT CONTAINS ELEMENT with a single equality isn't reduced to the raw != when the index analyzes the =:
-            // it's filtered (ALLOW FILTERING), as the complement of the analyzed CONTAINS ELEMENT
-            assertIndexedIds("addrs CONTAINS ELEMENT (city = 'ROME')", 1, 2);
-            assertInvalidMessage(String.format(StatementRestrictions.NOT_CONTAINS_ELEMENT_REQUIRES_ALLOW_FILTERING_MESSAGE,
-                                               "addrs NOT CONTAINS ELEMENT (city = 'ROME')"),
-                                 "SELECT id FROM %s WHERE addrs NOT CONTAINS ELEMENT (city = 'ROME')");
-            assertIndexedIds("addrs NOT CONTAINS ELEMENT (city = 'ROME') ALLOW FILTERING", 3);
-            assertIndexedIds("addrs NOT CONTAINS ELEMENT (city = 'rome') ALLOW FILTERING", 3);
-            // intended: without index the = of the group compares the raw values, so the twin table also returns the
-            // row whose element is 'Rome' (the indexed table filters with the analyzed =, as CONTAINS ELEMENT does)
-            assertFilteredIds("addrs NOT CONTAINS ELEMENT (city = 'ROME')", new Object[0], 1, 3);
-            // the same with a bind marker
-            assertInvalidMessage(String.format(StatementRestrictions.NOT_CONTAINS_ELEMENT_REQUIRES_ALLOW_FILTERING_MESSAGE,
-                                               "addrs NOT CONTAINS ELEMENT (city = ?)"),
-                                 "SELECT id FROM %s WHERE addrs NOT CONTAINS ELEMENT (city = ?)", "ROME");
-            assertIndexedIdsBound("addrs NOT CONTAINS ELEMENT (city = ?) ALLOW FILTERING", new Object[]{ "ROME" }, 3);
-            // the zip index has no analyzer: the reduction to the != holds, served by the index
+            assertIds("addrs NOT CONTAINS ELEMENT (city = 'ROME') ALLOW FILTERING", 1, 3);
+            assertIds("addrs NOT CONTAINS ELEMENT (city = 'rome') ALLOW FILTERING", 1, 2, 3);
+            assertIdsBound("addrs NOT CONTAINS ELEMENT (city = ?) ALLOW FILTERING", new Object[]{ "ROME" }, 1, 3);
+            // the != on the zip, served by its index
             assertIds("addrs NOT CONTAINS ELEMENT (zip = 200)", 3);
             assertIds("addrs.zip != 200", 3);
-            // the raw values without index
-            assertFilteredIds("addrs CONTAINS ELEMENT (city = 'rome' AND zip = 100)", new Object[0]);
         });
     }
 
     /**
-     * With {@code equals_behaviour_when_analyzed: 'unsupported'} the analyzed index doesn't serve the {@code =}, which
-     * compares the raw values: a NOT CONTAINS ELEMENT with a single equality is reduced to the {@code !=} on its field,
-     * which the analyzed index doesn't serve either, so it needs ALLOW FILTERING and gives the raw results.
-     */
-    @Test
-    public void testAnalyzedConditionsWithUnsupportedEquals() throws Throwable
-    {
-        createTables("CREATE TABLE %s (id int PRIMARY KEY, addrs " + collection(Kind.LIST, "frozen<" + address + '>') + ')');
-        index("addrs.city", " WITH OPTIONS = {'case_sensitive': 'false', 'equals_behaviour_when_analyzed': 'unsupported'}");
-        write("INSERT INTO %s (id, addrs) VALUES (1, [{city: 'Rome', zip: 100}, {city: 'Milan', zip: 200}])");
-        write("INSERT INTO %s (id, addrs) VALUES (2, [{city: 'ROME', zip: 200}])");
-        write("INSERT INTO %s (id, addrs) VALUES (3, [{city: 'Paris', zip: 100}])");
-
-        // the message names the group, which is reduced to the != on addrs.city
-        assertInvalidMessage(String.format(StatementRestrictions.FIELD_REQUIRES_ALLOW_FILTERING_MESSAGE, "addrs NOT CONTAINS ELEMENT (city = 'ROME')"),
-                             "SELECT id FROM %s WHERE addrs NOT CONTAINS ELEMENT (city = 'ROME')");
-        assertInvalidMessage(String.format(StatementRestrictions.FIELD_REQUIRES_ALLOW_FILTERING_MESSAGE, "addrs CONTAINS ELEMENT (city = 'ROME')"),
-                             "SELECT id FROM %s WHERE addrs CONTAINS ELEMENT (city = 'ROME')");
-
-        inAllStates(() -> {
-            // the raw values, as on the twin table
-            assertIds("addrs NOT CONTAINS ELEMENT (city = 'ROME') ALLOW FILTERING", 1, 3);
-            assertIds("addrs CONTAINS ELEMENT (city = 'ROME') ALLOW FILTERING", 2);
-            // ':' is served by the analyzed index
-            assertIndexedIds("addrs CONTAINS ELEMENT (city : 'rome')", 1, 2);
-        });
-    }
-
-    /**
-     * An analyzed and a raw index on the same field: without hints the {@code =} of a group is ambiguous, as on a
-     * column; the index hints select the index, and with it whether a NOT CONTAINS ELEMENT with a single equality is
-     * reduced to the {@code !=} on its field (the raw index, served) or filtered (the analyzed index).
+     * An index with an analyzer and one without on the same field: the first serves the {@code :}, the second the
+     * other operators, and the equality is never ambiguous.
      */
     @Test
     public void testAnalyzedAndRawIndexes() throws Throwable
@@ -641,29 +629,18 @@ public class UdtElementMatchQueryTest extends SAITester
         write("INSERT INTO %s (id, addrs) VALUES (2, [{city: 'ROME', zip: 200}])");
         write("INSERT INTO %s (id, addrs) VALUES (3, [{city: 'Paris', zip: 100}])");
 
-        String ambiguous = String.format(AnalyzerEqOperatorSupport.EQ_AMBIGUOUS_ERROR, "addrs.city", analyzed, raw, analyzed);
-        assertInvalidMessage(ambiguous, "SELECT id FROM %s WHERE addrs NOT CONTAINS ELEMENT (city = 'ROME')");
-        assertInvalidMessage(ambiguous, "SELECT id FROM %s WHERE addrs CONTAINS ELEMENT (city = 'ROME')");
-        assertInvalidMessage(ambiguous, "SELECT id FROM %s WHERE addrs NOT CONTAINS ELEMENT (city = 'ROME') ALLOW FILTERING");
-
-        String withRaw = " WITH included_indexes = {" + raw + '}';
-        String withAnalyzed = " WITH included_indexes = {" + analyzed + '}';
         String withoutRaw = " WITH excluded_indexes = {" + raw + '}';
         inAllStates(() -> {
-            // the raw index: reduced to the != and served, the raw values
-            assertIndexedIds("addrs NOT CONTAINS ELEMENT (city = 'ROME')" + withRaw, 1, 3);
-            assertIndexedIds("addrs CONTAINS ELEMENT (city = 'ROME')" + withRaw, 2);
-            // the analyzed index: the = is analyzed, the group isn't reduced but filtered (so the analyzed index
-            // can't be an included index of the NOT CONTAINS ELEMENT, which no index serves)
-            assertIndexedIds("addrs CONTAINS ELEMENT (city = 'ROME')" + withAnalyzed, 1, 2);
-            assertIndexedIds("addrs CONTAINS ELEMENT (city = 'ROME')" + withoutRaw, 1, 2);
-            assertIndexedIds("addrs NOT CONTAINS ELEMENT (city = 'ROME') ALLOW FILTERING" + withoutRaw, 3);
+            assertIds("addrs CONTAINS ELEMENT (city = 'ROME')", 2);
+            assertIds("addrs NOT CONTAINS ELEMENT (city = 'ROME')", 1, 3);
+            assertIds("addrs CONTAINS ELEMENT (city = 'ROME' AND zip = 200)", 2);
+            assertIndexedIds("addrs CONTAINS ELEMENT (city : 'rome')", 1, 2);
+            assertIndexedIds("addrs CONTAINS ELEMENT (city : 'rome' AND city = 'Rome')", 1);
+            // without the raw index the equality is filtered, with the same rows
+            assertIndexedIds("addrs CONTAINS ELEMENT (city = 'ROME') ALLOW FILTERING" + withoutRaw, 2);
+            assertIndexedIds("addrs NOT CONTAINS ELEMENT (city = 'ROME') ALLOW FILTERING" + withoutRaw, 1, 3);
         });
-        assertInvalidMessage(String.format(StatementRestrictions.NOT_CONTAINS_ELEMENT_REQUIRES_ALLOW_FILTERING_MESSAGE,
-                                           "addrs NOT CONTAINS ELEMENT (city = 'ROME')"),
-                             "SELECT id FROM %s WHERE addrs NOT CONTAINS ELEMENT (city = 'ROME')" + withoutRaw);
-        assertInvalidMessage("It's not possible to use all the specified included indexes with this query",
-                             "SELECT id FROM %s WHERE addrs NOT CONTAINS ELEMENT (city = 'ROME') ALLOW FILTERING" + withAnalyzed);
+        assertInvalidThrow(InvalidRequestException.class, "SELECT id FROM %s WHERE addrs CONTAINS ELEMENT (city = 'ROME')" + withoutRaw);
     }
 
     /**
@@ -776,53 +753,6 @@ public class UdtElementMatchQueryTest extends SAITester
     }
 
     /**
-     * The index candidates of a group are the rows where each positive condition is satisfied by some element: the
-     * rows where no single element satisfies the group are read and rejected by the same-element filter, counted by
-     * a table query metric.
-     */
-    @Test
-    public void testFalsePositivesMetric() throws Throwable
-    {
-        createTables("CREATE TABLE %s (id int PRIMARY KEY, addrs " + collection(Kind.LIST, "frozen<" + address + '>') + ')');
-        index("addrs.city");
-        index("addrs.zip");
-        insertAddresses(Kind.LIST);
-        write("INSERT INTO %s (id, addrs) VALUES (6, [{city: 'Rome', zip: 300}, {city: 'Turin', zip: 100}])");
-        flushBoth();
-
-        StorageAttachedIndexGroup group = StorageAttachedIndexGroup.getIndexGroup(getCurrentColumnFamilyStore());
-        TableQueryMetrics.PerTable metrics = group.queryMetrics().perTableMetrics.get(TableQueryMetrics.QueryKind.ALL);
-
-        // candidates 1, 2 and 6 (Rome and 100 in some elements), only 2 has them in the same element
-        long before = metrics.totalElementFilterRejectedRows.getCount();
-        assertIds("addrs CONTAINS ELEMENT (city = 'Rome' AND zip = 100)", 2);
-        assertThat(metrics.totalElementFilterRejectedRows.getCount() - before).isEqualTo(2);
-
-        // no false positives
-        before = metrics.totalElementFilterRejectedRows.getCount();
-        assertIds("addrs CONTAINS ELEMENT (city = 'Rome')", 1, 2, 6);
-        assertThat(metrics.totalElementFilterRejectedRows.getCount() - before).isZero();
-
-        // the filtering without candidates (a NOT CONTAINS ELEMENT) isn't counted
-        before = metrics.totalElementFilterRejectedRows.getCount();
-        assertIds("addrs.city = 'Rome' AND addrs NOT CONTAINS ELEMENT (city = 'Rome' AND zip = 100) ALLOW FILTERING", 1, 6);
-        assertThat(metrics.totalElementFilterRejectedRows.getCount() - before).isZero();
-
-        // nor a group under an OR, whose candidates are not the source of the keys (here 1, 2, 5 and 6 are read)
-        before = metrics.totalElementFilterRejectedRows.getCount();
-        assertIds("addrs CONTAINS ELEMENT (city = 'Rome' AND zip = 100) OR addrs.zip = 300", 2, 5, 6);
-        assertThat(metrics.totalElementFilterRejectedRows.getCount() - before).isZero();
-
-        // but a group AND-ed with an OR is. The metric counts the rows the element filter evaluates and rejects, an
-        // approximation of the false positives of the candidates, as the planner may keep only some of the scans
-        // of an intersection: here every scan selects rows 1, 2 and 6, so whichever plan the rejected rows are 1
-        // and 6
-        before = metrics.totalElementFilterRejectedRows.getCount();
-        assertIds("addrs CONTAINS ELEMENT (city = 'Rome' AND zip = 100) AND (addrs.city = 'Rome' OR addrs.city = 'Nowhere')", 2);
-        assertThat(metrics.totalElementFilterRejectedRows.getCount() - before).isEqualTo(2);
-    }
-
-    /**
      * The SSTable indexes read for the candidates of a group count for the guardrail on the SSTable indexes per
      * query.
      */
@@ -880,29 +810,40 @@ public class UdtElementMatchQueryTest extends SAITester
     }
 
     /**
-     * A NOT IN with an empty list (literal or bound) adds no condition: a group left without conditions is refused,
-     * rather than satisfied by any element on the coordinator and refused by the replicas.
+     * A NOT IN with an empty list (literal or bound) restricts nothing, as outside the groups: also the elements
+     * without the field satisfy it, and a group left without conditions is satisfied by any element. A NOT IN with
+     * values is the AND of its exclusions, also under an OR.
      */
     @Test
-    public void testEmptyGroups() throws Throwable
+    public void testNotInInGroups() throws Throwable
     {
         createTables("CREATE TABLE %s (id int PRIMARY KEY, addrs " + collection(Kind.LIST, "frozen<" + address + '>') + ')');
         index("addrs.city");
         insertAddresses(Kind.LIST);
+        // an element without zip
+        write("INSERT INTO %s (id, addrs) VALUES (6, [{city: 'Rome'}])");
 
-        for (String group : new String[]{ "addrs CONTAINS ELEMENT (zip NOT IN ())", "addrs NOT CONTAINS ELEMENT (zip NOT IN ())" })
-        {
-            String message = String.format(ElementMatchRestriction.EMPTY_GROUP_MESSAGE, group);
-            assertInvalidMessage(message, "SELECT id FROM %s WHERE " + group + " ALLOW FILTERING");
-            assertInvalidMessage(message, "SELECT id FROM %s WHERE addrs.city = 'Rome' AND " + group + " ALLOW FILTERING");
-            String bound = group.replace("()", "?");
-            assertInvalidMessage(String.format(ElementMatchRestriction.EMPTY_GROUP_MESSAGE, bound),
-                                 "SELECT id FROM %s WHERE " + bound + " ALLOW FILTERING", list());
-        }
-        // with other conditions, the empty NOT IN restricts nothing
-        assertIds("addrs CONTAINS ELEMENT (city = 'Rome' AND zip NOT IN ())", 1, 2);
-        assertIdsBound("addrs CONTAINS ELEMENT (city = 'Rome' AND zip NOT IN ?)", new Object[]{ list() }, 1, 2);
+        // a group without conditions: the rows with an element
+        assertIds("addrs CONTAINS ELEMENT (zip NOT IN ()) ALLOW FILTERING", 1, 2, 5, 6);
+        assertIds("addrs NOT CONTAINS ELEMENT (zip NOT IN ()) ALLOW FILTERING", 3, 4);
+        assertIdsBound("addrs CONTAINS ELEMENT (zip NOT IN ?) ALLOW FILTERING", new Object[]{ list() }, 1, 2, 5, 6);
+        assertIdsBound("addrs NOT CONTAINS ELEMENT (zip NOT IN ?) ALLOW FILTERING", new Object[]{ list() }, 3, 4);
+        assertIds("addrs.city = 'Rome' AND addrs CONTAINS ELEMENT (zip NOT IN ()) ALLOW FILTERING", 1, 2, 6);
+        // an unset field satisfies no condition, but the empty NOT IN is no condition
+        assertIds("addrs CONTAINS ELEMENT (city = 'Rome' AND zip NOT IN ())", 1, 2, 6);
+        assertIds("addrs CONTAINS ELEMENT (city = 'Rome' AND zip NOT IN (999))", 1, 2);
+        assertIdsBound("addrs CONTAINS ELEMENT (city = 'Rome' AND zip NOT IN ?)", new Object[]{ list() }, 1, 2, 6);
         assertIdsBound("addrs CONTAINS ELEMENT (city = 'Rome' AND zip NOT IN ?)", new Object[]{ list(100) }, 1);
+        // under an OR: the AND of the exclusions, and always true when empty
+        assertIds("addrs CONTAINS ELEMENT (city NOT IN ('Rome', 'Milan') OR zip = 300) ALLOW FILTERING", 5);
+        assertIds("addrs CONTAINS ELEMENT (city NOT IN ('Rome', 'Turin') OR zip = 300) ALLOW FILTERING", 1, 5);
+        assertIds("addrs CONTAINS ELEMENT (city NOT IN ('Rome') OR zip = 200) ALLOW FILTERING", 1);
+        assertIds("addrs CONTAINS ELEMENT (city NOT IN ('Milan'))  ALLOW FILTERING", 1, 2, 6);
+        assertIds("addrs CONTAINS ELEMENT (city NOT IN () OR zip = 1) ALLOW FILTERING", 1, 2, 5, 6);
+        assertIdsBound("addrs CONTAINS ELEMENT (city NOT IN ? OR zip = 1) ALLOW FILTERING", new Object[]{ list() }, 1, 2, 5, 6);
+        assertIdsBound("addrs CONTAINS ELEMENT (city NOT IN ? OR zip = 300) ALLOW FILTERING", new Object[]{ list("Rome", "Milan") }, 5);
+        assertIds("addrs NOT CONTAINS ELEMENT (city NOT IN ('Rome', 'Milan') OR zip = 300) ALLOW FILTERING", 1, 2, 3, 4, 6);
+        // with other conditions, the empty NOT IN restricts nothing
     }
 
     /**
@@ -1031,7 +972,7 @@ public class UdtElementMatchQueryTest extends SAITester
 
         // the syntax
         // without conditions, it's a call to a function named element
-        assertInvalidMessage("Unknown function ELEMENT called (in a WHERE clause, CONTAINS ELEMENT needs at least one condition)",
+        assertInvalidMessage("Unknown function ELEMENT called",
                              "SELECT id FROM %s WHERE addrs CONTAINS ELEMENT () ALLOW FILTERING");
         assertInvalidSyntax("SELECT id FROM %s WHERE addrs CONTAINS ELEMENT city = 'a' ALLOW FILTERING");
         assertInvalidSyntax("SELECT id FROM %s WHERE addrs CONTAINS ELEMENT (city = 'a' AND) ALLOW FILTERING");

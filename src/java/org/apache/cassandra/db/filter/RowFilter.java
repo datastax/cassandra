@@ -1857,8 +1857,6 @@ public class RowFilter
                             throw new IOException("Invalid CONTAINS ELEMENT operator " + operator);
                         AbstractType<?> elementType = ElementMatchExpression.elementType(column, prefix);
                         FilterElement conditions = FilterElement.serializer.deserialize(in, version, metadata, indexHints, new ElementGroup(column, prefix, elementType));
-                        if (conditions.isEmpty())
-                            throw new IOException("Empty CONTAINS ELEMENT group on " + column.name);
                         return new ElementMatchExpression(column, prefix, elementType, operator == Operator.NOT_CONTAINS, conditions);
                     case VECTOR_RADIUS:
                         Operator boundaryOperator = Operator.readFrom(in);
@@ -2535,11 +2533,6 @@ public class RowFilter
             return prefix;
         }
 
-        public boolean isNegated()
-        {
-            return negated;
-        }
-
         /**
          * @return the conditions on each element, relative field expressions (see {@link FieldExpression#isRelative()})
          */
@@ -2572,7 +2565,7 @@ public class RowFilter
             List<FilterElement> children = new ArrayList<>(element.children.size());
             for (Expression expression : element.expressions)
             {
-                if (isPositive(expression.operator))
+                if (!expression.operator.isNegation())
                     expressions.add(new FieldExpression(column, prefix.concat(expression.fieldPath()), expression.operator, expression.value, expression.analyzer()));
                 else if (element.isDisjunction)
                     return null;
@@ -2596,33 +2589,6 @@ public class RowFilter
         public List<Expression> candidateExpressions()
         {
             return candidateExpressions;
-        }
-
-        /**
-         * @return whether a condition with the operator selects the elements satisfying it, rather than excluding
-         * those that don't
-         */
-        private static boolean isPositive(Operator operator)
-        {
-            switch (operator)
-            {
-                case EQ:
-                case IN:
-                case LT:
-                case LTE:
-                case GT:
-                case GTE:
-                case CONTAINS:
-                case ANALYZER_MATCHES:
-                case LIKE_PREFIX:
-                case LIKE_SUFFIX:
-                case LIKE_CONTAINS:
-                case LIKE_MATCHES:
-                case IS_NOT:
-                    return true;
-                default:
-                    return false;
-            }
         }
 
         @Override

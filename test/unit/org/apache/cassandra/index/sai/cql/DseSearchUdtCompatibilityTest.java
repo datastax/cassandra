@@ -31,7 +31,7 @@ import org.apache.cassandra.index.sai.SAITester;
  * <p>
  * The first part mirrors the scenarios of the DSE Search functional tests ({@code Cql3TupleTest},
  * {@code FrozenCollectionsTest}, {@code NativeCQLSolrQueryTest}) on the schema of {@code Cql3TupleTest}; the second
- * part mirrors the queries of the reference run of DSE 6.9.26 ({@code docs/sai-udt/dse-runtime.md}) on its tables,
+ * part mirrors the queries of the reference run of DSE 6.9.26 on its tables,
  * including the cases where SAI does more than DSE Search (conditions at different nesting levels on the same
  * element, maps of UDTs) and those DSE Search refuses (sorting and faceting on fields). Each CQL query is given with
  * the DSE {@code solr_query} it mirrors.
@@ -658,7 +658,7 @@ public class DseSearchUdtCompatibilityTest extends SAITester
         });
     }
 
-    // The tables of the DSE 6.9.26 reference run (docs/sai-udt/dse-runtime.md)
+    // The tables of the DSE 6.9.26 reference run
 
     private String geo;
     private String address;
@@ -726,9 +726,8 @@ public class DseSearchUdtCompatibilityTest extends SAITester
 
     /**
      * u_frozen with the DSE {@code lowerCase} behaviour: an index with {@code case_sensitive: false} on the field. It
-     * normalizes the equalities, but it doesn't serve the ranges, which compare the raw values with ALLOW FILTERING:
-     * the results of the ranges, {@code !=} and {@code NOT IN} don't depend on the analyzers of the indexes, while
-     * those of {@code =}, {@code :}, CONTAINS and NOT CONTAINS do, as on columns.
+     * serves the {@code :} operator only: the equalities, the ranges, {@code !=} and {@code NOT IN} compare the
+     * values of the field, with ALLOW FILTERING or with another index, whatever the analyzers of the indexes.
      */
     @Test
     public void testCaseInsensitiveField() throws Throwable
@@ -741,8 +740,10 @@ public class DseSearchUdtCompatibilityTest extends SAITester
         write("INSERT INTO %s (id, addr) VALUES (2, " + PARIS + ')');
 
         inAllStates(() -> {
-            assertIndexedIds("addr.city = 'rome'", 1);             // {!tuple}addr.city:rome with a lowerCase field type
-            assertIndexedIds("addr.city = 'ROME'", 1);
+            assertIndexedIds("addr.city : 'rome'", 1);             // {!tuple}addr.city:rome with a lowerCase field type
+            assertIndexedIds("addr.city : 'ROME'", 1);
+            assertIds("addr.city = 'rome' ALLOW FILTERING");
+            assertIds("addr.city = 'Rome' ALLOW FILTERING", 1);
             // {!tuple}addr.city:[p TO s]: not served by the index
             assertInvalidMessage("has an index but does not support the operators specified in the query",
                                  "SELECT id FROM %s WHERE addr.city >= 'p' AND addr.city <= 's'");

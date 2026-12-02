@@ -494,7 +494,7 @@ public class UdtFieldIndexDDLTest extends SAITester
         assertInvalidMessage("mismatched input '.'", "CREATE INDEX ON %s(entries(addr.tags)) USING 'sai'");
 
         // values() and full()
-        assertInvalidSyntaxMessage("mismatched input '.'", "CREATE INDEX ON %s(values(addr).city) USING 'sai'");
+        assertInvalidMessage("Cannot use values() on addr of type", "CREATE INDEX ON %s(values(addr).city) USING 'sai'");
         assertInvalidMessage("Cannot create values() index on addr.city", "CREATE INDEX ON %s(values(addr.city)) USING 'sai'");
         assertInvalidMessage(CreateIndexStatement.FULL_ON_FROZEN_COLLECTIONS, "CREATE INDEX ON %s(full(addr.city)) USING 'sai'");
         assertInvalidMessage(CreateIndexStatement.FULL_ON_FROZEN_COLLECTIONS, "CREATE INDEX ON %s(full(addrs.city)) USING 'sai'");

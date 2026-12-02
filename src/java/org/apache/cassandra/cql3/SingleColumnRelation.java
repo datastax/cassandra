@@ -228,20 +228,14 @@ public final class SingleColumnRelation extends Relation
         if (fieldNames == null)
             return null;
 
-        FieldPath path;
         try
         {
-            path = FieldPath.resolve(columnDef.type, fieldNames);
+            return FieldPath.resolve(columnDef.type, fieldNames);
         }
         catch (InvalidRequestException e)
         {
             throw invalidRequest("Invalid restriction on %s: %s", entityAsString(), e.getMessage());
         }
-
-        // A path through collections (list or set elements, map values) reaches any number of values per row: a
-        // restriction on it is satisfied by some value, or by none for the negative operators (see
-        // RowFilter.FieldExpression).
-        return path;
     }
 
     @Override

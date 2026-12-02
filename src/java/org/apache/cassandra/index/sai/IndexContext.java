@@ -221,7 +221,7 @@ public class IndexContext
                                      && fieldPath.leafType(column.type).isCollection();
         this.isMultiValued = fieldPath == null
                              ? TypeUtil.isNonFrozenCollection(column.type)
-                             : fieldPath.hasElements() || unpacksLeafCollection;
+                             : fieldPath.isMultiValued(column.type, indexType == IndexTarget.Type.VALUES);
         this.targetName = fieldPath == null
                           ? column.name.toCQLString()
                           : column.name.toCQLString() + '.' + fieldPath.toCQLString(column.type);

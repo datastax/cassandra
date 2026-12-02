@@ -114,7 +114,7 @@ import static org.apache.cassandra.index.sai.disk.v1.IndexWriterConfig.MAX_TOP_K
 public class StorageAttachedIndex implements Index
 {
     public static final String ANALYZER_INSIDE_COLLECTIONS_MESSAGE =
-        "index_analyzer and query_analyzer are not supported on indexes on fields inside collections (target %s): " +
+        "index_analyzer and query_analyzer are not supported by storage-attached indexes on fields inside collections (target %s): " +
         "results would depend on which element holds each token; use case_sensitive, normalize or ascii";
 
     public static final String NAME = "sai";

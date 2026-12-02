@@ -570,7 +570,6 @@ public class QueryContext
         public final long annGraphSearchLatency;
         public final long postFilteringReadLatency;
         public final long elementFilterCandidates;
-        public final long elementFilterRejections;
         public final FilterSortOrder filterSortOrder;
 
         @Nullable
@@ -613,7 +612,6 @@ public class QueryContext
             annGraphSearchLatency = context.annGraphSearchLatency;
             postFilteringReadLatency = context.postFilteringReadLatency;
             elementFilterCandidates = context.elementFilterCandidates;
-            elementFilterRejections = context.elementFilterRejections;
             filterSortOrder = context.filterSortOrder;
             queryPlanInfo = context.queryPlanInfo;
         }

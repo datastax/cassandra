@@ -137,14 +137,8 @@ public final class FieldPath
                     if (!isTupleOrUDT(map.getValuesType()) && isTupleOrUDT(map.getKeysType()))
                         throw new InvalidRequestException(String.format("Cannot access field %s of %s: field paths through the keys of a map are not supported",
                                                                         name, describe(prefix)));
-                    type = map.getValuesType();
                 }
-                else
-                {
-                    type = collection.kind == CollectionType.Kind.LIST
-                           ? ((ListType<?>) collection).getElementsType()
-                           : ((SetType<?>) collection).getElementsType();
-                }
+                type = elementsType(collection);
                 steps.add(Step.ELEMENTS);
             }
 
@@ -197,7 +191,7 @@ public final class FieldPath
         return String.format("field %s", prefix);
     }
 
-    private static boolean isTupleOrUDT(AbstractType<?> type)
+    public static boolean isTupleOrUDT(AbstractType<?> type)
     {
         return type.isTuple() || type.isUDT();
     }

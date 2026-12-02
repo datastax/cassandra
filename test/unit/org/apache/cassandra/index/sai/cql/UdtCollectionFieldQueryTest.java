@@ -277,7 +277,7 @@ public class UdtCollectionFieldQueryTest extends SAITester
     private static final String NO_CITY = "{street: 'd', zip: 300}";
 
     /**
-     * Inserts the u_list rows of the DSE Search reference run ({@code docs/sai-udt/dse-runtime.md}): 1 =
+     * Inserts the u_list rows of the DSE Search reference run: 1 =
      * [{Rome, 200, lat 1}, {Milan, 100, lat 3}], 2 = [{Rome, 100, lat 5}], plus an empty collection (3), no collection
      * (4) and an element without city (5).
      */
@@ -655,10 +655,9 @@ public class UdtCollectionFieldQueryTest extends SAITester
     }
 
     /**
-     * An analyzer on a field inside collections normalizes each element for the equalities, as on a single field. It
-     * serves neither LIKE, nor the ranges, nor the {@code !=} / {@code NOT IN} (the anti-join would depend on the
-     * analyzer): with ALLOW FILTERING the ranges and the exclusions compare the raw values of the elements, as without
-     * any index.
+     * An index with an analyzer on a field inside collections normalizes each element for the {@code :} operator, as
+     * on a single field, and serves only it: the equalities, the ranges and the exclusions compare the values of the
+     * elements, with ALLOW FILTERING, as without any index.
      */
     @Test
     public void testAnalyzedField() throws Throwable
@@ -670,16 +669,18 @@ public class UdtCollectionFieldQueryTest extends SAITester
         write("INSERT INTO %s (id, addrs) VALUES (3, [{city: 'Paris'}])");
 
         inAllStates(() -> {
-            assertIndexedIds("addrs.city = 'rome'", 1, 2);
             assertIndexedIds("addrs.city : 'rome'", 1, 2);
-            assertIndexedIds("addrs.city = 'MILAN' AND addrs.city = 'rome'", 1);
+            assertIndexedIds("addrs.city : 'MILAN' AND addrs.city : 'rome'", 1);
             assertInvalidMessage("Index on column addrs.city does not support LIKE restrictions",
                                  "SELECT id FROM %s WHERE addrs.city LIKE 'mi%%'");
-            // the ranges and the exclusions aren't served by the index
-            for (String where : new String[]{ "addrs.city >= 'p'", "addrs.city >= 'p' AND addrs.city < 's'", "addrs.city != 'rome'", "addrs.city NOT IN ('PARIS', 'milan')" })
+            // the equalities, the ranges and the exclusions aren't served by the index
+            for (String where : new String[]{ "addrs.city = 'Rome'", "addrs.city IN ('Rome', 'Paris')", "addrs.city >= 'p'", "addrs.city >= 'p' AND addrs.city < 's'", "addrs.city != 'rome'", "addrs.city NOT IN ('PARIS', 'milan')" })
                 assertInvalidMessage("has an index but does not support the operators specified in the query",
                                      "SELECT id FROM %s WHERE " + where);
-            // with ALLOW FILTERING, on the raw values
+            // with ALLOW FILTERING, on the values
+            assertIds("addrs.city = 'rome' ALLOW FILTERING");
+            assertIds("addrs.city = 'Rome' ALLOW FILTERING", 1);
+            assertIds("addrs.city IN ('Rome', 'Paris') ALLOW FILTERING", 1, 3);
             assertIds("addrs.city >= 'p' AND addrs.city < 's' ALLOW FILTERING");
             assertIds("addrs.city >= 'P' AND addrs.city < 'S' ALLOW FILTERING", 1, 2, 3);
             assertIds("addrs.city != 'rome' ALLOW FILTERING", 1, 2, 3);
@@ -687,12 +688,8 @@ public class UdtCollectionFieldQueryTest extends SAITester
             assertIds("addrs.city NOT IN ('PARIS', 'milan') ALLOW FILTERING", 1, 2, 3);
             assertIds("addrs.city NOT IN ('Paris', 'Milan') ALLOW FILTERING", 2);
             assertIds("addrs.city >= 'A' AND addrs.city != 'Rome' ALLOW FILTERING", 2, 3);
-            // the analyzed equality served by the index, the exclusion filtering the raw values
+            // the : served by the index, the exclusion filtering the values
             assertIndexedIds("addrs.city : 'rome' AND addrs.city != 'Rome' ALLOW FILTERING", 2);
-            // IN on an analyzed field, as on an analyzed column
-            assertInvalidMessage("IN operation does not support analyzers", "SELECT id FROM %s WHERE addrs.city IN ('rome', 'paris')");
-            // the raw values without index
-            assertFilteredIds("addrs.city = 'rome'", new Object[0]);
         });
     }
 

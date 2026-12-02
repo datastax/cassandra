@@ -119,8 +119,7 @@ public class StatementRestrictions
     REQUIRES_ALLOW_FILTERING_MESSAGE + ". No index serves the restrictions on %s";
 
     public static final String NOT_CONTAINS_ELEMENT_REQUIRES_ALLOW_FILTERING_MESSAGE = ALLOW_FILTERING_MESSAGE +
-            "%s is not served by the indexes: a NOT CONTAINS ELEMENT group is filtered, except a single equality on " +
-            "a field whose index has no analyzer. " +
+            "%s is not served by the indexes: a NOT CONTAINS ELEMENT group is filtered, except a single equality. " +
             "If you want to execute this query despite the performance unpredictability, use ALLOW FILTERING";
 
     /**
@@ -128,8 +127,8 @@ public class StatementRestrictions
      * no index serves: the groups, then the other fields.
      */
     public static final String NOT_CONTAINS_ELEMENT_AND_FIELDS_REQUIRE_ALLOW_FILTERING_MESSAGE = ALLOW_FILTERING_MESSAGE +
-            "%s is not served by the indexes: a NOT CONTAINS ELEMENT group is filtered, except a single equality on " +
-            "a field whose index has no analyzer. No index serves the restrictions on %s. " +
+            "%s is not served by the indexes: a NOT CONTAINS ELEMENT group is filtered, except a single equality. " +
+            "No index serves the restrictions on %s. " +
             "If you want to execute this query despite the performance unpredictability, use ALLOW FILTERING";
 
     public static final String FIELD_RESTRICTIONS_ONLY_IN_SELECT_MESSAGE =
