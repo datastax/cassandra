@@ -38,6 +38,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import io.github.jbellis.jvector.vector.VectorSimilarityFunction;
+import org.apache.cassandra.cql3.ColumnIdentifier;
 import org.apache.cassandra.cql3.Operator;
 import org.apache.cassandra.cql3.statements.schema.IndexTarget;
 import org.apache.cassandra.db.ClusteringComparator;
@@ -47,6 +48,7 @@ import org.apache.cassandra.db.PartitionPosition;
 import org.apache.cassandra.db.filter.RowFilter;
 import org.apache.cassandra.db.lifecycle.LifecycleNewTracker;
 import org.apache.cassandra.db.marshal.AbstractType;
+import org.apache.cassandra.db.marshal.ByteBufferAccessor;
 import org.apache.cassandra.db.marshal.CompositeType;
 import org.apache.cassandra.db.marshal.DecimalType;
 import org.apache.cassandra.db.marshal.InetAddressType;
@@ -81,6 +83,7 @@ import org.apache.cassandra.io.util.FileUtils;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.IndexMetadata;
 import org.apache.cassandra.schema.TableId;
+import org.apache.cassandra.serializers.ListSerializer;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.MonotonicClock;
 import org.apache.cassandra.utils.NoSpamLogger;
@@ -121,6 +124,10 @@ public class IndexContext
 
     public static final String MULTIPLE_HINTS_WITH_ORDER_BY_ERROR_MESSAGE =
     "Index hints including a SAI index used for ORDER BY cannot include any other index";
+
+    public static final String UNINDEXED_EMPTY_VALUE_ERROR_MESSAGE =
+    "Index %s doesn't index empty values, so it can't find the rows where %s is or holds an empty value: once " +
+    "all nodes are upgraded, add ALLOW FILTERING WITH excluded_indexes = {%s} to filter the rows without it";
 
     public static final String ENABLE_SEGMENT_COMPACTION_OPTION_NAME = "enable_segment_compaction";
 
@@ -471,6 +478,8 @@ public class IndexContext
     // 2. or includes everything minus the keys matching the expression
     // if the column type values cannot be truncated, i.e., matching the keys is always precise.
     // (not matching precisely will lead to false negatives)
+    // 3. or includes everything if the expression's value is an empty value that the index doesn't store, which
+    // matches no indexed value (see Expression#hasUnindexedEmptyValue).
     //
     // keys k such that row(k) not contains v = (all keys) \ (keys k such that row(k) contains v)
     //
@@ -484,7 +493,9 @@ public class IndexContext
     private KeyRangeIterator getNonEqIterator(QueryContext context, Collection<MemtableIndex> memtables, Expression expression, AbstractBounds<PartitionPosition> keyRange)
     {
         KeyRangeIterator allKeys = scanMemtable(keyRange, memtables);
-        if (TypeUtil.supportsRounding(expression.validator) || !version.onDiskFormat().indexFeatureSet().isRowAware())
+        if (TypeUtil.supportsRounding(expression.validator)
+            || !version.onDiskFormat().indexFeatureSet().isRowAware()
+            || expression.hasUnindexedEmptyValue())
         {
             return allKeys;
         }
@@ -950,6 +961,55 @@ public class IndexContext
                 default:
                     return;
             }
+        }
+    }
+
+    /**
+     * Refuses an equality, IN, {@code <=}, CONTAINS or CONTAINS KEY on an empty value that the index doesn't index (see
+     * {@link Expression#hasUnindexedEmptyValue()}): the index would find none of the rows holding it, which filtering
+     * returns.
+     */
+    public void validateEmptyValues(RowFilter.FilterElement element)
+    {
+        if (!TypeUtil.skipsEmptyValue(getValidator()))
+            return;
+
+        for (RowFilter.Expression expression : element.expressions())
+        {
+            if (!expression.isUserDefined()
+                && expression.column().equals(column)
+                && supports(expression.operator())
+                && hasEmptyValue(expression))
+                throw new InvalidRequestException(String.format(UNINDEXED_EMPTY_VALUE_ERROR_MESSAGE, getIndexName(), column.name, ColumnIdentifier.maybeQuote(getIndexName())));
+        }
+        for (RowFilter.FilterElement child : element.children())
+            validateEmptyValues(child);
+    }
+
+    private static boolean hasEmptyValue(RowFilter.Expression expression)
+    {
+        ByteBuffer value = expression.getIndexValue();
+        switch (expression.operator())
+        {
+            case EQ:
+            case LTE:
+            case CONTAINS:
+            case CONTAINS_KEY:
+                return !value.hasRemaining();
+            case IN:
+                // as in Operation#buildExpression
+                int size = ListSerializer.readCollectionSize(value, ByteBufferAccessor.instance);
+                int offset = ListSerializer.sizeOfCollectionSize();
+                for (int i = 0; i < size; i++)
+                {
+                    ByteBuffer element = ListSerializer.readValue(value, ByteBufferAccessor.instance, offset);
+                    if (element != null && !element.hasRemaining())
+                        return true;
+                    offset += ListSerializer.sizeOfValue(element, ByteBufferAccessor.instance);
+                }
+                return false;
+            default:
+                return false;
         }
     }
 
