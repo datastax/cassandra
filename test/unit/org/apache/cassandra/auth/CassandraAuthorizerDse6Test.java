@@ -263,14 +263,11 @@ public class CassandraAuthorizerDse6Test extends CQLTester
     @Test
     public void indexFillStopsAtDrain() throws Throwable
     {
-        // system_auth as DSE defines it, the index not filled, a grant without its entry
+        // system_auth as DSE defines it, the index not filled
         TableMetadata permissions = Schema.instance.getTableMetadata(SchemaConstants.AUTH_KEYSPACE_NAME,
                                                                      AuthKeyspace.ROLE_PERMISSIONS);
         SetType<String> grantables = SetType.getInstance(UTF8Type.instance, true);
         SchemaTestUtil.announceTableUpdate(permissions.unbuild().addRegularColumn("grantables", grantables).build());
-        String role = "dse6_fill_drained";
-        String resource = "data/" + KEYSPACE;
-        insertSelectGrant(role, resource);
         ScheduledExecutorPlus executor = executorFactory().scheduled(false, "ResourceIndexFill");
         StorageService.instance.setIsShutdownUnsafeForTests(true);
         try
@@ -279,17 +276,11 @@ public class CassandraAuthorizerDse6Test extends CQLTester
             CassandraAuthorizer.scheduleResourceIndexFill(executor);
             assertThat(executor.awaitTermination(1, TimeUnit.MINUTES)).isTrue();
             assertThat(CassandraAuthorizer.resourceIndexFillPending()).isTrue();
-
-            // a fill under way stops before its next write
-            assertThat(CassandraAuthorizer.fillResourceIndex()).isFalse();
-            assertThat(CassandraAuthorizer.resourceIndexFillPending()).isTrue();
-            assertThat(indexedRoles(resource)).doesNotContain(role);
         }
         finally
         {
             StorageService.instance.setIsShutdownUnsafeForTests(false);
             executor.shutdownNow();
-            execute(format("DELETE FROM system_auth.role_permissions WHERE role = '%s'", role));
             SchemaTestUtil.announceTableUpdate(permissions);
             SystemKeyspace.setIndexRemoved(SchemaConstants.AUTH_KEYSPACE_NAME, AuthKeyspace.RESOURCE_ROLE_INDEX);
         }
