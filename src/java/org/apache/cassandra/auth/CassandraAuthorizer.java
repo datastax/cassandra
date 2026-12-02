@@ -85,7 +85,6 @@ import org.apache.cassandra.transport.ProtocolVersion;
 import org.apache.cassandra.transport.messages.ResultMessage;
 import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.FBUtilities;
-import org.apache.cassandra.utils.JVMStabilityInspector;
 import org.apache.cassandra.utils.NoSpamLogger;
 import org.apache.cassandra.utils.Pair;
 
@@ -137,8 +136,6 @@ public class CassandraAuthorizer implements IAuthorizer
     private static final ColumnIdentifier DSE_GRANTABLES = ColumnIdentifier.getInterned("grantables", true);
     private static final PageSize RESOURCE_INDEX_FILL_PAGE_SIZE = PageSize.inRows(1000);
     private static final NoSpamLogger noSpamLogger = NoSpamLogger.getLogger(logger, 1L, TimeUnit.MINUTES);
-    // setup() schedules the fill once per JVM
-    private static final AtomicBoolean resourceIndexFillScheduled = new AtomicBoolean();
 
     private static final String ROLE = "role";
     private static final String RESOURCE = "resource";
@@ -186,9 +183,8 @@ public class CassandraAuthorizer implements IAuthorizer
 
     /**
      * Fills the reverse index with an entry for every row of role_permissions once the live nodes agree on the schema,
-     * and records it in this node's built indexes. Returns false if it did not: before the schema agreement (tried
-     * again) or at drain. Each node fills the whole index once, a node added or replaced later included: the writes
-     * are idempotent.
+     * and records it in this node's built indexes. Returns false if it did not, to be tried again. Each node fills the
+     * whole index once, a node added or replaced later included: the writes are idempotent.
      */
     @VisibleForTesting
     static boolean fillResourceIndex()
@@ -221,15 +217,11 @@ public class CassandraAuthorizer implements IAuthorizer
         int rows = 0;
         for (Row row : UntypedResultSet.create(select, readLevel, state, pager, pageSize))
         {
-            if (StorageService.instance.isShutdown())
-                return false;
             List<ByteBuffer> values = Arrays.asList(row.getBytes(RESOURCE), row.getBytes(ROLE));
             insert.execute(QueryState.forInternalCalls(), QueryOptions.forInternalCalls(writeLevel, values),
                            Dispatcher.RequestTime.forImmediateExecution());
             rows++;
         }
-        if (StorageService.instance.isShutdown())
-            return false;
         SystemKeyspace.setIndexBuilt(SchemaConstants.AUTH_KEYSPACE_NAME, AuthKeyspace.RESOURCE_ROLE_INDEX);
         logger.info("Filled {}.{} with an entry for each of the {} rows of {}", SchemaConstants.AUTH_KEYSPACE_NAME,
                     AuthKeyspace.RESOURCE_ROLE_INDEX, rows, AuthKeyspace.ROLE_PERMISSIONS);
@@ -239,8 +231,7 @@ public class CassandraAuthorizer implements IAuthorizer
     private static void scheduleResourceIndexFill()
     {
         // a thread of its own, shut down once filled: the fill waits for one write per grant
-        if (resourceIndexFillScheduled.compareAndSet(false, true))
-            scheduleResourceIndexFill(executorFactory().scheduled(false, "ResourceIndexFill"));
+        scheduleResourceIndexFill(executorFactory().scheduled(false, "ResourceIndexFill"));
     }
 
     @VisibleForTesting
@@ -267,16 +258,9 @@ public class CassandraAuthorizer implements IAuthorizer
                     return;
                 }
             }
-            catch (Throwable t)
+            catch (Exception e)
             {
-                JVMStabilityInspector.inspectThrowable(t);
-                // a read or write failing because of drain is expected
-                if (StorageService.instance.isShutdown())
-                    logger.debug("Filling {}.{} stopped at drain: {}", SchemaConstants.AUTH_KEYSPACE_NAME,
-                                 AuthKeyspace.RESOURCE_ROLE_INDEX, t.toString());
-                else
-                    logger.info("Filling {}.{} failed, rescheduling", SchemaConstants.AUTH_KEYSPACE_NAME,
-                                AuthKeyspace.RESOURCE_ROLE_INDEX, t);
+                logger.info("Filling {}.{} failed, rescheduling", SchemaConstants.AUTH_KEYSPACE_NAME, AuthKeyspace.RESOURCE_ROLE_INDEX, e);
             }
             scheduleResourceIndexFill(executor);
         }, AuthKeyspace.SUPERUSER_SETUP_DELAY, TimeUnit.MILLISECONDS);
@@ -308,10 +292,11 @@ public class CassandraAuthorizer implements IAuthorizer
 
     /**
      * Grants the permissions the role does not have yet; DSE's {@code UPDATE} + {@code TRUNCATE} count as
-     * {@code MODIFY}. In the DSE 6 compatibility mode, on a data resource, the name {@code MODIFY} is written whenever
-     * {@code MODIFY} is granted ({@code GRANT MODIFY}, {@code GRANT ALL}, a creator's permissions), as DSE's
-     * {@code GRANT MODIFY} writes it: a DSE node's {@code REVOKE UPDATE} or {@code REVOKE TRUNCATE} can break the
-     * pair, and the row is read at {@code LOCAL_ONE}, so it may miss what a DSE node just revoked. The permissions
+     * {@code MODIFY}. In the DSE 6 compatibility mode, on a data resource, {@code GRANT MODIFY} writes the name
+     * {@code MODIFY} whatever the row holds, as DSE's {@code GRANT MODIFY} does: a DSE node's {@code REVOKE UPDATE} or
+     * {@code REVOKE TRUNCATE} can break the pair, and the row is read at {@code LOCAL_ONE}, so it may miss what a DSE
+     * node just revoked. {@code GRANT ALL} and a creator's permissions leave a pair the row holds as it is, as DSE's
+     * do, so that a DSE node's {@code REVOKE UPDATE} still takes the writes away. The permissions
      * DSE 6 does not have ({@code UNMASK}, {@code SELECT_MASKED}) are not written on a data resource:
      * {@code GRANT ALL} and a creator's permissions leave them out with a client warning (they are returned as granted,
      * so that {@code GRANT} does not report them as already granted), and a {@code GRANT} naming them otherwise is
@@ -347,7 +332,8 @@ public class CassandraAuthorizer implements IAuthorizer
             else
                 names.add(permission.name());
         }
-        if (readByDse(resource) && permissions.contains(Permission.MODIFY) && !names.contains(Permission.MODIFY.name()))
+        if (readByDse(resource) && permissions.contains(Permission.MODIFY) && !permissions.equals(resource.applicablePermissions())
+            && !names.contains(Permission.MODIFY.name()))
             names.add(Permission.MODIFY.name());
         if (!notGranted.isEmpty())
         {

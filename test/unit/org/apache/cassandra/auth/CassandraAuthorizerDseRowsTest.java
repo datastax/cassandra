@@ -449,10 +449,10 @@ public class CassandraAuthorizerDseRowsTest extends CQLTester
             assertThat(granted.getExecutionInfo().getWarnings()).containsExactly("Role '" + role + "' was already granted MODIFY on <table " + KEYSPACE + '.' + pairTable + '>');
             assertThat(storedNames(role, pairTable)).containsExactlyInAnyOrder("UPDATE", "TRUNCATE", "MODIFY");
 
-            // GRANT ALL over the pair (MODIFY already held) writes the name MODIFY as well
+            // GRANT ALL over the pair (MODIFY already held) leaves the pair as it is, as DSE's GRANT ALL does
             executeNet(format("GRANT ALL ON %s.%s TO %s", KEYSPACE, allTable, role));
             assertThat(storedNames(role, allTable))
-            .containsExactlyInAnyOrder("ALTER", "DROP", "SELECT", "MODIFY", "AUTHORIZE", "UPDATE", "TRUNCATE");
+            .containsExactlyInAnyOrder("ALTER", "DROP", "SELECT", "AUTHORIZE", "UPDATE", "TRUNCATE");
 
             AuthenticatedUser.permissionsCache.invalidate();
             useUser(role, PASSWORD);
@@ -536,13 +536,19 @@ public class CassandraAuthorizerDseRowsTest extends CQLTester
             assertThat(queries).containsExactly(read, grantModify, indexEntry);
             assertThat(storedNamesOf(role, resource)).containsExactlyInAnyOrder("UPDATE", "MODIFY");
 
-            // the read of GRANT and REVOKE logs neither the pair nor a lone name
+            // the read of GRANT and REVOKE logs neither a lone name nor the pair, which leaves the one-off logs to
+            // the next other read
             insertGrant(role, resource, "'TRUNCATE'");
             assertThat(recording.revoke(system, select, data, grantee)).isEmpty();
+            assertThat(appender.list).noneMatch(e -> e.getFormattedMessage().startsWith("Ignoring the permission"));
+            recording.list(system, modify, data, grantee);
+            assertThat(appender.list).filteredOn(e -> e.getFormattedMessage().startsWith("Ignoring the permission 'TRUNCATE'"))
+                                     .hasSize(1);
             insertGrant(role, resource, "'UPDATE', 'TRUNCATE'");
             assertThat(recording.revoke(system, select, data, grantee)).isEmpty();
-            assertThat(appender.list).noneMatch(e -> e.getFormattedMessage().startsWith("Ignoring the permission") ||
-                                                     e.getFormattedMessage().startsWith(PAIR_READ_PREFIX));
+            assertThat(appender.list).noneMatch(e -> e.getFormattedMessage().startsWith(PAIR_READ_PREFIX));
+            recording.list(system, modify, data, grantee);
+            assertThat(appender.list).filteredOn(e -> e.getFormattedMessage().startsWith(PAIR_READ_PREFIX)).hasSize(1);
 
             // the read sees nothing: both names, and MODIFY, are removed all the same, silently, and the reverse index is left as it is
             String revokeAll = format("UPDATE system_auth.role_permissions SET permissions = permissions - {'MODIFY','UPDATE','TRUNCATE'} " +
