@@ -1,4 +1,5 @@
 5.0.9
+ * Fix SAI range, prefix and pattern searches on text, ascii, boolean and uuid indexes: leaked postings inputs, slow posting list merges, queries with empty bounds on non-literal indexes, DESC inet, varint and decimal clustering columns, true booleans other than 0x01 and zero-byte values of DESC clustering columns (CNDB-20781)
  * Fix the cqlsh tests' venv setup and the deb/rpm packages for the db-all artifact name (CNDB-20668)
  * Fix flaky SAI primary key map tests by waiting for the index builds before writing (CNDB-17084)
  * Report cancelled read command execution to coordinator as a RequestFailure.TIMEOUT (CASSANDRA-21468)

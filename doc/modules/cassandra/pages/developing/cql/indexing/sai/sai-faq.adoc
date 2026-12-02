@@ -340,8 +340,9 @@ When set to `true`, SAI normalizes the different versions of a given Unicode cha
 For example, SAI would change the character Å (U+212B) to Å (U+00C5).
 See xref:reference/cql-commands/create-custom-index.adoc[CREATE CUSTOM INDEX].
 
-SAI indexes on string columns without an analyzer (`case_sensitive: false`, `normalize`, `ascii`, `index_analyzer` or `query_analyzer`) also serve the range operators `<`, `>`, `<=` and `>=`, and the inequalities `!=` and `NOT IN`.
+SAI indexes on string columns without an analyzer, that is without `index_analyzer`, `case_sensitive: false`, `normalize: true` or `ascii: true`, also serve the range operators `<`, `>`, `<=` and `>=`, and the inequalities `!=` and `NOT IN`.
 The values are ordered by their bytes, that is by Unicode code point, without locale-specific collation: `'Z'` sorts before `'a'`.
+An index without an analyzer doesn't index the string values longer than `cassandra.sai.max_string_term_size_kb` (8 KiB by default), with a rate-limited warning: a scan of the index, for ranges, inequalities and `LIKE` included, doesn't find the rows that hold them.
 `boolean` and `uuid` columns support the range operators and the inequalities as well.
 The index doesn't hold the empty values of the non-literal types, such as `uuid`: the queries that it serves, ranges and inequalities included, don't return them.
 

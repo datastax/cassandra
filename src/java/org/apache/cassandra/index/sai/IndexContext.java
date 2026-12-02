@@ -731,9 +731,9 @@ public class IndexContext
      * Whether this index supports the {@code LIKE} operators: prefix ({@code 'abc%'}), suffix ({@code '%abc'}),
      * contains ({@code '%abc%'}) and generic patterns with the {@code %} and {@code _} wildcards.
      * <p>
-     * These are supported on the indexes of plain {@code text}/{@code ascii} columns whose terms are the values
-     * (see {@link #hasValuesAsTerms()}): the prefixes map to contiguous scans of the terms dictionary and the other
-     * patterns to automaton intersections with it.
+     * These are supported on the indexes of plain {@code text}/{@code ascii} columns without an analyzer, whose terms
+     * are the values (see {@link #hasValuesAsTerms()}): the prefixes map to contiguous scans of the terms dictionary
+     * and the other patterns to automaton intersections with it.
      * <p>
      * Collections are not supported, frozen (the term is the whole serialized collection) or not: {@code LIKE}
      * is a restriction on the value of a column, and CQL defines no element-wise semantics for it, as it does for
