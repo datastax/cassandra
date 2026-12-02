@@ -87,19 +87,9 @@ public final class ElementMatchRelation extends Relation
         return new ElementMatchRelation(entity, fieldNames, negated, clause);
     }
 
-    public ColumnIdentifier getEntity()
-    {
-        return entity;
-    }
-
     public boolean isNegated()
     {
         return negated;
-    }
-
-    public WhereClause getClause()
-    {
-        return clause;
     }
 
     @Override
@@ -141,32 +131,23 @@ public final class ElementMatchRelation extends Relation
         }
 
         AbstractType<?> collectionType = (collectionPath == null ? column.type : collectionPath.leafType(column.type)).unwrap();
-        checkTrue(collectionType.isCollection() && isTupleOrUDT(FieldPath.Step.ELEMENTS.apply(collectionType).unwrap()),
+        checkTrue(collectionType.isCollection() && FieldPath.isTupleOrUDT(FieldPath.Step.ELEMENTS.apply(collectionType).unwrap()),
                   NOT_A_COLLECTION_OF_UDTS_MESSAGE, collectionAsString(), collectionType.asCQL3Type());
 
         FieldPath prefix = FieldPath.elementsOf(collectionPath);
         List<FieldIdentifier> collectionNames = fieldNames == null ? Collections.emptyList() : fieldNames;
         ElementMatchRestriction.Group root = group(table, prefix, collectionNames, clause.root().conjunctiveForm(), boundNames, indexHints);
 
-        // a NOT CONTAINS ELEMENT group with a single equality is the != on its field: no element is equal. Not when an
-        // index with an analyzer serves the = on the field: the = of the group is then analyzed by the index while
-        // a != compares the raw values, so the != isn't the complement of the group
+        // a NOT CONTAINS ELEMENT group with a single equality is the != on its field: no element is equal (the = on a
+        // field always compares the values, whatever the indexes)
         SingleColumnRestriction reduced = null;
         if (negated)
         {
-            ElementMatchRestriction.Leaf leaf = root.singleLeaf();
-            SingleColumnRelation relation = leaf == null ? null : singleRelation(clause.root());
+            SingleColumnRelation relation = root.singleLeaf() == null ? null : singleRelation(clause.root());
             if (relation != null && relation.operator() == Operator.EQ)
-            {
-                boolean analyzedEquality = IndexRegistry.obtain(table)
-                                                        .getBestIndexFor(column, leaf.restriction().fieldPath(), Operator.EQ, indexHints)
-                                                        .map(Index::isAnalyzed)
-                                                        .orElse(false);
-                if (!analyzedEquality)
-                    reduced = (SingleColumnRestriction) relation.withColumnPrefix(entity, collectionNames)
-                                                                .withOperator(Operator.NEQ)
-                                                                .toRestriction(table, boundNames, indexHints);
-            }
+                reduced = (SingleColumnRestriction) relation.withColumnPrefix(entity, collectionNames)
+                                                            .withOperator(Operator.NEQ)
+                                                            .toRestriction(table, boundNames, indexHints);
         }
 
         return new ElementMatchRestriction(column, prefix, negated, root, reduced, toCQLString());
@@ -185,11 +166,6 @@ public final class ElementMatchRelation extends Relation
         if (relations.isEmpty() && operations.size() == 1)
             return singleRelation(operations.get(0));
         return null;
-    }
-
-    private static boolean isTupleOrUDT(AbstractType<?> type)
-    {
-        return type.isTuple() || type.isUDT();
     }
 
     private ElementMatchRestriction.Group group(TableMetadata table,
@@ -237,31 +213,9 @@ public final class ElementMatchRelation extends Relation
             && !restriction.hasSupportingIndex(IndexRegistry.obtain(table), indexHints))
             throw invalidRequest(StatementRestrictions.RESTRICTION_REQUIRES_INDEX_MESSAGE, operator, absolute);
 
-        return new ElementMatchRestriction.Leaf((SingleColumnRestriction) restriction, isPositive(relation));
-    }
-
-    /**
-     * @return whether the relation selects the rows where some element satisfies it (for IS NOT NULL, has the
-     * field set), a superset of the rows where an element satisfies the group; the negative relations
-     * ({@code !=}, {@code NOT IN}, {@code NOT CONTAINS}) select nothing on their own
-     */
-    private static boolean isPositive(Relation relation)
-    {
-        switch (relation.operator())
-        {
-            case EQ:
-            case IN:
-            case LT:
-            case LTE:
-            case GT:
-            case GTE:
-            case CONTAINS:
-            case ANALYZER_MATCHES:
-            case IS_NOT:
-                return true;
-            default:
-                return relation.isLIKE();
-        }
+        // a positive condition selects the rows where some element satisfies it (for IS NOT NULL, has the field
+        // set), a superset of the rows where an element satisfies the group; the negative ones select nothing
+        return new ElementMatchRestriction.Leaf((SingleColumnRestriction) restriction, !operator.isNegation());
     }
 
     @Override

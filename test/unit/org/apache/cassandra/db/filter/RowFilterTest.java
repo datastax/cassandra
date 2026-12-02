@@ -1059,9 +1059,6 @@ public class RowFilterTest
         assertElementMatchRejected(metadata, version, addrs, Operator.CONTAINS, elements,
                                    out -> writeCondition(out, addrs, o -> { o.writeUnsignedVInt32(2); o.writeByte(0); o.writeUnsignedVInt32(2); o.writeByte(1); }),
                                    "Invalid field path");
-        assertElementMatchRejected(metadata, version, addrs, Operator.CONTAINS, elements,
-                                   out -> { out.writeUnsignedVInt32(0); out.writeBoolean(false); out.writeUnsignedVInt32(0); },
-                                   "Empty CONTAINS ELEMENT group");
         // the operator
         assertElementMatchRejected(metadata, version, addrs, Operator.EQ, elements,
                                    out -> writeCondition(out, addrs, city), "Invalid CONTAINS ELEMENT operator");
@@ -1124,28 +1121,34 @@ public class RowFilterTest
     }
 
     /**
-     * A group without conditions (e.g. built from a NOT IN with an empty list, which the restriction refuses) would
-     * be satisfied by any element locally, but it doesn't survive a serialization round trip: the replicas refuse it.
+     * A group without conditions (built from a NOT IN with an empty list, which restricts nothing) survives a
+     * serialization round trip and is satisfied by any element.
      */
     @Test
-    public void testEmptyElementMatchRoundTrip() throws IOException
+    public void testEmptyElementMatch() throws IOException
     {
         TableMetadata metadata = collectionFieldsTable();
         ColumnMetadata addrs = metadata.getColumn(new ColumnIdentifier("addrs", true));
         int version = MessagingService.current_version;
+        DecoratedKey key = Murmur3Partitioner.instance.decorateKey(Int32Type.instance.decompose(1));
+        Clustering<?> clustering = Clustering.make(ListType.getInstance(TUPLE, false).decompose(Arrays.asList()));
 
-        RowFilter.Builder builder = RowFilter.builder(false);
-        builder.addElementMatch(addrs, FieldPath.elementsOf(null), false, builder.nestedBuilder(false).buildElement());
-        RowFilter.Expression empty = builder.build().expressions().get(0);
-        try (DataOutputBuffer out = new DataOutputBuffer())
+        for (boolean negated : new boolean[]{ false, true })
         {
-            RowFilter.Expression.serializer.serialize(empty, out, version);
-            assertThat(out.getLength()).isEqualTo(RowFilter.Expression.serializer.serializedSize(empty, version));
-            try (DataInputBuffer in = new DataInputBuffer(out.buffer(), false))
+            RowFilter.Builder builder = RowFilter.builder(false);
+            builder.addElementMatch(addrs, FieldPath.elementsOf(null), negated, builder.nestedBuilder(false).buildElement());
+            RowFilter.Expression empty = builder.build().expressions().get(0);
+            try (DataOutputBuffer out = new DataOutputBuffer())
             {
-                assertThatThrownBy(() -> RowFilter.Expression.serializer.deserialize(in, version, metadata, IndexHints.NONE))
-                    .hasMessageContaining("Empty CONTAINS ELEMENT group on addrs");
+                RowFilter.Expression.serializer.serialize(empty, out, version);
+                assertThat(out.getLength()).isEqualTo(RowFilter.Expression.serializer.serializedSize(empty, version));
+                try (DataInputBuffer in = new DataInputBuffer(out.buffer(), false))
+                {
+                    assertThat(RowFilter.Expression.serializer.deserialize(in, version, metadata, IndexHints.NONE)).isEqualTo(empty);
+                }
             }
+            assertThat(empty.isSatisfiedBy(metadata, key, listRow(clustering, addrs, address(null, null, null)), 1)).isEqualTo(!negated);
+            assertThat(empty.isSatisfiedBy(metadata, key, BTreeRow.emptyRow(clustering), 1)).isEqualTo(negated);
         }
     }
 

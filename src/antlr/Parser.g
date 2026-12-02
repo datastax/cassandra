@@ -899,7 +899,7 @@ createIndexStatement returns [CreateIndexStatement.Raw stmt]
 
 indexIdent [List<IndexTarget.Raw> targets]
     : c=cident p=fieldPath?                               { $targets.add(IndexTarget.Raw.simpleIndexOn(c, p)); }
-    | K_VALUES '(' c=cident p=fieldPath? ')'              { $targets.add(IndexTarget.Raw.valuesOf(c, p)); }
+    | K_VALUES '(' c=cident p=fieldPath? ')' e=fieldPath? { $targets.add(IndexTarget.Raw.valuesOf(c, p, e)); }
     | K_KEYS '(' c=cident ')'                             { $targets.add(IndexTarget.Raw.keysOf(c)); }
     | K_ENTRIES '(' c=cident ')'                          { $targets.add(IndexTarget.Raw.keysAndValuesOf(c)); }
     | K_FULL '(' c=cident p=fieldPath? ')'                { $targets.add(IndexTarget.Raw.fullCollection(c, p)); }

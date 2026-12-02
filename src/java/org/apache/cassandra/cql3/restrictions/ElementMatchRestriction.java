@@ -31,7 +31,6 @@ import org.apache.cassandra.index.Index;
 import org.apache.cassandra.index.IndexRegistry;
 import org.apache.cassandra.schema.ColumnMetadata;
 
-import static org.apache.cassandra.cql3.statements.RequestValidations.invalidRequest;
 
 /**
  * The restriction of a {@code CONTAINS ELEMENT} group ({@code addrs CONTAINS ELEMENT (city = 'Rome' AND zip = 100)}):
@@ -48,15 +47,13 @@ import static org.apache.cassandra.cql3.statements.RequestValidations.invalidReq
  * other conditions, and the same-element check, are evaluated on the candidate rows. A {@code NOT CONTAINS ELEMENT}
  * group can't be served by the superset (it isn't subtracted), except if it's a single equality, which is the
  * {@code !=} on its field ({@code addrs NOT CONTAINS ELEMENT (city = 'Rome')} is {@code addrs.city != 'Rome'}): the
- * group is then replaced by that {@code !=} (its {@link #reduced} restriction), unless an index with an analyzer
- * serves the {@code =} on the field (the {@code !=} compares the raw values, it wouldn't be the complement of the
- * analyzed equality).
+ * group is then replaced by that {@code !=} (its {@link #reduced} restriction), whatever the indexes.
+ * <p>
+ * A {@code NOT IN} with an empty list restricts nothing, as outside the groups: a group left without conditions is
+ * satisfied by any element.
  */
 public final class ElementMatchRestriction extends SingleColumnRestriction
 {
-    public static final String EMPTY_GROUP_MESSAGE =
-    "The CONTAINS ELEMENT group has no conditions once its values are bound (e.g. a NOT IN with an empty list): %s";
-
     private final boolean negated;
     private final Group root;
     // the restriction replacing the group: the != of a NOT CONTAINS ELEMENT group with a single equality
@@ -86,11 +83,6 @@ public final class ElementMatchRestriction extends SingleColumnRestriction
         this.root = root;
         this.reduced = reduced;
         this.cql = cql;
-    }
-
-    public boolean isNegated()
-    {
-        return negated;
     }
 
     /**
@@ -157,14 +149,6 @@ public final class ElementMatchRestriction extends SingleColumnRestriction
     }
 
     @Override
-    @Nullable
-    public Index findSupportingIndex(IndexRegistry indexRegistry, IndexHints indexHints)
-    {
-        // only used for clustering columns, whose fields are never clustering restrictions
-        return null;
-    }
-
-    @Override
     public boolean needsFiltering(Index.Group indexGroup, IndexHints indexHints)
     {
         if (reduced != null)
@@ -215,10 +199,6 @@ public final class ElementMatchRestriction extends SingleColumnRestriction
         }
 
         RowFilter.FilterElement element = toFilterElement(filter, root, indexRegistry, options, annOptions, indexHints);
-        // a NOT IN with an empty list (literal or bound) adds no expression: a group without conditions would be
-        // satisfied by any element here, and refused by the replicas that deserialize it
-        if (element.isEmpty())
-            throw invalidRequest(EMPTY_GROUP_MESSAGE, cql);
         filter.addElementMatch(columnDef, fieldPath, negated, element);
     }
 
@@ -234,8 +214,10 @@ public final class ElementMatchRestriction extends SingleColumnRestriction
                                                            IndexHints indexHints)
     {
         RowFilter.Builder builder = filter.nestedBuilder(group.isDisjunction);
+        // a restriction may add several expressions (the != of a NOT IN) or none (an empty NOT IN, which restricts
+        // nothing): always as a conjunction, also in an OR
         for (Leaf leaf : group.leaves)
-            leaf.restriction.addToRowFilter(builder, indexRegistry, options, annOptions, indexHints);
+            builder.addAllAsConjunction(b -> leaf.restriction.addToRowFilter(b, indexRegistry, options, annOptions, indexHints));
         for (Group child : group.children)
             builder.addChild(toFilterElement(filter, child, indexRegistry, options, annOptions, indexHints));
         return builder.buildElement();
