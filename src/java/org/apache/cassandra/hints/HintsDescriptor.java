@@ -86,7 +86,8 @@ final class HintsDescriptor
     static final String ENCRYPTION = "encryption";
 
     /** The host id that starts the name of a hints file, of this software and of DataStax Enterprise 6 alike. */
-    static final String HOST_ID_REGEX = "[a-fA-F0-9]{8}\\-[a-fA-F0-9]{4}\\-[a-fA-F0-9]{4}\\-[a-fA-F0-9]{4}\\-[a-fA-F0-9]{12}";
+    static final String HOST_ID_REGEX =
+        "[a-fA-F0-9]{8}\\-[a-fA-F0-9]{4}\\-[a-fA-F0-9]{4}\\-[a-fA-F0-9]{4}\\-[a-fA-F0-9]{12}";
 
     static final Pattern pattern =
         Pattern.compile("^" + HOST_ID_REGEX + "\\-(\\d+)\\-(\\d+)\\.hints$");

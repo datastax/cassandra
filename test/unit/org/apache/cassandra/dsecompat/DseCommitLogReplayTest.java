@@ -27,6 +27,7 @@ import java.util.TreeMap;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+import java.util.zip.CRC32;
 
 import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
@@ -49,22 +50,27 @@ import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.DecoratedKey;
 import org.apache.cassandra.db.Keyspace;
 import org.apache.cassandra.db.Mutation;
+import org.apache.cassandra.db.RowUpdateBuilder;
 import org.apache.cassandra.db.commitlog.CommitLog;
 import org.apache.cassandra.db.commitlog.CommitLogDescriptor;
 import org.apache.cassandra.db.commitlog.CommitLogReadHandler;
 import org.apache.cassandra.db.commitlog.CommitLogReader;
 import org.apache.cassandra.db.commitlog.CommitLogReplayer;
 import org.apache.cassandra.db.marshal.Int32Type;
+import org.apache.cassandra.db.marshal.UTF8Type;
 import org.apache.cassandra.db.partitions.PartitionUpdate;
 import org.apache.cassandra.db.rows.UnfilteredRowIterator;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.dsecompat.DseFixtures.DseVersion;
 import org.apache.cassandra.io.sstable.ISSTableScanner;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
+import org.apache.cassandra.io.util.DataOutputBuffer;
 import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.schema.TableId;
+import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.security.EncryptionContext;
+import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -81,7 +87,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * workload), the DSE node's own writes to system tables, and mutations of DSE-only tables and of the test cluster's
  * other keyspaces, which do not exist here and are skipped as unknown tables. The replay at the start keeps
  * such a segment, and replays it again at the next start (shown here with {@code NONE}), unless {@code DSE_6} mode
- * moves it aside. What a real start adds (the startup checks letting version 680 through, a restart after the move)
+ * deletes it. What a real start adds (the startup checks letting version 680 through, a restart after the deletion)
  * is not exercised here: this test drives the replay directly.
  */
 public class DseCommitLogReplayTest extends CQLTester
@@ -242,17 +248,17 @@ public class DseCommitLogReplayTest extends CQLTester
     }
 
     @Test
-    public void dse6ModeMovesTheReplayedDse6865SegmentAside() throws Throwable
+    public void dse6ModeDeletesTheReplayedDse6865Segment() throws Throwable
     {
         withModes(InternodeCompatibilityMode.DSE_6, StorageCompatibilityMode.DSE_6_8,
-                  () -> assertMovedAside(replayAsAtStartup()));
+                  () -> assertDeleted(replayAsAtStartup()));
     }
 
     @Test
-    public void dse6ModeMovesTheReplayedDse6926SegmentAside() throws Throwable
+    public void dse6ModeDeletesTheReplayedDse6926Segment() throws Throwable
     {
         withModes(InternodeCompatibilityMode.DSE_6, StorageCompatibilityMode.DSE_6_9,
-                  () -> assertMovedAside(replay(DseVersion.DSE_6_9_26, ColumnFamilyStore.FlushReason.STARTUP)));
+                  () -> assertDeleted(replay(DseVersion.DSE_6_9_26, ColumnFamilyStore.FlushReason.STARTUP)));
     }
 
     @Test
@@ -262,91 +268,87 @@ public class DseCommitLogReplayTest extends CQLTester
                   () -> assertKept(replay(DseVersion.DSE_6_9_26, ColumnFamilyStore.FlushReason.STARTUP)));
     }
 
-    private static void assertMovedAside(Path segment)
+    /** The segment is deleted, and nothing is left in its directory. */
+    private static void assertDeleted(Path segment) throws IOException
     {
-        assertThat(Files.exists(segment)).isFalse();
-        assertThat(Files.exists(segment.resolveSibling(segment.getFileName() + CommitLog.REPLAYED_DSE_SEGMENT_SUFFIX))).isTrue();
+        try (Stream<Path> files = Files.list(segment.getParent()))
+        {
+            assertThat(files).isEmpty();
+        }
     }
 
     private static void assertKept(Path segment)
     {
         assertThat(Files.exists(segment)).isTrue();
-        assertThat(Files.exists(segment.resolveSibling(segment.getFileName() + CommitLog.REPLAYED_DSE_SEGMENT_SUFFIX))).isFalse();
     }
 
     /**
      * The reader flags only the fixture segment for skipped mutations of unknown tables; a header-only DSE segment (as
-     * a freshly allocated segment is at a crash) is not flagged, and is moved aside all the same.
+     * a freshly allocated segment is at a crash) is not flagged, and is deleted all the same. An INFO line names each.
      */
     @Test
-    public void dse6ModeMovesAsideEveryDseSegmentOfTheStartupReplay() throws Throwable
+    public void dse6ModeDeletesEveryDseSegmentOfTheStartupReplay() throws Throwable
     {
         withModes(InternodeCompatibilityMode.DSE_6, StorageCompatibilityMode.DSE_6_8, () -> {
             createFixtureSchema(DseVersion.DSE_6_8_65);
             Path segment = DseFixtures.unpackCommitLogSegment(DseVersion.DSE_6_8_65, folder.newFolder().toPath());
-            Path next = emptyDseSegment(segment.getParent(), CommitLogDescriptor.fromFileName(segment.getFileName().toString()).id + 1);
+            long nextId = CommitLogDescriptor.fromFileName(segment.getFileName().toString()).id + 1;
+            Path next = emptyDseSegment(segment.getParent(), nextId);
 
-            Map<Keyspace, Integer> replayed = CommitLog.instance.recoverSegmentsOnDiskNoArchive(ColumnFamilyStore.FlushReason.STARTUP,
-                                                                                                new File[]{ new File(segment), new File(next) });
-            assertThat(replayed.get(Keyspace.open(FIXTURE_KEYSPACE))).isEqualTo(FIXTURE_MUTATIONS);
-            try (Stream<Path> files = Files.list(segment.getParent()))
-            {
-                assertThat(files.map(p -> p.getFileName().toString()))
-                .containsExactlyInAnyOrder(segment.getFileName() + CommitLog.REPLAYED_DSE_SEGMENT_SUFFIX,
-                                           next.getFileName() + CommitLog.REPLAYED_DSE_SEGMENT_SUFFIX);
-            }
+            List<String> lines = segmentLines(() -> {
+                Map<Keyspace, Integer> replayed = CommitLog.instance.recoverSegmentsOnDiskNoArchive(
+                    ColumnFamilyStore.FlushReason.STARTUP, new File[]{ new File(segment), new File(next) });
+                assertThat(replayed.get(Keyspace.open(FIXTURE_KEYSPACE))).isEqualTo(FIXTURE_MUTATIONS);
+            });
+
+            assertThat(Files.exists(next)).isFalse();
+            assertDeleted(segment);
+            String deleted = "Deleted (what it replayed is flushed) so that it is not replayed again.";
+            assertThat(lines).hasSize(2);
+            assertThat(lines.get(0)).startsWith("Commit log segment " + segment + " was written by DataStax " +
+                                                "Enterprise 6 and read at the start")
+                                    .endsWith(deleted);
+            assertThat(lines.get(1)).startsWith("Commit log segment " + next + " was written by DataStax " +
+                                                "Enterprise 6 and read at the start")
+                                    .endsWith(deleted);
         });
     }
 
     /**
-     * A failed rename leaves the segment to the usual handling, which keeps the fixture segment (mutations of unknown
-     * tables were skipped in it): it would be replayed again at the next start, as the WARN says.
+     * A segment this software wrote (version 7) holding a mutation of a table unknown here keeps the usual
+     * handling in {@code DSE_6} mode: it is kept, to be replayed once the table exists, and no line says it was
+     * deleted.
      */
     @Test
-    public void dse6ModeKeepsTheFlaggedSegmentWhenTheRenameFails() throws Throwable
+    public void dse6ModeKeepsItsOwnSegmentWithUnknownTableMutations() throws Throwable
     {
+        TableMetadata unknown = TableMetadata.builder(KEYSPACE, "unknown")
+                                             .id(TableId.generate())
+                                             .addPartitionKeyColumn("k", Int32Type.instance)
+                                             .addRegularColumn("v", UTF8Type.instance)
+                                             .build();
+        Mutation mutation = new RowUpdateBuilder(unknown, 0, 1).add("v", "x").build();
+        ByteBuffer serialized;
+        try (DataOutputBuffer out = new DataOutputBuffer())
+        {
+            Mutation.serializer.serialize(mutation, out, MessagingService.VERSION_40);
+            serialized = out.asNewBuffer();
+        }
+        Path segment = segment(folder.newFolder().toPath(), CommitLogDescriptor.VERSION_40, List.of(serialized));
+
         withModes(InternodeCompatibilityMode.DSE_6, StorageCompatibilityMode.DSE_6_8, () -> {
-            createFixtureSchema(DseVersion.DSE_6_8_65);
-            Path segment = DseFixtures.unpackCommitLogSegment(DseVersion.DSE_6_8_65, folder.newFolder().toPath());
-            long size = Files.size(segment);
-            blockRename(segment);
-
-            List<String> warnings = replayAtStartupCollectingWarnings(segment, FIXTURE_MUTATIONS);
-
-            assertThat(Files.size(segment)).isEqualTo(size);
-            assertThat(warnings).anyMatch(w -> w.startsWith("Unable to move the DSE commit log segment " + segment) &&
-                                               w.contains("which by default keeps it: it will be replayed again at the next start"));
+            List<String> lines = segmentLines(() -> {
+                Map<Keyspace, Integer> replayed = CommitLog.instance.recoverSegmentsOnDiskNoArchive(
+                    ColumnFamilyStore.FlushReason.STARTUP, new File[]{ new File(segment) });
+                assertThat(replayed).isEmpty();
+            });
+            assertKept(segment);
+            assertThat(lines).isEmpty();
         });
     }
 
-    /** A failed rename of a segment the reader did not flag leaves it to the usual handling, which deletes it. */
-    @Test
-    public void dse6ModeDeletesAnUnflaggedSegmentWhenTheRenameFails() throws Throwable
-    {
-        withModes(InternodeCompatibilityMode.DSE_6, StorageCompatibilityMode.DSE_6_8, () -> {
-            Path segment = emptyDseSegment(folder.newFolder().toPath(), 1790248906232L);
-            blockRename(segment);
-
-            List<String> warnings = replayAtStartupCollectingWarnings(segment, null);
-
-            assertThat(Files.exists(segment)).isFalse();
-            assertThat(warnings).anyMatch(w -> w.startsWith("Unable to move the DSE commit log segment " + segment) &&
-                                               w.contains("which by default deletes it"));
-        });
-    }
-
-    /** A non-empty directory where the renamed file would go makes the rename fail. */
-    private static void blockRename(Path segment) throws IOException
-    {
-        Path blocker = Files.createDirectories(segment.resolveSibling(segment.getFileName() + CommitLog.REPLAYED_DSE_SEGMENT_SUFFIX));
-        Files.createFile(blocker.resolve("x"));
-    }
-
-    /**
-     * Replays the segment through the start-up path, asserts the updates replayed into the fixture keyspace (none when
-     * {@code expectedFixtureUpdates} is null) and returns the WARN messages of {@link CommitLog}.
-     */
-    private static List<String> replayAtStartupCollectingWarnings(Path segment, Integer expectedFixtureUpdates) throws IOException
+    /** Runs the body and returns the INFO lines of {@link CommitLog} it logged about a commit log segment. */
+    private static List<String> segmentLines(Body body) throws Throwable
     {
         Logger logger = (Logger) LoggerFactory.getLogger(CommitLog.class);
         ListAppender<ILoggingEvent> appender = new ListAppender<>();
@@ -354,15 +356,11 @@ public class DseCommitLogReplayTest extends CQLTester
         logger.addAppender(appender);
         try
         {
-            Map<Keyspace, Integer> replayed = CommitLog.instance.recoverSegmentsOnDiskNoArchive(ColumnFamilyStore.FlushReason.STARTUP,
-                                                                                                new File[]{ new File(segment) });
-            if (expectedFixtureUpdates == null)
-                assertThat(replayed).isEmpty();
-            else
-                assertThat(replayed.get(Keyspace.open(FIXTURE_KEYSPACE))).isEqualTo(expectedFixtureUpdates);
+            body.run();
             return appender.list.stream()
-                                .filter(event -> event.getLevel() == Level.WARN)
+                                .filter(event -> event.getLevel() == Level.INFO)
                                 .map(ILoggingEvent::getFormattedMessage)
+                                .filter(line -> line.startsWith("Commit log segment "))
                                 .collect(Collectors.toList());
         }
         finally
@@ -373,7 +371,7 @@ public class DseCommitLogReplayTest extends CQLTester
     }
 
     @Test
-    public void dse6ModeMovesTheSegmentAsideOnlyAtTheStartupReplay() throws Throwable
+    public void dse6ModeDeletesTheSegmentOnlyAtTheStartupReplay() throws Throwable
     {
         withModes(InternodeCompatibilityMode.DSE_6, StorageCompatibilityMode.DSE_6_8,
                   () -> assertKept(replay(DseVersion.DSE_6_8_65, ColumnFamilyStore.FlushReason.REMOTE_REPLAY)));
@@ -386,9 +384,9 @@ public class DseCommitLogReplayTest extends CQLTester
     }
 
     /**
-     * The hazard the rename of {@code DSE_6} mode prevents: the segment kept by the usual handling (mutations of unknown
-     * tables were skipped) is replayed again at the next start, and brings back a partition whose deletion was purged
-     * since by a compaction (gc_grace_seconds 0), as nothing on disk shadows the replayed rows any more.
+     * The hazard the deletion in {@code DSE_6} mode prevents: the segment kept by the usual handling (mutations of
+     * unknown tables were skipped) is replayed again at the next start, and brings back a partition whose deletion was
+     * purged since by a compaction (gc_grace_seconds 0), as nothing on disk shadows the replayed rows any more.
      */
     @Test
     public void aKeptSegmentReplayedAgainResurrectsAPurgedDeletion() throws Throwable
@@ -429,6 +427,42 @@ public class DseCommitLogReplayTest extends CQLTester
         ByteBuffer buffer = ByteBuffer.allocate(4096);
         CommitLogDescriptor.writeHeader(buffer, descriptor);
         buffer.putInt(0).putInt(0); // no sync marker: the end of the log
+        buffer.flip();
+        byte[] bytes = new byte[buffer.remaining()];
+        buffer.get(bytes);
+        return Files.write(directory.resolve(descriptor.fileName()), bytes);
+    }
+
+    /**
+     * A segment of {@code version} holding {@code mutations} in one sync section: the header, a sync marker, each
+     * mutation with its size and CRC32s, then an empty sync marker.
+     */
+    private static Path segment(Path directory, int version, List<ByteBuffer> mutations) throws IOException
+    {
+        long id = CommitLog.instance.getCurrentPosition().segmentId + 1000;
+        CommitLogDescriptor descriptor = new CommitLogDescriptor(version, id, null, new EncryptionContext());
+        int entries = 0;
+        for (ByteBuffer mutation : mutations)
+            entries += 4 + 4 + mutation.remaining() + 4;
+        ByteBuffer buffer = ByteBuffer.allocate(4096 + entries);
+        CommitLogDescriptor.writeHeader(buffer, descriptor);
+        int markerPosition = buffer.position();
+        int end = markerPosition + 8 + entries;
+        CRC32 crc = new CRC32();
+        FBUtilities.updateChecksumInt(crc, (int) (descriptor.id & 0xFFFFFFFFL));
+        FBUtilities.updateChecksumInt(crc, (int) (descriptor.id >>> 32));
+        FBUtilities.updateChecksumInt(crc, markerPosition);
+        buffer.putInt(end).putInt((int) crc.getValue());
+        for (ByteBuffer mutation : mutations)
+        {
+            crc.reset();
+            FBUtilities.updateChecksumInt(crc, mutation.remaining());
+            buffer.putInt(mutation.remaining()).putInt((int) crc.getValue());
+            crc.update(mutation.duplicate());
+            buffer.put(mutation.duplicate()).putInt((int) crc.getValue());
+        }
+        assertThat(buffer.position()).isEqualTo(end);
+        buffer.putInt(0).putInt(0);
         buffer.flip();
         byte[] bytes = new byte[buffer.remaining()];
         buffer.get(bytes);

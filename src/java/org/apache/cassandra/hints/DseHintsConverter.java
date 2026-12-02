@@ -122,11 +122,15 @@ final class DseHintsConverter
     /** The suffix of a DSE hints file name; its companions replace it with {@code .crc32} and {@code -Statistics.hints}. */
     private static final String HINTS_SUFFIX = ".hints";
 
+    /** The name DataStax Enterprise 6 gives its hints files: {@code <host id>-<timestamp>-v<version>.hints}. */
+    private static final Pattern DSE_HINTS_FILE_NAME =
+        Pattern.compile("^" + HintsDescriptor.HOST_ID_REGEX + "\\-\\d+\\-v\\d+\\.hints$");
+
     /** The name of a companion file of a DSE hints file; group 1 is the name of the hints file without its suffix. */
     private static final Pattern DSE_COMPANION_FILE_NAME =
         Pattern.compile("^(" + HintsDescriptor.HOST_ID_REGEX + "\\-\\d+\\-v\\d+)(?:\\.crc32|\\-Statistics\\.hints)$");
 
-    /** Lists the DSE hints files of a directory: {@link HintsCatalog#dseHintsFiles}, or a failing stand-in in tests. */
+    /** Lists the DSE hints files of a directory: {@link #dseHintsFiles}, or a failing stand-in in tests. */
     @VisibleForTesting
     interface DseHintsFileLister
     {
@@ -270,12 +274,28 @@ final class DseHintsConverter
     {
         if (!DatabaseDescriptor.isDse6CompatibilityMode())
             return null;
+        Consumer<HintsDescriptor> toStore = descriptor -> catalog.get(descriptor.hostId).offerLast(descriptor);
         DseHintsConverter converter = new DseHintsConverter(catalog.getHintsDirectory(),
                                                             catalog.getWriterParams(),
                                                             DseHintsConverter::isPeerInRing,
                                                             HintsEndpointProvider.instance::endpointForHost,
-                                                            descriptor -> catalog.get(descriptor.hostId).offerLast(descriptor));
-        return converter.convertAll(HintsCatalog::dseHintsFiles, now);
+                                                            toStore);
+        return converter.convertAll(DseHintsConverter::dseHintsFiles, now);
+    }
+
+    /**
+     * The DSE 6 hints files in the directory, sorted by name; empty when there are none. They carry DSE's own
+     * descriptor (version field -1) and a name {@link HintsDescriptor#isHintFileName} does not match, so the hints
+     * catalog never loads, delivers or moves them aside.
+     */
+    static List<Path> dseHintsFiles(File hintsDirectory) throws IOException
+    {
+        try (Stream<Path> list = Files.list(hintsDirectory.toPath()))
+        {
+            return list.filter(p -> DSE_HINTS_FILE_NAME.matcher(p.getFileName().toString()).matches())
+                       .sorted()
+                       .collect(Collectors.toList());
+        }
     }
 
     /**
