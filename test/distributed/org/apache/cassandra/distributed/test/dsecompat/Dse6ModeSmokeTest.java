@@ -35,8 +35,8 @@ import org.apache.cassandra.distributed.api.NodeToolResult;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.distributed.test.TestBaseImpl;
 
-import static org.apache.cassandra.config.CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL;
 import static org.apache.cassandra.config.CassandraRelevantProperties.SAI_CURRENT_VERSION;
+import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_ALLOW_DDL;
 import static org.apache.cassandra.config.CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION;
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -84,7 +84,7 @@ public class Dse6ModeSmokeTest extends TestBaseImpl
             cluster.get(1).startup();
 
             List<String> dataFiles;
-            try (WithProperties ddl = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL, true))
+            try (WithProperties ddl = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true))
             {
                 dataFiles = writeAndFlush(cluster, true);
             }

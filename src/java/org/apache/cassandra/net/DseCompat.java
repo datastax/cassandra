@@ -94,7 +94,7 @@ public final class DseCompat
     public static final int NET_VERSION_PUBLISHED = MessagingService.VERSION_40;
 
     /**
-     * The value of {@link CassandraRelevantProperties#INTERNODE_COMPATIBILITY_MODE_DSE_VERSION} meaning no DSE version: no
+     * The value of {@link CassandraRelevantProperties#STORAGE_COMPATIBILITY_MODE_DSE_VERSION} meaning no DSE version: no
      * {@code DSE_GOSSIP_STATE} for DSE nodes.
      */
     public static final String NO_DSE_VERSION = "none";
@@ -113,7 +113,7 @@ public final class DseCompat
 
     /**
      * The DSE version for a node in DSE 6 compatibility mode to give DSE nodes
-     * ({@link CassandraRelevantProperties#INTERNODE_COMPATIBILITY_MODE_DSE_VERSION}), or null for none
+     * ({@link CassandraRelevantProperties#STORAGE_COMPATIBILITY_MODE_DSE_VERSION}), or null for none
      * ({@link #NO_DSE_VERSION}).
      *
      * @throws ConfigurationException if the property is neither {@link #NO_DSE_VERSION} nor such a version
@@ -121,14 +121,14 @@ public final class DseCompat
     @Nullable
     public static String gossipedDseVersion()
     {
-        String configured = CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_DSE_VERSION.getString();
+        String configured = CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_DSE_VERSION.getString();
         if (NO_DSE_VERSION.equals(configured))
             return null;
         if (!GOSSIPED_DSE_VERSION.matcher(configured).matches())
             throw new ConfigurationException(String.format("%s is '%s': it must be '%s' or the DSE version 6.8.0 or 6.8.1, so that " +
                                                            "DSE nodes do not send this node the range reads of a storage-attached index " +
                                                            "query with a verb only DSE nodes understand",
-                                                           CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_DSE_VERSION.getKey(), configured,
+                                                           CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_DSE_VERSION.getKey(), configured,
                                                            NO_DSE_VERSION));
         return configured;
     }
