@@ -28,6 +28,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Queue;
 
+import javax.annotation.Nonnull;
+
 import com.google.common.collect.ImmutableList;
 import org.junit.BeforeClass;
 import org.junit.Test;
@@ -48,7 +50,6 @@ import org.apache.cassandra.net.Verb;
 import org.apache.cassandra.service.ClientState;
 import org.apache.cassandra.service.TracingClientState;
 import org.apache.cassandra.utils.progress.ProgressEvent;
-import org.jspecify.annotations.NonNull;
 
 import static org.apache.cassandra.utils.TimeUUID.Generator.nextTimeUUID;
 import static java.lang.String.format;
@@ -182,7 +183,7 @@ public final class TracingTest extends CQLTester
         assertThat(state.waitActivity(1)).isEqualTo(TraceState.Status.ACTIVE);
     }
 
-    private static @NonNull TraceState sensitiveTraceState(List<String> sensitiveTraces, List<String> redactedTraces)
+    private static @Nonnull TraceState sensitiveTraceState(List<String> sensitiveTraces, List<String> redactedTraces)
     {
         return new TraceState(ClientState.forInternalCalls(),
                               InetAddressAndPort.getLoopbackAddress(),

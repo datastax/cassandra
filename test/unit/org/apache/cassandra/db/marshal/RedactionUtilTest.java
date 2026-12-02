@@ -17,6 +17,7 @@
 package org.apache.cassandra.db.marshal;
 
 import java.nio.ByteBuffer;
+import java.util.Locale;
 
 import javax.annotation.Nullable;
 
@@ -129,6 +130,30 @@ public class RedactionUtilTest
         {
             Assertions.assertThat(RedactionUtil.redactUnparsedCQL(cql.toLowerCase())).isEqualTo(expected);
             Assertions.assertThat(RedactionUtil.redactUnparsedCQL(cql.toUpperCase())).isEqualTo(expected);
+        }
+    }
+
+    @Test
+    public void testRedactUnparsedCQLWithAvailableLocales()
+    {
+        Locale defaultLocale = Locale.getDefault();
+        try
+        {
+            for (Locale locale : Locale.getAvailableLocales())
+            {
+                Locale.setDefault(locale);
+
+                Assertions.assertThat(RedactionUtil.redactUnparsedCQL("insert into k.t (k) values ('secret')"))
+                          .isEqualTo("INSERT INTO ...");
+                Assertions.assertThat(RedactionUtil.redactUnparsedCQL("select * from k.t where v = 'secret'"))
+                          .isEqualTo("SELECT ...");
+                Assertions.assertThat(RedactionUtil.redactUnparsedCQL("create index idx on k.t(v)"))
+                          .isEqualTo("CREATE INDEX ...");
+            }
+        }
+        finally
+        {
+            Locale.setDefault(defaultLocale);
         }
     }
 
