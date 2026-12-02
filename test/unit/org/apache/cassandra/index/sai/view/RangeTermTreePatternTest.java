@@ -100,7 +100,7 @@ public class RangeTermTreePatternTest
     }
 
     @Test
-    public void shouldPruneLiteralRanges()
+    public void testPrunesLiteralRanges()
     {
         IndexContext context = indexContext(UTF8Type.instance);
         SSTableIndex a = index(context, "aaa", "abz");
@@ -116,7 +116,7 @@ public class RangeTermTreePatternTest
     }
 
     @Test
-    public void shouldPruneLiteralRangesOfReversedColumns()
+    public void testPrunesLiteralRangesOfReversedColumns()
     {
         // the min/max terms of a DESC clustering column are in the reversed order of the column type, but the
         // bounds of a literal range are in the order of the raw values
@@ -134,23 +134,23 @@ public class RangeTermTreePatternTest
     }
 
     @Test
-    public void shouldPruneLiteralRangesOfReversedFrozenColumns()
+    public void testPrunesLiteralRangesOfReversedFrozenColumns()
     {
         // the terms of the frozen types are compared as unsigned bytes, also for a DESC clustering column
         TupleType tupleType = new TupleType(List.of(Int32Type.instance, UTF8Type.instance));
         IndexContext context = indexContext(ReversedType.getInstance(tupleType));
-        SSTableIndex a = index(context, tuple(tupleType, 1, "a"), tuple(tupleType, 2, "b"));
-        SSTableIndex b = index(context, tuple(tupleType, 5, "m"), tuple(tupleType, 5, "m"));
-        SSTableIndex c = index(context, tuple(tupleType, 8, "x"), tuple(tupleType, 9, "y"));
+        SSTableIndex a = index(context, tuple(1, "a"), tuple(2, "b"));
+        SSTableIndex b = index(context, tuple(5, "m"), tuple(5, "m"));
+        SSTableIndex c = index(context, tuple(8, "x"), tuple(9, "y"));
         TermTree tree = tree(context, a, b, c);
 
         // the halves of ck != (5, 'm'); the search is inclusive
-        assertEquals(Set.of(a, b), tree.search(new Expression(context).add(Operator.LT, tuple(tupleType, 5, "m"))));
-        assertEquals(Set.of(b, c), tree.search(new Expression(context).add(Operator.GT, tuple(tupleType, 5, "m"))));
-        assertEquals(Set.of(a), tree.search(new Expression(context).add(Operator.LT, tuple(tupleType, 3, "a"))));
+        assertEquals(Set.of(a, b), tree.search(new Expression(context).add(Operator.LT, tuple(5, "m"))));
+        assertEquals(Set.of(b, c), tree.search(new Expression(context).add(Operator.GT, tuple(5, "m"))));
+        assertEquals(Set.of(a), tree.search(new Expression(context).add(Operator.LT, tuple(3, "a"))));
     }
 
-    private static ByteBuffer tuple(TupleType type, int i, String s)
+    private static ByteBuffer tuple(int i, String s)
     {
         return TupleType.buildValue(Int32Type.instance.decompose(i), UTF8Type.instance.decompose(s));
     }

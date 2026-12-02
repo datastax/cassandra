@@ -27,6 +27,7 @@ import org.junit.Test;
 import org.junit.rules.TestRule;
 import org.junit.runners.model.Statement;
 
+import com.datastax.driver.core.Row;
 import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.cql3.UntypedResultSet;
 import org.apache.cassandra.cql3.restrictions.StatementRestrictions;
@@ -185,16 +186,67 @@ public class LikePrefixTest extends SAITester
     }
 
     @Test
-    public void testCaseInsensitiveIndexRejectsPrefix()
+    public void testLikeOnAsciiColumn() throws Throwable
     {
-        createTable("CREATE TABLE %s (pk int PRIMARY KEY, v text)");
-        createIndex("CREATE CUSTOM INDEX ON %s(v) USING 'StorageAttachedIndex' WITH OPTIONS = { 'case_sensitive' : 'false' }");
+        createTable("CREATE TABLE %s (pk int PRIMARY KEY, v ascii)");
+        createIndex("CREATE CUSTOM INDEX ON %s(v) USING 'StorageAttachedIndex'");
 
-        execute("INSERT INTO %s (pk, v) VALUES (?, ?)", 1, "Apple");
+        execute("INSERT INTO %s (pk, v) VALUES (?, ?)", 1, "abc");
+        execute("INSERT INTO %s (pk, v) VALUES (?, ?)", 2, "abd");
+        execute("INSERT INTO %s (pk, v) VALUES (?, ?)", 3, "xbc");
+        execute("INSERT INTO %s (pk, v) VALUES (?, ?)", 4, "ab");
 
-        // the terms of the index are not the values: see AutomatonQueryTest#testNormalizedIndexesRejectLike
-        assertInvalidMessage(String.format(StatementRestrictions.INDEX_DOES_NOT_SUPPORT_LIKE_MESSAGE, 'v'),
-                             "SELECT pk FROM %s WHERE v LIKE 'AP%%'");
+        beforeAndAfterFlush(() -> {
+            // prefix, suffix and single-character wildcard
+            assertRowsIgnoringOrder(execute("SELECT pk FROM %s WHERE v LIKE 'ab%%'"), row(1), row(2), row(4));
+            assertRowsIgnoringOrder(execute("SELECT pk FROM %s WHERE v LIKE '%%bc'"), row(1), row(3));
+            assertRowsIgnoringOrder(execute("SELECT pk FROM %s WHERE v LIKE 'a_c'"), row(1));
+        });
+    }
+
+    /** A paged prefix query with a limit on a composite key, across an update and a flush. */
+    @Test
+    public void testPagedPrefixWithLimit() throws Throwable
+    {
+        createTable("CREATE TABLE %s (pk int, ck int, v text, PRIMARY KEY (pk, ck))");
+        createIndex("CREATE CUSTOM INDEX ON %s(v) USING 'StorageAttachedIndex'");
+
+        for (int pk = 0; pk < 10; pk++)
+            for (int ck = 0; ck < 5; ck++)
+                execute("INSERT INTO %s (pk, ck, v) VALUES (?, ?, ?)", pk, ck, ((pk + ck) % 3 == 0 ? "Ma" : "Te") + pk + ck);
+        assertPagedPrefix();
+
+        flush();
+        // values that leave the prefix and values that get it
+        for (int pk = 0; pk < 10; pk += 2)
+        {
+            execute("UPDATE %s SET v = ? WHERE pk = ? AND ck = 0", "Te" + pk, pk);
+            execute("UPDATE %s SET v = ? WHERE pk = ? AND ck = 1", "Mb" + pk, pk);
+        }
+        assertPagedPrefix();
+
+        flush();
+        assertPagedPrefix();
+    }
+
+    /** Checks the rows of the paged prefix query, with and without a limit, against a scan of the table. */
+    private void assertPagedPrefix() throws Throwable
+    {
+        List<List<Integer>> expected = new ArrayList<>();
+        for (UntypedResultSet.Row row : execute("SELECT pk, ck, v FROM %s"))
+            if (row.getString("v").startsWith("M"))
+                expected.add(List.of(row.getInt("pk"), row.getInt("ck")));
+
+        assertEquals(expected, pagedRows("SELECT pk, ck FROM %s WHERE v LIKE 'M%%'"));
+        assertEquals(expected.subList(0, 7), pagedRows("SELECT pk, ck FROM %s WHERE v LIKE 'M%%' LIMIT 7"));
+    }
+
+    private List<List<Integer>> pagedRows(String query) throws Throwable
+    {
+        List<List<Integer>> rows = new ArrayList<>();
+        for (Row row : executeNetWithPaging(query, 3))
+            rows.add(List.of(row.getInt("pk"), row.getInt("ck")));
+        return rows;
     }
 
     @Test
