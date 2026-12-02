@@ -185,6 +185,14 @@ public class StorageAttachedIndexWriter implements SSTableFlushObserver
         }
     }
 
+    /**
+     * @return the number of rows given a row id so far
+     */
+    public long rowCount()
+    {
+        return sstableRowId;
+    }
+
     @Override
     public void onSSTableWriterSwitched()
     {
