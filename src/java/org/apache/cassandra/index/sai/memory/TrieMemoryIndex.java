@@ -681,6 +681,8 @@ public class TrieMemoryIndex extends MemoryIndex
         private SortedSet<PrimaryKey> primaryKeySet;
         private Iterator<PrimaryKey> iterator;
         private PrimaryKey lastComputedKey;
+        // the target of the last skip, which is the lower bound of primaryKeySet
+        private PrimaryKey skippedTo;
 
         public SortedSetKeyRangeIterator(SortedSet<PrimaryKey> source)
         {
@@ -708,7 +710,8 @@ public class TrieMemoryIndex extends MemoryIndex
         @Override
         protected void performSkipTo(PrimaryKey nextKey)
         {
-            // Avoid going backwards
+            // Avoid going backwards. This compares with compareTo, unlike the check below: a static key equals the rows of
+            // its partition, so skipping to it after reading one of them is ignored.
             if (lastComputedKey != null && nextKey.compareTo(lastComputedKey) <= 0)
                 return;
 
@@ -718,6 +721,15 @@ public class TrieMemoryIndex extends MemoryIndex
             if (!primaryKeySet.isEmpty() && primaryKeySet.first().isStaticRow() && !nextKey.isStaticRow())
                 nextKey = nextKey.forStaticRow();
 
+            // A skip can follow another one with no key computed in between, and have a smaller target: an intersection
+            // with an index on a static column skips to the static key of a partition after skipping to one of its
+            // rows. The set is a tail set from the previous target, and tailSet throws below its bound. Compare with
+            // the order of the set, where a static key is smaller than the rows of its partition, unlike compareTo.
+            // A target equal to the bound, like a token only key, is still in range.
+            if (skippedTo != null && primaryKeySet.comparator().compare(nextKey, skippedTo) < 0)
+                return;
+
+            skippedTo = nextKey;
             primaryKeySet = primaryKeySet.tailSet(nextKey);
             iterator = null;
         }
