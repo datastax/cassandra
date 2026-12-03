@@ -32,10 +32,18 @@ under the fixture node, before and after a run).
 ## P22 — preflight tool, node inspection (#2759)
 
 **Rebuilt:** after the P08 review: no `COMMITLOG` note on segments already replayed by HCD 2.0 (a `*.log.replayed`
-file), and `NodeInspector.COMMITLOG_FILE` matches `CommitLog-<v>-<id>.log` only.
+file), and `NodeInspector.COMMITLOG_FILE` matches `CommitLog-<v>-<id>.log` only. After the P09 review: the upgrade path
+prints "storage_compatibility_mode to set: DSE_6_8" (or `DSE_6_9`), from a mapping of the DSE release local to the tool
+(`NodeInspector.dse6StorageMode`), in place of the SAI version to pin; the settings to carry hold
+`storage_compatibility_mode` with that value and neither `internode_compatibility_mode` nor a `jvm-server.options` line
+for the SAI version; the upgrade step of the SAI pin is gone; the JSON key `sai_version` of the upgrade path becomes
+`storage_compatibility_mode`; for a release other than 6.8 or 6.9 no storage mode is carried; the `MIXED_PHASE_MARKER`
+text names `storage_compatibility_mode`; the `INTERNODE_TLS` remedy and the `legacy_ssl_storage_port_enabled` value say
+"in the DSE 6 mode"; `DsePaxosStateTest` expects the guard's "(storage_compatibility_mode: DSE_6_8" and the remedy
+"switch to storage_compatibility_mode HCD_1 first".
 
 **Tier:** 2 — a new, explicitly invoked, read-only offline tool; the three existing production files it touches get a
-log message wording change (DSE 6 mode only), one new enum constant and a javadoc edit.
+log message wording change (the DSE 6 mode only), one new enum constant and a javadoc edit.
 
 **Size and shape:** production: 9 new files, about 3,700 lines (`NodeInspector` about 2,100, `DsePreflight` 380,
 `NodeLayout` 300, `LiveState` 235, `NodeReport` 200, `DseTableReader` 160, `Finding` 80, plus `nodes/DseNodesFiles`
@@ -78,7 +86,7 @@ nothing changes at runtime: `BatchlogManager` changes only the text of an ERROR 
 
 **Modified or deleted existing code**
 * `src/java/org/apache/cassandra/batchlog/BatchlogManager.java` — the ERROR on an undecodable batch now adds "repair
-  is refused while it is in progress" in DSE 6 mode — History: added by this series (patch "batchlog and Paxos state
+  is refused while it is in progress" in the DSE 6 mode — History: added by this series (patch "batchlog and Paxos state
   stored by DSE", P19).
 * `src/java/org/apache/cassandra/config/CassandraRelevantEnv.java` — new constant `DSE_HOME`; additive.
 * `src/java/org/apache/cassandra/net/DseTlsPorts.java` — javadoc only — History: added by this series (patch "internode
@@ -95,10 +103,10 @@ nothing changes at runtime: `BatchlogManager` changes only the text of an ERROR 
 * Rollback to DSE: not applicable, nothing on the node is written.
 
 **Test integrity**
-* Existing tests changed: `DsePaxosStateTest` (in-JVM dtest) — the DSE_6 branch used to `continue` without repair; it
-  now asserts that `nodetool repair --paxos-only`, `-full` and incremental are refused with the guard's message and that
-  `DseCompatRefusals.count("repair")` grows by one on each node (strengthened; it tests guards that are already in the
-  base, not this tool). `DseBatchlogReplayTest.repairWhen` — expected message updated with the production text.
+* Existing tests changed: `DsePaxosStateTest` (in-JVM dtest) — the DSE 6 mode branch used to `continue` without repair;
+  it now asserts that `nodetool repair --paxos-only`, `-full` and incremental are refused with the guard's message and
+  that `DseCompatRefusals.count("repair")` grows by one on each node (strengthened; it tests guards that are already in
+  the base, not this tool). `DseBatchlogReplayTest.repairWhen` — expected message updated with the production text.
   `DseBatchlogStateTest`, `DseViewWireFormatTest`, `DsePaxosRowsTest` — comments only.
 * New tests: `DsePreflightTest` runs the tool on `DseNodeFixture`, a node laid out from the real DSE 6.8.65 captures of
   `test/data/dse-compat` (configuration, `system_schema` and `system_auth.role_permissions` sstables, `nodes` files),
@@ -129,6 +137,9 @@ nothing changes at runtime: `BatchlogManager` changes only the text of an ERROR 
 
 **Rebuilt:** after the P06 review: one javadoc adapted, and a new commit that makes the finding
 `UNLOADABLE_CLASS` on indexes use the node's own test and say that an upgraded node refuses to start with them.
+After the P09 review: its tests assert the line "storage_compatibility_mode to set: DSE_6_8" and no
+`cassandra.sai.latest.version` in the upgrade steps; two `SchemaInspector` javadocs name the DSE 6 mode in place of the
+removed setting; no change in behaviour.
 
 **Tier:** 2 — schema and access-control checks inside the offline tool; the shared production classes it touches get
 javadoc, two visibility widenings and one new pure accessor.
@@ -148,8 +159,8 @@ runtime.
 **Where to look**
 * `SchemaInspector` — builds `TableMetadata` from DSE's `system_schema` rows read offline, calling
   `SchemaKeyspace.createTableParamsFromRow`, `CQLTypeParser`, `TargetParser`. Does it reproduce the decisions the real
-  schema load of HCD 2.0 makes in DSE 6 mode (which DSE table/index/compaction/compression classes refuse a start), so
-  that a READY report does not precede a refused start? Point to the server-side check each finding mirrors.
+  schema load of HCD 2.0 makes in the DSE 6 mode (which DSE table/index/compaction/compression classes refuse a start),
+  so that a READY report does not precede a refused start? Point to the server-side check each finding mirrors.
 * `SchemaInspector` role-permission scan (around `Dse6AccessControlCheck.permissionsEntry`) — uses
   `CassandraAuthorizer.dseLoneWriteGrantName`, `unknownPermissionNames`, `isKnownResourceName` and the
   `restricted`/`grantables` columns read from the sstable header union. Are these the same rules the authorizer applies
@@ -218,6 +229,8 @@ runtime.
 
 ## P24 — preflight tool, cluster aggregate (#2761)
 
+**Rebuilt:** after the P09 review: no change of its own.
+
 **Tier:** 3 — reads only JSON reports from a directory and writes at most the `--json` file; no shared production
 class touched.
 
@@ -246,6 +259,8 @@ class touched.
 * Is a 24-hour maximum report age right for the operator workflow?
 
 ## P25 — preflight tool, Paxos rollback (#2762)
+
+**Rebuilt:** after the P09 review: one test comment reworded; no other change.
 
 **Tier:** 2 — new offline mode that never writes to the node, but whose output (serial reads to run before DSE starts
 again) is what protects open Paxos rounds at a rollback, so a wrong or missing read leads to a silent outcome (an old
@@ -341,8 +356,10 @@ proposal on the replicas it reaches.
   separately (`RECOMMENDED_REPLICAS` vs `PaxosRollback.replication`), with their own handling of
   SimpleStrategy/NetworkTopologyStrategy/EverywhereStrategy: duplicated logic that can drift.
 * The tool mirrors server-side decisions of patches outside the group (the DSE 6 guards, the non-core feature refusal,
-  the SAI version pin `Dse6SaiVersionPin.saiVersionOf`, `DseCompat.isDse6ReleaseVersion`, `Dse6AccessControlCheck`,
-  `DseUpgradeMarker`, `DsePeersRecord`, `Dse6UpgradeNodesPersistence.IMPORT_MARKER_NAME`); it calls them rather than
-  copying them where they are static, which keeps the two consistent.
+  `DseCompat.isDse6ReleaseVersion`, `Dse6AccessControlCheck`, `DseUpgradeMarker`, `DsePeersRecord`,
+  `Dse6UpgradeNodesPersistence.IMPORT_MARKER_NAME`); it calls them rather than copying them where they are static, which
+  keeps the two consistent. The storage mode to set (`NodeInspector.dse6StorageMode`, through
+  `DseCompat.dse6MinorAndPatch`) is the tool's own: nothing on the server maps a DSE release to a storage mode; with
+  P09's `Version.Selector.DEFAULT` (mode to `aa`/`ca`) it must give the SAI version the DSE release writes.
 * P22 carries test changes for the repair guard of an earlier patch (`DsePaxosStateTest`) and a message change in
   `BatchlogManager`; they do not depend on the tool.

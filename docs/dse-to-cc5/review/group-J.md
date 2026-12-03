@@ -33,11 +33,16 @@ deletes nothing.
 **Rebuilt:** after the P06 review: its markers leave the unloadable index classes to the schema inspection, a javadoc
 follows, and `Dse51PreflightTest` is adapted. After the P08 review: `Dse51NodeInspector.inspectCommitLog` no longer
 reports segments already replayed by HCD 2.0 (the `COMMITLOG` note on `*.log.replayed` files is gone), and
-`Dse51PreflightTest` no longer writes such a file.
+`Dse51PreflightTest` no longer writes such a file. After the P09 review: the settings to carry name the mode once,
+`storage_compatibility_mode: DSE_5_1`, with no `internode_compatibility_mode`; `MIXED_PHASE_MARKER` and
+`DSE51_SYSTEM_COLUMNS` say "set to storage_compatibility_mode HCD_1 (or a later mode)", and `MIXED_PHASE_MARKER` says
+HCD 2.0 refuses to start "with a storage_compatibility_mode other than DSE_5_1"; the JSON upgrade path gives
+`storage_compatibility_mode` `DSE_5_1` (not printed); `DSE6_UPGRADE_FILES` says "in the DSE 6 mode"; the tests write
+their rows as a client with `cassandra.client.storage_compatibility_mode=DSE_5_1`.
 
-**Tier:** 2 — a new offline, read-only inspection of DSE 5.1 nodes inside the tool. The only server-side edits widen
-the visibility of constants and refactor the DSE_5_1 start check (`Dse6NonCoreTraces`, added by this series in P33)
-so the tool can share it. Its behaviour should be unchanged.
+**Tier:** 2 — a new offline, read-only inspection of DSE 5.1 nodes inside the tool. The only server-side edits widen the
+visibility of constants and refactor the start check of the DSE 5.1 mode (`Dse6NonCoreTraces`, added by this series in
+P33) so the tool can share it. Its behaviour should be unchanged.
 
 **Size and shape:** tool code about +2400/−130 lines, most of it the new `Dse51NodeInspector.java` (about 1750). The
 rest is `NodeInspector` refactored into package-level helpers, plus `DsePreflight` routing, `DseTableReader.readBig`,
@@ -52,7 +57,7 @@ remedy strings of `Dse51NodeInspector` can be skimmed.
 
 For clusters that never had DSE: nothing changes. The tool is never run there, and the server edits only widen
 visibility (`RECORD_FILE_NAME`, `UNREADABLE_SUFFIX`, `Feature`), add `TEMPORARY_SUFFIX` with the same `.tmp` text, and
-extract helpers from `Dse6NonCoreTraces.verifyDse51AtStartup`, which runs only in DSE_5_1 mode.
+extract helpers from `Dse6NonCoreTraces.verifyDse51AtStartup`, which runs only in the DSE 5.1 mode.
 
 **Where to look**
 * `tools/dsepreflight/DseTableReader.java` — `readBig`, `scratchCopy`, `deleteScratch`. A big sstable is opened from a
@@ -107,8 +112,8 @@ extract helpers from `Dse6NonCoreTraces.verifyDse51AtStartup`, which runs only i
 * New tests: `Dse51PreflightTest` and `DsePreflightToolTest.aDse51NodeIsInspectedAsAnOfflineClientThroughMain` run on
   node 1 of the captured DSE 5.1.51 cluster (`Dse51NodeFixture`). The tool-level test fingerprints the node's files
   before and after the run and asserts that no schema is loaded. Rows a test adds are written as `me` sstables by this
-  software in DSE_5_1 client mode, not by DSE. `Dse6NonCoreTracesTest` feeds the same rows to `Dse51Markers` and to the
-  start check and compares the groups.
+  software as a client with `cassandra.client.storage_compatibility_mode=DSE_5_1`, not by DSE. `Dse6NonCoreTracesTest`
+  feeds the same rows to `Dse51Markers` and to the start check and compares the groups.
 * Not covered by any test in the patch: misrouting by `isDse51Node` for a DSE 6 node that has `m*` sstables of
   `system.local` and no readable `nodes/local`; any check that a symbolically linked component is not written by the
   big-format open.
@@ -127,25 +132,26 @@ extract helpers from `Dse6NonCoreTraces.verifyDse51AtStartup`, which runs only i
 ## P36 — preflight tool, schema inspection and cluster aggregate (#2790)
 
 **Rebuilt:** after the P06 review: a new commit makes `SASI_INDEX` say that an upgraded node refuses to start, and
-`UNLOADABLE_CLASS` follows the rebuilt P23.
+`UNLOADABLE_CLASS` follows the rebuilt P23. After the P09 review: the start refusal `Dse51ColumnTypes.startRefusal`
+keeps its "start it with storage_compatibility_mode HCD_1, or a later mode" instead of naming the removed setting, and
+`Dse51ColumnTypesTest` follows; no other change.
 
 **Tier:** 2 — DSE 5.1 schema checks and DSE 5.1 report aggregation inside the tool. The server-side edits only make
-helpers public and add new public helpers (`Dse51ColumnTypes`, `Dse6NonCoreTraces`), plus one sentence in a DSE_5_1
-start refusal.
+helpers public and add new public helpers (`Dse51ColumnTypes`, `Dse6NonCoreTraces`), plus one sentence in a start
+refusal of the DSE 5.1 mode.
 
 **Size and shape:** tool code about +1370/−215 (`SchemaInspector` about 900 changed lines, `Dse51NodeInspector`
 about 420, `ClusterAggregate` about 240). Server code about +70/−15. Tests about +1790 (`Dse51PreflightTest` about
 1340, new `ClusterAggregateTest` cases about 340). The mixed-phase remedy strings can be skimmed.
 
-**Gating:** `SchemaInspector.forDse51(...)` runs only from the DSE 5.1 inspection (P35 routing). The aggregate
-changes only its header and its text when DSE 5.1 reports are present. Since the P06 review the findings `SASI_INDEX`
-and `UNLOADABLE_CLASS` say that an upgraded node refuses to start with such indexes (before: that it loads them as
-indexes that do nothing); `UNLOADABLE_CLASS` uses the node's own test (`Dse6NonCoreTraces.indexClassLoad`) on DSE 5.1
-nodes too. For clusters that never had DSE: nothing
-changes. `Dse51ColumnTypes.unreadableColumns` becomes public, and `PREFLIGHT_CODE` is added. The refusal text of
-`Dse51ColumnTypes` (DSE_5_1 only) gains "which the preflight inspection of a DSE 5.1 node blocks on as COLUMN_TYPE".
-`Dse6NonCoreTraces` gains `dse51TracedKeyspaces`, `isDse51CompactionTrace` and `Dse51Markers.dsefsKeyspace`, and
-extracts `isDse51GraphPrivateKeyspace` (same rule).
+**Gating:** `SchemaInspector.forDse51(...)` runs only from the DSE 5.1 inspection (P35 routing). The aggregate changes
+only its header and its text when DSE 5.1 reports are present. Since the P06 review the findings `SASI_INDEX` and
+`UNLOADABLE_CLASS` say that an upgraded node refuses to start with such indexes (before: that it loads them as indexes
+that do nothing); `UNLOADABLE_CLASS` uses the node's own test (`Dse6NonCoreTraces.indexClassLoad`) on DSE 5.1 nodes too.
+For clusters that never had DSE: nothing changes. `Dse51ColumnTypes.unreadableColumns` becomes public, and
+`PREFLIGHT_CODE` is added. The refusal text of `Dse51ColumnTypes` (the DSE 5.1 mode only) gains "which the preflight
+inspection of a DSE 5.1 node blocks on as COLUMN_TYPE". `Dse6NonCoreTraces` gains `dse51TracedKeyspaces`,
+`isDse51CompactionTrace` and `Dse51Markers.dsefsKeyspace`, and extracts `isDse51GraphPrivateKeyspace` (same rule).
 
 **Where to look**
 * `tools/dsepreflight/SchemaInspector.java` — the private constructor and `forDse51`, and the `if (dse51)` /
@@ -196,7 +202,7 @@ extracts `isDse51GraphPrivateKeyspace` (same rule).
 **Suggested reviewer questions**
 * `Dse51ColumnTypes.unreadableColumns` is now called offline on `TableMetadata` built from DSE 5.1's schema rows.
   Could the server's refusal and the tool's COLUMN_TYPE disagree, because the tool builds the table differently from
-  the server's schema loading in DSE_5_1 mode?
+  the server's schema loading in the DSE 5.1 mode?
 * The aggregate accepts DSE 5.1 reports only when every one of them is DSE 5.1.51 (`DSE_RELEASE`). Is that the
   intended product limit, also enforced by the server?
 * Should `dse51TracedKeyspaces` and `isDse51CompactionTrace` be derived from the same tables as the start check, so
@@ -210,12 +216,19 @@ extracts `isDse51GraphPrivateKeyspace` (same rule).
 files: every `CommitLog-<v>-<id>.log` segment is listed for removal and read. In the last of its four commits,
 `MARKER_NOT_FOUND` takes as evidence of a start past the startup checks only the record `dse51-system-columns` ("as
 these files show: <names> (the record it writes after those checks)"), and, for a metadata directory that does not
-exist, the segments of a version other than DSE 5.1's 6 ("it holds <a segment|segments> HCD 2.0 wrote, <names>").
+exist, the segments of a version other than DSE 5.1's 6 ("it holds <a segment|segments> HCD 2.0 wrote, <names>"). After
+the P09 review: the node inspection's `MIXED_PHASE_MARKER` and `DSE51_SYSTEM_COLUMNS` say "with the node stopped and set
+to storage_compatibility_mode HCD_1 (or a later mode)"; the rollback check's `MIXED_PHASE_MARKER` says HCD 2.0 refuses
+to start "with a storage_compatibility_mode other than DSE_5_1 while it exists" (now asserted by
+`Dse51RollbackInspectionTest`) and `DSE51_SYSTEM_COLUMNS_COPIES` names "the switch to storage_compatibility_mode HCD_1";
+the ERRORs of `StartupChecks.writeUpgradeMarker` say "a later start without storage_compatibility_mode DSE_5_1" (DSE 6:
+"DSE_6_8 or DSE_6_9"); the tests write their rows as a client with
+`cassandra.client.storage_compatibility_mode=DSE_5_1`; no change in behaviour.
 
 **Tier:** 2 — a new read-only rollback check (`--rollback-check`) and a DSE 5.1 path of `--paxos-rollback`. On the
 server side, three log texts now come from constants with the same output, including one in upstream
-`StartupChecks.verify`, which runs on every cluster. One DSE_5_1 refusal changes its rollback instruction, and the
-operator's rollback procedure depends on that instruction.
+`StartupChecks.verify`, which runs on every cluster. One refusal of the DSE 5.1 mode changes its rollback instruction,
+and the operator's rollback procedure depends on that instruction.
 
 **Size and shape:** tool code about +1600/−100 (new `Dse51RollbackInspection.java` about 1030, `PaxosRollback`
 about 270, `DsePreflight` about 125). Server code about +50/−25 (`StartupChecks`, `DseUpgradeMarker`,
@@ -230,19 +243,20 @@ all always-on:
 * `writeUpgradeMarker` logs through `DseUpgradeMarker.writtenText/notWrittenText`, with the same bytes. This path
   runs in DSE modes only.
 
-The DSE_5_1 refusal in `Dse6NonCoreTraces` now tells the rollback to delete only the record and keep the marker.
+The refusal of the DSE 5.1 mode in `Dse6NonCoreTraces` now tells the rollback to delete only the record and keep the
+marker.
 
 **Where to look**
-* `service/Dse6NonCoreTraces.java` — the workload-trace sentence of the refusal (DSE_5_1). The instruction changed
-  from "delete the marker and the record" (P33) to "delete the record, keep the marker". When the marker is present,
-  the next start does not run `deleteRecordOfAnEarlierUpgrade` (see the `Dse51SystemTables.loadOrReadAtStart`
+* `service/Dse6NonCoreTraces.java` — the workload-trace sentence of the refusal (the DSE 5.1 mode). The instruction
+  changed from "delete the marker and the record" (P33) to "delete the record, keep the marker". When the marker is
+  present, the next start does not run `deleteRecordOfAnEarlierUpgrade` (see the `Dse51SystemTables.loadOrReadAtStart`
   javadoc) and loads the record, which may be stale. Only the preflight node inspection catches a record kept next to
   the marker (`DSE51_SYSTEM_COLUMNS`). Question: should the server itself detect a record older than the rollback,
   instead of relying on the operator running the tool?
 * `tools/dsepreflight/Dse51RollbackInspection.java` — `checkCommitLog` and `countEntries`. A subclass of
   `CommitLogReader` (overriding the upstream `protected readMutation`) counts entries without decoding them, and any
   entry blocks with COMMITLOG_UNFLUSHED. Question: is "a drain leaves no entry" true for HCD 2.0's commit log in
-  DSE_5_1 mode, including compressed or encrypted segments, for which `CommitLogReader` needs the configuration?
+  the DSE 5.1 mode, including compressed or encrypted segments, for which `CommitLogReader` needs the configuration?
   This was not established; the only test uses the unit-test defaults.
 * `tools/dsepreflight/Dse51RollbackInspection.java` — `checkMetadataDirectory`, `startShown`,
   `markerNotFoundRemedy`. The check refuses when the DSE 5.1 marker is missing; it infers a start past the startup
@@ -252,14 +266,16 @@ The DSE_5_1 refusal in `Dse6NonCoreTraces` now tells the rollback to delete only
 * `tools/dsepreflight/Dse51RollbackInspection.java` — `checkDataDirectories`, `checkSnapshot`, `checkHints`,
   `targets`. Refuses sstables that are not big `me` with a numeric generation, leftover transaction logs, hints that
   are not version 1, and a missing or incomplete `pre-hcd-*` snapshot. Question: does this list cover every file that
-  HCD 2.0 in DSE_5_1 mode can leave and DSE 5.1.51 cannot read?
-* `tools/dsepreflight/PaxosRollback.java` — `openRow`, `writtenByOnDse51Node`, `readDse51DataCenters`, `readTable`.
-  DSE 5.1 proposals at messaging version 10/11 are decoded through `DseCompat.storedDecodingVersion`, which returns
+  HCD 2.0 in the DSE 5.1 mode can leave and DSE 5.1.51 cannot read?
+* `tools/dsepreflight/PaxosRollback.java` — `openRow`, `writtenByOnDse51Node`, `readDse51DataCenters`, `readTable`. DSE
+  5.1 proposals at messaging version 10/11 are decoded through `DseCompat.storedDecodingVersion`, which returns
   VERSION_40 only when `!isDse6()`. Question: is the tool's JVM (`DatabaseDescriptor.clientInitialization`) guaranteed
-  to run in a mode where `isDse6()` is false?
+  to run in a mode where `isDse6()` is false? (At P37 it is by construction:
+  `DatabaseDescriptor.applyInternodeCompatibilityMode` leaves a client or tool at `InternodeCompatibilityMode.NONE`
+  whatever `cassandra.client.storage_compatibility_mode` says; that property selects only the on-disk output.)
 * `tools/dsepreflight/DsePreflight.java` — `rollbackCheck`, `ROLLBACK_CHECK_OPTIONS`, and the `isDse51Node` routing
-  of `--paxos-rollback`. On an HCD 2.0 node in DSE_5_1 mode, `isDse51Node` needs `nodes/local` to be absent from the
-  metadata directory. Whether HCD 2.0 in DSE_5_1 mode ever writes `nodes/local` was not established.
+  of `--paxos-rollback`. On an HCD 2.0 node in the DSE 5.1 mode, `isDse51Node` needs `nodes/local` to be absent from the
+  metadata directory. Whether HCD 2.0 in the DSE 5.1 mode ever writes `nodes/local` was not established.
 * `service/StartupChecks.java` — `verify` (post-action WARN) and `writeUpgradeMarker`. Byte-identical output; confirm.
 
 **Modified or deleted existing code**
@@ -280,8 +296,8 @@ The DSE_5_1 refusal in `Dse6NonCoreTraces` now tells the rollback to delete only
   keeping the marker. The rollback check lists the record for removal but does not remove it. A kept record would be
   loaded by the next HCD 2.0 start and would replace values DSE 5.1 wrote after the rollback. Only the tool's next node
   inspection blocks on it.
-* The rollback check's precondition is a drained HCD 2.0 node, with system and system_schema not yet restored and
-  DSE 5.1 not started. The output prints this as "not verified by the tool".
+* The rollback check's precondition is a drained HCD 2.0 node, with system and system_schema not yet restored and DSE
+  5.1 not started. The output prints this as "not verified by the tool".
 * The commit-log rule refuses any entry. A node that did not drain cleanly is refused (this fails safe), but a
   commit log the reader cannot parse is also blocking (COMMITLOG_UNREADABLE).
 * Node data: nothing written. The check writes nothing outside its `--json` output.
@@ -300,17 +316,17 @@ The DSE_5_1 refusal in `Dse6NonCoreTraces` now tells the rollback to delete only
   a drain as flush + `forceRecycleAllSegments` + `shutdownBlocking`, not `StorageService.drain`, and uses default
   (uncompressed) commit log settings.
 * Not covered by any test in the patch: `countEntries` on compressed or encrypted segments; `isDse51Node` on a real
-  HCD 2.0 metadata directory after a start in DSE_5_1 mode; the server loading a stale record after a rollback that
+  HCD 2.0 metadata directory after a start in the DSE 5.1 mode; the server loading a stale record after a rollback that
   kept it.
 
 **Suggested reviewer questions**
 * With the marker kept on rollback, is "the operator deletes `dse51-system-columns`" the only safeguard against
   loading values recorded before the rollback? Should the server check this?
-* Does an HCD 2.0 drain in DSE_5_1 mode, with the production commit log settings (compression, encryption), always
+* Does an HCD 2.0 drain in the DSE 5.1 mode, with the production commit log settings (compression, encryption), always
   leave segments that `countEntries` reads as empty?
 * Is `DseCompat.storedDecodingVersion` stable for the tool's JVM mode, so that a version 10/11 proposal is always
   decoded at VERSION_40?
-* Could HCD 2.0 in DSE_5_1 mode create `nodes/local` in the metadata directory? If it can, both rollback modes would
+* Could HCD 2.0 in the DSE 5.1 mode create `nodes/local` in the metadata directory? If it can, both rollback modes would
   route the node as DSE 6.
 
 ## Group notes

@@ -22,6 +22,12 @@ Part of the [reviewer triage guide](README.md), which explains the tiers, the re
 
 **Review state:** approved in review on 2026-11-25.
 
+**Rebuilt:** after the P09 review: the refusal of a read the dialect cannot carry (`DseReadGuard`) says "run the query
+once storage_compatibility_mode is HCD_1 (or a later mode) on every node", the javadoc of the 2038 check says `DSE_6_8`
+and `DSE_6_9` behave as `HCD_1`, and `V11SerializationAuditTest` checks the 2038 cap under `DSE_6_8` and sets
+`cassandra.storage_compatibility_mode.allow_ddl`; `Dse6ReadGuardTest` and `DseHintsAcknowledgementTest` assert the new
+refusal and WARN texts; no change in behaviour.
+
 **Tier:** 1 — it changes the internode wire format (message header, params, payload serializers, deletion-time
 encoding) and edits serializer, read and write paths that run on every node, with or without DSE.
 
@@ -31,9 +37,9 @@ the risk. `DseReadGuard` is new and short. Every other production file adds a `D
 branch next to the 4.0 code. `PagingState`, `DseCompatRefusals` and `RowFilter.Expression.kindCode` are comment or
 accessor changes and can be skimmed. `LegacyFlag` is restored from the pre-CASSANDRA-18314 tree.
 
-**Gating:** `DseCompat.enabled()` (`internode_compatibility_mode: DSE_6`) or `DseCompat.isPre40Layout(version)`
-(version below 12 and the mode on). `MessagingService.minimum_version` stays 40, so the pre-4.0 branches stay out of
-reach without the mode. Always-on changes for a cluster that never had DSE:
+**Gating:** `DseCompat.enabled()` (the DSE 6 mode, `storage_compatibility_mode` `DSE_6_8` or `DSE_6_9`) or
+`DseCompat.isPre40Layout(version)` (version below 12 and the mode on). `MessagingService.minimum_version` stays 40, so
+the pre-4.0 branches stay out of reach without the mode. Always-on changes for a cluster that never had DSE:
 * `Message.Serializer.serializePost40` writes the payload with `message.getPayloadSerializer()`, which falls back to
   `RequestCallbacks.responseSerializer` when `verb.serializer()` is null (REQUEST_RSP, INTERNAL_RSP,
   UNUSED_CUSTOM_VERB). Before, such a message failed on a null serializer.
@@ -141,8 +147,8 @@ reach without the mode. Always-on changes for a cluster that never had DSE:
   payload. It is counted in `skippedPayloadsPre40` and logged at TRACE only.
 * A verb queued before the peer's version was known fails at serialization time and is counted. Its callback fails
   with UNKNOWN through `RequestCallbacks.onRefused`, not with a timeout.
-* The 2038 check throws `IllegalStateException` from inside serialization. The patch states the HCD_1 storage mode
-  means it never fires. If it does fire, it surfaces as a failed serialize on the connection.
+* The 2038 check throws `IllegalStateException` from inside serialization. The patch states that `DSE_6_8` and `DSE_6_9`
+  behave as `HCD_1`, so it never fires. If it does fire, it surfaces as a failed serialize on the connection.
 
 **Test integrity**
 * Existing tests changed: `test/unit/org/apache/cassandra/net/MessageTest.java` is restructured. `testInferMessageSize`,
@@ -152,9 +158,8 @@ reach without the mode. Always-on changes for a cluster that never had DSE:
   `SerializationHeaderTest`, `ReadResponseTest`, `BlockingReadRepairTest`, `Dse6EndpointGroupingTest`.
   `Dse6ReadGuardTest` runs through CQL (CQLTester).
 * New tests, golden bytes: `DseForwardToCaptureTest`, `DseForwardFromCaptureTest` and
-  `MutationVerbHandlerForwardingTest` use hex copied from packet captures between DSE 6.9.26 and this software.
-  These bytes do not come from the code under test. `DseHintsAcknowledgementTest` and `HintMessages` use hand-built
-  hex.
+  `MutationVerbHandlerForwardingTest` use hex copied from packet captures between DSE 6.9.26 and this software. These
+  bytes do not come from the code under test. `DseHintsAcknowledgementTest` and `HintMessages` use hand-built hex.
 * New tests, hand-built: `MessageTest.pre40LengthsNoMessageHasAreRefused` patches bytes produced by this codec.
 * No test in this patch runs DSE 6.8 bytes, or an end-to-end connection, at version 11. The handshake that makes
   that possible arrives in P11.
@@ -179,17 +184,21 @@ reach without the mode. Always-on changes for a cluster that never had DSE:
 
 ## P11 — pre-4.0 handshake and legacy framing with DSE 6 peers (#2748)
 
+**Rebuilt:** after the P09 review: `Config` is no longer touched (its field went with P09); the yaml sentence on the
+pre-4.0 dialect now sits in the description of the DSE 6 mode under `storage_compatibility_mode`; texts name the
+storage mode; no change in behaviour.
+
 **Tier:** 1 — it changes the internode handshake on both sides, the frame decoders and encoders, outbound
 reconnection behaviour on the event loop, and the handshake timeout path that runs on every node.
 
-**Size and shape:** 25 production files (about +2100/-60), 2 yaml files (comments only), 11 test files (about
-+4300/-30), no fixtures. Five production files are restored almost verbatim from the tree before
-CASSANDRA-18314 (4bbfd64fcd7): `FrameDecoderLegacy` (one javadoc paragraph added), `FrameEncoderLegacy`,
-`FrameEncoderLegacyLZ4`, `LegacyLZ4Constants` (identical) and `FrameDecoderLegacyLZ4` (a `channelRead` override and a
-decompressed-length check added). Those can be read as diffs against `4bbfd64fcd7^`. New logic is in
-`DseDialectVersions` (323), `DsePeers` (172), `HandshakeProtocol`, `InboundConnectionInitiator`,
-`OutboundConnectionInitiator` and `OutboundConnection`. The Config, DatabaseDescriptor, InternodeCompatibilityMode,
-DseCompat, DsePeersRecord and yaml changes are comment-only and can be skimmed.
+**Size and shape:** 24 production files (about +2100/-60), 2 yaml files (comments only), 11 test files (about
++4300/-30), no fixtures. Five production files are restored almost verbatim from the tree before CASSANDRA-18314
+(4bbfd64fcd7): `FrameDecoderLegacy` (one javadoc paragraph added), `FrameEncoderLegacy`, `FrameEncoderLegacyLZ4`,
+`LegacyLZ4Constants` (identical) and `FrameDecoderLegacyLZ4` (a `channelRead` override and a decompressed-length check
+added). Those can be read as diffs against `4bbfd64fcd7^`. New logic is in `DseDialectVersions` (323), `DsePeers` (172),
+`HandshakeProtocol`, `InboundConnectionInitiator`, `OutboundConnectionInitiator` and `OutboundConnection`. The
+InternodeCompatibilityMode, DsePeersRecord and yaml changes are comment-only, the DatabaseDescriptor one is a javadoc
+plus the startup WARN text, and DseCompat adds `isDseHandshakeVersion` next to javadoc; these can be skimmed.
 
 **Gating:** `DseCompat.enabled()` gates pre-4.0 decoding of `Initiate` and `Accept`, the third message, the legacy
 framing (selected only when `useMessagingVersion < VERSION_40`), seeding from saved peers, DSE identification and the
@@ -243,7 +252,7 @@ reconnection rules. Always-on changes for a cluster that never had DSE:
 * `src/java/org/apache/cassandra/net/HandshakeProtocol.java` — `Initiate.encodeFlags`, `encode`, `maybeDecode`,
   `equals`, `toString`; `Accept.maybeDecode`; new `ConfirmOutboundPre40`. — History: 4bbfd64fcd7, 2023,
   CASSANDRA-18314 made `maybeDecode` return null for any legacy version below 4.0 ("5.0+ does not support pre40").
-  The invariant that with NONE a pre-4.0 first message is never decoded is kept.
+  The invariant that outside the mode a pre-4.0 first message is never decoded is kept.
 * `src/java/org/apache/cassandra/net/InboundConnectionInitiator.java` — `handlerAdded` (timeout), new
   `channelInactive`, `decode`, `initiate`, `setupMessagingPipeline`. — History: not established by blame in this
   triage (the file comes from CASSANDRA-15066, 310a48efcfd, 2019, and CASSANDRA-18314 removed the legacy decoders it
@@ -326,18 +335,20 @@ reconnection rules. Always-on changes for a cluster that never had DSE:
 
 ## P12 — gossip with DSE 6 peers (#2749)
 
+**Rebuilt:** after the P09 review: texts and javadocs name the storage mode; no change in behaviour.
+
 **Tier:** 1 — it changes gossip state serialization (application-state ordinals, which states are sent, the published
 `NET_VERSION` and a new `DSE_GOSSIP_STATE`), the echo/mark-alive path of `Gossiper`, and
 `StorageService.updateNetVersion`, all in existing gossip product code.
 
 **Size and shape:** production about 1,600 added lines: two new files (`gms/DseGossipStates.java` about 640,
-`gms/DseEchoRetries.java` about 220), the rest spread over 22 existing files (a large share is Javadoc). Tests about
+`gms/DseEchoRetries.java` about 220), the rest spread over 23 existing files (a large share is Javadoc). Tests about
 2,980 added lines (three new unit classes of about 850 lines each, plus edits to ten existing tests), no fixtures.
 Skimmable: `CassandraRelevantProperties`, `InternodeCompatibilityMode`, `DseCompat`, `MessagingServiceMBean`,
 `InboundConnectionInitiator`, `OutboundConnectionInitiator`, `DsePeersRecord` (comment-only hunks), `CompatStatus` and
 `MessagingServiceMBeanImpl` (wording of output strings).
 
-**Gating:** `internode_compatibility_mode: DSE_6` (`DseCompat.enabled()`), and within it a pre-4.0 messaging version on
+**Gating:** the DSE 6 mode (`DseCompat.enabled()`), and within it a pre-4.0 messaging version on
 the connection plus the peer's classification (`DsePeers.isDse` / `isPresumed`). What changes for a cluster that never
 had DSE: no functional change. Every new branch tests `DseCompat.enabled()` (`DsePeers.forget`,
 `DseGossipStates.sendsAllOwnStates`, `recipient`, `isPre40Layout`, `addDseState`, `warnIfNoneKnownAtStartup`,
@@ -380,7 +391,7 @@ singleton with a private constructor.
   is the pre-restart one in every caller.
 * `VersionedValue.networkVersion` and `StorageService.addDseState`: the node gossips `NET_VERSION` 12 and a JSON
   `DSE_GOSSIP_STATE` with `dse_version` 6.8.1 (by default) at `X_11_PADDING` to all peers. See the question on nodes
-  already in `NONE` below.
+  already outside the mode below.
 
 **Modified or deleted existing code**
 * `src/java/org/apache/cassandra/gms/EndpointState.java` — `EndpointStateSerializer.filterOutgoingStates`,
@@ -415,8 +426,8 @@ singleton with a private constructor.
   the CASSANDRA-16484 padding rule.
 
 **Failure and rollback risks**
-* Mixed `DSE_6`/`NONE` nodes of this software: a node in the mode gossips `NET_VERSION` 12. A node already restarted
-  with `NONE` runs the unmodified `updateNetVersion` and stores 12 for it, possibly below the version their handshake
+* Nodes of this software in and outside the mode: a node in the mode gossips `NET_VERSION` 12. A node already restarted
+  in `HCD_1` runs the unmodified `updateNetVersion` and stores 12 for it, possibly below the version their handshake
   negotiated. Only nodes in the mode protect the negotiated version. Not established whether the runbook forbids that
   mixed state.
 * Rollback to DSE: DSE peers have stored `dse_version` 6.8.1 for the node from `DSE_GOSSIP_STATE`. The patch states that
@@ -455,21 +466,25 @@ singleton with a private constructor.
   sink and drives callbacks with a test clock; its Javadoc says the pre-4.0 failure-response layout "comes from DSE's
   code, not from a capture". No multi-node or in-JVM dtest.
 * Not covered by any test in the patch: gossip with a real DSE node on the wire (ordinals of DSE 6.8.x specifically,
-  only 6.9.26 values are used); the restart-path `NET_VERSION` re-read in `StorageService`; a mixed `DSE_6`/`NONE`
-  cluster of this software; the effect of the published `DSE_GOSSIP_STATE` on DSE (stated as observed, not tested).
+  only 6.9.26 values are used); the restart-path `NET_VERSION` re-read in `StorageService`; a cluster of this software
+  with nodes in and outside the mode; the effect of the published `DSE_GOSSIP_STATE` on DSE (stated as observed, not
+  tested).
 
 **Suggested reviewer questions**
 * Is reverting CASSANDRA-19983 behaviour for DSE peers (`sendsAllOwnStates`) acceptable, or should it be limited to the
   states DSE re-fires listeners for?
 * Can `receivedFrom` drop the state of a legitimate HCD 1.2 node at the dialect (bare numbers at 15 to 20, given the
   `DISK_USAGE`/`SSTABLE_VERSIONS` swap)? If so, how long is that node invisible?
-* Should a node in `NONE` also refuse to lower a negotiated version on a gossiped 12, given that peers in `DSE_6`
-  publish 12?
+* Should a node outside the mode also refuse to lower a negotiated version on a gossiped 12, given that peers in the
+  DSE 6 mode publish 12?
 * Is gossiping `dse_version` 6.8.1 to DSE 6.9 clusters safe? The patch itself says the 6.9 feature-deactivation path was
   not observed.
 * Should `DseEchoRetries` be limited to DSE peers instead of every peer in the mode?
 
 ## P18 — internode TLS ports of DSE 6 peers (#2750)
+
+**Rebuilt:** after the P09 review: the in-JVM test restarts the upgraded node with `storage_compatibility_mode:
+DSE_6_8` and no SAI version property, and the yaml comment names the DSE 6 compatibility mode; no change in behaviour.
 
 **Tier:** 1 — it changes which port outbound internode connections dial, adds a listening socket, and removes the
 plain-text SSL fallback in `OutboundConnection` and `NettyStreamingConnectionFactory`, which is connection-establishment
@@ -481,7 +496,7 @@ comment in each of `conf/cassandra.yaml` and `conf/cassandra_latest.yaml`. Tests
 `DseTlsFallbackTest` (unit, real sockets), the in-JVM dtest `Dse6InternodeTlsPortTest`, and 26 added lines in
 `DseHandshakeTest`. Two commits with the same subject.
 
-**Gating:** `internode_compatibility_mode: DSE_6` together with internode encryption for the peer. The listener also
+**Gating:** the DSE 6 mode together with internode encryption for the peer. The listener also
 needs `legacy_ssl_storage_port_enabled: false` and `ssl_storage_port != storage_port`. Port choice applies only at a
 pre-4.0 messaging version. The fallback refusal applies only to `NO_SSL` towards a peer not known at 4.0+. What changes
 for a cluster that never had DSE: nothing. `withLegacyPortIfNecessary`, `sslFallback` and
