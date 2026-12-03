@@ -1343,8 +1343,8 @@ public class DsePreflightTest
                       "in the DSE 6 mode (or someone created it by " +
                       "hand), and a rollback leaves it, in the mixed phase and after the last rollback alike; keep it while any node runs HCD " +
                       "2.0 and, after the last rollback, while the node may be upgraded again; delete it once every node of the cluster runs " +
-                      "HCD 2.0, before storage_compatibility_mode is set to HCD_1, or when the upgrade is abandoned " +
-                      "for good; while it exists, HCD 2.0 refuses to start on this node with a " +
+                      "HCD 2.0, before storage_compatibility_mode is set to UPGRADING, or when the upgrade is " +
+                      "abandoned for good; while it exists, HCD 2.0 refuses to start on this node with a " +
                       "storage_compatibility_mode other than DSE_6_8 or DSE_6_9";
         assertThat(run.findings("MIXED_PHASE_MARKER")).hasSize(1).allMatch(f -> f.severity == Finding.Severity.INFO);
         assertThat(run.messages("MIXED_PHASE_MARKER")).isEqualTo(text + "; DSE does not read it");

@@ -1714,9 +1714,9 @@ final class NodeInspector
                                                     "someone created it by hand), and a rollback leaves it, in the mixed phase and after the last " +
                                                     "rollback alike; keep it while any node runs HCD 2.0 and, after the last rollback, while the " +
                                                     "node may be upgraded again; delete it once every node of the cluster runs HCD 2.0, before " +
-                                                    "storage_compatibility_mode is set to HCD_1, or when the upgrade " +
-                                                    "is abandoned for good; while it exists, HCD 2.0 refuses to " +
-                                                    "start on this node with a storage_compatibility_mode other " +
+                                                    "storage_compatibility_mode is set to UPGRADING, or when the " +
+                                                    "upgrade is abandoned for good; while it exists, HCD 2.0 refuses " +
+                                                    "to start on this node with a storage_compatibility_mode other " +
                                                     "than DSE_6_8 or DSE_6_9" +
                                                     (marker.length() == 0 ? "; this one is empty: if HCD 2.0 has not started on this node since its " +
                                                                             "drain, remove it only if this node never ran HCD 2.0 before (an empty " +
