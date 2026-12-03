@@ -89,7 +89,7 @@ public class Dse6NonCoreTracesTest extends CQLTester
                                               "node or has left the cluster: if every entry listed from nodes/peers is stale, start with -D" +
                                               OVERRIDE_KEY + "=true instead (it warns at every start; this software never rewrites " +
                                               "nodes/peers, so keep the option until the switch to " +
-                                              "storage_compatibility_mode HCD_1)";
+                                              "storage_compatibility_mode UPGRADING)";
     private static final String FOUND = "storage_compatibility_mode DSE_6_8 refused: found traces of DSE features " +
                                         "that this software does not support; only DSE core (the Cassandra workload) " +
                                         "can be upgraded. ";

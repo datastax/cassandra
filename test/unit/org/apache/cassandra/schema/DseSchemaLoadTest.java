@@ -462,7 +462,7 @@ public class DseSchemaLoadTest extends CQLTester
         StorageCompatibilityMode storageMode = DatabaseDescriptor.getStorageCompatibilityMode();
         try
         {
-            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.HCD_1);
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
             assertThat(DseSystemKeyspaces.deferredAdditions(AuthKeyspace.metadata(), Schema.instance.getKeyspaceMetadata(SchemaConstants.AUTH_KEYSPACE_NAME)))
             .containsExactlyInAnyOrder("system_auth.resource_role_permissons_index", "system_auth.network_permissions");
         }

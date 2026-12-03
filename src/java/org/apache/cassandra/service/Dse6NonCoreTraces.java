@@ -608,7 +608,7 @@ public final class Dse6NonCoreTraces
                           "the cluster: if every entry listed from nodes/peers is stale, start with -D" +
                           STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEER_WORKLOADS.getKey() + "=true instead (it warns at every start; " +
                           "this software never rewrites nodes/peers, so keep the option until the switch to " +
-                          "storage_compatibility_mode HCD_1)");
+                          "storage_compatibility_mode UPGRADING)");
         return refused() + String.join(". ", sentences);
     }
 
