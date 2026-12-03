@@ -257,7 +257,7 @@ public class DsePaxosStateTest extends TestBaseImpl
                     assertThat(refused.getStderr()).contains("repair is refused while the DSE 6 upgrade is in progress " +
                                                              "(storage_compatibility_mode: DSE_6_8")
                                                    .contains("finish the upgrade of every node and switch to " +
-                                                             "storage_compatibility_mode HCD_1 first");
+                                                             "storage_compatibility_mode UPGRADING first");
                 }
                 // each node refused and counted its own repair
                 long[] refusedAfter = refusedRepairs(cluster);
