@@ -324,11 +324,11 @@ public final class DsePeers
     {
         if (!DseCompat.enabled() || !knownAtStartup().isEmpty())
             return;
-        logger.warn("No DSE peers found, the switch to storage_compatibility_mode HCD_1 can be made " +
+        logger.warn("No DSE peers found, the switch to storage_compatibility_mode UPGRADING can be made " +
                     "(storage_compatibility_mode {}: no peer speaks the " +
                     "pre-4.0 dialect or gossips a DSE messaging version, and none is known or on record as a DSE 6 " +
                     "node): once every node runs this software, delete the DSE 6 upgrade marker {} and restart the " +
-                    "node with storage_compatibility_mode HCD_1 (or a later mode)",
+                    "node with storage_compatibility_mode UPGRADING",
                     DatabaseDescriptor.getStorageCompatibilityMode(), DseUpgradeMarker.path());
     }
 

@@ -253,7 +253,7 @@ public class DseDialectVersionsTest
 
     /**
      * At startup, after the wait for gossip to settle, a node in DSE_6 mode that knows no DSE 6 peer is told that the
-     * switch to HCD_1 can be made. Each source of a DSE 6 peer keeps it quiet: a peer at the dialect, a presumed or
+     * switch to UPGRADING can be made. Each source of a DSE 6 peer keeps it quiet: a peer at the dialect, a presumed or
      * identified DSE node, a gossiped DSE NET_VERSION, an entry of the record (an address or not); a node of this
      * software and a DSE node that left the ring do not. Nothing is logged without the mode.
      */
@@ -285,13 +285,13 @@ public class DseDialectVersionsTest
             assertThat(appender.list).singleElement().satisfies(e -> {
                 assertThat(e.getLevel()).isEqualTo(Level.WARN);
                 assertThat(e.getFormattedMessage()).isEqualTo("No DSE peers found, the switch to " +
-                                                              "storage_compatibility_mode HCD_1 can be made " +
+                                                              "storage_compatibility_mode UPGRADING can be made " +
                                                               "(storage_compatibility_mode DSE_6_8: " +
                                                               "no peer speaks the pre-4.0 dialect or gossips a DSE messaging version, and none is " +
                                                               "known or on record as a DSE 6 node): once every node runs this software, delete " +
                                                               "the DSE 6 upgrade marker " + DseUpgradeMarker.path() +
                                                               " and restart the node with " +
-                                                              "storage_compatibility_mode HCD_1 (or a later mode)");
+                                                              "storage_compatibility_mode UPGRADING");
             });
 
             // a node of this software, and a DSE node identified before it left the ring, are not DSE peers
