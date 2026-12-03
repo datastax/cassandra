@@ -27,6 +27,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.Queue;
 import java.util.function.Function;
 
+import javax.annotation.Nullable;
 import javax.annotation.concurrent.NotThreadSafe;
 
 import org.slf4j.Logger;
@@ -37,6 +38,7 @@ import org.apache.cassandra.db.Clustering;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.ConsistencyLevel;
 import org.apache.cassandra.db.DecoratedKey;
+import org.apache.cassandra.db.DeletionPurger;
 import org.apache.cassandra.db.DeletionTime;
 import org.apache.cassandra.db.Keyspace;
 import org.apache.cassandra.db.ReadCommand;
@@ -139,17 +141,28 @@ public class ReplicaFilteringProtection<E extends Endpoints<E>>
     /** Tracks the current partitions when not consuming entire partitions in {@link #queryProtectedPartitions}. */
     private RowIterator currentRowIterator = null;
 
+    /** Counts the first-phase rows that the second phase returns, unless the query has no limits. */
+    @Nullable
+    private final CompleteRows completeRows;
+
     ReplicaFilteringProtection(Keyspace keyspace,
                                ReadCommand command,
                                ConsistencyLevel consistency,
                                Dispatcher.RequestTime requestTime,
                                E sources,
                                int cachedRowsWarnThreshold,
-                               int cachedRowsFailThreshold)
+                               int cachedRowsFailThreshold,
+                               DataLimits.Counter firstPhaseCounter)
     {
         this.keyspace = keyspace;
         this.command = command;
-        this.consumeEntirePartitions = command.limits().isUnlimited() || !command.isLimitedToOnePartition() || command.rowFilter().hasStaticExpression();
+        // Per-partition and GROUP BY limits need entire partitions: a partition handed over in several pages restarts
+        // the second phase's per-partition count, and GroupMaker expects each partition key once.
+        this.consumeEntirePartitions = command.limits().isUnlimited()
+                                       || !command.isLimitedToOnePartition()
+                                       || command.rowFilter().hasStaticExpression()
+                                       || command.limits().perPartitionCount() != DataLimits.NO_LIMIT
+                                       || command.limits().isGroupByLimit();
         this.consistency = consistency;
         this.requestTime = requestTime;
         this.sources = sources;
@@ -166,6 +179,8 @@ public class ReplicaFilteringProtection<E extends Endpoints<E>>
         this.cachedRowsFailThreshold = cachedRowsFailThreshold;
 
         mergeListener = new QueryMergeListener();
+
+        completeRows = command.limits().isUnlimited() ? null : new CompleteRows(firstPhaseCounter);
     }
 
     private UnfilteredPartitionIterator executeReadCommand(ReadCommand cmd, Replica source, ReplicaPlan.Shared<EndpointsForToken, ReplicaPlan.ForTokenRead> replicaPlan)
@@ -238,6 +253,29 @@ public class ReplicaFilteringProtection<E extends Endpoints<E>>
             if (merged.isEmpty())
                 return;
 
+            markSilentReplicas(merged, versions);
+
+            boolean complete = true;
+            for (int i = 0; i < silentRowAt.length; i++)
+            {
+                if (silentRowAt[i])
+                {
+                    builders.get(i).addToFetch(merged);
+                    complete = false;
+                }
+            }
+
+            if (completeRows != null)
+            {
+                if (merged.isStatic())
+                    completeRows.setStaticRow(complete ? merged : null);
+                else
+                    completeRows.add(merged, complete);
+            }
+        }
+
+        private void markSilentReplicas(Row merged, Row[] versions)
+        {
             Arrays.fill(silentRowAt, false);
 
             // Mark replicas silent if they provide no data for the row:
@@ -245,6 +283,11 @@ public class ReplicaFilteringProtection<E extends Endpoints<E>>
                 if (versions[i] == null || (merged.isStatic() && versions[i].isEmpty()))
                     silentRowAt[i] = true;
 
+            markReplicasSilentAboutColumns(merged, versions);
+        }
+
+        private void markReplicasSilentAboutColumns(Row merged, Row[] versions)
+        {
             // Even if there are no completely missing rows, replicas may still be silent about individual
             // columns, so we need to check for divergence at the column level:
             for (ColumnMetadata column : merged.isStatic() ? columns.statics : columns.regulars)
@@ -267,10 +310,6 @@ public class ReplicaFilteringProtection<E extends Endpoints<E>>
                     // column, there is nothing to fetch to complete the row anyway.)
                     silentRowAt[i] |= silentColumnAt[i] && !allSilent;
             }
-
-            for (int i = 0; i < silentRowAt.length; i++)
-                if (silentRowAt[i])
-                    builders.get(i).addToFetch(merged);
         }
 
         @Override
@@ -326,7 +365,11 @@ public class ReplicaFilteringProtection<E extends Endpoints<E>>
         public UnfilteredRowIterators.MergeListener getRowMergeListener(DecoratedKey partitionKey, List<UnfilteredRowIterator> versions)
         {
             if (currentListener == null || !currentListener.key.equals(partitionKey))
+            {
                 currentListener = new PartitionMergeListerner(partitionKey, versions);
+                if (completeRows != null)
+                    completeRows.startPartition(partitionKey);
+            }
 
             return currentListener;
         }
@@ -475,6 +518,119 @@ public class ReplicaFilteringProtection<E extends Endpoints<E>>
                 return builder.protectedPartition();
             }
         };
+    }
+
+    /**
+     * Counts, in the first phase's merged result counter, the rows that no replica is silent about and that match the
+     * row filter: the second phase returns them as they are, so short read protection stops asking for more rows once
+     * they fill the limits. The rows are counted one at a time as they come, after the start of their merged partition,
+     * for every kind of limit, and so is the static row of a partition without merged rows, when the next partition
+     * starts. Each row is filtered with the merged static row of its partition, as the second phase filters it. The
+     * rows of a partition whose static row some replica is silent about aren't counted, as the static row that the
+     * second phase completes can stop matching the filter.
+     * <p>
+     * A GROUP BY counter closes a group when the next one starts and expects each partition once, so it is given the
+     * start of each merged partition and each row as they come. A group whose last row is the last row of a replica's
+     * response tells short read protection that the replica isn't needed (see DataLimits#isCompleteWithLastRowOf). The
+     * rows it doesn't count can only make more groups.
+     */
+    private class CompleteRows
+    {
+        private final DataLimits.Counter counter;
+        // the partition-level (static and partition key) and row-level parts of the row filter, as RowFilter#filter does
+        private final RowFilter.FilterElement partitionLevelFilter;
+        private final RowFilter.FilterElement rowLevelFilter;
+        private final boolean filtersRows;
+
+        private DecoratedKey partitionKey;
+        // the merged static row of the partition, or null if some replica is silent about it
+        private Row staticRow;
+        // whether the second phase can return rows of the partition, instead of its static row alone
+        private boolean mayHaveRows;
+        // whether the second phase can return rows of the partition that aren't counted, which, with a per-partition
+        // limit, take the place of the rows after them
+        private boolean mayHaveUncountedRows;
+
+        private CompleteRows(DataLimits.Counter counter)
+        {
+            this.counter = counter;
+            RowFilter rowFilter = command.rowFilter();
+            // key columns are immutable and never need to participate in replica filtering
+            this.filtersRows = rowFilter.hasNonKeyExpression();
+            this.partitionLevelFilter = rowFilter.root().partitionLevelTree();
+            this.rowLevelFilter = rowFilter.root().rowLevelTree();
+        }
+
+        private void startPartition(DecoratedKey key)
+        {
+            // the second phase returns a partition without rows for its static row if the filter keeps it
+            if (partitionKey != null && staticRow != null && !staticRow.isEmpty() && !mayHaveRows && !counter.isDone() && isKept(null))
+                counter.countStaticRow(staticRow);
+
+            partitionKey = key;
+            staticRow = Rows.EMPTY_STATIC_ROW;
+            mayHaveRows = false;
+            mayHaveUncountedRows = false;
+            if (!counter.isDone())
+                counter.countPartitionStart(key);
+        }
+
+        /**
+         * @param merged the merged static row, or {@code null} if some replica is silent about it
+         */
+        private void setStaticRow(@Nullable Row merged)
+        {
+            if (merged == null)
+            {
+                staticRow = null;
+                return;
+            }
+            Row row = purge(merged);
+            staticRow = row == null ? Rows.EMPTY_STATIC_ROW : row;
+        }
+
+        /**
+         * @param complete whether no replica is silent about the row
+         */
+        private void add(Row merged, boolean complete)
+        {
+            mayHaveRows = true;
+            mayHaveUncountedRows |= !complete;
+            // an iteration with the counter applied doesn't go past the rows that fill the limits of the partition
+            if (!complete || staticRow == null || counter.isDoneForPartition()
+                || (mayHaveUncountedRows && command.limits().perPartitionCount() != DataLimits.NO_LIMIT))
+                return;
+
+            Row row = purge(merged);
+            if (row != null && isKept(row))
+                counter.countRow(row);
+        }
+
+        // Merged rows with no live data don't count for the limit, as the second phase purges them
+        private Row purge(Row merged)
+        {
+            return merged.purge(DeletionPurger.PURGE_ALL, command.nowInSec(), command.metadata().enforceStrictLiveness());
+        }
+
+        /**
+         * Whether the row filter of the second phase keeps the given row of the partition, or the partition without
+         * rows if the row is {@code null}.
+         */
+        private boolean isKept(@Nullable Row row)
+        {
+            if (!filtersRows)
+                return true;
+
+            TableMetadata metadata = command.metadata();
+            long nowInSec = command.nowInSec();
+            if (!partitionLevelFilter.isSatisfiedBy(metadata, partitionKey, staticRow, nowInSec))
+                return false;
+
+            // a partition without rows is dropped if the filter has row-level expressions
+            return row == null
+                   ? rowLevelFilter.isEmpty()
+                   : rowLevelFilter.isSatisfiedBy(metadata, partitionKey, row, nowInSec);
+        }
     }
 
     private class PartitionBuilder
