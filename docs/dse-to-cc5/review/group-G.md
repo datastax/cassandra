@@ -21,12 +21,17 @@ Part of the [reviewer triage guide](README.md), which explains the tiers, the re
 ## P13 — in-JVM mixed-cluster harness on HCD 1.2 nodes (#2751)
 
 **Rebuilt:** after the P08 review: `Dse6RollbackArtefactsTest` asserts the DSE segment deleted at the start, with its
-INFO line, and its class comment lists only this software's segments for deletion after the drain.
+INFO line, and its class comment lists only this software's segments for deletion after the drain. After the P09 review:
+the harness no longer sets the SAI version JVM-wide; `DseDialectTestBase.configureDse6` starts the upgraded nodes with
+`storage_compatibility_mode: DSE_6_8`; `Dse6GossipTest` first starts its nodes with `storage_compatibility_mode: HCD_1`
+(outside the mode) and restarts them in `DSE_6_8`, and loses its class-wide and per-test SAI version settings and its
+assertions on the SAI version derived from a stored DSE 6.8 or 6.9 release (~35 lines); the `compatstatus` assertions
+check the line `Storage compatibility mode   : DSE_6_8`.
 
 **Tier:** 3 — test code and build/CI scripts only; no file under `src/` or `conf/` is changed. The CI script change
 removes tests from the regular `jvm-dtest` split, which matters for coverage, not for runtime.
 
-**Size and shape:** test: ~2900 lines in 12 new in-JVM test classes under
+**Size and shape:** test: ~2840 lines in 12 new in-JVM test classes under
 `test/distributed/org/apache/cassandra/distributed/test/dsecompat/` (base class `DseDialectTestBase`, layout helper
 `TwoDataCenters`, and tests `Dse6DialectSmokeTest`, `Dse6GossipTest`, `Dse6HintsConversionTest`,
 `Dse6RollbackArtefactsTest`, `MixedModeBatchTest`, `MixedModeForwardingTest`, `MixedModeHintsTest`,
@@ -84,13 +89,13 @@ DseDialectTestBase` are removed from the `jvm-dtest` split and run only by the n
     assertions of that class in `hcd-1.2.3`.
   - The dtest config check is off (`KEY_DTEST_API_CONFIG_CHECK=false`) for both versions, so a misspelt key in
     `configureDse6` is not rejected.
-  - The SAI pin `aa` is set JVM-wide, so HCD 1.2 nodes also write `aa` (instead of `dc`), and the upgraded nodes
-    pass P09's check through its "no DSE release stored" branch only.
+  - The upgraded nodes run in `DSE_6_8` and write SAI `aa`; HCD 1.2 nodes write their own default. `DSE_6_9`, and
+    with it `ca`, is not run by the mixed-cluster tests.
   - The hints dispatch is started by reflection (`startHintsDispatch`), not by the gossip startup path; the
     access-control pass and the production call site of the hints conversion are not exercised from startup.
   - `MixedModeForwardingTest`'s second test builds a forwarded mutation with DSE's per-target message ids by hand and
     calls `MutationVerbHandler.instance.doVerb` directly, since HCD 1.2 reuses the forwarder's id.
-  - `MixedModeHintsTest.hintsFromHcdToUpgradedNode` is `@Ignore`d: per its reason text, a node in `DSE_6` mode
+  - `MixedModeHintsTest.hintsFromHcdToUpgradedNode` is `@Ignore`d: per its reason text, a node in the DSE 6 mode
     computes a different schema version than HCD 1.2 for the same schema, so HCD 1.2 holds the hints.
 * Real parts: the HCD 1.2 nodes run real 4.0-line code, so message bodies at version 11 are produced and consumed by
   an independent implementation; sstables written by HCD 1.2 at `bb` are read by the upgraded node;
@@ -106,16 +111,22 @@ DseDialectTestBase` are removed from the `jvm-dtest` split and run only by the n
 * Given that the upgraded node never classifies HCD 1.2 as a DSE peer, which DSE-only behaviours of the series
   (refused verbs to DSE peers, gossip translation, schema-version handling) are covered only by unit tests against
   captured bytes, and is that list written down?
-* The ignored hints test reports that a `DSE_6` node computes a different schema version from HCD 1.2 for the same
-  schema: is the same expected against real DSE, and what does it do to hint dispatch and schema pulls from DSE nodes?
+* The ignored hints test reports that a node in the DSE 6 mode computes a different schema version from HCD 1.2 for the
+  same schema: is the same expected against real DSE, and what does it do to hint dispatch and schema pulls from DSE
+  nodes?
 * Should the exclusion in `.build/run-tests.sh` use a marker (annotation or naming rule) rather than a grep of the
   declaration line, so that an indirect subclass cannot fall into `jvm-dtest` and skip silently?
 
 ## P21 — mixed-cluster tests with two data centers (#2763)
 
+**Rebuilt:** after the P09 review: the refusal texts and properties it asserts name the storage mode
+(`storage_compatibility_mode DSE_6_8 refused: …`, `cassandra.storage_compatibility_mode.dse_restrictions_*` and
+`cassandra.storage_compatibility_mode.ignore_dse_restrictions`), and a class javadoc says "the switch to HCD_1"; no
+other change.
+
 **Tier:** 3 — seven new in-JVM test classes; no production, build or existing test file changed.
 
-**Size and shape:** test: ~1528 lines in `MixedModeMultiDcAccessControlTest`, `MixedModeMultiDcBatchlogCounterTest`,
+**Size and shape:** test: ~1530 lines in `MixedModeMultiDcAccessControlTest`, `MixedModeMultiDcBatchlogCounterTest`,
 `MixedModeMultiDcEachQuorumTest`, `MixedModeMultiDcPaxosTest`, `MixedModeMultiDcPlacementTest`,
 `MixedModeMultiDcReadRepairTest`, `MixedModeMultiDcViewTest` under
 `test/distributed/org/apache/cassandra/distributed/test/dsecompat/`. All extend `DseDialectTestBase` and use the
@@ -156,6 +167,6 @@ six-node `TwoDataCenters` layout of P13 (nodes 1, 4, 5 upgraded).
   classes, config check off). A later series patch (P20) extends `DseDialectTestBase`
   to create an empty DSE `system_schema.hidden_columns` directory before each upgrade, because without it an upgraded
   node with views refuses to start; that is another simulated piece of DSE state.
-* P21 depends on `TwoDataCenters` and `DseDialectTestBase` from P13 and on P09's SAI pin (the harness pins `aa`
-  JVM-wide, so the DSE 6.9 `ca` combination is not run by these mixed-cluster tests).
+* P21 depends on `TwoDataCenters` and `DseDialectTestBase` from P13, whose upgraded nodes run in `DSE_6_8`, so the
+  DSE 6.9 `ca` combination is not run by these mixed-cluster tests.
 * The CI wiring of `jvm-dtest-dse` (Jenkinsfile) is not part of either patch.

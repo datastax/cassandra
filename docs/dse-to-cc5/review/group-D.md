@@ -20,8 +20,13 @@ Part of the [reviewer triage guide](README.md), which explains the tiers, the re
 
 ## P07 — sstables of DSE materialized views (#2742)
 
+**Rebuilt:** after the P09 review: two commits instead of three; the third, which only set the SAI version of DSE 6.8
+for `Dse6ViewStartupTest`, is dropped, and the test restarts its node with `storage_compatibility_mode: DSE_6_8`; the
+unit tests set `cassandra.storage_compatibility_mode.allow_ddl`, and the class javadoc of `DseViewHiddenColumns` names
+the DSE 6 mode; no change in behaviour.
+
 **Tier:** 1 — changes the sstable read path (`UnfilteredSerializer` row decoding, `SerializationHeader` column
-resolution) and the header every `SSTableWriter` is built with, in every compatibility mode including `NONE`.
+resolution) and the header every `SSTableWriter` is built with, in the DSE 6 mode and outside it.
 
 **Size and shape:** 6 production files (~990 added lines: `DseViewHiddenColumnCatalog` 543 and `DseViewHiddenColumns`
 293 new, ~150 in `SerializationHeader`, `UnfilteredSerializer`, `SSTableWriter`, `CassandraDaemon`); 5 test files
@@ -97,13 +102,13 @@ eight flushes each). Fixtures can be skimmed (`--stat` only); the README is the 
 **Failure and rollback risks**
 * Rollback to DSE: the Javadoc states that view rows written by this software, including every compaction or scrub
   output, carry no hidden cell, so DSE treats them as dead. Views must be rebuilt after a rollback.
-* `NONE` mode: a DSE view sstable is read with the new rule without any catalog check. The startup cross-check of
+* Outside the mode: a DSE view sstable is read with the new rule without any catalog check. The startup cross-check of
   `hidden_columns` against sstable headers is skipped.
 * Repair: the Javadoc states that DSE's Merkle trees include the hidden cells. Incremental repair over a sstable
   carrying `LIVENESS_WITHOUT_HIDDEN_CELL` may stream dead rows again.
 * `sstableloader` still refuses DSE view sstables (stated in the Javadoc).
 * The catalog load failure is remembered until restart (`loadFailure`). A transient I/O error therefore blocks
-  startup in DSE_6 mode until the node restarts, and `JVMStabilityInspector.inspectThrowable` may stop the node.
+  startup in the DSE 6 mode until the node restarts, and `JVMStabilityInspector.inspectThrowable` may stop the node.
 * `DseViewUpdatesFixtureTest.viewSSTablesGiveTheRowsDseAnswered` asserts `nowInSeconds() < 2093214360` (2036-05-01).
   After that date the fixtures must be recorded again.
 
@@ -120,7 +125,7 @@ eight flushes each). Fixtures can be skimmed (`--stat` only); the README is the 
   readers apply the rule is not established); a DSE view sstable whose header does not name the hidden column.
 
 **Suggested reviewer questions**
-* Is it acceptable for a reader change to apply in `NONE` mode without consulting `hidden_columns`, given that the
+* Is it acceptable for a reader change to apply outside the mode without consulting `hidden_columns`, given that the
   `.`-prefixed name check is the only guard?
 * Which compaction strategies read sstable min/max timestamps in a way that a `Long.MIN_VALUE + 1` liveness would
   distort, and should scrub/partial-stream outputs be forced through a purge?
@@ -139,6 +144,9 @@ eight flushes each). Fixtures can be skimmed (`--stat` only); the README is the 
   difference be stated as intended?
 
 ## P20 — materialized view data exchanged with DSE 6 peers (#2756)
+
+**Rebuilt:** after the P09 review: `DseViewWireFormatTest` sets `cassandra.storage_compatibility_mode.allow_ddl` and the
+commit messages name the DSE 6 mode; no other change.
 
 **Tier:** 1 — changes message serialization of read commands, read responses, digests and partition updates
 (`ReadCommand`, `ReadResponse`, `PartitionUpdate`, `ColumnFilter`, `Columns`, `SerializationHeader`, `RowFilter`).
@@ -254,7 +262,8 @@ the catalog lists exactly the derived hidden column. Always-on changes for a clu
 ## P26 — view updates DSE stored on its own disk (#2764)
 
 **Rebuilt:** after the P08 review: in `DseCommitLogReplayTest`, `dseSegment` delegates to the segment builder P08 now
-adds (`segment`); no other change.
+adds (`segment`); no other change. After the P09 review: the in-JVM `Dse6StoredViewUpdatesTest` runs its node with
+`storage_compatibility_mode: DSE_6_8` and no SAI version property; no production change.
 
 **Tier:** 1 — changes how commit log replay, batchlog replay and hints conversion decode stored DSE mutations
 (`Columns`, `SerializationHeader.deserializeForMessaging`) at `VERSION_DSE_68`.
@@ -333,8 +342,8 @@ the update fails to decode as before. For a cluster that never had DSE: nothing 
   and `deserializeDseViewRowBody`, and narrows P07's `LIVENESS_WITHOUT_HIDDEN_CELL` fallback to `isForSSTable()`
   headers. P26 reuses P20's catalog and resolution, split into a counted path (wire) and an uncounted path (stored).
 * The same rule (row liveness taken from the `.v` cell) has three entry points: sstables (every mode, no catalog),
-  the wire at version 11 (DSE_6 mode, catalog required), and stored mutations at `VERSION_DSE_68` (DSE_6 mode,
-  catalog required, fails silently to the old behaviour). Read the gating difference between P07 and P20/P26
+  the wire at version 11 (the DSE 6 mode, catalog required), and stored mutations at `VERSION_DSE_68` (the DSE 6
+  mode, catalog required, fails silently to the old behaviour). Read the gating difference between P07 and P20/P26
   together.
 * No test anywhere in the group compares against a live DSE node. The sstable side (P07) is anchored to real DSE
   fixtures. The wire side (P20) and the stored side (P26) use bytes produced by this software on modified metadata.

@@ -24,6 +24,12 @@ Part of the [reviewer triage guide](README.md), which explains the tiers, the re
 the patch with it: a DSE segment read by the startup replay is deleted after the flush instead of being renamed
 `<name>.replayed` and kept, and the listing of DSE hints files moves from `HintsCatalog` to `DseHintsConverter`.
 
+**Rebuilt:** after the P09 review: the texts of the converter say "once storage_compatibility_mode is changed", the
+unacknowledged-hints WARN of `HintsDispatcher` says "after the switch to storage_compatibility_mode HCD_1", and the
+javadocs name the DSE 6 compatibility mode; `DseCommitLogReplayTest` runs the mode with `DSE_6_8` / `DSE_6_9` and sets
+`cassandra.storage_compatibility_mode.allow_ddl`, and `DseHintsConversionTest` asserts the new texts; no change in
+behaviour.
+
 **Tier:** 1 — it deletes DSE's commit log segments after the startup replay and converts, writes and deletes hints
 files on disk during the node start, on the thread that starts hints dispatch.
 
@@ -34,14 +40,14 @@ DSE 6.8.65 and 6.9.26 fixtures already in the tree through `DseFixtures`). The l
 `DseHintsConverter` (`warnDropped`, `reason`, `appendReason`, `deleteOrphanCompanions` logging), the
 `HintsDescriptor` regex refactor and the `HintsCatalog.getHintsDirectory` accessor can be skimmed.
 
-**Gating:** `DatabaseDescriptor.isDse6CompatibilityMode()` (`internode_compatibility_mode: DSE_6`) for both the
-segment deletion (`CommitLog.isReplayedDseSegmentToDelete`, called only for `FlushReason.STARTUP`, and true only for
-segments without failed mutations whose file name carries version 680) and the hints conversion
-(`DseHintsConverter.convertIfDse6`). The unacknowledged-hints WARN in `HintsDispatcher` is gated on the peer's
-messaging version (`DseCompat.isPre40Layout`). For a cluster that never had DSE: no behaviour change; always-on code
-paths are a mode check in `HintsService.startDispatch`, a mode check per segment read by the startup replay in
-`CommitLog.recoverSegmentsOnDiskNoArchive`, a version check on page failure in `HintsDispatcher.sendHintsAndAwait`,
-and the `HintsDescriptor.pattern` regex rebuilt from the new `HOST_ID_REGEX` constant (same expression).
+**Gating:** `DatabaseDescriptor.isDse6CompatibilityMode()` (`storage_compatibility_mode` `DSE_6_8` or `DSE_6_9`) for
+both the segment deletion (`CommitLog.isReplayedDseSegmentToDelete`, called only for `FlushReason.STARTUP`, and true
+only for segments without failed mutations whose file name carries version 680) and the hints conversion
+(`DseHintsConverter.convertIfDse6`). The unacknowledged-hints WARN in `HintsDispatcher` is gated on the peer's messaging
+version (`DseCompat.isPre40Layout`). For a cluster that never had DSE: no behaviour change; always-on code paths are a
+mode check in `HintsService.startDispatch`, a mode check per segment read by the startup replay in
+`CommitLog.recoverSegmentsOnDiskNoArchive`, a version check on page failure in `HintsDispatcher.sendHintsAndAwait`, and
+the `HintsDescriptor.pattern` regex rebuilt from the new `HOST_ID_REGEX` constant (same expression).
 
 **Where to look**
 * `src/java/org/apache/cassandra/hints/DseHintsConverter.java` — `convert`: per-file all-or-nothing conversion with
@@ -89,8 +95,8 @@ and the `HintsDescriptor.pattern` regex rebuilt from the new `HOST_ID_REGEX` con
 * `src/java/org/apache/cassandra/hints/HintsDispatcher.java` — `sendHintsAndAwait`: added a WARN before
   `return Action.ABORT`; return value unchanged.
 * `src/java/org/apache/cassandra/hints/HintsService.java` — `startDispatch`: a call to
-  `DseHintsConverter.convertAtDispatchStart(catalog)` before dispatch is unpaused (a no-op outside `DSE_6`). — History:
-  not needed.
+  `DseHintsConverter.convertAtDispatchStart(catalog)` before dispatch is unpaused (a no-op outside the DSE 6 mode). —
+  History: not needed.
 
 **Failure and rollback risks**
 * Rollback to DSE after the first start: the DSE hints files are deleted once converted, and the new files carry
@@ -109,8 +115,8 @@ and the `HintsDescriptor.pattern` regex rebuilt from the new `HOST_ID_REGEX` con
   were skipped for another reason (not an unknown table) is still deleted. Not established whether such a case exists.
 * Commit log: a failed deletion is the stock handler's (`FileUtils.deleteWithConfirm` throws), as for any segment of
   this software.
-* Hints dispatch: `DseHintsConverter` returns `null` without doing anything in mode `NONE`, so a node switched from
-  DSE straight into `NONE` keeps the DSE files forever, unread.
+* Hints dispatch: `DseHintsConverter` returns `null` without doing anything outside the mode, so a node switched from
+  DSE straight to `HCD_1` keeps the DSE files forever, unread.
 
 **Test integrity**
 * Existing tests changed: `test/unit/org/apache/cassandra/db/commitlog/CommitLogSegmentManagerCDCTest.java` — one
@@ -145,14 +151,18 @@ and the `HintsDescriptor.pattern` regex rebuilt from the new `HOST_ID_REGEX` con
   place with a WARN?
 * Rule R3 (arguable): `DseHintsConverter` rewrites DSE's hints files in this software's format and deletes the DSE
   files, which, the patch states, a node rolled back to DSE does not read, so the hints not yet delivered are lost on a
-  rollback. Could the dispatcher read DSE's files in place until the flag drop, and convert them only then?
+  rollback. Could the dispatcher read DSE's files in place until the switch to `HCD_1`, and convert them only then?
 
 ## P19 — batchlog and Paxos state stored by DSE (#2753)
+
+**Rebuilt:** after the P09 review: the in-JVM tests start their upgraded nodes with
+`storage_compatibility_mode: DSE_6_8` and no SAI version property, and the javadocs of `DseBatchlogReplayTest` and
+`DsePaxosRowsTest` say "with and without the DSE 6 compatibility mode"; no production change.
 
 **Tier:** 1 — it changes the batchlog replay loop and the decoding of `system.paxos` rows for every cluster, including
 ones that never ran DSE.
 
-**Size and shape:** production: ~370 added and 29 removed lines in four existing files (`BatchlogManager` ~310,
+**Size and shape:** production: ~345 added and 29 removed lines in four existing files (`BatchlogManager` ~290,
 `PaxosRows` ~45, `PartitionUpdate` 15, `SystemKeyspace` 1); no new production files. Tests: ~2440 added lines in
 seven files (six new; `BatchlogManagerInterceptorTest` extended). The log-message construction in
 `BatchlogManager.keepUndecodableBatch`/`warnAboutUndecodableBatches` and the `getAccepted` overload plumbing can be
@@ -263,11 +273,11 @@ had DSE:
 * P08 and P19 share the DSE hints fixtures: the P19 batchlog tests reuse the mutations of the hints fixtures that P08
   converts, so both rely on the same `VERSION_DSE_68` mutation decoding (`PartitionUpdate` / `Mutation` serializers,
   already in the base before P08).
-* P08 is gated on `DSE_6` mode while P19 decodes DSE-stored rows in every mode; reviewers should check that the two
-  policies are intended (a node switched straight into `NONE` replays DSE batches and Paxos state but never converts
+* P08 is gated on the DSE 6 mode while P19 decodes DSE-stored rows in every mode; reviewers should check that the two
+  policies are intended (a node switched straight to `HCD_1` replays DSE batches and Paxos state but never converts
   DSE hints and replays DSE segments at every start if they hold unknown-table mutations).
 * Both patches choose "keep and warn" for undecodable DSE data (unconvertible hints files left in place, undecodable
-  batches kept), with operator remediation by hand followed by a repair after the compatibility mode is dropped.
+  batches kept), with operator remediation by hand followed by a repair after the switch to `HCD_1`.
 * P19 depends on `DseCompat.storedDecodingVersion` / `isUnknownStoredDseVersion` from P02 and on the dtest harness
   `DseDialectTestBase` from P13 (its base); P08 depends on `CommitLogDescriptor.VERSION_DSE_68` and the startup check
   that lets version-680 segments through (outside this group).
