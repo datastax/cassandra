@@ -37,7 +37,9 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 
 import io.github.jbellis.jvector.vector.VectorizationProvider;
+import io.github.jbellis.jvector.vector.types.VectorFloat;
 import org.junit.After;
+import org.junit.Assume;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -45,10 +47,13 @@ import org.junit.runners.Parameterized;
 
 import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.cql3.UntypedResultSet;
+import org.apache.cassandra.index.sai.SAIUtil;
 import org.apache.cassandra.index.sai.StorageAttachedIndex;
+import org.apache.cassandra.index.sai.disk.vector.LiveIndexMean;
 import org.apache.cassandra.index.sai.disk.vector.VectorMemtableIndex;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
@@ -56,9 +61,9 @@ import static org.junit.Assert.assertTrue;
  * Live (memtable) vector indexes return the right rows through every change a memtable allows: inserts, upserts, every
  * kind of delete, vectors shared by several rows and deleted then added back, flushes (including of a memtable whose
  * index is still cold, or whose rows are all deleted) and truncation, with searches running while memtables flush and
- * are discarded. Each case runs with today's full-precision live index and with the Affine INT8 (AINT8) live index,
- * which builds its graph with 8-bit codes and reranks with the full-precision vectors that a trie memtable stores (other
- * memtables keep their own copies).
+ * are discarded. Each case runs with today's full-precision live index, with the Affine INT8 (AINT8) live index, which
+ * builds its graph with 8-bit codes and reranks with the full-precision vectors that a trie memtable stores (other
+ * memtables keep their own copies), and with the experimental ASH live index, which does the same with ASH codes.
  * <p>
  * Every search asks for the whole live graph ({@code rerank_k} at least the number of distinct vectors, brute force
  * off), so its results must be the exact nearest rows of a model of the table.
@@ -70,8 +75,9 @@ public class VectorLiveIndexTest extends VectorTester
 
     @Parameterized.Parameter
     public String liveIndex;
+    /** The live index setting: fp, aint8 or ash. */
     @Parameterized.Parameter(1)
-    public boolean aint8;
+    public String kind;
     @Parameterized.Parameter(2)
     public int coldStartVectors;
     @Parameterized.Parameter(3)
@@ -80,10 +86,11 @@ public class VectorLiveIndexTest extends VectorTester
     @Parameterized.Parameters(name = "{0}")
     public static Collection<Object[]> data()
     {
-        return List.of(new Object[]{ "fp-trie", false, 1024, "trie" },
-                       new Object[]{ "aint8-trie", true, 16, "trie" },
-                       new Object[]{ "aint8-cold-trie", true, 100_000, "trie" },
-                       new Object[]{ "aint8-skiplist", true, 16, "skiplist" });
+        return List.of(new Object[]{ "fp-trie", "fp", 1024, "trie" },
+                       new Object[]{ "aint8-trie", "aint8", 16, "trie" },
+                       new Object[]{ "aint8-cold-trie", "aint8", 100_000, "trie" },
+                       new Object[]{ "aint8-skiplist", "aint8", 16, "skiplist" },
+                       new Object[]{ "ash-trie", "ash", 16, "trie" });
     }
 
     private final Random random = new Random(42);
@@ -92,8 +99,9 @@ public class VectorLiveIndexTest extends VectorTester
     /** A shared offset, so vectors are far from zero and AINT8's centering matters. */
     private final float[] offset = new float[DIMENSION];
 
-    private boolean previousAint8;
+    private String previousLiveIndex;
     private int previousColdStart;
+    private boolean previousEnableNvq;
 
     private static final class Key
     {
@@ -127,10 +135,11 @@ public class VectorLiveIndexTest extends VectorTester
     @Before
     public void setUpLiveIndex()
     {
-        previousAint8 = CassandraRelevantProperties.SAI_VECTOR_AINT8_LIVE_INDEX.getBoolean();
-        previousColdStart = CassandraRelevantProperties.SAI_VECTOR_AINT8_COLD_START_VECTORS.getInt();
-        CassandraRelevantProperties.SAI_VECTOR_AINT8_LIVE_INDEX.setBoolean(aint8);
-        CassandraRelevantProperties.SAI_VECTOR_AINT8_COLD_START_VECTORS.setInt(coldStartVectors);
+        previousLiveIndex = CassandraRelevantProperties.SAI_VECTOR_LIVE_INDEX.getString();
+        previousColdStart = CassandraRelevantProperties.SAI_VECTOR_LIVE_INDEX_COLD_START_VECTORS.getInt();
+        previousEnableNvq = CassandraRelevantProperties.SAI_VECTOR_ENABLE_NVQ.getBoolean();
+        CassandraRelevantProperties.SAI_VECTOR_LIVE_INDEX.setString(kind);
+        CassandraRelevantProperties.SAI_VECTOR_LIVE_INDEX_COLD_START_VECTORS.setInt(coldStartVectors);
         // search the graph, never brute force, so the live index's codes and reranking are what is tested
         setMaxBruteForceRows(0);
         for (int d = 0; d < DIMENSION; d++)
@@ -140,8 +149,9 @@ public class VectorLiveIndexTest extends VectorTester
     @After
     public void restoreLiveIndex()
     {
-        CassandraRelevantProperties.SAI_VECTOR_AINT8_LIVE_INDEX.setBoolean(previousAint8);
-        CassandraRelevantProperties.SAI_VECTOR_AINT8_COLD_START_VECTORS.setInt(previousColdStart);
+        CassandraRelevantProperties.SAI_VECTOR_LIVE_INDEX.setString(previousLiveIndex);
+        CassandraRelevantProperties.SAI_VECTOR_LIVE_INDEX_COLD_START_VECTORS.setInt(previousColdStart);
+        SAIUtil.setEnableNVQ(previousEnableNvq);
     }
 
     private void createVectorTable(String similarity)
@@ -267,8 +277,9 @@ public class VectorLiveIndexTest extends VectorTester
         var index = memtableIndex();
         if (index == null)
             return;
-        assertEquals(liveIndex, aint8, index.hasCompressedLiveIndex());
-        if (aint8 && memtable.equals("trie"))
+        boolean compressed = !kind.equals("fp");
+        assertEquals(liveIndex, compressed, index.hasCompressedLiveIndex());
+        if (compressed && memtable.equals("trie"))
             assertEquals(liveIndex, 0, index.vectorsHoldingCopies());
         else
             assertEquals(liveIndex, index.distinctVectors(), index.vectorsHoldingCopies());
@@ -415,6 +426,50 @@ public class VectorLiveIndexTest extends VectorTester
         assertExact("cosine", 5);
         flush();
         assertExact("cosine", 5);
+    }
+
+    /**
+     * The next memtable's Affine INT8 index centers on the mean of the vectors flushed before it, and after a restart
+     * the mean is read back from the flushed segments, which keep it with their NVQ vectors.
+     */
+    @Test
+    public void testMeanCarriesAcrossMemtables()
+    {
+        Assume.assumeTrue(kind.equals("aint8"));
+        SAIUtil.setEnableNVQ(true);
+        createVectorTable("euclidean");
+        load(10, 10);
+        float[] expected = new float[DIMENSION];
+        for (float[] v : rows.values())
+            for (int d = 0; d < DIMENSION; d++)
+                expected[d] += v[d] / rows.size();
+        flush();
+        write(10, 0, randomVector());
+        assertMean(expected, memtableIndex().liveIndexMean());
+        var index = (StorageAttachedIndex) getCurrentColumnFamilyStore().indexManager.listIndexes().iterator().next();
+        assertMean(expected, new LiveIndexMean().get(index.getIndexContext())); // as after a restart
+        assertExact("euclidean", 10);
+    }
+
+    /** Without NVQ, segments keep no mean, so after a restart the first memtable index fixes its own. */
+    @Test
+    public void testNoMeanFromSegmentsWithoutNvq()
+    {
+        Assume.assumeTrue(kind.equals("aint8"));
+        SAIUtil.setEnableNVQ(false);
+        createVectorTable("euclidean");
+        load(10, 10);
+        flush();
+        var index = (StorageAttachedIndex) getCurrentColumnFamilyStore().indexManager.listIndexes().iterator().next();
+        assertNull(new LiveIndexMean().get(index.getIndexContext()));
+        assertExact("euclidean", 10);
+    }
+
+    private static void assertMean(float[] expected, VectorFloat<?> actual)
+    {
+        assertNotNull(actual);
+        for (int d = 0; d < expected.length; d++)
+            assertEquals(expected[d], actual.get(d), 1e-4f);
     }
 
     /** A memtable whose rows are all deleted flushes no index segment, and the table stays searchable. */
