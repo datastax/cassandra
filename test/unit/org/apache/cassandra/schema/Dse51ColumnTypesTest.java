@@ -390,10 +390,9 @@ public class Dse51ColumnTypesTest extends CQLTester
                     "node, which it needs to reach the DSE 5.1 nodes; roll it back to DSE 5.1, then, before the " +
                     "first node is upgraded, drop it there and upgrade the node again, or, in the mixed phase (a " +
                     "schema change made on DSE 5.1 since the upgrade began), upgrade no further node and report to " +
-                    "the upgrade owner. From a run of this node outside the mode (its switch to " +
-                    "storage_compatibility_mode HCD_1 undone): once no node runs DSE 5.1, end the mode on this node " +
-                    "again (stop the node, delete the files of the DSE 5.1 upgrade of its metadata directory and " +
-                    "start it with storage_compatibility_mode HCD_1, or a later mode); while DSE 5.1 nodes remain, " +
+                    "the upgrade owner. From a run of this node outside the mode: once no node runs DSE 5.1, end the " +
+                    "mode on this node again (stop the node, delete the files of the DSE 5.1 upgrade of its metadata " +
+                    "directory and start it with storage_compatibility_mode UPGRADING); while DSE 5.1 nodes remain, " +
                     "upgrade no further node and report to the upgrade owner");
         assertThat(Dse51ColumnTypes.startRefusal(List.of("ks.t.a (x)", "ks.t.b (y)")))
         .startsWith("storage_compatibility_mode DSE_5_1 refused: ks.t.a (x), ks.t.b (y) are of a type this " +

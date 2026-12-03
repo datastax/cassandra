@@ -180,11 +180,11 @@ public class Dse51ModeSmokeTest extends TestBaseImpl
      * A node in the mode compacts into big {@code me} too, refuses a repair (the guards of the mode refuse every
      * repair; the refusal of an incremental one by the storage mode is {@code RepairMessageVerbHandlerDse51Test}'s),
      * and after the flag drop (
-     * {@code storage_compatibility_mode: HCD_1}) writes big {@code nb} again, while it still reads the {@code me}
+     * {@code storage_compatibility_mode: UPGRADING}) writes big {@code oa}, while it still reads the {@code me}
      * sstables it wrote in the mode.
      */
     @Test
-    public void aNodeInTheModeCompactsIntoMeAndWritesNbAfterTheFlagDrop() throws Throwable
+    public void aNodeInTheModeCompactsIntoMeAndWritesOaAfterTheFlagDrop() throws Throwable
     {
         try (Cluster cluster = upgradedNodes(1, "CREATE TABLE %s.t (id int PRIMARY KEY, v text)"))
         {
@@ -210,8 +210,7 @@ public class Dse51ModeSmokeTest extends TestBaseImpl
 
             // the flag drop
             instance.shutdown().get();
-            instance.config().set("storage_compatibility_mode", "HCD_1");
-            instance.config().set("storage_compatibility_mode", "HCD_1");
+            instance.config().set("storage_compatibility_mode", "UPGRADING");
             try (WithProperties ignore = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS, true))
             {
                 instance.startup();
@@ -221,9 +220,9 @@ public class Dse51ModeSmokeTest extends TestBaseImpl
                                            ConsistencyLevel.ALL, 1000, "after");
             instance.flush(KEYSPACE);
             List<String> after = dataFiles(instance);
-            // the me sstables of the mode stay, beside the nb one of the flush
+            // the me sstables of the mode stay, beside the oa one of the flush
             assertThat(after).anyMatch(f -> f.matches("me-[0-9]+-big-Data\\.db"))
-                             .anyMatch(f -> f.matches("nb-[0-9]+-big-Data\\.db"));
+                             .anyMatch(f -> f.matches("oa-[0-9]+-big-Data\\.db"));
             assertThat(cluster.coordinator(1).execute(withKeyspace("SELECT count(*) FROM %s.t"), ConsistencyLevel.ALL))
             .isDeepEqualTo(new Object[][]{ { (long) 2 * ROWS + 1 } });
         }

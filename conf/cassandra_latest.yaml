@@ -2253,7 +2253,7 @@ default_secondary_index_enabled: true
 #                the DSE 6 compatibility mode (see below).
 # ** DSE_5_1:     Transitional, for a cluster upgraded in place from DataStax Enterprise 5.1.51: the DSE 5.1
 #                compatibility mode (see below). Writes big sstables of version me, which DSE 5.1 reads, refuses
-#                the bti format, and otherwise stays compatible with the 4.x line like HCD_1; switch to HCD_1 at
+#                the bti format, and otherwise stays compatible with the 4.x line like HCD_1; switch to UPGRADING at
 #                the end of the upgrade.
 # ** UPGRADING:   The cluster monitors the version of each node during this interim stage. This has a cost but ensures
 #                all new features, formats, versions, etc. are enabled safely.

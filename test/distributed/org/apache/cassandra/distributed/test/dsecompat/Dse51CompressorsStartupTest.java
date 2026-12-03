@@ -290,8 +290,7 @@ public class Dse51CompressorsStartupTest extends TestBaseImpl
             .hasStackTraceContaining("From DSE 5.1's schema: do not end the mode on this node, which it needs to " +
                                      "reach the DSE 5.1 nodes; roll it back to DSE 5.1, then, before the first node " +
                                      "is upgraded, drop it there and upgrade the node again")
-            .hasStackTraceContaining("From a run of this node outside the mode (its switch to " +
-                                     "storage_compatibility_mode HCD_1 undone): once no node runs DSE 5.1, end the " +
+            .hasStackTraceContaining("From a run of this node outside the mode: once no node runs DSE 5.1, end the " +
                                      "mode on this node again")
             .satisfies(e -> assertThat(stackTrace(e)).doesNotContain("(ZstdCompressor) is compressed"));
         }

@@ -137,8 +137,8 @@ public class RepairMessageVerbHandlerDse51Test
                                                   "cannot be anticompacted; use a full repair (nodetool repair " +
                                                   "-full, coordinated by a node without the mode, with " +
                                                   "stream_entire_sstables: false on every node without the " +
-                                                  "mode) until the switch to storage_compatibility_mode HCD_1 and " +
-                                                  "the big me sstables of this " +
+                                                  "mode) until the switch to storage_compatibility_mode UPGRADING " +
+                                                  "and the big me sstables of this " +
                                                   "node are rewritten (nodetool upgradesstables)");
 
         // a full repair and a preview of an incremental one take place

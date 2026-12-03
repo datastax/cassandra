@@ -107,8 +107,8 @@ public class RepairMessageVerbHandler implements IVerbHandler<RepairMessage>
         "incremental repair is refused in storage_compatibility_mode DSE_5_1: the big me sstables this node writes " +
         "for DSE 5.1 cannot be marked pending repair, so they cannot be anticompacted; use a full repair (nodetool " +
         "repair -full, coordinated by a node without the mode, with stream_entire_sstables: false on every node " +
-        "without the mode) until the switch to storage_compatibility_mode HCD_1 and the big me sstables of this node " +
-        "are rewritten (nodetool " +
+        "without the mode) until the switch to storage_compatibility_mode UPGRADING and the big me sstables of this " +
+        "node are rewritten (nodetool " +
         "upgradesstables)";
 
     private boolean isIncremental(TimeUUID sessionID)

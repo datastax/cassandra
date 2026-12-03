@@ -320,8 +320,9 @@ public final class Dse51ColumnTypes
      *     mode, which it needs to reach the DSE 5.1 nodes, and goes back to DSE 5.1 by its rollback; the column is
      *     dropped there before the first node is upgraded, and the upgrade stops if it is the mixed phase. The last
      *     node of the upgrade is in this case too, though no other node runs DSE 5.1 any more;</li>
-     *     <li>a run of this node outside the mode (its flag drop undone, its files then rewritten at {@code me} or
-     *     restored): the node ends the mode again once no node runs DSE 5.1, and the upgrade stops otherwise.</li>
+     *     <li>a run of this node outside the mode (the node then set back to DSE_5_1, its files rewritten at
+     *     {@code me} or restored): the node ends the mode again once no node runs DSE 5.1, and the upgrade stops
+     *     otherwise.</li>
      * </ul>
      */
     @VisibleForTesting
@@ -337,9 +338,9 @@ public final class Dse51ColumnTypes
                "roll it back to DSE 5.1, then, before the first node is upgraded, drop " + them + " there and " +
                "upgrade the node again, or, in the mixed phase (a schema change made on DSE 5.1 since the upgrade " +
                "began), upgrade no further node and report to the upgrade owner. From a run of this node outside the " +
-               "mode (its switch to storage_compatibility_mode HCD_1 undone): once no node runs DSE 5.1, end the " +
+               "mode: once no node runs DSE 5.1, end the " +
                "mode on this node again (stop the node, delete the files of the DSE 5.1 upgrade of its metadata " +
-               "directory and start it with storage_compatibility_mode HCD_1, or a later mode); while DSE 5.1 nodes " +
+               "directory and start it with storage_compatibility_mode UPGRADING); while DSE 5.1 nodes " +
                "remain, upgrade no further node and report to the upgrade owner";
     }
 
