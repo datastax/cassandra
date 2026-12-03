@@ -47,7 +47,9 @@ import io.github.jbellis.jvector.graph.ImmutableGraphIndex;
 import io.github.jbellis.jvector.graph.RandomAccessVectorValues;
 import io.github.jbellis.jvector.graph.SearchResult;
 import io.github.jbellis.jvector.graph.disk.OnDiskGraphIndexWriter;
+import io.github.jbellis.jvector.graph.disk.OnDiskParallelGraphIndexWriter;
 import io.github.jbellis.jvector.graph.disk.OrdinalMapper;
+import io.github.jbellis.jvector.graph.disk.RandomAccessOnDiskGraphIndexWriter;
 import io.github.jbellis.jvector.graph.disk.feature.Feature;
 import io.github.jbellis.jvector.graph.disk.feature.FeatureId;
 import io.github.jbellis.jvector.graph.disk.feature.FusedPQ;
@@ -70,6 +72,8 @@ import io.github.jbellis.jvector.vector.VectorizationProvider;
 import io.github.jbellis.jvector.vector.types.VectorFloat;
 import io.github.jbellis.jvector.vector.types.VectorTypeSupport;
 import org.agrona.collections.IntHashSet;
+import org.apache.cassandra.config.CassandraRelevantProperties;
+import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.db.compaction.CompactionSSTable;
 import org.apache.cassandra.db.marshal.VectorType;
 import org.apache.cassandra.db.memtable.Memtable;
@@ -98,6 +102,7 @@ import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.tracing.Tracing;
 import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.CloseableIterator;
+import org.apache.cassandra.utils.FBUtilities;
 import org.apache.lucene.util.StringHelper;
 
 import static org.apache.cassandra.utils.Clock.Global.nanoTime;
@@ -116,6 +121,9 @@ public class CassandraOnHeapGraph<T> implements Accountable
 
     private static final Logger logger = LoggerFactory.getLogger(CassandraOnHeapGraph.class);
     private static final VectorTypeSupport vts = VectorizationProvider.getInstance().getVectorTypeSupport();
+
+    @VisibleForTesting
+    public static boolean PARALLEL_FLUSH_WRITING = CassandraRelevantProperties.SAI_ENCODE_AND_WRITE_VECTOR_GRAPH_IN_PARALLEL_FLUSH_ENABLED.getBoolean();
 
     // We use the metable reference for easier tracing.
     private final String source;
@@ -138,6 +146,7 @@ public class CassandraOnHeapGraph<T> implements Accountable
     private final ThreadLocal<GraphSearcherAccessManager> searchers;
 
     private final boolean writeNvq;
+    private final boolean forSearching;
 
     /**
      * @param forSearching if true, vectorsByKey will be initialized and populated with vectors as they are added
@@ -164,6 +173,7 @@ public class CassandraOnHeapGraph<T> implements Accountable
         });
         postingsByOrdinal = new DenseIntMap<>(1024);
         deletedOrdinals = new IntHashSet();
+        this.forSearching = forSearching;
         vectorsByKey = forSearching ? new NonBlockingHashMap<>() : null;
         invalidVectorBehavior = forSearching ? InvalidVectorBehavior.FAIL : InvalidVectorBehavior.IGNORE;
 
@@ -520,10 +530,16 @@ public class CassandraOnHeapGraph<T> implements Accountable
         }
     }
 
-    private OnDiskGraphIndexWriter createIndexWriter(File indexFile, long termsOffset, IndexContext context, OrdinalMapper ordinalMapper, VectorCompressor<?> compressor, NVQuantization nvq) throws IOException
+    private RandomAccessOnDiskGraphIndexWriter createIndexWriter(File indexFile, long termsOffset, IndexContext context, OrdinalMapper ordinalMapper, VectorCompressor<?> compressor, NVQuantization nvq) throws IOException
     {
-        var indexWriterBuilder = new OnDiskGraphIndexWriter.Builder(builder.getGraph(), indexFile.toPath())
-            .withStartOffset(termsOffset)
+        // A graph built for searching is a memtable's, written at memtable flush with the flush settings. The others are
+        // built from sstables (compaction, index build, streaming) and use compaction's settings, as CompactionGraph does.
+        var indexWriterBuilder = (useParallelWriter(forSearching)
+                                  ? new OnDiskParallelGraphIndexWriter.Builder(builder.getGraph(), indexFile.toPath())
+                                    .withStartOffset(termsOffset)
+                                    .withParallelWorkerThreads(forSearching ? parallelFlushWorkerThreads() : CompactionGraph.PARALLEL_ENCODING_WRITING_NUM_THREADS)
+                                    .withParallelDirectBuffers(forSearching ? parallelFlushDirectBuffers() : CompactionGraph.PARALLEL_ENCODING_WRITING_USE_DIRECT_BUFFERS)
+                                  : new OnDiskGraphIndexWriter.Builder(builder.getGraph(), indexFile.toPath()).withStartOffset(termsOffset))
             .withVersion(context.version().onDiskFormat().jvectorFileFormatVersion())
             .withMapper(ordinalMapper)
             .with(nvq != null ? new NVQ(nvq) : new InlineVectors(vectorValues.dimension()));
@@ -532,6 +548,34 @@ public class CassandraOnHeapGraph<T> implements Accountable
             indexWriterBuilder.with(new FusedPQ(context.getIndexWriterConfig().getAnnMaxDegree(), (ProductQuantization) compressor));
 
         return indexWriterBuilder.build();
+    }
+
+    /** Whether to write with the parallel writer: the flush setting for a memtable's graph, else compaction's. */
+    @VisibleForTesting
+    static boolean useParallelWriter(boolean memtableGraph)
+    {
+        return memtableGraph ? PARALLEL_FLUSH_WRITING : CompactionGraph.PARALLEL_ENCODING_WRITING;
+    }
+
+    /**
+     * The parallel writer's thread count at memtable flush: the node-wide total (flush.num_threads, by default half the
+     * available processors) split evenly across the flushes that can run at once, and at least 1.
+     */
+    @VisibleForTesting
+    static int parallelFlushWorkerThreads()
+    {
+        int total = CassandraRelevantProperties.SAI_ENCODE_AND_WRITE_VECTOR_GRAPH_IN_PARALLEL_FLUSH_NUM_THREADS
+                    .getInt(FBUtilities.getAvailableProcessors() / 2);
+        int concurrentFlushes = DatabaseDescriptor.getFlushWriters() * DatabaseDescriptor.getNonLocalSystemKeyspacesDataFileLocations().length;
+        return Math.max(1, total / Math.max(1, concurrentFlushes));
+    }
+
+    /** Whether the parallel writer uses direct buffers at memtable flush: the flush setting if set, else compaction's. */
+    @VisibleForTesting
+    static boolean parallelFlushDirectBuffers()
+    {
+        return CassandraRelevantProperties.SAI_ENCODE_AND_WRITE_VECTOR_GRAPH_IN_PARALLEL_FLUSH_USE_DIRECT_BUFFERS
+               .getBoolean(CassandraRelevantProperties.SAI_ENCODE_AND_WRITE_VECTOR_GRAPH_IN_PARALLEL_USE_DIRECT_BUFFERS.getBoolean());
     }
 
     static SegmentMetadata.ComponentMetadataMap createMetadataMap(long termsOffset, long termsLength, long postingsOffset, long postingsLength, long pqOffset, long pqLength)
