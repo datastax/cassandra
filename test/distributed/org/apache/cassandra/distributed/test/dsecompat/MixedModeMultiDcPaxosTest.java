@@ -63,7 +63,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * in DSE 6), so an LWT coordinated by DSE reaches the upgraded replicas of the other data center, and the reverse. A
  * replica that is down when the commit is sent gets a hint from the coordinator: this software delivers it to a DSE 6
  * node at version 11. DSE 6 keeps the hints it writes for an upgraded node (it sends hints only to nodes of its schema
- * version), so read repair or the repair after the switch to HCD_1 brings the write there: the test checks that the
+ * version), so read repair or the repair after the switch to UPGRADING brings the write there: the test checks that the
  * HCD 1.2 coordinator writes the hint and that a read repairs the row, not what HCD 1.2's dispatch does with the hint,
  * which is not DSE's code.
  * <p>
