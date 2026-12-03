@@ -129,12 +129,13 @@ public abstract class DataLimits
          * DSE compatibility values for Kind values. Some of the ordinals may be undefined, in which case the value is null.
          */
         private static final Kind[] DSE_COMPATIBILITY_VALUES;
+        /** The kinds by ordinal, as the DSE 5.1 compatibility mode reads them below 4.0. */
+        private static final Kind[] VALUES = values();
 
         static
         {
-            Kind[] values = values();
-            DSE_COMPATIBILITY_VALUES = new Kind[values.length];
-            for (Kind kind : values)
+            DSE_COMPATIBILITY_VALUES = new Kind[VALUES.length];
+            for (Kind kind : VALUES)
             {
                 if (kind.dseCompatibilityOrdinal != UNDEFINED)
                 {
@@ -1665,7 +1666,7 @@ public abstract class DataLimits
             Kind kind;
             if (DseCompat.isPre40Layout(version))
             {
-                Kind[] kinds = DseCompat.isDse6() ? Kind.DSE_COMPATIBILITY_VALUES : Kind.values();
+                Kind[] kinds = DseCompat.isDse6() ? Kind.DSE_COMPATIBILITY_VALUES : Kind.VALUES;
                 kind = ordinal < kinds.length ? kinds[ordinal] : null;
                 if (kind == null)
                     throw new IOException("Unknown DataLimits.Kind ordinal " + ordinal + " at messaging version " + version);
