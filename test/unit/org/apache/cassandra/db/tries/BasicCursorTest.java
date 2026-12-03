@@ -156,6 +156,48 @@ public class BasicCursorTest extends DeletionAwareTestBase
         assertEquals(expectedMerge(existing, update), toList(trie));
     }
 
+    /// The arguments that a [InMemoryDeletionAwareTrie.DeletionAwareUpsertTransformer] is given. `existingDeletion`
+    /// is the deletion of the trie that applies at the position before the mutation changes it: it must be given where
+    /// the mutation has live content, and must not be another position's where the mutation only covers existing live
+    /// content with a deletion (null is acceptable there, as the transformer has no incoming content to apply it to).
+    @Test
+    public void testCombinedTransformerArguments() throws TrieSpaceExhaustedException
+    {
+        // The existing live point at 20 is not deleted in the trie, but the next existing deletion starts before the
+        // end of the incoming deletion that covers 20, at 25. 32 has incoming live content under the existing deletion.
+        List<DataPoint> existing = Arrays.asList(livePoint(20, 5),
+                                                 from(25, 4),
+                                                 to(35, 4));
+        List<DataPoint> update = Arrays.asList(from(10, 10),
+                                               to(30, 10),
+                                               livePoint(32, 8));
+
+        InMemoryDeletionAwareTrie<LivePoint, DeletionMarker> trie = fromList(existing, false, true);
+        // DeletionMarker.equals compares the deletions and ignores the positions.
+        List<List<DataPoint>> calls = new ArrayList<>();
+        var mutator = trie.mutator((LivePoint existingLive, DeletionMarker existingDeletion, LivePoint incomingLive, DeletionMarker incomingDeletion) -> {
+                                       calls.add(Arrays.asList(existingLive, existingDeletion, incomingLive, incomingDeletion));
+                                       if (incomingDeletion != null && existingLive != null)
+                                           existingLive = DataPoint.deleteLive(existingLive, incomingDeletion);
+                                       if (existingDeletion != null && incomingLive != null)
+                                           incomingLive = DataPoint.deleteLive(existingDeletion, incomingLive);
+                                       return incomingLive != null ? DataPoint.combineLive(existingLive, incomingLive) : existingLive;
+                                   },
+                                   DataPoint::combineDeletion,
+                                   true,
+                                   v -> false,
+                                   v -> false,
+                                   null);
+        mutator.apply(dir -> new ListCursor(update, ByteComparable.EMPTY));
+
+        DeletionMarker covering10 = new DeletionMarker(before(10), 10, 10);
+        DeletionMarker covering4 = new DeletionMarker(before(25), 4, 4);
+        assertEquals(Arrays.asList(Arrays.asList(livePoint(20, 5), null, null, covering10),
+                                   Arrays.asList(null, covering4, livePoint(32, 8), null)),
+                     calls);
+        assertEquals(expectedMerge(existing, update), toList(trie));
+    }
+
     /// The result of applying the update to the existing content, taken from the merged view of the two.
     private static List<DataPoint> expectedMerge(List<DataPoint> existing, List<DataPoint> update)
     {
