@@ -2237,13 +2237,14 @@ default_secondary_index_enabled: true
 #
 # This will also determine if certain features that depend on newer formats are available. For example, extended TTL
 # (up to 2106) depends on the sstable, commit-log, hints, and messaging versions introduced by Cassandra 5.0, so that
-# feature won't be available if this property is set to CASSANDRA_4. See the upgrade guide for more details.
+# feature is available only when this property is set to NONE. See the upgrade guide for more details.
 #
 # Possible values are:
 #
 # ** CASSANDRA_4: Stays compatible with the 4.x line in features, formats and component versions.
 # ** UPGRADING:   The cluster monitors the version of each node during this interim stage. This has a cost but ensures
-#                all new features, formats, versions, etc. are enabled safely.
+#                all new features, formats, versions, etc. are enabled safely. Deletion and expiration times stay
+#                limited to 2038, as nodes still in a 4.x mode cannot store later ones.
 # ** NONE:        Start with all the new features and formats enabled.
 #
 # A typical upgrade would be:
@@ -2251,9 +2252,10 @@ default_secondary_index_enabled: true
 # . Do a rolling upgrade, starting all nodes in CASSANDRA_X compatibility mode.
 # . Once the new binary is rendered stable, do a rolling restart with the UPGRADING mode. The cluster will keep new
 #   features disabled until all nodes are started in the UPGRADING mode; when that happens, new features controlled by
-#   the storage compatibility mode are enabled.
+#   the storage compatibility mode are enabled, except deletion and expiration times past 2038, which wait for NONE.
 # . Do a rolling restart with all nodes starting with the NONE mode. This eliminates the cost of checking node versions
-#   and ensures stability. If Cassandra was started at the previous version by accident, a node with disabled
+#   and ensures stability. Until every node runs NONE, a TTL past 2038 is refused or capped through nodes still in
+#   UPGRADING. If Cassandra was started at the previous version by accident, a node with disabled
 #   compatibility mode would no longer toggle behaviors as when it was running in the UPGRADING mode.
 #
 storage_compatibility_mode: NONE

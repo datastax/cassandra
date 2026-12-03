@@ -236,7 +236,7 @@ public class TTLTest extends CQLTester
     @Test
     public void testImprovedMaxTTL()
     {
-        Assume.assumeFalse(DatabaseDescriptor.getStorageCompatibilityMode().isBefore(5));
+        Assume.assumeTrue(DatabaseDescriptor.getStorageCompatibilityMode().disabled());
         createTable("CREATE TABLE %s (k int PRIMARY KEY, i int)");
         disableCompaction();
         long t0 = Clock.Global.currentTimeMillis();

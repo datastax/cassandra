@@ -12,10 +12,11 @@ the node sstables, commitlog, hints and messaging version will stay compatible w
 2038 will still be the limit, and it will be possible to rollback to the previous version. To upgrade:
  - Do a rolling upgrade to 5.0 where 2038 will still be the limit. At this point, the node won't write
  anything incompatible with Cassandra 4.x, and you would still be able to rollback to that version.
- - Do a rolling restart setting storage_compatibility_mode=UPGRADING. Once all nodes
- are in storage version 5, 2106 will become the new limit.
- - Do a rolling restart setting storage_compatibility_mode=NONE. Now mixed
- 2038 and 2106 nodes are no longer possible.
+ - Do a rolling restart setting storage_compatibility_mode=UPGRADING. 2038 stays the limit: a node
+ still in a 4.x mode cannot store a later time.
+ - Do a rolling restart setting storage_compatibility_mode=NONE. 2106 becomes the limit on each node
+ started in NONE; until every node runs NONE, a TTL past 2038 is refused or capped through nodes still in
+ UPGRADING.
 Notice the yaml property needs to be set all the time for all executables and tools. It
 will be removed in future versions when 2038 nodes are no longer possible.
 

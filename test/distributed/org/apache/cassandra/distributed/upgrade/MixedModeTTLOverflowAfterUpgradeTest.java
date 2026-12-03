@@ -45,13 +45,13 @@ public class MixedModeTTLOverflowAfterUpgradeTest extends MixedModeTTLOverflowUp
 
                 // We restart node2 in UPGRADING compatibility mode
                 restartNodeWithCompatibilityMode(cluster, 2, UPGRADING);
-                // Both nodes are in UPGRADING compatibility mode, so the limit should be 2106
-                verify(Step.NODE1_UPGRADING_NODE2_UPGRADING, cluster, false);
+                // UPGRADING keeps the 2038 limit: only NONE lifts it
+                verify(Step.NODE1_UPGRADING_NODE2_UPGRADING, cluster, true);
 
-                // We restart the cluster out of compatibility mode, so the limit should be 2106
+                // We restart the cluster out of compatibility mode, so the limit should be 2106; while the modes
+                // differ, the limit depends on the coordinator
                 restartNodeWithCompatibilityMode(cluster, 1, NONE);
-                verify(Step.NODE1_NONE_NODE2_UPGRADING, cluster, false);
-
+                verifyPerCoordinator(Step.NODE1_NONE_NODE2_UPGRADING, cluster, 1, 2);
                 restartNodeWithCompatibilityMode(cluster, 2, NONE);
                 verify(Step.NODE1_NONE_NODE2_NONE, cluster, false);
             }
