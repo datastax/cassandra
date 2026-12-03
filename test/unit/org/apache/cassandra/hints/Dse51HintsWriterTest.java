@@ -236,8 +236,8 @@ public class Dse51HintsWriterTest extends CQLTester
     }
 
     /**
-     * After the flag drop ({@code NONE}, {@code HCD_1}) a file of the mode is read at messaging version 10 and each of
-     * its hints, decoded there, encoded again at the current version, as the dispatcher does for a target of another
+     * After the flag drop ({@code NONE}, {@code UPGRADING}) a file of the mode is read at messaging version 10 and each
+     * of its hints, decoded there, encoded again at the current version, as the dispatcher does for a target of another
      * version: the hints written, so the node delivers the files of version 1 left after the flag drop.
      */
     private static void assertDeliveredAfterTheFlagDrop(Path file, List<Hint> written) throws IOException
@@ -245,7 +245,7 @@ public class Dse51HintsWriterTest extends CQLTester
         StorageCompatibilityMode storageMode = DatabaseDescriptor.getStorageCompatibilityMode();
         InternodeCompatibilityMode internodeMode = DatabaseDescriptor.getInternodeCompatibilityMode();
         List<byte[]> afterTheFlagDrop = new ArrayList<>();
-        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.HCD_1);
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.UPGRADING);
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
         try (HintsReader reader = HintsReader.open(new File(file)))
         {
@@ -726,7 +726,8 @@ public class Dse51HintsWriterTest extends CQLTester
     {
         createTable("CREATE TABLE %s (k int, c int, v text, s set<text>, st text static, PRIMARY KEY (k, c))");
         Mutation mutation = past2038Mutations().get("cell tombstone");
-        for (StorageCompatibilityMode mode : List.of(StorageCompatibilityMode.HCD_1, StorageCompatibilityMode.NONE))
+        for (StorageCompatibilityMode mode : List.of(StorageCompatibilityMode.HCD_1, StorageCompatibilityMode.UPGRADING,
+                                                     StorageCompatibilityMode.NONE))
         {
             DatabaseDescriptor.setStorageCompatibilityMode(mode);
             UUID host = newHost();
@@ -805,7 +806,7 @@ public class Dse51HintsWriterTest extends CQLTester
 
         // after the flag drop: read at 10, LIVE, and at 12 the bytes of 12
         byte[] at12Bytes = serializedAt(hint, MessagingService.VERSION_40);
-        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.HCD_1);
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.UPGRADING);
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
         Hint afterTheFlagDrop = deserializedAt(record, MessagingService.VERSION_30);
         Row row = afterTheFlagDrop.mutation().getPartitionUpdates().iterator().next().getRow(

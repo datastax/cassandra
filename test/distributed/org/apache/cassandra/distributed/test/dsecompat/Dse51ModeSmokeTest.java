@@ -435,8 +435,8 @@ public class Dse51ModeSmokeTest extends TestBaseImpl
     /**
      * The hints of a node in the mode: with a replica down, the writes at ONE are stored in hints files of version 1
      * (named {@code <host id>-<timestamp>-1.hints}, the version 1 DSE 5.1 reads at the start of each), and delivered
-     * once the replica is back. After the flag drop of both nodes ({@code NONE} with {@code HCD_1}), the hints file of
-     * version 1 the node wrote in the mode before it stopped is delivered too.
+     * once the replica is back. After the flag drop of both nodes (internode mode NONE, storage_compatibility_mode
+     * UPGRADING), the hints file of version 1 the node wrote in the mode before it stopped is delivered too.
      */
     @Test
     public void theHintsOfTheModeAreOfVersion1AndDeliveredInTheModeAndAfterTheFlagDrop() throws Throwable
@@ -470,8 +470,7 @@ public class Dse51ModeSmokeTest extends TestBaseImpl
             assertHintsFilesOfVersion1(hints, replicaHostId);
             for (IInvokableInstance instance : List.of(coordinator, replica))
             {
-                instance.config().set("storage_compatibility_mode", "HCD_1");
-                instance.config().set("storage_compatibility_mode", "HCD_1");
+                instance.config().set("storage_compatibility_mode", "UPGRADING");
                 try (WithProperties ignore = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS,
                                                                       true))
                 {
