@@ -60,7 +60,10 @@ public final class ThreadLocalReadAheadBuffer
 
     public boolean hasBuffer()
     {
-        return block().buffer != null;
+        // avoid calling block() here: this is checked on every compressed chunk read, not only scans, and creating an
+        // entry would leave one behind on every thread that ever reads this file
+        Block block = blockMap.get().get(channel.filePath());
+        return block != null && block.buffer != null;
     }
 
     /**
@@ -132,26 +135,29 @@ public final class ThreadLocalReadAheadBuffer
     public void clear(boolean deallocate)
     {
         // avoid calling block() here to reduce unintended allocations
-        Block block = blockMap.get().get(channel.filePath());
+        Map<String, Block> blocks = blockMap.get();
+        Block block = blocks.get(channel.filePath());
         if (block == null)
             return;
 
         block.index = -1;
-        if (block.buffer == null)
-            return;
-
-        ByteBuffer blockBuffer = block.buffer;
-        blockBuffer.clear();
-        if (deallocate)
+        if (block.buffer != null)
         {
-            FileUtils.clean(blockBuffer);
-            block.buffer = null;
+            block.buffer.clear();
+            if (deallocate)
+            {
+                FileUtils.clean(block.buffer);
+                block.buffer = null;
+            }
         }
+
+        // the entry is only needed while this thread is scanning the file; close() may run on another thread
+        if (deallocate)
+            blocks.remove(channel.filePath());
     }
 
     public void close()
     {
         clear(true);
-        blockMap.get().remove(channel.filePath());
     }
 }
