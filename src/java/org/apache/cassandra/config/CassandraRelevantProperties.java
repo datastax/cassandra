@@ -175,6 +175,13 @@ public enum CassandraRelevantProperties
      * CompletableFuture fetched from the cache to complete. This is part of a migitation for DBPE-13261.
      */
     CHUNK_CACHE_REBUFFER_WAIT_TIMEOUT_MS("cassandra.chunk_cache_rebuffer_wait_timeout_ms", "30000"),
+    /**
+     * The {@code storage_compatibility_mode} whose on-disk output a client that reads no cassandra.yaml writes
+     * ({@code CQLSSTableWriter}, the bulk loader): {@code DSE_6_8} or {@code DSE_6_9} for what DSE 6 reads,
+     * {@code DSE_5_1} for the checks of the DSE 5.1 mode. Read by clients only; it wins over the storage mode of a
+     * {@code Config} supplied to the client initialisation.
+     */
+    CLIENT_STORAGE_COMPATIBILITY_MODE("cassandra.client.storage_compatibility_mode"),
     CLOCK_GLOBAL("cassandra.clock"),
     CLOCK_MONOTONIC_APPROX("cassandra.monotonic_clock.approx"),
     CLOCK_MONOTONIC_PRECISE("cassandra.monotonic_clock.precise"),
@@ -1091,6 +1098,86 @@ public enum CassandraRelevantProperties
     SSTABLE_UUID_IMPL("cassandra.sstable.id.uuid_impl", "uuid"),
     START_GOSSIP("cassandra.start_gossip", "true"),
     START_NATIVE_TRANSPORT("cassandra.start_native_transport"),
+    /**
+     * Lifts the schema freeze of the DSE 6 and DSE 5.1 compatibility modes: schema changes are refused while the mode
+     * is on unless this is set (DSE peers would not understand the schema this software writes). In the DSE 5.1 mode a
+     * statement giving a table or a view a compressor DSE 5.1 does not read, encryption, a {@code min_compress_ratio}
+     * or a column of a type this software does not write for DSE 5.1 is refused even when this is set.
+     */
+    STORAGE_COMPATIBILITY_MODE_ALLOW_DDL("cassandra.storage_compatibility_mode.allow_ddl", "false"),
+    /**
+     * How long, in seconds, a node in the DSE 6 or DSE 5.1 compatibility mode retries the cluster-wide read of
+     * {@code system_auth.role_permissions} of its second startup check while it fails on the request (replicas not
+     * alive yet, a timeout, a read failure): the connections to the other replicas may still be coming up. When the
+     * read still fails after that time the start is refused in the DSE 6 mode; in the DSE 5.1 mode the node checks its
+     * own replica instead, still refusing what it holds, and starts with a WARN, unless that replica's table has the
+     * {@code restricted} or {@code grantables} column of DSE 6. With {@code dse_restrictions_local_check_only} or
+     * {@code ignore_dse_restrictions} set, the read is made once and not retried, and those properties decide what
+     * happens when it fails. The value is a decimal number of seconds; any other value refuses the start, whatever the
+     * fallback properties say, and it is checked from the first startup pass on. 0 or less makes a single attempt.
+     */
+    STORAGE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_CHECK_WAIT_SECONDS("cassandra.storage_compatibility_mode.dse_restrictions_check_wait_seconds", "120"),
+    /**
+     * Lets a node in the DSE 6 or DSE 5.1 compatibility mode start when the cluster-wide read of
+     * {@code system_auth.role_permissions} of its second startup check fails, for any reason (replicas unreachable, a
+     * timeout, a read aborted by the guardrails, any other error): the check of the node's own replica is then the only
+     * one, and still refuses the DSE access controls it finds. With it set the cluster-wide read is made once, not
+     * retried; in {@code DSE_5_1}, where the node falls back to its own replica after
+     * {@code dse_restrictions_check_wait_seconds} for a read failing on the request, it skips that wait, and also falls
+     * back where that fallback does not (any other failure, a table of DSE 6's shape). Logged at WARN on every start
+     * where it is set, and when the fallback is taken.
+     */
+    STORAGE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY("cassandra.storage_compatibility_mode.dse_restrictions_local_check_only", "false"),
+    /**
+     * The DSE version a node in the DSE 6 compatibility mode gossips to DSE nodes as its
+     * {@code dse_version}: 6.8.0 or 6.8.1, below 6.8.2, so that the DSE nodes send it the range reads of index queries
+     * with a verb this software understands, or {@code none} to gossip none. In
+     * {@code storage_compatibility_mode: DSE_5_1} the version gossiped to DSE 5.1 nodes: {@code 5.1.51} only, which
+     * is also the default in that mode (the default below is DSE 6's), and {@code none} is refused. Read only in those
+     * two modes; any other value refuses the start (see {@code DseCompat#gossipedDseVersion}).
+     */
+    STORAGE_COMPATIBILITY_MODE_DSE_VERSION("cassandra.storage_compatibility_mode.dse_version", "6.8.1"),
+    /**
+     * In the DSE 5.1 compatibility mode, turns the refusal of the start while a table or a view is compressed with a
+     * compressor DSE 5.1 does not read, encrypted, or given a {@code min_compress_ratio}
+     * ({@code Dse51Compressors#verifyAtStartup}), and while an sstable on disk is compressed with such a compressor or
+     * encrypted ({@code Dse51Compressors#verifySSTablesAtStartup}), into a WARN naming them, for the one start in the
+     * mode that changes their compression and rewrites their sstables, so that every sstable stays at the version DSE
+     * 5.1 reads. The schema statements, schema changes and JMX settings that would set such a compression are refused
+     * all the same.
+     */
+    STORAGE_COMPATIBILITY_MODE_IGNORE_DSE51_COMPRESSION(
+        "cassandra.storage_compatibility_mode.ignore_dse51_compression", "false"),
+    /**
+     * Let a node start outside the DSE 6 compatibility mode although the DSE 6 upgrade marker file
+     * or the record of DSE 6 peers is still present in its metadata directory (for example a marker left behind,
+     * or a DSE 6 peer that was removed while this node was down). It lets a node start in the same way with
+     * {@code NONE} or {@code DSE_6} although the marker or the record of the upgrade from DSE 5.1 is present, and in
+     * {@code DSE_5_1} although the DSE 6 ones are; the files found are logged at WARN. Started so in {@code DSE_6}, the
+     * node still writes the DSE 6 upgrade marker, which then refuses its start in {@code DSE_5_1} until it is deleted;
+     * the DSE 5.1 files stay, so each later start in {@code DSE_6} needs the property too.
+     */
+    STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS("cassandra.storage_compatibility_mode.ignore_dse_peers", "false"),
+    /**
+     * Lets a node start in the DSE 6 compatibility mode although DSE's {@code nodes/peers} file records a
+     * peer with a DSE workload other than Cassandra (Search, Analytics, Graph): for a stale entry of a node since
+     * restarted as a Cassandra-only node, or since removed, which this software cannot refresh since it never rewrites
+     * DSE's file; it also lets the node start when {@code nodes/peers} cannot be read, leaving it unchecked. Only
+     * {@code nodes/peers} is ignored: the other traces of DSE Search, Graph, Analytics, DSEFS, CFS and Advanced
+     * Replication still refuse the start. Logged at WARN on every start.
+     */
+    STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEER_WORKLOADS("cassandra.storage_compatibility_mode.ignore_dse_peer_workloads", "false"),
+    /**
+     * Lets a node start in the DSE 6 compatibility mode although {@code system_auth.role_permissions}
+     * or the schema still hold DSE access controls this software does not enforce (RESTRICT, row-level grants, tables
+     * restricted to rows), which are then dropped: the operator has reviewed the list the refusal printed and accepts
+     * that access opens up. It also accepts a second startup check whose cluster-wide read failed (only what the node's
+     * own replica and the schema hold is then listed), makes that read once, not retried, and turns the ERROR of the
+     * periodic check into a WARN on the controls a DSE node adds since; and it lets the node start when
+     * {@code system_auth.role_permissions} is not in the schema at all. Logged at WARN on every start where it is set;
+     * each start that drops controls lists them at WARN.
+     */
+    STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS("cassandra.storage_compatibility_mode.ignore_dse_restrictions", "false"),
     STORAGE_DIR("cassandra.storagedir"),
     STORAGE_HOOK("cassandra.storage_hook"),
     STORAGE_PORT("cassandra.storage_port"),

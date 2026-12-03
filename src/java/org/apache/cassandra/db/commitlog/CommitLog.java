@@ -276,11 +276,46 @@ public class CommitLog implements CommitLogMBean
 
             for (File f : files)
             {
-                segmentManager.handleReplayedSegment(f, segmentsWithInvalidMutations.contains(f.name()), segmentsWithFailedMutations.contains(f.name()));
+                boolean hasFailedMutations = segmentsWithFailedMutations.contains(f.name());
+                boolean dseSegmentToDelete = flushReason == STARTUP
+                                             && isReplayedDseSegmentToDelete(f, hasFailedMutations);
+                boolean hasInvalidMutations = !dseSegmentToDelete && segmentsWithInvalidMutations.contains(f.name());
+                segmentManager.handleReplayedSegment(f, hasInvalidMutations, hasFailedMutations);
+                if (dseSegmentToDelete && !f.exists())
+                    logger.info("Commit log segment {} was written by DataStax Enterprise {} and read at the " +
+                                "start (replayed, or skipped as empty); its mutations of tables unknown to this " +
+                                "software (DSE-only tables, listed by the \"Skipped ... mutations from unknown\" " +
+                                "lines above), if any, were skipped. Deleted (what it replayed is flushed) so that " +
+                                "it is not replayed again.",
+                                f, DatabaseDescriptor.isDse51CompatibilityMode() ? "5.1" : "6");
             }
         }
 
         return replayedKeyspaces;
+    }
+
+    /**
+     * Whether a segment read at the start is a DataStax Enterprise 6 segment (version
+     * {@link CommitLogDescriptor#VERSION_DSE_68}) that the DSE 6 compatibility mode hands to the
+     * segment handler as fully replayed (the default handler deletes it), even if mutations of unknown tables were
+     * skipped in it: those are of DSE-only tables, and a kept segment would be replayed at every start, re-applying
+     * rows whose deletion was purged since. The reader flags only the first segment holding each unknown table, so
+     * the decision rests on the version alone. A segment with failed mutations, or one this software wrote, keeps the
+     * usual handling.
+     * <p>
+     * In {@code storage_compatibility_mode: DSE_5_1} the same holds for the segments DataStax Enterprise 5.1 writes,
+     * of version {@link CommitLogDescriptor#VERSION_30} (6, the version of Apache Cassandra 3.x, which DSE 5.1.51
+     * writes with no version of its own), whose mutations of DSE 5.1's own tables are skipped as unknown tables, and
+     * for none of version 680. This software writes neither version.
+     */
+    @VisibleForTesting
+    static boolean isReplayedDseSegmentToDelete(File segment, boolean hasFailedMutations)
+    {
+        if (!DatabaseDescriptor.isDseCompatibilityMode() || hasFailedMutations)
+            return false;
+        int dseVersion = DatabaseDescriptor.isDse51CompatibilityMode() ? CommitLogDescriptor.VERSION_30
+                                                                       : CommitLogDescriptor.VERSION_DSE_68;
+        return CommitLogDescriptor.fromFileName(segment.name()).version() == dseVersion;
     }
 
     /**

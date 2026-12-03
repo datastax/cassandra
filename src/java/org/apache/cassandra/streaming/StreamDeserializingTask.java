@@ -18,12 +18,17 @@
 
 package org.apache.cassandra.streaming;
 
+import java.io.IOException;
+
 import com.google.common.annotations.VisibleForTesting;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import org.apache.cassandra.locator.InetAddressAndPort;
+import org.apache.cassandra.service.DseUpgradeGuards;
 import org.apache.cassandra.streaming.messages.KeepAliveMessage;
+import org.apache.cassandra.streaming.messages.SessionFailedMessage;
+import org.apache.cassandra.streaming.messages.StreamInitMessage;
 import org.apache.cassandra.streaming.messages.StreamMessage;
 import org.apache.cassandra.utils.JVMStabilityInspector;
 
@@ -67,7 +72,11 @@ public class StreamDeserializingTask implements Runnable
                 }
 
                 if (session == null)
+                {
+                    if (refusedBulkLoad(message))
+                        return;
                     session = deriveSession(message);
+                }
 
                 if (logger.isDebugEnabled())
                     logger.debug("{} Received {}", createLogTag(session, channel), message);
@@ -96,6 +105,39 @@ public class StreamDeserializingTask implements Runnable
             channel.close();
             input.close();
         }
+    }
+
+    /**
+     * Refuses the start of a bulk load (sstableloader) while a DSE upgrade (from DSE 6 or DSE 5.1) is in progress
+     * ({@link DseUpgradeGuards#refusalWhileUpgrading}): no session is created, and the sender is told its session
+     * failed.
+     *
+     * @return true when {@code message} starts a bulk load that is refused
+     */
+    @VisibleForTesting
+    boolean refusedBulkLoad(StreamMessage message) throws IOException
+    {
+        if (!(message instanceof StreamInitMessage))
+            return false;
+        StreamInitMessage init = (StreamInitMessage) message;
+        if (init.streamOperation != StreamOperation.BULK_LOAD)
+            return false;
+        String refusal = DseUpgradeGuards.refusalWhileUpgrading(DseUpgradeGuards.BULK_LOAD);
+        if (refusal == null)
+            return false;
+        logger.warn("{} Refusing the stream #{} from {}: {}", createLogTag(null, channel), init.planId, init.from,
+                    refusal);
+        SessionFailedMessage failed = new SessionFailedMessage();
+        Throwable failure = channel.send(out -> {
+            try (StreamingDataOutputPlus o = out.apply((int) StreamMessage.serializedSize(failed, messagingVersion)))
+            {
+                StreamMessage.serialize(failed, o, messagingVersion, null);
+            }
+        }).awaitUninterruptibly().cause();
+        if (failure != null)
+            logger.debug("{} Unable to tell {} that its stream #{} failed", createLogTag(null, channel), init.from,
+                         init.planId, failure);
+        return true;
     }
 
     @VisibleForTesting
