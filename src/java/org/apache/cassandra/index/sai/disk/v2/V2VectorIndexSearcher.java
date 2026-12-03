@@ -34,6 +34,7 @@ import io.github.jbellis.jvector.quantization.ProductQuantization;
 import io.github.jbellis.jvector.util.BitSet;
 import io.github.jbellis.jvector.util.Bits;
 import io.github.jbellis.jvector.util.BoundedLongHeap;
+import io.github.jbellis.jvector.util.ExplicitThreadLocal;
 import io.github.jbellis.jvector.util.SparseBits;
 import io.github.jbellis.jvector.vector.VectorizationProvider;
 import io.github.jbellis.jvector.vector.types.VectorFloat;
@@ -68,6 +69,7 @@ import org.apache.cassandra.index.sai.utils.RangeUtil;
 import org.apache.cassandra.index.sai.utils.RowIdWithMeta;
 import org.apache.cassandra.index.sai.utils.RowIdWithScore;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
+import org.apache.cassandra.io.util.FileUtils;
 import org.apache.cassandra.metrics.LinearFit;
 import org.apache.cassandra.metrics.PairedSlidingWindowReservoir;
 import org.apache.cassandra.metrics.QuickSlidingWindowReservoir;
@@ -103,7 +105,7 @@ public class V2VectorIndexSearcher extends IndexSearcher
     public final CassandraDiskAnn graph;
     private final PrimaryKey.Factory keyFactory;
     private final PairedSlidingWindowReservoir expectedActualNodesVisited = new PairedSlidingWindowReservoir(20);
-    private final ThreadLocal<SparseBits> cachedBits;
+    private final ExplicitThreadLocal<SparseBits> cachedBits;
     private final ColumnQueryMetrics.VectorIndexMetrics columnQueryMetrics;
 
     protected V2VectorIndexSearcher(PrimaryKeyMap.Factory primaryKeyMapFactory,
@@ -115,7 +117,7 @@ public class V2VectorIndexSearcher extends IndexSearcher
         super(primaryKeyMapFactory, perIndexFiles, segmentMetadata, indexContext);
         this.graph = graph;
         this.keyFactory = PrimaryKey.factory(indexContext.comparator(), indexContext.indexFeatureSet());
-        this.cachedBits = ThreadLocal.withInitial(SparseBits::new);
+        this.cachedBits = ExplicitThreadLocal.withInitial(SparseBits::new);
         this.columnQueryMetrics = (ColumnQueryMetrics.VectorIndexMetrics) indexContext.getColumnQueryMetrics();
     }
 
@@ -639,7 +641,15 @@ public class V2VectorIndexSearcher extends IndexSearcher
     @Override
     public void close() throws IOException
     {
-        graph.close();
+        try
+        {
+            graph.close();
+        }
+        finally
+        {
+            // release every thread's cached bitset with the searcher
+            FileUtils.close(cachedBits);
+        }
     }
 
     public boolean containsUnitVectors()
