@@ -83,8 +83,8 @@ public final class DseReadGuard
         {
             DseCompatRefusals.refused("read with " + feature);
             throw new InvalidRequestException("DSE 6 compatibility mode: " + feature + " is not available while the upgrade from DSE 6 is in progress; "
-                                              + "run the query once storage_compatibility_mode is HCD_1 (or a later "
-                                              + "mode) on every node");
+                                              + "run the query once storage_compatibility_mode is UPGRADING (or a "
+                                              + "later mode) on every node");
         }
     }
 
