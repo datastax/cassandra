@@ -146,7 +146,8 @@ eight flushes each). Fixtures can be skimmed (`--stat` only); the README is the 
 ## P20 — materialized view data exchanged with DSE 6 peers (#2756)
 
 **Rebuilt:** after the P09 review: `DseViewWireFormatTest` sets `cassandra.storage_compatibility_mode.allow_ddl` and the
-commit messages name the DSE 6 mode; no other change.
+commit messages name the DSE 6 mode; no other change. After the P19 review: its change of the ERROR's repair advice
+(`describeRepair`) sits on P19's reworked `keepUndecodableBatch`; no other change.
 
 **Tier:** 1 — changes message serialization of read commands, read responses, digests and partition updates
 (`ReadCommand`, `ReadResponse`, `PartitionUpdate`, `ColumnFilter`, `Columns`, `SerializationHeader`, `RowFilter`).
@@ -166,8 +167,8 @@ the catalog lists exactly the derived hidden column. Always-on changes for a clu
   `DseViewWireFormat` helper per message. Outside the mode the helper returns the original object.
 * `UnfilteredRowIteratorSerializer.deserializeHeader` builds the iterator's columns from
   `sHeader.withoutDseViewLivenessColumn()`, which returns the same header when the field is null.
-* `BatchlogManager.handleUndecodable`: the ERROR text for kept batches now comes from `describeRepair`, and the advice
-  for views differs. It is log-only, but it changes existing message text in every mode.
+* `BatchlogManager.keepUndecodableBatch`: the ERROR text for kept batches now comes from `describeRepair`, and the
+  advice for views differs. It is log-only, but it changes existing message text in every mode.
 
 **Where to look**
 * `src/java/org/apache/cassandra/db/view/DseViewWireFormat.java` — `withHiddenCell` / `hiddenCellOf`: outbound
@@ -223,7 +224,7 @@ the catalog lists exactly the derived hidden column. Always-on changes for a clu
   Constructor call: af3fe39dcab (2016, CASSANDRA-9425).
 * `UnfilteredSerializer.java` — `deserializeDseViewRowBody`: the `LIVENESS_WITHOUT_HIDDEN_CELL` fallback now applies
   only when `header.isForSSTable()`. Added by this series (P07).
-* `BatchlogManager.java` — `handleUndecodable`, `describeTables`: added by this series (P19, the
+* `BatchlogManager.java` — `keepUndecodableBatch`, `describeTables`: added by this series (P19, the
   batchlog and Paxos state patch).
 
 **Failure and rollback risks**
@@ -263,7 +264,8 @@ the catalog lists exactly the derived hidden column. Always-on changes for a clu
 
 **Rebuilt:** after the P08 review: in `DseCommitLogReplayTest`, `dseSegment` delegates to the segment builder P08 now
 adds (`segment`); no other change. After the P09 review: the in-JVM `Dse6StoredViewUpdatesTest` runs its node with
-`storage_compatibility_mode: DSE_6_8` and no SAI version property; no production change.
+`storage_compatibility_mode: DSE_6_8` and no SAI version property; no production change. After the P19 review: no change
+of its own.
 
 **Tier:** 1 — changes how commit log replay, batchlog replay and hints conversion decode stored DSE mutations
 (`Columns`, `SerializationHeader.deserializeForMessaging`) at `VERSION_DSE_68`.

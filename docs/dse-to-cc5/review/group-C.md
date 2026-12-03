@@ -155,6 +155,14 @@ the `HintsDescriptor.pattern` regex rebuilt from the new `HOST_ID_REGEX` constan
 
 ## P19 — batchlog and Paxos state stored by DSE (#2753)
 
+**Review state:** approved in review on 2026-12-03, with three comments; the answer is one more commit, and this brief
+describes the patch with it: the batches kept because they cannot be decoded are a set of ids (`undecodableBatches`, a
+`LinkedHashSet`, in the order they were met), so the periodic WARN lists ids without their versions (each batch's ERROR
+names its version); every ERROR carries the stack trace of its decoding failure, where only the first of each exception
+class did; and the cap of ten ERRORs counts the batches kept at once (`undecodableBatches.size()`), where a counter was
+reset only when the set emptied, so that once the periodic check forgets deleted rows the ERRORs resume and the notice
+of the cap can be logged again.
+
 **Rebuilt:** after the P09 review: the in-JVM tests start their upgraded nodes with
 `storage_compatibility_mode: DSE_6_8` and no SAI version property, and the javadocs of `DseBatchlogReplayTest` and
 `DsePaxosRowsTest` say "with and without the DSE 6 compatibility mode"; no production change.
@@ -162,8 +170,8 @@ the `HintsDescriptor.pattern` regex rebuilt from the new `HOST_ID_REGEX` constan
 **Tier:** 1 — it changes the batchlog replay loop and the decoding of `system.paxos` rows for every cluster, including
 ones that never ran DSE.
 
-**Size and shape:** production: ~345 added and 29 removed lines in four existing files (`BatchlogManager` ~290,
-`PaxosRows` ~45, `PartitionUpdate` 15, `SystemKeyspace` 1); no new production files. Tests: ~2440 added lines in
+**Size and shape:** production: ~330 added and 29 removed lines in four existing files (`BatchlogManager` ~275,
+`PaxosRows` ~40, `PartitionUpdate` 15, `SystemKeyspace` 1); no new production files. Tests: ~2465 added lines in
 seven files (six new; `BatchlogManagerInterceptorTest` extended). The log-message construction in
 `BatchlogManager.keepUndecodableBatch`/`warnAboutUndecodableBatches` and the `getAccepted` overload plumbing can be
 skimmed.
@@ -195,7 +203,9 @@ had DSE:
   `IOException` drops the interceptor callbacks and deletes the row, anything else is retried. Check this keeps the
   semantics of a132f1c2669 (2026, HCD-438) for batches written by this software.
 * `BatchlogManager.warnAboutUndecodableBatches` — a point read per kept batch every 10 minutes on the batchlog thread;
-  `undecodableBatches` is an unbounded `HashMap` accessed from that thread only. Any concern with many corrupt rows?
+  `undecodableBatches` is an unbounded set of batch ids accessed from that thread only. `keepUndecodableBatch` logs a
+  batch at ERROR while at most ten are kept, counting it, then one ERROR on the cap and DEBUG lines; the cap follows the
+  size of the set, so it applies again once deleted rows are forgotten. Any concern with many corrupt rows?
 * `src/java/org/apache/cassandra/service/paxos/uncommitted/PaxosRows.java` — `getUpdate`: an unknown DSE-range
   version throws `IllegalStateException`, which fails every LWT on the partition until the row expires or is deleted.
   Is failing the LWT (rather than ignoring the row) the right choice?
@@ -233,9 +243,9 @@ had DSE:
   `PaxosRows.getAccepted` (for the error message only).
 
 **Failure and rollback risks**
-* Always-on: a corrupt batch that previously aborted every replay cycle (and so was noticed) is now kept with an
-  ERROR once per start and a WARN every 10 minutes; its mutations may stay missing on some replicas until an operator
-  acts. This is a semantics change for clusters that never ran DSE.
+* Always-on: a corrupt batch that previously aborted every replay cycle (and so was noticed) is now kept with an ERROR
+  once per start (at DEBUG beyond ten batches kept at once) and a WARN every 10 minutes; its mutations may stay missing
+  on some replicas until an operator acts. This is a semantics change for clusters that never ran DSE.
 * Kept batches are never deleted automatically, even past `gc_grace_seconds`; the ERROR tells the operator to save,
   delete and repair by hand.
 * The DSE 6.0 / 6.0.3 mapping to `VERSION_40` and the batchlog mapping as a whole are inferred: per the `DseCompat`

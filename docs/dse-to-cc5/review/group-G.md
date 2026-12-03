@@ -122,7 +122,7 @@ DseDialectTestBase` are removed from the `jvm-dtest` split and run only by the n
 **Rebuilt:** after the P09 review: the refusal texts and properties it asserts name the storage mode
 (`storage_compatibility_mode DSE_6_8 refused: …`, `cassandra.storage_compatibility_mode.dse_restrictions_*` and
 `cassandra.storage_compatibility_mode.ignore_dse_restrictions`), and a class javadoc says "the switch to HCD_1"; no
-other change.
+other change. After the P19 review: no change of its own.
 
 **Tier:** 3 — seven new in-JVM test classes; no production, build or existing test file changed.
 
