@@ -17,8 +17,8 @@
 
 package org.apache.cassandra.db.partitions;
 
+import org.apache.cassandra.db.rows.CellData;
 import org.apache.cassandra.db.rows.TrieTombstoneMarker;
-import org.apache.cassandra.db.rows.UnfilteredRowIterator;
 import org.apache.cassandra.db.tries.BasicDeletionAwareTrie;
 import org.apache.cassandra.db.tries.EntryStreamTrie;
 
@@ -42,7 +42,16 @@ public abstract class PartitionUpdateTrieView
     /// Returns a view of the given update in trie form, prefixed by the partition key.
     public static BasicDeletionAwareTrie<Object, TrieTombstoneMarker> of(PartitionUpdate update)
     {
+        // Treat all expiring data as a potential deletion.
+        return of(update, CellData.MAX_DELETION_TIME - 1);
+    }
+
+    /// Returns a view of the given update in trie form, prefixed by the partition key.
+    /// @param nowInSeconds The time to use to check if the data contains deletions.
+    public static BasicDeletionAwareTrie<Object, TrieTombstoneMarker> of(PartitionUpdate update, long nowInSeconds)
+    {
         return EntryStreamTrie.from(dir -> new PartitionIteratorTrieStream(new SingletonUnfilteredPartitionIterator(update.unfilteredIterator()),
+                                                                           nowInSeconds,
                                                                            dir),
                                     BYTE_COMPARABLE_VERSION);
     }

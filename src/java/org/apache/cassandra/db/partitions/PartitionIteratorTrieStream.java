@@ -24,9 +24,11 @@ import org.agrona.collections.Object2IntHashMap;
 import org.apache.cassandra.cql3.ColumnIdentifier;
 import org.apache.cassandra.db.ClusteringComparator;
 import org.apache.cassandra.db.DeletionTime;
+import org.apache.cassandra.db.LivenessInfo;
 import org.apache.cassandra.db.rows.Cell;
 import org.apache.cassandra.db.rows.ColumnData;
 import org.apache.cassandra.db.rows.ComplexColumnData;
+import org.apache.cassandra.db.rows.EncodingStats;
 import org.apache.cassandra.db.rows.RangeTombstoneMarker;
 import org.apache.cassandra.db.rows.Row;
 import org.apache.cassandra.db.rows.TrieBackedRow;
@@ -48,6 +50,13 @@ import static org.apache.cassandra.db.tries.EntryStreamTrie.IS_ON_RETURN_PATH;
 
 /// Adapter for [UnfilteredPartitionIterator] to be used as the source of a trie.
 /// Converts legacy data to the trie format on the fly.
+///
+/// Even though the stream we are given is supposed to have no self-deletions, it _can_ actually contain some
+/// (e.g. cells deleted by a column deletion). As sorting this out does not cost us much, we always filter out
+/// self-deletions.
+///
+/// The resulting cursor may have some unproductive markers (e.g. row-level markers) when it is not easy
+/// or possible to check in advance if relevant child content is present (e.g. because of self-deletion).
 class PartitionIteratorTrieStream implements EntryStreamTrie.EntryStream<Object, TrieTombstoneMarker>
 {
     private enum Stage
@@ -62,6 +71,7 @@ class PartitionIteratorTrieStream implements EntryStreamTrie.EntryStream<Object,
     final TableMetadata metadata;
     final ClusteringComparator comparator;
     final UnfilteredPartitionIterator source;
+    final long nowInSeconds;
     final Object2IntHashMap<ColumnIdentifier> columnIdsStatic;
     final Object2IntHashMap<ColumnIdentifier> columnIdsRegular;
     Object2IntHashMap<ColumnIdentifier> columnIds;
@@ -77,6 +87,7 @@ class PartitionIteratorTrieStream implements EntryStreamTrie.EntryStream<Object,
     int clusteringKeyEndLength;
     TrieTombstoneMarker.Covering rowDeletion;
     Iterator<ColumnData> columns;
+    boolean rowHasDeletions;
 
     /// Position of the end of the column key in the composite trie key (i.e. length of partition key plus length of
     /// clustering key plus length of column id). Used to reset the path length when moving to another complex cell.
@@ -94,13 +105,14 @@ class PartitionIteratorTrieStream implements EntryStreamTrie.EntryStream<Object,
 
     Stage nextStage;
 
-    PartitionIteratorTrieStream(UnfilteredPartitionIterator source, Direction direction)
+    PartitionIteratorTrieStream(UnfilteredPartitionIterator source, long nowInSeconds, Direction direction)
     {
         if (!direction.isForward())
             throw new IllegalArgumentException("Trie view conversion only works in forward direction.");
 
         this.metadata = source.metadata();
         this.comparator = metadata.comparator;
+        this.nowInSeconds = nowInSeconds;
         this.columnIdsStatic = metadata.hasStaticColumns() ? TrieBackedRow.columnIdsMap(metadata.staticColumns()) : null;
         this.columnIdsRegular = TrieBackedRow.columnIdsMap(metadata.regularColumns());
 
@@ -133,49 +145,55 @@ class PartitionIteratorTrieStream implements EntryStreamTrie.EntryStream<Object,
     @Override
     public int advance(EntryStreamTrie.BytesReceiver receiver)
     {
-        switch (nextStage)
+        while (true)
         {
-            case GET_COMPLEX_CELL:
-                if (complexCells.hasNext())
-                    return issueComplexCell(complexCells.next(), receiver);
+            switch (nextStage)
+            {
+                case GET_COMPLEX_CELL:
+                    if (complexCells.hasNext())
+                        return issueComplexCell(complexCells.next(), receiver);
 
-                // no more cells, end the column
-                if (columnDeletion != null)
-                {
-                    receiver.resetPathLength(columnKeyEndLength);
-                    return issueBoundary(columnDeletion, rowDeletion, null, IS_ON_RETURN_PATH, Stage.GET_COLUMN);
-                }
-                // else fall through to get the next
-            case GET_COLUMN:
-                if (columns.hasNext())
-                    return enterColumn(columns.next(), receiver);
-                // no more columns, end the row
-                // always add a row-level marker in the deletion branch
-                receiver.resetPathLength(clusteringKeyEndLength);
-                return issueBoundary(rowDeletion, activeRowLevelDeletion, TrieTombstoneMarker.LevelMarker.ROW, IS_ON_RETURN_PATH, Stage.GET_UNFILTERED);
-            case GET_FIRST_UNFILTERED:
-                Row staticRow = rowIterator.staticRow();
-                if (!staticRow.isEmpty())
-                    return enterUnfiltered(staticRow, receiver);
-                // else fall through
-            case GET_UNFILTERED:
-                if (rowIterator.hasNext())
-                    return enterUnfiltered(rowIterator.next(), receiver);
-                // no more unfiltereds, end the partition
-                if (partitionDeletion != null)
-                {
-                    receiver.resetPathLength(partitionKeyEndLength);
-                    return issueBoundary(partitionDeletion, null, null, IS_ON_RETURN_PATH, Stage.GET_PARTITION);
-                }
-                // else fall through to get the next partition
-            case GET_PARTITION:
-                if (source.hasNext())
-                    return enterPartition(receiver);
-                // otherwise we are done; we could mark our state as exhausted, but we needn't bother as we won't be
-                // called again
-                return EXHAUSTED;
+                    // no more cells, end the column
+                    if (columnDeletion != rowDeletion)
+                    {
+                        receiver.resetPathLength(columnKeyEndLength);
+                        return issueBoundary(columnDeletion, rowDeletion, null, IS_ON_RETURN_PATH, Stage.GET_COLUMN);
+                    }
+                    // else fall through to get the next
+                case GET_COLUMN:
+                    if (columns.hasNext())
+                        return enterColumn(columns.next(), receiver);
+                    // no more columns, end the row
+                    if (rowHasDeletions)
+                    {
+                        // always add a row-level marker in the deletion branch
+                        receiver.resetPathLength(clusteringKeyEndLength);
+                        return issueBoundary(rowDeletion, activeRowLevelDeletion, TrieTombstoneMarker.LevelMarker.ROW, IS_ON_RETURN_PATH, Stage.GET_UNFILTERED);
+                    }
+                    // else fall through
+                case GET_UNFILTERED:
+                    if (rowIterator.hasNext())
+                        return enterUnfiltered(rowIterator.next(), receiver);
+                    // no more unfiltereds, end the partition
+                    if (partitionDeletion != null)
+                    {
+                        receiver.resetPathLength(partitionKeyEndLength);
+                        return issueBoundary(partitionDeletion, null, null, IS_ON_RETURN_PATH, Stage.GET_PARTITION);
+                    }
+                    // else fall through to get the next partition
+                case GET_PARTITION:
+                    if (source.hasNext())
+                        return enterPartition(receiver);
+                    // otherwise we are done; we could mark our state as exhausted, but we needn't bother as we won't be
+                    // called again
+                    return EXHAUSTED;
+                case GET_FIRST_UNFILTERED:
+                    Row staticRow = rowIterator.staticRow();
+                    if (!staticRow.isEmpty())
+                        return enterUnfiltered(staticRow, receiver);
+                    nextStage = Stage.GET_UNFILTERED;
+            }
         }
-        throw new AssertionError();
     }
 
     int enterPartition(EntryStreamTrie.BytesReceiver receiver)
@@ -184,8 +202,15 @@ class PartitionIteratorTrieStream implements EntryStreamTrie.EntryStream<Object,
         DeletionTime deletion = rowIterator.partitionLevelDeletion();
         receiver.resetPathLength(0);
         partitionKeyEndLength = receiver.addPathBytes(rowIterator.partitionKey().asComparableBytes(BYTE_COMPARABLE_VERSION));
-        int features = HAS_CONTENT | IS_DELETION_ROOT;
+        int features = HAS_CONTENT;
         currentContent = PARTITION_MARKER;
+
+        // Updates made without collecting statistics have NO_STATS, which does not tell if they have deletions.
+        EncodingStats stats = rowIterator.stats();
+        boolean partitionHasDeletions = stats.getMinLocalDeletionTime() <= nowInSeconds || stats == EncodingStats.NO_STATS;
+        if (partitionHasDeletions)
+            features |= IS_DELETION_ROOT;
+
         if (!deletion.isLive())
         {
             activeRowLevelDeletion = partitionDeletion = TrieTombstoneMarker.covering(deletion, TrieTombstoneMarker.Kind.PARTITION);
@@ -213,18 +238,39 @@ class PartitionIteratorTrieStream implements EntryStreamTrie.EntryStream<Object,
 
     private int enterRow(Row row)
     {
+        rowHasDeletions = row.hasDeletion(nowInSeconds);
         columnIds = row.isStatic() ? columnIdsStatic : columnIdsRegular;
         columns = row.iterator();
-        Row.Deletion deletion = row.deletion();
-        if (!deletion.isLive())
-            rowDeletion = TrieTombstoneMarker.covering(deletion.time(), TrieTombstoneMarker.Kind.ROW);
-        else
-            rowDeletion = activeRowLevelDeletion;
+        int features = 0;
+        if (rowHasDeletions)
+        {
+            Row.Deletion deletion = row.deletion();
+            if (supersedes(deletion.time(), activeRowLevelDeletion))
+                rowDeletion = TrieTombstoneMarker.covering(deletion.time(), TrieTombstoneMarker.Kind.ROW);
+            else
+                rowDeletion = activeRowLevelDeletion;
 
-        currentMarker = makeBoundary(activeRowLevelDeletion, rowDeletion, TrieTombstoneMarker.LevelMarker.ROW);
-        currentContent = row.primaryKeyLivenessInfo();
+            currentMarker = makeBoundary(activeRowLevelDeletion, rowDeletion, TrieTombstoneMarker.LevelMarker.ROW);
+            features |= HAS_DELETION;
+        }
+        else
+        {
+            currentMarker = null;
+            rowDeletion = activeRowLevelDeletion;
+        }
+        var liveness = row.primaryKeyLivenessInfo();
+        if (rowDeletion != null && rowDeletion.deletes(liveness))
+            liveness = LivenessInfo.EMPTY;
+        if (!liveness.isEmpty() || columns.hasNext())
+        {
+            currentContent = liveness;
+            features |= HAS_CONTENT;
+        }
+        else
+            currentContent = null;
+
         nextStage = Stage.GET_COLUMN;
-        return HAS_CONTENT | HAS_DELETION;
+        return features;
     }
 
     private int enterColumn(ColumnData columnData, EntryStreamTrie.BytesReceiver receiver)
@@ -233,29 +279,37 @@ class PartitionIteratorTrieStream implements EntryStreamTrie.EntryStream<Object,
         receiver.resetPathLength(clusteringKeyEndLength);
         columnKeyEndLength = receiver.addPathBytes(TrieBackedRow.columnKeyAsByteSource(columnIds, column));
         if (!column.isComplex())
-            return issueCell((Cell<?>) columnData, Stage.GET_COLUMN);
+            return issueCell((Cell<?>) columnData, rowDeletion, Stage.GET_COLUMN);
         else
             return enterComplexColumn((ComplexColumnData) columnData);
     }
 
     private int enterComplexColumn(ComplexColumnData complexColumnData)
     {
-        int features = HAS_CONTENT;
         complexCells = complexColumnData.iterator();
-        DeletionTime deletion = complexColumnData.complexDeletion();
-        if (!deletion.isLive())
+        int features = 0;
+        if (complexCells.hasNext())
         {
+            features |= HAS_CONTENT;
+            currentContent = TrieBackedRow.COMPLEX_COLUMN_MARKER;
+        }
+        else
+            currentContent = null;
+
+        DeletionTime deletion = complexColumnData.complexDeletion();
+        if (supersedes(deletion, rowDeletion))
+        {
+            assert rowHasDeletions;
             columnDeletion = TrieTombstoneMarker.covering(deletion, TrieTombstoneMarker.Kind.COLUMN);
             currentMarker = makeBoundary(rowDeletion, columnDeletion, null);
             features |= HAS_DELETION;
         }
         else
         {
-            columnDeletion = null;
+            columnDeletion = rowDeletion;
             currentMarker = null;
         }
 
-        currentContent = TrieBackedRow.COMPLEX_COLUMN_MARKER;
         nextStage = Stage.GET_COMPLEX_CELL;
         return features;
     }
@@ -264,11 +318,13 @@ class PartitionIteratorTrieStream implements EntryStreamTrie.EntryStream<Object,
     {
         receiver.resetPathLength(columnKeyEndLength);
         receiver.addPathBytes(TrieBackedRow.cellPathKey(cell.column(), cell.path(), BYTE_COMPARABLE_VERSION));
-        return issueCell(cell, Stage.GET_COMPLEX_CELL);
+        return issueCell(cell, columnDeletion, Stage.GET_COMPLEX_CELL);
     }
 
-    private int issueCell(Cell<?> cell, Stage moveToStage)
+    private int issueCell(Cell<?> cell, TrieTombstoneMarker.Covering applicableDeletion, Stage moveToStage)
     {
+        if (applicableDeletion != null && applicableDeletion.deletes(cell))
+            return 0;
         currentContent = cell;
         currentMarker = null;
         nextStage = moveToStage;
@@ -296,8 +352,21 @@ class PartitionIteratorTrieStream implements EntryStreamTrie.EntryStream<Object,
             assert activeRowLevelDeletion.equals(marker.closeDeletionTime(false)) : "Mismatched range markers. Expected " + activeRowLevelDeletion + " got " + marker.closeDeletionTime(false);
 
         TrieTombstoneMarker.Covering prevRange = activeRowLevelDeletion;
-        activeRowLevelDeletion = marker.isOpen(false) ? TrieTombstoneMarker.covering(marker.openDeletionTime(false), TrieTombstoneMarker.Kind.RANGE)
-                                                      : partitionDeletion;
+        DeletionTime newRange = marker.isOpen(false) ? marker.openDeletionTime(false) : null;
+        if (supersedes(newRange, partitionDeletion))
+            activeRowLevelDeletion = TrieTombstoneMarker.covering(marker.openDeletionTime(false), TrieTombstoneMarker.Kind.RANGE);
+        else
+            activeRowLevelDeletion = partitionDeletion;
+        // prevRange and activeRowLevelDeletion may now become the same. If so, the call below will report null.
         return issueBoundary(prevRange, activeRowLevelDeletion, null, 0, Stage.GET_UNFILTERED);
+    }
+
+    private static boolean supersedes(DeletionTime a, DeletionTime b)
+    {
+        if (a == null || a.isLive())
+            return false;
+        if (b == null)
+            return true;
+        return a.supersedes(b);
     }
 }

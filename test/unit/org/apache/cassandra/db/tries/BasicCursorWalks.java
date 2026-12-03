@@ -110,11 +110,11 @@ public class BasicCursorWalks
         return steps;
     }
 
-    public static Step filterUnproductive(Step s, List<Step> data)
+    public static Step filterUnproductive(Step s, List<Step> data, boolean keepBranches)
     {
         boolean contentPreserved = TrieBackedRow.shouldPreserveContentWithoutChildren(s.content) || hasChildContent(s.path, data);
         boolean deletionPreserved = TrieBackedRow.shouldPreserveContentWithoutChildren(s.deletion) || hasChildDeletion(s.path, data);
-        boolean reallyHasBranch = s.isDeletionBranchRoot && hasChildDeletion(s.path, data);
+        boolean reallyHasBranch = s.isDeletionBranchRoot && (keepBranches || hasChildDeletion(s.path, data));
         if (contentPreserved && deletionPreserved && s.isDeletionBranchRoot == reallyHasBranch)
             return s;
         Object newContent = contentPreserved ? s.content : null;

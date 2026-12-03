@@ -51,16 +51,23 @@ public class RandomPartitionUpdates
     final PartitionUpdate.Factory factory;
     final Random rand;
     final boolean distinctDeletions;
+    final boolean useExpiringCells;
     long nextDeletionTimestamp = 1000;
+
+    public RandomPartitionUpdates(TableMetadata metadata, PartitionUpdate.Factory factory, Random rand, boolean distinctDeletions)
+    {
+        this(metadata, factory, rand, distinctDeletions, false);
+    }
 
     /// Create a generator of random updates for the given table, which must have the [#TABLE_COLUMNS] layout.
     /// If `distinctDeletions` is true, all generated deletions have different timestamps.
-    public RandomPartitionUpdates(TableMetadata metadata, PartitionUpdate.Factory factory, Random rand, boolean distinctDeletions)
+    public RandomPartitionUpdates(TableMetadata metadata, PartitionUpdate.Factory factory, Random rand, boolean distinctDeletions, boolean useExpiringCells)
     {
         this.metadata = metadata;
         this.factory = factory;
         this.rand = rand;
         this.distinctDeletions = distinctDeletions;
+        this.useExpiringCells = useExpiringCells;
     }
 
     DecoratedKey key(int value)
@@ -138,7 +145,7 @@ public class RandomPartitionUpdates
         boolean empty = true;
         if (!isStatic && rand.nextBoolean())
         {
-            builder.addPrimaryKeyLivenessInfo(rand.nextInt(4) == 0
+            builder.addPrimaryKeyLivenessInfo(rand.nextInt(4) == 0 && useExpiringCells
                                               ? LivenessInfo.expiring(timestamp(), 100, NOW)
                                               : LivenessInfo.create(timestamp(), NOW));
             empty = false;
@@ -188,9 +195,11 @@ public class RandomPartitionUpdates
         switch (rand.nextInt(5))
         {
             case 0:
-                return BufferCell.tombstone(column, timestamp(), NOW, path);
+                if (useExpiringCells)
+                    return BufferCell.tombstone(column, timestamp(), NOW, path);
             case 1:
-                return BufferCell.expiring(column, timestamp(), 100, NOW, value, path);
+                if (useExpiringCells)
+                    return BufferCell.expiring(column, timestamp(), 100, NOW, value, path);
             default:
                 return BufferCell.live(column, timestamp(), value, path);
         }
