@@ -122,30 +122,26 @@ public class BatchlogManager implements BatchlogManagerMBean
     // the restart) is replayed from scratch, which the at-least-once contract already tolerates.
     private final Map<TimeUUID, Set<UUID>> batchesAwaitingInterceptor = new HashMap<>();
 
-    // Batches whose mutations cannot be decoded (a corrupt row, a messaging version this software does not know, a row DSE
-    // 6 left in the table with a layout this software cannot read), mapped to the version they were stored with (null when
-    // the row has none). They are kept in the batchlog, never deleted by the replay: the row may be the only complete copy
-    // of a batch whose mutations reached only some replicas, and a later build may decode it (the scan starts from the
-    // first batch again at every start of the node). They are not decoded again before that: the decoding is a function of
-    // the stored bytes and of the schema only, so it fails the same way while the schema does not change, and a schema
-    // change that would let it succeed (a column added, for example) is picked up at the next start of the node (a failure
-    // to read the row itself is not one of these: it fails the scan, which aborts the cycle, as before). Each is logged at
-    // ERROR once per start of the node, up to UNDECODABLE_ERROR_MAX_BATCHES of them while the set is not empty, the others
-    // at DEBUG; while any remains a WARN counts and lists them every UNDECODABLE_WARN_INTERVAL_NANOS, the first one an
-    // interval after the first batch was kept; the rows an operator deleted are forgotten then. Only accessed by the replay
-    // thread, but for the test accessor, called once a replay has completed.
-    private final Map<TimeUUID, Integer> undecodableBatches = new HashMap<>();
+    // Batches whose mutations cannot be decoded (a corrupt row, a messaging version this software does not know, a row
+    // DSE 6 left in the table with a layout this software cannot read), in the order they were met. They are kept in
+    // the batchlog, never deleted by the replay: the row may be the only complete copy of a batch whose mutations
+    // reached only some replicas, and a later build may decode it (the scan starts from the first batch again at every
+    // start of the node). They are not decoded again before that: the decoding is a function of the stored bytes and of
+    // the schema only, so it fails the same way while the schema does not change, and a schema change that would let it
+    // succeed (a column added, for example) is picked up at the next start of the node (a failure to read the row
+    // itself is not one of these: it fails the scan, which aborts the cycle, as before). Each is logged at ERROR, with
+    // the stack trace of its decoding failure, if any, once per start of the node while fewer than
+    // UNDECODABLE_ERROR_MAX_BATCHES others are kept, else at DEBUG; while any remains a WARN counts and lists them
+    // every UNDECODABLE_WARN_INTERVAL_NANOS, the first one an interval after the first batch was kept; the rows an
+    // operator deleted are forgotten then. Only accessed by the replay thread, but for the test accessor, called once a
+    // replay has completed.
+    private final Set<TimeUUID> undecodableBatches = new LinkedHashSet<>();
     private static final long UNDECODABLE_WARN_INTERVAL_NANOS = TimeUnit.MINUTES.toNanos(10);
     // the most ids the WARN lists
     private static final int UNDECODABLE_WARN_MAX_IDS = 10;
-    // the most kept batches logged at ERROR, each, since the set of kept batches was last empty
+    // the most batches kept at once that are logged at ERROR
     private static final int UNDECODABLE_ERROR_MAX_BATCHES = 10;
     private long nextUndecodableWarnNanos;
-    // the kept batches logged at ERROR since the set of kept batches was last empty
-    private int undecodableErrorsLogged;
-    // the exception classes whose stack trace an ERROR about a kept batch carried since the set of kept batches was last empty:
-    // the trace is logged for the first batch of each class only
-    private final Set<Class<?>> tracedUndecodableCauses = new HashSet<>();
 
     // Single-thread executor service for scheduling and serializing log replay.
     private final ScheduledExecutorPlus batchlogTasks;
@@ -255,7 +251,7 @@ public class BatchlogManager implements BatchlogManagerMBean
     @VisibleForTesting
     Set<TimeUUID> undecodableBatchIds()
     {
-        return new HashSet<>(undecodableBatches.keySet());
+        return new HashSet<>(undecodableBatches);
     }
 
     /** Lets the next replay cycle log the WARN listing the undecodable batches without waiting for its interval. */
@@ -388,7 +384,7 @@ public class BatchlogManager implements BatchlogManagerMBean
                 continue;
 
             // A scan that covers an undecodable batch again (see above) neither decodes nor logs it again.
-            if (undecodableBatches.containsKey(id))
+            if (undecodableBatches.contains(id))
                 continue;
 
             Integer version = storedVersion(row);
@@ -476,21 +472,18 @@ public class BatchlogManager implements BatchlogManagerMBean
     /**
      * Keeps a batch whose mutations cannot be decoded in the batchlog, so that it blocks neither this replay cycle nor the
      * replay of the batches after it, and logs it at ERROR: the caller skips the batches already kept, so this happens the
-     * first time a scan meets it after the node started. Past {@link #UNDECODABLE_ERROR_MAX_BATCHES} kept batches one
-     * more ERROR says that the others are logged at DEBUG only, so that many corrupt rows do not flood the log.
+     * first time a scan meets it after the node started, while fewer than {@link #UNDECODABLE_ERROR_MAX_BATCHES} others
+     * are kept. The batch that passes the cap is preceded by an ERROR (naming the cap) saying that the next ones are
+     * logged at DEBUG only, so that many corrupt rows do not flood the log. Once the periodic check forgets deleted
+     * rows, both can happen again.
      */
     private void keepUndecodableBatch(TimeUUID id, Integer version, List<ByteBuffer> serializedMutations, UndecodableBatchException e)
     {
         if (undecodableBatches.isEmpty())
-        {
             nextUndecodableWarnNanos = nanoTime() + UNDECODABLE_WARN_INTERVAL_NANOS;
-            tracedUndecodableCauses.clear();
-            undecodableErrorsLogged = 0;
-        }
-        undecodableBatches.put(id, version);
+        undecodableBatches.add(id);
 
-        // the decoding failure, if any, with its stack trace the first time its class is met; an unknown or missing version
-        // has none
+        // the decoding failure, if any: an unknown or missing version has none
         Throwable cause = e.getCause();
         // in DSE_6 the upgrade is in progress: the tables are repaired once it is finished
         String stored = version == null ? "stored without a messaging version" : "stored with messaging version " + version;
@@ -501,22 +494,19 @@ public class BatchlogManager implements BatchlogManagerMBean
                          "if it is older than the gc_grace_seconds of its tables, it would not be replayed even if it could be " +
                          "decoded. To drop it, save it (SELECT mutations, version FROM system.batches WHERE id = {}), delete it on " +
                          "this node (DELETE FROM system.batches WHERE id = {}) and repair the tables it writes to{}";
-        if (undecodableErrorsLogged < UNDECODABLE_ERROR_MAX_BATCHES)
+        if (undecodableBatches.size() <= UNDECODABLE_ERROR_MAX_BATCHES)
         {
-            ++undecodableErrorsLogged;
             logger.error(message, id, stored, e.getMessage(), describeTables(serializedMutations), id, id, repairWhen,
-                         cause != null && tracedUndecodableCauses.add(cause.getClass()) ? cause : null);
+                         cause);
             return;
         }
-        if (undecodableErrorsLogged == UNDECODABLE_ERROR_MAX_BATCHES)
-        {
-            ++undecodableErrorsLogged;
+        if (undecodableBatches.size() == UNDECODABLE_ERROR_MAX_BATCHES + 1)
             logger.error("More batches of system.batches cannot be decoded than the {} logged above: they are kept in the batchlog " +
                          "and not replayed as well, each logged at DEBUG only; the periodic warning counts and lists them",
                          UNDECODABLE_ERROR_MAX_BATCHES);
-        }
         if (logger.isDebugEnabled())
-            logger.debug(message, id, stored, e.getMessage(), describeTables(serializedMutations), id, id, repairWhen, cause);
+            logger.debug(message, id, stored, e.getMessage(), describeTables(serializedMutations), id, id, repairWhen,
+                         cause);
     }
 
     /**
@@ -568,7 +558,7 @@ public class BatchlogManager implements BatchlogManagerMBean
         String query = String.format("SELECT id FROM %s.%s WHERE id = ?", SchemaConstants.SYSTEM_KEYSPACE_NAME, SystemKeyspace.BATCHES);
         try
         {
-            undecodableBatches.keySet().removeIf(id -> {
+            undecodableBatches.removeIf(id -> {
                 UntypedResultSet result = executeInternal(query, id);
                 return result == null || result.isEmpty();
             });
@@ -579,14 +569,11 @@ public class BatchlogManager implements BatchlogManagerMBean
                              "Failed to check whether the undecodable batches are still in system.batches", e);
         }
         if (undecodableBatches.isEmpty())
-        {
-            tracedUndecodableCauses.clear();
             return;
-        }
 
-        String listed = undecodableBatches.entrySet().stream()
+        String listed = undecodableBatches.stream()
                                           .limit(UNDECODABLE_WARN_MAX_IDS)
-                                          .map(entry -> entry.getKey() + (entry.getValue() == null ? " (no version)" : " (version " + entry.getValue() + ')'))
+                                          .map(Object::toString)
                                           .collect(Collectors.joining(", "));
         if (undecodableBatches.size() > UNDECODABLE_WARN_MAX_IDS)
             listed += " and " + (undecodableBatches.size() - UNDECODABLE_WARN_MAX_IDS) + " more";
