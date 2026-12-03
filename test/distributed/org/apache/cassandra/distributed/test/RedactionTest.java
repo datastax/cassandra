@@ -31,6 +31,7 @@ import com.datastax.driver.core.QueryTrace;
 import com.datastax.driver.core.Session;
 import com.datastax.driver.core.SimpleStatement;
 import org.apache.cassandra.config.CassandraRelevantProperties;
+import org.apache.cassandra.config.Config;
 import org.apache.cassandra.config.DataStorageSpec;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.QueryProcessor;
@@ -39,6 +40,7 @@ import org.apache.cassandra.distributed.api.ConsistencyLevel;
 import org.apache.cassandra.distributed.api.ICoordinator;
 import org.apache.cassandra.distributed.api.IInvokableInstance;
 import org.apache.cassandra.service.StorageService;
+import org.apache.cassandra.service.paxos.Paxos;
 import org.assertj.core.api.Assertions;
 import org.slf4j.Logger;
 
@@ -373,6 +375,44 @@ public class RedactionTest extends TestBaseImpl
 
         // ... but no sensitive data should make it to the logs, where tracing messages are redacted
         assertNoSecretsInLogs(mark);
+    }
+
+    /// Verify that the tracing of rejected LWT conditions doesn't leak the current values into the logs, for all the
+    /// Paxos variants, while still sending them to the client.
+    @Test
+    public void testTracingOfRejectedLWT()
+    {
+        table = "lwt_trace";
+        cluster.schemaChange(format("CREATE TABLE %s.%s (k text PRIMARY KEY, v text)"));
+        coordinator.execute(format("INSERT INTO %s.%s (k, v) VALUES ('secret_k', 'secret_v')"), ConsistencyLevel.ALL);
+
+        String original = node.callOnInstance(() -> Paxos.getPaxosVariant().name());
+        try
+        {
+            for (Config.PaxosVariant variant : Config.PaxosVariant.values())
+            {
+                String variantName = variant.name();
+                node.runOnInstance(() -> Paxos.setPaxosVariant(Config.PaxosVariant.valueOf(variantName)));
+
+                long mark = node.logs().mark();
+                QueryTrace trace = driverSession.execute(new SimpleStatement(format("UPDATE %s.%s SET v = 'secret_v2' WHERE k = 'secret_k' IF v = 'other'"))
+                                                         .enableTracing())
+                                                .getExecutionInfo()
+                                                .getQueryTrace();
+
+                List<String> descriptions = trace.getEvents().stream().map(QueryTrace.Event::getDescription).collect(Collectors.toList());
+                // this variant doesn't include the current values in the trace, so there is nothing to leak
+                boolean includesValues = variant != Config.PaxosVariant.v2_without_linearizable_reads_or_rejected_writes;
+                Assertions.assertThat(descriptions).as(variantName)
+                          .anyMatch(d -> d.contains("CAS precondition") && (!includesValues || d.contains("secret_v")));
+
+                assertNoSecretsInLogs(mark, "CAS precondition");
+            }
+        }
+        finally
+        {
+            node.runOnInstance(() -> Paxos.setPaxosVariant(Config.PaxosVariant.valueOf(original)));
+        }
     }
 
     /// Verify that the log messages for the guardrails about read size use redaction.

@@ -25,6 +25,7 @@ import com.google.common.annotations.VisibleForTesting;
 import com.google.common.primitives.Ints;
 
 import org.apache.cassandra.db.Clustering;
+import org.apache.cassandra.db.marshal.Redaction;
 import org.apache.cassandra.db.ClusteringBound;
 import org.apache.cassandra.db.ClusteringComparator;
 import org.apache.cassandra.db.ClusteringPrefix;
@@ -525,7 +526,7 @@ public class TrieBackedPartitionStage2 implements Partition
     @Override
     public String toString()
     {
-        return Partition.toString(this);
+        return Partition.toString(this, Redaction.REDACT);
     }
 
     class SlicesIterator extends AbstractUnfilteredRowIterator

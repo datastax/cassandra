@@ -310,7 +310,7 @@ public class ReplicaFilteringProtection<E extends Endpoints<E>>
                 String redactedMessage = cachedRowsWarnMessage(Redaction.REDACT);
                 ClientWarn.instance.warn(sensitiveMessage);
                 oneMinuteLogger.warn(redactedMessage);
-                Tracing.traceSensitive("{}", sensitiveMessage, redactedMessage);
+                Tracing.trace("{}", this::cachedRowsWarnMessage);
             }
         }
 
@@ -358,11 +358,10 @@ public class ReplicaFilteringProtection<E extends Endpoints<E>>
         if (currentRowsCached == cachedRowsFailThreshold + 1)
         {
             hitFailureThreshold = true;
-            String sensitiveMessage = cachedRowsFailMessage(Redaction.NONE);
             String redactedMessage = cachedRowsFailMessage(Redaction.REDACT);
 
             logger.error(redactedMessage);
-            Tracing.traceSensitive("{}", sensitiveMessage, redactedMessage);
+            Tracing.trace("{}", this::cachedRowsFailMessage);
             throw new OverloadedException(redactedMessage);
         }
     }

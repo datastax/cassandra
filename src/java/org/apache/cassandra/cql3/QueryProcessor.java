@@ -62,6 +62,7 @@ import org.apache.cassandra.db.ReadResponse;
 import org.apache.cassandra.db.SinglePartitionReadQuery;
 import org.apache.cassandra.db.SystemKeyspace;
 import org.apache.cassandra.db.marshal.AbstractType;
+import org.apache.cassandra.db.marshal.Redaction;
 import org.apache.cassandra.db.marshal.RedactionUtil;
 import org.apache.cassandra.db.partitions.PartitionIterator;
 import org.apache.cassandra.db.partitions.PartitionIterators;
@@ -989,7 +990,7 @@ public class QueryProcessor implements QueryHandler
     throws RequestValidationException
     {
         if (Tracing.isTracing())
-            Tracing.traceSensitive("Parsing {}", queryStr, RedactionUtil.redactUnparsedCQL(queryStr));
+            Tracing.trace("Parsing {}", redaction -> redaction == Redaction.NONE ? queryStr : RedactionUtil.redactUnparsedCQL(queryStr));
 
         CQLStatement.Raw statement = parseStatement(queryStr);
 

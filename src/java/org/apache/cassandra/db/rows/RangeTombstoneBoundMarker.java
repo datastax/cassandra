@@ -19,6 +19,7 @@ package org.apache.cassandra.db.rows;
 
 import java.util.Objects;
 
+import org.apache.cassandra.db.marshal.Redaction;
 import org.apache.cassandra.db.marshal.ValueAccessor;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.db.*;
@@ -178,9 +179,10 @@ public class RangeTombstoneBoundMarker extends AbstractRangeTombstoneMarker<Clus
         return deletion.markedForDeleteAt();
     }
 
-    public String toString(TableMetadata metadata)
+    @Override
+    protected String toString(TableMetadata metadata, Redaction redaction)
     {
-        return String.format("Marker %s@%d/%d", bound.toString(metadata), deletion.markedForDeleteAt(), deletion.localDeletionTime());
+        return String.format("Marker %s@%d/%d", bound.toString(metadata, redaction), deletion.markedForDeleteAt(), deletion.localDeletionTime());
     }
 
     @Override

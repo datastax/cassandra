@@ -34,6 +34,9 @@ import com.google.common.annotations.VisibleForTesting;
 import io.netty.buffer.ByteBuf;
 import org.apache.cassandra.cql3.statements.SelectStatement;
 import org.apache.cassandra.db.marshal.AbstractType;
+import org.apache.cassandra.db.marshal.Redactable;
+import org.apache.cassandra.db.marshal.Redaction;
+import org.apache.cassandra.db.marshal.RedactionUtil;
 import org.apache.cassandra.service.pager.PagingState;
 import org.apache.cassandra.transport.CBCodec;
 import org.apache.cassandra.transport.CBUtil;
@@ -42,7 +45,7 @@ import org.apache.cassandra.transport.ProtocolVersion;
 import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.MD5Digest;
 
-public class ResultSet
+public class ResultSet implements Redactable
 {
     public static final Codec codec = new Codec();
 
@@ -104,6 +107,12 @@ public class ResultSet
     @Override
     public String toString()
     {
+        return toString(Redaction.REDACT);
+    }
+
+    @Override
+    public String toString(Redaction redaction)
+    {
         try
         {
             StringBuilder sb = new StringBuilder();
@@ -121,9 +130,9 @@ public class ResultSet
                     {
                         sb.append(" | ");
                         if (metadata.flags.contains(Flag.NO_METADATA))
-                            sb.append("0x").append(ByteBufferUtil.bytesToHex(v));
+                            sb.append(redaction == Redaction.REDACT ? RedactionUtil.redact(v, false) : "0x" + ByteBufferUtil.bytesToHex(v));
                         else
-                            sb.append(metadata.names.get(i).type.getString(v));
+                            sb.append(metadata.names.get(i).type.getString(v, redaction));
                     }
                 }
                 sb.append('\n');

@@ -27,6 +27,7 @@ import com.google.common.base.Predicates;
 import com.google.common.primitives.Ints;
 
 import org.apache.cassandra.db.Clustering;
+import org.apache.cassandra.db.marshal.Redaction;
 import org.apache.cassandra.db.ClusteringComparator;
 import org.apache.cassandra.db.ClusteringPrefix;
 import org.apache.cassandra.db.DecoratedKey;
@@ -642,7 +643,7 @@ public class TrieBackedPartition implements Partition
     @Override
     public String toString()
     {
-        return Partition.toString(this);
+        return Partition.toString(this, Redaction.REDACT);
     }
 
     private static class WithDroppedColumnsSource extends TrieBackedPartition

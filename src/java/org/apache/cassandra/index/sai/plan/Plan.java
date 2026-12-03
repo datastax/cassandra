@@ -36,6 +36,7 @@ import org.slf4j.LoggerFactory;
 import org.apache.cassandra.cache.ChunkCache;
 import org.apache.cassandra.db.filter.IndexHints;
 import org.apache.cassandra.db.filter.RowFilter;
+import org.apache.cassandra.db.marshal.Redactable;
 import org.apache.cassandra.db.marshal.Redaction;
 import org.apache.cassandra.index.sai.IndexContext;
 import org.apache.cassandra.index.sai.disk.format.Version;
@@ -107,7 +108,7 @@ import static org.apache.cassandra.index.sai.plan.Plan.CostCoefficients.*;
  * </pre>
  */
 @NotThreadSafe
-abstract public class Plan
+abstract public class Plan implements Redactable
 {
     private static final Logger logger = LoggerFactory.getLogger(Plan.class);
 
@@ -289,6 +290,16 @@ abstract public class Plan
     protected abstract double estimateSelectivity();
 
     /**
+     * @return a view of this plan as a {@link Redactable} whose string representation is the whole plan as a tree,
+     * as returned by {@link #toStringRecursive(Redaction)}, rather than just this node as returned by
+     * {@link #toString(Redaction)}.
+     */
+    public Redactable recursiveRedactable()
+    {
+        return this::toStringRecursive;
+    }
+
+    /**
      * Formats the whole plan as a pretty tree.
      *
      * @param redaction whether to redact the queried column values.
@@ -325,6 +336,7 @@ abstract public class Plan
      *
      * @param redaction whether to redact the queried column values.
      */
+    @Override
     public final String toString(Redaction redaction)
     {
         String title = title(redaction);

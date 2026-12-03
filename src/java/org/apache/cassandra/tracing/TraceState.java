@@ -27,6 +27,8 @@ import javax.annotation.Nullable;
 import com.google.common.base.Stopwatch;
 import org.slf4j.helpers.MessageFormatter;
 
+import org.apache.cassandra.db.marshal.Redactable;
+import org.apache.cassandra.db.marshal.Redaction;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.utils.TimeUUID;
 import org.apache.cassandra.utils.concurrent.UncheckedInterruptedException;
@@ -187,19 +189,59 @@ public abstract class TraceState implements ProgressEventNotifier
         notifyAll();
     }
 
+    /**
+     * Traces a message. If any of the arguments is {@link Redactable}, the message sent to the client is formatted
+     * with the arguments in clear, and the message that can be written to the server logs is formatted with the
+     * redacted arguments. The redactable arguments are only converted to strings if tracing is enabled.
+     */
     public void trace(String format, Object arg)
     {
-        trace(MessageFormatter.format(format, arg).getMessage());
+        if (arg instanceof Redactable)
+            trace(format, (Redactable) arg);
+        else
+            trace(MessageFormatter.format(format, arg).getMessage());
     }
 
+    /**
+     * Traces a message with a {@link Redactable} argument. The message sent to the client is formatted with the
+     * argument in clear, and the message that can be written to the server logs is formatted with the redacted
+     * argument. This overload skips the type checks of {@link #trace(String, Object)}.
+     */
+    public void trace(String format, Redactable arg)
+    {
+        // the static type of the argument can select this overload even if its value is null
+        if (arg == null)
+        {
+            trace(MessageFormatter.format(format, null).getMessage());
+            return;
+        }
+
+        traceSensitive(MessageFormatter.format(format, arg.toString(Redaction.NONE)).getMessage(),
+                       MessageFormatter.format(format, arg.toString(Redaction.REDACT)).getMessage());
+    }
+
+    /**
+     * @see #trace(String, Redactable)
+     */
     public void trace(String format, Object arg1, Object arg2)
     {
-        trace(MessageFormatter.format(format, arg1, arg2).getMessage());
+        if (arg1 instanceof Redactable || arg2 instanceof Redactable)
+            traceSensitive(MessageFormatter.format(format, unwrap(arg1, Redaction.NONE), unwrap(arg2, Redaction.NONE)).getMessage(),
+                           MessageFormatter.format(format, unwrap(arg1, Redaction.REDACT), unwrap(arg2, Redaction.REDACT)).getMessage());
+        else
+            trace(MessageFormatter.format(format, arg1, arg2).getMessage());
     }
 
+    /**
+     * @see #trace(String, Redactable)
+     */
     public void trace(String format, Object... args)
     {
-        trace(MessageFormatter.arrayFormat(format, args).getMessage());
+        if (hasRedactable(args))
+            traceSensitive(MessageFormatter.arrayFormat(format, unwrap(args, Redaction.NONE)).getMessage(),
+                           MessageFormatter.arrayFormat(format, unwrap(args, Redaction.REDACT)).getMessage());
+        else
+            trace(MessageFormatter.arrayFormat(format, args).getMessage());
     }
 
     public void trace(String message)
@@ -207,18 +249,27 @@ public abstract class TraceState implements ProgressEventNotifier
         traceSensitive(message, message);
     }
 
-    /**
-     * Traces a message with an argument that contains sensitive data.
-     *
-     * @param format the message format, with a single {@code {}} placeholder for the argument
-     * @param sensitiveArg the argument for the message sent to the client, possibly containing sensitive data
-     * @param redactedArg the same argument without any sensitive data
-     * @see #traceSensitive(String, String)
-     */
-    public void traceSensitive(String format, String sensitiveArg, String redactedArg)
+    private static boolean hasRedactable(Object[] args)
     {
-        traceSensitive(MessageFormatter.format(format, sensitiveArg).getMessage(),
-                       MessageFormatter.format(format, redactedArg).getMessage());
+        for (Object arg : args)
+        {
+            if (arg instanceof Redactable)
+                return true;
+        }
+        return false;
+    }
+
+    private static Object unwrap(Object arg, Redaction redaction)
+    {
+        return arg instanceof Redactable ? ((Redactable) arg).toString(redaction) : arg;
+    }
+
+    private static Object[] unwrap(Object[] args, Redaction redaction)
+    {
+        Object[] unwrapped = new Object[args.length];
+        for (int i = 0; i < args.length; i++)
+            unwrapped[i] = unwrap(args[i], redaction);
+        return unwrapped;
     }
 
     /**

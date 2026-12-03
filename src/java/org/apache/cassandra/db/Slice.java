@@ -23,6 +23,7 @@ import java.util.List;
 import java.util.Objects;
 
 import org.apache.cassandra.db.marshal.AbstractType;
+import org.apache.cassandra.db.marshal.Redaction;
 import org.apache.cassandra.io.util.DataInputPlus;
 import org.apache.cassandra.io.util.DataOutputPlus;
 import org.apache.cassandra.utils.Comparables;
@@ -56,7 +57,7 @@ public class Slice
         }
 
         @Override
-        public String toString(ClusteringComparator comparator)
+        public String toString(ClusteringComparator comparator, Redaction redaction)
         {
             return "ALL";
         }
@@ -254,20 +255,25 @@ public class Slice
 
     public String toString(ClusteringComparator comparator)
     {
+        return toString(comparator, Redaction.NONE);
+    }
+
+    public String toString(ClusteringComparator comparator, Redaction redaction)
+    {
         StringBuilder sb = new StringBuilder();
         sb.append(start.isInclusive() ? "[" : "(");
         for (int i = 0; i < start.size(); i++)
         {
             if (i > 0)
                 sb.append(':');
-            sb.append(start.stringAt(i, comparator));
+            sb.append(start.stringAt(i, comparator, redaction));
         }
         sb.append(", ");
         for (int i = 0; i < end.size(); i++)
         {
             if (i > 0)
                 sb.append(':');
-            sb.append(end.stringAt(i, comparator));
+            sb.append(end.stringAt(i, comparator, redaction));
         }
         sb.append(end.isInclusive() ? "]" : ")");
         return sb.toString();
