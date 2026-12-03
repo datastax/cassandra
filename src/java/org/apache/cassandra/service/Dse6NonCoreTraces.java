@@ -1123,7 +1123,7 @@ public final class Dse6NonCoreTraces
                           "stale, start with -D" + STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEER_WORKLOADS.getKey() +
                           "=true instead (it warns at every start; this node keeps the values it read at its first " +
                           "start in DSE_5_1 mode, so keep the option until the switch to storage_compatibility_mode " +
-                          "HCD_1)");
+                          "UPGRADING)");
         else if (kinds.contains(Kind.PEER_ENTRY))
             sentences.add("An entry of nodes/peers is stale when that node has since been restarted as a Cassandra-only node or has left " +
                           "the cluster: if every entry listed from nodes/peers is stale, start with -D" +

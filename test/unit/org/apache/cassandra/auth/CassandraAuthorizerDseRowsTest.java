@@ -840,7 +840,7 @@ public class CassandraAuthorizerDseRowsTest extends CQLTester
                 .containsExactly("UNMASK and SELECT_MASKED not granted to role '" + role + "' on " + resource + ": " +
                                  "with storage_compatibility_mode DSE_5_1 only the permissions DataStax Enterprise " +
                                  "also has are written. Grant them once the upgrade is complete " +
-                                 "(storage_compatibility_mode HCD_1, or a later mode, on every node)");
+                                 "(storage_compatibility_mode UPGRADING, or a later mode, on every node)");
                 assertThat(storedNames(role, table))
                 .containsExactlyInAnyOrder("ALTER", "DROP", "SELECT", "MODIFY", "AUTHORIZE");
                 executeNet(format("REVOKE ALL ON %s.%s FROM %s", KEYSPACE, table, role));
@@ -848,8 +848,8 @@ public class CassandraAuthorizerDseRowsTest extends CQLTester
                 assertThatThrownBy(() -> executeNet(format("GRANT UNMASK ON %s.%s TO %s", KEYSPACE, table, role)))
                 .hasMessage("UNMASK cannot be granted with storage_compatibility_mode DSE_5_1: DataStax " +
                             "Enterprise, which reads the same system_auth.role_permissions, does not have it. Grant " +
-                            "it once the upgrade is complete (storage_compatibility_mode HCD_1, or a later mode, on " +
-                            "every node)");
+                            "it once the upgrade is complete (storage_compatibility_mode UPGRADING, or a later mode, " +
+                            "on every node)");
                 assertThat(storedNames(role, table)).isEmpty();
             });
         }

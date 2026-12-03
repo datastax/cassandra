@@ -1134,7 +1134,7 @@ public class Dse6NonCoreTracesTest extends CQLTester
                         "cluster: if every entry listed from system.peers is stale, start with -D" + OVERRIDE_KEY +
                         "=true instead (it warns at every start; this node keeps the values it read at its first " +
                         "start in DSE_5_1 mode, so keep the option until the switch to storage_compatibility_mode " +
-                        "HCD_1)");
+                        "UPGRADING)");
             try (WithProperties override = new WithProperties()
                                            .set(STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEER_WORKLOADS, true))
             {

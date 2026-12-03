@@ -245,7 +245,7 @@ public final class CreateIndexStatement extends AlterSchemaStatement
             throw ire("Index %s was not created: with storage_compatibility_mode DSE_5_1 no Storage Attached Index " +
                       "(SAI) is created, even with -D%s=true, since DSE 5.1 has no SAI and this node sends its " +
                       "schema to no DSE 5.1 node, so the index would be in the schema of the nodes of this software " +
-                      "only; create it once the upgrade is complete (storage_compatibility_mode HCD_1, or a " +
+                      "only; create it once the upgrade is complete (storage_compatibility_mode UPGRADING, or a " +
                       "later mode, on every node). A CREATE INDEX without USING creates an SAI index when " +
                       "default_secondary_index is sai",
                       name, CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_ALLOW_DDL.getKey());

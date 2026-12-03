@@ -222,7 +222,7 @@ public class CassandraAuthorizer implements IAuthorizer
             return;
         SystemKeyspace.setIndexBuilt(auth, RESOURCE_INDEX_FILL_OWED);
         logger.info("{}.{} may lack grants DSE 5.1 made: this node fills it once it runs with " +
-                    "storage_compatibility_mode HCD_1 (or a later mode)", auth, AuthKeyspace.RESOURCE_ROLE_INDEX);
+                    "storage_compatibility_mode UPGRADING (or a later mode)", auth, AuthKeyspace.RESOURCE_ROLE_INDEX);
     }
 
     /**

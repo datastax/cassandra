@@ -308,7 +308,7 @@ public class CassandraAuthorizerDse6Test extends CQLTester
             assertThat(fillOwed()).isFalse();
             assertThat(logs(CassandraAuthorizer::recordResourceIndexFillOwed))
             .containsExactly("system_auth.resource_role_permissons_index may lack grants DSE 5.1 made: this node " +
-                             "fills it once it runs with storage_compatibility_mode HCD_1 (or a later mode)");
+                             "fills it once it runs with storage_compatibility_mode UPGRADING (or a later mode)");
             assertThat(fillOwed()).isTrue();
             // recorded once, and kept at the next start in the mode
             assertThat(logs(CassandraAuthorizer::recordResourceIndexFillOwed)).isEmpty();
@@ -384,7 +384,7 @@ public class CassandraAuthorizerDse6Test extends CQLTester
                                                         AuthKeyspace.RESOURCE_ROLE_INDEX)).isNotNull();
             assertThat(logs(CassandraAuthorizer::recordResourceIndexFillOwed))
             .containsExactly("system_auth.resource_role_permissons_index may lack grants DSE 5.1 made: this node " +
-                             "fills it once it runs with storage_compatibility_mode HCD_1 (or a later mode)");
+                             "fills it once it runs with storage_compatibility_mode UPGRADING (or a later mode)");
             assertThat(fillOwed()).isTrue();
             assertThat(CassandraAuthorizer.resourceIndexFillPending()).isTrue();
             // the index is not trusted: the hook of a dropped resource finds the role in the permissions
