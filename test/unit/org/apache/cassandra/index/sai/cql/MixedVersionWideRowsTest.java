@@ -21,7 +21,10 @@ import java.util.List;
 import java.util.Random;
 
 import org.junit.After;
+import org.junit.Assume;
 import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.junit.runners.Parameterized;
 
 import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.db.ColumnFamilyStore;
@@ -37,9 +40,17 @@ import static org.assertj.core.api.Assertions.assertThat;
  * designate static rows differently: intersections that skip between them return the same rows as filtering without
  * indexes.
  */
+@RunWith(Parameterized.class)
 public class MixedVersionWideRowsTest extends SAITester
 {
-    private static final String[] OLDER_VERSIONS = { "ba", "ec", "fb" };
+    @Parameterized.Parameter
+    public Version older;
+
+    @Parameterized.Parameters(name = "older={0}")
+    public static List<Version> parameters()
+    {
+        return List.of(Version.BA, Version.CA, Version.EC, Version.FB);
+    }
 
     @After
     public void resetVersion()
@@ -50,70 +61,62 @@ public class MixedVersionWideRowsTest extends SAITester
     @Test
     public void testGaWithOlderVersions() throws Throwable
     {
-        for (String older : OLDER_VERSIONS)
-        {
-            assertSameRowsAsFiltering(List.of(Version.GA, Version.parse(older), Version.GA, Version.parse(older)), true, false, 0, older.hashCode());
-            assertSameRowsAsFiltering(List.of(Version.parse(older), Version.GA, Version.parse(older)), true, true, 0, older.hashCode() + 1);
-        }
+        assertSameRowsAsFiltering(List.of(Version.GA, older, Version.GA, older), true, false, 0, older.hashCode());
+        assertSameRowsAsFiltering(List.of(older, Version.GA, older), true, true, 0, older.hashCode() + 1);
     }
 
     // Negative partition keys, whose bytes sort after every token.
     @Test
     public void testGaWithOlderVersionsNegativePartitionKeys() throws Throwable
     {
-        for (String older : OLDER_VERSIONS)
-            assertSameRowsAsFiltering(List.of(Version.GA, Version.parse(older), Version.GA, Version.parse(older)), true, false, -14, older.hashCode());
+        assertSameRowsAsFiltering(List.of(Version.GA, older, Version.GA, older), true, false, -14, older.hashCode());
     }
 
     // The rows written at GA stay in the memtable.
     @Test
     public void testGaMemtableWithOlderVersions() throws Throwable
     {
-        for (String older : OLDER_VERSIONS)
-        {
-            for (int firstPk : new int[]{ 0, -14 })
-                assertSameRowsAsFiltering(List.of(Version.parse(older), Version.parse(older), Version.GA), false, false, firstPk, older.hashCode());
-        }
+        for (int firstPk : new int[]{ 0, -14 })
+            assertSameRowsAsFiltering(List.of(older, older, Version.GA), false, false, firstPk, older.hashCode());
     }
 
     // Vectors in SSTables of the older version, rows selected by a column rewritten at GA, sorted after filtering.
     @Test
     public void testAnnFilteredByGaRows() throws Throwable
     {
-        for (String older : new String[]{ "ca", "ec", "fb" })
+        Assume.assumeTrue(older.onOrAfter(Version.JVECTOR_EARLIEST));
+
+        createTable("CREATE TABLE %s (pk int, ck int, f int, v vector<float, 2>, PRIMARY KEY (pk, ck))");
+        disableCompaction();
+        createIndex("CREATE INDEX ON %s(f) USING 'sai'");
+        createIndex("CREATE INDEX ON %s(v) USING 'sai'");
+        waitForTableIndexesQueryable();
+
+        SAIUtil.setCurrentVersion(older);
+        for (int pk = 0; pk < 14; pk++)
+            for (int ck = 0; ck < 8; ck++)
+                execute("INSERT INTO %s (pk, ck, f, v) VALUES (?, ?, 0, ?)", pk, ck, vector((float) pk + 1, (float) ck + 1));
+        flush();
+
+        SAIUtil.setCurrentVersion(Version.GA);
+        List<Object[]> expected = new ArrayList<>();
+        for (int pk = 0; pk < 14; pk++)
         {
-            createTable("CREATE TABLE %s (pk int, ck int, f int, v vector<float, 2>, PRIMARY KEY (pk, ck))");
-            disableCompaction();
-            createIndex("CREATE INDEX ON %s(f) USING 'sai'");
-            createIndex("CREATE INDEX ON %s(v) USING 'sai'");
-            waitForTableIndexesQueryable();
-
-            SAIUtil.setCurrentVersion(Version.parse(older));
-            for (int pk = 0; pk < 14; pk++)
-                for (int ck = 0; ck < 8; ck++)
-                    execute("INSERT INTO %s (pk, ck, f, v) VALUES (?, ?, 0, ?)", pk, ck, vector((float) pk + 1, (float) ck + 1));
-            flush();
-
-            SAIUtil.setCurrentVersion(Version.GA);
-            List<Object[]> expected = new ArrayList<>();
-            for (int pk = 0; pk < 14; pk++)
+            for (int ck = 0; ck < 8; ck++)
             {
-                for (int ck = 0; ck < 8; ck++)
+                if ((pk + ck) % 5 == 0)
                 {
-                    if ((pk + ck) % 5 == 0)
-                    {
-                        execute("UPDATE %s SET f = 1 WHERE pk = ? AND ck = ?", pk, ck);
-                        expected.add(row(pk, ck));
-                    }
+                    execute("UPDATE %s SET f = 1 WHERE pk = ? AND ck = ?", pk, ck);
+                    expected.add(row(pk, ck));
                 }
             }
-            flush();
-            SAIUtil.resetCurrentVersion();
-
-            assertRowsIgnoringOrder(execute("SELECT pk, ck FROM %s WHERE f = 1 ORDER BY v ANN OF [1, 1] LIMIT 1000 " +
-                                            "WITH optimizer_options = {'hybrid_sort_order': 'filter_then_sort'}"),
-                                    expected.toArray(new Object[0][]));
         }
+        flush();
+        SAIUtil.resetCurrentVersion();
+
+        assertRowsIgnoringOrder(execute("SELECT pk, ck FROM %s WHERE f = 1 ORDER BY v ANN OF [1, 1] LIMIT 1000 " +
+                                        "WITH optimizer_options = {'hybrid_sort_order': 'filter_then_sort'}"),
+                                expected.toArray(new Object[0][]));
     }
 
     /**
