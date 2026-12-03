@@ -512,14 +512,14 @@ public class Dse51PreflightTest
                     "(DSE 5.1 has no metadata directory: " + node.metadata + " is the one read for HCD 2.0's files, " +
                     "given by --metadata-dir)")
         // the end of the upgrade sets the storage mode back
-        .contains(" with the node stopped and set to storage_compatibility_mode HCD_1 (or a later mode), or when " +
+        .contains(" with the node stopped and set to storage_compatibility_mode UPGRADING, or when " +
                   "the upgrade is abandoned for good; ");
         assertThat(run.findings("DSE6_UPGRADE_FILES")).isEmpty();
         assertThat(run.messages("NODE_RAN_HCD")).contains("holds dse51-peers-seen");
         assertThat(run.messages("DSE51_SYSTEM_COLUMNS"))
         .contains("holds dse51-system-columns, dse51-system-columns.tmp, " +
                   "dse51-system-columns.unreadable-1793958236846: ")
-        .endsWith(", with the node stopped and set to storage_compatibility_mode HCD_1 (or a later mode)");
+        .endsWith(", with the node stopped and set to storage_compatibility_mode UPGRADING");
     }
 
     /** A metadata directory that can be listed but not searched: DSE 6's files may be there, as the start says. */
