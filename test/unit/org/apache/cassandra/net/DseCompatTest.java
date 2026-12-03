@@ -68,6 +68,22 @@ public class DseCompatTest
             assertThat(DseCompat.isDseHandshakeVersion(version)).as(Integer.toString(version)).isFalse();
     }
 
+    /** A messaging version of this software is never taken for a DSE one. */
+    @Test
+    public void messagingVersionsOfThisSoftwareStayBelowDse()
+    {
+        assertBelowDse(MessagingService.current_version);
+        assertBelowDse(MessagingService.minimum_version);
+        for (MessagingService.Version version : MessagingService.Version.values())
+            assertBelowDse(version.value);
+    }
+
+    private static void assertBelowDse(int version)
+    {
+        assertThat(version).isLessThan(DseCompat.DSE_HANDSHAKE_MIN);
+        assertThat(DseCompat.isDseHandshakeVersion(version)).as(Integer.toString(version)).isFalse();
+    }
+
     @Test
     public void dse6ReleaseVersions()
     {
