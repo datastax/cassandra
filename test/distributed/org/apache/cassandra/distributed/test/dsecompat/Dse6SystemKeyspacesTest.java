@@ -48,8 +48,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  * pull the schema of a peer of another major version by itself, and the harness runs without gossip (see
  * {@code Dse6GossipTest}), so the test makes the HCD 1.2 node do what DSE did: send a schema pull to the upgraded node at
  * the DSE dialect and merge the answer through the path of its migration coordinator, and push a schema change to the
- * upgraded node, which ignores it. At the end the upgraded node restarts with {@code storage_compatibility_mode: HCD_1}
- * and makes the additions it deferred.
+ * upgraded node, which ignores it. At the end the upgraded node restarts with storage_compatibility_mode
+ * {@code UPGRADING} and makes the additions it deferred.
  */
 public class Dse6SystemKeyspacesTest extends DseDialectTestBase
 {
@@ -113,7 +113,7 @@ public class Dse6SystemKeyspacesTest extends DseDialectTestBase
             // marker and the record of DSE peers, which would refuse that start, are passed by the property
             cluster.get(HCD).shutdown().get();
             cluster.get(node).shutdown().get();
-            cluster.get(node).config().set("storage_compatibility_mode", "HCD_1");
+            cluster.get(node).config().set("storage_compatibility_mode", "UPGRADING");
             try (WithProperties properties = new WithProperties().set(CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS, true))
             {
                 cluster.get(node).startup();

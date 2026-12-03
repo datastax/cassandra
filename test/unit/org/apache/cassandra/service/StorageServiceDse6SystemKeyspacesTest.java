@@ -87,7 +87,8 @@ public class StorageServiceDse6SystemKeyspacesTest extends CQLTester
             assertThat(infos).contains("storage_compatibility_mode DSE_6_8: " + keyspace + " keeps the definition it " +
                                        "was loaded with (DSE's on an upgraded node); this software's additions to it " +
                                        "are made at the first start with " +
-                                       "storage_compatibility_mode HCD_1 (or a later mode): [" + keyspace +
+                                       "storage_compatibility_mode UPGRADING (or a later mode), among them: " +
+                                       "[" + keyspace +
                                        ".a.extra, " + keyspace + ".b]");
         });
         assertThat(tableNames()).containsExactly("a");

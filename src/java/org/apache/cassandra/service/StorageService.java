@@ -1553,10 +1553,10 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
                     List<String> deferred = DseSystemKeyspaces.deferredAdditions(keyspace, loaded);
                     logger.info("storage_compatibility_mode {}: {} keeps the definition it was loaded with (DSE's on " +
                                 "an upgraded node); this software's additions to it are made at the first start with " +
-                                "storage_compatibility_mode HCD_1 (or a later mode){}",
+                                "storage_compatibility_mode UPGRADING (or a later mode){}",
                                 DatabaseDescriptor.getStorageCompatibilityMode(), keyspace.name,
                                 deferred.isEmpty() ? " (no table or column is missing, table options aside)"
-                                                   : ": " + deferred);
+                                                   : ", among them: " + deferred);
                 }
                 return;
             }
