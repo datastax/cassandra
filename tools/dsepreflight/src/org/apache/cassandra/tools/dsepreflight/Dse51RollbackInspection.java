@@ -407,7 +407,8 @@ final class Dse51RollbackInspection
         File directory = layout.commitLogDirectory;
         if (!directory.isDirectory())
         {
-            findings.add(warning("COMMITLOG_DIRECTORY_MISSING", "no commit log directory at " + directory));
+            // HCD 2.0 always has one: this is not its commitlog_directory
+            findings.add(blocking("COMMITLOG_DIRECTORY_MISSING", "no commit log directory at " + directory));
             return;
         }
         File[] files = directory.tryList(File::isFile);
@@ -456,7 +457,8 @@ final class Dse51RollbackInspection
         File directory = layout.hintsDirectory;
         if (!directory.isDirectory())
         {
-            findings.add(warning("HINTS_DIRECTORY_MISSING", "no hints directory at " + directory));
+            // HCD 2.0 always has one: this is not its hints_directory
+            findings.add(blocking("HINTS_DIRECTORY_MISSING", "no hints directory at " + directory));
             return;
         }
         File[] files = directory.tryList(File::isFile);

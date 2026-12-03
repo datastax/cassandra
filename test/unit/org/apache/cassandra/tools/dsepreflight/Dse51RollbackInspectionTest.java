@@ -388,8 +388,7 @@ public class Dse51RollbackInspectionTest
         });
 
         deleteTree(node.commitLog);
-        DsePreflightTest.Run missing = assertReady(node);
-        assertThat(missing.codes(Finding.Severity.WARNING)).containsExactly("COMMITLOG_DIRECTORY_MISSING");
+        DsePreflightTest.Run missing = assertBlocked(node, "COMMITLOG_DIRECTORY_MISSING");
         assertThat(missing.messages("COMMITLOG_DIRECTORY_MISSING"))
         .isEqualTo("no commit log directory at " + node.commitLog);
     }
@@ -455,8 +454,7 @@ public class Dse51RollbackInspectionTest
         });
 
         deleteTree(node.hints);
-        DsePreflightTest.Run missing = assertReady(node);
-        assertThat(missing.codes(Finding.Severity.WARNING)).containsExactly("HINTS_DIRECTORY_MISSING");
+        DsePreflightTest.Run missing = assertBlocked(node, "HINTS_DIRECTORY_MISSING");
         assertThat(missing.messages("HINTS_DIRECTORY_MISSING")).isEqualTo("no hints directory at " + node.hints);
     }
 
