@@ -46,7 +46,7 @@ public class AuthConfigDse6Test
     private static final String NETWORK_REFUSAL = "network_authorizer " + NETWORK.getClass().getName() + " reads system_auth.network_permissions, " +
                                                   "which DSE 6 does not have: the replicated system keyspaces keep DSE 6's definitions during the " +
                                                   "upgrade, and this software creates its own tables in them at the first start with " +
-                                                  "storage_compatibility_mode HCD_1 (or a later mode); use " +
+                                                  "storage_compatibility_mode UPGRADING (or a later mode); use " +
                                                   "AllowAllNetworkAuthorizer until then";
     private static final String CIDR_REFUSAL = "cidr_authorizer " + CIDR.getClass().getName() + " reads system_auth.cidr_permissions and " +
                                                "system_auth.cidr_groups, which DSE 6 does not have: this software creates them only with " +

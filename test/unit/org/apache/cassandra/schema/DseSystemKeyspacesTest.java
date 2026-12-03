@@ -74,7 +74,7 @@ public class DseSystemKeyspacesTest
         .isEqualTo("table system_distributed.partition_denylist is missing in the DSE 6 compatibility mode (DSE 6 " +
                    "does not have it): the replicated system keyspaces keep DSE 6's definitions during the upgrade, " +
                    "and this software creates its own tables in them at the first start with " +
-                   "storage_compatibility_mode HCD_1 (or a later mode)");
+                   "storage_compatibility_mode UPGRADING (or a later mode)");
     }
 
     private static TableMetadata.Builder table(String name)
