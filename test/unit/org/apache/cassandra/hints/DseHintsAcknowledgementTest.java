@@ -114,8 +114,8 @@ public class DseHintsAcknowledgementTest
                                           "gc_grace_seconds of its tables, capped by cassandra.maxHintTTL) or the " +
                                           "node is upgraded. If this repeats for the same file, nodetool " +
                                           "truncatehints %s deletes all the pending hints for that node, and the " +
-                                          "repair after the switch to storage_compatibility_mode HCD_1 brings their " +
-                                          "writes to it.";
+                                          "repair after the switch to storage_compatibility_mode UPGRADING brings " +
+                                          "their writes to it.";
 
     /**
      * How far the clock of the rate-limited WARN (once every ten minutes per node) is ahead: twenty more minutes for

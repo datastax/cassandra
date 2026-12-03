@@ -79,7 +79,7 @@ public final class DseUpgradeMarker
         Supplier<String> content = () -> "DSE 6 in-place upgrade in progress on this node since " + FBUtilities.now() + " (" +
                                          FBUtilities.getBroadcastAddressAndPort() + "). Delete this file only after every node " +
                                          "of the cluster runs this software, before restarting with " +
-                                         "storage_compatibility_mode: HCD_1 (or a later mode).\n";
+                                         "storage_compatibility_mode: UPGRADING.\n";
         return writeIfAbsent(content, (channel, bytes) -> {
             while (bytes.hasRemaining())
                 channel.write(bytes);

@@ -194,7 +194,7 @@ final class HintsDispatcher implements AutoCloseable
                          "and such a hint holds back this file and the later ones for that node until it expires (the smallest " +
                          "gc_grace_seconds of its tables, capped by cassandra.maxHintTTL) or the node is upgraded. If this repeats " +
                          "for the same file, nodetool truncatehints {} deletes all the pending hints for that node, and the repair " +
-                         "after the switch to storage_compatibility_mode HCD_1 brings their writes to it.",
+                         "after the switch to storage_compatibility_mode UPGRADING brings their writes to it.",
                          address, unacknowledged, reader.descriptor().fileName(), address.getHostAddress(false));
     }
 
