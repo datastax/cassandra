@@ -140,6 +140,49 @@ public class PartitionUpdateTrieViewTest
         compare(update, Direction.FORWARD, true);
     }
 
+    /// Updates that the factories make without collecting statistics (the b-tree factory gives a partition deletion
+    /// and a single row `EncodingStats.NO_STATS`) can still have deletions, and the view must root a deletion branch
+    /// for them.
+    @Test
+    public void testUpdatesWithoutCollectedStats()
+    {
+        RandomPartitionUpdates g = new RandomPartitionUpdates(metadata, factory, new Random(4), true);
+        DecoratedKey key = g.key(1);
+        ColumnMetadata r1 = metadata.getColumn(ByteBufferUtil.bytes("r1"));
+        ColumnMetadata c1 = metadata.getColumn(ByteBufferUtil.bytes("c1"));
+
+        compare(factory.fullPartitionDelete(metadata, key, 10, NOW), Direction.FORWARD, true);
+
+        Row.Builder rb = BTreeRow.sortedBuilder();
+        rb.newRow(g.clustering(1, 2));
+        rb.addRowDeletion(Row.Deletion.regular(DeletionTime.build(20, NOW)));
+        compare(factory.singleRowUpdate(metadata, key, rb.build()), Direction.FORWARD, true);
+
+        rb = BTreeRow.sortedBuilder();
+        rb.newRow(g.clustering(1, 3));
+        rb.addCell(BufferCell.live(r1, 30, ByteBufferUtil.bytes(1)));
+        rb.addComplexDeletion(c1, DeletionTime.build(28, NOW));
+        compare(factory.singleRowUpdate(metadata, key, rb.build()), Direction.FORWARD, true);
+    }
+
+    /// Random updates that also have cell tombstones and expiring cells and liveness. The view takes these as possible
+    /// deletions, and can root deletion branches and place row markers for them that the conversion does not; leaving
+    /// these out, the two must present the same.
+    @Test
+    public void testRandomUpdatesWithExpiringCellsAndTombstones()
+    {
+        Random rand = new Random(5);
+        for (int i = 0; i < ITERATIONS; ++i)
+        {
+            RandomPartitionUpdates generator = new RandomPartitionUpdates(metadata, factory, rand, true, true);
+            PartitionUpdate update = generator.update();
+            List<Step> expected = filterOutUnproductive(BasicCursorWalks.walk(TriePartitionUpdate.asMergableTrie(update).basicCursor(Direction.FORWARD)), false);
+            List<Step> actual = filterOutUnproductive(BasicCursorWalks.walk(PartitionUpdateTrieView.of(update).basicCursor(Direction.FORWARD)), false);
+            assertEquals(String.format("Mismatch for %s:\nexpected\n%s\nactual\n%s", update, toString(expected), toString(actual)),
+                         expected, actual);
+        }
+    }
+
     private void compare(PartitionUpdate update, Direction direction, boolean checkKinds)
     {
         List<Step> expected = BasicCursorWalks.walk(TriePartitionUpdate.asMergableTrie(update).basicCursor(direction));
@@ -165,7 +208,12 @@ public class PartitionUpdateTrieViewTest
 
     List<Step> filterOutUnproductive(List<Step> data)
     {
-        return data.stream().map(s -> BasicCursorWalks.filterUnproductive(s, data)).filter(Predicates.notNull()).collect(Collectors.toList());
+        return filterOutUnproductive(data, true);
+    }
+
+    List<Step> filterOutUnproductive(List<Step> data, boolean keepBranches)
+    {
+        return data.stream().map(s -> BasicCursorWalks.filterUnproductive(s, data, keepBranches)).filter(Predicates.notNull()).collect(Collectors.toList());
     }
 
     private static TrieTombstoneMarker.Kind kind(TrieTombstoneMarker.Covering covering)

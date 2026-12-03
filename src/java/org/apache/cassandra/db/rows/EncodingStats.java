@@ -99,6 +99,14 @@ public class EncodingStats implements IMeasurableMemory
     }
 
     /**
+     * Get the minimum local deletion time, adjusting the DELETION_TIME_EPOCH back to its NO_EXPIRATION_TIME meaning.
+     */
+    public long getMinLocalDeletionTime()
+    {
+        return minLocalDeletionTime == DELETION_TIME_EPOCH ? LivenessInfo.NO_EXPIRATION_TIME : minLocalDeletionTime;
+    }
+
+    /**
      * Merge this stats with another one.
      * <p>
      * The comments of {@link SerializationHeader#make} applies here too, i.e. the result of

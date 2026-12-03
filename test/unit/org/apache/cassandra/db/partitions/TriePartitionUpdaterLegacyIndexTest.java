@@ -188,7 +188,7 @@ public class TriePartitionUpdaterLegacyIndexTest extends CQLTester
         createIndex("CREATE CUSTOM INDEX ON %s(r1) USING 'StorageAttachedIndex'");
         ColumnFamilyStore cfs = getCurrentColumnFamilyStore();
         TableMetadata metadata = cfs.metadata();
-        RandomPartitionUpdates generator = new RandomPartitionUpdates(metadata, factory, new Random(1), true);
+        RandomPartitionUpdates generator = new RandomPartitionUpdates(metadata, factory, new Random(1), true, true);
 
         for (int round = 0; round < 10; ++round)
         {
