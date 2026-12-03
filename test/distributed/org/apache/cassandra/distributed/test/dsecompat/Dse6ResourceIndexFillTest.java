@@ -228,7 +228,7 @@ public class Dse6ResourceIndexFillTest extends TestBaseImpl
             cluster.get(i).shutdown().get();
         for (IInvokableInstance instance : cluster)
         {
-            instance.config().set("storage_compatibility_mode", mode.isDse6() ? "DSE_6_8" : "HCD_1");
+            instance.config().set("storage_compatibility_mode", mode.isDse6() ? "DSE_6_8" : "UPGRADING");
             instance.startup();
         }
     }
@@ -239,7 +239,7 @@ public class Dse6ResourceIndexFillTest extends TestBaseImpl
                             table + '\'');
     }
 
-    /** The tables of this software's system_auth, with storage_compatibility_mode HCD_1, that DSE does not have. */
+    /** The tables DSE lacks that this software creates in every storage mode. */
     private static List<String> tablesDseLacks()
     {
         List<String> tables = new ArrayList<>();

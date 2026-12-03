@@ -118,7 +118,8 @@ public class StreamDeserializingTaskBulkLoadTest
         assertThat(logged.get(0).getFormattedMessage())
         .contains("Refusing the stream #" + planId + " from ")
         .endsWith("bulk load is refused while the DSE 6 upgrade is in progress (storage_compatibility_mode: " +
-                  "DSE_6_8); finish the upgrade of every node and switch to storage_compatibility_mode HCD_1 first");
+                  "DSE_6_8); finish the upgrade of every node and switch to storage_compatibility_mode UPGRADING " +
+                  "first");
         ByteBuf sent = channel.readOutbound();
         try
         {

@@ -86,7 +86,7 @@ public class Dse6UpgradeGuardsTest
 {
     private static final String REFUSED = "is refused while the DSE 6 upgrade is in progress";
     private static final String DROP_MODE_FIRST = "finish the upgrade of every node and switch to " +
-                                                  "storage_compatibility_mode HCD_1 first";
+                                                  "storage_compatibility_mode UPGRADING first";
     private static final String NONE_REMEDY = "finish upgrading (or remove) the DSE 6 nodes first";
     private static InetAddressAndPort dsePeer;
     private InternodeCompatibilityMode modeBefore;
@@ -137,7 +137,7 @@ public class Dse6UpgradeGuardsTest
 
     private static void none()
     {
-        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.HCD_1);
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.UPGRADING);
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
     }
 
@@ -157,7 +157,7 @@ public class Dse6UpgradeGuardsTest
         assertThatThrownBy(() -> DseUpgradeGuards.refuseWhileUpgrading("decommission"))
         .isInstanceOf(UnsupportedOperationException.class)
         .hasMessage("decommission is refused while the DSE 6 upgrade is in progress (storage_compatibility_mode: " +
-                    "HCD_1, but DSE 6 peers are in the cluster: [" + dsePeer + "]); " + NONE_REMEDY);
+                    "UPGRADING, but DSE 6 peers are in the cluster: [" + dsePeer + "]); " + NONE_REMEDY);
         assertThatThrownBy(() -> DseUpgradeGuards.refuseAtStartupWhileUpgrading("bootstrapping a new node"))
         .isInstanceOf(ConfigurationException.class);
         // the schema freeze is a property of the mode only
@@ -215,7 +215,7 @@ public class Dse6UpgradeGuardsTest
         assertThat(DseCompatRefusals.count(DseUpgradeGuards.BULK_LOAD)).isEqualTo(1);
         MessagingService.instance().versions.set(dsePeer, 1536);
         assertThat(DseUpgradeGuards.refusalWhileUpgrading(DseUpgradeGuards.BULK_LOAD))
-        .isEqualTo("bulk load " + REFUSED + " (storage_compatibility_mode: HCD_1, but DSE 6 peers are in the " +
+        .isEqualTo("bulk load " + REFUSED + " (storage_compatibility_mode: UPGRADING, but DSE 6 peers are in the " +
                    "cluster: [" + dsePeer + "]); " + NONE_REMEDY);
         assertThat(DseCompatRefusals.count(DseUpgradeGuards.BULK_LOAD)).isEqualTo(2);
     }
@@ -238,7 +238,7 @@ public class Dse6UpgradeGuardsTest
             Gossiper.instance.endpointStateMap.put(lostHcd, stateWithNetVersion(MessagingService.VERSION_DS_20));
             markDown(lostHcd);
 
-            String inProgress = REFUSED + " (storage_compatibility_mode: HCD_1, but DSE 6 peers are in the " +
+            String inProgress = REFUSED + " (storage_compatibility_mode: UPGRADING, but DSE 6 peers are in the " +
                                 "cluster: [" + dsePeer + "]); ";
             String remedy = "a node without the mode cannot tell a DSE 6 node that is down from one that is up: " +
                             "run the removal from a node in the DSE 6 compatibility mode";
@@ -465,7 +465,7 @@ public class Dse6UpgradeGuardsTest
         assertThat(DseUpgradeGuards.statusLine())
         .isEqualTo("DSE 6 upgrade in progress (storage_compatibility_mode: DSE_6_8): no peer speaks the pre-4.0 " +
                    "dialect any more and none is on record; once every node runs this software, delete the upgrade " +
-                   "marker, then switch to storage_compatibility_mode HCD_1; requests refused so far: 0");
+                   "marker, then switch to storage_compatibility_mode UPGRADING; requests refused so far: 0");
 
         MessagingService.instance().versions.set(dsePeer, MessagingService.VERSION_3014);
         DseCompatRefusals.refused("repair");
@@ -1044,7 +1044,7 @@ public class Dse6UpgradeGuardsTest
         Files.write(DsePeersRecord.path(), "127.0.0.99:not-a-port\n".getBytes(StandardCharsets.UTF_8));
         DsePeersRecord.loadAtStartup();
         assertThat(DseUpgradeGuards.knownDsePeers()).isEmpty();
-        // it keeps a start outside the mode refused: the status line does not suggest the switch to HCD_1
+        // it keeps a start outside the mode refused: the status line does not suggest the switch to UPGRADING
         assertThat(DseUpgradeGuards.statusLine())
         .isEqualTo("DSE 6 upgrade in progress (storage_compatibility_mode: DSE_6_8): no peer speaks the pre-4.0 " +
                    "dialect any more; the record of DSE 6 peers " + DsePeersRecord.path() + " has entries that are " +

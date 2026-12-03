@@ -74,7 +74,7 @@ public class Dse6GuardsTest extends TestBaseImpl
     private static final String REFUSED = "is refused while the DSE 6 upgrade is in progress " +
                                           "(storage_compatibility_mode: DSE_6_8)";
     private static final String SCHEMA_FROZEN = "schema changes are frozen during the DSE 6 upgrade; run them after " +
-                                                "the switch to storage_compatibility_mode HCD_1";
+                                                "the switch to storage_compatibility_mode UPGRADING";
     /** A DSE node that exists only in the gossip state injected on node 1. */
     static final String DSE_NODE = "127.0.10.99:7012";
     /** A subnet of its own: in-JVM clusters of other suites on 127.0.0.x must not reach these nodes. */

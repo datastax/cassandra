@@ -251,7 +251,9 @@ public class Dse6LostDseNodeTest extends TestBaseImpl
         try (Cluster cluster = init(Cluster.build(1).withSubnet(SUBNET)
                                            .withTokenSupplier(evenlyDistributedTokens(4, 1))
                                            .withNodeIdTopology(singleDcNetworkTopology(4, "dc0", "rack0"))
-                                           .withConfig(c -> c.with(Feature.NETWORK, Feature.GOSSIP)).start()))
+                                           .withConfig(c -> c.with(Feature.NETWORK, Feature.GOSSIP)
+                                                             .set("storage_compatibility_mode", "UPGRADING"))
+                                           .start()))
         {
             IInvokableInstance node = cluster.get(1);
             String hostId = UUID.randomUUID().toString();
@@ -261,9 +263,9 @@ public class Dse6LostDseNodeTest extends TestBaseImpl
             // still refused
             assertRefused(node.nodetoolResult("move", "1"),
                           "move is refused while the DSE 6 upgrade is in progress (storage_compatibility_mode: " +
-                          "HCD_1, but DSE 6 peers are in the cluster: [/" + LOST_DSE_NODE + "])");
+                          "UPGRADING, but DSE 6 peers are in the cluster: [/" + LOST_DSE_NODE + "])");
             String removalRefused = " is refused while the DSE 6 upgrade is in progress " +
-                                    "(storage_compatibility_mode: HCD_1, but DSE 6 peers are in the cluster: [/" +
+                                    "(storage_compatibility_mode: UPGRADING, but DSE 6 peers are in the cluster: [/" +
                                     LOST_DSE_NODE + "]); a node without the mode cannot tell a DSE 6 node that is " +
                                     "down from one that is up: run the removal from a node in " +
                                     "the DSE 6 compatibility mode";

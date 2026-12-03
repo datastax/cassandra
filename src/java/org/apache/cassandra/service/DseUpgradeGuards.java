@@ -100,15 +100,15 @@ public final class DseUpgradeGuards
 
     /** The error text of a refused schema change: refused, not only warned about. */
     public static final String SCHEMA_FROZEN = "schema changes are frozen during the DSE 6 upgrade; run them after " +
-                                               "the switch to storage_compatibility_mode HCD_1";
+                                               "the switch to storage_compatibility_mode UPGRADING";
 
     /** The error text of a repair message to or from a peer speaking the pre-4.0 dialect. */
     public static final String REPAIR_WITH_DSE_PEER = "repair is refused during the DSE 6 upgrade: repair messages cannot be exchanged " +
                                                       "with a peer speaking the pre-4.0 dialect (DSE 6); run repair " +
-                                                      "after the switch to storage_compatibility_mode HCD_1";
+                                                      "after the switch to storage_compatibility_mode UPGRADING";
 
     private static final String DSE6_REMEDY = "finish the upgrade of every node and switch to " +
-                                              "storage_compatibility_mode HCD_1 first";
+                                              "storage_compatibility_mode UPGRADING first";
     private static final String NONE_REMEDY = "finish upgrading (or remove) the DSE 6 nodes first";
     /** The remedy of a refused replacement in {@code DSE_6} mode: the removal, which needs no node to change its mode first. */
     private static final String REPLACE_REMEDY = "a replacement cannot start in the DSE 6 compatibility mode; remove " +
@@ -551,7 +551,8 @@ public final class DseUpgradeGuards
                              .append(DatabaseDescriptor.getStorageCompatibilityMode()).append("): ");
         if (peers.isEmpty() && unparsed.isEmpty())
             line.append("no peer speaks the pre-4.0 dialect any more and none is on record; once every node runs " +
-                        "this software, delete the upgrade marker, then switch to storage_compatibility_mode HCD_1");
+                        "this software, delete the upgrade marker, then switch to storage_compatibility_mode " +
+                        "UPGRADING");
         else if (peers.isEmpty())
             line.append("no peer speaks the pre-4.0 dialect any more");
         else
