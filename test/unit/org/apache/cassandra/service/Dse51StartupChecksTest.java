@@ -121,12 +121,13 @@ public class Dse51StartupChecksTest
             Files.write(dir.resolve(name), new byte[0]);
     }
 
-    /** Sets {@code mode} and the storage mode that derives it ({@code HCD_1} for {@code NONE}). */
+    /** Sets {@code mode} and the storage mode that derives it ({@code UPGRADING} for {@code NONE}). */
     private static void mode(InternodeCompatibilityMode mode)
     {
-        DatabaseDescriptor.setStorageCompatibilityMode(mode.isDse6() ? StorageCompatibilityMode.DSE_6_8
-                                                                     : mode.isDse51() ? StorageCompatibilityMode.DSE_5_1
-                                                                                      : StorageCompatibilityMode.HCD_1);
+        DatabaseDescriptor.setStorageCompatibilityMode(mode.isDse6()
+                                                       ? StorageCompatibilityMode.DSE_6_8
+                                                       : mode.isDse51() ? StorageCompatibilityMode.DSE_5_1
+                                                                        : StorageCompatibilityMode.UPGRADING);
         DatabaseDescriptor.setInternodeCompatibilityMode(mode);
     }
 
@@ -191,7 +192,7 @@ public class Dse51StartupChecksTest
         assertThat(content).startsWith("DSE 5.1 in-place upgrade in progress on this node since ")
                            .endsWith("). Delete this file, with the other files of the DSE 5.1 upgrade in this " +
                                      "directory, only after every node of the cluster runs this software, before " +
-                                     "restarting with storage_compatibility_mode: HCD_1 (or a later mode).\n");
+                                     "restarting with storage_compatibility_mode: UPGRADING.\n");
         // the marker of the upgrade from DSE 6 is not written
         assertThat(DseUpgradeMarker.exists()).isFalse();
 
@@ -297,9 +298,9 @@ public class Dse51StartupChecksTest
         Path marker = DseUpgradeMarker.path(InternodeCompatibilityMode.DSE_5_1);
         assertThatThrownBy(() -> StartupChecks.checkDsePeersWithoutFlag.execute(OPTIONS))
         .isInstanceOf(StartupException.class)
-        .hasMessage("storage_compatibility_mode is HCD_1 but the DSE 5.1 upgrade marker " + marker + " is present: " +
-                    "DSE 5.1 peers may still be in the cluster. Set storage_compatibility_mode: DSE_5_1, or once " +
-                    "every node runs this software, delete the marker, or start with " +
+        .hasMessage("storage_compatibility_mode is UPGRADING but the DSE 5.1 upgrade marker " + marker + " is " +
+                    "present: DSE 5.1 peers may still be in the cluster. Set storage_compatibility_mode: DSE_5_1, or " +
+                    "once every node runs this software, delete the marker, or start with " +
                     "-Dcassandra.storage_compatibility_mode.ignore_dse_peers=true")
         .satisfies(e -> assertThat(((StartupException) e).returnCode).isEqualTo(StartupException.ERR_WRONG_CONFIG));
 
@@ -324,7 +325,7 @@ public class Dse51StartupChecksTest
         mode(InternodeCompatibilityMode.NONE);
         assertThatThrownBy(() -> StartupChecks.checkDsePeersWithoutFlag.execute(OPTIONS))
         .isInstanceOf(StartupException.class)
-        .hasMessage("storage_compatibility_mode is HCD_1 but the record of DSE 5.1 peers " + record +
+        .hasMessage("storage_compatibility_mode is UPGRADING but the record of DSE 5.1 peers " + record +
                     " listing [10.0.0.2:7000, 10.0.0.3:not-a-port] is present: DSE 5.1 peers may still be in the " +
                     "cluster. Set storage_compatibility_mode: DSE_5_1, or delete it by hand once every listed " +
                     "peer runs this software or has left the cluster; the entries [10.0.0.3:not-a-port] are not " +
@@ -336,7 +337,7 @@ public class Dse51StartupChecksTest
         Files.createDirectories(record);
         assertThatThrownBy(() -> StartupChecks.checkDsePeersWithoutFlag.execute(OPTIONS))
         .isInstanceOf(StartupException.class)
-        .hasMessageStartingWith("storage_compatibility_mode is HCD_1 but the record of DSE 5.1 peers " + record +
+        .hasMessageStartingWith("storage_compatibility_mode is UPGRADING but the record of DSE 5.1 peers " + record +
                                 " cannot be read (")
         .hasMessageContaining("): DSE 5.1 peers may still be in the cluster. Set storage_compatibility_mode: " +
                               "DSE_5_1, or make the record readable, or start with ");
@@ -424,7 +425,7 @@ public class Dse51StartupChecksTest
         mode(InternodeCompatibilityMode.NONE);
         assertThatThrownBy(() -> StartupChecks.checkDsePeersWithoutFlag.execute(OPTIONS))
         .isInstanceOf(StartupException.class)
-        .hasMessage("storage_compatibility_mode is HCD_1 but the DSE 6 upgrade marker " + DseUpgradeMarker.path() +
+        .hasMessage("storage_compatibility_mode is UPGRADING but the DSE 6 upgrade marker " + DseUpgradeMarker.path() +
                     " is present: DSE 6 peers may still be in the cluster. Set storage_compatibility_mode: DSE_6_8 " +
                     "or DSE_6_9, or once every node runs this software, delete the marker, or start with " +
                     "-Dcassandra.storage_compatibility_mode.ignore_dse_peers=true");

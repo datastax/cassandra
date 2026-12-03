@@ -2395,8 +2395,9 @@ storage_compatibility_mode: HCD_1
 # statistics of the mode (they write big oa sstables); clients that set
 # -Dcassandra.client.storage_compatibility_mode=DSE_5_1 get the big format selected instead of
 # refused.
-# Set storage_compatibility_mode to HCD_1 (or a later mode) with a rolling restart once every node
-# runs this software, deleting the files of the upgrade on each node while it is stopped.
+# Set storage_compatibility_mode to UPGRADING with a rolling restart once every node
+# runs this software, deleting the files of the upgrade on each node while it is stopped, then to NONE
+# with another rolling restart.
 
 # Changes defaults considered production safest for HCD users
 # hcd_guardrail_defaults: false
