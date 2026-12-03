@@ -1029,7 +1029,7 @@ final class Dse51RollbackInspection
             findings.add(info("DSE51_SYSTEM_COLUMNS_COPIES",
                               "copies of records of DSE 5.1's columns HCD 2.0 could not read, kept by the rollback " +
                               "(never loaded; deleted with the DSE 5.1 upgrade marker at the switch to " +
-                              "storage_compatibility_mode HCD_1): " +
+                              "storage_compatibility_mode UPGRADING): " +
                               list(copies)));
     }
 }

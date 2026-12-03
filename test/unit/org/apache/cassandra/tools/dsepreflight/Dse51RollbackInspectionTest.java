@@ -681,7 +681,10 @@ public class Dse51RollbackInspectionTest
         assertThat(run.report.kept).contains(copy.toString(),
                                              node.metadata.resolve(DseUpgradeMarker.DSE_51_FILE_NAME).toString(),
                                              node.metadata.resolve(DsePeersRecord.DSE_51_FILE_NAME).toString());
-        assertThat(run.finding("DSE51_SYSTEM_COLUMNS_COPIES").message).endsWith(": " + copy);
+        assertThat(run.finding("DSE51_SYSTEM_COLUMNS_COPIES").message)
+        .isEqualTo("copies of records of DSE 5.1's columns HCD 2.0 could not read, kept by the rollback (never " +
+                   "loaded; deleted with the DSE 5.1 upgrade marker at the switch to storage_compatibility_mode " +
+                   "UPGRADING): " + copy);
         assertThat(run.finding("ROLLBACK_REMOVES").message).contains(recordPath.toString(), temporary.toString());
 
         // the temporary file alone is removed too, and refuses nothing
