@@ -314,8 +314,8 @@ public class CassandraAuthorizer implements IAuthorizer
             throw new InvalidRequestException(String.format("%s cannot be granted with storage_compatibility_mode " +
                                                             "DSE_6_8 or DSE_6_9: DataStax Enterprise, which reads " +
                                                             "the same %s.%s, does not have %s. Grant %s once the " +
-                                                            "upgrade is complete (storage_compatibility_mode HCD_1, " +
-                                                            "or a later mode, on every node)",
+                                                            "upgrade is complete (storage_compatibility_mode " +
+                                                            "UPGRADING, or a later mode, on every node)",
                                                             joined(unknownToDse), SchemaConstants.AUTH_KEYSPACE_NAME, AuthKeyspace.ROLE_PERMISSIONS,
                                                             unknownToDse.size() == 1 ? "it" : "them", unknownToDse.size() == 1 ? "it" : "them"));
 
@@ -340,7 +340,7 @@ public class CassandraAuthorizer implements IAuthorizer
             String message = String.format("%s not granted to role '%s' on %s: with storage_compatibility_mode " +
                                            "DSE_6_8 or DSE_6_9 only the permissions DataStax Enterprise also has are " +
                                            "written. Grant %s once the upgrade is complete " +
-                                           "(storage_compatibility_mode HCD_1, or a later mode, on every node)",
+                                           "(storage_compatibility_mode UPGRADING, or a later mode, on every node)",
                                            joined(notGranted), grantee.getRoleName(), resource.getName(), notGranted.size() == 1 ? "it" : "them");
             logger.info(message);
             ClientWarn.instance.warn(message);
