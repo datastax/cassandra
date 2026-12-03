@@ -563,11 +563,15 @@ public class InMemoryRangeTrie<S extends RangeState<S>> extends InMemoryBaseTrie
             {
                 if (!isNull(ascentPathContentId) && !trie.shouldPreserveWithoutChildren(ascentPathContentId))
                 {
+                    if (droppedContentCallback != null)
+                        droppedContentCallback.accept(trie.getContent(ascentPathContentId));
                     trie.releaseContent(ascentPathContentId);
                     return super.applyContent(forcedCopy);
                 }
                 if (!isNull(descentPathContentId) && !trie.shouldPreserveWithoutChildren(descentPathContentId))
                 {
+                    if (droppedContentCallback != null)
+                        droppedContentCallback.accept(trie.getContent(descentPathContentId));
                     trie.releaseContent(descentPathContentId);
                     descentPathContentId = NONE;
                 }

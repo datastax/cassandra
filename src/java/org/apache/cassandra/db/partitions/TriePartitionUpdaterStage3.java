@@ -211,7 +211,10 @@ implements InMemoryBaseTrie.UpsertTransformer<Object, Object>
 
         // This is called to apply an existing tombstone to incoming data, before applyRow is called on the result.
         // No size tracking is needed, because the result of this then gets applied to the trie with applyRow.
-        assert content instanceof RowData; // must be non-null, and can't be partition root
+        // The partition marker is not deleted by the partition deletion.
+        if (content == TrieBackedPartitionStage3.PARTITION_MARKER)
+            return content;
+        assert content instanceof RowData; // must be non-null
         return ((RowData) content).delete(deletion);
     }
 
