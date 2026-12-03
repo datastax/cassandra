@@ -178,7 +178,7 @@ public class Dse51ModeSmokeTest extends TestBaseImpl
             String alter = withKeyspace("ALTER TABLE %s.g ADD w int");
             assertThatThrownBy(() -> cluster.coordinator(1).execute(alter, ConsistencyLevel.ALL))
             .hasMessageContaining("schema changes are frozen during the DSE 5.1 upgrade; run them after the switch " +
-                                  "to storage_compatibility_mode HCD_1");
+                                  "to storage_compatibility_mode UPGRADING");
             try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true))
             {
                 cluster.coordinator(1).execute(withKeyspace("ALTER TABLE %s.g ADD w int"), ConsistencyLevel.ALL);

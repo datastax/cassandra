@@ -348,8 +348,8 @@ public class Dse51PeersTest
     }
 
     /**
-     * With no DSE 5.1 peer known at startup, the WARN that the switch to HCD_1 can be made names DSE 5.1, the files of
-     * the upgrade to delete before it and the storage mode to start with, as the procedure names them.
+     * With no DSE 5.1 peer known at startup, the WARN that the switch to UPGRADING can be made names DSE 5.1, the files
+     * of the upgrade to delete before it and the storage mode to start with, as the procedure names them.
      */
     @Test
     public void noDse51PeerKnownAtStartupIsWarned()
@@ -357,7 +357,7 @@ public class Dse51PeersTest
         assertThat(DsePeers.knownAtStartup()).isEmpty();
         DsePeers.warnIfNoneKnownAtStartup();
         assertThat(messages(Level.WARN))
-        .containsExactly("No DSE peers found, the switch to storage_compatibility_mode HCD_1 can be made " +
+        .containsExactly("No DSE peers found, the switch to storage_compatibility_mode UPGRADING can be made " +
                          "(storage_compatibility_mode DSE_5_1: no peer " +
                          "speaks the pre-4.0 dialect, and none is known or on record as a DSE 5.1 node): once every " +
                          "node runs this software, stop the node, delete the DSE 5.1 upgrade marker " +
@@ -365,7 +365,7 @@ public class Dse51PeersTest
                          DsePeersRecord.path(InternodeCompatibilityMode.DSE_5_1) + " and the record of DSE 5.1's " +
                          "columns of system.local and system.peers " + Dse51SystemTables.recordPath() + ", each " +
                          "record with its .tmp file, that of DSE 5.1's columns with its .unreadable-<time> copies " +
-                         "too, and start it with storage_compatibility_mode HCD_1 (or a later mode)");
+                         "too, and start it with storage_compatibility_mode UPGRADING");
         appender.list.clear();
         MessagingService.instance().versions.set(node1, MessagingService.VERSION_3014);
         DsePeers.warnIfNoneKnownAtStartup();

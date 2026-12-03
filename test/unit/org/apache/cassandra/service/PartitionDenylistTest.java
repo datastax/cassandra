@@ -192,7 +192,7 @@ public class PartitionDenylistTest
                              "is missing in the DSE 5.1 compatibility mode (DSE 5.1 does not have it): the " +
                              "replicated system keyspaces keep DSE 5.1's definitions during the upgrade, and this " +
                              "software creates its own tables in them at the first start with " +
-                             "storage_compatibility_mode HCD_1 (or a later mode)";
+                             "storage_compatibility_mode UPGRADING (or a later mode)";
         assertThat(PartitionDenylist.unavailable(InternodeCompatibilityMode.DSE_5_1)).isEqualTo(unavailable);
         InternodeCompatibilityMode modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
         long refusedBefore = DseCompatRefusals.count(PartitionDenylist.REFUSED_IN_DSE6);

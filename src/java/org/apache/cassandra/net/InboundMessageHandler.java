@@ -238,7 +238,7 @@ public class InboundMessageHandler extends AbstractMessageHandler
             NoSpamLogger.log(logger, NoSpamLogger.Level.WARN, 1, TimeUnit.MINUTES,
                              "{} answering with a failure the repair message {} (id {}) of the DSE 5.1 node {}: " +
                              "repair is refused during the DSE 5.1 upgrade, run it once " +
-                             "storage_compatibility_mode is HCD_1 (or a later mode) on every node", id(),
+                             "storage_compatibility_mode is UPGRADING (or a later mode) on every node", id(),
                              repair.typeName(), repair.id, peer);
         }
         else
@@ -246,7 +246,7 @@ public class InboundMessageHandler extends AbstractMessageHandler
             NoSpamLogger.log(logger, NoSpamLogger.Level.WARN, 1, TimeUnit.MINUTES,
                              "{} skipping the repair message {} (id {}) of the DSE 5.1 node {}, which expects no " +
                              "answer: repair is refused during the DSE 5.1 upgrade, run it once " +
-                             "storage_compatibility_mode is HCD_1 (or a later mode) on every node", id(),
+                             "storage_compatibility_mode is UPGRADING (or a later mode) on every node", id(),
                              repair.typeName(), repair.id, peer);
         }
     }

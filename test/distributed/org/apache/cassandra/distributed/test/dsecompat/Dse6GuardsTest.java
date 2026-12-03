@@ -263,7 +263,7 @@ public class Dse6GuardsTest extends TestBaseImpl
     {
         String refused = "is refused while the DSE 5.1 upgrade is in progress (storage_compatibility_mode: DSE_5_1)";
         String frozen = "schema changes are frozen during the DSE 5.1 upgrade; run them after the switch to " +
-                        "storage_compatibility_mode HCD_1";
+                        "storage_compatibility_mode UPGRADING";
         Cluster.Builder builder = Cluster.build(2).withSubnet(SUBNET).withDynamicPortAllocation(true)
                                          .withConfig(c -> {
                                              dseStorage(c);

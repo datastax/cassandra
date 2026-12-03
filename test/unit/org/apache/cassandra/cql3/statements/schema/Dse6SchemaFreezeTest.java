@@ -229,7 +229,7 @@ public class Dse6SchemaFreezeTest extends CQLTester
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_5_1);
         String frozen = DseUpgradeGuards.schemaFrozen("DSE 5.1");
         assertThat(frozen).isEqualTo("schema changes are frozen during the DSE 5.1 upgrade; run them after the " +
-                                     "switch to storage_compatibility_mode HCD_1");
+                                     "switch to storage_compatibility_mode UPGRADING");
         String[] statements = { "CREATE KEYSPACE dse51_frozen WITH replication = " +
                                 "{'class': 'SimpleStrategy', 'replication_factor': 1}",
                                 "CREATE TABLE " + KEYSPACE + ".dse51_frozen (k int PRIMARY KEY)",

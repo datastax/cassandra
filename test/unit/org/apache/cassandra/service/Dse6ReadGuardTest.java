@@ -234,7 +234,7 @@ public class Dse6ReadGuardTest extends CQLTester
 
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_5_1);
         String suffix = " is not available while the upgrade from DSE 5.1 is in progress; run the query once " +
-                        "storage_compatibility_mode is HCD_1 (or a later mode) on every node";
+                        "storage_compatibility_mode is UPGRADING (or a later mode) on every node";
         InvalidRequestException refused = assertThrows(InvalidRequestException.class,
                                                        () -> DseReadGuard.checkReadCommand(notIn));
         assertEquals("DSE 5.1 compatibility mode: the " + Operator.NOT_IN + " operator" + suffix, refused.getMessage());
