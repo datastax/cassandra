@@ -342,7 +342,7 @@ public class DseBatchlogReplayTest extends CQLTester
             List<String> listed = undecodableWarnings(appender.list);
             assertEquals(listed.toString(), 1, listed.size());
             assertTrue(listed.get(0), listed.get(0).startsWith("1 batches of system.batches cannot be decoded and are kept in the batchlog, " +
-                                                               "not replayed: " + kept + " (version " + DseFixtures.UNKNOWN_DSE_VERSION + "). "));
+                                                               "not replayed: " + kept + ". "));
         });
     }
 
@@ -389,10 +389,10 @@ public class DseBatchlogReplayTest extends CQLTester
      * this software (decoded with this software's own layout, as the replay decoded DSE's batches before this change), a
      * corrupt blob (a length out of range), a blob cut short, a blob cut right after its table id tagged with the pre-4.0
      * version 11, and a second corrupt blob. The
-     * good batch is replayed, removed and counted; the other six are logged once each at ERROR (the stack trace of a
-     * decoding failure once per exception class), kept in the batchlog, not counted, listed by a WARN once its interval
-     * has passed, met again at the next start of the node, and forgotten, at the next WARN, once an operator deletes them.
-     * Once none is kept, the stack trace of a decoding failure is logged again.
+     * good batch is replayed, removed and counted; the other six are logged once each at ERROR (with the stack trace
+     * of the decoding failure, if any), kept in the batchlog, not counted, listed by a WARN once its interval has
+     * passed, met again at the next start of the node, and forgotten, at the next WARN, once an operator deletes them.
+     * Once none is kept, a new one is logged at ERROR.
      */
     private void undecodableBatchesAreKeptAndBlockNothing(StorageCompatibilityMode mode) throws Throwable
     {
@@ -441,7 +441,7 @@ public class DseBatchlogReplayTest extends CQLTester
                          "(DELETE FROM system.batches WHERE id = " + unknownVersion + ") and repair the tables it writes to" +
                          repairWhen(),
                          errors.get(0).getFormattedMessage());
-            // no stack trace for an unknown version, the decoding failure for the others, once per exception class
+            // no stack trace for an unknown version, the decoding failure for the others
             assertNull(errors.get(0).getThrowableProxy());
             assertError(errors.get(1), wrongVersion, MessagingService.current_version, "java.lang.IllegalStateException: Unknown synthetic column . ",
                         tableT, true);
@@ -450,10 +450,10 @@ public class DseBatchlogReplayTest extends CQLTester
                         tableT, true);
             assertError(errors.get(3), cut, storedVersion(DseVersion.DSE_6_8_65), "java.io.EOFException. ", tableT, true);
             // a pre-4.0 version is none of this software's, whose batches are dropped on an IOException: the batch is kept
-            assertError(errors.get(4), cutPre40, MessagingService.VERSION_3014, "java.io.EOFException. ", tableT, false);
+            assertError(errors.get(4), cutPre40, MessagingService.VERSION_3014, "java.io.EOFException. ", tableT, true);
             assertError(errors.get(5), corruptAgain, storedVersion(DseVersion.DSE_6_8_65),
                         "org.apache.cassandra.utils.vint.VIntCoding$VIntOutOfRangeException: 34224994295 is out of range for a 32-bit integer. ",
-                        tableT, false);
+                        tableT, true);
             // the WARN listing them waits for its interval
             assertEquals(Collections.emptyList(), undecodableWarnings(appender.list));
 
@@ -470,8 +470,8 @@ public class DseBatchlogReplayTest extends CQLTester
                                                                    "not replayed: "));
             assertTrue(warnings.get(0), warnings.get(0).endsWith(". See the errors logged when they were first met"));
             for (TimeUUID id : kept)
-                assertTrue(warnings.get(0), warnings.get(0).contains(id + " (version "));
-            assertTrue(warnings.get(0), warnings.get(0).contains(unknownVersion + " (version " + DseFixtures.UNKNOWN_DSE_VERSION + ')'));
+                assertTrue(warnings.get(0), warnings.get(0).contains(id.toString()));
+            assertFalse(warnings.get(0), warnings.get(0).contains("version"));
             // and not again before the next interval
             appender.list.clear();
             BatchlogManager.instance.forceBatchlogReplay();
@@ -515,7 +515,7 @@ public class DseBatchlogReplayTest extends CQLTester
         // a batch deleted by the operator is forgotten, not counted as replayed
         assertReplayMeters(replaysBefore, hintedReplaysBefore, 1);
 
-        // no batch is kept any more: the next one of an exception class already met logs its stack trace again
+        // no batch is kept any more: the next one is logged at ERROR
         TimeUUID corruptLater = batchId(7);
         storeBatch(corruptLater, storedVersion(DseVersion.DSE_6_8_65), Collections.singletonList(corruptMutation()));
         withLogAppender(BatchlogManager.class, appender -> {
@@ -565,21 +565,26 @@ public class DseBatchlogReplayTest extends CQLTester
                 assertEquals(3, BatchlogManager.instance.getTotalBatchesReplayed() - replayedBefore);
                 List<String> errors = messages(appender.list, Level.ERROR);
                 assertEquals(errors.toString(), 2, errors.size());
+                // the kept batches in the order they were met, that of the scan
+                List<TimeUUID> met = errors.stream()
+                                           .map(e -> kept.stream().filter(id -> e.startsWith("Batch " + id + ' '))
+                                                         .findFirst().get())
+                                           .collect(Collectors.toList());
                 for (TimeUUID id : new TimeUUID[]{ noVersion, emptyVersion })
                     assertTrue(errors.toString(), errors.stream().anyMatch(e -> e.startsWith("Batch " + id + " of system.batches, stored without a " +
                                                                                              "messaging version, cannot be decoded: its mutations " +
                                                                                              "cannot be decoded without it. ")));
                 assertEquals(Collections.emptyList(), messages(appender.list, Level.WARN));
 
-                // the WARN lists the row without a version as such
+                // the WARN lists the rows without a version by their ids, in the order they were met
                 BatchlogManager.instance.expireUndecodableBatchesWarnInterval();
                 BatchlogManager.instance.forceBatchlogReplay();
                 List<String> warnings = undecodableWarnings(appender.list);
                 assertEquals(warnings.toString(), 1, warnings.size());
-                assertTrue(warnings.get(0), warnings.get(0).startsWith("2 batches of system.batches cannot be decoded and are kept in the " +
-                                                                       "batchlog, not replayed: "));
-                for (TimeUUID id : kept)
-                    assertTrue(warnings.get(0), warnings.get(0).contains(id + " (no version)"));
+                assertEquals("2 batches of system.batches cannot be decoded and are kept in the batchlog, " +
+                             "not replayed: " + met.get(0) + ", " + met.get(1) + ". See the errors logged when " +
+                             "they were first met",
+                             warnings.get(0));
             });
         }
         finally
@@ -628,7 +633,8 @@ public class DseBatchlogReplayTest extends CQLTester
 
     /**
      * The WARN lists at most ten batches, then how many more there are; the first ten kept batches are logged at ERROR each,
-     * then one more ERROR says that the others are logged at DEBUG only.
+     * then one more ERROR says that the others are logged at DEBUG only. Once the batches an operator deleted are
+     * forgotten and fewer than ten are kept, a new one is logged at ERROR.
      */
     @Test
     public void warningListsTenBatches() throws Throwable
@@ -653,16 +659,43 @@ public class DseBatchlogReplayTest extends CQLTester
                 assertEquals(errors.toString(), 10, logged.size());
                 for (String batch : logged)
                     assertTrue(batch, ids.stream().anyMatch(id -> batch.equals("Batch " + id)));
-                assertEquals("More batches of system.batches cannot be decoded than the 10 logged above: they are kept in the " +
-                             "batchlog and not replayed as well, each logged at DEBUG only; the periodic warning counts and lists them",
-                             errors.get(10));
+                String notice = "More batches of system.batches cannot be decoded than the 10 logged above: they " +
+                                "are kept in the batchlog and not replayed as well, each logged at DEBUG only; the " +
+                                "periodic warning counts and lists them";
+                assertEquals(notice, errors.get(10));
                 BatchlogManager.instance.expireUndecodableBatchesWarnInterval();
                 BatchlogManager.instance.forceBatchlogReplay();
                 List<String> warnings = undecodableWarnings(appender.list);
                 assertEquals(warnings.toString(), 1, warnings.size());
                 assertTrue(warnings.get(0), warnings.get(0).startsWith("11 batches of system.batches cannot be decoded"));
                 assertTrue(warnings.get(0), warnings.get(0).contains(" and 1 more. "));
-                assertEquals(warnings.get(0), 10, warnings.get(0).split(" \\(version " + DseFixtures.UNKNOWN_DSE_VERSION + "\\)").length - 1);
+                String warning = warnings.get(0);
+                assertEquals(warning, 10, ids.stream().filter(id -> warning.contains(id.toString())).count());
+                assertFalse(warning, warning.contains("version"));
+
+                // two deleted, forgotten at the next WARN: nine are kept; of two new ones the first is logged at ERROR,
+                // the second passes the cap again, after the notice
+                execute("DELETE FROM system.batches WHERE id = ?", ids.get(0));
+                execute("DELETE FROM system.batches WHERE id = ?", ids.get(1));
+                BatchlogManager.instance.expireUndecodableBatchesWarnInterval();
+                BatchlogManager.instance.forceBatchlogReplay();
+                Set<TimeUUID> keptNow = BatchlogManager.instance.undecodableBatchIds();
+                assertEquals(keptNow.toString(), 9, keptNow.size());
+                assertFalse(keptNow.contains(ids.get(0)));
+                assertFalse(keptNow.contains(ids.get(1)));
+                List<TimeUUID> added = Arrays.asList(batchId(11), batchId(12));
+                ids.addAll(added);
+                for (TimeUUID id : added)
+                    storeBatch(id, DseFixtures.UNKNOWN_DSE_VERSION,
+                               Collections.singletonList(ByteBuffer.wrap(new byte[]{ 1 })));
+                appender.list.clear();
+                BatchlogManager.instance.resetLastReplayedUuid();
+                BatchlogManager.instance.forceBatchlogReplay();
+                List<String> later = messages(appender.list, Level.ERROR);
+                assertEquals(later.toString(), 2, later.size());
+                String first = later.get(0);
+                assertTrue(first, added.stream().anyMatch(id -> first.startsWith("Batch " + id + " of ")));
+                assertEquals(notice, later.get(1));
             });
         }
         finally
