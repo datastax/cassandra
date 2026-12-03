@@ -31,7 +31,11 @@ adapted to that fill.
 the log and refusal texts say "the DSE 6 compatibility mode" and "the first start with storage_compatibility_mode HCD_1
 (or a later mode)", the CIDR and mutual TLS refusals say `DSE_6_8` and `DSE_6_9` stay before 5.0 like `HCD_1`, the INFO
 line of the kept definitions starts with "storage_compatibility_mode <mode>:", and the in-JVM test restarts the node
-with `storage_compatibility_mode: HCD_1`; no change in behaviour.
+with `storage_compatibility_mode: HCD_1`; no change in behaviour. After the end of the upgrade moved to `UPGRADING`: one
+more commit: `DseSystemKeyspaces.deferred` and its javadoc, and the INFO of `StorageService.setUpSystemKeyspace`, say
+the additions are made "at the first start with storage_compatibility_mode UPGRADING (or a later mode), among them: …"
+(the CIDR and identity tables are created only outside the 4.x storage modes, so at that start too); five unit tests
+follow and in-JVM `Dse6SystemKeyspacesTest` ends in `UPGRADING`. No logic change.
 
 **Tier:** 1 — changes the schema exchange verbs (pull answers and push handling) and how the replicated system
 keyspaces' schema is set up at startup, the persistent schema state that a rollback to DSE must find unchanged.
@@ -153,9 +157,13 @@ a node without the mode refuses the removals, and `MessagingService` is no longe
 
 **Rebuilt:** after the P06 review: two test commits added for P06's fill. After the P09 review: the refusals and the
 status line name the storage mode ("is refused while the DSE 6 upgrade is in progress (storage_compatibility_mode:
-<mode>...)"), the properties are `cassandra.storage_compatibility_mode.allow_ddl` and `.ignore_dse_peers`, the
-remedies say "switch to storage_compatibility_mode HCD_1", and the in-JVM tests start their nodes
-with `storage_compatibility_mode: DSE_6_8` and no SAI version property; no change in behaviour.
+<mode>...)"), the properties are `cassandra.storage_compatibility_mode.allow_ddl` and `.ignore_dse_peers`, the remedies
+say "switch to storage_compatibility_mode HCD_1", and the in-JVM tests start their nodes with
+`storage_compatibility_mode: DSE_6_8` and no SAI version property; no change in behaviour. After the end of the upgrade
+moved to `UPGRADING`: one more commit: the remedy of the guards, the frozen schema, the repair refusal and the 10-minute
+status WARN of `DseUpgradeGuards` say "switch to storage_compatibility_mode UPGRADING"; `Dse6UpgradeGuardsTest`,
+`StreamDeserializingTaskBulkLoadTest`, in-JVM `Dse6GuardsTest`, `Dse6LostDseNodeTest` (the node without the mode in
+`UPGRADING`) and `Dse6ResourceIndexFillTest` (its restart outside the mode in `UPGRADING`) follow. No logic change.
 
 **Tier:** 1 — adds checks to existing lifecycle and topology entry points that run on every cluster: startup join,
 shadow rounds, removenode, assassinate, repair, sstable rewrites, import and the start of an incoming bulk load

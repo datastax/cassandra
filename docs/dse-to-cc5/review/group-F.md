@@ -26,7 +26,10 @@ followed the approval on the same branch: `GRANT ALL` and a creator's permission
 fill loses three guards. This brief describes the patch with all of them.
 
 **Rebuilt:** after the P09 review: the texts and javadocs name the storage mode (`storage_compatibility_mode` `DSE_6_8`
-or `DSE_6_9`), and the tests set `cassandra.storage_compatibility_mode.allow_ddl`; no change in behaviour.
+or `DSE_6_9`), and the tests set `cassandra.storage_compatibility_mode.allow_ddl`; no change in behaviour. After the end
+of the upgrade moved to `UPGRADING`: one more commit: the `GRANT` refusal and the not-granted WARN of
+`CassandraAuthorizer` say "storage_compatibility_mode UPGRADING, or a later mode, on every node";
+`CassandraAuthorizerDse6Test` follows. No logic change.
 
 **Tier:** 1 — `CassandraAuthorizer` changes how every `system_auth.role_permissions` row is parsed, in every mode;
 a node outside the mode fills `system_auth.resource_role_permissons_index` on an
@@ -228,12 +231,12 @@ as before the series. Skim: `Resources.tryFromName` and the `UntypedResultSet` j
 
 ## P16 — startup check of DSE access controls (#2757)
 
-**Rebuilt:** after the P06 review: the patch no longer touches `CassandraAuthorizer` and finds the lone DSE write
-grants itself, with P06's pure helpers. After the P15 review: its hunks in `DseUpgradeGuards` and `Dse6GuardsTest`
-sit on P15's bulk-load refusal (19 refusals counted, from P15); no change of its own. After the P09 review: its
-three properties are named `cassandra.storage_compatibility_mode.<name>`, its refusals start with a helper `refused()`
-that names the storage mode, and `compatstatus` prints "not checked (storage_compatibility_mode <mode>)" outside the
-mode; no change in behaviour.
+**Rebuilt:** after the P06 review: the patch no longer touches `CassandraAuthorizer` and finds the lone DSE write grants
+itself, with P06's pure helpers. After the P15 review: its hunks in `DseUpgradeGuards` and `Dse6GuardsTest` sit on P15's
+bulk-load refusal (19 refusals counted, from P15); no change of its own. After the P09 review: its three properties are
+named `cassandra.storage_compatibility_mode.<name>`, its refusals start with a helper `refused()` that names the storage
+mode, and `compatstatus` prints "not checked (storage_compatibility_mode <mode>)" outside the mode; no change in
+behaviour. After the end of the upgrade moved to `UPGRADING`: no change of its own.
 
 **Tier:** 1 — two passes are added to the `CassandraDaemon.setup` sequence, and the second one blocks for up to
 120 s after the node has joined the ring. A periodic blocking cluster-wide read is also scheduled on the shared
@@ -348,7 +351,15 @@ DSE write grants itself, with P06's pure helpers `dseLoneWriteGrantName` and `is
 class this software cannot load. After the P15 review: no change of its own. After the P09 review: the property is
 `cassandra.storage_compatibility_mode.ignore_dse_peer_workloads`, and the refusals and `compatstatus` name the storage
 mode; the `nodes/peers` refusal says to keep the option until the switch to `storage_compatibility_mode` `HCD_1`; no
-change in behaviour.
+change in behaviour. After the end of the upgrade moved to `UPGRADING`: one more commit: the refusal of
+`Dse6NonCoreTraces` for stale peer entries says to keep the option "until the switch to storage_compatibility_mode
+UPGRADING"; `Dse6NonCoreTracesTest` follows, `DseSchemaLoadTest` uses `DSE_6_8`; new in-JVM `DseModeToUpgradingTestBase`
+and `Dse6ModeToUpgradingTest`: three nodes from `DSE_6_9` to `UPGRADING` (marker and record deleted) to `NONE`, one at a
+time, with writes and reads at `ALL` and LWTs through every node at every step, a `CREATE TABLE` through the first
+`UPGRADING` node reaching the nodes still in the mode, and the refusal of a return to `DSE_6_9` after the start in
+`UPGRADING` (`StartupChecks.checkDse6Artefacts`, asserted to name a commit log segment of version 110 and a `cc`
+sstable). Not covered there: long TTLs (P41), internode TLS, a drain before each stop (the harness cannot shut a drained
+instance down).
 
 **Tier:** 2 — a new startup refusal of the DSE 6 mode only (workloads in DSE's `nodes/*` files, Search indexes,
 `solr.data`, Graph, Analytics, DSEFS/CFS and Advanced Replication keyspaces, and custom indexes of a class this software

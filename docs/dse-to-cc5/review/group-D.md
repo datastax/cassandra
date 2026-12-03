@@ -23,7 +23,7 @@ Part of the [reviewer triage guide](README.md), which explains the tiers, the re
 **Rebuilt:** after the P09 review: two commits instead of three; the third, which only set the SAI version of DSE 6.8
 for `Dse6ViewStartupTest`, is dropped, and the test restarts its node with `storage_compatibility_mode: DSE_6_8`; the
 unit tests set `cassandra.storage_compatibility_mode.allow_ddl`, and the class javadoc of `DseViewHiddenColumns` names
-the DSE 6 mode; no change in behaviour.
+the DSE 6 mode; no change in behaviour. After the end of the upgrade moved to `UPGRADING`: no change of its own.
 
 **Tier:** 1 — changes the sstable read path (`UnfilteredSerializer` row decoding, `SerializationHeader` column
 resolution) and the header every `SSTableWriter` is built with, in the DSE 6 mode and outside it.
@@ -147,7 +147,8 @@ eight flushes each). Fixtures can be skimmed (`--stat` only); the README is the 
 
 **Rebuilt:** after the P09 review: `DseViewWireFormatTest` sets `cassandra.storage_compatibility_mode.allow_ddl` and the
 commit messages name the DSE 6 mode; no other change. After the P19 review: its change of the ERROR's repair advice
-(`describeRepair`) sits on P19's reworked `keepUndecodableBatch`; no other change.
+(`describeRepair`) sits on P19's reworked `keepUndecodableBatch`; no other change. After the end of the upgrade moved to
+`UPGRADING`: no change of its own.
 
 **Tier:** 1 — changes message serialization of read commands, read responses, digests and partition updates
 (`ReadCommand`, `ReadResponse`, `PartitionUpdate`, `ColumnFilter`, `Columns`, `SerializationHeader`, `RowFilter`).
@@ -265,7 +266,7 @@ the catalog lists exactly the derived hidden column. Always-on changes for a clu
 **Rebuilt:** after the P08 review: in `DseCommitLogReplayTest`, `dseSegment` delegates to the segment builder P08 now
 adds (`segment`); no other change. After the P09 review: the in-JVM `Dse6StoredViewUpdatesTest` runs its node with
 `storage_compatibility_mode: DSE_6_8` and no SAI version property; no production change. After the P19 review: no change
-of its own.
+of its own. After the end of the upgrade moved to `UPGRADING`: no change of its own.
 
 **Tier:** 1 — changes how commit log replay, batchlog replay and hints conversion decode stored DSE mutations
 (`Columns`, `SerializationHeader.deserializeForMessaging`) at `VERSION_DSE_68`.

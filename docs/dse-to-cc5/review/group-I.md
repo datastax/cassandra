@@ -24,7 +24,7 @@ Part of the [reviewer triage guide](README.md), which explains the tiers, the re
 grace seconds (864000) ten days after DSE wrote them, so a reader that skips such hints reads them at a time of its own;
 no other change. After the P09 review: the intro of the fixtures README and the first sentence of its DSE 5.1.51 section
 name the modes by their storage mode values (`DSE_6_8`, `DSE_6_9` and `DSE_5_1`); no other change. After the P19 review:
-no change of its own.
+no change of its own. After the end of the upgrade moved to `UPGRADING`: no change of its own.
 
 **Tier:** 3 — test data and test helpers only; no production path changed.
 
@@ -68,7 +68,9 @@ accepts `DSE_5_1`, the texts name the storage mode, and `Dse51ModeConfigTest`, `
 `Dse51ModeClientTest`, `AuthConfigDse6Test`, `CompatStatusTest` (which loses its "SAI version pinned" line),
 `InternodeCompatibilityModeTest` and `Dse6StartupChecksTest` are reworked accordingly; `StorageCompatibilityMode` gains
 `DSE_5_1(4)` (with the switch cases of three tests); the `StartupChecks` change is now javadoc and comment only;
-`Config` and `MessagingServiceMBean` are no longer touched. After the P19 review: no change of its own.
+`Config` and `MessagingServiceMBean` are no longer touched. After the P19 review: no change of its own. After the end of
+the upgrade moved to `UPGRADING`: its yaml bullet of `DSE_5_1` says to switch to `UPGRADING` at the end of the upgrade
+(its commit resolved so on replay); no other change.
 
 **Tier:** 2 — a new `DSE_5_1` value of `storage_compatibility_mode` (major 4, the formats of `HCD_1`, until P34) whose
 effects are refused starts and refused settings; the shared DSE 6 code it refactors must keep its DSE 6 behaviour byte
@@ -178,7 +180,11 @@ storage mode ("storage_compatibility_mode is HCD_1 but … Set storage_compatibi
 storage_compatibility_mode DSE_5_1: …"), the marker says "before restarting with storage_compatibility_mode: HCD_1 (or a
 later mode)", the remedy of `Dse51Compressors` says to start the node with `storage_compatibility_mode: HCD_1` and then
 with `DSE_5_1` again, and the patch no longer touches `Dse6SaiVersionPin` and its test (removed by P09) or `Config`.
-After the P19 review: no change of its own.
+After the P19 review: no change of its own. After the end of the upgrade moved to `UPGRADING`: one more commit: the DSE
+5.1 paragraph of the yaml ends "then to NONE with another rolling restart", the DSE 5.1 marker says "before restarting
+with storage_compatibility_mode: UPGRADING", the DSE 5.1 WARN of `HintsDispatcher` names `UPGRADING` (two of its commits
+resolved so on replay); `Dse51StartupChecksTest` (outside the mode in `UPGRADING`), `Dse6StartupChecksTest`,
+`DseHintsAcknowledgementTest` follow. No logic change.
 
 **Tier:** 1 — changes the on-disk transaction log records, the commit log segment handling and the sstable statistics
 written in the DSE 5.1 mode, adds start refusals for nodes outside the modes, and changes one hints read path in every
@@ -299,7 +305,8 @@ INFO line of `CommitLog` per segment that ends with the deletion sentence (`asse
 they asserted the WARN of the rename; the class comment of `Dse51ModeSmokeTest` says the node replays its own segments
 "not as DSE 5.1's"; no change of production code. After the P09 review: the texts of the marker and the record name the
 storage mode, and the tests run the DSE 5.1 mode with `storage_compatibility_mode: DSE_5_1` (no longer `HCD_1` with a
-separate internode setting); no change in behaviour. After the P19 review: no change of its own.
+separate internode setting); no change in behaviour. After the P19 review: no change of its own. After the end of the
+upgrade moved to `UPGRADING`: no change of its own.
 
 **Tier:** 1 — changes the definitions of `system.local` and `system.peers` in every mode (five recorded dropped
 columns) and touches the row deserialization path (`Columns.deserialize`, `SerializationHeader`) and startup order.
@@ -430,16 +437,22 @@ for a cluster that never had DSE:
 ## P31 — messaging, peers, guards and schema with DSE 5.1 nodes (#2785)
 
 **Rebuilt:** after the P06 review: javadocs of `CassandraAuthorizer` and `CompatStatus`, and the `compatstatus` help
-text, no longer mention the manual rebuild of the reverse index or the lone DSE grants; no change in behaviour.
-After the P15 review: the lost-node silence is gone with P15, so its DSE 5.1 texts and tests are gone too; the remedy
-of a removal refused without the mode names `DSE_5_1` too, and the bulk-load refusal names DSE 5.1 in the mode.
-After the P08 review: the yaml text says DSE 5.1's replayed commit log segments are deleted after the replay's flush,
-and the class comment of `Dse51ModeSmokeTest` says the node replays its own segments "not as DSE 5.1's"; no change in
-behaviour. After the P09 review: the texts name the storage mode; a new `DseCompat.textStorageModes()` gives the
-values to set (`DSE_5_1`, or `DSE_6_8 or DSE_6_9`) for the texts and remedies that name the mode of the upgrade; the
-WARN of `DsePeers` and the texts of the deferred tables say "storage_compatibility_mode HCD_1 (or a later mode)";
-`compatstatus` decides between DSE 6 and DSE 5.1 from the storage mode; `Config` is no longer touched; no change in
-behaviour. After the P19 review: no change of its own.
+text, no longer mention the manual rebuild of the reverse index or the lone DSE grants; no change in behaviour. After
+the P15 review: the lost-node silence is gone with P15, so its DSE 5.1 texts and tests are gone too; the remedy of a
+removal refused without the mode names `DSE_5_1` too, and the bulk-load refusal names DSE 5.1 in the mode. After the P08
+review: the yaml text says DSE 5.1's replayed commit log segments are deleted after the replay's flush, and the class
+comment of `Dse51ModeSmokeTest` says the node replays its own segments "not as DSE 5.1's"; no change in behaviour. After
+the P09 review: the texts name the storage mode; a new `DseCompat.textStorageModes()` gives the values to set
+(`DSE_5_1`, or `DSE_6_8 or DSE_6_9`) for the texts and remedies that name the mode of the upgrade; the WARN of
+`DsePeers` and the texts of the deferred tables say "storage_compatibility_mode HCD_1 (or a later mode)"; `compatstatus`
+decides between DSE 6 and DSE 5.1 from the storage mode; `Config` is no longer touched; no change in behaviour. After
+the P19 review: no change of its own. After the end of the upgrade moved to `UPGRADING`: one more commit: the WARNs of
+`InboundMessageHandler` for a repair message of a DSE 5.1 node say "once storage_compatibility_mode is UPGRADING (or a
+later mode) on every node", and the texts this patch rewords in `DsePeers`, `DseUpgradeGuards`, `DseSystemKeyspaces`,
+`DseReadGuard` and `StorageService` name `UPGRADING` (its first commit resolved so on replay); `Dse51PeersTest`,
+`Dse51UpgradeGuardsTest` (outside the mode in `UPGRADING`), `Dse6SchemaFreezeTest`, `DseSystemKeyspacesTest`,
+`Dse6ReadGuardTest`, `PartitionDenylistTest`, `StorageServiceDse6SystemKeyspacesTest` and in-JVM `Dse51ModeSmokeTest`,
+`Dse6GuardsTest` follow. No logic change.
 
 **Tier:** 1 — it opens the pre-4.0 wire path (codec, connections, inbound framing) to the DSE 5.1 mode, changes how
 stored batches and Paxos rows at messaging versions 10 and 11 are decoded outside the modes and in the DSE 5.1 mode (not
@@ -604,7 +617,7 @@ change. After the P09 review: the yaml texts name the DSE 5.1 compatibility mode
 (`DseCompat.gossipedDse51DseVersion`), the refusal of a peer started with `force_3_0_protocol_version`, the WARN of
 `InboundConnectionInitiator` on a DSE 6 first message and `OutboundConnection.incompatiblePeerMessage` name the storage
 mode, the property constant is `STORAGE_COMPATIBILITY_MODE_DSE_VERSION`, and the tests follow; no change in behaviour.
-After the P19 review: no change of its own.
+After the P19 review: no change of its own. After the end of the upgrade moved to `UPGRADING`: no change of its own.
 
 **Tier:** 1 — it changes the wire for `DSE_5_1`: handshake version choice and refusals, gossip state selection and
 content (a new published DSE state, ordinal filtering), the internode TLS port choice, and refusal of the plain-text
@@ -720,7 +733,9 @@ its own. After the P09 review and P06's commit after its approval: the grant ref
 set through `DseCompat.textStorageModes()` (P31), in place of `DseCompat.textMode()`, the javadocs of `grant` and of the
 fill follow P06's (`GRANT ALL` and a creator's permissions leave DSE's pair in both modes, no drain check in the fill),
 the refusal prefixes name the storage mode, and the properties are `cassandra.storage_compatibility_mode.*`; no other
-change in behaviour. After the P19 review: no change of its own.
+change in behaviour. After the P19 review: no change of its own. After the end of the upgrade moved to `UPGRADING`: one
+more commit: the INFO of the fill owed after DSE 5.1 (`CassandraAuthorizer`), the SAI refusal of `CreateIndexStatement`
+and the DSE 5.1 text of `Dse6NonCoreTraces` name `UPGRADING`; their tests follow. No logic change.
 
 **Tier:** 1 — it adds startup refusals that read `system_schema` and `system.local`/`system.peers` before the schema
 is loaded and that run after the node has joined the ring. It changes the deserialization of a row filter (wire), the
@@ -952,7 +967,15 @@ moves it from major 4 to major 3; the refusals between the storage mode and the 
 with the other) and their tests are gone, as are the texts saying `DSE_5_1` requires `HCD_1`; the transient-replication
 and checksum refusals and the check of the big format stay; the remedy of `StartupChecks` reads "Set
 storage_compatibility_mode: DSE_5_1 with sstable.selected_format: big"; `Config` and `AuthConfig` are no longer touched.
-After the P19 review: no change of its own.
+After the P19 review: no change of its own. After the end of the upgrade moved to `UPGRADING`: one more commit: the
+incremental repair refusal of `RepairMessageVerbHandler` and the start refusal of `Dse51ColumnTypes` ("From a run of
+this node outside the mode: once no node runs DSE 5.1, end the mode on this node again … and start it with
+storage_compatibility_mode UPGRADING") name `UPGRADING`; `cassandra_latest.yaml`; `Dse51ModeSmokeTest` asserts big `oa`
+sstables after the switch (`nb` with `HCD_1`); new in-JVM `Dse51ModeToUpgradingTest` (as P17's, from `DSE_5_1`, the
+record of DSE 5.1's system columns deleted too). The start refusal still offers a way back to the mode after a run
+outside it, as does the rewrite at `me` that `checkDse6Artefacts` names, which the operator documents no longer offer:
+after a start in `UPGRADING` the refusal also lists commit log segments of version 110, which no rewrite covers. Should
+these branches go?
 
 **Tier:** 1 — it changes the sstable write path (version selection, Data/CompressionInfo/Filter/Statistics layouts,
 row encoding of LIVE deletion times), makes the `DSE_5_1` storage mode (P28) the writer of big `me` (major 3), and
@@ -1197,7 +1220,10 @@ operations the guards of the mode refuse; no other change. After the P08 review:
 start check sits in the DSE 5.1 branch of the derivation of the mode in
 `DatabaseDescriptor.applyInternodeCompatibilityMode`, and the texts name the storage mode; the hints texts of the yaml
 (the `hints_compression` note, the `DSE_5_1` entry and the paragraph of the mode) are now in
-`conf/cassandra_latest.yaml` too; no change in behaviour. After the P19 review: no change of its own.
+`conf/cassandra_latest.yaml` too; no change in behaviour. After the P19 review: no change of its own. After the end of
+the upgrade moved to `UPGRADING`: one more commit: `Dse51ModeSmokeTest` ends the upgrade in `UPGRADING`;
+`Dse51HintsWriterTest` reads the hints after the switch in `UPGRADING` and stores the same hint outside the mode in
+`HCD_1`, `UPGRADING` and `NONE`. Test only.
 
 **Tier:** 1 — it changes the hints write path: the on-disk hints version, the messaging version of buffered hints, the
 refusal of hints before buffering, and the `StorageProxy` hint accounting at `ANY`.

@@ -53,9 +53,9 @@ follows what the patch touches, never its size.
 
 | Tier | Meaning | Open patches |
 |---|---|---|
-| 1 | Behaviour changes on data on disk (sstables, commit log, hints, system and schema tables, format versions), on the wire (message serialization, handshake, framing, gossip), on startup ordering or concurrency, or in existing code that also runs on clusters that never ran DSE | 21 |
+| 1 | Behaviour changes on data on disk (sstables, commit log, hints, system and schema tables, format versions), on the wire (message serialization, handshake, framing, gossip), on startup ordering or concurrency, or in existing code that also runs on clusters that never ran DSE | 22 |
 | 2 | New upgrade-only logic behind a switch (a compatibility mode, DSE peers or DSE-written files): checks, refusals, tools. A mistake means a refused start or a refused operation, not silently damaged data | 8 |
-| 3 | Tests, fixtures, documentation, isolated additions with no runtime path unless explicitly invoked | 6 |
+| 3 | Tests, fixtures, documentation, isolated additions with no runtime path unless explicitly invoked | 7 |
 
 The column "Without DSE" in section 4 answers a second question, independent of the tier: does the patch change
 anything for a cluster that never ran DSE and never sets a DSE compatibility mode (`DSE_6_8`, `DSE_6_9`, `DSE_5_1`)?
@@ -67,7 +67,7 @@ anything for a cluster that never ran DSE and never sets a DSE compatibility mod
 
 ## 3. The stack
 
-Patches P00 to P05 are merged on the feature branch and are not covered here. The 35 open patches are stacked as
+Patches P00 to P05 are merged on the feature branch and are not covered here. The 37 open patches are stacked as
 below; an arrow points from a patch to the patch it is based on. Only the patch at the bottom of a stack can be
 merged, so the merge order follows the arrows even when the review order does not.
 
@@ -77,7 +77,8 @@ flowchart BT
     P09 --> FEAT
     P08 --> P09
     P10 --> P08
-    P11 --> P10
+    P42 --> P10
+    P11 --> P42
     P12 --> P11
     P18 --> P11
     P06 --> P12
@@ -110,18 +111,23 @@ flowchart BT
     P37 --> P36
     P38 --> P37
     P39 --> FEAT
+    P41 --> FEAT
     classDef t1 fill:#f8d7da,stroke:#842029,color:#000
     classDef t2 fill:#fff3cd,stroke:#664d03,color:#000
     classDef t3 fill:#d1e7dd,stroke:#0f5132,color:#000
-    class P06,P07,P08,P09,P10,P11,P12,P14,P15,P16,P18,P19,P20,P26,P29,P30,P31,P32,P33,P34,P38 t1
+    class P06,P07,P08,P09,P10,P11,P12,P14,P15,P16,P18,P19,P20,P26,P29,P30,P31,P32,P33,P34,P38,P41 t1
     class P17,P22,P23,P25,P28,P35,P36,P37 t2
-    class P13,P21,P24,P27,P39,P40 t3
+    class P13,P21,P24,P27,P39,P40,P42 t3
 ```
 
 Red is Tier 1, yellow Tier 2, green Tier 3. The preview branch (pull request
 [#2754](https://github.com/datastax/cassandra/pull/2754)) is not a patch: it holds the DSE 6 server patches P06 to
 P20 and P26 together, so that the preflight tool, the two test-only patches and the DSE 5.1 series have a base. It is
 never merged; the patches above it are rebased onto the feature branch once the server patches are in.
+
+P41 is not DSE code: it changes `storage_compatibility_mode: UPGRADING` for every user, and the end of the upgrade from
+DSE relies on it (the upgrade ends with a rolling restart to `UPGRADING`, then one to `NONE`). P42 rewords the texts of
+P09, P08 and P10 that named `HCD_1` as the end of the upgrade; it sits on P10, under P11, and merges after P41.
 
 The DSE 5.1 series (P27 to P38) sits on top of the whole DSE 6 series, and much of what it modifies was added by the
 DSE 6 patches. Its briefs say so where it applies.
@@ -135,7 +141,7 @@ DSE 6 patches. Its briefs say so where it applies.
 | P08 | [#2744](https://github.com/datastax/cassandra/pull/2744), changes requested, answered in the same pull request | [C](group-C.md) | 1 | minor | Deletes DSE's commit log segments after the replay's flush; converts, writes and deletes hints files during the start |
 | P09 | [#2743](https://github.com/datastax/cassandra/pull/2743), changes requested, answered in the same pull request | [E](group-E.md) | 1 | yes | One setting for the DSE 6 mode (`storage_compatibility_mode` `DSE_6_8`/`DSE_6_9`, `internode_compatibility_mode` removed) and the SAI on-disk version of every index file written in the mode, chosen from it; configuration loading of every node and the default SAI version selector |
 | P10 | [#2745](https://github.com/datastax/cassandra/pull/2745), approved | [B](group-B.md) | 1 | yes | Internode message encoding; serializer, read and write paths that run on every node |
-| P11 | [#2748](https://github.com/datastax/cassandra/pull/2748) | [B](group-B.md) | 1 | yes | Handshake on both sides, framing, reconnection, and the handshake timeout of every node |
+| P11 | [#2748](https://github.com/datastax/cassandra/pull/2748), one more test commit from review | [B](group-B.md) | 1 | yes | Handshake on both sides, framing, reconnection, and the handshake timeout of every node |
 | P12 | [#2749](https://github.com/datastax/cassandra/pull/2749) | [B](group-B.md) | 1 | minor | Gossip state serialization, the echo and mark-alive path, the published messaging version |
 | P13 | [#2751](https://github.com/datastax/cassandra/pull/2751) | [G](group-G.md) | 3 | no | Test harness and build scripts only |
 | P14 | [#2752](https://github.com/datastax/cassandra/pull/2752), approved | [A](group-A.md) | 1 | minor | Schema pull and push answers; setup of the replicated system keyspaces at startup |
@@ -157,7 +163,7 @@ DSE 6 patches. Its briefs say so where it applies.
 | P30 | [#2784](https://github.com/datastax/cassandra/pull/2784) | [I](group-I.md) | 1 | yes | Definitions of `system.local` and `system.peers` in every mode; row deserialization; startup order |
 | P31 | [#2785](https://github.com/datastax/cassandra/pull/2785) | [I](group-I.md) | 1 | yes | Opens the pre-4.0 wire path to the DSE 5.1 mode; decoding of stored batch and Paxos rows at versions 10 and 11 outside the modes |
 | P32 | [#2786](https://github.com/datastax/cassandra/pull/2786) | [I](group-I.md) | 1 | minor | Handshake version choice, gossip states, TLS port choice, no plain-text fallback, for `DSE_5_1` |
-| P33 | [#2787](https://github.com/datastax/cassandra/pull/2787) | [I](group-I.md) | 1 | minor | Startup refusals before the schema loads and after the node joined; row-filter deserialization, `GRANT`; a durable record that makes a node fill the reverse permissions index after the switch to `HCD_1` |
+| P33 | [#2787](https://github.com/datastax/cassandra/pull/2787) | [I](group-I.md) | 1 | minor | Startup refusals before the schema loads and after the node joined; row-filter deserialization, `GRANT`; a durable record that makes a node fill the reverse permissions index after the switch to `UPGRADING` |
 | P34 | [#2788](https://github.com/datastax/cassandra/pull/2788) | [I](group-I.md) | 1 | yes | Sstable write path: version selection, component layouts, deletion-time encoding; `DSE_5_1` becomes the `me` writer (major 3) |
 | P35 | [#2789](https://github.com/datastax/cassandra/pull/2789) | [J](group-J.md) | 2 | no | Offline, read-only inspection of DSE 5.1 nodes in the tool |
 | P36 | [#2790](https://github.com/datastax/cassandra/pull/2790) | [J](group-J.md) | 2 | no | DSE 5.1 schema checks and report aggregation in the tool |
@@ -165,6 +171,8 @@ DSE 6 patches. Its briefs say so where it applies.
 | P38 | [#2806](https://github.com/datastax/cassandra/pull/2806) | [I](group-I.md) | 1 | minor | Hints write path: file version, messaging version of buffered hints, hints refused before buffering |
 | P39 | [#2807](https://github.com/datastax/cassandra/pull/2807) | K (section 7) | 3 | no | Documentation only |
 | P40 | [#2817](https://github.com/datastax/cassandra/pull/2817) | [E](group-E.md) | 3 | no | One test class and fixture notes |
+| P41 | not opened yet | [E](group-E.md) | 1 | yes | The limit of the deletion and expiration times every node creates in `UPGRADING`, a stock storage mode: TTLs past 2038 refused or capped until `NONE` |
+| P42 | not opened yet | [E](group-E.md) | 3 | no | Log, refusal, marker and yaml texts of P09, P08 and P10, and their tests |
 
 ## 5. Recommended review order
 
@@ -174,15 +182,16 @@ merged; that is intended.
 
 1. **Read first, as background (30 minutes):** the brief of P13 in [group G](group-G.md). It says what the
    mixed-cluster tests of the whole series really run, which every "Test integrity" note below depends on.
-2. **Tier 1 with a behaviour change in every mode, DSE 6 series:** P10, P11 (wire), P07 (sstable read), P19
-   (batchlog, Paxos), P06 (permissions, indexes), P15 (guards), P09 (configuration loading, SAI version selector).
+2. **Tier 1 with a behaviour change in every mode, DSE 6 series:** P41 (deletion times in `UPGRADING`, no DSE code:
+   read it first, it is short), P10, P11 (wire), P07 (sstable read), P19 (batchlog, Paxos), P06 (permissions,
+   indexes), P15 (guards), P09 (configuration loading, SAI version selector).
 3. **Tier 1, rest of the DSE 6 series:** P08, P12, P18, P14, P16, P20, P26. Read P14 with P15: the briefs explain
    why neither is complete without the other.
 4. **Tier 1, DSE 5.1 series:** P30, P29, P34 (each changes something without DSE), then P31, P32, P33 read together
    at the state of P33 (the three swap gates back and forth; P31 changes something without DSE too), then P38.
 5. **Tier 2:** P25 first (its `PaxosRollback` planning methods deserve Tier 1 depth), then P17, P28, P22, P23, P35,
    P36, P37.
-6. **Tier 3, time-boxed:** the rest of P13 (its brief was read in step 1), P21, P24, P27, P40, P39.
+6. **Tier 3, time-boxed:** the rest of P13 (its brief was read in step 1), P21, P24, P27, P40, P42, P39.
 
 ## 6. What changes for a cluster that never ran DSE
 
@@ -246,6 +255,13 @@ first thing to confirm or refute; the briefs give the methods.
 * **P31.** Batch and Paxos rows stored at messaging versions 10 and 11 are decoded at version 4.0 outside the modes
   and in the DSE 5.1 mode; before, they were decoded at their stored version. The DSE 6 mode keeps the pre-4.0 layout
   for them.
+* **P41.** In `storage_compatibility_mode: UPGRADING` a node keeps the 2038 limit of the deletion and expiration times
+  it creates (`CellData.getVersionedMaxDeletiontionTime`): a TTL that would expire after 2038-01-19, and every write to
+  a table whose `default_time_to_live` is longer than about 11.1 years, is refused (`expiration_date_overflow_policy`
+  `REJECT`, the default) or capped (`CAP`, `CAP_NOWARN`) until the node runs `NONE`. Before, `UPGRADING` lifted the
+  limit once the cluster's minimum messaging version allowed it, which in this code base is always, so a cluster
+  already in `UPGRADING` that accepts such TTLs today refuses them after the change. Data already written past 2038 is
+  read as before; offline tools and clients still run as `NONE`.
 * **P34.** The bloom filter of a legacy-format sstable, when rebuilt, is saved in the old layout: the assertion that
   forbade writing it is removed. (`StorageCompatibilityMode.DSE_5_1`, added by P28, becomes major 3 here; it turns the
   DSE 5.1 mode on by itself, so it changes nothing for a cluster that never sets it.)
@@ -312,9 +328,9 @@ write at drain removed with the drain checks).
 **Rollback.** Several patches state that returning a node to DSE after this code ran loses something or needs a manual
 step: hints not yet dispatched (P08), replayed batches (P19), views to rebuild (P07), sstables and commit log segments
 DSE 5.1 cannot read (P29). Moving forward, nothing is left to do by hand for the reverse permissions index: each node
-fills it after its first start outside the mode, that is after the switch to `HCD_1` (P06); after an upgrade from DSE
-5.1, each node that ran in the DSE 5.1 mode does (P33). The briefs list these under "Failure and rollback risks"; the
-operator documents of P39 are where they must also appear.
+fills it after its first start outside the mode, that is after the switch to `UPGRADING` (P06); after an upgrade from
+DSE 5.1, each node that ran in the DSE 5.1 mode does (P33). The briefs list these under "Failure and rollback risks";
+the operator documents of P39 are where they must also appear.
 
 **Patches to read together.** P14 with P15; P31, P32 and P33; P12 and P18 (siblings on P11 that both edit
 `DseHandshakeTest`). One point spans P10, P11 and P12: P10's refusal of verbs a DSE peer does not know reads the peer's
@@ -323,6 +339,14 @@ more). It does not, as the series stands: from P12 every writer stores a DSE pee
 of the handshake, the seeding from a stored DSE 6 release), and for a peer not yet seen the refusal at serialization
 time, on the connection negotiated at 11, stops the message before any byte is written. The check relies on P12's
 mapping, which `DseGossipTest` pins.
+
+**The end of the upgrade.** The upgrade from DSE ends with a rolling restart from the DSE mode to `UPGRADING`, then one
+to `NONE`; the texts of the series name `UPGRADING` as the mode to switch to (P42 for those of P09, P08 and P10, a
+commit of their own in the other patches). A node's first start in `UPGRADING` writes commit log segments of version 110
+before its other startup checks run, so it can no longer start in the DSE mode (`StartupChecks.checkDse6Artefacts`
+refuses them): that start is the node's point of no return. The DSE 5.1 code still offers a way back to its mode after a
+run outside it (`Dse51ColumnTypes.startRefusal`, the rewrite at `me` named by `checkDse6Artefacts`), which the operator
+documents no longer offer; see the P34 and P36 briefs.
 
 **Group K, P39.** Documentation only, Tier 3: six operator documents and no code, test or build change. The check
 that matters is not in the diff: every rollback consequence and every refusal text the other briefs list should be
@@ -346,7 +370,8 @@ patches were re-checked on 2026-12-01 before P23 to P25 were rebuilt, and P23 ag
 patches, P27 to P38, on 2026-12-01 as rebuilt after the P06 review. R6 to R9 were checked on 2026-12-02 against the
 patches as rebuilt after the P15 review: P07 to P38 and P40 except P10, P14 and P15. P08's answer to its review and
 the patches rebuilt after it have not been re-checked against R1 to R9, nor have P09's answer to its review, P06's
-commit after its approval, P19's commit after its approval and the patches rebuilt after them. A candidate is a question
+commit after its approval, P19's commit after its approval, the commits that name `UPGRADING` as the end of the upgrade,
+P11's test commit from review, P41, P42 and the patches rebuilt after them. A candidate is a question
 in the brief of its patch, not a finding.
 
 R1. Keep no state and no reporting surface (a list, a file kept on disk, a JMX attribute, a `nodetool` line, a

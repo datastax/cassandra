@@ -40,7 +40,10 @@ for the SAI version; the upgrade step of the SAI pin is gone; the JSON key `sai_
 `storage_compatibility_mode`; for a release other than 6.8 or 6.9 no storage mode is carried; the `MIXED_PHASE_MARKER`
 text names `storage_compatibility_mode`; the `INTERNODE_TLS` remedy and the `legacy_ssl_storage_port_enabled` value say
 "in the DSE 6 mode"; `DsePaxosStateTest` expects the guard's "(storage_compatibility_mode: DSE_6_8" and the remedy
-"switch to storage_compatibility_mode HCD_1 first". After the P19 review: no change of its own.
+"switch to storage_compatibility_mode HCD_1 first". After the P19 review: no change of its own. After the end of the
+upgrade moved to `UPGRADING`: one more commit: the `MIXED_PHASE_MARKER` finding says to delete the marker "before
+storage_compatibility_mode is set to UPGRADING"; `DsePreflightTest` and in-JVM `DsePaxosStateTest` follow. No logic
+change.
 
 **Tier:** 2 — a new, explicitly invoked, read-only offline tool; the three existing production files it touches get a
 log message wording change (the DSE 6 mode only), one new enum constant and a javadoc edit.
@@ -135,11 +138,11 @@ nothing changes at runtime: `BatchlogManager` changes only the text of an ERROR 
 
 ## P23 — preflight tool, schema inspection (#2760)
 
-**Rebuilt:** after the P06 review: one javadoc adapted, and a new commit that makes the finding
-`UNLOADABLE_CLASS` on indexes use the node's own test and say that an upgraded node refuses to start with them.
-After the P09 review: its tests assert the line "storage_compatibility_mode to set: DSE_6_8" and no
-`cassandra.sai.latest.version` in the upgrade steps; two `SchemaInspector` javadocs name the DSE 6 mode in place of the
-removed setting; no change in behaviour. After the P19 review: no change of its own.
+**Rebuilt:** after the P06 review: one javadoc adapted, and a new commit that makes the finding `UNLOADABLE_CLASS` on
+indexes use the node's own test and say that an upgraded node refuses to start with them. After the P09 review: its
+tests assert the line "storage_compatibility_mode to set: DSE_6_8" and no `cassandra.sai.latest.version` in the upgrade
+steps; two `SchemaInspector` javadocs name the DSE 6 mode in place of the removed setting; no change in behaviour. After
+the P19 review: no change of its own. After the end of the upgrade moved to `UPGRADING`: no change of its own.
 
 **Tier:** 2 — schema and access-control checks inside the offline tool; the shared production classes it touches get
 javadoc, two visibility widenings and one new pure accessor.
@@ -229,7 +232,8 @@ runtime.
 
 ## P24 — preflight tool, cluster aggregate (#2761)
 
-**Rebuilt:** after the P09 review: no change of its own. After the P19 review: no change of its own.
+**Rebuilt:** after the P09 review: no change of its own. After the P19 review: no change of its own. After the end of
+the upgrade moved to `UPGRADING`: no change of its own.
 
 **Tier:** 3 — reads only JSON reports from a directory and writes at most the `--json` file; no shared production
 class touched.
@@ -261,7 +265,7 @@ class touched.
 ## P25 — preflight tool, Paxos rollback (#2762)
 
 **Rebuilt:** after the P09 review: one test comment reworded; no other change. After the P19 review: no change of its
-own.
+own. After the end of the upgrade moved to `UPGRADING`: no change of its own.
 
 **Tier:** 2 — new offline mode that never writes to the node, but whose output (serial reads to run before DSE starts
 again) is what protects open Paxos rounds at a rollback, so a wrong or missing read leads to a silent outcome (an old

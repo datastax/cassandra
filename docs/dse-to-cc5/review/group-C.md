@@ -20,9 +20,11 @@ Part of the [reviewer triage guide](README.md), which explains the tiers, the re
 
 ## P08 — DSE's commit log segments and hints files at the first start (#2744)
 
-**Review state:** changes requested in review (2026-12-02); the answer is one more commit, and this brief describes
-the patch with it: a DSE segment read by the startup replay is deleted after the flush instead of being renamed
-`<name>.replayed` and kept, and the listing of DSE hints files moves from `HintsCatalog` to `DseHintsConverter`.
+**Review state:** changes requested in review (2026-12-02); the answer is one more commit, and this brief describes the
+patch with it: a DSE segment read by the startup replay is deleted after the flush instead of being renamed
+`<name>.replayed` and kept, and the listing of DSE hints files moves from `HintsCatalog` to `DseHintsConverter`. After
+the end of the upgrade moved to `UPGRADING`: unchanged; P42 rewords its WARN of hints not acknowledged by a DSE 6 node
+("the repair after the switch to storage_compatibility_mode UPGRADING").
 
 **Rebuilt:** after the P09 review: the texts of the converter say "once storage_compatibility_mode is changed", the
 unacknowledged-hints WARN of `HintsDispatcher` says "after the switch to storage_compatibility_mode HCD_1", and the
@@ -163,9 +165,10 @@ class did; and the cap of ten ERRORs counts the batches kept at once (`undecodab
 reset only when the set emptied, so that once the periodic check forgets deleted rows the ERRORs resume and the notice
 of the cap can be logged again.
 
-**Rebuilt:** after the P09 review: the in-JVM tests start their upgraded nodes with
-`storage_compatibility_mode: DSE_6_8` and no SAI version property, and the javadocs of `DseBatchlogReplayTest` and
-`DsePaxosRowsTest` say "with and without the DSE 6 compatibility mode"; no production change.
+**Rebuilt:** after the P09 review: the in-JVM tests start their upgraded nodes with `storage_compatibility_mode:
+DSE_6_8` and no SAI version property, and the javadocs of `DseBatchlogReplayTest` and `DsePaxosRowsTest` say "with and
+without the DSE 6 compatibility mode"; no production change. After the end of the upgrade moved to `UPGRADING`: no
+change of its own.
 
 **Tier:** 1 — it changes the batchlog replay loop and the decoding of `system.paxos` rows for every cluster, including
 ones that never ran DSE.

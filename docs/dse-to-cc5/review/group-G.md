@@ -26,7 +26,8 @@ the harness no longer sets the SAI version JVM-wide; `DseDialectTestBase.configu
 `storage_compatibility_mode: DSE_6_8`; `Dse6GossipTest` first starts its nodes with `storage_compatibility_mode: HCD_1`
 (outside the mode) and restarts them in `DSE_6_8`, and loses its class-wide and per-test SAI version settings and its
 assertions on the SAI version derived from a stored DSE 6.8 or 6.9 release (~35 lines); the `compatstatus` assertions
-check the line `Storage compatibility mode   : DSE_6_8`.
+check the line `Storage compatibility mode : DSE_6_8`. After the end of the upgrade moved to `UPGRADING`: no change of
+its own.
 
 **Tier:** 3 — test code and build/CI scripts only; no file under `src/` or `conf/` is changed. The CI script change
 removes tests from the regular `jvm-dtest` split, which matters for coverage, not for runtime.
@@ -122,7 +123,8 @@ DseDialectTestBase` are removed from the `jvm-dtest` split and run only by the n
 **Rebuilt:** after the P09 review: the refusal texts and properties it asserts name the storage mode
 (`storage_compatibility_mode DSE_6_8 refused: …`, `cassandra.storage_compatibility_mode.dse_restrictions_*` and
 `cassandra.storage_compatibility_mode.ignore_dse_restrictions`), and a class javadoc says "the switch to HCD_1"; no
-other change. After the P19 review: no change of its own.
+other change. After the P19 review: no change of its own. After the end of the upgrade moved to `UPGRADING`: one more
+commit: a javadoc of `MixedModeMultiDcPaxosTest` says "the repair after the switch to UPGRADING". Test only.
 
 **Tier:** 3 — seven new in-JVM test classes; no production, build or existing test file changed.
 

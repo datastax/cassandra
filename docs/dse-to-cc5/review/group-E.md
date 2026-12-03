@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-# Group E — SAI on-disk format
+# Group E — the storage compatibility mode and the SAI on-disk format
 
 Part of the [reviewer triage guide](README.md), which explains the tiers, the review order and the layout of a brief.
 
@@ -24,7 +24,9 @@ Part of the [reviewer triage guide](README.md), which explains the tiers, the re
 the patch with them. The first version pinned the SAI on-disk version with `-Dcassandra.sai.latest.version` in
 `jvm-server.options`, checked at startup against the DSE release (`Dse6SaiVersionPin`). Now `storage_compatibility_mode`
 gains `DSE_6_8` and `DSE_6_9`, which alone turn the DSE 6 mode on and select the SAI version; the setting
-`internode_compatibility_mode` (added by P02, merged) is removed, and so is the pin with its check.
+`internode_compatibility_mode` (added by P02, merged) is removed, and so is the pin with its check. After the end of the
+upgrade moved to `UPGRADING`: unchanged; P42 rewords its texts that named `HCD_1` as the mode to switch to (the yaml
+paragraph of the DSE 6 mode, the DSE 6 upgrade marker).
 
 **Tier:** 1 — it changes the configuration loading of every node (the derivation of the mode in
 `DatabaseDescriptor.applyInternodeCompatibilityMode`, the removal of a yaml key and a `Config` field of a merged patch)
@@ -164,7 +166,8 @@ cassandra.yaml"); `-Dcassandra.internode_compatibility_mode` is no longer read, 
 **Rebuilt:** after the P09 review: the test no longer uses `Dse6SaiVersionPin`; it takes the version of each DSE release
 from `Version.Selector.DEFAULT` with the storage mode `DSE_6_8` or `DSE_6_9` set, and its javadocs and names say "the
 version of the DSE release" and "the default version" instead of "the pin" (~19 more lines; `UNPINNED` becomes
-`DEFAULT_SAI_VERSION`, and the commit message follows). After the P19 review: no change of its own.
+`DEFAULT_SAI_VERSION`, and the commit message follows). After the P19 review: no change of its own. After the end of the
+upgrade moved to `UPGRADING`: no change of its own.
 
 **Tier:** 3 — test-only: one new unit test class, one javadoc line in a test fixture helper and a correction of the
 fixture README; no production file changed.
@@ -201,6 +204,99 @@ sstable sets.
 * The tests assert that a rebuild of the index of a DSE sstable, even at the default version, writes DSE's version
   again: which production code makes a rebuild keep the existing version, and is that behaviour intended or incidental?
 
+## P41 — storage_compatibility_mode UPGRADING keeps the 2038 limit of deletion times
+
+**Review state:** not opened for review yet. Not DSE code: a change of the stock storage mode `UPGRADING` that the end
+of the upgrade from DSE relies on (README, section 7, "The end of the upgrade").
+
+**Tier:** 1 — it changes, for every cluster, the largest deletion or expiration time a node in `UPGRADING` gives to the
+cells it creates: a TTL past 2038 that such a node accepted is now refused or capped until the node runs `NONE`.
+
+**Size and shape:** one commit, 12 files, +315/−39. Production: `CellData` (+9/−11: the method and its javadoc, one
+import dropped), `StorageCompatibilityMode` (javadoc of `UPGRADING`, 2 lines); `NEWS.txt`, `CASSANDRA-14092.txt` and the
+two yaml files (texts of the upgrade steps and of the extended TTL). Tests: `ExpirationDateOverflowHandlingTest` (new,
+~124 lines), in-JVM `UpgradingModeExpirationLimitTest` (new, ~128 lines), `TTLTest` (one assumption), the upstream
+upgrade dtests `MixedModeTTLOverflow{After,During}UpgradeTest` and their base. The texts can be skimmed.
+
+**Gating:** `StorageCompatibilityMode.disabled()` (`NONE`): 2106 with it, 2038 in every other mode. That is the change
+for a cluster that never ran DSE: in `UPGRADING` the limit was 2106 once the cluster's minimum messaging version
+supported the extended times, which in this code base is always, since every node of this version speaks the same
+messaging version whatever its storage mode. Every TTL a node creates goes through this method
+(`ExpirationDateOverflowHandling.maybeApplyExpirationDateOverflowPolicy`, called by `Attributes` for the request TTL
+and the table default, and `computeLocalExpirationTime` for cells and liveness info), so a TTL past 2038 through an
+`UPGRADING` coordinator gets what an `HCD_1` coordinator gives it: refused with "exceeds maximum supported expiration
+date" (`expiration_date_overflow_policy` `REJECT`, the default) or capped (`CAP`, `CAP_NOWARN`). Data already written
+with a later time is read as before. Offline tools and clients run as `NONE`
+(`DatabaseDescriptor.applyCompatibilityMode`) and are not capped.
+
+**Where to look**
+* `CellData.getVersionedMaxDeletiontionTime` — the whole change. Check that no other producer of a deletion or
+  expiration time derives its limit from the mode or the messaging version (the other uses of
+  `supportsExtendedDeletionTime` serialize per peer version and are unchanged).
+* `UpgradingModeExpirationLimitTest` — two nodes: an `HCD_1` node next to one restarted in `UPGRADING` (the TTL refused
+  through both coordinators with the same text, capped with `CAP`, the `HCD_1` node replaying its commit log without
+  failure), then a `NONE` node next to an `UPGRADING` one (a `MAX_TTL` write through the `NONE` node survives the
+  `UPGRADING` replica's commit log replay, flush and compaction; the same write through the `UPGRADING` node is
+  refused). It fails without the change.
+
+**Modified or deleted existing code**
+* `CellData.getVersionedMaxDeletiontionTime` — History: added by 1adbea5a068 (2022, CASSANDRA-14227, "Extend maximum
+  expiration date"): 2106 when the mode is disabled, otherwise when `minClusterVersion` is at least the 5.0 messaging
+  version; bd5563a455a (2026, CNDB-17831, "Use 2038 max deletion time in HCD_1") added the 2038 shortcut for the modes
+  before 5; f70a65fa6bf (2025, CNDB-15669) moved it into `CellData`. Why: in Apache Cassandra the messaging version of
+  a node in `CASSANDRA_4` is 4.0's, so `minClusterVersion` held `UPGRADING` back until every node ran 5.0's; in this
+  code base it never does. The `minClusterVersion` branch is gone; the method keeps its name.
+* `TTLTest.testImprovedMaxTTL` — now runs only in `NONE` (it assumed "not before 5"); with the default test mode it is
+  skipped.
+
+**Failure and rollback risks**
+* Applications that write TTLs longer than about 11.1 years, or tables whose `default_time_to_live` is that long, see
+  their writes refused (or capped) while the cluster is in `UPGRADING`, where they succeeded before. `NEWS.txt` has an
+  Upgrading entry for it.
+* During the rolling restart from `UPGRADING` to `NONE` the answer depends on the coordinator: accepted through a node
+  already in `NONE`, refused or capped through one still in `UPGRADING`.
+* Nothing on disk changes: no rollback concern of its own.
+
+**Test integrity**
+* New tests: the limit per mode for every enum value; `REJECT` and `CAP` in `HCD_1` and `UPGRADING` against `NONE`; in
+  `NONE`, `computeLocalExpirationTime(now, MAX_TTL)` is `now + MAX_TTL`; the in-JVM test above.
+* Not run: `MixedModeTTLOverflow{After,During}UpgradeTest` (they need dtest jars of an older version); they now expect
+  2038 with both nodes in `UPGRADING` and check the mixed `NONE`/`UPGRADING` step per coordinator.
+* Not covered: a long TTL through a coordinator in a DSE mode next to one in `UPGRADING` (the upgrade's own tests do
+  not write long TTLs).
+
+**Suggested reviewer questions**
+* Is the loss of the Apache Cassandra semantics (2106 once every node is in `UPGRADING`) acceptable for every user of
+  this code base that runs `UPGRADING` for a long time?
+* In `NONE` a node accepts TTLs up to 2106 and writes trie sstables of version `cc` by default, whose statistics keep a
+  32-bit maximum local deletion time (`BtiFormat`: unsigned deletion times from `da`; `StatsMetadata` writes the
+  minimum of the time and `Integer.MAX_VALUE - 1`): after 2038, can `CompactionController.getFullyExpiredSSTables` drop
+  such an sstable with live data in it? Not changed by this patch.
+
+## P42 — the switch to UPGRADING in the texts of the storage mode, hints and codec patches
+
+**Review state:** not opened for review yet; requires P41 merged first.
+
+**Tier:** 3 — texts and tests only: the yaml comments and the DSE 6 upgrade marker of P09, the WARN of hints not
+acknowledged by a DSE 6 node of P08 (`HintsDispatcher`), the refusal of a read the dialect cannot carry of P10
+(`DseReadGuard`). They named `HCD_1` as the mode to switch to at the end of the upgrade; they now name `UPGRADING`
+(instructions name `UPGRADING` alone, state texts keep "(or a later mode)").
+
+**Size and shape:** one commit on P10, 9 files, +33/−21: production 14 lines (texts), tests 40 lines
+(`Dse6StartupChecksTest`, `DseHintsAcknowledgementTest`, `Dse6ReadGuardTest`, `InternodeCompatibilityModeToolTest`).
+
+**Gating:** the texts are printed in the DSE 6 mode only, or written in the marker at the first start in it; the yaml
+changes are comments. Nothing changes for a cluster that never ran DSE.
+
+**Test integrity**
+* `Dse6StartupChecksTest` runs its node outside the mode in `UPGRADING`, where it used `HCD_1` (the refusal texts
+  print the node's own mode); `InternodeCompatibilityModeToolTest` checks every storage mode outside the DSE modes,
+  where it checked `HCD_1` only. The other two tests assert the new texts.
+
+**Suggested reviewer questions**
+* A marker written by a node before this change keeps its old last sentence ("… storage_compatibility_mode: HCD_1 (or
+  a later mode)"): acceptable, since it is written once, at the first start in the mode?
+
 ## Group notes
 * P40 tests what P09 relies on (that `aa`/`ca` written by this tree match DSE's files), but through a different
   mechanism (reflective selector) than P09's production path (the storage mode read by `Version.Selector.DEFAULT`).
@@ -210,6 +306,8 @@ sstable sets.
   sstable, loaded from DSE's own files, carries that version (`readsDseIndexWithoutRebuild`, used by every read test):
   the fixture file names (`SAI_…` for 6.8.65, `SAI+ca+…` for 6.9.26) are the independent anchor, so a wrong mapping in
   P09 fails P40.
+* P41 is on the feature branch and changes no DSE code; P42 sits on P10 and must merge after P41, since its texts
+  send the operator to `UPGRADING`, which is safe only with P41.
 * P09 is on the feature branch; P40 sits on the series preview branch, far above it; the in-JVM harness of P13 starts
   the upgraded nodes with `storage_compatibility_mode: DSE_6_8`; none of the mixed-cluster tests creates an SAI index,
   and no in-JVM test runs `DSE_6_9`.

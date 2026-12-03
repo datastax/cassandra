@@ -20,7 +20,8 @@ Part of the [reviewer triage guide](README.md), which explains the tiers, the re
 
 ## P10 — pre-4.0 message codec, payload serializers and the read guard (#2745)
 
-**Review state:** approved in review on 2026-11-25.
+**Review state:** approved in review on 2026-11-25. After the end of the upgrade moved to `UPGRADING`: unchanged; P42
+rewords the refusal of `DseReadGuard` ("once storage_compatibility_mode is UPGRADING (or a later mode) on every node").
 
 **Rebuilt:** after the P09 review: the refusal of a read the dialect cannot carry (`DseReadGuard`) says "run the query
 once storage_compatibility_mode is HCD_1 (or a later mode) on every node", the javadoc of the 2038 check says `DSE_6_8`
@@ -185,8 +186,11 @@ the pre-4.0 branches stay out of reach without the mode. Always-on changes for a
 ## P11 — pre-4.0 handshake and legacy framing with DSE 6 peers (#2748)
 
 **Rebuilt:** after the P09 review: `Config` is no longer touched (its field went with P09); the yaml sentence on the
-pre-4.0 dialect now sits in the description of the DSE 6 mode under `storage_compatibility_mode`; texts name the
-storage mode; no change in behaviour.
+pre-4.0 dialect now sits in the description of the DSE 6 mode under `storage_compatibility_mode`; texts name the storage
+mode; no change in behaviour. After the end of the upgrade moved to `UPGRADING`: rebased on P42 (was P10), and one more
+commit from review, a test: `DseCompatTest.messagingVersionsOfThisSoftwareStayBelowDse` checks that `current_version`,
+`minimum_version` and every `MessagingService.Version` stay below `DSE_HANDSHAKE_MIN` and are not taken for a DSE
+handshake version, the range `DseCompat` tells DSE versions by. No production change.
 
 **Tier:** 1 — it changes the internode handshake on both sides, the frame decoders and encoders, outbound
 reconnection behaviour on the event loop, and the handshake timeout path that runs on every node.
@@ -335,7 +339,10 @@ reconnection rules. Always-on changes for a cluster that never had DSE:
 
 ## P12 — gossip with DSE 6 peers (#2749)
 
-**Rebuilt:** after the P09 review: texts and javadocs name the storage mode; no change in behaviour.
+**Rebuilt:** after the P09 review: texts and javadocs name the storage mode; no change in behaviour. After the end of
+the upgrade moved to `UPGRADING`: one more commit: the WARN of `DsePeers` at a start with no DSE peer says "the switch
+to storage_compatibility_mode UPGRADING can be made" and "restart the node with storage_compatibility_mode UPGRADING";
+`DseDialectVersionsTest` follows. No logic change.
 
 **Tier:** 1 — it changes gossip state serialization (application-state ordinals, which states are sent, the published
 `NET_VERSION` and a new `DSE_GOSSIP_STATE`), the echo/mark-alive path of `Gossiper`, and
@@ -483,8 +490,9 @@ singleton with a private constructor.
 
 ## P18 — internode TLS ports of DSE 6 peers (#2750)
 
-**Rebuilt:** after the P09 review: the in-JVM test restarts the upgraded node with `storage_compatibility_mode:
-DSE_6_8` and no SAI version property, and the yaml comment names the DSE 6 compatibility mode; no change in behaviour.
+**Rebuilt:** after the P09 review: the in-JVM test restarts the upgraded node with `storage_compatibility_mode: DSE_6_8`
+and no SAI version property, and the yaml comment names the DSE 6 compatibility mode; no change in behaviour. After the
+end of the upgrade moved to `UPGRADING`: no change of its own.
 
 **Tier:** 1 — it changes which port outbound internode connections dial, adds a listening socket, and removes the
 plain-text SSL fallback in `OutboundConnection` and `NettyStreamingConnectionFactory`, which is connection-establishment
