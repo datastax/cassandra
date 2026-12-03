@@ -38,7 +38,8 @@ reports segments already replayed by HCD 2.0 (the `COMMITLOG` note on `*.log.rep
 `DSE51_SYSTEM_COLUMNS` say "set to storage_compatibility_mode HCD_1 (or a later mode)", and `MIXED_PHASE_MARKER` says
 HCD 2.0 refuses to start "with a storage_compatibility_mode other than DSE_5_1"; the JSON upgrade path gives
 `storage_compatibility_mode` `DSE_5_1` (not printed); `DSE6_UPGRADE_FILES` says "in the DSE 6 mode"; the tests write
-their rows as a client with `cassandra.client.storage_compatibility_mode=DSE_5_1`.
+their rows as a client with `cassandra.client.storage_compatibility_mode=DSE_5_1`. After the P19 review: no change of
+its own.
 
 **Tier:** 2 — a new offline, read-only inspection of DSE 5.1 nodes inside the tool. The only server-side edits widen the
 visibility of constants and refactor the start check of the DSE 5.1 mode (`Dse6NonCoreTraces`, added by this series in
@@ -134,7 +135,7 @@ extract helpers from `Dse6NonCoreTraces.verifyDse51AtStartup`, which runs only i
 **Rebuilt:** after the P06 review: a new commit makes `SASI_INDEX` say that an upgraded node refuses to start, and
 `UNLOADABLE_CLASS` follows the rebuilt P23. After the P09 review: the start refusal `Dse51ColumnTypes.startRefusal`
 keeps its "start it with storage_compatibility_mode HCD_1, or a later mode" instead of naming the removed setting, and
-`Dse51ColumnTypesTest` follows; no other change.
+`Dse51ColumnTypesTest` follows; no other change. After the P19 review: no change of its own.
 
 **Tier:** 2 — DSE 5.1 schema checks and DSE 5.1 report aggregation inside the tool. The server-side edits only make
 helpers public and add new public helpers (`Dse51ColumnTypes`, `Dse6NonCoreTraces`), plus one sentence in a start
@@ -223,7 +224,8 @@ to start "with a storage_compatibility_mode other than DSE_5_1 while it exists" 
 `Dse51RollbackInspectionTest`) and `DSE51_SYSTEM_COLUMNS_COPIES` names "the switch to storage_compatibility_mode HCD_1";
 the ERRORs of `StartupChecks.writeUpgradeMarker` say "a later start without storage_compatibility_mode DSE_5_1" (DSE 6:
 "DSE_6_8 or DSE_6_9"); the tests write their rows as a client with
-`cassandra.client.storage_compatibility_mode=DSE_5_1`; no change in behaviour.
+`cassandra.client.storage_compatibility_mode=DSE_5_1`; no change in behaviour. After the P19 review: no change of its
+own.
 
 **Tier:** 2 — a new read-only rollback check (`--rollback-check`) and a DSE 5.1 path of `--paxos-rollback`. On the
 server side, three log texts now come from constants with the same output, including one in upstream

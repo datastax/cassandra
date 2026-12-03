@@ -143,7 +143,7 @@ DSE 6 patches. Its briefs say so where it applies.
 | P16 | [#2757](https://github.com/datastax/cassandra/pull/2757) | [F](group-F.md) | 1 | minor | Two checks in the daemon startup sequence, one blocking after the node joined; a periodic cluster-wide read |
 | P17 | [#2758](https://github.com/datastax/cassandra/pull/2758) | [F](group-F.md) | 2 | minor | A mode-only refusal at startup for traces of non-core DSE features and for index classes this software cannot load |
 | P18 | [#2750](https://github.com/datastax/cassandra/pull/2750) | [B](group-B.md) | 1 | no | Port dialled by outbound connections, a TLS-only listener, no plain-text fallback |
-| P19 | [#2753](https://github.com/datastax/cassandra/pull/2753) | [C](group-C.md) | 1 | yes | Batchlog replay loop and decoding of `system.paxos` rows, for every cluster |
+| P19 | [#2753](https://github.com/datastax/cassandra/pull/2753), approved, then one more commit from review | [C](group-C.md) | 1 | yes | Batchlog replay loop and decoding of `system.paxos` rows, for every cluster |
 | P20 | [#2756](https://github.com/datastax/cassandra/pull/2756) | [D](group-D.md) | 1 | minor | Serialization of read commands, responses, digests and partition updates with DSE peers |
 | P21 | [#2763](https://github.com/datastax/cassandra/pull/2763) | [G](group-G.md) | 3 | no | Seven new in-JVM test classes |
 | P22 | [#2759](https://github.com/datastax/cassandra/pull/2759) | [H](group-H.md) | 2 | no | New read-only offline tool, run only when invoked |
@@ -346,8 +346,8 @@ patches were re-checked on 2026-12-01 before P23 to P25 were rebuilt, and P23 ag
 patches, P27 to P38, on 2026-12-01 as rebuilt after the P06 review. R6 to R9 were checked on 2026-12-02 against the
 patches as rebuilt after the P15 review: P07 to P38 and P40 except P10, P14 and P15. P08's answer to its review and
 the patches rebuilt after it have not been re-checked against R1 to R9, nor have P09's answer to its review, P06's
-commit after its approval and the patches rebuilt after them. A candidate is a question in the brief of its
-patch, not a finding.
+commit after its approval, P19's commit after its approval and the patches rebuilt after them. A candidate is a question
+in the brief of its patch, not a finding.
 
 R1. Keep no state and no reporting surface (a list, a file kept on disk, a JMX attribute, a `nodetool` line, a
 periodic log) for something that no decision of the code or of the runbook reads: a WARN when the case is met is

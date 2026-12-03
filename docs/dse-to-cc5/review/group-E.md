@@ -164,7 +164,7 @@ cassandra.yaml"); `-Dcassandra.internode_compatibility_mode` is no longer read, 
 **Rebuilt:** after the P09 review: the test no longer uses `Dse6SaiVersionPin`; it takes the version of each DSE release
 from `Version.Selector.DEFAULT` with the storage mode `DSE_6_8` or `DSE_6_9` set, and its javadocs and names say "the
 version of the DSE release" and "the default version" instead of "the pin" (~19 more lines; `UNPINNED` becomes
-`DEFAULT_SAI_VERSION`, and the commit message follows).
+`DEFAULT_SAI_VERSION`, and the commit message follows). After the P19 review: no change of its own.
 
 **Tier:** 3 — test-only: one new unit test class, one javadoc line in a test fixture helper and a correction of the
 fixture README; no production file changed.
