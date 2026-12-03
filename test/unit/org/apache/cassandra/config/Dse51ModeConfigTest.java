@@ -412,17 +412,22 @@ public class Dse51ModeConfigTest
     @Test
     public void anotherStorageModeChecksNothingOfDse51()
     {
-        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.HCD_1);
-        Config bti = dse51Config();
-        bti.storage_compatibility_mode = StorageCompatibilityMode.HCD_1;
-        bti.sstable.selected_format = "bti";
-        bti.paxos_variant = Config.PaxosVariant.v2;
-        bti.uuid_sstable_identifiers_enabled = true;
-        apply(bti);
-        assertThat(mode()).isEqualTo(NONE);
-        assertThat(DatabaseDescriptor.isDseCompatibilityMode()).isFalse();
-        // and nothing is forced
-        assertThat(bti.sstable.selected_format).isEqualTo("bti");
-        assertThat(bti.uuid_sstable_identifiers_enabled).isTrue();
+        for (StorageCompatibilityMode other : new StorageCompatibilityMode[]{ StorageCompatibilityMode.HCD_1,
+                                                                              StorageCompatibilityMode.UPGRADING,
+                                                                              StorageCompatibilityMode.NONE })
+        {
+            DatabaseDescriptor.setStorageCompatibilityMode(other);
+            Config bti = dse51Config();
+            bti.storage_compatibility_mode = other;
+            bti.sstable.selected_format = "bti";
+            bti.paxos_variant = Config.PaxosVariant.v2;
+            bti.uuid_sstable_identifiers_enabled = true;
+            apply(bti);
+            assertThat(mode()).isEqualTo(NONE);
+            assertThat(DatabaseDescriptor.isDseCompatibilityMode()).isFalse();
+            // and nothing is forced
+            assertThat(bti.sstable.selected_format).isEqualTo("bti");
+            assertThat(bti.uuid_sstable_identifiers_enabled).isTrue();
+        }
     }
 }
