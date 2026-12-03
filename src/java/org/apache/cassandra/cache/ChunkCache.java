@@ -26,9 +26,11 @@ import java.util.Map;
 import java.util.concurrent.CompletableFuture; // checkstyle: permit this import
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicIntegerFieldUpdater;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Function;
 import javax.annotation.Nullable;
 
@@ -47,11 +49,14 @@ import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import com.github.benmanes.caffeine.cache.RemovalCause;
 import com.github.benmanes.caffeine.cache.RemovalListener;
+import com.github.benmanes.caffeine.cache.Policy;
+import io.netty.util.concurrent.FastThreadLocal;
 import org.apache.cassandra.concurrent.ParkedExecutor;
+import org.apache.cassandra.concurrent.ScheduledExecutors;
 import org.apache.cassandra.concurrent.ShutdownableExecutor;
 import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.io.compress.BufferType;
+import org.apache.cassandra.db.compaction.CompactionManager;
 import org.apache.cassandra.io.sstable.CorruptSSTableException;
 import org.apache.cassandra.io.util.ChannelProxy;
 import org.apache.cassandra.io.util.ChunkReader;
@@ -60,8 +65,13 @@ import org.apache.cassandra.io.util.PageAware;
 import org.apache.cassandra.io.util.Rebufferer;
 import org.apache.cassandra.io.util.RebuffererFactory;
 import org.apache.cassandra.metrics.ChunkCacheMetrics;
+import org.apache.cassandra.utils.Clock;
+import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.FastByteOperations;
+import org.apache.cassandra.utils.NoSpamLogger;
+import org.apache.cassandra.utils.concurrent.WaitQueue;
 import org.apache.cassandra.utils.memory.BufferPool;
+import org.apache.cassandra.utils.memory.BufferPoolExhaustedException;
 import org.apache.cassandra.utils.memory.BufferPools;
 import org.github.jamm.Unmetered;
 
@@ -73,21 +83,56 @@ public class ChunkCache
         implements RemovalListener<ChunkCache.Key, ChunkCache.Chunk>, CacheSize
 {
     private final static Logger logger = LoggerFactory.getLogger(ChunkCache.class);
+    private final static NoSpamLogger noSpamLogger = NoSpamLogger.getLogger(logger, 30, TimeUnit.SECONDS);
 
-    public static final int RESERVED_POOL_SPACE_IN_MiB = 32;
+    /**
+     * MiB withheld from Caffeine {@code maximumWeight} but still part of the chunk-cache {@link BufferPool}.
+     * <p>
+     * Steady-state cache residents are capped at {@code file_cache_size - reserved}. The reserved slice is not a
+     * separate allocator; it is headroom in the <em>same</em> pool for in-flight cache loads while eviction frees
+     * pages (callers may briefly WaitQueue-park after reclaim if the pool is still empty).
+     * <p>
+     * Starts at {@link #FIXED_RESERVED_POOL_SPACE_IN_MB} and grows/shrinks dynamically afterwards; see
+     * {@link #tryGrowReserve()} and {@link #shrinkReserveTick()}.
+     */
+    public static final int FIXED_RESERVED_POOL_SPACE_IN_MB = 32;
     private static final int INITIAL_CAPACITY = CHUNKCACHE_INITIAL_CAPACITY.getInt();;
     private static final boolean ASYNC_CLEANUP =CHUNKCACHE_ASYNC_CLEANUP.getBoolean();
     private static final int CLEANER_THREADS = CHUNKCACHE_CLEANER_THREADS.getInt();
 
     private static final Class PERFORM_CLEANUP_TASK_CLASS;
-    // cached value in order to not call System.getProperty on a hotpath
     private static final int CHUNK_CACHE_REBUFFER_WAIT_TIMEOUT_MS = CassandraRelevantProperties.CHUNK_CACHE_REBUFFER_WAIT_TIMEOUT_MS.getInt();
+    private static final int CHUNK_CACHE_POOL_WAIT_TIMEOUT_MS = CassandraRelevantProperties.CHUNK_CACHE_POOL_WAIT_TIMEOUT_MS.getInt();
+    private static final int CHUNK_CACHE_COMPACTION_POOL_WAIT_TIMEOUT_MS = CassandraRelevantProperties.CHUNK_CACHE_COMPACTION_POOL_WAIT_TIMEOUT_MS.getInt();
+
+    /** MiB, byte form of {@link #FIXED_RESERVED_POOL_SPACE_IN_MB}: the floor the reserved pool space can shrink to. */
+    private static final long FIXED_RESERVED_POOL_SPACE_IN_BYTES = 1024L * 1024L * FIXED_RESERVED_POOL_SPACE_IN_MB;
+    /** Min window time between two consecutive sync reclaims. */
+    private static final long SYNC_RECLAIM_MIN_WINDOW_NANOS = 10_000_000;
+
+    /** Scheduler cadence for the decaying-max sampler/shrink evaluation; see {@link #shrinkReserveTick()}. */
+    private static final long SHRINK_TICK_INTERVAL_MS = CassandraRelevantProperties.CHUNK_CACHE_RESERVE_SHRINK_INTERVAL_MS.getInt();
+
+    /** Decay factor applied to the shrink watermark every tick; see {@link DecayingMax}. */
+    private static final double SHRINK_DECAY_FACTOR = CassandraRelevantProperties.CHUNK_CACHE_RESERVE_SHRINK_FACTOR.getDouble();
+
+    /** When true on the current thread, Caffeine PerformCleanupTask runs inline instead of on cleanupExecutor. */
+    private static final FastThreadLocal<Boolean> FORCE_INLINE_CLEANUP = new FastThreadLocal<>()
+    {
+        @Override
+        protected Boolean initialValue()
+        {
+            return null; // absent == false
+        }
+    };
 
     static
     {
         try
         {
-            logger.info("-Dcassandra.chunkcache.async_cleanup={} dse.chunk.cache.cleaner.threads={}", ASYNC_CLEANUP, CLEANER_THREADS);
+            logger.info("-Dcassandra.chunkcache.async_cleanup={} dse.chunk.cache.cleaner.threads={} " +
+                        "fixed_reserved_pool_space_in_mb={} pool_wait_timeout_ms={}",
+                        ASYNC_CLEANUP, CLEANER_THREADS, FIXED_RESERVED_POOL_SPACE_IN_MB, CHUNK_CACHE_POOL_WAIT_TIMEOUT_MS);
             PERFORM_CLEANUP_TASK_CLASS = Class.forName("com.github.benmanes.caffeine.cache.BoundedLocalCache$PerformCleanupTask");
         }
         catch (ClassNotFoundException e)
@@ -108,7 +153,59 @@ public class ChunkCache
     private final AsyncCache<Key, Chunk> cache;
     private final Cache<Key, Chunk> synchronousCache;
     private final ConcurrentMap<Key, CompletableFuture<Chunk>> cacheAsMap;
-    private final long cacheSize;
+
+    /** Fixed total size of the chunk-cache {@link BufferPool}, in bytes. Never changes after construction. */
+    private final long totalPoolBytes;
+
+    /**
+     * Dynamic MiB withheld from Caffeine {@code maximumWeight}, in bytes. Starts at
+     * {@link #FIXED_RESERVED_POOL_SPACE_IN_MB} (trimmed down to {@link #maxReservedBytes} in the constructor if
+     * that fixed value exceeds it), grows (doubles)
+     * reactively on pool exhaustion (see {@link #tryGrowReserve()}) up to {@link #maxReservedBytes}, and shrinks
+     * (halves, via {@link DecayingMax}) on a slow scheduler tick (see {@link #shrinkReserveTick()}), never below
+     * {@link #FIXED_RESERVED_POOL_SPACE_IN_MB}.
+     */
+    private final AtomicLong reservedBytes;
+
+    private final ReentrantLock reclaimAndGrowLock = new ReentrantLock();
+    /** Timestamp of the last cleanUp. This is used to ensure we don't call synchronous cleanUp if it was already called recently. */
+    private volatile long lastReclaimTimestampNanos;
+
+    /**
+     * Hard ceiling on {@link #reservedBytes}: at most 3/4 of {@link #totalPoolBytes}, guaranteeing at least 1/4 of
+     * the pool is always left as cache capacity ({@code maximumWeight}). Without this, {@link #tryGrowReserve()}
+     * could withhold the entire pool, driving {@code maximumWeight} to 0 and permanently breaking admission (every
+     * newly inserted entry would immediately exceed the cap and be evicted before callers can reference it).
+     */
+    private final long maxReservedBytes;
+
+    /**
+     * Serializes the "update {@link #reservedBytes}, then push the corresponding {@code maximumWeight} to
+     * Caffeine" critical section between {@link #tryGrowReserve()} and {@link #shrinkReserveTick()}. Without
+     * this, a grow and a shrink can interleave so that the two threads' {@code setMaximum} calls land in the
+     * opposite order to their {@link #reservedBytes} updates, leaving Caffeine's enforced {@code maximumWeight}
+     * permanently inconsistent with {@link #reservedBytes} (effectively reverting a grow or a shrink). Grows and
+     * shrinks are both cold-path, infrequent events (pool exhaustion / a 30s scheduler tick), so a plain lock
+     * here has no measurable effect on the hot allocate/release path, which never touches it.
+     */
+    private final Object reserveAdjustLock = new Object();
+
+    /** Scheduled, slow-decaying watermark of observed "pool used beyond cache weight" samples; drives shrink. */
+    private final DecayingMax shrinkDecayingMax = new DecayingMax(SHRINK_DECAY_FACTOR);
+
+    @Unmetered
+    private final ScheduledFuture<?> shrinkReserveTask;
+
+    /**
+     * Miss loaders park here when the pool has no pages after reclaim. {@link #releaseBufferAndSignal} publishes
+     * free local slabs (if any waiters) then {@code signalAll} so tryGet can see pages returned on another thread.
+     */
+    private final WaitQueue hasRoom = WaitQueue.newWaitQueue();
+
+    /* Only used for testing to avoid flakiness */
+    @VisibleForTesting
+    volatile int poolWaitTimeoutMsOverride = -1;
+
     @Unmetered
     public final ChunkCacheMetrics metrics;
     @Unmetered
@@ -129,34 +226,65 @@ public class ChunkCache
 
     public ChunkCache(BufferPool pool, int cacheSizeInMB, Function<ChunkCache, ChunkCacheMetrics> createMetrics)
     {
-        cacheSize = 1024L * 1024L * Math.max(0, cacheSizeInMB - RESERVED_POOL_SPACE_IN_MiB);
+        totalPoolBytes = 1024L * 1024L * Math.max(0, cacheSizeInMB);
+        maxReservedBytes = totalPoolBytes - totalPoolBytes / 4;
+        long initialReservedBytes = FIXED_RESERVED_POOL_SPACE_IN_BYTES;
+        if (initialReservedBytes > maxReservedBytes)
+        {
+            logger.warn("Fixed chunk cache reserved pool space ({} MiB) exceeds 3/4 of the total pool size " +
+                        "({} MiB); trimming reserved pool space to {} so at least 1/4 of the pool remains available " +
+                        "for caching.",
+                        FIXED_RESERVED_POOL_SPACE_IN_MB, cacheSizeInMB, FBUtilities.prettyPrintMemory(maxReservedBytes));
+            initialReservedBytes = maxReservedBytes;
+        }
+        reservedBytes = new AtomicLong(initialReservedBytes);
+        long initialMaxWeight = Math.max(0, totalPoolBytes - reservedBytes.get());
         cleanupExecutor = ParkedExecutor.createParkedExecutor("ChunkCacheCleanup", CLEANER_THREADS);
-        enabled = cacheSize > 0;
+        enabled = initialMaxWeight > 0;
         bufferPool = pool;
         metrics = createMetrics.apply(this);
+        shrinkDecayingMax.update(reservedBytes.get());
         cache = Caffeine.newBuilder()
-                        .maximumWeight(cacheSize)
+                        .maximumWeight(initialMaxWeight)
                         .initialCapacity(INITIAL_CAPACITY)
-                        .executor(r -> {
-                            if (ASYNC_CLEANUP && r.getClass() == PERFORM_CLEANUP_TASK_CLASS)
-                                cleanupExecutor.execute(r);
-                            else
-                                r.run();
-                        })
+                        .executor(this::executeCleanup)
                         .weigher((key, buffer) -> ((Chunk) buffer).capacity())
                         .removalListener(this)
                         .recordStats(() -> metrics)
                         .buildAsync();
         synchronousCache = cache.synchronous();
         cacheAsMap = cache.asMap();
+        shrinkReserveTask = ScheduledExecutors.scheduledTasks.scheduleAtFixedRate(
+            this::shrinkReserveTick, SHRINK_TICK_INTERVAL_MS, SHRINK_TICK_INTERVAL_MS, TimeUnit.MILLISECONDS);
     }
 
+    /**
+     * Caffeine executor: async cleanup by default; inline under {@link #FORCE_INLINE_CLEANUP} (reclaim path)
+     * so eviction/onRemoval can free pool pages before tryGet is retried.
+     */
+    private void executeCleanup(Runnable r)
+    {
+        if (ASYNC_CLEANUP && r.getClass() == PERFORM_CLEANUP_TASK_CLASS && FORCE_INLINE_CLEANUP.get() == null)
+            cleanupExecutor.execute(() -> {
+                r.run();
+                lastReclaimTimestampNanos = Clock.Global.nanoTime();
+            });
+        else
+            r.run();
+    }
+
+    /**
+     * Load a chunk for the Caffeine path: allocate from the pool. If no pages availble in the buffer pool
+     * this call can wait/block until timeout is reached.
+     *
+     * @throws BufferPoolExhaustedException if the pool cannot supply pages after reclaim and wait timeout
+     */
     private Chunk load(ChunkReader file, long position)
     {
         Chunk chunk = null;
         try
         {
-            chunk = newChunk(file.chunkSize(), position);  // Note: we need `chunk` to be assigned before we call read to release on error
+            chunk = allocateForCache(file.chunkSize(), position);
             chunk.read(file);
             return chunk;
         }
@@ -168,25 +296,308 @@ public class ChunkCache
         }
     }
 
-    Chunk newChunk(int chunkSize, long position)
+    /**
+     * Allocate for cache admission: tryGet → {@link #reclaimSync} (only the winner thread) → tryGet
+     * → {@link #tryGrowReserve} (only the winner thread) →
+     * {@link #reclaimSync} → tryGet → optional WaitQueue park until success or hard timeout.
+     * <p>
+     *
+     * @throws BufferPoolExhaustedException on timeout / still exhausted
+     */
+    private Chunk allocateForCache(int chunkSize, long position)
     {
-        if (chunkSize == PageAware.PAGE_SIZE)
-            return new SingleRegionChunk(position, bufferPool.get(PageAware.PAGE_SIZE, BufferType.OFF_HEAP));
-        if (chunkSize < PageAware.PAGE_SIZE)
+        Chunk chunk = allocateChunk(chunkSize, position);
+        if (chunk != null)
+            return chunk;
+
+
+            // To prevent thread stampede and waistful work we allow only one thread to reclaim and if still needed
+            // grow the reserve. Other threads will proceed to awaitAllocateChunk.
+            if(reclaimAndGrowLock.tryLock())
+            {
+                try
+                {
+                    reclaimSync();
+                    chunk = allocateChunk(chunkSize, position);
+                    if (chunk != null)
+                    {
+                        metrics.recordReclaimRetrySuccess();
+                        return chunk;
+                    }
+
+                    if (tryGrowReserve())
+                    {
+                        chunk = allocateChunk(chunkSize, position);
+                        if (chunk != null)
+                            return chunk;
+                    }
+                }
+                finally
+                {
+                    reclaimAndGrowLock.unlock();
+            }
+        }
+
+        int timeoutMs = poolWaitTimeoutMs();
+        return awaitAllocateChunk(chunkSize, position, timeoutMs);
+    }
+
+    /**
+     * Reactively doubles {@link #reservedBytes} (withheld from the cache's {@code maximumWeight}) when the pool
+     * is exhausted, so future allocations have more headroom. Never grows past {@link #maxReservedBytes}
+     * (3/4 of {@link #totalPoolBytes}), so at least 1/4 of the pool always remains available as cache capacity.
+     * <p>
+     * {@link #reclaimAndGrowLock} is held through the process of setting max weight (which also does eviction)
+     * so a concurrent caller's own grow attempt can't CAS in and compound on a {@link #reservedBytes} value that
+     * hasn't converged (i.e. Caffeine hasn't yet evicted down to the new, lower {@code maximumWeight}) yet.
+     *
+     * @return true if the reserve was grown, false if not
+     */
+    @VisibleForTesting
+    boolean tryGrowReserve()
+    {
+
+        /**
+         * We need to synchronize here to avoid racing when growing and shrinking the reserve.
+         * The lock approach is on the cold path since shrinkReserveTick() is rare.
+         */
+        synchronized (reserveAdjustLock)
         {
+            long current = reservedBytes.get();
+            long grown = Math.min(maxReservedBytes, current * 2);
+            if (grown <= current)
+            {
+                noSpamLogger.warn("Chunk cache reserved pool space is already at the maximum allowed reserve " +
+                                       "({}, 3/4 of the pool); cannot grow further without leaving less than 1/4 " +
+                                       "of the pool for caching. Increase file_cache_size_in_mb or reduce concurrent_reads.", FBUtilities.prettyPrintMemory(maxReservedBytes));
+                return false;
+            }
+            else
+            {
+                reservedBytes.set(grown);
+                shrinkDecayingMax.update(grown);
+
+                long newMaxWeight = Math.max(0, totalPoolBytes - grown);
+                // Setting new maximumWeight will trigger synchronous eviction to converge to the new weight
+                // Because setting new max weight requires an eviction lock we might wait for currently running
+                // eviction to complete.
+                synchronousCache.policy().eviction().ifPresent(e -> e.setMaximum(newMaxWeight));
+                logger.info("Chunk cache pool exhausted: grew reserved pool space to {} (cache capacity now {}).",
+                             FBUtilities.prettyPrintMemory(grown), FBUtilities.prettyPrintMemory(newMaxWeight));
+                metrics.recordReserveGrow();
+                return true;
+            }
+        }
+    }
+
+    /**
+     * Scheduled slow shrink: samples current non-cache pool pressure (pool memory that is neither held by the chunk
+     * cache nor available to other threads, i.e.
+     * {@code bufferPool.usedSizeInBytes() + bufferPool.strandedSizeInBytes() - weightedSize()}) into the
+     * {@link DecayingMax} watermark, decaying it by {@link #SHRINK_DECAY_FACTOR} each tick. If the resulting
+     * watermark is below the current {@link #reservedBytes}, lowers the reserve (and raises the cache's
+     * {@code maximumWeight} back up) accordingly. Never shrinks below {@link #FIXED_RESERVED_POOL_SPACE_IN_BYTES}.
+     */
+    @VisibleForTesting
+    void shrinkReserveTick()
+    {
+        // Free pages inside slabs owned by other threads' local pools are allocated but unreachable, so they
+        // exhaust the pool just like used bytes do; usedSizeInBytes() alone misses them.
+        long nonCachePressure = Math.max(0, bufferPool.usedSizeInBytes() + bufferPool.strandedSizeInBytes() - weightedSize());
+        shrinkDecayingMax.update(nonCachePressure);
+        synchronized (reserveAdjustLock)
+        {
+            // If a concurrent grow ran just before this lock was acquired, it reset shrinkDecayingMax
+            // to the new (higher) reserve, causing target >= current to be true so we bail out
+            // instead of immediately undoing the grow.
+            long target = Math.max(FIXED_RESERVED_POOL_SPACE_IN_BYTES, shrinkDecayingMax.get());
+            long current = reservedBytes.get();
+            if (target >= current)
+                return;
+            // No concurrent grow can be racing here (reserveAdjustLock is held), so a plain set is safe; a CAS
+            // would be redundant since `current` can't have changed since the get() above.
+            reservedBytes.set(target);
+
+            long newMaxWeight = Math.max(0, totalPoolBytes - target);
+            synchronousCache.policy().eviction().ifPresent(e -> e.setMaximum(newMaxWeight));
+            logger.debug("Chunk cache reserved pool space shrunk to {} (cache capacity now {}).",
+                         FBUtilities.prettyPrintMemory(target), FBUtilities.prettyPrintMemory(newMaxWeight));
+            metrics.recordReserveShrink();
+        }
+    }
+
+    /**
+     * Park until pool pages are returned ({@link #releaseBufferAndSignal}
+     * or the pool wait timeout ({@link CassandraRelevantProperties#CHUNK_CACHE_POOL_WAIT_TIMEOUT_MS})
+     * elapses. Independent of reclaim-lock wait: this budget starts when parking for pages begins.
+     *
+     * @param timeoutMs how long to wait for pages; also used in the exhaustion exception message
+     */
+    private Chunk awaitAllocateChunk(int chunkSize, long position, int timeoutMs)
+    {
+        noSpamLogger.warn("Pool exhausted after reclaim, waiting up to {}ms for pages to be returned", timeoutMs);
+        long deadline = Clock.Global.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs);
+        metrics.recordBlockedOnPoolAllocation();
+
+        while (true)
+        {
+            WaitQueue.Signal signal = hasRoom.register();
+            Chunk chunk = allocateChunk(chunkSize, position);
+            if (chunk != null)
+            {
+                signal.cancel();
+                metrics.recordPoolWaitSuccess();
+                return chunk;
+            }
+            long subDeadline = Math.min(deadline, Clock.Global.nanoTime() +
+                                                  Math.min(TimeUnit.MILLISECONDS.toNanos(10), TimeUnit.MILLISECONDS.toNanos(timeoutMs) / 4));
+            signal.awaitUntilUninterruptibly(subDeadline);
+            bufferPool.recycleFreeLocalChunks();
+            chunk = allocateChunk(chunkSize, position);
+            if (chunk != null)
+            {
+                metrics.recordPoolWaitSuccess();
+                return chunk;
+            }
+            if (Clock.Global.nanoTime() >= deadline)
+            {
+                metrics.recordPoolExhausted();
+                throw poolExhaustedException(timeoutMs);
+            }
+        }
+    }
+
+    private int poolWaitTimeoutMs()
+    {
+        if (CompactionManager.isCompactor(Thread.currentThread()))
+        {
+            return CHUNK_CACHE_COMPACTION_POOL_WAIT_TIMEOUT_MS;
+        }
+        int override = poolWaitTimeoutMsOverride;
+        return override >= 0 ? override : CHUNK_CACHE_POOL_WAIT_TIMEOUT_MS;
+    }
+
+    private BufferPoolExhaustedException poolExhaustedException(int waitMs)
+    {
+        return new BufferPoolExhaustedException(
+        String.format("Chunk cache buffer pool exhausted after reclaim and %d ms wait " +
+                      "(pool used=%s, stranded=%s, cache capacity=%s). " +
+                      "Reduce concurrent reads or increase the `file_cache_size_in_mb`. " +
+                      "Chunk cache does not allocate outside the pool.",
+                      waitMs, prettyUsed(), prettyStranded(), prettyCapacity()));
+    }
+
+    private String prettyUsed()
+    {
+        return org.apache.cassandra.utils.FBUtilities.prettyPrintMemory(bufferPool.usedSizeInBytes());
+    }
+
+    private String prettyCapacity()
+    {
+        return org.apache.cassandra.utils.FBUtilities.prettyPrintMemory(capacity());
+    }
+
+    private String prettyStranded()
+    {
+        return org.apache.cassandra.utils.FBUtilities.prettyPrintMemory(bufferPool.strandedSizeInBytes());
+    }
+
+    /**
+     * When the pool cannot satisfy tryGet: run Caffeine maintenance inline so eviction/onRemoval can
+     * {@code put} pages on this thread, recycle free local slabs, then caller retries tryGet once.
+     * <p>
+     * Does <b>not</b> wait for already-queued async cleanups: under load that backlog can stay non-empty
+     * and a bounded wait mostly adds read latency. Inline {@link Cache#cleanUp()} already blocks for
+     * work started here; remaining recovery is a short {@link #awaitAllocateChunk} wait if tryGet still misses.
+     * Eviction-driven puts signal {@link #hasRoom}.
+     */
+    @VisibleForTesting
+    void reclaimSync()
+    {
+        long t0 = Clock.Global.nanoTime();
+        if (t0 - lastReclaimTimestampNanos < SYNC_RECLAIM_MIN_WINDOW_NANOS)
+            return;
+
+        metrics.recordSyncReclaim();
+        FORCE_INLINE_CLEANUP.set(Boolean.TRUE);
+        try
+        {
+            synchronousCache.cleanUp();
+            lastReclaimTimestampNanos = Clock.Global.nanoTime();
+        }
+        finally
+        {
+            FORCE_INLINE_CLEANUP.set(null); // reset back to "false"
+        }
+
+        bufferPool.recycleFreeLocalChunks();
+        metrics.recordReclaimLatency(Clock.Global.nanoTime() - t0);
+    }
+
+    /**
+     * Return a buffer to the chunk-cache pool and wake up miss loaders waiting on {@link #hasRoom}.
+     * <p>
+     * {@link BufferPool#put} may leave a fully free slab on <em>this</em> thread's {@code LocalPool}, where
+     * other threads' {@code tryGet} cannot see it. When waiters exist, push fully free local slabs to the
+     * parent/global pool before signalling so a woken loader can allocate. Recycle is skipped when the
+     * queue is empty.
+     */
+    void releaseBufferAndSignal(ByteBuffer buffer)
+    {
+        bufferPool.put(buffer);
+        // Only this thread's LocalPool — matches BufferPool.recycleFreeLocalChunks contract.
+        if (hasRoom.hasWaiters())
+        {
+            // Below call is only effective on the thread that owns the LocalPool (the thread that allocated the buffer).
+            // If this is called from async Caffeine cleanup executor that runs on its own thread, the recycling has no effect
+            bufferPool.recycleFreeLocalChunks();
+        }
+        hasRoom.signalAll();
+    }
+
+    @VisibleForTesting
+    boolean hasPoolWaiters()
+    {
+        return hasRoom.hasWaiters();
+    }
+
+    /**
+     * Try to allocate a chunk from the pool only (no overflow). Returns null if the pool is exhausted.
+     */
+    @Nullable
+    Chunk allocateChunk(int chunkSize, long position)
+    {
+        if (chunkSize <= PageAware.PAGE_SIZE)
+        {
+            ByteBuffer buffer = bufferPool.tryGet(PageAware.PAGE_SIZE);
+            if (buffer == null)
+                return null;
+
+            if (chunkSize == PageAware.PAGE_SIZE)
+                return new SingleRegionChunk(position, buffer);
+
+            // chunk smaller than PAGE_SIZE
             // Always reserve a full page from the pool, even when the reader requests a smaller chunk.
             // Encode the logical chunk size in the owned buffer's limit (capacity stays PAGE_SIZE so
             // BufferPool.put sees the size it handed out). buffer() builds a transient capacity-narrowed
             // view from that limit; releasing a slice/duplicate confuses slot/size accounting and can
             // leak direct memory on the overflow path (see Chunk.free()).
-            return new SingleRegionSubChunk(position, bufferPool.get(PageAware.PAGE_SIZE, BufferType.OFF_HEAP), chunkSize);
+            return new SingleRegionSubChunk(position, buffer, chunkSize);
         }
 
-        ByteBuffer[] buffers = bufferPool.getMultiple(chunkSize, PageAware.PAGE_SIZE, BufferType.OFF_HEAP);
+        ByteBuffer[] buffers = bufferPool.tryGetMultiple(chunkSize, PageAware.PAGE_SIZE);
+        if (buffers == null)
+            return null;
         if (buffers.length > 1)
             return new MultiRegionChunk(position, buffers);
         else
             return new SingleRegionChunk(position, buffers[0]);
+    }
+
+    @VisibleForTesting
+    BufferPool bufferPool()
+    {
+        return bufferPool;
     }
 
     @Override
@@ -206,6 +617,8 @@ public class ChunkCache
     public void close()
     {
         clear();
+        metrics.close();
+        shrinkReserveTask.cancel(false);
         try
         {
             cleanupExecutor.shutdown();
@@ -461,7 +874,7 @@ public class ChunkCache
         void releaseBuffers()
         {
             for (int i = 0; i < buffers.length; ++i)
-                bufferPool.put(buffers[i]);
+                releaseBufferAndSignal(buffers[i]);
         }
 
         void read(ChunkReader file)
@@ -548,7 +961,7 @@ public class ChunkCache
     /**
      * A chunk with a single memory region. This is always used for reading chunks of size PageAware.PAGE_SIZE, and may
      * also be used for larger chunks if the buffer pool can produce a contiguous memory buffer.
-     * See {@link this#newChunk}.
+     * See {@link this#allocateForCache}.
      * <p/>
      * This class is a chunk but also behaves as a {@link Rebufferer.BufferHolder} to save an allocation when
      * {@link this#getBuffer(long)} is invoked.
@@ -579,7 +992,7 @@ public class ChunkCache
 
         void releaseBuffers()
         {
-            bufferPool.put(buffer);
+            releaseBufferAndSignal(buffer);
         }
 
         void read(ChunkReader file)
@@ -603,7 +1016,7 @@ public class ChunkCache
     /**
      * A chunk with a single memory region. This is used for reading chunks smaller than PageAware.PAGE_SIZE, but it
      * is always allocated with a size of PageAware.PAGE_SIZE to avoid fragmenting cache memory.
-     * See {@link this#newChunk}.
+     * See {@link this#allocateForCache(int, long)}.
      * <p/>
      * This class is a chunk but also behaves as a {@link Rebufferer.BufferHolder} to save an allocation when
      * {@link this#getBuffer(long)} is invoked.
@@ -683,6 +1096,7 @@ public class ChunkCache
                         {
                             try
                             {
+                                // load throws BufferPoolExhaustedException after reclaim + wait timeout
                                 chunk = load(source, pageAlignedPos);
                             }
                             catch (Throwable t)
@@ -698,12 +1112,12 @@ public class ChunkCache
                         }
                         else
                         {
-                            chunk = existing.get(CHUNK_CACHE_REBUFFER_WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+                            chunk = awaitCacheChunk(existing);
                         }
                     }
                     else
                     {
-                        chunk = cachedValue.get(CHUNK_CACHE_REBUFFER_WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+                        chunk = awaitCacheChunk(cachedValue);
                     }
 
                     buf = chunk.getReferencedBuffer(position);
@@ -722,11 +1136,25 @@ public class ChunkCache
             }
             catch (Throwable t)
             {
-                if (t.getCause() instanceof CorruptSSTableException)
-                    throw (CorruptSSTableException)t.getCause();
-                Throwables.throwIfUnchecked(t);
-                throw new RuntimeException(t);
+                Throwables.propagateIfInstanceOf(t, BufferPoolExhaustedException.class);
+                Throwables.propagateIfInstanceOf(t.getCause(), BufferPoolExhaustedException.class);
+                Throwables.propagateIfInstanceOf(t.getCause(), CorruptSSTableException.class);
+                throw Throwables.propagate(t);
             }
+        }
+
+        /**
+         * Await a cache load future (IO / loader). Time bound by
+         * {@code CHUNK_CACHE_REBUFFER_WAIT_TIMEOUT_MS}. Pool pressure waits happen inside the loader via
+         * {@link #awaitAllocateChunk}, not here. Failures (including {@link BufferPoolExhaustedException})
+         * propagate from the future.
+         */
+        private Chunk awaitCacheChunk(CompletableFuture<Chunk> pending) throws Exception
+        {
+            Chunk chunk = pending.get(CHUNK_CACHE_REBUFFER_WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+            // Successful loads always complete a non-null resident chunk; exceptional completion throws above.
+            assert chunk != null;
+            return chunk;
         }
 
         @Override
@@ -806,7 +1234,9 @@ public class ChunkCache
     @Override
     public long capacity()
     {
-        return cacheSize;
+        return synchronousCache.policy().eviction()
+                      .map(Policy.Eviction::getMaximum)
+                      .orElseGet(() -> Math.max(0, totalPoolBytes - reservedBytes.get()));
     }
 
     @Override
