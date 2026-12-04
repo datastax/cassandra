@@ -195,6 +195,32 @@ public class ClusterAggregateTest
     }
 
     @Test
+    public void aMaterializedViewBlocksEveryNodeOfTheCluster() throws IOException
+    {
+        // the finding a node with a view gets, in the reports of the three nodes: the schema is the cluster's
+        Path inspected = temporaryFolder.newFolder().toPath().resolve("view.json");
+        DseNodeFixture withView = DseNodeFixture.create(temporaryFolder.newFolder().toPath(), true);
+        List<Finding> views = DsePreflightTest.run(inspected, withView.args()).report.findings.stream()
+                                              .filter(f -> f.code.equals(SchemaInspector.MATERIALIZED_VIEW))
+                                              .collect(Collectors.toList());
+        assertThat(views).hasSize(1).allMatch(f -> f.severity == Finding.Severity.BLOCKING);
+        Path reports = cluster(3);
+        for (int i = 1; i <= 3; i++)
+        {
+            rewrite(reports.resolve("node" + i + ".json"), report -> {
+                report.result = NodeReport.BLOCKED;
+                report.findings.addAll(views);
+            });
+        }
+        Aggregate aggregate = aggregate(reports);
+        assertThat(aggregate.exitCode).isEqualTo(DsePreflight.EXIT_BLOCKED);
+        assertThat(aggregate.codes("BLOCKING")).containsExactly("NODE_BLOCKED");
+        assertThat(aggregate.messages("NODE_BLOCKED")).contains("10.0.0.1 [MATERIALIZED_VIEW]",
+                                                                "10.0.0.2 [MATERIALIZED_VIEW]",
+                                                                "10.0.0.3 [MATERIALIZED_VIEW]");
+    }
+
+    @Test
     public void aReadyNodeThatRecordsNoPeerAmongOthersBlocksTheCluster() throws IOException
     {
         // a node whose nodes/peers is missing (NO_PEERS_FILE) or empty counted itself alone, wrongly once others have reports
