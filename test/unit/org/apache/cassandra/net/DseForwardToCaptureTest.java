@@ -290,7 +290,10 @@ public class DseForwardToCaptureTest
         }
     }
 
-    /** A FWD_TO count larger than the targets of its value fails at the declared length, before anything is sized from it. */
+    /**
+     * A FWD_TO count larger than the targets of its value fails at the declared length, before anything is sized from
+     * it.
+     */
     @Test
     public void forwardToCountLargerThanItsValue() throws Exception
     {
@@ -303,7 +306,8 @@ public class DseForwardToCaptureTest
             out.write(target.getAddress().getAddress());
             out.writeInt(18);
         });
-        assertThatThrownBy(() -> Message.serializer.extractHeader(ByteBuffer.wrap(message), peer, approxTime.now(), VERSION_3014))
+        assertThatThrownBy(() -> Message.serializer.extractHeader(ByteBuffer.wrap(message), peer, approxTime.now(),
+                                                                  VERSION_3014))
         .isInstanceOf(EOFException.class)
         .hasMessage("The serializer of the pre-4.0 param FWD_TO needs more than its declared length of 13 bytes");
     }
@@ -316,7 +320,8 @@ public class DseForwardToCaptureTest
             out.writeInt(4);
             out.writeInt(-1);
         });
-        assertThatThrownBy(() -> Message.serializer.extractHeader(ByteBuffer.wrap(message), peer, approxTime.now(), VERSION_3014))
+        assertThatThrownBy(() -> Message.serializer.extractHeader(ByteBuffer.wrap(message), peer, approxTime.now(),
+                                                                  VERSION_3014))
         .isInstanceOf(IOException.class)
         .hasMessage("The pre-4.0 param FWD_TO has a negative count of targets: -1");
     }

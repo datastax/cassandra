@@ -362,7 +362,8 @@ public class SerializationHeaderTest
                     try (DataInputBuffer in = new DataInputBuffer(live))
                     {
                         assertThat(header.readTimestamp(in)).isEqualTo(Long.MIN_VALUE);
-                        assertThat((int) in.readUnsignedVInt() + (int) minLocalDeletionTime).isEqualTo(Integer.MAX_VALUE);
+                        assertThat((int) in.readUnsignedVInt() + (int) minLocalDeletionTime)
+                            .isEqualTo(Integer.MAX_VALUE);
                         assertThat(in.available()).isZero();
                     }
                     // and this software reads it back as LIVE

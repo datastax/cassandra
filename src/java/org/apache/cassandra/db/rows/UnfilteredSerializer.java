@@ -222,7 +222,12 @@ public class UnfilteredSerializer
     }
 
     @Inline
-    private void serializeRowBody(Row row, int flags, SerializationHelper helper, SerializationHeader header, DataOutputPlus out, int version)
+    private void serializeRowBody(Row row,
+                                  int flags,
+                                  SerializationHelper helper,
+                                  SerializationHeader header,
+                                  DataOutputPlus out,
+                                  int version)
     throws IOException
     {
         boolean isStatic = row.isStatic();

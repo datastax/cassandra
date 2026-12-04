@@ -1205,7 +1205,9 @@ public class Message<T>
                 skipHeaderPre40(in);
 
             int payloadSize = in.readInt();
-            T payload = deserializePayloadPre40(in, header, version, getPayloadSerializerPre40(header.verb, header.id, header.from), payloadSize);
+            T payload = deserializePayloadPre40(in, header, version,
+                                                getPayloadSerializerPre40(header.verb, header.id, header.from),
+                                                payloadSize);
 
             Message<T> message = new Message<>(header, payload);
 
@@ -1477,7 +1479,8 @@ public class Message<T>
             return params;
         }
 
-        private void serializeParamsPre40(Map<ParamType, Object> params, DataOutputPlus out, int version) throws IOException
+        private void serializeParamsPre40(Map<ParamType, Object> params, DataOutputPlus out, int version)
+        throws IOException
         {
             out.writeInt(countParamsPre40(params));
             for (Map.Entry<ParamType, Object> entry : params.entrySet())
@@ -1499,12 +1502,14 @@ public class Message<T>
             {
                 ParamType type = entry.getKey();
                 if (type.legacyAlias != null)
-                    size += sizeof(type.legacyAlias) + Integer.BYTES + type.serializer.serializedSize(entry.getValue(), version);
+                    size += sizeof(type.legacyAlias) + Integer.BYTES
+                            + type.serializer.serializedSize(entry.getValue(), version);
             }
             return size;
         }
 
-        private Map<ParamType, Object> extractParamsPre40(ByteBuffer buf, int readerIndex, int version) throws IOException
+        private Map<ParamType, Object> extractParamsPre40(ByteBuffer buf, int readerIndex, int version)
+        throws IOException
         {
             if (buf.getInt(readerIndex) == 0)
                 return NO_PARAMS;
@@ -1539,7 +1544,8 @@ public class Message<T>
                 if (type == null)
                     in.skipBytesFully(length);
                 else if (type == ParamType.RESPOND_TO)
-                    params.put(type, InetAddressAndPort.FwdFrmSerializer.fwdFrmSerializer.pre40DeserializeWithLength(in, version, length));
+                    params.put(type, InetAddressAndPort.FwdFrmSerializer.fwdFrmSerializer
+                                     .pre40DeserializeWithLength(in, version, length));
                 else
                     params.put(type, deserializeParamPre40(type, in, version, length));
             }
@@ -1566,12 +1572,15 @@ public class Message<T>
             }
             catch (EOFException e)
             {
-                // a read past the declared length skips to it first, so the count stops below it only at the end of the input
+                // a read past the declared length skips to it first, so the count stops below it only at the end of
+                // the input
                 long read = tracked.getBytesRead();
                 throw paramEndOfInput(read >= length
-                                      ? String.format("The serializer of the pre-4.0 param %s needs more than its declared length of %d bytes",
+                                      ? String.format("The serializer of the pre-4.0 param %s needs more than its " +
+                                                      "declared length of %d bytes",
                                                       type.legacyAlias, length)
-                                      : String.format("The input ended while the serializer of the pre-4.0 param %s was reading its value: it had read %d of the %d declared bytes",
+                                      : String.format("The input ended while the serializer of the pre-4.0 param %s " +
+                                                      "was reading its value: it had read %d of the %d declared bytes",
                                                       type.legacyAlias, read, length), e);
             }
 
@@ -1762,7 +1771,9 @@ public class Message<T>
     // Verb#serializer() is null for the generic pre-4.0 response verbs REQUEST_RSP and INTERNAL_RSP, which a DSE 6
     // peer uses for every response: the payload serializer is then the one of the response verb
     // of the request the callback was registered for.
-    private static <In, Out> IVersionedAsymmetricSerializer<In, Out> getPayloadSerializerPre40(Verb verb, long id, InetAddressAndPort from)
+    private static <In, Out> IVersionedAsymmetricSerializer<In, Out> getPayloadSerializerPre40(Verb verb,
+                                                                                               long id,
+                                                                                               InetAddressAndPort from)
     {
         IVersionedAsymmetricSerializer<In, Out> serializer = verb.serializer();
         return null != serializer
