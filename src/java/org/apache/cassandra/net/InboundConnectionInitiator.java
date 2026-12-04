@@ -367,11 +367,12 @@ public class InboundConnectionInitiator
         }
 
         /**
-         * The upstream handler does not cancel the handshake timeout when the channel closes, so the timeout still fires
-         * for a socket the peer closed before the handshake completed: it logs {@code Timeout handshaking with ...} once a
-         * first message was decoded and a debug line otherwise. This stays so for every case but the one
-         * {@link #isAbandonedByDse} recognises (DSE 6 compatibility mode only): such a socket that closes cancels the
-         * timeout with a debug line, since a DSE 6.8.65 node closes it to reconnect at 11.
+         * The upstream handler does not cancel the handshake timeout when the channel closes, so the timeout still
+         * fires for a socket the peer closed before the handshake completed: it logs
+         * {@code Timeout handshaking with ...} once a first message was decoded and a debug line otherwise. This stays
+         * so for every case but the one {@link #isAbandonedByDse} recognises (DSE 6 compatibility mode only): such a
+         * socket that closes cancels the timeout with a debug line, since a DSE 6.8.65 node closes it to reconnect at
+         * 11.
          * <p>
          * Our handshake failures ({@link #failHandshake}, also run by the timeout) remove this handler before closing and
          * a completed handshake removes it, so neither gets here; the close of every accepted socket when the inbound

@@ -393,7 +393,10 @@ public class DseHandshakeTest
         return result;
     }
 
-    /** In DSE_6 mode the 4.0-style first message carries the requested version in the legacy byte; with NONE, acceptVersions.min. */
+    /**
+     * In DSE_6 mode the 4.0-style first message carries the requested version in the legacy byte; with NONE,
+     * acceptVersions.min.
+     */
     @Test
     public void our40StyleFirstMessageCarriesTheRequestedVersionOnlyInDse6Mode() throws Exception
     {
@@ -1724,11 +1727,13 @@ public class DseHandshakeTest
         assertThat(timedOut.replies).as(as).isEmpty();
         assertThat(timedOut.openBeforeTimeout).as(as).isEqualTo(!timedOut.peerClosed);
         assertThat(timedOut.openAfterTimeout).as(as).isFalse();
-        assertThat(timedOut.log).as(as).extracting(ILoggingEvent::getLevel).noneMatch(l -> l.isGreaterOrEqual(Level.WARN));
+        assertThat(timedOut.log).as(as).extracting(ILoggingEvent::getLevel)
+                                .noneMatch(l -> l.isGreaterOrEqual(Level.WARN));
         assertThat(timedOut.logBeforeTimeout).as(as).isEmpty();
         assertThat(timedOut.log).as(as).extracting(ILoggingEvent::getFormattedMessage)
-                                .containsExactly("no handshake message from " + ABANDONING_PEER + " within " + HandshakeProtocol.TIMEOUT_MILLIS +
-                                                 " ms (on " + inboundSettings().bindAddress + "); closing the socket");
+                                .containsExactly("no handshake message from " + ABANDONING_PEER + " within " +
+                                                 HandshakeProtocol.TIMEOUT_MILLIS + " ms (on " +
+                                                 inboundSettings().bindAddress + "); closing the socket");
     }
 
     /** What a DSE 6.8.65 node gives up, in the debug lines: a socket answered below 12, or the one of its own first message. */
@@ -1879,8 +1884,8 @@ public class DseHandshakeTest
     }
 
     /**
-     * No bytes or part of DSE's flagged first message, then silence or a close: we never answered and nothing was decoded,
-     * so the timeout closes the socket with a debug line, as with the mode off.
+     * No bytes or part of DSE's flagged first message, then silence or a close: we never answered and nothing was
+     * decoded, so the timeout closes the socket with a debug line, as with the mode off.
      */
     @Test
     public void timeoutWithoutAFirstMessageIsQuiet() throws Exception
@@ -1904,7 +1909,8 @@ public class DseHandshakeTest
     public void timeoutWithoutAFirstMessageIsQuietWithTheModeOff() throws Exception
     {
         none();
-        byte[][][] cases = { {}, { Arrays.copyOf(PLAIN_PRE40_AT_12, 4) }, { PLAIN_PRE40_AT_12 }, { flaggedMsg1(DseVersion.DSE_6_8_65) } };
+        byte[][][] cases = { {}, { Arrays.copyOf(PLAIN_PRE40_AT_12, 4) }, { PLAIN_PRE40_AT_12 },
+                             { flaggedMsg1(DseVersion.DSE_6_8_65) } };
         for (byte[][] received : cases)
         {
             for (boolean peerCloses : new boolean[]{ false, true })

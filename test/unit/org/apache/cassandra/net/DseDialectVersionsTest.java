@@ -157,8 +157,10 @@ public class DseDialectVersionsTest
         // a handshake or gossip already spoke for this one
         versions.set(dseKnown, current_version);
 
-        assertThat(DseDialectVersions.seed(Stream.of(peer(dse, DseVersion.DSE_6_8_65.releaseVersion), peer(dseKnown, DSE_RELEASE), peer(upgraded, "5.0.7.0"),
-                                                     peer(hcd, "4.0.11.0"), peer(noRelease, null), peer(dse, DSE_RELEASE)), versions))
+        assertThat(DseDialectVersions.seed(Stream.of(peer(dse, DseVersion.DSE_6_8_65.releaseVersion),
+                                                     peer(dseKnown, DSE_RELEASE), peer(upgraded, "5.0.7.0"),
+                                                     peer(hcd, "4.0.11.0"), peer(noRelease, null),
+                                                     peer(dse, DSE_RELEASE)), versions))
         .containsExactly(dse);
         assertThat(versions.getRaw(dse)).isEqualTo(DSE_DIALECT);
         assertThat(versions.getRaw(dseKnown)).isEqualTo(current_version);
@@ -470,23 +472,31 @@ public class DseDialectVersionsTest
         InetAddressAndPort endpoint = inbound.sockets().stream().map(s -> s.settings.bindAddress).findFirst().get();
         MessagingService messaging = MessagingService.instance();
         Semaphore delivered = new Semaphore(0);
-        Supplier<? extends IVerbHandler<?>> echoHandler = Verb.ECHO_REQ.unsafeSetHandler(() -> message -> delivered.release());
+        Supplier<? extends IVerbHandler<?>> echoHandler =
+            Verb.ECHO_REQ.unsafeSetHandler(() -> message -> delivered.release());
         Injection raise = Injections.newCustom("raise_version_after_superseded_dialect_check")
-                                    .add(InvokePointBuilder.newInvokePoint().onClass(DseDialectVersions.class).onMethod("supersededDialect").atExit())
+                                    .add(InvokePointBuilder.newInvokePoint()
+                                                           .onClass(DseDialectVersions.class)
+                                                           .onMethod("supersededDialect")
+                                                           .atExit())
                                     .add(ActionBuilder.newActionBuilder().actions()
-                                                      .doAction(Expression.expr(DseDialectVersionsTest.class.getName()).method("raiseVersionOnce").args(Expression.arg(1))))
+                                                      .doAction(Expression.expr(DseDialectVersionsTest.class.getName())
+                                                                          .method("raiseVersionOnce")
+                                                                          .args(Expression.arg(1))))
                                     .build();
         try
         {
             messaging.versions.reset(endpoint);
-            assertThat(DseDialectVersions.seed(Stream.of(peer(endpoint, DSE_RELEASE)), messaging.versions)).containsExactly(endpoint);
+            assertThat(DseDialectVersions.seed(Stream.of(peer(endpoint, DSE_RELEASE)), messaging.versions))
+            .containsExactly(endpoint);
             Injections.inject(raise);
             raiseVersion.set(true);
             messaging.send(Message.out(Verb.ECHO_REQ, noPayload), endpoint);
             assertThat(delivered.tryAcquire(30, TimeUnit.SECONDS)).isTrue();
             assertThat(raiseVersion.get()).as("raised").isFalse();
 
-            OutboundConnection connection = messaging.channelManagers.get(endpoint).connectionFor(Message.out(Verb.ECHO_REQ, noPayload));
+            OutboundConnections connections = messaging.channelManagers.get(endpoint);
+            OutboundConnection connection = connections.connectionFor(Message.out(Verb.ECHO_REQ, noPayload));
             messaging.send(Message.out(Verb.ECHO_REQ, noPayload), endpoint);
             assertThat(delivered.tryAcquire(30, TimeUnit.SECONDS)).isTrue();
             Util.spinAssertEquals(current_version, connection::messagingVersion, 10);
@@ -504,7 +514,10 @@ public class DseDialectVersionsTest
         }
     }
 
-    /** Called by the injected rule: records the peer at the current version once, as a 4.0-style handshake it makes would. */
+    /**
+     * Called by the injected rule: records the peer at the current version once, as a 4.0-style handshake it makes
+     * would.
+     */
     @SuppressWarnings("unused")
     public static void raiseVersionOnce(InetAddressAndPort peer)
     {
