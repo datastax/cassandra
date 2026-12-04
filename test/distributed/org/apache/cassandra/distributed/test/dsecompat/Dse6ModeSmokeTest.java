@@ -20,6 +20,7 @@ import java.io.File;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
 import org.junit.After;
@@ -29,11 +30,14 @@ import org.junit.runners.MethodSorters;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.InternodeCompatibilityMode;
+import org.apache.cassandra.db.Keyspace;
 import org.apache.cassandra.distributed.Cluster;
 import org.apache.cassandra.distributed.api.ConsistencyLevel;
 import org.apache.cassandra.distributed.api.NodeToolResult;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.distributed.test.TestBaseImpl;
+import org.apache.cassandra.index.SecondaryIndexManager;
+import org.awaitility.Awaitility;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.SAI_CURRENT_VERSION;
 import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_ALLOW_DDL;
@@ -43,7 +47,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * A node running with {@code storage_compatibility_mode: DSE_6_8} writes what a DSE 6.8 node can read: trie
  * sstables of version {@code bb} with numeric generations, and SAI indexes of version {@code aa}. A node in another
- * storage mode keeps writing the current version with uuid identifiers.
+ * storage mode keeps writing the current version with uuid identifiers. With {@code DSE_6_9}, the SAI indexes are of
+ * version {@code ca}.
  * <p>
  * As on a real upgrade, the node enters the mode on a restart, on data it wrote before (first started without the
  * mode on DSE-readable storage settings).
@@ -64,29 +69,27 @@ public class Dse6ModeSmokeTest extends TestBaseImpl
     }
 
     @Test
+    public void formerDse69NodeWritesCaIndexes() throws Throwable
+    {
+        try (WithProperties properties = new WithProperties().clear(TRIE_INDEX_FORMAT_VERSION);
+             Cluster cluster = startInDseMode("DSE_6_9");
+             WithProperties ddl = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true))
+        {
+            buildIndexOverFlushedData(cluster, "-SAI+ca+", "-SAI+ca+u_idx+ColumnComplete.db");
+        }
+    }
+
+    @Test
     public void formerDseNodeWritesWhatItsDseReleaseReads() throws Throwable
     {
         try (WithProperties properties = new WithProperties().clear(TRIE_INDEX_FORMAT_VERSION);
-             Cluster cluster = Cluster.build(1)
-                                      .withDynamicPortAllocation(true)
-                                      .withConfig(c -> c.set("storage_compatibility_mode", "HCD_1")
-                                                        .set("uuid_sstable_identifiers_enabled", false))
-                                      .createWithoutStarting())
+             Cluster cluster = startInDseMode("DSE_6_8"))
         {
-            try (WithProperties bb = new WithProperties().set(TRIE_INDEX_FORMAT_VERSION, InternodeCompatibilityMode.DSE_6_TRIE_INDEX_FORMAT_VERSION))
-            {
-                cluster.startup();
-                init(cluster);
-            }
-            cluster.get(1).shutdown().get();
-            cluster.get(1).config().set("storage_compatibility_mode", "DSE_6_8")
-                                   .set("uuid_sstable_identifiers_enabled", true); // forced off by the mode
-            cluster.get(1).startup();
-
             List<String> dataFiles;
             try (WithProperties ddl = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true))
             {
                 dataFiles = writeAndFlush(cluster, true);
+                buildIndexOverFlushedData(cluster, "-SAI_", "-SAI_u_idx_ColumnComplete.db");
             }
             // one sstable per data directory of the instance: trie version bb, numeric generations
             List<String> data = dataFiles.stream().filter(f -> f.endsWith("-Data.db")).collect(Collectors.toList());
@@ -141,6 +144,82 @@ public class Dse6ModeSmokeTest extends TestBaseImpl
             assertThat(sai).isNotEmpty();
             assertThat(sai).allMatch(f -> f.contains(saiVersion), "SAI version " + saiVersion + ": " + sai);
         }
+    }
+
+    /**
+     * Starts a node in the given DSE 6 mode, on data it wrote before without the mode on DSE-readable storage settings.
+     */
+    private static Cluster startInDseMode(String mode) throws Throwable
+    {
+        Cluster cluster = Cluster.build(1)
+                                 .withDynamicPortAllocation(true)
+                                 .withConfig(c -> c.set("storage_compatibility_mode", "HCD_1")
+                                                   .set("uuid_sstable_identifiers_enabled", false))
+                                 .createWithoutStarting();
+        try
+        {
+            try (WithProperties bb = new WithProperties().set(TRIE_INDEX_FORMAT_VERSION, InternodeCompatibilityMode.DSE_6_TRIE_INDEX_FORMAT_VERSION))
+            {
+                cluster.startup();
+                init(cluster);
+            }
+            cluster.get(1).shutdown().get();
+            cluster.get(1).config().set("storage_compatibility_mode", mode)
+                                   .set("uuid_sstable_identifiers_enabled", true); // forced off by the mode
+            cluster.get(1).startup();
+            return cluster;
+        }
+        catch (Throwable t)
+        {
+            cluster.close();
+            throw t;
+        }
+    }
+
+    /**
+     * Writes and flushes rows of a new table, creates an SAI index built over the flushed sstables, writes and flushes
+     * again, and checks that every sstable of the table has the completion marker of the index and that every SAI file
+     * has the name form of the expected version.
+     */
+    private static void buildIndexOverFlushedData(Cluster cluster, String saiForm, String completionMarker)
+    {
+        cluster.schemaChange(withKeyspace("CREATE TABLE %s.u (id int PRIMARY KEY, v text)"));
+        for (int i = 0; i < 10; i++)
+            cluster.coordinator(1).execute(withKeyspace("INSERT INTO %s.u (id, v) VALUES (?, ?)"), ConsistencyLevel.ONE, i, "v" + i);
+        cluster.get(1).flush(KEYSPACE);
+        List<String> built = tableFiles(cluster, "u").stream().filter(f -> f.endsWith("-Data.db")).collect(Collectors.toList());
+        assertThat(built).isNotEmpty();
+
+        cluster.schemaChange(withKeyspace("CREATE INDEX u_idx ON %s.u (v) USING 'sai'"));
+        Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> cluster.get(1).callOnInstance(() -> {
+            SecondaryIndexManager indexManager = Keyspace.open(KEYSPACE).getColumnFamilyStore("u").indexManager;
+            return indexManager.isIndexQueryable(indexManager.getIndexByName("u_idx"));
+        }));
+        cluster.coordinator(1).execute(withKeyspace("INSERT INTO %s.u (id, v) VALUES (?, ?)"), ConsistencyLevel.ONE, 10, "v10");
+        cluster.get(1).flush(KEYSPACE);
+
+        List<String> files = tableFiles(cluster, "u");
+        List<String> data = files.stream().filter(f -> f.endsWith("-Data.db")).collect(Collectors.toList());
+        assertThat(data).containsAll(built).hasSizeGreaterThan(built.size());
+        for (String f : data)
+            assertThat(files).contains(f.replace("-Data.db", completionMarker));
+        assertThat(files.stream().filter(f -> f.contains("-SAI"))).allMatch(f -> f.contains(saiForm));
+    }
+
+    /** The names of the files of a table of the keyspace, in every data directory of the instance. */
+    private static List<String> tableFiles(Cluster cluster, String table)
+    {
+        return cluster.get(1).callOnInstance(() -> {
+            List<String> files = new ArrayList<>();
+            for (Object dir : DatabaseDescriptor.getAllDataFileLocations())
+            {
+                File[] tables = new File(dir.toString(), TestBaseImpl.KEYSPACE).listFiles((d, name) -> name.startsWith(table + '-'));
+                if (tables != null)
+                    for (File t : tables)
+                        files.addAll(Arrays.asList(t.list()));
+            }
+            return files;
+        });
     }
 
     /**
