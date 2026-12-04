@@ -30,6 +30,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.LockSupport;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import org.apache.cassandra.concurrent.DebuggableTask.RunningDebuggableTask;
 
@@ -124,7 +125,9 @@ public class SharedExecutorPool
     public List<RunningDebuggableTask> runningTasks()
     {
         return allWorkers.stream()
-                         .map(worker -> new RunningDebuggableTask(worker.toString(), worker.currentDebuggableTask()))
+                         .flatMap(worker -> Stream.of(new RunningDebuggableTask(worker.toString(), worker.currentDebuggableTask()),
+                                                      // derive from the worker name so the nested row correlates with the worker's main row
+                                                      new RunningDebuggableTask(worker + "(immediate)", worker.currentImmediateDebuggableTask())))
                          .filter(RunningDebuggableTask::hasTask)
                          .collect(Collectors.toList());
     }
