@@ -53,6 +53,7 @@ import org.apache.cassandra.nodes.Nodes;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.utils.JVMStabilityInspector;
 import org.apache.cassandra.utils.SyncUtil;
+import org.apache.cassandra.utils.Throwables;
 
 import static org.apache.cassandra.utils.Clock.Global.currentTimeMillis;
 
@@ -532,6 +533,9 @@ final class DseHintsConverter
                                                      " is still on disk, it is loaded at the next start.");
             }
             logger.debug("DSE 6 compatibility mode: failure while converting the hints file {}", dseFile, t);
+            // out of memory goes on to the guard of the dispatch start, which inspects it once
+            if (hasOutOfMemoryError(t))
+                throw Throwables.throwAsUncheckedException(t);
             JVMStabilityInspector.inspectThrowableIgnoringFSError(t);
             // past the commit point the file is converted: at worst its dispatch waits for the next start
             return dseFileDeleted ? counts : null;
@@ -546,7 +550,9 @@ final class DseHintsConverter
     /**
      * {@link #convertIfDse6(HintsCatalog)} for the dispatch start: a failure outside the conversion of a single file
      * (which reports its own, but for an Error while an empty file is handled, see {@link #convert}) is logged and does
-     * not stop the start, unless the stability inspector deems it fatal, a disk error excepted.
+     * not stop the start, unless the stability inspector deems it fatal, a disk error excepted. A failure with an out of
+     * memory error among its causes and suppressed exceptions, wherever it was raised (the conversion of a file passes
+     * it on uninspected), is inspected here, once, and thrown on.
      */
     static void convertAtDispatchStart(HintsCatalog catalog)
     {
@@ -562,11 +568,39 @@ final class DseHintsConverter
         }
         catch (Throwable t)
         {
+            if (hasOutOfMemoryError(t))
+            {
+                // the default handler throws the error, a replaced one may not: the start stops either way
+                JVMStabilityInspector.inspectThrowableIgnoringFSError(t);
+                throw Throwables.throwAsUncheckedException(t);
+            }
             logger.warn("DSE 6 compatibility mode: the conversion of the hints files written by DataStax Enterprise 6 failed: {}. " +
                         "The files not converted yet are left in place and converted at the next start of this node.", reason(t));
             logger.debug("DSE 6 compatibility mode: failure while converting the hints files written by DataStax Enterprise 6", t);
             JVMStabilityInspector.inspectThrowableIgnoringFSError(t);
         }
+    }
+
+    /**
+     * Whether the failure, one of its causes or one of their suppressed exceptions is an out of memory error: inspected
+     * twice, the error would be logged twice, and the second inspection may return without throwing it (when the heap
+     * histogram is printed on out of memory), letting the start go on.
+     */
+    private static boolean hasOutOfMemoryError(Throwable t)
+    {
+        return hasOutOfMemoryError(t, Collections.newSetFromMap(new IdentityHashMap<>()));
+    }
+
+    private static boolean hasOutOfMemoryError(Throwable t, Set<Throwable> seen)
+    {
+        if (t == null || !seen.add(t))
+            return false;
+        if (t instanceof OutOfMemoryError)
+            return true;
+        for (Throwable suppressed : t.getSuppressed())
+            if (hasOutOfMemoryError(suppressed, seen))
+                return true;
+        return hasOutOfMemoryError(t.getCause(), seen);
     }
 
     /** The failure, its suppressed exceptions and its causes: a disk error names only the file, its cause tells why. */
@@ -795,6 +829,8 @@ final class DseHintsConverter
                         "to convert, and could not be deleted: {}. It is tried again at the next start of this node.",
                         dseFile.getFileName(), e.toString());
             logger.debug("DSE 6 compatibility mode: failure while deleting the empty hints file {}", dseFile, e);
+            if (hasOutOfMemoryError(e))
+                throw Throwables.throwAsUncheckedException(e);
             JVMStabilityInspector.inspectThrowableIgnoringFSError(e);
             return null;
         }
