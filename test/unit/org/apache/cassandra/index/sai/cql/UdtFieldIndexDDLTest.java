@@ -27,6 +27,7 @@ import org.junit.Before;
 import org.junit.BeforeClass;
 import org.junit.Test;
 
+import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.cql3.FieldPath;
 import org.apache.cassandra.cql3.Operator;
 import org.apache.cassandra.cql3.restrictions.StatementRestrictions;
@@ -49,18 +50,25 @@ import org.apache.cassandra.index.sai.QueryContext;
 import org.apache.cassandra.index.sai.SAITester;
 import org.apache.cassandra.index.sai.StorageAttachedIndex;
 import org.apache.cassandra.index.sai.SSTableIndex;
+import org.apache.cassandra.index.sai.disk.v1.SegmentBuilder;
 import org.apache.cassandra.index.sai.iterators.KeyRangeIterator;
 import org.apache.cassandra.index.sai.memory.MemtableIndex;
 import org.apache.cassandra.index.sai.plan.Expression;
 import org.apache.cassandra.index.sai.view.View;
 import org.apache.cassandra.index.sai.virtual.SSTableIndexesSystemView;
+import org.apache.cassandra.index.sai.utils.NamedMemoryLimiter;
 import org.apache.cassandra.index.sai.virtual.SegmentsSystemView;
+import org.apache.cassandra.inject.ActionBuilder;
+import org.apache.cassandra.inject.Injection;
+import org.apache.cassandra.inject.Injections;
+import org.apache.cassandra.inject.InvokePointBuilder;
 import org.apache.cassandra.schema.IndexMetadata;
 import org.apache.cassandra.schema.SchemaConstants;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.serializers.CollectionSerializer;
 import org.apache.cassandra.utils.ByteBufferUtil;
 
+import static org.apache.cassandra.inject.Expression.expr;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -205,6 +213,39 @@ public class UdtFieldIndexDDLTest extends SAITester
         createIndex("CREATE INDEX street_idx ON %s(addr.street) USING 'sai' WITH OPTIONS = {'index_analyzer': 'standard'}");
     }
 
+    /**
+     * The tokenizing analyzers are refused on the fields inside collections: the index would match each token of a
+     * query in some element, possibly a different one for each token, while the filtering requires all the tokens
+     * in one element. The non-tokenizing options are allowed.
+     */
+    @Test
+    public void testTokenizingAnalyzerInsideCollections() throws Throwable
+    {
+        createTable("CREATE TABLE %s (id int PRIMARY KEY, addrs list<frozen<" + address + ">>, " +
+                    "t tuple<int, frozen<list<frozen<" + address + ">>>>)");
+        String[][] refused = {
+            { "addrs.city", "addrs.city" },
+            { "values(addrs).street", "addrs.street" },
+            { "addrs.tags", "addrs.tags" },
+            { "t.field2.city", "t.field2.city" },
+        };
+        for (String[] target : refused)
+        {
+            String message = String.format(StorageAttachedIndex.ANALYZER_INSIDE_COLLECTIONS_MESSAGE, target[1]);
+            assertInvalidMessage(message, "CREATE INDEX ON %s(" + target[0] + ") USING 'sai' WITH OPTIONS = {'index_analyzer': 'standard'}");
+            assertInvalidMessage(message, "CREATE INDEX ON %s(" + target[0] + ") USING 'sai' WITH OPTIONS = {'index_analyzer': 'whitespace', 'query_analyzer': 'whitespace'}");
+            assertInvalidMessage(message, "CREATE INDEX ON %s(" + target[0] + ") USING 'sai' WITH OPTIONS = " +
+                                          "{'index_analyzer': '{\"tokenizer\": {\"name\": \"keyword\"}, \"filters\": [{\"name\": \"lowercase\"}]}'}");
+        }
+
+        // the non-tokenizing options
+        createIndex("CREATE INDEX city_idx ON %s(addrs.city) USING 'sai' WITH OPTIONS = {'case_sensitive': 'false'}");
+        createIndex("CREATE INDEX street_idx ON %s(addrs.street) USING 'sai' WITH OPTIONS = {'normalize': 'true', 'ascii': 'true'}");
+        assertThat(getIndexContext("city_idx").isAnalyzed()).isTrue();
+        execute("INSERT INTO %s (id, addrs) VALUES (1, [{city: 'Rome'}, {city: 'Milan'}])");
+        assertIndexContent(() -> assertMatches("city_idx", "milan", 1));
+    }
+
     @Test
     public void testNonFrozenUDT() throws Throwable
     {
@@ -292,6 +333,94 @@ public class UdtFieldIndexDDLTest extends SAITester
     }
 
     @Test
+    public void testListOfUDTs() throws Throwable
+    {
+        testCollectionOfUDTs("list<frozen<" + address + ">>", "[", "]");
+    }
+
+    @Test
+    public void testFrozenListOfUDTs() throws Throwable
+    {
+        testCollectionOfUDTs("frozen<list<frozen<" + address + ">>>", "[", "]");
+    }
+
+    @Test
+    public void testSetOfUDTs() throws Throwable
+    {
+        testCollectionOfUDTs("set<frozen<" + address + ">>", "{", "}");
+    }
+
+    private void testCollectionOfUDTs(String type, String open, String close) throws Throwable
+    {
+        createTable("CREATE TABLE %s (id int PRIMARY KEY, addrs " + type + ")");
+        index("city_idx", "addrs.city");
+        index("zip_idx", "values(addrs).zip");
+        index("lat_idx", "addrs.loc.lat");
+        index("tags_idx", "addrs.tags");
+        // the canonical form leaves the elements implicit
+        assertThat(target("zip_idx")).isEqualTo("addrs.zip");
+        assertThat(target("tags_idx")).isEqualTo("values(addrs.tags)");
+        assertThat(getIndexContext("city_idx").isMultiValued()).isTrue();
+        assertThat(getIndexContext("city_idx").isNonFrozenCollection()).isFalse();
+        // the explicit and implicit forms are the same index
+        assertInvalidMessage("is a duplicate of existing index city_idx", "CREATE INDEX dup_idx ON %s(values(addrs).city) USING 'sai'");
+
+        String rome = "{city: 'Rome', zip: 200, loc: {lat: 1.0}, tags: {'x'}}";
+        String milan = "{city: 'Milan', zip: 100, loc: {lat: 3.0}, tags: {'y', 'z'}}";
+        String rome2 = "{city: 'Rome', zip: 100, loc: {lat: 5.0}}";
+        execute("INSERT INTO %s (id, addrs) VALUES (1, " + open + rome + ", " + milan + close + ")");
+        execute("INSERT INTO %s (id, addrs) VALUES (2, " + open + rome2 + close + ")");
+        execute("INSERT INTO %s (id, addrs) VALUES (3, " + open + close + ")");
+
+        assertIndexContent(() -> {
+            assertMatches("city_idx", "Rome", 1, 2);
+            assertMatches("city_idx", "Milan", 1);
+            assertMatches("zip_idx", 100, 1, 2);
+            assertMatches("zip_idx", 200, 1);
+            assertMatches("lat_idx", 5.0, 2);
+            assertMatches("tags_idx", "z", 1);
+        });
+        assertThat(sstableCellCount("city_idx")).isEqualTo(2);
+    }
+
+    @Test
+    public void testElementUpdatesInMemtable() throws Throwable
+    {
+        createTable("CREATE TABLE %s (id int PRIMARY KEY, addrs list<frozen<" + address + ">>, s set<frozen<" + address + ">>)");
+        index("list_city_idx", "addrs.city");
+        index("set_city_idx", "s.city");
+
+        execute("INSERT INTO %s (id, addrs, s) VALUES (1, [{city: 'Rome'}], {{city: 'Rome'}})");
+        execute("UPDATE %s SET addrs = addrs + [{city: 'Milan'}], s = s + {{city: 'Milan'}} WHERE id = 1");
+        assertMemtableMatches("list_city_idx", "Milan", 1);
+        assertMemtableMatches("set_city_idx", "Milan", 1);
+
+        execute("DELETE addrs[0] FROM %s WHERE id = 1");
+        execute("UPDATE %s SET s = s - {{city: 'Rome'}} WHERE id = 1");
+        assertMemtableMatches("list_city_idx", "Rome");
+        assertMemtableMatches("set_city_idx", "Rome");
+        assertMemtableMatches("list_city_idx", "Milan", 1);
+
+        flush();
+        assertSSTableMatches("list_city_idx", "Rome");
+        assertSSTableMatches("set_city_idx", "Milan", 1);
+    }
+
+    @Test
+    public void testListOfTuples() throws Throwable
+    {
+        createTable("CREATE TABLE %s (id int PRIMARY KEY, ts list<frozen<tuple<text, int>>>)");
+        index("f1_idx", "ts.field1");
+        index("f2_idx", "ts.field2");
+
+        execute("INSERT INTO %s (id, ts) VALUES (1, [('foo', 1), ('bar', 2)])");
+        assertIndexContent(() -> {
+            assertMatches("f1_idx", "bar", 1);
+            assertMatches("f2_idx", 1, 1);
+        });
+    }
+
+    @Test
     public void testKeyColumns() throws Throwable
     {
         createTable("CREATE TABLE %s (k1 int, k2 frozen<" + geo + ">, c frozen<" + address + ">, s frozen<" + geo + "> static, " +
@@ -326,7 +455,8 @@ public class UdtFieldIndexDDLTest extends SAITester
         String withOthers = createType("CREATE TYPE %s (d duration, v vector<float, 2>, g frozen<" + geo + ">, i int, wd frozen<" + withDuration + ">, " +
                                         "m frozen<map<text, int>>)");
         createTable("CREATE TABLE %s (id int PRIMARY KEY, addr frozen<" + address + ">, o frozen<" + withOthers + ">, " +
-                    "od frozen<" + withDuration + ">, n int, mk map<frozen<" + geo + ">, int>, addrs list<frozen<" + address + ">>, " +
+                    "od frozen<" + withDuration + ">, n int, mk map<frozen<" + geo + ">, int>, mv map<int, frozen<" + geo + ">>, " +
+                    "fm frozen<map<int, frozen<" + geo + ">>>, addrs list<frozen<" + address + ">>, " +
                     "t tuple<int, duration>)");
 
         assertInvalidMessage("Undefined field country", "CREATE INDEX ON %s(addr.country) USING 'sai'");
@@ -350,18 +480,19 @@ public class UdtFieldIndexDDLTest extends SAITester
         index("od_idx", "od.i");
         index("t_idx", "t.field1");
 
-        // map keys
-        assertInvalidMessage("neither a user-defined type nor a tuple", "CREATE INDEX ON %s(mk.lat) USING 'sai'");
+        // maps of UDTs, by their keys or by their values
+        assertInvalidMessage("field paths through maps are not supported", "CREATE INDEX ON %s(mk.lat) USING 'sai'");
+        assertInvalidMessage("field paths through maps are not supported", "CREATE INDEX ON %s(mv.lat) USING 'sai'");
+        assertInvalidMessage("field paths through maps are not supported", "CREATE INDEX ON %s(values(mv).lat) USING 'sai'");
+        assertInvalidMessage("field paths through maps are not supported", "CREATE INDEX ON %s(fm.lat) USING 'sai'");
         assertInvalidMessage("mismatched input '.'", "CREATE INDEX ON %s(keys(addr.tags)) USING 'sai'");
         assertInvalidMessage("mismatched input '.'", "CREATE INDEX ON %s(entries(addr.tags)) USING 'sai'");
 
         // values() and full()
-        assertInvalidSyntaxMessage("mismatched input '.'", "CREATE INDEX ON %s(values(addr).city) USING 'sai'");
+        assertInvalidMessage("Cannot use values() on addr of type", "CREATE INDEX ON %s(values(addr).city) USING 'sai'");
         assertInvalidMessage("Cannot create values() index on addr.city", "CREATE INDEX ON %s(values(addr.city)) USING 'sai'");
         assertInvalidMessage(CreateIndexStatement.FULL_ON_FROZEN_COLLECTIONS, "CREATE INDEX ON %s(full(addr.city)) USING 'sai'");
-
-        // the fields of the elements of a collection
-        assertInvalidMessage("neither a user-defined type nor a tuple", "CREATE INDEX ON %s(addrs.city) USING 'sai'");
+        assertInvalidMessage(CreateIndexStatement.FULL_ON_FROZEN_COLLECTIONS, "CREATE INDEX ON %s(full(addrs.city)) USING 'sai'");
 
         // only SAI
         assertInvalidMessage("only supported by storage-attached indexes", "CREATE INDEX ON %s(addr.city) USING 'legacy_local_table'");
@@ -403,9 +534,9 @@ public class UdtFieldIndexDDLTest extends SAITester
         String quoted = createType("CREATE TYPE %s (\"Street Name\" text, \"select\" int, inner frozen<" + geo + ">, tags set<text>)");
         createTable("CREATE TABLE %s (id int PRIMARY KEY, \"Addr\" frozen<" + quoted + ">, t tuple<text, int>, addrs list<frozen<" + address + ">>)");
         String[] targets = { "\"Addr\".\"Street Name\"", "\"Addr\".\"select\"", "\"Addr\".inner.lat", "\"Addr\".tags",
-                             "full(\"Addr\".tags)", "t.field2" };
+                             "full(\"Addr\".tags)", "t.field2", "values(addrs).loc.lon" };
         String[] canonical = { "\"Addr\".\"Street Name\"", "\"Addr\".\"select\"", "\"Addr\".inner.lat", "values(\"Addr\".tags)",
-                               "full(\"Addr\".tags)", "t.field2" };
+                               "full(\"Addr\".tags)", "t.field2", "addrs.loc.lon" };
         for (int i = 0; i < targets.length; i++)
         {
             String name = "idx_" + i;
@@ -469,7 +600,13 @@ public class UdtFieldIndexDDLTest extends SAITester
         execute("ALTER TYPE " + KEYSPACE + '.' + person + " RENAME name TO full_name");
         assertThat(target("home_city_idx")).isEqualTo("p.home.city");
 
-        // after dropping the index, they can be renamed
+        // an index of another table using the type, through another column
+        createTable("CREATE TABLE %s (id int PRIMARY KEY, addrs list<frozen<" + address + ">>)");
+        index("zip_idx", "addrs.zip");
+        assertInvalidMessage("because it is used by index zip_idx", "ALTER TYPE " + KEYSPACE + '.' + address + " RENAME zip TO code");
+
+        // after dropping the indexes, they can be renamed
+        dropIndex("DROP INDEX %s.zip_idx");
         dropIndex("DROP INDEX " + KEYSPACE + ".home_city_idx");
         execute("ALTER TYPE " + KEYSPACE + '.' + address + " RENAME zip TO code AND city TO town");
         assertThat(Keyspace.open(KEYSPACE).getColumnFamilyStore(table).metadata().indexes.size()).isZero();
@@ -511,18 +648,18 @@ public class UdtFieldIndexDDLTest extends SAITester
     @Test
     public void testBuildOnExistingData() throws Throwable
     {
-        createTable("CREATE TABLE %s (id int PRIMARY KEY, addr frozen<" + address + ">)");
-        execute("INSERT INTO %s (id, addr) VALUES (1, {city: 'Rome', zip: 1})");
+        createTable("CREATE TABLE %s (id int PRIMARY KEY, addr frozen<" + address + ">, addrs list<frozen<" + address + ">>)");
+        execute("INSERT INTO %s (id, addr, addrs) VALUES (1, {city: 'Rome'}, [{zip: 1}, {zip: 2}])");
         flush();
-        execute("INSERT INTO %s (id, addr) VALUES (2, {city: 'Milan', zip: 2})");
+        execute("INSERT INTO %s (id, addr, addrs) VALUES (2, {city: 'Milan'}, [{zip: 2}])");
         flush();
         execute("INSERT INTO %s (id, addr) VALUES (3, {city: 'Rome'})");
 
         // the initial build indexes the SSTables, the memtable is indexed on flush
         index("city_idx", "addr.city");
-        index("zip_idx", "addr.zip");
+        index("zip_idx", "addrs.zip");
         assertAnyMatches("city_idx", "Rome", 1, 3);
-        assertAnyMatches("zip_idx", 2, 2);
+        assertAnyMatches("zip_idx", 2, 1, 2);
         flush();
         assertSSTableMatches("city_idx", "Rome", 1, 3);
         assertThat(sstableCellCount("city_idx")).isEqualTo(3);
@@ -530,11 +667,11 @@ public class UdtFieldIndexDDLTest extends SAITester
         compact();
         assertSSTableMatches("city_idx", "Rome", 1, 3);
         assertSSTableMatches("zip_idx", 1, 1);
-        assertSSTableMatches("zip_idx", 2, 2);
+        assertSSTableMatches("zip_idx", 2, 1, 2);
 
         rebuildIndexes("city_idx", "zip_idx");
         assertSSTableMatches("city_idx", "Milan", 2);
-        assertSSTableMatches("zip_idx", 2, 2);
+        assertSSTableMatches("zip_idx", 2, 1, 2);
         assertThat(sstableCellCount("zip_idx")).isEqualTo(2);
     }
 
@@ -576,6 +713,39 @@ public class UdtFieldIndexDDLTest extends SAITester
         assertSSTableMatches("column_idx", "Milan", 1);
     }
 
+    @Test
+    public void testOversizeAndEmptyLastTerms() throws Throwable
+    {
+        boolean validate = CassandraRelevantProperties.SAI_VALIDATE_MAX_TERM_SIZE_AT_COORDINATOR.getBoolean();
+        CassandraRelevantProperties.SAI_VALIDATE_MAX_TERM_SIZE_AT_COORDINATOR.setBoolean(false);
+        try
+        {
+            createTable("CREATE TABLE %s (id int PRIMARY KEY, addrs list<frozen<" + address + ">>)");
+            index("city_idx", "addrs.city");
+            index("zip_idx", "addrs.zip");
+
+            String big = "x".repeat(IndexContext.MAX_STRING_TERM_SIZE + 1);
+            // the last term of each row is too large or empty (not indexed for int fields)
+            execute("INSERT INTO %s (id, addrs) VALUES (1, ?)", list(address(text("Rome"), Int32Type.instance.decompose(1)),
+                                                                     address(text(big), ByteBufferUtil.EMPTY_BYTE_BUFFER)));
+            execute("INSERT INTO %s (id, addrs) VALUES (2, ?)", list(address(text("Milan"), Int32Type.instance.decompose(2)),
+                                                                     address(text(big), null)));
+            flush();
+
+            assertSSTableMatches("city_idx", "Rome", 1);
+            assertSSTableMatches("city_idx", "Milan", 2);
+            assertSSTableMatches("zip_idx", 1, 1);
+            assertSSTableMatches("zip_idx", 2, 2);
+            // both rows are counted, though their last terms weren't indexed
+            assertThat(sstableCellCount("city_idx")).isEqualTo(2);
+            assertThat(sstableCellCount("zip_idx")).isEqualTo(2);
+        }
+        finally
+        {
+            CassandraRelevantProperties.SAI_VALIDATE_MAX_TERM_SIZE_AT_COORDINATOR.setBoolean(validate);
+        }
+    }
+
     private static ByteBuffer text(String value)
     {
         return UTF8Type.instance.decompose(value);
@@ -590,6 +760,63 @@ public class UdtFieldIndexDDLTest extends SAITester
     private static ByteBuffer list(ByteBuffer... elements)
     {
         return CollectionSerializer.pack(Arrays.asList(elements), elements.length);
+    }
+
+    @Test
+    public void testMultiValuedRowsInSmallSegments() throws Throwable
+    {
+        createTable("CREATE TABLE %s (id int PRIMARY KEY, addrs list<frozen<" + address + ">>)");
+        index("city_idx", "addrs.city");
+        int rows = 5;
+        for (int i = 0; i < rows; i++)
+            execute("INSERT INTO %s (id, addrs) VALUES (?, [{city: 'a" + i + "'}, {city: 'b" + i + "'}, {city: 'all'}])", i);
+
+        flush();
+
+        // The segment memory limit is reached after every term, so the SSTable index writer flushes a segment as
+        // soon as it is allowed to: it must be before the first term of a row, never between the terms of a row
+        // (which would put a row in two segments). The rebuild writes the index from the SSTable rows with the
+        // SSTable index writer, as compaction does.
+        Injection limitExceeded = Injections.newCustom("segment_memory_limit_exceeded")
+                                            .add(InvokePointBuilder.newInvokePoint()
+                                                                   .onClass(NamedMemoryLimiter.class)
+                                                                   .onMethod("usageExceedsLimit")
+                                                                   .atEntry())
+                                            .add(ActionBuilder.newActionBuilder().actions().doReturn(expr("true")))
+                                            .build();
+        Injection minimumFlushSizeReached = Injections.newCustom("segment_minimum_flush_size_reached")
+                                                      .add(InvokePointBuilder.newInvokePoint()
+                                                                             .onClass(SegmentBuilder.class)
+                                                                             .onMethod("hasReachedMinimumFlushSize")
+                                                                             .atEntry())
+                                                      .add(ActionBuilder.newActionBuilder().actions().doReturn(expr("true")))
+                                                      .build();
+        Injections.inject(limitExceeded, minimumFlushSizeReached);
+        try
+        {
+            rebuildIndexes("city_idx");
+        }
+        finally
+        {
+            limitExceeded.disable();
+            minimumFlushSizeReached.disable();
+        }
+
+        Object[][] segments = getRows(execute("SELECT min_sstable_row_id, max_sstable_row_id, cell_count FROM system_views.sstable_index_segments " +
+                                                  "WHERE keyspace_name = ? AND index_name = ?", KEYSPACE, "city_idx"));
+        assertThat(segments.length).isEqualTo(rows);
+        for (Object[] segment : segments)
+        {
+            assertThat(segment[0]).isEqualTo(segment[1]);
+            assertThat(segment[2]).isEqualTo(1L);
+        }
+        assertThat(sstableCellCount("city_idx")).isEqualTo(rows);
+        for (int i = 0; i < rows; i++)
+        {
+            assertSSTableMatches("city_idx", "a" + i, i);
+            assertSSTableMatches("city_idx", "b" + i, i);
+        }
+        assertSSTableMatches("city_idx", "all", 0, 1, 2, 3, 4);
     }
 
     @Test

@@ -14,6 +14,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import re
+
 from cassandra.metadata import maybe_escape_name
 from cqlshlib import helptopics
 from cqlshlib.cqlhandling import CqlParsingRuleSet, Hint
@@ -758,9 +760,18 @@ syntax_rules += r'''
                    | [rel_lhs]=<cident> <relFieldPath> ( "=" | "<" | ">" | "<=" | ">=" | "!=" | ":" | "LIKE" | "CONTAINS" | "NOT" "CONTAINS" ) <term>
                    | [rel_lhs]=<cident> <relFieldPath> "IS" "NOT" "NULL"
                    | [rel_lhs]=<cident> <relFieldPath> "NOT"? "IN" "(" <term> ( "," <term> )* ")"
+                   | [rel_lhs]=<cident> <relFieldPath>? "NOT"? "CONTAINS" "ELEMENT" "(" <elementGroup> ")"
                    ;
 <relFieldPath> ::= "." [rel_field]=<identifier> ( "." <identifier> )*
                  ;
+<elementGroup> ::= <elementCondition> ( ( "AND" | "OR" ) <elementCondition> )*
+                 ;
+<elementCondition> ::= elem_lhs=<cident> ( "." <identifier> )*
+                           ( ( "=" | "<" | ">" | "<=" | ">=" | "!=" | "LIKE" | "CONTAINS" | "NOT" "CONTAINS" ) <term>
+                           | "IS" "NOT" "NULL"
+                           | "NOT"? "IN" "(" <term> ( "," <term> )* ")" )
+                     | "(" <elementGroup> ")"
+                     ;
 <selectClause> ::= "DISTINCT"? <selector> ("AS" <cident>)? ("," <selector> ("AS" <cident>)?)*
                  | "*"
                  ;
@@ -899,6 +910,27 @@ def relation_token_subject_completer(ctxt, cass):
     return [key.name for key in layout.partition_key]
 
 
+def _index_target_column(target):
+    """
+    Returns the name of the column of an index target, for example addr for the targets addr.city,
+    values(addrs).city and full(addr.tags), and Addr for "Addr"."City".
+    """
+    match = re.match(r'^(?:keys|values|entries|full)\((.*)\)(?:\..*)?$', target, re.IGNORECASE)
+    if match:
+        target = match.group(1)
+    if target.startswith('"'):
+        end = 1
+        while end < len(target):
+            if target[end] == '"':
+                if end + 1 < len(target) and target[end + 1] == '"':
+                    end += 2
+                    continue
+                break
+            end += 1
+        return dequote_name(target[:end + 1])
+    return target.split('.', 1)[0]
+
+
 @completer_for('relation', 'rel_lhs')
 def select_relation_lhs_completer(ctxt, cass):
     return _relation_lhs_candidates(ctxt, cass)
@@ -924,7 +956,7 @@ def _relation_lhs_candidates(ctxt, cass):
         else:
             break
     for idx in layout.indexes.values():
-        filterable.add(idx.index_options["target"])
+        filterable.add(_index_target_column(idx.index_options["target"]))
     return list(map(maybe_escape_name, filterable))
 
 
@@ -951,11 +983,15 @@ def _type_arguments(cql_type):
     return args
 
 
-def _field_names(ctxt, cass, cql_type):
+def _field_names(ctxt, cass, cql_type, through_collections):
     """
-    Returns the names of the fields of a UDT or tuple type (field1, field2, ... for a tuple).
+    Returns the names of the fields of a UDT or tuple type (field1, field2, ... for a tuple), or those of the elements
+    of a list or set of UDTs or tuples if through_collections is true.
     """
     cql_type = _strip_frozen(cql_type)
+    if through_collections:
+        if cql_type.startswith('list<') or cql_type.startswith('set<'):
+            cql_type = _strip_frozen(_type_arguments(cql_type)[0])
     if cql_type.startswith('tuple<'):
         return ['field%d' % (i + 1) for i in range(len(_type_arguments(cql_type)))]
     if '<' in cql_type or cql_type in simple_cql_types:
@@ -980,9 +1016,17 @@ def _relation_column_type(ctxt, cass):
 
 @completer_for('relFieldPath', 'rel_field')
 def select_relation_field_completer(ctxt, cass):
-    """ The fields of the column, after "column." """
+    """ The fields of the column, or of the elements of a collection column, after "column." """
     cql_type = _relation_column_type(ctxt, cass)
-    return [] if cql_type is None else _field_names(ctxt, cass, cql_type)
+    return [] if cql_type is None else _field_names(ctxt, cass, cql_type, True)
+
+
+@completer_for('elementCondition', 'elem_lhs')
+def element_condition_lhs_completer(ctxt, cass):
+    """ The fields of the elements of the collection column of a CONTAINS ELEMENT group. """
+    cql_type = _relation_column_type(ctxt, cass)
+    fields = [] if cql_type is None else _field_names(ctxt, cass, cql_type, True)
+    return fields if fields else [Hint('<field of the elements>')]
 
 
 explain_completion('selector', 'colname')
@@ -1471,12 +1515,12 @@ def create_index_col_completer(ctxt, cass):
 
 @completer_for('idxFieldPath', 'idx_field')
 def create_index_field_completer(ctxt, cass):
-    """ The fields of the column, after "column." """
+    """ The fields of the column, or of the elements of a collection column, after "column." """
     layout = get_table_meta(ctxt, cass)
     column = dequote_name(ctxt.get_binding('col'))
     if column not in layout.columns:
         return []
-    return _field_names(ctxt, cass, layout.columns[column].cql_type)
+    return _field_names(ctxt, cass, layout.columns[column].cql_type, True)
 
 
 syntax_rules += r'''

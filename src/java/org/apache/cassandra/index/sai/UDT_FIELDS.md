@@ -2,24 +2,31 @@
 
 ## 1. Summary
 
-SAI can index one field of a user-defined type (UDT) or tuple column, at any nesting depth, and CQL `SELECT`
-statements can restrict those fields directly in the `WHERE` clause:
+SAI can index one field of a user-defined type (UDT) or tuple column, at any nesting depth, including the
+fields of the elements of lists and sets of UDTs or tuples, and CQL `SELECT` statements can restrict
+those fields directly in the `WHERE` clause:
 
 ```
 CREATE TYPE geo (lat double, lon double);
 CREATE TYPE address (street text, city text, zip int, loc frozen<geo>, tags set<text>);
-CREATE TYPE person (name text, age int, home frozen<address>);
+CREATE TYPE fullname (first text, last text);
+CREATE TYPE person (name text, age int, home frozen<address>, names frozen<list<frozen<fullname>>>);
 
 CREATE TABLE users (
     id int PRIMARY KEY,
     addr frozen<address>,                    -- a frozen UDT
     p person,                                -- a non-frozen UDT
-    t tuple<text, int, double>               -- a tuple
+    t tuple<text, int, double>,              -- a tuple
+    addrs list<frozen<address>>,             -- a list of UDTs
+    ts list<frozen<tuple<text, int>>>        -- a list of tuples
 );
 
 CREATE INDEX ON users (addr.city) USING 'sai';
 CREATE INDEX ON users (p.age) USING 'sai';
+CREATE INDEX ON users (addrs.zip) USING 'sai';
 SELECT * FROM users WHERE addr.city = 'Rome' AND p.age > 40;
+SELECT * FROM users WHERE addrs.zip >= 150;                                       -- some element
+SELECT * FROM users WHERE addrs CONTAINS ELEMENT (city = 'Rome' AND zip = 100);   -- the same element
 SELECT * FROM users WHERE t.field2 IN (1, 2) ALLOW FILTERING;
 SELECT * FROM users WHERE addr.loc.lat IS NOT NULL ALLOW FILTERING;
 ```
@@ -32,10 +39,12 @@ Design principles:
 1. **One ordinary SAI index per field.** An index on `addr.city` is an SAI index whose terms are the values
    of that field: it has its own name, options, analyzer, memtable index and on-disk components, with the
    same formats as an index on a column. There is no SSTable or SAI on-disk format change; the `RowFilter`
-   wire format gets one new expression kind (4.4), without a messaging version change.
+   wire format gets two new expression kinds (4.4), without a messaging version change.
 2. **The results don't depend on the indexes.** Every operator but `:` compares the values of the field, with
    an index, with `ALLOW FILTERING` or both, and the coordinator can re-apply it when it reconciles the
    replicas. The exceptions are the values an index doesn't hold (6).
+3. **Collections are visible, not hidden.** A restriction on a field inside a collection means "some
+   element"; conditions on the same element are written explicitly with `CONTAINS ELEMENT (...)`.
 
 The examples of this document use the schema above. The user documentation is
 `doc/modules/cassandra/pages/developing/cql/indexing/sai/udt-tuple-fields.adoc`.
@@ -66,18 +75,24 @@ The target is the column name followed by the path to the field:
 | `addr.city`, `p.age` | a field of a frozen or non-frozen UDT | `WHERE addr.city = 'Rome'`, `WHERE p.age > 40` |
 | `p.home.loc.lat` | a nested field, any depth | `WHERE p.home.loc.lat >= 1.0` |
 | `t.field2` | a tuple component | `WHERE t.field2 IN (1, 2)` |
+| `addrs.city`, `values(addrs).city` | a field of the elements of a list or set (the same index) | `WHERE addrs.city = 'Rome'` (some element is in Rome) |
 | `addr.tags` | a collection field: its values | `WHERE addr.tags CONTAINS 'y'` |
 | `full(addr.tags)` | a frozen collection field as a whole | `WHERE addr.tags = {'x', 'y'}` |
 
-- `keys()` and `entries()` on a field are refused, as are the fields of map, vector or `duration` type and the
+- A path crosses the elements of a list or set implicitly, at any number of levels: `addrs.city` is the `city`
+  of every element of `addrs`.
+- Maps are refused: a path can't end with a field of map type (`addr.m`) nor cross a map of UDTs or tuples
+  (`m.city`), and `CONTAINS ELEMENT` isn't supported on maps. DSE Search refuses maps of UDTs too.
+- `keys()` and `entries()` on a field are refused, as are the fields of vector or `duration` type and the
   field targets with any index class other than SAI.
 - The index definition stores its target in the `target` option, as the indexes on columns do, in a canonical
-  CQL form: the field names (quoted when they need it), `values()` around a collection field indexed by its
-  values, and `full()`. `DESCRIBE` shows that form, and its statement recreates the same index. The names are
+  CQL form: the field names (quoted when they need it), `values()` only around a collection field indexed by
+  its values (`values(addrs).city` is stored as `addrs.city`), and `full()`. `DESCRIBE` shows that form, and its statement recreates the same index. The names are
   resolved to the positions of the fields when the target is parsed (at `CREATE INDEX` and every time the
   schema is loaded); the index, the row filter and the messages between nodes only use the positions.
 - Default index name: `<table>_<column>_<fields>_idx` (`users_addr_city_idx`).
-- The usual SAI options apply to the type of the field. Analyzers are refused on collection fields, and
+- The usual SAI options apply to the type of the field. Analyzers are refused on collection fields,
+  `index_analyzer` and `query_analyzer` on the fields inside collections, and
   `equals_behaviour_when_analyzed` on every field index (4.6).
 - `ALTER TYPE ... ADD` needs nothing: positions are stable, and the values written before the change have no
   value for the new field. `ALTER TYPE ... RENAME` of a field on the path of an index target is refused: drop
@@ -88,8 +103,8 @@ The target is the column name followed by the path to the field:
 ### 3.2 Restrictions on fields
 
 A field is restricted like a column, with `=`, `!=`, `<`, `<=`, `>`, `>=`, `IN`, `NOT IN`, `LIKE`, `:` (with
-an analyzer), `CONTAINS` and `NOT CONTAINS` (on collection fields) and `IS NOT NULL`. Bind markers take the type of the field. The
-restrictions on the fields of partition key, clustering and static columns are supported. Field restrictions
+an analyzer), `CONTAINS` and `NOT CONTAINS` (on collection fields) and `IS NOT NULL`. Bind markers take the
+type of the field. The restrictions on the fields of partition key, clustering and static columns are supported. Field restrictions
 are accepted only in `SELECT`, not in `UPDATE`, `DELETE` or materialized views; `SELECT DISTINCT` refuses them
 on clustering columns.
 
@@ -111,16 +126,69 @@ on clustering columns.
   cell in a non-frozen UDT. An empty value is a value. `IS NULL` is not supported.
 - `LIKE` and `:` need an index on the field.
 - The ranges whose lower bound is above the upper one select nothing, as on columns.
-- A path can't cross a collection: `addrs.city` on a `list<frozen<address>>` is refused.
+
+### 3.3 Fields inside collections
+
+On a path through a collection, a restriction is satisfied when **some** element satisfies it, and `!=`,
+`NOT IN` and `NOT CONTAINS` when **no** element does, so they include the rows without elements. AND-ed
+restrictions are independent: `addrs.city = 'Rome' AND addrs.zip = 100` accepts a row with an element in
+Rome and another element with zip 100. Two bounds on one path are independent too (`addrs.zip >= 150 AND
+addrs.zip < 300` is not a range on one element). This matches DSE's separate `q` / `fq` clauses, CQL's
+`CONTAINS a AND CONTAINS b`, and the dotted paths of document databases.
+
+### 3.4 Conditions on the same element: `CONTAINS ELEMENT`
+
+```
+INSERT INTO users (id, addrs) VALUES (1, [{city: 'Rome', zip: 200}, {city: 'Milan', zip: 100}]);
+INSERT INTO users (id, addrs) VALUES (2, [{city: 'Rome', zip: 100}]);
+
+-- some element in Rome, some element with zip 100: rows 1 and 2
+SELECT id FROM users WHERE addrs.city = 'Rome' AND addrs.zip = 100;
+-- one element in Rome with zip 100: row 2
+SELECT id FROM users WHERE addrs CONTAINS ELEMENT (city = 'Rome' AND zip = 100);
+
+SELECT id FROM users WHERE addrs CONTAINS ELEMENT (city = 'Rome' AND (zip >= 150 OR loc.lat < 2) AND zip != 100);
+SELECT id FROM users WHERE addrs NOT CONTAINS ELEMENT (city = 'Rome' AND zip = 100) ALLOW FILTERING;
+-- a collection inside a UDT
+SELECT id FROM users WHERE p.names CONTAINS ELEMENT (first = 'Bilbo' AND last = 'Baggins');
+-- a list of tuples
+SELECT id FROM users WHERE ts CONTAINS ELEMENT (field1 = 'foo' AND field2 = 2);
+```
+
+- `CONTAINS ELEMENT` is satisfied by the rows where some element satisfies the whole group;
+  `NOT CONTAINS ELEMENT` by the rows where no element does.
+- The names inside the group are relative to the element, at any depth, so conditions on different
+  nesting levels combine (DSE can't). The group accepts the operators of 3.2 with `AND`, `OR` and
+  parentheses; groups can't be nested; `ELEMENT` is a new unreserved keyword.
+- The collection of a group must have UDTs or tuples as elements: on a `list<frozen<list<frozen<address>>>>`
+  the path `addrs.city` is accepted (some element of some inner list) but a group on `addrs` is refused.
+- Inside an element, an unset field satisfies no condition, `!=` included (DSE's `NOT zip:100` matches the
+  elements without `zip`; see 6).
+- A `NOT IN` with an empty list restricts nothing, as outside the groups: a group left without conditions is
+  satisfied by any element.
+- Groups are independent from each other and from the restrictions outside them.
+- A group needs no `ALLOW FILTERING` when an index serves one positive condition of its top-level `AND`
+  (or all the conditions of an `OR`). `NOT CONTAINS ELEMENT` needs `ALLOW FILTERING`, except the
+  single-equality group, which is exactly `addrs.city != 'Rome'`, whatever the indexes.
+
+Alternatives considered for the syntax: implicit grouping as in DSE (AND-ed conditions on one collection
+mean the same element), rejected because it makes independent conditions impossible to write and
+contradicts `CONTAINS a AND CONTAINS b`; a partial literal `addrs CONTAINS {city: 'Rome', zip: 100}`,
+rejected because that literal means equality with a whole element today and can't express ranges or `OR`;
+`ANY addrs SATISFIES (...)` (N1QL), two new keywords for the same power; `CONTAINS (...)` without a keyword,
+ambiguous with tuple literals and casts.
 
 ## 4. Architecture
 
 ### 4.1 `FieldPath`
 
-`org.apache.cassandra.cql3.FieldPath` is an immutable list of steps from a column type to a field, each the
-position of a UDT field or tuple component. It resolves a list of names against a column type, gives the type
-of the field and its CQL specification (the receiver of bind markers), renders the CQL form, and reads the
-value of the field in a row. Values are reached without copying: frozen UDTs and tuples are located by offsets
+`org.apache.cassandra.cql3.FieldPath` is an immutable list of steps from a column type to a field:
+`Field(position)` (a UDT field or tuple component) and `Elements` (the elements of a list or set, inserted
+implicitly when a step crosses a collection of UDTs or tuples). It resolves a list
+of names against a column type, gives the type of the field and its CQL specification (the receiver of bind
+markers), renders the CQL form, and visits the values of the path in a row or in a serialized value:
+`collectValues` (all the values) and `anyValue` (stop at the first value deciding a predicate). Non-frozen
+collections iterate their cells; frozen collections are walked in their serialized form. Values are reached without copying: frozen UDTs and tuples are located by offsets
 in the serialized value (a shorter value, written before an `ALTER TYPE ... ADD`, yields nulls for the missing
 trailing fields); the first step of a non-frozen UDT reads the cell of the field.
 
@@ -164,14 +232,23 @@ the canonical `target` next to the unchanged `column_name`.
 
 ### 4.4 `RowFilter`
 
-One new expression kind, `FIELD`: `FieldExpression(column, path, operator, value, analyzer)`, a
-`SimpleExpression` on the value of a field, with a CQL form for logging and tracing. `IS NOT NULL` is a
-`FIELD` expression with `IS_NOT` and an empty value. Wire: column, operator, path, value. Deserialization
-refuses a path that doesn't match the type of the column and an operator the field doesn't support.
+Two new expression kinds, each with a CQL form for logging and tracing:
+
+- `FIELD`: `FieldExpression(column, path, operator, value, analyzer)`, a `SimpleExpression` on the values of
+  a path (one for a single field, "some" or "none" for a path through collections). `IS NOT NULL` is a
+  `FIELD` expression with `IS_NOT` and an empty value. Wire: column, operator, path, value. Deserialization
+  refuses a path that doesn't match the type of the column and an operator the field doesn't support.
+- `ELEMENT_MATCH`: `ElementMatchExpression(column, prefix, negated, FilterElement)`, whose conditions are
+  `FieldExpression`s with paths *relative* to the element type, evaluated on each element as a single-cell
+  value; `anyValue` stops at the first matching element. Wire: column, operator (`CONTAINS` or
+  `NOT_CONTAINS`), prefix, then the `FilterElement` (so the `AND` / `OR` nesting is that of the `WHERE`
+  clause). Deserialization refuses a prefix that doesn't reach a collection of UDTs or tuples, conditions on
+  other columns or of other kinds, and relative paths that don't match the element type.
 
 The empty-range detection of the filter keeps its bounds per column and field. `isMutableIntersection` counts
-each field of a non-frozen UDT as a target of its own (different cells), with the fields nested in it, and
-the fields of a frozen value as one target with their column.
+each field of a non-frozen UDT as a target of its own (different cells), with the fields nested in it, each
+expression on a field inside a non-frozen collection as a target of its own, and the fields of a frozen value
+as one target with their column. The empty-range detection skips the paths through collections.
 
 The filtering without index, the SAI post-filter and the coordinator's replica filtering protection all
 evaluate these expressions with the same code: the results of an index-served query are those of the same
@@ -189,6 +266,26 @@ query with `ALLOW FILTERING` on a table without indexes (the "twin table" oracle
   expression of the same context.
 - `IS NOT NULL` is a `RANGE` without bounds (all the terms, whatever their order and type), post-filtered as
   "has a value". It is merged into the previous expression of the field when there is one.
+- A path through collections never merges bounds (each bound is an index scan, intersected): a merged range
+  would require one element inside both bounds and return fewer rows than the filtering. The only merge is
+  that of the AND-ed `!=` of a `NOT IN`.
+- `!=` / `NOT IN` on a path through collections means "no element equals", which the two-half-ranges plan of
+  the columns can't express (it misses the rows without values). It is served as `NOT CONTAINS` is: all the
+  keys of a source minus the keys with an equal term, then the post-filter, by indexes without analyzer. The
+  subtraction is unsafe when an index holds a term the live row no longer has; the guards are those of
+  `NOT CONTAINS` on collection columns (a separate patch): a source that may have expired terms doesn't
+  subtract its keys, and a deletion that may shadow terms disables the subtraction, which falls back to a scan
+  plus post-filter.
+- `CONTAINS ELEMENT`: the planner turns a group into the AND / OR of its *positive* conditions on the
+  absolute paths (`candidates()`), each "some element", a superset of the rows satisfying the group; negative
+  conditions are left out of an `AND`, and an `OR` with a negative condition has no candidates. The group is
+  an `Operation.ElementNode` whose plan is that of the candidates and whose filter, `FilterTree.ElementFilter`,
+  evaluates the `ElementMatchExpression` itself on each candidate row. No change to the postings format: the
+  alternative, element ordinals in the postings with a positional intersection, needs a new on-disk version
+  to save some false-positive reads; the query trace reports the rows the group rejected.
+  `NOT CONTAINS ELEMENT` has no candidates (subtracting a superset would drop rows): it is a filter over the
+  other restrictions or a full scan with `ALLOW FILTERING`, except the single-equality group, which the CQL
+  layer rewrites to the `!=` on the path.
 
 ### 4.6 Analyzers
 
@@ -200,6 +297,10 @@ query with `ALLOW FILTERING` on a table without indexes (the "twin table" oracle
 - The reason: on columns, `=` served by an analyzed index gives the analyzed result, and the same `=` filtered
   the raw one. A field index is new, so it doesn't have to keep that behaviour.
 - Analyzers are refused on collection fields (`addr.tags`, `full(addr.tags)`).
+- `index_analyzer` and `query_analyzer` are refused on the fields inside collections: SAI would match each
+  token of the operand of a `:` in some element, possibly a different one per token, while the filter requires
+  all the tokens in one element, so the results would depend on the consistency level. The normalizing
+  options analyze each element value, consistently on both paths.
 - `IS NOT NULL` is served by the field indexes without `index_analyzer` or `query_analyzer`: the normalizing
   options index every value, the empty string included, while a tokenizer may produce no token for a value.
   It is not served by an index on the values of a collection field (an empty collection has no term). On text
@@ -219,8 +320,8 @@ query with `ALLOW FILTERING` on a table without indexes (the "twin table" oracle
   the field indexes. Documented in `NEWS.txt`.
 - An index on a whole frozen UDT or tuple column keeps serving `=` on whole values; it can coexist with field
   indexes on the same column.
-- cqlsh completes the field paths and the operators on fields in `SELECT`, and the field targets in
-  `CREATE INDEX`.
+- cqlsh completes the field paths and the operators on fields in `SELECT`, the field targets in
+  `CREATE INDEX`, and the `CONTAINS ELEMENT` groups.
 
 ## 6. Limitations
 
@@ -229,12 +330,23 @@ query with `ALLOW FILTERING` on a table without indexes (the "twin table" oracle
   by the index, `IS NOT NULL` included, miss the row, while `ALLOW FILTERING` without index returns it.
 - An empty value of a type other than the strings (an `int` from `blobAsInt(0x)`) is not indexed: `IS NOT
   NULL` served by the index misses the row, while the filter returns it.
-- Map fields (`addr.m`): they can't be restricted or indexed.
+- Maps: the fields of map type (`addr.m`), the fields of the keys or values of a map of UDTs or tuples
+  (`m.city`) and `CONTAINS ELEMENT` on a map.
 - Analyzers on collection fields; vector and `duration` fields.
 - `ORDER BY` (including ANN and BM25) on fields.
 - `IS NULL` on fields (and columns).
 - `GROUP BY` on fields.
-- The fields of the elements of collections of UDTs or tuples.
+- Nested groups; returning the matching elements rather than whole rows.
+- Inside a group, an unset field doesn't satisfy `!=` (DSE's `NOT f:v` does); `addrs CONTAINS ELEMENT
+  (x != 23)` is the DSE form, `addrs.x != 23` is "no element equals". On collections,
+  `NOT CONTAINS ELEMENT (f IS NOT NULL)` gives "no element has the field".
+- As the indexes on collection columns, an index on a field inside a non-frozen collection loses a value that
+  two elements of a row have when one of the two is removed or overwritten while the row is in the memtable:
+  the queries served by the index miss the row, the filtering returns it. It is a problem of the write path
+  of the collection indexes, to be fixed there.
+- The negations on non-frozen collections (`!=`, `NOT IN`, `NOT CONTAINS`, `NOT CONTAINS ELEMENT`) are
+  evaluated by each replica on its own data: when the replicas hold different elements of a row, a row that
+  matches once reconciled can be rejected by every replica, as for `NOT CONTAINS` on collection columns.
 
 ## 7. Testing
 
@@ -243,6 +355,9 @@ query with `ALLOW FILTERING` on a table without indexes (the "twin table" oracle
   the planning of the expressions on fields.
 - `UdtFieldIndexDDLTest`: accepted and refused targets and options, naming, `DESCRIBE`, `ALTER TYPE`, builds
   after flush and compaction.
+- `UdtCollectionFieldQueryTest` and `UdtElementMatchQueryTest`: the fields inside lists and sets, and
+  the groups. `DseSearchUdtCompatibilityTest`: the scenarios of DSE's own UDT and tuple search tests and the
+  behaviour recorded on a DSE 6.9 node, each CQL query annotated with its `solr_query`.
 - `UdtFieldQueryTest`, `UdtFieldIsNotNullTest`, `UdtFieldFilteringTest`, `SelectSingleColumnRelationTest`: the
   restrictions in CQL, on frozen and non-frozen UDTs, tuples and nested fields, on key, static and regular
   columns, with the data in the memtables, flushed and compacted, with and without indexes. Every query runs

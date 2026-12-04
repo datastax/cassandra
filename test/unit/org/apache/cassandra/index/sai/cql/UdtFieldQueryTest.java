@@ -1120,10 +1120,11 @@ public class UdtFieldQueryTest extends SAITester
         // wrong value type
         assertInvalidMessage("Invalid STRING constant (a) for",
                              "SELECT id FROM %s WHERE addr.zip = 'a' ALLOW FILTERING");
-        // not the fields of the elements of a collection
-        assertInvalidMessage("Invalid restriction on addrs.city: Cannot access field city of the column",
-                             "SELECT id FROM %s WHERE addrs.city = 'Rome' ALLOW FILTERING");
-        assertInvalidMessage("Invalid restriction on m.zip: Cannot access field zip of the column",
+        // the fields inside collections (see UdtCollectionFieldQueryTest)
+        assertEmpty(execute("SELECT id FROM %s WHERE addrs.city = 'Rome' ALLOW FILTERING"));
+        // not through maps
+        assertInvalidMessage("Invalid restriction on m.zip: Cannot access field zip of the column of type map<text, frozen<" + address + ">>: " +
+                             "field paths through maps are not supported",
                              "SELECT id FROM %s WHERE m.zip > 1 ALLOW FILTERING");
         // CONTAINS on a field that isn't a collection, and the map-key forms
         assertInvalidMessage("Cannot use CONTAINS on non-collection field addr.city",
