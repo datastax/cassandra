@@ -1134,25 +1134,23 @@ public final class SchemaKeyspace
     /**
      * The repair, on a DSE 5.1 node that still runs, of the row of {@code system_schema.tables} a failed
      * {@code UNRESTRICT ROWS} on a view leaves there, as a local trial on DSE 5.1.51 nodes validated it: the row
-     * deleted on that node, a restart, which also spreads the view's {@code RESTRICT ROWS} to every node, then the
-     * remedy of a view restricted to rows (where a {@code DROP MATERIALIZED VIEW} already ran on the node, it reached
-     * the other nodes and the view is gone: only its creation is left). A node already down takes other procedures,
-     * which the upgrade documentation gives. A compile-time constant, so that the preflight tool, which names it, loads
-     * no class of the server for it.
+     * deleted on that node, a restart, then the drop of the view, which the in-place upgrade does not support (where a
+     * {@code DROP MATERIALIZED VIEW} already ran on the node, it reached the other nodes and the view is gone). A node
+     * already down takes other procedures, which the upgrade documentation gives. A compile-time constant, so that the
+     * preflight tool, which names it, loads no class of the server for it.
      */
     public static final String DSE51_TABLE_ROW_REPAIR =
         "as a superuser on the node that holds the row, DELETE FROM system_schema.tables WHERE keyspace_name = " +
         "'<keyspace>' AND table_name = '<table>', the table row named, which has the view's name where a failed " +
         "UNRESTRICT ROWS left it (and the view's rows of system_schema.columns only if a DROP MATERIALIZED VIEW " +
         "already ran on it), drain and restart it, check the schema agreement with nodetool describecluster, then " +
-        "remove the view's restriction, which that restart spreads to every node: REVOKE the view's rows/ grants, " +
-        "drop the view, unless a DROP MATERIALIZED VIEW already ran, and create it again without the restriction";
+        "drop the view (DROP MATERIALIZED VIEW, which also removes its rows/ grants), unless one already ran";
 
     /**
      * The refusal of the rows of {@code system_schema.tables} named after a view of {@code system_schema.views}, or
      * with its id, as {@link #dse51TableRowOfView} describes them, with the repair ({@link #DSE51_TABLE_ROW_REPAIR}),
-     * which drops and creates a view: only while no other node runs this software, whose nodes do not take DSE's
-     * schema changes in the mixed phase.
+     * which drops a view: only while no other node runs this software, whose nodes do not take DSE's schema changes in
+     * the mixed phase.
      */
     public static String dse51TableRowsOfViewsRefusal(List<String> found)
     {

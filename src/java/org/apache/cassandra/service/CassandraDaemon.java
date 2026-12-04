@@ -295,13 +295,13 @@ public class CassandraDaemon
             exitOrFail(e.returnCode, e.getMessage(), e.getCause());
         }
 
-        // DSE 5.1 compatibility: refuse to start on any trace of the DSE features this software does not support, and
-        // on the row a failed UNRESTRICT ROWS on a view leaves, read from the rows of system_schema before the schema
-        // is loaded (its load fails on some of them without naming them) and before the first write to system.local
+        // DSE 5.1 compatibility: refuse to start on the row a failed UNRESTRICT ROWS on a view leaves, then on the
+        // materialized views and any trace of the DSE features this software does not support, read from the rows of
+        // system_schema before the schema is loaded (its load fails on some of them without naming them) and before
+        // the first write to system.local
         try
         {
-            Dse6NonCoreTraces.verifyDse51AtStartup();
-            Dse6AccessControlCheck.verifyDse51SchemaRowsAtStartup();
+            Dse6NonCoreTraces.verifyDse51BeforeSchemaLoad();
         }
         catch (StartupException e)
         {

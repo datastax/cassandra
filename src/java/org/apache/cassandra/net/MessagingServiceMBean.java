@@ -185,8 +185,8 @@ public interface MessagingServiceMBean
     public List<String> getDsePeersOnRecord();
 
     /**
-     * The last check of the DSE access controls (RESTRICT, row-level grants, tables restricted to rows; in
-     * {@code DSE_5_1} the materialized views too) this node does not enforce, in {@code DSE_6} or {@code DSE_5_1} mode:
+     * The last check of the DSE access controls (RESTRICT, row-level grants, tables restricted to rows) this node does
+     * not enforce, in {@code DSE_6} or {@code DSE_5_1} mode:
      * one entry, from how the check was made ({@code a LOCAL_QUORUM read}, ..., or {@code not checked: <reason>}) to
      * what it found; empty before the first check and outside those modes.
      */

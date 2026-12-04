@@ -150,27 +150,6 @@ public class Dse6AccessControlCheckTest extends CQLTester
     private static final List<String> DSE51_ROW_GRANTS = List.of("role 'reader' on rows/EU/data/test_ks/rlac: [SELECT]",
                                                                  "role 'reader' on rows/EU/data/test_ks/rlac_by_v: " +
                                                                  "[SELECT]");
-    /** What a refusal of DSE_5_1 says of a materialized view restricted to rows. */
-    private static final String DSE51_VIEW_ADVICE = "For the materialized views restricted to rows [" + DSE51_VIEW +
-                                                    "]: roll this node back to DSE 5.1; if no other node runs this " +
-                                                    "software, remove the restriction there before the upgrade " +
-                                                    "starts again, once a row of system_schema.tables named after " +
-                                                    "the view, which a failed UNRESTRICT ROWS on it leaves on a " +
-                                                    "node, is repaired on that node (a DROP MATERIALIZED VIEW there " +
-                                                    "fails and leaves the row without columns): REVOKE the rows/ " +
-                                                    "grants on each view, drop it (DROP MATERIALIZED VIEW, which " +
-                                                    "also removes the view's rows/ grants) and create it again " +
-                                                    "without the restriction, which builds it again from its base " +
-                                                    "table; otherwise, in the mixed phase, which makes no schema or " +
-                                                    "grant change (the nodes of this software do not take DSE 5.1's " +
-                                                    "schema changes), upgrade no further node and report to the " +
-                                                    "upgrade owner. " +
-                                                    "DSE 5.1 keeps a RESTRICT ROWS on a view on the node that ran it " +
-                                                    "only until that node restarts; after it, the other nodes take " +
-                                                    "it from that node's schema. Never run UNRESTRICT ROWS on a " +
-                                                    "view: on DSE 5.1.51 it fails and leaves on that node a row of " +
-                                                    "system_schema.tables named after the view, with which neither " +
-                                                    "DSE 5.1.51 nor this software starts the node";
     /** The repair of the row a failed UNRESTRICT ROWS on a view leaves, on a DSE 5.1 node that still runs. */
     private static final String DSE51_TABLE_ROW_REPAIR = "as a superuser on the node that holds the row, DELETE FROM " +
                                                          "system_schema.tables WHERE keyspace_name = '<keyspace>' " +
@@ -179,11 +158,9 @@ public class Dse6AccessControlCheckTest extends CQLTester
                                                          "(and the view's rows of system_schema.columns only if a " +
                                                          "DROP MATERIALIZED VIEW already ran on it), drain and " +
                                                          "restart it, check the schema agreement with nodetool " +
-                                                         "describecluster, then remove the view's restriction, which " +
-                                                         "that restart spreads to every node: REVOKE the view's " +
-                                                         "rows/ grants, drop the view, unless a DROP MATERIALIZED " +
-                                                         "VIEW already ran, and create it again without the " +
-                                                         "restriction";
+                                                         "describecluster, then drop the view (DROP MATERIALIZED " +
+                                                         "VIEW, which also removes its rows/ grants), unless one " +
+                                                         "already ran";
     /** What the refusal of such a row says of its repair: only while no other node runs this software. */
     private static final String DSE51_TABLE_ROW_ADVICE = "If no other node runs this software, on a DSE 5.1 node " +
                                                          "that still runs, repair such a row there: " +
@@ -1647,7 +1624,7 @@ public class Dse6AccessControlCheckTest extends CQLTester
     /**
      * The refusal of the rows of {@code system_schema.tables} named after a view: every row as listed, in its order,
      * the repair of a DSE 5.1 node that still runs (the row deleted, a drain and a restart, the schema agreement
-     * checked, then the view's restriction removed), the procedures for a node already down named, and never
+     * checked, then the view dropped), the procedures for a node already down named, and never
      * {@code UNRESTRICT ROWS} on a view.
      */
     @Test
@@ -1705,6 +1682,9 @@ public class Dse6AccessControlCheckTest extends CQLTester
             assertThatThrownBy(SchemaKeyspace::fetchNonSystemKeyspaces)
             .isInstanceOf(ConfigurationException.class)
             .hasMessage(refusal);
+            // the checks before the schema load refuse the row first, not the views beside it: their drop fails on
+            // DSE 5.1 while the row is there
+            assertThatThrownBy(Dse6NonCoreTraces::verifyDse51BeforeSchemaLoad).hasMessage(refusal);
             for (InternodeCompatibilityMode mode : List.of(InternodeCompatibilityMode.NONE,
                                                            InternodeCompatibilityMode.DSE_6))
             {
@@ -1713,10 +1693,15 @@ public class Dse6AccessControlCheckTest extends CQLTester
             }
             dse51();
 
-            // without that row the start goes on and the schema of the keyspace is built, the view with the key of
-            // its restriction
+            // without that row the views are refused, whatever their restriction
             deleteTheTableRowOfTheView();
             Dse6AccessControlCheck.verifyDse51SchemaRowsAtStartup();
+            assertThatThrownBy(Dse6NonCoreTraces::verifyDse51BeforeSchemaLoad)
+            .hasMessageContaining("schema holds materialized views, which the in-place upgrade from DSE does not " +
+                                  "support: " + DSE51_VIEW + " (base table " + DSE51_TABLE + "), " +
+                                  Dse51SchemaRows.KEYSPACE + ".wide_by_v (base table " + Dse51SchemaRows.KEYSPACE +
+                                  ".wide). Roll this node back to DSE 5.1");
+            // and the schema of the keyspace is built, the view with the key of its restriction
             KeyspaceMetadata keyspace = SchemaKeyspace.fetchNonSystemKeyspaces().getNullable(Dse51SchemaRows.KEYSPACE);
             assertThat(keyspace.views.getNullable("rlac_by_v").metadata.params.extensions)
             .containsExactly(Map.entry(Dse6AccessControlCheck.RLAC_EXTENSION_KEY, ByteBufferUtil.bytes("region")));
@@ -1738,13 +1723,13 @@ public class Dse6AccessControlCheckTest extends CQLTester
     }
 
     /**
-     * The restricted table and the view of the DSE 5.1.51 schema fixture, with its row-level grants, as node 1 has them
-     * (the view's key there), then as nodes 2 and 3 have them (the view without the key): node 1 refuses the table,
-     * the view and the grants, with no remedy for the view, the others the table and the grants. The DSE 5.1 node has
-     * no {@code restricted} or {@code grantables} column and grants neither UPDATE nor TRUNCATE.
+     * The restricted table of the DSE 5.1.51 schema fixture, with its row-level grants, as node 1 has them (with its
+     * view restricted to rows): the table and the grants are refused; the view is not the concern of this check, since
+     * the check of the DSE features refuses every view at start, whatever its restriction. The DSE 5.1 node has no
+     * {@code restricted} or {@code grantables} column and grants neither UPDATE nor TRUNCATE.
      */
     @Test
-    public void dse51RestrictedTablesViewsAndRowGrantsRefuseTheStart() throws Throwable
+    public void dse51RestrictedTablesAndRowGrantsRefuseTheStart() throws Throwable
     {
         rolesToDelete.add("reader");
         // the drop of a view records it in system_distributed, which this test node does not create
@@ -1763,8 +1748,6 @@ public class Dse6AccessControlCheckTest extends CQLTester
             assertThat(findings.restrictions).isEmpty();
             assertThat(findings.delegations).isEmpty();
             String tables = "row-level restricted tables in the schema [" + DSE51_TABLE + " (tenant column region)]";
-            String views = "row-level restricted materialized views in the schema [" + DSE51_VIEW +
-                           " (tenant column region)]";
             String grants = "row-level grants " + DSE51_ROW_GRANTS;
             // in DSE_5_1 a remedy on DSE 5.1 only while no other node runs this software, none in the mixed phase
             String remedy = "Roll this node back to DSE 5.1; if no other node runs this software, remove them there " +
@@ -1773,13 +1756,10 @@ public class Dse6AccessControlCheckTest extends CQLTester
             String end = "; or start with " + OVERRIDE + " to drop them knowingly";
             assertThatThrownBy(Dse6AccessControlCheck::verifyAtStartup)
             .isInstanceOf(StartupException.class)
-            .hasMessage(DSE51_REFUSED + grants + "; " + tables + "; " + views + ". " + DSE51_STALE + remedy + ". " +
-                        DSE51_VIEW_ADVICE + end);
+            .hasMessage(DSE51_REFUSED + grants + "; " + tables + ". " + DSE51_STALE + remedy + end);
             assertThat(Dse6AccessControlCheck.lastCheck().findings)
             .containsExactly("row-level grant " + DSE51_ROW_GRANTS.get(0), "row-level grant " + DSE51_ROW_GRANTS.get(1),
-                             "row-level restricted table in the schema " + DSE51_TABLE + " (tenant column region)",
-                             "row-level restricted materialized view in the schema " + DSE51_VIEW +
-                             " (tenant column region)");
+                             "row-level restricted table in the schema " + DSE51_TABLE + " (tenant column region)");
             // the lone grants of DSE 6 are not looked for: DSE 5.1 has no UPDATE or TRUNCATE
             assertThat(DatabaseDescriptor.getAuthorizer()).isInstanceOf(CassandraAuthorizer.class);
             execute("INSERT INTO system_auth.role_permissions (role, resource, permissions) VALUES (?, ?, ?)",
@@ -1799,16 +1779,15 @@ public class Dse6AccessControlCheckTest extends CQLTester
             assertThat(errors.get(0))
             .startsWith("The periodic check (")
             .endsWith(") found DSE access controls this node does not enforce: " + grants + "; " + tables + "; " +
-                      views + "; this node refuses its next start on them: roll it back to DSE 5.1; if no other " +
+                      "this node refuses its next start on them: roll it back to DSE 5.1; if no other " +
                       "node runs this software, remove the row-level grants there and upgrade it again; " +
                       DSE51_MIXED_PHASE + "; do not run GRANT, REVOKE, RESTRICT ROWS or UNRESTRICT " +
                       "ROWS on DSE 5.1 nodes during the upgrade; the tables restricted to rows are in this node's " +
                       "schema, which DSE 5.1 DDL does not reach, and refuse its next start: roll it back to DSE 5.1; " +
                       "if no other node runs this software, run UNRESTRICT ROWS ON " + DSE51_TABLE + " there and " +
-                      "upgrade it again; " + DSE51_MIXED_PHASE + "; the materialized views restricted to rows are in " +
-                      "this node's schema and refuse its next start. " + DSE51_VIEW_ADVICE);
+                      "upgrade it again; " + DSE51_MIXED_PHASE);
 
-            // the view alone, as the only finding: no advice to roll back
+            // the view restricted to rows alone: nothing for this check
             execute("DELETE FROM system_auth.role_permissions WHERE role = 'reader'");
             DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
             TableMetadata table = Schema.instance.getTableMetadata(Dse51SchemaRows.KEYSPACE, "rlac");
@@ -1816,24 +1795,16 @@ public class Dse6AccessControlCheckTest extends CQLTester
                                               .params(table.params.unbuild().extensions(Map.of()).build())
                                               .build();
             SchemaTestUtil.addOrUpdateKeyspace(node1.withSwapped(node1.tables.withSwapped(unrestricted)), true);
+            TableMetadata view = Schema.instance.getKeyspaceMetadata(Dse51SchemaRows.KEYSPACE).views
+                                                .getNullable("rlac_by_v").metadata;
+            assertThat(view.params.extensions).containsKey(Dse6AccessControlCheck.RLAC_EXTENSION_KEY);
             dse51();
-            assertThatThrownBy(Dse6AccessControlCheck::verifyAtStartup)
-            .hasMessage(DSE51_REFUSED + views + ". " + DSE51_VIEW_ADVICE + end);
+            Dse6AccessControlCheck.verifyAtStartup();
+            assertThat(Dse6AccessControlCheck.lastCheck().findings).isEmpty();
 
-            // nodes 2 and 3: the view without the key, which only the node that ran RESTRICT ROWS on it has
-            DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
-            SchemaTestUtil.addOrUpdateKeyspace(withoutTheViewsKey(node1), true);
-            assertThat(Schema.instance.getKeyspaceMetadata(Dse51SchemaRows.KEYSPACE).views.getNullable("rlac_by_v")
-                                      .metadata.params.extensions).isEmpty();
-            insertDse51RowGrants();
-            dse51();
-            assertThatThrownBy(Dse6AccessControlCheck::verifyAtStartup)
-            .hasMessage(DSE51_REFUSED + grants + "; " + tables + ". " + DSE51_STALE + remedy + end);
-
-            // in DSE_6 a view's key is not looked for (DSE 6's behaviour is unchanged)
+            // in DSE_6 a view's key is not looked for either
             DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
             SchemaTestUtil.addOrUpdateKeyspace(node1, true);
-            execute("DELETE FROM system_auth.role_permissions WHERE role = 'reader'");
             dse6();
             assertThatThrownBy(Dse6AccessControlCheck::verifyAtStartup)
             .hasMessage("storage_compatibility_mode DSE_6_8 refused: DSE access controls that this software does not " +
@@ -1870,15 +1841,5 @@ public class Dse6AccessControlCheckTest extends CQLTester
         return keyspace.withSwapped(Tables.of(table))
                        .withSwapped(Views.builder().put(view).build())
                        .withSwapped(Types.none());
-    }
-
-    /** {@code keyspace} with its view as nodes 2 and 3 of the fixture have it, without the key of its restriction. */
-    private static KeyspaceMetadata withoutTheViewsKey(KeyspaceMetadata keyspace)
-    {
-        ViewMetadata view = keyspace.views.getNullable("rlac_by_v");
-        TableMetadata unrestricted = view.metadata.unbuild()
-                                                  .params(view.metadata.params.unbuild().extensions(Map.of()).build())
-                                                  .build();
-        return keyspace.withSwapped(Views.builder().put(view.copy(unrestricted)).build());
     }
 }

@@ -138,10 +138,11 @@ import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_CO
  *     <li>DSE Search: an index of a DSE Search class, a {@code solr.data} directory, as for DSE 6;</li>
  *     <li>a custom index of a class this software cannot load (a SASI index among them), with the same rule as in
  *     {@code DSE_6};</li>
- *     <li>DSE tiered storage and in-memory tables: a table or a materialized view compacted by
- *     {@code TieredCompactionStrategy} or {@code MemoryOnlyStrategy} (DSE classes this software does not have).</li>
+ *     <li>DSE tiered storage and in-memory tables: a table compacted by {@code TieredCompactionStrategy} or
+ *     {@code MemoryOnlyStrategy} (DSE classes this software does not have).</li>
  * </ul>
- * The same read refuses, in a group of its own since it is no DSE feature, a table or a materialized view compacted by
+ * The same read refuses a materialized view outside the system keyspaces, whatever its options, as
+ * {@code DSE_6} does, and, in a group of its own since it is no DSE feature, a table compacted by
  * {@code DateTieredCompactionStrategy}, the class of Apache Cassandra 3.11 that DSE 5.1.51 has and this software no
  * longer has, whose load would fail too: the remedy is to alter it to {@code TimeWindowCompactionStrategy} on DSE 5.1.
  * Once the node has joined and gossip has settled, {@link #verifyDse51GossipedWorkloads} refuses the start too when a
@@ -219,9 +220,9 @@ public final class Dse6NonCoreTraces
         SEARCH_INDEX(Feature.SEARCH),
         SOLR_DATA_DIRECTORY(Feature.SEARCH),
         UNLOADABLE_INDEX(Feature.UNLOADABLE_INDEXES),
-        /** a table or a materialized view compacted by a DSE class of DSE 5.1's tiered storage or in-memory tables */
+        /** a table compacted by a DSE class of DSE 5.1's tiered storage or in-memory tables */
         TABLE_COMPACTION(Feature.TIERED_AND_IN_MEMORY),
-        /** a table or a materialized view compacted by a class this software no longer has */
+        /** a table compacted by a class this software no longer has */
         REMOVED_COMPACTION(Feature.REMOVED_COMPACTION),
         /** the DSE state a DSE 5.1 peer gossips, read once the node has joined, then periodically */
         GOSSIPED_WORKLOADS(Feature.WORKLOADS),
@@ -415,6 +416,18 @@ public final class Dse6NonCoreTraces
     }
 
     /**
+     * The checks of {@code DSE_5_1} on the rows of {@code system_schema} before the schema is loaded, in their order:
+     * the rows a failed {@code UNRESTRICT ROWS} leaves beside a view first
+     * ({@link Dse6AccessControlCheck#verifyDse51SchemaRowsAtStartup}), since the drop of that view, which
+     * {@link #verifyDse51AtStartup} asks for, fails on DSE 5.1 beside such a row; does nothing in the other modes.
+     */
+    public static void verifyDse51BeforeSchemaLoad() throws StartupException
+    {
+        Dse6AccessControlCheck.verifyDse51SchemaRowsAtStartup();
+        verifyDse51AtStartup();
+    }
+
+    /**
      * Runs the check of {@code DSE_5_1} on the rows of {@code system_schema}, before the schema is loaded, and on what
      * DSE 5.1 stored in {@code system.local} and {@code system.peers}, once {@code Dse51SystemTables} has read it; does
      * nothing in the other modes.
@@ -454,11 +467,14 @@ public final class Dse6NonCoreTraces
         for (UntypedResultSet.Row row : schemaRows(tableColumns, SchemaKeyspaceTables.TABLES))
             addCompactionTrace(traces, "table " + row.getString("keyspace_name") + '.' + row.getString("table_name"),
                                row.has("compaction") ? row.getFrozenTextMap("compaction").get("class") : null);
-        String viewColumns = "keyspace_name, view_name, compaction";
+        String viewColumns = "keyspace_name, view_name, base_table_name";
         for (UntypedResultSet.Row row : schemaRows(viewColumns, SchemaKeyspaceTables.VIEWS))
-            addCompactionTrace(traces, "materialized view " + row.getString("keyspace_name") + '.' +
-                                       row.getString("view_name"),
-                               row.has("compaction") ? row.getFrozenTextMap("compaction").get("class") : null);
+        {
+            String keyspace = row.getString("keyspace_name");
+            if (!SchemaConstants.isSystemKeyspace(keyspace))
+                traces.add(Kind.VIEW, viewTrace(keyspace, row.getString("view_name"),
+                                                row.has("base_table_name") ? row.getString("base_table_name") : null));
+        }
         addSolrDataTraces(traces, DatabaseDescriptor.getAllDataFileLocations());
         verify(traces, STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEER_WORKLOADS.getBoolean());
     }
@@ -550,8 +566,8 @@ public final class Dse6NonCoreTraces
     }
 
     /**
-     * The trace of {@code table}, a table or a materialized view as the refusal names it ({@code table <ks>.<name>},
-     * {@code materialized view <ks>.<name>}), when its compaction class is one of {@link #DSE51_COMPACTION_CLASSES} or
+     * The trace of {@code table}, a table as the refusal names it ({@code table <ks>.<name>}), when its compaction
+     * class is one of {@link #DSE51_COMPACTION_CLASSES} or
      * of {@link #DSE51_REMOVED_COMPACTION_CLASSES}, by its short or its long name.
      */
     @VisibleForTesting
@@ -962,8 +978,8 @@ public final class Dse6NonCoreTraces
 
         String found = DseCompat.isDse51()
                        ? "DSE 5.1 compatibility mode: no trace of DSE Search, Graph, Analytics, DSEFS, CFS, Advanced " +
-                         "Replication, tiered storage or in-memory tables found, nor a compaction strategy this " +
-                         "software no longer has"
+                         "Replication, tiered storage or in-memory tables found, nor a materialized view or a " +
+                         "compaction strategy this software no longer has"
                        : "DSE 6 compatibility mode: no trace of DSE Search, Graph, Analytics, DSEFS, CFS or Advanced " +
                          "Replication found, nor a materialized view";
         String peersFile = DseCompat.isDse51() ? "system.peers" : "nodes/peers";
@@ -1029,12 +1045,11 @@ public final class Dse6NonCoreTraces
         if (kinds.contains(Kind.UNLOADABLE_INDEX))
             remedies.add("drop the indexes of a class this software cannot load (DROP INDEX <keyspace>.<index>)");
         if (kinds.contains(Kind.TABLE_COMPACTION))
-            remedies.add("alter the tables and materialized views listed to a compaction strategy of Apache " +
-                         "Cassandra (ALTER TABLE or ALTER MATERIALIZED VIEW ... WITH compaction)");
+            remedies.add("alter the tables listed to a compaction strategy of Apache Cassandra (ALTER TABLE ... WITH " +
+                         "compaction)");
         if (kinds.contains(Kind.REMOVED_COMPACTION))
-            remedies.add("alter the tables and materialized views compacted by DateTieredCompactionStrategy to " +
-                         "TimeWindowCompactionStrategy (ALTER TABLE or ALTER MATERIALIZED VIEW ... WITH compaction = " +
-                         "{'class': 'TimeWindowCompactionStrategy', ...})");
+            remedies.add("alter the tables compacted by DateTieredCompactionStrategy to TimeWindowCompactionStrategy " +
+                         "(ALTER TABLE ... WITH compaction = {'class': 'TimeWindowCompactionStrategy', ...})");
         if (kinds.contains(Kind.VIEW))
             remedies.add(DROP_VIEWS);
 
@@ -1047,8 +1062,7 @@ public final class Dse6NonCoreTraces
         grouped.remove(Feature.REMOVED_COMPACTION);
         boolean dseFeature = grouped.stream().anyMatch(f -> f != Feature.UNREADABLE && !NOT_DSE_FEATURES.contains(f));
         List<Trace> removedCompaction = byFeature.getOrDefault(Feature.REMOVED_COMPACTION, List.of());
-        String removed = "tables or materialized views on " + Feature.REMOVED_COMPACTION.displayName + ": " +
-                         join(removedCompaction);
+        String removed = "tables on " + Feature.REMOVED_COMPACTION.displayName + ": " + join(removedCompaction);
         if (groups.isEmpty())
         {
             sentences.add("found " + removed);
@@ -1085,6 +1099,7 @@ public final class Dse6NonCoreTraces
             // in DSE_5_1 a schema change on DSE 5.1 only while no other node runs this software, none in the mixed
             // phase; the restarts of nodes as plain Cassandra nodes and the deletion of solr.data are no such change
             boolean schemaChanges = kinds.contains(Kind.SEARCH_INDEX) || kinds.contains(Kind.UNLOADABLE_INDEX) ||
+                                    kinds.contains(Kind.VIEW) ||
                                     kinds.contains(Kind.TABLE_COMPACTION) || kinds.contains(Kind.REMOVED_COMPACTION) ||
                                     byFeature.containsKey(Feature.GRAPH) || byFeature.containsKey(Feature.ANALYTICS) ||
                                     byFeature.containsKey(Feature.ADVANCED_REPLICATION) ||

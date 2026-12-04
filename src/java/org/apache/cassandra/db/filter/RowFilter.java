@@ -1737,10 +1737,9 @@ public class RowFilter
                                                          "removed on DSE 5.1 only once no node runs this software " +
                                                          "(every upgraded node rolled back), as before the upgrade: " +
                                                          "for a table, UNRESTRICT ROWS, then REVOKE its rows/ " +
-                                                         "grants; for a view, REVOKE its rows/ grants, drop it and " +
-                                                         "create it again without the restriction, never UNRESTRICT " +
-                                                         "ROWS on it (on DSE 5.1.51 it fails and keeps the node from " +
-                                                         "starting)");
+                                                         "grants; for a view, drop it (DROP MATERIALIZED VIEW), " +
+                                                         "never UNRESTRICT ROWS on it (on DSE 5.1.51 it fails and " +
+                                                         "keeps the node from starting)");
                 }
 
                 if (kind == Kind.USER)

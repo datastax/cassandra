@@ -671,13 +671,12 @@ public class Instance extends IsolatedExecutor implements IInvokableInstance
                     throw new RuntimeException(e.getMessage(), e);
                 }
 
-                // as CassandraDaemon.setup: the DSE 5.1 checks of the DSE features this software does not support and
-                // of the row a failed UNRESTRICT ROWS on a view leaves, on the rows of system_schema before the schema
-                // is loaded
+                // as CassandraDaemon.setup: the DSE 5.1 checks of the row a failed UNRESTRICT ROWS on a view leaves,
+                // then of the materialized views and the DSE features this software does not support, on the rows of
+                // system_schema before the schema is loaded
                 try
                 {
-                    Dse6NonCoreTraces.verifyDse51AtStartup();
-                    Dse6AccessControlCheck.verifyDse51SchemaRowsAtStartup();
+                    Dse6NonCoreTraces.verifyDse51BeforeSchemaLoad();
                 }
                 catch (StartupException e)
                 {

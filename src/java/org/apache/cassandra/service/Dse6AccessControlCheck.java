@@ -118,21 +118,18 @@ import static java.util.concurrent.TimeUnit.SECONDS;
  * its {@code role_permissions} has neither {@code restricted} nor {@code grantables} (DSE 5.1 has no {@code RESTRICT}
  * of a role and no delegation), and no {@code UPDATE} or {@code TRUNCATE}, so the lone grants are not looked for; its
  * {@code rows/} grants ({@code rows/<target>/data/<ks>/<table>}, the target being the value of the tenant column the
- * grant opens) and the key {@value #RLAC_EXTENSION_KEY} refuse the start as in {@code DSE_6}, the key on a
- * materialized view too: DSE 5.1 writes it with {@code RESTRICT ROWS} on a view, on the node that runs the statement
- * only until that node restarts, after which the other nodes take it from that node's schema, so a view's key refuses
- * the start of the nodes that hold it, where the key of a table, which every node gets, refuses them all. The remedy of
- * a view, validated by a local trial on DSE 5.1.51 nodes, is its drop and creation without the restriction on DSE 5.1
- * before any node runs this software, never {@code UNRESTRICT ROWS}, which fails on a view on DSE 5.1.51 and leaves a
- * row that keeps the node from starting, which {@link #verifyDse51SchemaRowsAtStartup} refuses before the schema is
- * loaded, with the repair of that row.
+ * grant opens) and the key {@value #RLAC_EXTENSION_KEY} of a table refuse the start as in {@code DSE_6}. A
+ * materialized view, which DSE 5.1 may restrict to rows on one node only, is refused at start whatever its options
+ * ({@code Dse6NonCoreTraces}), and its drop removes its {@code rows/} grants; the row of {@code system_schema.tables}
+ * that a failed {@code UNRESTRICT ROWS} on a view leaves keeps the node from starting, and the view from being dropped
+ * there: {@link #verifyDse51SchemaRowsAtStartup} refuses it before the schema is loaded, with the repair of that row.
  * <p>
  * In {@code DSE_5_1} a cluster-wide read of the second pass that still fails on the request at the end of the wait does
  * not refuse the start: the node checks its own replica, as with {@code dse_restrictions_local_check_only}, and starts
  * with a WARN, as long as its {@code role_permissions} has neither {@code restricted} nor {@code grantables}, DSE 5.1's
  * table (one of DSE 6's shape keeps the refusal). The cluster-wide read adds to the first pass only the {@code rows/}
  * grants held on other replicas: DSE 5.1 has no {@code RESTRICT} of a role and no delegation, and a {@code rows/} grant
- * restricts access only on a table or view with the key {@value #RLAC_EXTENSION_KEY}, which is in the schema the first
+ * restricts access only on a table with the key {@value #RLAC_EXTENSION_KEY}, which is in the schema the first
  * pass reads; the periodic check reads the whole table again. A read that fails otherwise (aborted by the guardrails,
  * or any other error) still refuses the start, and {@code DSE_6} keeps the refusal.
  */
@@ -178,8 +175,6 @@ public final class Dse6AccessControlCheck
     public static final String LOCAL_SOURCE = "this node's replica";
     /** The start of the compatstatus entry of a table restricted to rows. */
     private static final String RESTRICTED_TABLE_ENTRY = "row-level restricted table in the schema ";
-    /** The start of the compatstatus entry of a materialized view restricted to rows, in {@code DSE_5_1} only. */
-    private static final String RESTRICTED_VIEW_ENTRY = "row-level restricted materialized view in the schema ";
     private static final int PAGE_SIZE = 1000;
     /** The lone DSE write grants named in a warning; the others are counted. */
     @VisibleForTesting
@@ -286,8 +281,7 @@ public final class Dse6AccessControlCheck
 
     /**
      * The first pass: refuses the start in {@code DSE_6} or {@code DSE_5_1} mode while this node's replica of the
-     * permissions holds a DSE restriction or row-level grant, or the schema holds a table DSE restricts to rows (or, in
-     * {@code DSE_5_1}, a materialized view), unless
+     * permissions holds a DSE restriction or row-level grant, or the schema holds a table DSE restricts to rows, unless
      * {@code cassandra.storage_compatibility_mode.ignore_dse_restrictions} is set; a no-op with {@code NONE}.
      *
      * @throws StartupException with the roles and resources found, and what to do; also when
@@ -661,21 +655,16 @@ public final class Dse6AccessControlCheck
                             source, CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS.getKey(), added);
             return;
         }
-        List<TableMetadata> withoutViews = withoutViews(findings.rowLevelRestrictedTables);
-        List<TableMetadata> views = views(findings.rowLevelRestrictedTables);
-        String tables = (withoutViews.isEmpty()
+        List<TableMetadata> restricted = findings.rowLevelRestrictedTables;
+        String tables = (restricted.isEmpty()
                          ? ""
                          : DseCompat.isDse51()
                            ? "; the tables restricted to rows are in this node's schema, which DSE 5.1 DDL does not " +
                              "reach, and refuse its next start: roll it back to DSE 5.1; " + IF_NO_OTHER_NODE + "run " +
-                             unrestrictRows(withoutViews) + " there and upgrade it again; " + OTHERWISE_REPORT
+                             unrestrictRows(restricted) + " there and upgrade it again; " + OTHERWISE_REPORT
                            : "; the tables restricted to rows are in this node's schema, which DSE DDL does not " +
                              "reach, and refuse its next start: roll it back to DSE, run " +
-                             unrestrictRows(withoutViews) + " there and upgrade it again") +
-                        (views.isEmpty()
-                         ? ""
-                         : "; the materialized views restricted to rows are in this node's schema and refuse its " +
-                           "next start. " + restrictedViewsAdvice(views));
+                             unrestrictRows(restricted) + " there and upgrade it again");
         // DSE 5.1 has no RESTRICT or UNRESTRICT of a role
         String statements = DseCompat.isDse51()
                             ? "GRANT, REVOKE, RESTRICT ROWS or UNRESTRICT ROWS on " + DseCompat.source() + " nodes"
@@ -717,7 +706,7 @@ public final class Dse6AccessControlCheck
     {
         List<String> found = permissionEntries(findings);
         for (TableMetadata table : findings.rowLevelRestrictedTables)
-            found.add((table.isView() ? RESTRICTED_VIEW_ENTRY : RESTRICTED_TABLE_ENTRY) + describe(table));
+            found.add(RESTRICTED_TABLE_ENTRY + describe(table));
         return found;
     }
 
@@ -854,7 +843,6 @@ public final class Dse6AccessControlCheck
         // DSE 6's texts say "DSE", as before the DSE 5.1 mode
         String dse = DseCompat.isDse51() ? DseCompat.source() : "DSE";
         String remedies = remedies(findings);
-        List<TableMetadata> views = views(findings.rowLevelRestrictedTables);
         return refused() + "DSE access controls that this software does not enforce would grant " +
                "access if ignored (found by " + source + "): " + what + ". " +
                (staleRowsPossible ? "The rows listed from system_auth.role_permissions may be stale: the replica may hold partitions this node no " +
@@ -869,7 +857,6 @@ public final class Dse6AccessControlCheck
                   ? "Roll this node back to DSE 5.1; " + IF_NO_OTHER_NODE + "remove them there (" + remedies +
                     ") and upgrade it again; " + OTHERWISE_REPORT
                   : "Roll this node back to DSE, remove them there (" + remedies + ") and upgrade it again") +
-               (views.isEmpty() ? "" : (remedies.isEmpty() ? "" : ". ") + restrictedViewsAdvice(views)) +
                "; or start with -D" +
                CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS.getKey() + "=true to drop them knowingly";
     }
@@ -936,53 +923,6 @@ public final class Dse6AccessControlCheck
     }
 
     /**
-     * What a refusal or the periodic ERROR says of the materialized views restricted to rows, which only
-     * {@code DSE_5_1} reports: the remedy a local trial on DSE 5.1.51 nodes validated (the view's {@code rows/} grants
-     * revoked, the view dropped and created again without the restriction, on DSE 5.1), only before any node runs this
-     * software, since in the mixed phase the nodes of this software do not take DSE's schema changes; how the
-     * restriction spreads; and the statement not to run.
-     */
-    private static String restrictedViewsAdvice(List<TableMetadata> views)
-    {
-        List<String> names = new ArrayList<>(views.size());
-        for (TableMetadata view : views)
-            names.add(view.toString());
-        return "For the materialized views restricted to rows " + names + ": roll this node back to " +
-               DseCompat.source() + "; " + IF_NO_OTHER_NODE + "remove the restriction there before the " +
-               "upgrade starts again, once a row of system_schema.tables named after the view, which a failed " +
-               "UNRESTRICT ROWS on it leaves on a node, is repaired on that node (a DROP MATERIALIZED VIEW there " +
-               "fails and leaves the row without columns): REVOKE the rows/ grants on each view, drop it (DROP " +
-               "MATERIALIZED VIEW, which also removes the view's rows/ grants) and create it again without the " +
-               "restriction, which builds it again from its base table; " + OTHERWISE_REPORT + ". " +
-               DseCompat.source() + " keeps a RESTRICT ROWS on a view on the node that ran it only until " +
-               "that node restarts; after it, the other nodes take it from that node's schema. Never run UNRESTRICT " +
-               "ROWS on a view: on DSE 5.1.51 it fails and leaves on that node a row of system_schema.tables named " +
-               "after the view, with which neither DSE 5.1.51 nor this software starts the node";
-    }
-
-    /**
-     * The materialized views among {@code tables} (in {@code DSE_5_1} only, which checks the views), in their order.
-     */
-    private static List<TableMetadata> views(List<TableMetadata> tables)
-    {
-        List<TableMetadata> views = new ArrayList<>();
-        for (TableMetadata table : tables)
-            if (table.isView())
-                views.add(table);
-        return views;
-    }
-
-    /** The tables among {@code tables} that are not materialized views, in their order. */
-    private static List<TableMetadata> withoutViews(List<TableMetadata> tables)
-    {
-        List<TableMetadata> withoutViews = new ArrayList<>(tables.size());
-        for (TableMetadata table : tables)
-            if (!table.isView())
-                withoutViews.add(table);
-        return withoutViews;
-    }
-
-    /**
      * What removes each kind of control found, on DSE: the statements themselves for the first
      * {@value #UNRESTRICT_ROWS_NAMED} tables restricted to rows, then how many more there are.
      */
@@ -993,9 +933,8 @@ public final class Dse6AccessControlCheck
             remedies.add("UNRESTRICT the roles");
         if (!findings.rowLevelGrants.isEmpty())
             remedies.add("REVOKE the row-level grants");
-        List<TableMetadata> tables = withoutViews(findings.rowLevelRestrictedTables);
-        if (!tables.isEmpty())
-            remedies.add(unrestrictRows(tables));
+        if (!findings.rowLevelRestrictedTables.isEmpty())
+            remedies.add(unrestrictRows(findings.rowLevelRestrictedTables));
         return String.join(", ", remedies);
     }
 
@@ -1017,22 +956,12 @@ public final class Dse6AccessControlCheck
             what.append("RESTRICT ").append(findings.restrictions);
         if (!findings.rowLevelGrants.isEmpty())
             what.append(what.length() > 0 ? "; " : "").append("row-level grants ").append(findings.rowLevelGrants);
-        List<TableMetadata> withoutViews = withoutViews(findings.rowLevelRestrictedTables);
-        if (!withoutViews.isEmpty())
+        if (!findings.rowLevelRestrictedTables.isEmpty())
         {
-            List<String> tables = new ArrayList<>(withoutViews.size());
-            for (TableMetadata table : withoutViews)
+            List<String> tables = new ArrayList<>(findings.rowLevelRestrictedTables.size());
+            for (TableMetadata table : findings.rowLevelRestrictedTables)
                 tables.add(describe(table));
             what.append(what.length() > 0 ? "; " : "").append("row-level restricted tables in the schema ").append(tables);
-        }
-        List<TableMetadata> restrictedViews = views(findings.rowLevelRestrictedTables);
-        if (!restrictedViews.isEmpty())
-        {
-            List<String> views = new ArrayList<>(restrictedViews.size());
-            for (TableMetadata view : restrictedViews)
-                views.add(describe(view));
-            what.append(what.length() > 0 ? "; " : "").append("row-level restricted materialized views in the schema ")
-                .append(views);
         }
         return what.toString();
     }
@@ -1129,9 +1058,7 @@ public final class Dse6AccessControlCheck
     }
 
     /**
-     * The user tables with the key {@value #RLAC_EXTENSION_KEY}, sorted by their CQL name; in {@code DSE_5_1} the
-     * materialized views with the key too, which DSE 5.1 writes with {@code RESTRICT ROWS} on a view, on the node that
-     * runs it only.
+     * The user tables with the key {@value #RLAC_EXTENSION_KEY}, sorted by their CQL name.
      */
     private static List<TableMetadata> restrictedTables()
     {
@@ -1139,12 +1066,6 @@ public final class Dse6AccessControlCheck
         for (TableMetadata table : userTables())
             if (table.params.extensions.containsKey(RLAC_EXTENSION_KEY))
                 tables.add(table);
-        if (DseCompat.isDse51())
-        {
-            for (TableMetadata view : userViews())
-                if (view.params.extensions.containsKey(RLAC_EXTENSION_KEY))
-                    tables.add(view);
-        }
         tables.sort(Comparator.comparing(TableMetadata::toString));
         return tables;
     }
@@ -1244,19 +1165,6 @@ public final class Dse6AccessControlCheck
                 keyspace.tables.forEach(tables::add);
         }
         return tables;
-    }
-
-    /** The materialized views of the user keyspaces, as their table metadata. */
-    private static List<TableMetadata> userViews()
-    {
-        List<TableMetadata> views = new ArrayList<>();
-        for (String keyspaceName : Schema.instance.getUserKeyspaces())
-        {
-            KeyspaceMetadata keyspace = Schema.instance.getKeyspaceMetadata(keyspaceName);
-            if (keyspace != null)
-                keyspace.views.forEach(view -> views.add(view.metadata));
-        }
-        return views;
     }
 
     /**
