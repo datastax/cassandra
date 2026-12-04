@@ -280,6 +280,18 @@ public final class Dse6NonCoreTraces
         status = null;
     }
 
+    /**
+     * The DSE feature a keyspace belongs to when it is one of the keyspaces of the features this software does not
+     * support (DSE Analytics, DSEFS and CFS, or Advanced Replication), as the refusal names it; null for any other
+     * keyspace. Names are case-sensitive.
+     */
+    @Nullable
+    public static String nonCoreKeyspaceFeature(String keyspace)
+    {
+        Feature feature = NON_CORE_KEYSPACES.get(keyspace);
+        return feature == null ? null : feature.displayName;
+    }
+
     /** Whether {@code className} is the class of a DSE Search index. */
     public static boolean isSearchIndexClass(String className)
     {
@@ -470,8 +482,7 @@ public final class Dse6NonCoreTraces
     }
 
     /** Whether {@code SecondaryIndexManager} can build an index of a class, and if not whether it finds the class. */
-    @VisibleForTesting
-    enum IndexClassLoad
+    public enum IndexClassLoad
     {
         LOADABLE,
         /** loaded as a no-op index with {@code cassandra.index.unknown_custom_class.ignore} */
@@ -483,10 +494,9 @@ public final class Dse6NonCoreTraces
     /**
      * How {@code SecondaryIndexManager} loads {@code className}: an index needs a concrete class, public in its class
      * file, with a public constructor taking the table's store and the index metadata. Checked without initializing
-     * the class.
+     * the class: the preflight tool runs it too.
      */
-    @VisibleForTesting
-    static IndexClassLoad indexClassLoad(String className)
+    public static IndexClassLoad indexClassLoad(String className)
     {
         Class<?> type;
         try
