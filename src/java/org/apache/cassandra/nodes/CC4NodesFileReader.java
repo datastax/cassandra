@@ -288,7 +288,7 @@ final class CC4NodesFileReader
 
     /**
      * Renames the CC4 nodes directory to {@code nodes.migrated} so subsequent restarts
-     * do not attempt migration again. In {@code internode_compatibility_mode: DSE_6} the directory is left
+     * do not attempt migration again. In the DSE 6 compatibility mode the directory is left
      * in place instead: a node rolled back to DSE restarts from these files (the import is then recorded by
      * the marker of {@link Dse6UpgradeNodesPersistence}). Its callers never call it in that mode ({@link Nodes} never
      * takes {@link CC4UpgradeNodesPersistence} in it); the check is a defensive guard for any future caller.
@@ -301,7 +301,8 @@ final class CC4NodesFileReader
         if (DatabaseDescriptor.isDse6CompatibilityMode())
         {
             // a rolled-back DSE node restarts from these files: leave them exactly where they are
-            logger.info("Leaving the DSE node metadata directory {} in place (internode_compatibility_mode DSE_6)", nodesDir);
+            logger.info("Leaving the DSE node metadata directory {} in place (storage_compatibility_mode {})", nodesDir,
+                        DatabaseDescriptor.getStorageCompatibilityMode());
             return;
         }
 

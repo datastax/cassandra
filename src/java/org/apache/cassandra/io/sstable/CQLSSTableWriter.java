@@ -677,6 +677,8 @@ public class CQLSSTableWriter implements Closeable
             Preconditions.checkState(Sets.difference(SchemaConstants.LOCAL_SYSTEM_KEYSPACE_NAMES, Schema.instance.getKeyspaces()).isEmpty(),
                                      "Local keyspaces were not loaded. If this is running as a client, please make sure to add %s=true system property.",
                                      CassandraRelevantProperties.FORCE_LOAD_LOCAL_KEYSPACES.getKey());
+            // here rather than on the disk writer thread of an unsorted writer, where a refusal can leave it blocked
+            DatabaseDescriptor.checkDseToolSSTableOutput();
 
             // Assign the default max SSTable size if not defined in builder
             if (isMaxSSTableSizeUnset())

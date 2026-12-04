@@ -27,7 +27,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * A node in {@code internode_compatibility_mode: DSE_6} whose trie format version was frozen before the mode could
+ * A node in {@code storage_compatibility_mode: DSE_6_8} whose trie format version was frozen before the mode could
  * set it (because {@code BtiFormat} was initialised first) must refuse to start rather than write sstables DSE cannot
  * read. In a class of its own: the check depends on the class initialisation order of a fresh JVM.
  */
@@ -42,15 +42,15 @@ public class Dse6TrieVersionInitialisedEarlyTest
             Class.forName("org.apache.cassandra.io.sstable.format.bti.BtiFormat$BtiVersion", true, getClass().getClassLoader());
 
             Config config = DatabaseDescriptor.loadConfig();
-            config.internode_compatibility_mode = InternodeCompatibilityMode.DSE_6;
-            config.storage_compatibility_mode = StorageCompatibilityMode.HCD_1;
+            config.storage_compatibility_mode = StorageCompatibilityMode.DSE_6_8;
             config.paxos_variant = Config.PaxosVariant.v1;
             config.sstable.selected_format = "bti";
 
             assertThatThrownBy(() -> DatabaseDescriptor.daemonInitialization(() -> config))
             .isInstanceOf(ConfigurationException.class)
-            .hasMessage("internode_compatibility_mode DSE_6 requires trie index format version bb, but the format was already initialised " +
-                        "with cc; start with -Dcassandra.trie_index_format_version=bb");
+            .hasMessage("storage_compatibility_mode DSE_6_8 requires trie index format version bb, but the format " +
+                        "was already initialised with cc; start with " +
+                        "-Dcassandra.trie_index_format_version=bb");
             // the mode had asked for bb, too late
             assertThat(TRIE_INDEX_FORMAT_VERSION.getString()).isEqualTo("bb");
         }

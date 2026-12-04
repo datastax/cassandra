@@ -64,6 +64,9 @@ public class StandaloneUpgrader
 
         try
         {
+            // the checks of a DSE storage mode, before any snapshot, rather than for each sstable it rewrites
+            DatabaseDescriptor.checkDseToolSSTableOutput();
+
             // load keyspace descriptions.
             Schema.instance.loadFromDisk();
 
