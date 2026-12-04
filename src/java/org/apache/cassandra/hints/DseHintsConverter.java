@@ -89,11 +89,11 @@ import static org.apache.cassandra.utils.Clock.Global.currentTimeMillis;
  * is not expected, and it is kept whole, as DSE left it, rather than converted in part. A file whose content cannot be
  * converted (a checksum mismatch, a cut record, a descriptor that is not DSE's, a compressed or encrypted file, a hint
  * that does not decode for another reason) fails the same way at every start, and its WARN says so; after any other
- * failure (a write or delete error) the file is tried again at the next start; a file found missing is reported the
- * same way, and the next start no longer finds it. Either way the node logs a WARN and starts. A failure is passed to
- * the stability inspector, which stops the node on an error it deems fatal, except for the disk errors among its
- * causes: the disk failure policy would stop a node that has not finished starting, while the conversion is simply
- * tried again at the next start. An out of memory error is inspected once, by the guard of the dispatch start.
+ * failure (a write or delete error) the file is tried again at the next start. Either way the node logs a WARN and
+ * starts. A failure is passed to the stability inspector, which stops the node on an error it deems fatal, except for
+ * the disk errors among its causes: the disk failure policy would stop a node that has not finished starting, while
+ * the conversion is simply tried again at the next start. An out of memory error is inspected once, by the guard of
+ * the dispatch start.
  * <p>
  * A crash of the node can deliver hints twice; it does not lose them, as long as the directory sync before the commit
  * point, which is best effort, holds: a crash before the commit point is durable (before the deletion of the DSE file
@@ -244,8 +244,6 @@ final class DseHintsConverter
      */
     static Summary convertIfDse6(HintsCatalog catalog)
     {
-        // the hints service checks it before calling; checked here too, before the clock is read, and again by the
-        // other overload, entered directly by tests
         if (!DatabaseDescriptor.isDse6CompatibilityMode())
             return null;
         return convertIfDse6(catalog, currentTimeMillis());
@@ -530,8 +528,7 @@ final class DseHintsConverter
                 logger.warn("DSE 6 compatibility mode: converted and deleted the hints file {} written by DataStax " +
                             "Enterprise 6 for host {}, but could not finish processing it: {}.{}",
                             dseFile.getFileName(), descriptor.hostId, reason(t),
-                            converted == null ? "" : " " + converted.fileName() + " keeps its hints: it is " +
-                                                     "dispatched, after the next start of this node at the latest.");
+                            converted == null ? "" : " " + converted.fileName() + " keeps its hints.");
             }
             logger.debug("DSE 6 compatibility mode: failure while converting the hints file {}", dseFile, t);
             // out of memory goes on to the guard of the dispatch start, which inspects it once
@@ -706,13 +703,7 @@ final class DseHintsConverter
         }
     }
 
-    /**
-     * The hint of a record, read into a buffer reused for the records of one file. The reuse is safe: the limit is
-     * the size of the record, so a hint never reads the bytes of an earlier, longer one; the deserialization copies
-     * what it keeps; and the hint is appended to the new file before the next record is read. The size of a record
-     * passed the CRC32 of its size and is at most what is left of the file, so the buffer holds at most twice the
-     * longest record of the file.
-     */
+    /** The hint of a record, read into a buffer reused for the records of one file. */
     private static final class RecordInput extends DataInputBuffer
     {
         RecordInput()
@@ -836,8 +827,6 @@ final class DseHintsConverter
                         "to convert, and could not be deleted: {}. It is tried again at the next start of this node.",
                         dseFile.getFileName(), e.toString());
             logger.debug("DSE 6 compatibility mode: failure while deleting the empty hints file {}", dseFile, e);
-            if (hasOutOfMemoryError(e))
-                throw Throwables.throwAsUncheckedException(e);
             JVMStabilityInspector.inspectThrowableIgnoringFSError(e);
             return null;
         }
