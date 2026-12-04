@@ -103,7 +103,7 @@ public class DataLimitsTest
         {
             DatabaseDescriptor.setInternodeCompatibilityMode(before);
         }
-        // with the mode off only 10 uses the DSE ordinals, as before the mode existed
+        // With the mode off, only version 10 uses the DSE ordinals.
         checkKindOrdinals(false);
     }
 
@@ -148,7 +148,8 @@ public class DataLimitsTest
 
     /**
      * In DSE 6 compatibility mode an ordinal no kind has, sent by a DSE 6 peer at 11, is refused with an explicit error;
-     * with the mode off an unknown ordinal fails as it did before the mode existed.
+     * with the mode off an unknown ordinal fails the assertion at version 10 and with an ArrayIndexOutOfBoundsException
+     * from 4.0 on.
      */
     @Test
     public void unknownKindOrdinalIsRefused()

@@ -578,7 +578,7 @@ public class ColumnFilterTest
      * packed count of this software is the 3.0.14 count) followed by the names (each its length as an unsigned vint,
      * then its UTF-8 bytes), simple columns before complex ones, then by name. Read back at version 11 the bytes give
      * the same filter, as on Cassandra 3.0.14 and HCD 1.2. A DSE 6 replica fetches every static column for that header
-     * too, but also takes every static column as queried (answer A33, item 3), so its answer for such a selection
+     * too, but also takes every static column as queried, so its answer for such a selection
      * carries the values of the other static columns as well. With the mode off version 11 keeps the 4.0 layout, the
      * FETCH_ALL_STATICS bit included.
      */
@@ -620,8 +620,8 @@ public class ColumnFilterTest
     }
 
     /**
-     * With the mode off versions 10 (the DSE to CC migration path) and 11 keep the layout they had before the mode
-     * existed: the 4.0 one, FETCH_ALL_STATICS bit and fetched columns included.
+     * With the mode off versions 10 (the DSE to CC migration path) and 11 have the 4.0 layout, FETCH_ALL_STATICS bit
+     * and fetched columns included.
      */
     @Test
     public void pre40LayoutsAreUnchangedWithTheModeOff() throws IOException

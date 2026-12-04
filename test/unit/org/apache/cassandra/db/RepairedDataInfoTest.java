@@ -196,6 +196,27 @@ public class RepairedDataInfoTest
         assertEquals(0, fromRepairedInfo.length);
     }
 
+    @Test
+    public void digestOfLocalDataResponse()
+    {
+        Row row = row(0, 1, nowInSec);
+        UnfilteredRowIterator partition = partition(bytes(0), row);
+        Digest manualDigest = addToDigest(Digest.forRepairedDataTracking(),
+                                          partition.partitionKey().getKey(),
+                                          partition.partitionLevelDeletion(),
+                                          Rows.EMPTY_STATIC_ROW,
+                                          row);
+        DecoratedKey key = metadata.partitioner.decorateKey(partition.partitionKey().getKey());
+        ReadCommand command = SinglePartitionReadCommand.fullPartitionRead(metadata, nowInSec, key);
+        RepairedDataInfo info = info();
+        info.prepare(cfs, nowInSec, Long.MAX_VALUE);
+        try (UnfilteredPartitionIterator iterator = info.withRepairedDataInfo(partitions(partition)))
+        {
+            ReadResponse response = command.createResponse(iterator, info);
+            assertArrayEquals(manualDigest.digest(), getArray(response.repairedDataDigest()));
+        }
+    }
+
     private RepairedDataInfo info()
     {
         return new RepairedDataInfo(DataLimits.NONE.newCounter(nowInSec, false, false, false));
