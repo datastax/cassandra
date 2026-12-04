@@ -19,6 +19,7 @@
 package org.apache.cassandra.db;
 
 import java.net.UnknownHostException;
+import java.nio.ByteBuffer;
 import java.util.Random;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -49,6 +50,7 @@ import org.apache.cassandra.utils.FBUtilities;
 
 import static org.apache.cassandra.net.Verb.*;
 import static org.apache.cassandra.utils.TimeUUID.Generator.nextTimeUUID;
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertSame;
@@ -173,6 +175,64 @@ public class ReadCommandVerbHandlerTest
             messaging.versions.reset(peer);
             DatabaseDescriptor.setInternodeCompatibilityMode(previous);
         }
+    }
+
+    /**
+     * The data of a response built at the version of a pre-4.0 coordinator holds what the response built at the current
+     * version holds, which is what the handler builds without the mode, whatever version the coordinator has.
+     */
+    @Test
+    public void buildsDataResponseAtCurrentVersionWithoutTheMode()
+    {
+        new RowUpdateBuilder(metadata, 0, 1).add("v1", "x").build().applyUnsafe();
+        MessagingService messaging = MessagingService.instance();
+        InetAddressAndPort peer = peer();
+        InternodeCompatibilityMode previous = DatabaseDescriptor.getInternodeCompatibilityMode();
+        try
+        {
+            messaging.versions.set(peer, MessagingService.VERSION_3014);
+            ReadCommand command = new TrackingSinglePartitionReadCommand(metadata);
+
+            DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+            ReadResponse.DataResponse atPeerVersion = respond(command, peer);
+            assertFalse(atPeerVersion.mayIncludeRepairedDigest());
+            ByteBuffer digestAtPeerVersion = atPeerVersion.digest(command);
+
+            DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
+            ReadResponse.DataResponse atCurrentVersion = respond(command, peer);
+            assertTrue(atCurrentVersion.mayIncludeRepairedDigest());
+            try (UnfilteredPartitionIterator partitions = atCurrentVersion.makeIterator(command))
+            {
+                assertTrue(partitions.hasNext());
+            }
+            assertEquals(atCurrentVersion.digest(command), digestAtPeerVersion);
+        }
+        finally
+        {
+            messaging.versions.reset(peer);
+            DatabaseDescriptor.setInternodeCompatibilityMode(previous);
+        }
+    }
+
+    private ReadResponse.DataResponse respond(ReadCommand command, InetAddressAndPort peer)
+    {
+        MessagingService messaging = MessagingService.instance();
+        AtomicReference<ReadResponse.DataResponse> response = new AtomicReference<>();
+        messaging.outboundSink.clear();
+        messaging.outboundSink.add((message, to) -> {
+            response.set((ReadResponse.DataResponse) message.payload);
+            return false;
+        });
+        try
+        {
+            handler.doVerb(Message.builder(READ_REQ, command).from(peer).withId(messageId()).build());
+        }
+        finally
+        {
+            messaging.outboundSink.clear();
+        }
+        assertNotNull(response.get());
+        return response.get();
     }
 
     private static int messageId()
