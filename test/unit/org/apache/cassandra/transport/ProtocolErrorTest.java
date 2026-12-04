@@ -28,6 +28,7 @@ import org.junit.Assert;
 import org.junit.BeforeClass;
 import org.junit.Test;
 
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -76,6 +77,21 @@ public class ProtocolErrorTest {
         } catch (ProtocolException e) {
             Assert.assertTrue(e.getMessage().contains("Invalid or unsupported protocol version"));
         }
+    }
+
+    @Test
+    public void testUnknownOpcodeWithHighBitSetInV5Header()
+    {
+        byte[] bytes = new byte[] {
+                (byte) REQUEST.addToVersion(ProtocolVersion.V5.asInt()),  // direction & version
+                0x00,  // flags
+                0x00, 0x01,  // stream ID
+                (byte) 0xFF,  // opcode
+                0x00, 0x00, 0x00, 0x00,  // body length
+        };
+        Envelope.Decoder.HeaderExtractionResult extracted = new Envelope.Decoder().extractHeader(ByteBuffer.wrap(bytes));
+        Assert.assertFalse(extracted.isSuccess());
+        Assert.assertTrue(extracted.error().getMessage().contains("Unknown opcode 255"));
     }
 
     @Test
@@ -194,5 +210,25 @@ public class ProtocolErrorTest {
         } catch (ProtocolException e) {
             Assert.assertTrue(e.getMessage().contains("Unsupported message"));
         }
+    }
+
+    @Test
+    public void testExtractHeaderRejectsIncompleteHeader() throws Exception
+    {
+        Envelope.Decoder dec = new Envelope.Decoder();
+
+        ByteBuffer buf = ByteBuffer.allocate(Envelope.Header.LENGTH - 1);
+        buf.put((byte) REQUEST.addToVersion(ProtocolVersion.V5.asInt()));
+        buf.put((byte) 0x00);       // flags
+        buf.putShort((short) 1);    // stream ID
+        buf.put((byte) 0x05);       // opcode = OPTIONS
+        buf.flip();
+
+        Envelope.Decoder.HeaderExtractionResult result = dec.extractHeader(buf);
+
+        Assert.assertFalse(result.isSuccess());
+        Assert.assertEquals(0, result.streamId());
+        Assert.assertTrue(result.bodyLength() < 0);
+        Assert.assertTrue(result.error().getMessage().contains("Incomplete envelope header"));
     }
 }
