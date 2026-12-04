@@ -69,7 +69,7 @@ The target is the column name followed by the path to the field:
 | `addr.tags` | a collection field: its values | `WHERE addr.tags CONTAINS 'y'` |
 | `full(addr.tags)` | a frozen collection field as a whole | `WHERE addr.tags = {'x', 'y'}` |
 
-- `keys()` and `entries()` on a field are refused, as are the fields of vector or `duration` type and the
+- `keys()` and `entries()` on a field are refused, as are the fields of map, vector or `duration` type and the
   field targets with any index class other than SAI.
 - The index definition stores its target in the `target` option, as the indexes on columns do, in a canonical
   CQL form: the field names (quoted when they need it), `values()` around a collection field indexed by its
@@ -229,10 +229,10 @@ query with `ALLOW FILTERING` on a table without indexes (the "twin table" oracle
   by the index, `IS NOT NULL` included, miss the row, while `ALLOW FILTERING` without index returns it.
 - An empty value of a type other than the strings (an `int` from `blobAsInt(0x)`) is not indexed: `IS NOT
   NULL` served by the index misses the row, while the filter returns it.
-- Indexes on the keys or entries of a map field; analyzers on collection fields; vector and `duration` fields.
+- Map fields (`addr.m`): they can't be restricted or indexed.
+- Analyzers on collection fields; vector and `duration` fields.
 - `ORDER BY` (including ANN and BM25) on fields.
 - `IS NULL` on fields (and columns).
-- Map-entry restrictions on fields (`addr.m['k'] = 'v'`) and `CONTAINS KEY` on fields.
 - `GROUP BY` on fields.
 - The fields of the elements of collections of UDTs or tuples.
 
