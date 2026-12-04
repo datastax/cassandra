@@ -20,7 +20,7 @@ import java.util.UUID;
 
 import org.apache.cassandra.db.Mutation;
 
-/** Test access to the package-private {@link HintMessage} constructor and hint, for the serialization audits. */
+/** Test access to the package-private {@link HintMessage} constructor and hint, for the message serialization tests. */
 public final class HintMessages
 {
     private HintMessages()
