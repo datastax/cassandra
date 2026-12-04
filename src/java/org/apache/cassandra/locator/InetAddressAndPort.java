@@ -397,20 +397,20 @@ public final class InetAddressAndPort extends InetSocketAddress implements Compa
         public InetAddressAndPort extract(ByteBuffer buf, int position) throws IOException
         {
             int size = buf.get(position++) & 0xFF;
-            if ((size == 4 || size == 16) && DseCompat.enabled())
-            {
-                // pre-4.0 layout, address only (DSE 6 compatibility mode; the size alone tells the layouts apart)
-                byte[] bytes = new byte[size];
-                ByteBufferUtil.copyBytes(buf, position, bytes, 0, size);
-                return getByAddress(bytes);
-            }
-            else if (size == 6 || size == 18)
+            if (size == 6 || size == 18)
             {
                 byte[] bytes = new byte[size - 2];
                 ByteBufferUtil.copyBytes(buf, position, bytes, 0, size - 2);
                 position += (size - 2);
                 int port = buf.getShort(position) & 0xFFFF;
                 return getByAddressOverrideDefaults(InetAddress.getByAddress(bytes), bytes, port);
+            }
+            if ((size == 4 || size == 16) && DseCompat.enabled())
+            {
+                // pre-4.0 layout, address only (DSE 6 compatibility mode; the size alone tells the layouts apart)
+                byte[] bytes = new byte[size];
+                ByteBufferUtil.copyBytes(buf, position, bytes, 0, size);
+                return getByAddress(bytes);
             }
 
             throw new AssertionError("Unexpected pre-4.0 InetAddressAndPort size " + size);
