@@ -375,10 +375,7 @@ public class V2VectorIndexSearcher extends IndexSearcher
             return metadata.maxSSTableRowId;
 
         PrimaryKey lastPrimaryKey = keyFactory.createTokenOnly(right.getToken());
-        long max = primaryKeyMap.floor(lastPrimaryKey);
-        if (max < 0)
-            return metadata.maxSSTableRowId;
-        return max;
+        return primaryKeyMap.floor(lastPrimaryKey);
     }
 
     public V5VectorPostingsWriter.Structure getPostingsStructure()

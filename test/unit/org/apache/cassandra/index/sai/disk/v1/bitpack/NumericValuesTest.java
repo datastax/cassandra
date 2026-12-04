@@ -128,6 +128,50 @@ public class NumericValuesTest extends SaiRandomizedTest
         }
     }
 
+    @Test
+    public void testTokenFloorAfterCeiling() throws Exception
+    {
+        final long[] array = new long[64_000];
+        final IndexDescriptor indexDescriptor = newIndexDescriptor();
+        writeTokens(false, indexDescriptor, array, prev -> prev + nextInt(2, 100));
+
+        IndexComponents.ForRead components = indexDescriptor.perSSTableComponents();
+        final MetadataSource source = MetadataSource.loadMetadata(components);
+        IndexComponent.ForRead tokens = components.get(IndexComponentType.TOKEN_VALUES);
+        NumericValuesMeta tokensMeta = new NumericValuesMeta(source.get(tokens));
+
+        // the floor of a value just before a ceiling is the row before the ceiling, also in an earlier block
+        try (FileHandle fileHandle = tokens.createFileHandle();
+             LongArray reader = new BlockPackedReader(fileHandle, tokensMeta).open())
+        {
+            for (int x = 1; x < array.length; x++)
+            {
+                assertEquals(x, reader.ceilingIndex(array[x]));
+                assertEquals("rowID=" + x + " target token=" + (array[x] - 1), x - 1, reader.floorIndex(array[x] - 1));
+            }
+            assertEquals(0, reader.floorIndex(array[0]));
+            assertEquals(-1, reader.floorIndex(array[0] - 1));
+        }
+    }
+
+    @Test
+    public void testFloorOfNoValues() throws Exception
+    {
+        final IndexDescriptor indexDescriptor = newIndexDescriptor();
+        writeTokens(false, indexDescriptor, new long[0], prev -> prev + 1);
+
+        IndexComponents.ForRead components = indexDescriptor.perSSTableComponents();
+        final MetadataSource source = MetadataSource.loadMetadata(components);
+        IndexComponent.ForRead tokens = components.get(IndexComponentType.TOKEN_VALUES);
+        NumericValuesMeta tokensMeta = new NumericValuesMeta(source.get(tokens));
+
+        try (FileHandle fileHandle = tokens.createFileHandle();
+             LongArray reader = new BlockPackedReader(fileHandle, tokensMeta).open())
+        {
+            assertEquals(-1, reader.floorIndex(0));
+        }
+    }
+
     private void testRepeatedNumericValuesFindTokenRowID() throws Exception
     {
         int length = 64_000;
