@@ -304,6 +304,14 @@ public class InboundConnectionInitiator
         {
             handshakeTimeout = ctx.executor().schedule(() -> {
                 InetSocketAddress remote = (InetSocketAddress) ctx.channel().remoteAddress();
+                if (initiate == null)
+                {
+                    // nothing decodable arrived (a port check, a partial or a pre-4.0 first message outside the mode)
+                    logger.debug("no handshake message from {} within {} ms (on {}); closing the socket",
+                                 remote, HandshakeProtocol.TIMEOUT_MILLIS, settings.bindAddress);
+                    failHandshake(ctx);
+                    return;
+                }
                 if (isAbandonedByDse())
                 {
                     logger.debug("peer {} did not send the third message of the pre-4.0 handshake (requested version {}, answered {}) " +
@@ -315,7 +323,7 @@ public class InboundConnectionInitiator
                     return;
                 }
                 logger.error("Timeout handshaking with {} (on {})",
-                             initiate != null && initiate.from != null ? SocketFactory.addressId(initiate.from, remote) : remote,
+                             initiate.from != null ? SocketFactory.addressId(initiate.from, remote) : remote,
                              settings.bindAddress);
                 failHandshake(ctx);
             }, HandshakeProtocol.TIMEOUT_MILLIS, MILLISECONDS);
@@ -359,10 +367,11 @@ public class InboundConnectionInitiator
         }
 
         /**
-         * The upstream handler does not cancel the handshake timeout when the channel closes, so a socket the peer closed
-         * before the handshake completed still logs {@code Timeout handshaking with ...} when the timeout fires, and this
-         * stays so for every case but the one {@link #isAbandonedByDse} recognises (DSE 6 compatibility mode only): such a
-         * socket that closes cancels the timeout with a debug line, since a DSE 6.8.65 node closes it to reconnect at 11.
+         * The upstream handler does not cancel the handshake timeout when the channel closes, so the timeout still fires
+         * for a socket the peer closed before the handshake completed: it logs {@code Timeout handshaking with ...} once a
+         * first message was decoded and a debug line otherwise. This stays so for every case but the one
+         * {@link #isAbandonedByDse} recognises (DSE 6 compatibility mode only): such a socket that closes cancels the
+         * timeout with a debug line, since a DSE 6.8.65 node closes it to reconnect at 11.
          * <p>
          * Our handshake failures ({@link #failHandshake}, also run by the timeout) remove this handler before closing and
          * a completed handshake removes it, so neither gets here; the close of every accepted socket when the inbound

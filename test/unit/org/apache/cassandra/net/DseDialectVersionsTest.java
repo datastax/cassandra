@@ -25,6 +25,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
 
@@ -49,6 +50,11 @@ import org.apache.cassandra.gms.EndpointState;
 import org.apache.cassandra.gms.Gossiper;
 import org.apache.cassandra.gms.HeartBeatState;
 import org.apache.cassandra.gms.VersionedValue;
+import org.apache.cassandra.inject.ActionBuilder;
+import org.apache.cassandra.inject.Expression;
+import org.apache.cassandra.inject.Injection;
+import org.apache.cassandra.inject.Injections;
+import org.apache.cassandra.inject.InvokePointBuilder;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.nodes.IPeerInfo;
 import org.apache.cassandra.nodes.Nodes;
@@ -76,6 +82,8 @@ public class DseDialectVersionsTest
 {
     private static final int DSE_DIALECT = DseCompat.DSE_DIALECT;
     private static final String DSE_RELEASE = DseVersion.DSE_6_9_26.releaseVersion;
+    /** Set to make the injected rule raise the version once, see {@link #raiseVersionOnce}. */
+    private static final AtomicBoolean raiseVersion = new AtomicBoolean();
 
     private InternodeCompatibilityMode modeBefore;
     private StorageCompatibilityMode storageModeBefore;
@@ -150,13 +158,14 @@ public class DseDialectVersionsTest
         versions.set(dseKnown, current_version);
 
         assertThat(DseDialectVersions.seed(Stream.of(peer(dse, DseVersion.DSE_6_8_65.releaseVersion), peer(dseKnown, DSE_RELEASE), peer(upgraded, "5.0.7.0"),
-                                                     peer(hcd, "4.0.11.0"), peer(noRelease, null)), versions))
+                                                     peer(hcd, "4.0.11.0"), peer(noRelease, null), peer(dse, DSE_RELEASE)), versions))
         .containsExactly(dse);
         assertThat(versions.getRaw(dse)).isEqualTo(DSE_DIALECT);
         assertThat(versions.getRaw(dseKnown)).isEqualTo(current_version);
         assertThat(versions.knows(upgraded)).isFalse();
         assertThat(versions.knows(hcd)).isFalse();
         assertThat(versions.knows(noRelease)).isFalse();
+        assertThat(versions.minClusterVersion).isEqualTo(DSE_DIALECT);
         // assumed, not identified: the seeding is no evidence of a DSE node
         assertThat(DsePeers.isDse(dse)).isFalse();
     }
@@ -229,7 +238,9 @@ public class DseDialectVersionsTest
             DseDialectVersions.seedFromSavedPeers(() -> { throw new IllegalStateException("unreadable"); }, versions);
             // nothing assumed: the minimum is still the current version
             assertThat(versions.minClusterVersion).isEqualTo(current_version);
-            assertThat(appender.list).singleElement()
+            // the debug lines of connections other tests left reconnecting may be collected too
+            assertThat(appender.list).filteredOn(e -> e.getLevel().isGreaterOrEqual(Level.WARN))
+                                     .singleElement()
                                      .satisfies(e -> {
                                          assertThat(e.getLevel()).isEqualTo(Level.WARN);
                                          assertThat(e.getFormattedMessage()).startsWith("DSE 6 compatibility mode: could not read the saved peers");
@@ -293,7 +304,7 @@ public class DseDialectVersionsTest
         EndpointMessagingVersions node = new EndpointMessagingVersions();
         EndpointMessagingVersions connection = new EndpointMessagingVersions();
         node.set(peer, DSE_DIALECT);
-        // HCD 1.2 at the dialect is not identified: each connection type makes its own 4.0-style handshake, as before
+        // HCD 1.2 at the dialect is not identified: each connection type makes its own 4.0-style handshake
         assertThat(DseDialectVersions.connectionVersion(peer, current_version, connection, node)).isEqualTo(current_version);
         assertThat(connection.knows(peer)).isFalse();
 
@@ -320,6 +331,8 @@ public class DseDialectVersionsTest
         node.set(peer, VERSION_40);
         assertThat(DseDialectVersions.supersededDialect(peer, DSE_DIALECT, node)).isTrue();
         assertThat(DseDialectVersions.supersededDialect(peer, current_version, node)).as("a connection at 4.0 or later").isFalse();
+        node.reset(peer);
+        assertThat(DseDialectVersions.supersededDialect(peer, DSE_DIALECT, node)).as("forgotten").isFalse();
     }
 
     @Test
@@ -367,13 +380,13 @@ public class DseDialectVersionsTest
                 assertThat(versions.getRaw(upgraded)).as("requested " + onlyDse).isEqualTo(DSE_DIALECT);
             }
 
-            // a DSE node, and a node whose gossip state is not known yet, are recorded at the dialect as always
+            // a DSE node, and a node whose gossip state is not known yet, are recorded at the dialect
             DseDialectVersions.recordHandshakeVersion(dse, DSE_DIALECT, DSE_DIALECT);
             assertThat(versions.getRaw(dse)).isEqualTo(DSE_DIALECT);
             DseDialectVersions.recordHandshakeVersion(unknown, DSE_DIALECT, DSE_DIALECT);
             assertThat(versions.getRaw(unknown)).isEqualTo(DSE_DIALECT);
 
-            // a 4.0-style handshake is recorded as always, and raises a peer out of the dialect
+            // a 4.0-style handshake is recorded, and raises a peer out of the dialect
             DseDialectVersions.recordHandshakeVersion(unknown, current_version, current_version);
             assertThat(versions.getRaw(unknown)).isEqualTo(current_version);
         }
@@ -435,12 +448,76 @@ public class DseDialectVersionsTest
         }
         finally
         {
-            messaging.closeOutboundNow(endpoint);
+            closeOutbound(messaging, endpoint);
             inbound.close().get(30, TimeUnit.SECONDS);
             Verb.ECHO_REQ.unsafeSetHandler(echoHandler);
             messaging.versions.reset(endpoint);
             DsePeers.reset();
         }
+    }
+
+    /**
+     * The peer's version rises after the outbound handshake completed in the dialect was checked and before the
+     * connection is established, so the interrupt of its outbound connections finds this one still connecting: the
+     * connection is made again at the current version once it is established.
+     */
+    @Test
+    public void versionRaisedWhileADialectConnectionIsEstablishedReconnectsIt() throws Throwable
+    {
+        dse6();
+        InboundSockets inbound = new InboundSockets(new InboundConnectionSettings().withAcceptMessaging(null));
+        inbound.open().sync();
+        InetAddressAndPort endpoint = inbound.sockets().stream().map(s -> s.settings.bindAddress).findFirst().get();
+        MessagingService messaging = MessagingService.instance();
+        Semaphore delivered = new Semaphore(0);
+        Supplier<? extends IVerbHandler<?>> echoHandler = Verb.ECHO_REQ.unsafeSetHandler(() -> message -> delivered.release());
+        Injection raise = Injections.newCustom("raise_version_after_superseded_dialect_check")
+                                    .add(InvokePointBuilder.newInvokePoint().onClass(DseDialectVersions.class).onMethod("supersededDialect").atExit())
+                                    .add(ActionBuilder.newActionBuilder().actions()
+                                                      .doAction(Expression.expr(DseDialectVersionsTest.class.getName()).method("raiseVersionOnce").args(Expression.arg(1))))
+                                    .build();
+        try
+        {
+            messaging.versions.reset(endpoint);
+            assertThat(DseDialectVersions.seed(Stream.of(peer(endpoint, DSE_RELEASE)), messaging.versions)).containsExactly(endpoint);
+            Injections.inject(raise);
+            raiseVersion.set(true);
+            messaging.send(Message.out(Verb.ECHO_REQ, noPayload), endpoint);
+            assertThat(delivered.tryAcquire(30, TimeUnit.SECONDS)).isTrue();
+            assertThat(raiseVersion.get()).as("raised").isFalse();
+
+            OutboundConnection connection = messaging.channelManagers.get(endpoint).connectionFor(Message.out(Verb.ECHO_REQ, noPayload));
+            messaging.send(Message.out(Verb.ECHO_REQ, noPayload), endpoint);
+            assertThat(delivered.tryAcquire(30, TimeUnit.SECONDS)).isTrue();
+            Util.spinAssertEquals(current_version, connection::messagingVersion, 10);
+            assertThat(connection.successfulConnections()).isEqualTo(2);
+        }
+        finally
+        {
+            raiseVersion.set(false);
+            Injections.deleteAll();
+            closeOutbound(messaging, endpoint);
+            inbound.close().get(30, TimeUnit.SECONDS);
+            Verb.ECHO_REQ.unsafeSetHandler(echoHandler);
+            messaging.versions.reset(endpoint);
+            DsePeers.reset();
+        }
+    }
+
+    /** Called by the injected rule: records the peer at the current version once, as a 4.0-style handshake it makes would. */
+    @SuppressWarnings("unused")
+    public static void raiseVersionOnce(InetAddressAndPort peer)
+    {
+        if (raiseVersion.compareAndSet(true, false))
+            DseDialectVersions.recordHandshakeVersion(peer, current_version, current_version);
+    }
+
+    /** Closes the outbound connections to {@code endpoint} and waits, so that none reconnects during the next test. */
+    private static void closeOutbound(MessagingService messaging, InetAddressAndPort endpoint) throws Exception
+    {
+        OutboundConnections connections = messaging.channelManagers.remove(endpoint);
+        if (connections != null)
+            connections.close(false).get(30, TimeUnit.SECONDS);
     }
 
     /**
@@ -502,7 +579,7 @@ public class DseDialectVersionsTest
     /**
      * A peer seeded at the dialect is assumed, not seen, at it: it does not enter the record of DSE peers the startup
      * checks read (in memory nor in the persisted file), which a handshake, its gossip or its answer in the dialect to the
-     * probe fill as before; a peer already on record stays there.
+     * probe fill; a peer already on record stays there.
      */
     @Test
     public void seededPeersStayOutOfTheRecordOfDsePeers() throws Exception
