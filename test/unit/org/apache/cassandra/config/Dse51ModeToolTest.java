@@ -40,8 +40,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * Offline tools reading a cassandra.yaml that says {@code storage_compatibility_mode: DSE_5_1} run with the storage
- * mode {@code NONE} and inherit the checks of its on-disk settings: the big format, the compression selector (when
- * they write) and {@code flush_compression}, and numeric generations. In a class of its own:
+ * mode {@code NONE} and inherit the checks of its on-disk settings: the big format, the compression selector and
+ * the checksum type (when they write) and {@code flush_compression}, and numeric generations. In a class of its own:
  * {@code toolInitialization} happens once per JVM.
  */
 public class Dse51ModeToolTest
@@ -108,16 +108,19 @@ public class Dse51ModeToolTest
             .isInstanceOf(ConfigurationException.class)
             .hasMessage(Dse51ModeConfigTest.flushCompressionRefusal(Config.FlushCompression.adaptive,
                                                                      "AdaptiveCompressor"));
+            // the checksum type and the compression selector come from the tool's own JVM options: refused where it
+            // builds the writer of a data file, not at its initialization, which nodetool and the tools that only read
+            // sstables share
             try (WithProperties checksum = new WithProperties().set(SSTABLE_CHECKSUM_TYPE, "CRC32C"))
             {
                 Config config = new Config();
                 config.storage_compatibility_mode = DSE_5_1;
                 config.sstable.selected_format = BigFormat.NAME;
-                assertThatThrownBy(() -> DseCompatibilityConfig.apply(config))
+                DseCompatibilityConfig.apply(config);
+                assertThatThrownBy(DseCompatibilityConfig::checkToolSSTableOutput)
                 .isInstanceOf(ConfigurationException.class)
                 .hasMessage(Dse51ModeConfigTest.checksumTypeRefusal("CRC32C"));
             }
-            // and the compression selector when it builds the writer of a data file
             DseCompatibilityConfig.checkToolSSTableOutput();
             String custom = "org.example.CustomSelector";
             try (WithProperties selector = new WithProperties().set(SSTABLE_COMPRESSION_SELECTOR_CLASS, custom))

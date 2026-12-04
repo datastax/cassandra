@@ -192,11 +192,9 @@ public final class DseCompatibilityConfig
      */
     private static void applyDse51SSTableOutput(Config conf, StorageCompatibilityMode storageMode)
     {
-        String checksumType = SSTABLE_CHECKSUM_TYPE.getString();
-        if (!ChecksumType.CRC32.name().equalsIgnoreCase(checksumType))
-            throw new ConfigurationException(String.format("storage_compatibility_mode %s requires the sstable " +
-                                                           "checksum type CRC32, found %s: DSE 5.1 only reads the " +
-                                                           "digest Digest.crc32", storageMode, checksumType), false);
+        // a tool or client checks it where it writes (checkToolSSTableOutput)
+        if (!isClientOrToolInitialized())
+            checkDse51ChecksumType(storageMode);
         String selectedFormat = selectedFormat(conf);
         if (!BigFormat.NAME.equals(selectedFormat))
         {
@@ -212,6 +210,15 @@ public final class DseCompatibilityConfig
             conf.sstable.selected_format = BigFormat.NAME;
         }
         applyDseFlushAndGenerations(conf, storageMode);
+    }
+
+    private static void checkDse51ChecksumType(StorageCompatibilityMode storageMode)
+    {
+        String checksumType = SSTABLE_CHECKSUM_TYPE.getString();
+        if (!ChecksumType.CRC32.name().equalsIgnoreCase(checksumType))
+            throw new ConfigurationException(String.format("storage_compatibility_mode %s requires the sstable " +
+                                                           "checksum type CRC32, found %s: DSE 5.1 only reads the " +
+                                                           "digest Digest.crc32", storageMode, checksumType), false);
     }
 
     /** Refuses the flush compressors DSE cannot read, checks the node's selector and forces numeric generations. */
@@ -260,10 +267,11 @@ public final class DseCompatibilityConfig
     }
 
     /**
-     * The checks of a DSE storage mode on the JVM options of a tool or client (the compression selector and the trie
-     * version property) and on the sstable version its format was initialised with, made where it builds the writer of
-     * a data file rather than at its initialization: {@code nodetool} and the tools that only read sstables initialise
-     * as tools too, with JVM options of their own. The node makes them at startup.
+     * The checks of a DSE storage mode on the JVM options of a tool or client (the compression selector, the trie
+     * version property of DSE 6, the checksum type of DSE 5.1) and on the sstable version its format was initialised
+     * with, made where it builds the writer of a data file rather than at its initialization: {@code nodetool} and the
+     * tools that only read sstables initialise as tools too, with JVM options of their own. The node makes them at
+     * startup.
      */
     public static void checkToolSSTableOutput()
     {
@@ -273,6 +281,8 @@ public final class DseCompatibilityConfig
         checkDseCompressionSelector(storageMode);
         if (storageMode.isDse6())
             checkDse6TrieVersionProperty(storageMode);
+        else
+            checkDse51ChecksumType(storageMode);
         checkLatestVersion(storageMode);
     }
 
