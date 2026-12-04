@@ -130,13 +130,8 @@ public final class JVMStabilityInspector
     }
 
     /**
-     * As {@link #inspectThrowable(Throwable)}, for the failure of an operation that is tried again later, such as the
-     * conversion of DSE hints files at the start: each {@link FSError} of the failure (itself, a cause or a suppressed
-     * exception) reaches neither the global error handler nor the disk error handler, so the disk failure policy does
-     * not act on it. The causes and suppressed exceptions of an FSError are inspected as usual: an out of memory error,
-     * an unrecoverable state or an exhaustion of file handles there is still fatal. A {@link CorruptSSTableException}
-     * is not skipped. As with {@link #inspectThrowable(Throwable)}, a cycle of causes or suppressed exceptions is not
-     * guarded against.
+     * Inspects a retryable operation's failure without applying disk failure policy to its {@link FSError}s: an FSError
+     * reaches neither error handler, while its causes and suppressed exceptions are inspected as usual.
      */
     public static void inspectThrowableIgnoringFSError(Throwable t)
     {
