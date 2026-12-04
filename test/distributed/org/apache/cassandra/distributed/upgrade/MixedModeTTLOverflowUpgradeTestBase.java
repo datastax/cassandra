@@ -37,8 +37,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * Tests TTL the overflow policy triggers at the correct limit
  * <p>
- * sstable version < BIG:oa, overflow policy triggers at year 2038. That could be <=4.1 or 5.0 with 4.x storage compatibility
- * sstable version >= BIG:oa or BTI - overflow policy triggers at year 2106. That is >=5.0 using no storage compatibility
+ * Before 5.0, or with any storage compatibility mode but NONE (UPGRADING included), the overflow policy triggers at
+ * year 2038; with storage_compatibility_mode NONE it triggers at year 2106. While the nodes are in different modes,
+ * the limit depends on the coordinator.
  *
  * @see StorageCompatibilityMode
  *
@@ -208,6 +209,18 @@ public abstract class MixedModeTTLOverflowUpgradeTestBase extends UpgradeTestBas
         cluster.get(node).shutdown().get();
         cluster.get(node).config().set("storage_compatibility_mode", mode.toString());
         cluster.get(node).startup();
+    }
+
+    /**
+     * Nodes in different modes, the limit depends on the coordinator: a TTL past 2038 is accepted through
+     * {@code noneNode} (storage_compatibility_mode NONE) and refused through {@code upgradingNode} (UPGRADING).
+     */
+    static void verifyPerCoordinator(Step step, UpgradeableCluster cluster, int noneNode, int upgradingNode)
+    {
+        inserts(step.ordinal() + NODE_1_MAX_TTL_KEY_OFFSET, Attributes.MAX_TTL)
+        .forEach(q -> cluster.coordinator(noneNode).execute(q, ALL));
+        inserts(step.ordinal() + NODE_2_MAX_TTL_KEY_OFFSET, Attributes.MAX_TTL)
+        .forEach(q -> assertPolicyTriggersAt2038(cluster.coordinator(upgradingNode), q));
     }
 
     private static void assertPolicyTriggersAt2038(ICoordinator coordinator, String query)

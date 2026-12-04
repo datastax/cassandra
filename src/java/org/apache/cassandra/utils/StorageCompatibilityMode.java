@@ -51,6 +51,8 @@ public enum StorageCompatibilityMode
      * Use the storage formats of the current version, but disabling features that are not compatible with any
      * not-upgraded nodes in the cluster. Use this during rolling upgrades to a new major Cassandra version. Once all
      * nodes have been upgraded, you can set the compatibility to {@link #NONE}.
+     * Deletion times stay limited to 2038, as with {@link #HCD_1}: a peer still in that mode cannot store later ones
+     * (see {@link org.apache.cassandra.db.rows.CellData#getVersionedMaxDeletiontionTime()}).
      */
     UPGRADING(Integer.MAX_VALUE - 1),
 
