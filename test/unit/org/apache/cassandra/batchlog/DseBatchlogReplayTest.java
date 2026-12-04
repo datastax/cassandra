@@ -253,8 +253,8 @@ public class DseBatchlogReplayTest extends CQLTester
     }
 
     /**
-     * A DSE batch whose mutation names a column the table does not have (as the hidden column of a DSE materialized view
-     * does) is kept, and none of its mutations is applied: the replay applies all the mutations of a batch or none.
+     * A DSE batch whose mutation names a column the table does not have (as a DSE-only column does) is kept, and none
+     * of its mutations is applied: the replay applies all the mutations of a batch or none.
      */
     @Test
     public void dseBatchNamingAnUnknownColumnIsKept() throws Throwable
