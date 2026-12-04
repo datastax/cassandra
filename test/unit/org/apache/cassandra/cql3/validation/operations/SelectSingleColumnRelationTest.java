@@ -1326,4 +1326,173 @@ public class SelectSingleColumnRelationTest extends CQLTester
         );
     }
 
+    /**
+     * The restrictions on the fields of UDT and tuple columns, filtered without any index (ALLOW FILTERING): on a
+     * frozen and a non-frozen UDT, a tuple component and a nested field. An unset field satisfies no restriction,
+     * {@code !=} included.
+     */
+    @Test
+    public void testFieldRestrictionsWithFiltering() throws Throwable
+    {
+        String geo = createType("CREATE TYPE %s (lat double, lon double)");
+        String address = createType("CREATE TYPE %s (city text, zip int, loc frozen<" + geo + ">)");
+        createTable("CREATE TABLE %s (id int PRIMARY KEY, v int, f frozen<" + address + ">, n " + address + ", " +
+                    "t frozen<tuple<text, int>>, l list<frozen<" + address + ">>)");
+        execute("INSERT INTO %s (id, f, n, t, l) VALUES (1, {city: 'Rome', zip: 100, loc: {lat: 1.0}}, {city: 'Rome', zip: 100}, " +
+                "('a', 1), [{city: 'Rome', zip: 100}, {city: 'Milan', zip: 200}])");
+        execute("INSERT INTO %s (id, f, n, t, l) VALUES (2, {city: 'Paris', zip: 200, loc: {lat: 2.0}}, {city: 'Paris', zip: 200}, " +
+                "('b', 2), [{city: 'Paris', zip: 300}])");
+        execute("INSERT INTO %s (id, f, n) VALUES (3, {zip: 300}, {zip: 300})");
+        execute("INSERT INTO %s (id) VALUES (4)");
+
+        beforeAndAfterFlush(() -> {
+            for (String udt : new String[]{ "f", "n" })
+            {
+                assertRowsIgnoringOrder(execute("SELECT id FROM %s WHERE " + udt + ".city = 'Rome' ALLOW FILTERING"), row(1));
+                assertRowsIgnoringOrder(execute("SELECT id FROM %s WHERE " + udt + ".city != 'Rome' ALLOW FILTERING"), row(2));
+                assertRowsIgnoringOrder(execute("SELECT id FROM %s WHERE " + udt + ".zip > 100 AND " + udt + ".zip <= 300 ALLOW FILTERING"), row(2), row(3));
+                assertRowsIgnoringOrder(execute("SELECT id FROM %s WHERE " + udt + ".city IN ('Rome', 'Milan') ALLOW FILTERING"), row(1));
+                assertRowsIgnoringOrder(execute("SELECT id FROM %s WHERE " + udt + ".city NOT IN ('Rome', 'Milan') ALLOW FILTERING"), row(2));
+                assertRowsIgnoringOrder(execute("SELECT id FROM %s WHERE " + udt + ".zip = ? ALLOW FILTERING", 300), row(3));
+            }
+            assertRowsIgnoringOrder(execute("SELECT id FROM %s WHERE t.field1 = 'b' ALLOW FILTERING"), row(2));
+            assertRowsIgnoringOrder(execute("SELECT id FROM %s WHERE t.field2 >= 1 ALLOW FILTERING"), row(1), row(2));
+            assertRowsIgnoringOrder(execute("SELECT id FROM %s WHERE f.loc.lat > 1.5 ALLOW FILTERING"), row(2));
+            assertRowsIgnoringOrder(execute("SELECT id FROM %s WHERE f.loc.lat < 1.5 AND n.city = 'Rome' ALLOW FILTERING"), row(1));
+            // the bounds on different fields of a column are independent, those on a field may be an empty range
+            assertRowsIgnoringOrder(execute("SELECT id FROM %s WHERE f.zip > 100 AND f.city < 'Q' ALLOW FILTERING"), row(2));
+            assertRowsIgnoringOrder(execute("SELECT id FROM %s WHERE n.zip >= 200 AND n.city > 'A' AND f.loc.lat <= 2.0 ALLOW FILTERING"), row(2));
+            assertRowsIgnoringOrder(execute("SELECT id FROM %s WHERE f.zip > 200 AND f.zip < 100 ALLOW FILTERING"));
+            assertRowsIgnoringOrder(execute("SELECT id FROM %s WHERE n.zip >= 100 AND n.zip <= 100 AND n.zip != 100 ALLOW FILTERING"));
+        });
+
+        assertInvalidMessage(StatementRestrictions.REQUIRES_ALLOW_FILTERING_MESSAGE,
+                             "SELECT id FROM %s WHERE f.city = 'Rome'");
+        // only in SELECT
+        assertInvalidMessage(String.format(StatementRestrictions.FIELD_RESTRICTIONS_ONLY_IN_SELECT_MESSAGE, "f.city = 'Rome'"),
+                             "UPDATE %s SET v = 1 WHERE id = 1 AND f.city = 'Rome'");
+        assertInvalidMessage(String.format(StatementRestrictions.FIELD_RESTRICTIONS_ONLY_IN_SELECT_MESSAGE, "n.zip > 1"),
+                             "DELETE FROM %s WHERE id = 1 AND n.zip > 1");
+        // not the fields of the elements of a collection
+        assertInvalidMessage("Invalid restriction on l.city: Cannot access field city of the column",
+                             "SELECT id FROM %s WHERE l.city = 'Rome' ALLOW FILTERING");
+    }
+
+    /**
+     * The restrictions on the fields of partition key, clustering (in reverse order) and static columns: they select
+     * rows by filtering, never by key.
+     */
+    @Test
+    public void testFieldRestrictionsOnKeyAndStaticColumns() throws Throwable
+    {
+        String udt = createType("CREATE TYPE %s (a int, b text)");
+        createTable("CREATE TABLE %s (pk frozen<" + udt + ">, ck frozen<tuple<int, text>>, s frozen<" + udt + "> static, v int, " +
+                    "PRIMARY KEY (pk, ck)) WITH CLUSTERING ORDER BY (ck DESC)");
+        execute("INSERT INTO %s (pk, ck, s, v) VALUES ({a: 1, b: 'x'}, (1, 'p'), {a: 10}, 1)");
+        execute("INSERT INTO %s (pk, ck, v) VALUES ({a: 1, b: 'x'}, (2, 'q'), 2)");
+        execute("INSERT INTO %s (pk, ck, s, v) VALUES ({a: 2, b: 'y'}, (1, 'p'), {a: 20, b: 's'}, 3)");
+        execute("INSERT INTO %s (pk, ck, v) VALUES ({a: 3}, (3, null), 4)");
+
+        beforeAndAfterFlush(() -> {
+            // partition key
+            assertRowsIgnoringOrder(execute("SELECT v FROM %s WHERE pk.a = 1 ALLOW FILTERING"), row(1), row(2));
+            assertRowsIgnoringOrder(execute("SELECT v FROM %s WHERE pk.b > 'x' ALLOW FILTERING"), row(3));
+            assertRowsIgnoringOrder(execute("SELECT v FROM %s WHERE pk.b IS NOT NULL ALLOW FILTERING"), row(1), row(2), row(3));
+            assertRowsIgnoringOrder(execute("SELECT v FROM %s WHERE pk.b != 'x' ALLOW FILTERING"), row(3));
+            // clustering column
+            assertRowsIgnoringOrder(execute("SELECT v FROM %s WHERE ck.field1 >= 2 ALLOW FILTERING"), row(2), row(4));
+            assertRowsIgnoringOrder(execute("SELECT v FROM %s WHERE ck.field2 = 'p' AND pk.a = 2 ALLOW FILTERING"), row(3));
+            assertRowsIgnoringOrder(execute("SELECT v FROM %s WHERE ck.field2 IN ('q', 'z') ALLOW FILTERING"), row(2));
+            assertRowsIgnoringOrder(execute("SELECT v FROM %s WHERE ck.field2 IS NOT NULL ALLOW FILTERING"), row(1), row(2), row(3));
+            // static column: all the rows of the partition
+            assertRowsIgnoringOrder(execute("SELECT v FROM %s WHERE s.a = 10 ALLOW FILTERING"), row(1), row(2));
+            assertRowsIgnoringOrder(execute("SELECT v FROM %s WHERE s.b IS NOT NULL ALLOW FILTERING"), row(3));
+            assertRowsIgnoringOrder(execute("SELECT v FROM %s WHERE s.a >= 10 AND ck.field1 = 1 ALLOW FILTERING"), row(1), row(3));
+            // next to the restrictions on the keys themselves, and on the whole column
+            assertRowsIgnoringOrder(execute("SELECT v FROM %s WHERE pk = {a: 1, b: 'x'} AND ck.field1 = 1 ALLOW FILTERING"), row(1));
+            assertRowsIgnoringOrder(execute("SELECT v FROM %s WHERE pk = {a: 1, b: 'x'} AND pk.a = 1 ALLOW FILTERING"), row(1), row(2));
+            assertRowsIgnoringOrder(execute("SELECT v FROM %s WHERE pk = {a: 1, b: 'x'} AND pk.a = 2 ALLOW FILTERING"));
+            assertRowsIgnoringOrder(execute("SELECT v FROM %s WHERE pk = {a: 1, b: 'x'} AND ck = (2, 'q') AND ck.field2 = 'q' ALLOW FILTERING"), row(2));
+            assertRowsIgnoringOrder(execute("SELECT v FROM %s WHERE token(pk) >= token({a: 1, b: 'x'}) AND token(pk) <= token({a: 1, b: 'x'}) " +
+                                            "AND ck.field1 = 2 ALLOW FILTERING"), row(2));
+            // SELECT DISTINCT accepts the fields of the partition key and of the static columns
+            assertRowsIgnoringOrder(execute("SELECT DISTINCT pk, s FROM %s WHERE pk.a = 1 ALLOW FILTERING"),
+                                    row(userType("a", 1, "b", "x"), userType("a", 10, "b", null)));
+            assertRowsIgnoringOrder(execute("SELECT DISTINCT pk FROM %s WHERE s.a = 20 ALLOW FILTERING"), row(userType("a", 2, "b", "y")));
+        });
+
+        // they need filtering even when the key is restricted
+        assertInvalidMessage(StatementRestrictions.REQUIRES_ALLOW_FILTERING_MESSAGE,
+                             "SELECT v FROM %s WHERE pk = {a: 1, b: 'x'} AND ck.field1 = 1");
+        assertInvalidMessage("SELECT DISTINCT with WHERE clause only supports restriction by partition key and/or static columns.",
+                             "SELECT DISTINCT pk FROM %s WHERE ck.field1 = 1 ALLOW FILTERING");
+    }
+
+    /**
+     * The restrictions on collection fields, on the fields added by ALTER TYPE, next to a restriction served by a
+     * legacy index and to a restriction on the whole column, and their refusal in materialized views.
+     */
+    @Test
+    public void testFieldRestrictionsOnCollectionAndAddedFields() throws Throwable
+    {
+        String udt = createType("CREATE TYPE %s (name text, tags frozen<set<text>>, nums frozen<list<int>>, m frozen<map<text, int>>)");
+        createTable("CREATE TABLE %s (id int PRIMARY KEY, w int, f frozen<" + udt + ">, n " + udt + ')');
+        createIndex("CREATE INDEX ON %s(w)");
+        execute("INSERT INTO %s (id, w, f, n) VALUES (1, 1, {name: 'x', tags: {'a', 'b'}, nums: [1, 2], m: {'k': 1}}, " +
+                "{name: 'x', tags: {'a', 'b'}, nums: [1, 2], m: {'k': 1}})");
+        execute("INSERT INTO %s (id, w, f, n) VALUES (2, 1, {name: 'y', tags: {'b'}, nums: [2], m: {'j': 2}}, " +
+                "{name: 'y', tags: {'b'}, nums: [2], m: {'j': 2}})");
+        execute("INSERT INTO %s (id, w, f, n) VALUES (3, 2, {name: 'x'}, {name: 'x'})");
+        execute("INSERT INTO %s (id, w) VALUES (4, 2)");
+
+        beforeAndAfterFlush(() -> {
+            for (String c : new String[]{ "f", "n" })
+            {
+                assertRowsIgnoringOrder(execute("SELECT id FROM %s WHERE " + c + ".tags CONTAINS 'a' ALLOW FILTERING"), row(1));
+                assertRowsIgnoringOrder(execute("SELECT id FROM %s WHERE " + c + ".tags CONTAINS 'b' AND " + c + ".nums CONTAINS 1 ALLOW FILTERING"), row(1));
+                // a field without a value contains nothing
+                assertRowsIgnoringOrder(execute("SELECT id FROM %s WHERE " + c + ".tags NOT CONTAINS 'a' ALLOW FILTERING"), row(2), row(3), row(4));
+                assertRowsIgnoringOrder(execute("SELECT id FROM %s WHERE " + c + ".tags = {'a', 'b'} ALLOW FILTERING"), row(1));
+                assertRowsIgnoringOrder(execute("SELECT id FROM %s WHERE " + c + ".tags IS NOT NULL ALLOW FILTERING"), row(1), row(2));
+                // with a restriction served by a legacy index
+                assertRowsIgnoringOrder(execute("SELECT id FROM %s WHERE w = 1 AND " + c + ".name = 'x' ALLOW FILTERING"), row(1));
+                assertRowsIgnoringOrder(execute("SELECT id FROM %s WHERE w = 2 AND " + c + ".tags NOT CONTAINS 'a' ALLOW FILTERING"), row(3), row(4));
+
+                assertInvalidMessage("CONTAINS KEY is not supported on fields: " + c + ".tags",
+                                     "SELECT id FROM %s WHERE " + c + ".tags CONTAINS KEY 'k' ALLOW FILTERING");
+                // the map fields are not supported
+                String mapError = "Cannot access field m of type frozen<map<text, int>>: map fields are not supported";
+                assertInvalidMessage(mapError, "SELECT id FROM %s WHERE " + c + ".m CONTAINS 2 ALLOW FILTERING");
+                assertInvalidMessage(mapError, "SELECT id FROM %s WHERE " + c + ".m NOT CONTAINS 2 ALLOW FILTERING");
+                assertInvalidMessage(mapError, "SELECT id FROM %s WHERE " + c + ".m CONTAINS KEY 'k' ALLOW FILTERING");
+                assertInvalidMessage(mapError, "SELECT id FROM %s WHERE " + c + ".m = {'k': 1} ALLOW FILTERING");
+                assertInvalidMessage(mapError, "SELECT id FROM %s WHERE " + c + ".m IS NOT NULL ALLOW FILTERING");
+                assertInvalidMessage("Cannot use CONTAINS on non-collection field " + c + ".name",
+                                     "SELECT id FROM %s WHERE " + c + ".name CONTAINS 'x' ALLOW FILTERING");
+            }
+            // with a restriction on the whole column
+            assertRowsIgnoringOrder(execute("SELECT id FROM %s WHERE f = {name: 'x'} AND f.name = 'x' ALLOW FILTERING"), row(3));
+            assertRowsIgnoringOrder(execute("SELECT id FROM %s WHERE f = {name: 'x'} AND f.tags CONTAINS 'a' ALLOW FILTERING"));
+        });
+
+        // the values written before a field is added to the type don't have it
+        execute("ALTER TYPE " + KEYSPACE + '.' + udt + " ADD extra int");
+        execute("INSERT INTO %s (id, w, f, n) VALUES (5, 3, {name: 'z', extra: 7}, {name: 'z', extra: 7})");
+        execute("UPDATE %s SET n.extra = 8 WHERE id = 1");
+        beforeAndAfterFlush(() -> {
+            assertRowsIgnoringOrder(execute("SELECT id FROM %s WHERE f.extra = 7 ALLOW FILTERING"), row(5));
+            assertRowsIgnoringOrder(execute("SELECT id FROM %s WHERE f.extra IS NOT NULL ALLOW FILTERING"), row(5));
+            assertRowsIgnoringOrder(execute("SELECT id FROM %s WHERE f.extra != 7 ALLOW FILTERING"));
+            assertRowsIgnoringOrder(execute("SELECT id FROM %s WHERE n.extra >= 7 ALLOW FILTERING"), row(1), row(5));
+            assertRowsIgnoringOrder(execute("SELECT id FROM %s WHERE n.extra != 7 ALLOW FILTERING"), row(1));
+            assertRowsIgnoringOrder(execute("SELECT id FROM %s WHERE f.name = 'x' AND f.extra IS NOT NULL ALLOW FILTERING"));
+        });
+
+        assertInvalidMessage(String.format(StatementRestrictions.FIELD_RESTRICTIONS_NOT_IN_VIEWS_MESSAGE, "f.name IS NOT NULL"),
+                             "CREATE MATERIALIZED VIEW " + KEYSPACE + ".mv_fields AS SELECT * FROM %s " +
+                             "WHERE id IS NOT NULL AND w IS NOT NULL AND f.name IS NOT NULL PRIMARY KEY (w, id)");
+        assertInvalidMessage(String.format(StatementRestrictions.FIELD_RESTRICTIONS_NOT_IN_VIEWS_MESSAGE, "f.name = 'x'"),
+                             "CREATE MATERIALIZED VIEW " + KEYSPACE + ".mv_fields AS SELECT * FROM %s " +
+                             "WHERE id IS NOT NULL AND w IS NOT NULL AND f.name = 'x' PRIMARY KEY (w, id)");
+    }
 }

@@ -42,6 +42,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import org.apache.cassandra.cql3.ColumnIdentifier;
+import org.apache.cassandra.cql3.FieldPath;
 import org.apache.cassandra.cql3.LikePatterns;
 import org.apache.cassandra.cql3.Operator;
 import org.apache.cassandra.cql3.QueryOptions;
@@ -272,7 +273,7 @@ public class RowFilter
     public boolean isMutableIntersection()
     {
         List<Expression> exprs = expressions();
-        Set<ColumnMetadata> columns = null;
+        Set<Object> targets = null;
         for (Expression e : exprs)
         {
             if (e.column.isStatic() && exprs.size() > 1)
@@ -280,11 +281,18 @@ public class RowFilter
 
             if (!e.column.isPrimaryKeyColumn())
             {
-                if (columns == null)
-                    columns = new HashSet<>(exprs.size());
+                if (targets == null)
+                    targets = new HashSet<>(exprs.size());
 
-                columns.add(e.column);
-                if (columns.size() > 1)
+                // the fields of a non-frozen (multi-cell) UDT are different cells, so each is a mutable target of its
+                // own, with the fields nested in it (they are frozen); the fields of a frozen column are parts of a
+                // single cell, so they're the same target as the column.
+                FieldPath fieldPath = e.fieldPath();
+                if (fieldPath == null || !e.column.type.isMultiCell())
+                    targets.add(e.column);
+                else
+                    targets.add(Pair.create(e.column, fieldPath.steps().get(0)));
+                if (targets.size() > 1)
                     return true;
             }
         }
@@ -420,7 +428,7 @@ public class RowFilter
                              ? ((CompositeType) keyValidator).split(key.getKey())[e.column.position()]
                              : key.getKey();
 
-            if (!e.isSatisfiedBy(e.column.type, value))
+            if (!e.isSatisfiedByColumnValue(value))
                 return false;
         }
         return true;
@@ -439,7 +447,7 @@ public class RowFilter
 
             ByteBuffer value = clustering.bufferAt(e.column.position());
 
-            if (!e.isSatisfiedBy(e.column.type, value))
+            if (!e.isSatisfiedByColumnValue(value))
                 return false;
         }
         return true;
@@ -467,7 +475,12 @@ public class RowFilter
         if (isEmpty())
             return this;
 
-        return new RowFilter(root.filter(e -> !e.column().equals(column) || e.operator() != op || !e.value.equals(value)), needsReconciliation, indexHints, optimizerOptions);
+        // the expressions on the fields of the column are not expressions on the column
+        Predicate<Expression> isOther = e -> !e.column().equals(column)
+                                             || e.fieldPath() != null
+                                             || e.operator() != op
+                                             || !e.value.equals(value);
+        return new RowFilter(root.filter(isOther), needsReconciliation, indexHints, optimizerOptions);
     }
 
     public boolean hasNonKeyExpression()
@@ -494,7 +507,8 @@ public class RowFilter
      */
     public RowFilter withoutFirstLevelExpression(ColumnMetadata column)
     {
-        return restrictFirstLevel(e -> !e.column.equals(column));
+        // the expressions on the fields of the column are not expressions on the column
+        return restrictFirstLevel(e -> !e.column.equals(column) || e.fieldPath() != null);
     }
 
     /**
@@ -772,6 +786,30 @@ public class RowFilter
         {
             assert op != Operator.ANN : "ANN expressions should be added with the addANNExpression method";
             SimpleExpression expression = new SimpleExpression(def, op, value, analyzer(def, op, value), null);
+            add(expression);
+            return expression;
+        }
+
+        /**
+         * Adds the specified filter expression on a field of a UDT or tuple column to this builder.
+         *
+         * @param def the column of the filtered field
+         * @param fieldPath the path to the filtered field of the column, or {@code null} to filter the whole column,
+         * as {@link #add(ColumnMetadata, Operator, ByteBuffer)} does
+         * @param op the filtering operator, shouldn't be {@link Operator#ANN}.
+         * @param value the filtered value, of the type of the field
+         * @return the added expression
+         */
+        public SimpleExpression add(ColumnMetadata def, @Nullable FieldPath fieldPath, Operator op, ByteBuffer value)
+        {
+            if (fieldPath == null)
+                return add(def, op, value);
+
+            assert op != Operator.ANN : "ANN expressions are not supported on fields";
+            Index.Analyzer analyzer = indexRegistry == null
+                                      ? null
+                                      : indexRegistry.getAnalyzerFor(def, fieldPath, op, value, indexHints).orElse(null);
+            FieldExpression expression = new FieldExpression(def, fieldPath, op, value, analyzer);
             add(expression);
             return expression;
         }
@@ -1281,7 +1319,8 @@ public class RowFilter
             if (expressions.size() <= 1)
                 return false;
 
-            Map<Pair<ColumnMetadata, ByteBuffer>, CellBounds> perCellBounds = new HashMap<>();
+            // the bounds are those of a column, of a map element or of a field of the column
+            Map<Pair<ColumnMetadata, Object>, CellBounds> perCellBounds = new HashMap<>();
 
             for (Expression expression : expressions)
             {
@@ -1289,8 +1328,10 @@ public class RowFilter
                 if (valueType == null)
                     continue;
 
-                ByteBuffer mapKey = expression instanceof MapComparisonExpression ? ((MapComparisonExpression) expression).key : null;
-                CellBounds bounds = perCellBounds.computeIfAbsent(Pair.create(expression.column, mapKey), c -> new CellBounds(valueType));
+                Object target = expression instanceof MapComparisonExpression
+                                ? ((MapComparisonExpression) expression).key
+                                : expression.fieldPath();
+                CellBounds bounds = perCellBounds.computeIfAbsent(Pair.create(expression.column, target), c -> new CellBounds(valueType));
                 bounds.add(expression.operator, expression.value);
             }
 
@@ -1317,8 +1358,8 @@ public class RowFilter
             ColumnMetadata column = expression.column;
             AbstractType<?> valueType;
 
-            if (expression instanceof SimpleExpression)
-                valueType = column.type.unwrap();
+            if (expression instanceof SimpleExpression) // the column, or the field of a FieldExpression
+                valueType = ((SimpleExpression) expression).targetType().unwrap();
             else if (expression instanceof MapComparisonExpression) // e.g. map['key'] > 'value'
                 valueType = ((MapType<?, ?>) column.type.unwrap()).valueComparator();
             else
@@ -1358,7 +1399,7 @@ public class RowFilter
         // VECTOR
         protected enum Kind
         {
-            SIMPLE(0), MAP_COMPARISON(1), UNUSED1(2), CUSTOM(3), USER(4), VECTOR_RADIUS(100);
+            SIMPLE(0), MAP_COMPARISON(1), UNUSED1(2), CUSTOM(3), USER(4), VECTOR_RADIUS(100), FIELD(101);
             private final int val;
             Kind(int v) { val = v; }
             public int getVal() { return val; }
@@ -1372,6 +1413,7 @@ public class RowFilter
                     case 3: return CUSTOM;
                     case 4: return USER;
                     case 100: return VECTOR_RADIUS;
+                    case 101: return FIELD;
                     default: throw new IllegalArgumentException("Unknown index expression kind: " + val);
                 }
             }
@@ -1403,6 +1445,16 @@ public class RowFilter
         public ColumnMetadata column()
         {
             return column;
+        }
+
+        /**
+         * @return the path to the restricted field of the {@link #column() column} for an expression on a field of a
+         * UDT or tuple column (see {@link FieldExpression}), {@code null} for the expressions on whole columns
+         */
+        @Nullable
+        public FieldPath fieldPath()
+        {
+            return null;
         }
 
         public Operator operator()
@@ -1521,6 +1573,20 @@ public class RowFilter
         public abstract boolean isSatisfiedBy(TableMetadata metadata, DecoratedKey partitionKey, Row row, long nowInSec);
 
         /**
+         * Returns whether the provided value of the {@link #column() column} of this expression satisfies this
+         * expression. It is used for the partition key and clustering columns, whose values are not in the row; the
+         * regular and static columns are read from the row by
+         * {@link #isSatisfiedBy(TableMetadata, DecoratedKey, Row, long)}, since they may be multi-cell.
+         *
+         * @param columnValue the value of the column
+         * @return whether the value satisfies this expression
+         */
+        public boolean isSatisfiedByColumnValue(ByteBuffer columnValue)
+        {
+            return isSatisfiedBy(column.type, columnValue);
+        }
+
+        /**
          * Returns the number of values that this expression will check after applying any index analyzers.
          */
         protected int numFilteredValues()
@@ -1624,6 +1690,10 @@ public class RowFilter
                         ByteBufferUtil.writeWithShortLength(mexpr.key, out);
                         ByteBufferUtil.writeWithShortLength(mexpr.value, out);
                         break;
+                    case FIELD:
+                        ((FieldExpression) expression).fieldPath.serialize(out);
+                        ByteBufferUtil.writeWithShortLength(expression.value, out);
+                        break;
                     case VECTOR_RADIUS:
                         GeoDistanceExpression gexpr = (GeoDistanceExpression) expression;
                         gexpr.distanceOperator.writeTo(out);
@@ -1669,6 +1739,11 @@ public class RowFilter
                         ByteBuffer key = ByteBufferUtil.readWithShortLength(in);
                         ByteBuffer val = ByteBufferUtil.readWithShortLength(in);
                         return new MapComparisonExpression(column, key, operator, val);
+                    case FIELD:
+                        FieldPath fieldPath = FieldPath.deserialize(in);
+                        ByteBuffer fieldValue = ByteBufferUtil.readWithShortLength(in);
+                        Index.Analyzer fieldAnalyzer = indexRegistry.getAnalyzerFor(column, fieldPath, operator, fieldValue, indexHints).orElse(null);
+                        return new FieldExpression(column, fieldPath, operator, fieldValue, fieldAnalyzer);
                     case VECTOR_RADIUS:
                         Operator boundaryOperator = Operator.readFrom(in);
                         ByteBuffer distance = ByteBufferUtil.readWithShortLength(in);
@@ -1699,6 +1774,10 @@ public class RowFilter
                         MapComparisonExpression mexpr = (MapComparisonExpression)expression;
                         size += ByteBufferUtil.serializedSizeWithShortLength(mexpr.key)
                               + ByteBufferUtil.serializedSizeWithShortLength(mexpr.value);
+                        break;
+                    case FIELD:
+                        size += ((FieldExpression) expression).fieldPath.serializedSize()
+                                + ByteBufferUtil.serializedSizeWithShortLength(expression.value);
                         break;
                     case CUSTOM:
                         size += IndexMetadata.serializer.serializedSize(((CustomExpression)expression).targetIndex, version)
@@ -1895,7 +1974,7 @@ public class RowFilter
         @Override
         public String toCQLString(Redaction redaction)
         {
-            AbstractType<?> type = column.type;
+            AbstractType<?> type = targetType();
             switch (operator)
             {
                 case CONTAINS:
@@ -1916,9 +1995,12 @@ public class RowFilter
                 case ORDER_BY_ASC:
                 case ORDER_BY_DESC:
                     // These don't have a value, so we return here to prevent an error calling type.getString(value)
-                    return String.format("ORDER BY %s %s", column.name.toCQLString(), operator);
+                    return String.format("ORDER BY %s %s", targetCQLString(), operator);
+                case IS_NOT:
+                    // no operand either (IS NOT NULL on a field)
+                    return String.format("%s IS NOT NULL", targetCQLString());
                 case ANN:
-                    return String.format("ORDER BY %s ANN OF %s", column.name.toCQLString(), truncateValue(type.toCQLString(value, redaction)));
+                    return String.format("ORDER BY %s ANN OF %s", targetCQLString(), truncateValue(type.toCQLString(value, redaction)));
                 case LIKE_PREFIX:
                     return likeToCQLString("'%s%%'", type, redaction, true);
                 case LIKE_SUFFIX:
@@ -1931,20 +2013,38 @@ public class RowFilter
                 default:
                     break;
             }
-            return String.format("%s %s %s", column.name.toCQLString(), operator, truncateValue(type.toCQLString(value, redaction)));
+            return String.format("%s %s %s", targetCQLString(), operator, truncateValue(type.toCQLString(value, redaction)));
         }
 
         private String likeToCQLString(String pattern, AbstractType<?> type, Redaction redaction, boolean literal)
         {
             if (redaction == Redaction.REDACT)
-                return String.format("%s LIKE ?", column.name.toCQLString());
+                return String.format("%s LIKE ?", targetCQLString());
 
             String term = type.getString(value);
             if (literal)
                 term = LikePatterns.escape(term);
             String stringValue = String.format(pattern, term);
             String escape = term.indexOf(LikePatterns.ESCAPE) >= 0 ? " ESCAPE '" + LikePatterns.ESCAPE + '\'' : "";
-            return String.format("%s LIKE %s%s", column.name.toCQLString(), truncateValue(stringValue), escape);
+            return String.format("%s LIKE %s%s", targetCQLString(), truncateValue(stringValue), escape);
+        }
+
+        /**
+         * @return the CQL form of the restricted target: the name of the column, followed by the path of the field
+         * for a {@link FieldExpression}
+         */
+        protected String targetCQLString()
+        {
+            return column.name.toCQLString();
+        }
+
+        /**
+         * @return the type of the restricted target: that of the column, or that of the field for a
+         * {@link FieldExpression}
+         */
+        protected AbstractType<?> targetType()
+        {
+            return column.type;
         }
 
         private static String truncateValue(String value)
@@ -1956,6 +2056,152 @@ public class RowFilter
         protected Kind kind()
         {
             return Kind.SIMPLE;
+        }
+    }
+
+    /**
+     * An expression on a field of a UDT or tuple column, of the form 'column.field.field' OPERATOR 'value' (see
+     * {@link FieldPath}): the value is of the type of the field, and it is compared with the value of the field.
+     * <p>
+     * A row where the field is unset (or the column is null) doesn't satisfy the expression, except for
+     * {@link Operator#NOT_CONTAINS}, as for {@link SimpleExpression}.
+     */
+    public static class FieldExpression extends SimpleExpression
+    {
+        private final FieldPath fieldPath;
+        private final AbstractType<?> fieldType;
+
+        public FieldExpression(ColumnMetadata column,
+                               FieldPath fieldPath,
+                               Operator operator,
+                               ByteBuffer value,
+                               @Nullable Index.Analyzer analyzer)
+        {
+            super(column, operator, value, analyzer, null);
+            this.fieldPath = fieldPath;
+            try
+            {
+                this.fieldType = fieldPath.leafType(column.type);
+            }
+            catch (IllegalStateException e)
+            {
+                // the path doesn't match the type of the column, possibly a sender with a different schema
+                throw new InvalidRequestException(String.format("Invalid field path %s for column %s of type %s: %s",
+                                                                fieldPath, column.name, column.type.asCQL3Type(), e.getMessage()));
+            }
+            // the coordinator only builds these expressions on supported fields, with supported operators; a replica
+            // checks what it reads
+            if (fieldType.unwrap() instanceof MapType)
+                throw new InvalidRequestException(String.format("Invalid field path %s for column %s of type %s: map fields are not supported",
+                                                                fieldPath, column.name, column.type.asCQL3Type()));
+            if (!supportsOperator(fieldType, operator))
+                throw new InvalidRequestException(String.format("Unsupported operator %s on field %s of type %s",
+                                                                operator, targetCQLString(), fieldType.asCQL3Type()));
+        }
+
+        private static boolean supportsOperator(AbstractType<?> fieldType, Operator operator)
+        {
+            switch (operator)
+            {
+                case CONTAINS:
+                case NOT_CONTAINS:
+                    return fieldType.isCollection();
+                case CONTAINS_KEY:
+                case NOT_CONTAINS_KEY:
+                case ANN:
+                case BM25:
+                case ORDER_BY_ASC:
+                case ORDER_BY_DESC:
+                    return false;
+                default:
+                    return true;
+            }
+        }
+
+        @Override
+        public FieldPath fieldPath()
+        {
+            return fieldPath;
+        }
+
+        @Override
+        public void validate()
+        {
+            // the name of the field is only built for the messages
+            if (value == null)
+                throw new InvalidRequestException("Unsupported null value for field " + targetCQLString());
+            if (value == ByteBufferUtil.UNSET_BYTE_BUFFER)
+                throw new InvalidRequestException("Unsupported unset value for field " + targetCQLString());
+        }
+
+        @Override
+        public boolean isSatisfiedBy(TableMetadata metadata, DecoratedKey partitionKey, Row row, long nowInSec)
+        {
+            return isSatisfiedByField(fieldValue(metadata, partitionKey, row, nowInSec));
+        }
+
+        /**
+         * @return the value of the field in the row, {@code null} if it's unset or the column is null
+         */
+        @Nullable
+        private ByteBuffer fieldValue(TableMetadata metadata, DecoratedKey partitionKey, Row row, long nowInSec)
+        {
+            return column.isComplex()
+                   ? fieldPath.singleValue(row.getComplexColumnData(column), nowInSec)
+                   : fieldPath.singleValue(getValue(metadata, partitionKey, row, nowInSec));
+        }
+
+        @Override
+        public boolean isSatisfiedByColumnValue(ByteBuffer columnValue)
+        {
+            return isSatisfiedByField(fieldPath.singleValue(columnValue));
+        }
+
+        private boolean isSatisfiedByField(@Nullable ByteBuffer fieldValue)
+        {
+            switch (operator)
+            {
+                case IS_NOT:
+                    // the field is set: it has a value, even an empty one
+                    return fieldValue != null;
+                case CONTAINS:
+                    // the field is a frozen collection
+                    return fieldValue != null && Operator.CONTAINS.isSatisfiedBy(fieldType, fieldValue, value);
+                case NOT_CONTAINS:
+                    return fieldValue == null || !Operator.CONTAINS.isSatisfiedBy(fieldType, fieldValue, value);
+                default:
+                    return isSatisfiedBy(fieldType, fieldValue);
+            }
+        }
+
+        @Override
+        protected String targetCQLString()
+        {
+            return column.name.toCQLString() + '.' + fieldPath.toCQLString(column.type);
+        }
+
+        @Override
+        protected AbstractType<?> targetType()
+        {
+            return fieldType;
+        }
+
+        @Override
+        public boolean equals(Object o)
+        {
+            return super.equals(o) && fieldPath.equals(((FieldExpression) o).fieldPath);
+        }
+
+        @Override
+        public int hashCode()
+        {
+            return 31 * super.hashCode() + fieldPath.hashCode();
+        }
+
+        @Override
+        protected Kind kind()
+        {
+            return Kind.FIELD;
         }
     }
 

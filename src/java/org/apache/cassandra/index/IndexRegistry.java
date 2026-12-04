@@ -33,6 +33,7 @@ import java.util.function.Supplier;
 import javax.annotation.Nullable;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.cql3.FieldPath;
 import org.apache.cassandra.cql3.Operator;
 import org.apache.cassandra.db.*;
 import org.apache.cassandra.db.filter.IndexHints;
@@ -384,18 +385,45 @@ public interface IndexRegistry
         return getBestIndexFor(column, operator, hints).flatMap(i -> i.getAnalyzer(value));
     }
 
+    /**
+     * As {@link #getAnalyzerFor(ColumnMetadata, Operator, ByteBuffer, IndexHints)}, for a restriction on a field of
+     * the column if the path isn't {@code null}: the analyzer of the index on that field. There is none for
+     * {@code IS NOT}, which has no operand to analyze and checks the presence of the value, not its terms.
+     */
+    default Optional<Index.Analyzer> getAnalyzerFor(ColumnMetadata column,
+                                                    @Nullable FieldPath fieldPath,
+                                                    Operator operator,
+                                                    ByteBuffer value,
+                                                    IndexHints hints)
+    {
+        if (operator == Operator.IS_NOT)
+            return Optional.empty();
+        return getBestIndexFor(column, fieldPath, operator, hints).flatMap(i -> i.getAnalyzer(value));
+    }
+
     Optional<Index> getBestIndexFor(ColumnMetadata column, Operator operator);
 
     default Optional<Index> getBestIndexFor(RowFilter.Expression expression)
     {
-        return getBestIndexFor(expression.column(), expression.operator());
+        return getBestIndexFor(expression, IndexHints.NONE);
     }
 
     Optional<Index> getBestIndexFor(ColumnMetadata column, Operator operator, IndexHints hints);
 
     default Optional<Index> getBestIndexFor(RowFilter.Expression expression, IndexHints hints)
     {
-        return getBestIndexFor(expression.column(), expression.operator(), hints);
+        return getBestIndexFor(expression.column(), expression.fieldPath(), expression.operator(), hints);
+    }
+
+    /**
+     * As {@link #getBestIndexFor(ColumnMetadata, Operator, IndexHints)}, for a restriction on a field of the column if
+     * the path isn't {@code null} (see {@link Index#supportsExpression(ColumnMetadata, FieldPath, Operator)}).
+     */
+    default Optional<Index> getBestIndexFor(ColumnMetadata column, @Nullable FieldPath fieldPath, Operator operator, IndexHints hints)
+    {
+        if (fieldPath == null)
+            return getBestIndexFor(column, operator, hints);
+        return hints.getBestIndexFor(listIndexes(), i -> i.supportsExpression(column, fieldPath, operator), operator.isAnyContains());
     }
     /**
      * Called at write time to ensure that values present in the update

@@ -18,7 +18,9 @@
 # and $CQL_TEST_PORT to the associated port.
 
 from unittest import TestCase
+from collections import namedtuple
 from operator import itemgetter
+from types import SimpleNamespace
 
 from cqlshlib.cql3handling import CqlRuleSet
 
@@ -707,6 +709,39 @@ class TestCqlParsing(TestCase):
 
     def test_parse_drop_index(self):
         pass
+
+    def test_complete_udt_field_paths(self):
+        # field paths in SELECT relations and IS NOT NULL on fields, with a fake connection giving the table metadata
+        column = namedtuple('column', ['name', 'cql_type'])
+        columns = [column('id', 'int'), column('addr', 'frozen<address>'), column('addrs', 'list<frozen<address>>'),
+                   column('t', 'frozen<tuple<text, int>>'), column('n', 'int')]
+        table = SimpleNamespace(partition_key=columns[:1], clustering_key=[],
+                                columns={c.name: c for c in columns},
+                                indexes={})
+        cass = SimpleNamespace(get_table_meta=lambda ks, cf: table,
+                               get_usertype_layout=lambda ks, ut: [('city', 'text'), ('zip', 'int'), ('Mixed', 'text')])
+
+        def complete(text):
+            return set(CqlRuleSet.cql_complete(text, '', cassandra_conn=cass, startsymbol='Start'))
+
+        def fields(candidates):
+            return candidates - {'', '<identifier>', '<quotedName>'}
+
+        self.assertTrue({'id', 'TOKEN('} <= complete('SELECT * FROM ks.tab WHERE '))
+        self.assertTrue({'=', '!=', '<', 'IN', 'CONTAINS', 'IS', 'NOT', 'LIKE', '.'} <= complete('SELECT * FROM ks.tab WHERE addr.city '))
+        # the fields (the generic <identifier> hint may come with them)
+        self.assertEqual({'city', 'zip', '"Mixed"'}, fields(complete('SELECT * FROM ks.tab WHERE addr.')))
+        self.assertEqual({'field1', 'field2'}, fields(complete('SELECT * FROM ks.tab WHERE t.')))
+        # not the fields of the elements of a collection, nor of a column that has none
+        self.assertEqual(set(), fields(complete('SELECT * FROM ks.tab WHERE addrs.')))
+        self.assertEqual(set(), fields(complete('SELECT * FROM ks.tab WHERE n.')))
+        self.assertEqual({'NOT NULL '}, complete('SELECT * FROM ks.tab WHERE addr.city IS '))
+        self.assertIn('IN', complete('SELECT * FROM ks.tab WHERE addr.city NOT '))
+        self.assertIn('ALLOW', complete("SELECT * FROM ks.tab WHERE t.field1 IN ('a', 'b') "))
+        self.assertIn('ALLOW', complete("SELECT * FROM ks.tab WHERE addr.city = 'x' AND addr.zip NOT IN (1, 2) "))
+        # UPDATE and DELETE don't accept field restrictions: their relations are unchanged
+        self.assertEqual({'=', '<=', '>=', '>', '<', 'CONTAINS', 'IN', '['}, complete('UPDATE ks.tab SET n = 1 WHERE id '))
+        self.assertEqual({'=', '<=', '>=', '>', '<', 'CONTAINS', 'IN', '['}, complete('DELETE FROM ks.tab WHERE id '))
 
     def test_parse_select_token(self):
         pass
