@@ -552,9 +552,9 @@ final class DseHintsConverter
     /**
      * {@link #convertIfDse6(HintsCatalog)} for the dispatch start: a failure outside the conversion of a single file
      * (which reports its own, but for an Error while an empty file is handled, see {@link #convert}) is logged and does
-     * not stop the start, unless the stability inspector deems it fatal, a disk error excepted. A failure with an out of
-     * memory error among its causes and suppressed exceptions, wherever it was raised (the conversion of a file passes
-     * it on uninspected), is inspected here, once, and thrown on.
+     * not stop the start, unless the stability inspector deems it fatal, a disk error excepted. A failure with an out
+     * of memory error among its causes and suppressed exceptions, wherever it was raised (the conversion of a file
+     * passes it on uninspected), is inspected here, once, and thrown on.
      */
     static void convertAtDispatchStart(HintsCatalog catalog)
     {
