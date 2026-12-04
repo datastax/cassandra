@@ -93,7 +93,7 @@ class HandshakeProtocol
         /**
          * The version a pre-4.0 peer reads from the flags (bits 8-15); 4.0+ peers only check that it is not below 4.0.
          * <ul>
-         *   <li>Outside the DSE 6 compatibility mode it is always {@code acceptVersions.min}, as before.</li>
+         *   <li>Outside the DSE 6 compatibility mode it is always {@code acceptVersions.min}.</li>
          *   <li>In DSE 6 compatibility mode a 4.0-style first message carries the version we request, raised to at
          *       least 13 ({@code VERSION_50}; the current version for an unknown peer, as HCD 1.2 does), so that a DSE
          *       peer answers with its own version ({@code relative << 8}) and we reconnect in the dialect:
