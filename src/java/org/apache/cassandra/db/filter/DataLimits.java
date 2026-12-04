@@ -1616,7 +1616,7 @@ public abstract class DataLimits
         {
             // VERSION_30 is used for migration only (DSE <-> CC compatibility is required), and the DSE 6 compatibility
             // mode speaks VERSION_3014 with DSE. DSE doesn't know THRIFT_LIMIT(2) and SUPER_COLUMN_COUNTING_LIMIT(3), so
-            // DSE ordinals must be used here (DSE writes its own ordinals at OSS_3014 too). With the mode off,
+            // DSE ordinals must be used here (DSE writes its own ordinals at VERSION_3014 too). With the mode off,
             // VERSION_3014 uses the ordinals of the enum and VERSION_30 keeps its checks.
             if (DseCompat.isPre40Layout(version))
                 out.writeByte(pre40DseCompatibilityOrdinal(limits.kind(), version));
