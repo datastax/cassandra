@@ -181,9 +181,71 @@ public class CoordinatorCostSensorsTest
         double totalCost = sensors.getSensor(Context.from(sensors), Type.TOTAL_COST).get().getValue();
         assertThat(totalCost).as("TOTAL_COST must equal READ_COST for a pure read").isEqualTo(readCost);
 
+        assertThat(sensors.getSensor(Context.from(sensors), Type.WRITE_COST))
+                .as("WRITE_COST must not be registered for a non-SERIAL read")
+                .isEmpty();
+
         assertThat(SensorsRegistry.instance.getSensor(Context.from(sensors), Type.READ_COST))
                 .isPresent()
                 .hasValueSatisfying(s -> assertThat(s.getValue()).isEqualTo(readCost));
+        assertThat(SensorsRegistry.instance.getSensor(Context.from(sensors), Type.TOTAL_COST))
+                .isPresent()
+                .hasValueSatisfying(s -> assertThat(s.getValue()).isEqualTo(totalCost));
+    }
+
+    // ── SERIAL read ───────────────────────────────────────────────────────────────
+
+    @Test
+    public void testCoordinatorAddsReadAndWriteCostSerialRead()
+    {
+        assertReadAndWriteCostForSerialRead(ConsistencyLevel.SERIAL);
+    }
+
+    @Test
+    public void testCoordinatorAddsReadAndWriteCostLocalSerialRead()
+    {
+        assertReadAndWriteCostForSerialRead(ConsistencyLevel.LOCAL_SERIAL);
+    }
+
+    private void assertReadAndWriteCostForSerialRead(ConsistencyLevel serialCL)
+    {
+        // SERIAL/LOCAL_SERIAL reads go through StorageProxy.readWithPaxos: the Paxos Prepare/Propose writes to
+        // system.paxos are tracked as WRITE_BYTES, so WRITE_COST must be registered and
+        // TOTAL_COST = READ_COST + WRITE_COST.
+        QueryProcessor.Prepared prepared = QueryProcessor.prepareInternal(
+                String.format("SELECT * FROM %s.%s WHERE key = 'row0'", KEYSPACE, TABLE));
+        SelectStatement select = (SelectStatement) prepared.statement;
+        select.execute(QueryState.forInternalCalls(), serialQueryOptions(serialCL), Dispatcher.RequestTime.forImmediateExecution());
+
+        RequestSensors sensors = RequestTracker.instance.get();
+        assertThat(sensors).isNotNull();
+        Context context = Context.from(store.metadata());
+
+        double readBytes = sensors.getSensor(context, Type.READ_BYTES).get().getValue();
+        assertThat(readBytes).as("READ_BYTES must be > 0 (row was read)").isGreaterThan(0.0);
+
+        double writeBytes = sensors.getSensor(context, Type.WRITE_BYTES).get().getValue();
+        assertThat(writeBytes).as("WRITE_BYTES must be > 0 for %s read (system.paxos writes)", serialCL).isGreaterThan(0.0);
+
+        double readCost = sensors.getSensor(Context.from(sensors), Type.READ_COST).get().getValue();
+        assertThat(readCost).as("READ_COST must equal READ_BYTES").isEqualTo(readBytes);
+
+        assertThat(sensors.getSensor(Context.from(sensors), Type.WRITE_COST))
+                .as("WRITE_COST must be registered for %s read", serialCL)
+                .isPresent();
+
+        double writeCost = sensors.getSensor(Context.from(sensors), Type.WRITE_COST).get().getValue();
+        assertThat(writeCost).as("WRITE_COST must equal WRITE_BYTES for %s read", serialCL).isEqualTo(writeBytes);
+
+        double totalCost = sensors.getSensor(Context.from(sensors), Type.TOTAL_COST).get().getValue();
+        assertThat(totalCost).as("TOTAL_COST must equal READ_COST + WRITE_COST for %s read", serialCL).isEqualTo(readCost + writeCost);
+
+        assertThat(SensorsRegistry.instance.getSensor(Context.from(sensors), Type.READ_COST))
+                .isPresent()
+                .hasValueSatisfying(s -> assertThat(s.getValue()).isEqualTo(readCost));
+        assertThat(SensorsRegistry.instance.getSensor(Context.from(sensors), Type.WRITE_COST))
+                .isPresent()
+                .hasValueSatisfying(s -> assertThat(s.getValue()).isEqualTo(writeCost));
         assertThat(SensorsRegistry.instance.getSensor(Context.from(sensors), Type.TOTAL_COST))
                 .isPresent()
                 .hasValueSatisfying(s -> assertThat(s.getValue()).isEqualTo(totalCost));
@@ -376,6 +438,19 @@ public class CoordinatorCostSensorsTest
                 Collections.emptyList(),
                 false,
                 pageSize,
+                null,
+                null,
+                ProtocolVersion.CURRENT,
+                KEYSPACE);
+    }
+
+    private static QueryOptions serialQueryOptions(ConsistencyLevel serialCL)
+    {
+        return QueryOptions.create(
+                serialCL,
+                Collections.emptyList(),
+                false,
+                PageSize.NONE,
                 null,
                 null,
                 ProtocolVersion.CURRENT,
