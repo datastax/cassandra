@@ -55,12 +55,12 @@ import static org.apache.cassandra.concurrent.ExecutorFactory.Global.executorFac
 /**
  * The import of DataStax Enterprise's node metadata files, {@code nodes/local} and {@code nodes/peers} of the metadata
  * directory, into the system tables. {@link Nodes} uses it in place of {@link CC4UpgradeNodesPersistence}, the import
- * of that directory as CC4 wrote it, when {@link #handlesNodesDirectory()} holds: in
- * {@code internode_compatibility_mode: DSE_6}, or, once the flag is dropped, while the directory still holds the marker
- * of an import made in {@code DSE_6}. Without the mode and without a marker the CC4 import runs, unchanged. Both read
- * the files with {@link CC4NodesFileReader}.
+ * of that directory as CC4 wrote it, when {@link #handlesNodesDirectory()} holds: in the DSE 6 compatibility mode, or,
+ * once the node has left the mode, while the directory still holds the marker of an import made in {@code DSE_6}.
+ * Without the mode and without a marker the CC4 import runs, unchanged. Both read the files with
+ * {@link CC4NodesFileReader}.
  *
- * In {@code internode_compatibility_mode: DSE_6} the directory holds DSE's own files, which a node rolled back to DSE
+ * In the DSE 6 compatibility mode the directory holds DSE's own files, which a node rolled back to DSE
  * restarts from, so it stays in place and the import is recorded by the marker file {@code nodes/.imported-by-hcd},
  * which holds the size, modification time and CRC32 of {@code nodes/local} and {@code nodes/peers} as they were
  * imported ({@code absent} for a file that did not exist). A later start skips the import only if the two files are
@@ -70,8 +70,8 @@ import static org.apache.cassandra.concurrent.ExecutorFactory.Global.executorFac
  * {@code nodes/local} that appeared since an import made without one does not match either. A valid marker whose
  * {@code nodes/local} names a host id other than the one the system tables hold (system keyspace lost, or the directory
  * of another node whose files happen to match the marker) also imports again rather than starting with a new identity.
- * When the flag is dropped, a start with a valid marker archives the directory to {@code nodes.migrated} (the marker
- * moves along); with a marker that no longer matches, it imports again as above, then archives.
+ * Once the node has left the mode, a start with a valid marker archives the directory to {@code nodes.migrated} (the
+ * marker moves along); with a marker that no longer matches, it imports again as above, then archives.
  *
  * In {@code DSE_6} the system tables are flushed before the marker is written, so that the marker never certifies an
  * import that is not on disk. {@link #loadLocal()} and {@link #loadPeers()} run while {@link Nodes} is being
@@ -88,8 +88,8 @@ import static org.apache.cassandra.concurrent.ExecutorFactory.Global.executorFac
  * between) is not waited for: a failure is logged and the next start imports again. A crash before the marker is
  * written leaves no marker matching the files (none, {@link ImportState#NOT_IMPORTED}, or the one of an earlier import,
  * {@link ImportState#STALE}): the next start imports DSE's files again, which is idempotent, the rows written being the
- * same, and safe, DSE's files being authoritative for what the crashed start may have learnt in between. With the flag
- * dropped nothing is flushed and the directory is archived inline, as the CC4 import does.
+ * same, and safe, DSE's files being authoritative for what the crashed start may have learnt in between. Outside the
+ * mode nothing is flushed and the directory is archived inline, as the CC4 import does.
  */
 public class Dse6UpgradeNodesPersistence extends NodesPersistence
 {
@@ -162,7 +162,7 @@ public class Dse6UpgradeNodesPersistence extends NodesPersistence
             if (state == ImportState.STALE)
                 keepLaterTruncationRecords(migrated, super.loadLocal());
             saveLocal(migrated);
-            // with the flag dropped never flushed (as by the CC4 import); in DSE_6 flushed by the completion
+            // outside the mode never flushed (as by the CC4 import); in DSE_6 flushed by the completion
             // scheduled by loadPeers, never here (see the class javadoc)
             localImported = DatabaseDescriptor.isDse6CompatibilityMode();
             return migrated;
@@ -182,7 +182,7 @@ public class Dse6UpgradeNodesPersistence extends NodesPersistence
         localImported = false;
         if (state == ImportState.DONE)
         {
-            // the flag was dropped after an import done under DSE_6: archive now, as a CC4 import would have
+            // the node has left the mode after an import done under DSE_6: archive now, as a CC4 import would have
             if (!DatabaseDescriptor.isDse6CompatibilityMode())
                 CC4NodesFileReader.archiveCC4NodesDirectory();
             return super.loadPeers();
@@ -221,8 +221,8 @@ public class Dse6UpgradeNodesPersistence extends NodesPersistence
 
     /**
      * Whether {@link Nodes} imports the {@code nodes} directory of the metadata directory with this class rather than
-     * with {@link CC4UpgradeNodesPersistence}: in {@code internode_compatibility_mode: DSE_6}, or when the directory
-     * holds the import marker, the flag having been dropped after an import made in {@code DSE_6} (see the class
+     * with {@link CC4UpgradeNodesPersistence}: in the DSE 6 compatibility mode, or when the directory
+     * holds the import marker, the node having left the mode after an import made in {@code DSE_6} (see the class
      * javadoc).
      *
      * @throws RuntimeException if the directory cannot be read, or the attributes of the marker cannot be read

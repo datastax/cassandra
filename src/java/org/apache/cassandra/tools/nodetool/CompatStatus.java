@@ -18,6 +18,7 @@ package org.apache.cassandra.tools.nodetool;
 
 import java.io.PrintStream;
 import java.lang.reflect.UndeclaredThrowableException;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
@@ -26,21 +27,22 @@ import javax.management.AttributeNotFoundException;
 
 import com.google.common.annotations.VisibleForTesting;
 import io.airlift.airline.Command;
-import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.tools.NodeProbe;
 import org.apache.cassandra.tools.NodeTool;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 /**
- * Shows the compatibility modes the node runs with, the sstable format it writes, what it knows about its peers'
+ * Shows the compatibility mode the node runs with, the sstable format it writes, what it knows about its peers'
  * messaging versions, the DSE 6 peers it has on record and the requests it refused because of the upgrade: the
  * operator's view during an in-place upgrade from DataStax Enterprise 6.
  */
-@Command(name = "compatstatus", description = "Print the internode and storage compatibility modes, the sstable format written, the messaging version of every known peer, the DSE 6 peers on record and the requests refused during the upgrade")
+@Command(name = "compatstatus", description = "Print the storage compatibility mode, the sstable format written, " +
+                                              "the messaging version of every known peer, the DSE 6 peers on record " +
+                                              "and the requests refused during the upgrade")
 public class CompatStatus extends NodeTool.NodeToolCmd
 {
-    private static final String DSE_6 = InternodeCompatibilityMode.DSE_6.name();
     /** What is printed for an attribute the node does not have: a server older than this nodetool. */
     private static final String NOT_REPORTED = "unknown (this node does not report them)";
 
@@ -49,14 +51,13 @@ public class CompatStatus extends NodeTool.NodeToolCmd
     {
         PrintStream out = probe.output().out;
         // the first attribute tells a server without any of them, which has no compatibility status to report
-        String mode = ifReported(probe::getInternodeCompatibilityMode);
+        String mode = ifReported(probe::getStorageCompatibilityMode);
         if (mode == null)
         {
-            out.printf("Internode compatibility mode : unknown (this node does not report its compatibility status)%n");
+            out.printf("Storage compatibility mode   : unknown (this node does not report its compatibility status)%n");
             return;
         }
-        out.printf("Internode compatibility mode : %s%n", mode);
-        out.printf("Storage compatibility mode   : %s%n", probe.getStorageCompatibilityMode());
+        out.printf("Storage compatibility mode   : %s%n", mode);
         out.printf("SSTable format written       : %s%n", probe.getSSTableFormatVersion());
 
         // raw values: a peer recorded below 4.0 speaks the pre-4.0 dialect; a DSE node gossiped by an upgraded peer is
@@ -82,8 +83,10 @@ public class CompatStatus extends NodeTool.NodeToolCmd
         }
 
         // the record of DSE 6 peers exists in DSE_6 mode only; its entries that are not addresses with port are counted and listed too
-        boolean dse6 = DSE_6.equals(mode);
-        String notInTheMode = " (internode_compatibility_mode " + mode + ')';
+        // a name this nodetool does not know (a newer server) is not a DSE 6 mode
+        boolean dse6 = Arrays.stream(StorageCompatibilityMode.values())
+                             .anyMatch(m -> m.isDse6() && m.name().equals(mode));
+        String notInTheMode = " (storage_compatibility_mode " + mode + ')';
         List<String> onRecord = dse6 ? ifReported(probe::getDsePeersOnRecord) : null;
         if (!dse6)
             out.printf("DSE 6 peers on record        : not maintained%s%n", notInTheMode);

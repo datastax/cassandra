@@ -49,7 +49,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * The record of DSE 6 peers: maintained from the messaging versions the node records (the pre-4.0 dialect, DSE's
  * own gossip values), loaded from the previous run at startup, persisted for the startup checks,
- * and untouched with {@code internode_compatibility_mode: NONE}.
+ * and untouched outside the DSE 6 compatibility mode.
  */
 public class DsePeersRecordTest
 {
@@ -259,7 +259,8 @@ public class DsePeersRecordTest
                                                .map(ILoggingEvent::getFormattedMessage)
                                                .collect(Collectors.toList());
             assertThat(errors).containsExactly("Unable to persist the record of DSE 6 peers to " + notADirectory.resolve(DsePeersRecord.FILE_NAME) +
-                                               "; a later start with internode_compatibility_mode: NONE will not know about them");
+                                               "; a later start without storage_compatibility_mode DSE_6_8 or " +
+                                               "DSE_6_9 will not know about them");
         }
         finally
         {
