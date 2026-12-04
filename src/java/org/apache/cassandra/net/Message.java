@@ -1076,10 +1076,32 @@ public class Message<T>
             long creationTimeNanos = calculateCreationTimeNanos(in.readInt(), timeSnapshot, currentTimeNanos);
             // skip from field
             inetAddressAndPortSerializer.deserialize(in, version);
-            Verb verb = Verb.fromId(in.readInt());
+            Verb verb = pre40VerbFromId(in.readInt());
             Map<ParamType, Object> params = deserializeParamsPre40(in, version);
             int flags = removeFlagsFromLegacyParams(params);
             return new Header(id, verb, peer, creationTimeNanos, expiresAtNanosPre40(verb, id, peer, creationTimeNanos), flags, params);
+        }
+
+        /**
+         * The verb of a message from a pre-4.0 peer: one the dialect carries ({@link Verb#existsInPre40Dialect()}). Any
+         * other id fails the message as invalid, as an id unknown to this software does, and the connection is closed:
+         * an id that this software gives to a request of its own (a multi-range read, a ping, Paxos v2) is not taken
+         * for that request.
+         */
+        private static Verb pre40VerbFromId(int id)
+        {
+            Verb verb;
+            try
+            {
+                verb = Verb.fromId(id);
+            }
+            catch (IllegalArgumentException e)
+            {
+                verb = null;
+            }
+            if (verb == null || !verb.existsInPre40Dialect())
+                throw new InvalidPre40MessageException("verb id " + id + ", not a verb of the pre-4.0 dialect");
+            return verb;
         }
 
         private static final int PRE_40_MESSAGE_PREFIX_SIZE = 12; // protocol magic + id + createdAt
@@ -1118,10 +1140,12 @@ public class Message<T>
             index += 4;
 
             // skip 'from' field and use the provided one instead
-            inetAddressAndPortSerializer.extract(buf, index);
-            index += 1 + buf.get(index);
+            int fromLength = buf.get(index) & 0xFF;
+            if (fromLength != 4 && fromLength != 16)
+                throw new InvalidPre40MessageException("address length " + fromLength + ", neither 4 nor 16");
+            index += 1 + fromLength;
 
-            Verb verb = Verb.fromId(buf.getInt(index));
+            Verb verb = pre40VerbFromId(buf.getInt(index));
             index += 4;
 
             Map<ParamType, Object> params = extractParamsPre40(buf, index, version);
