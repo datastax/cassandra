@@ -102,6 +102,12 @@ public final class DseUpgradeGuards
     public static final String SCHEMA_FROZEN = "schema changes are frozen during the DSE 6 upgrade; run them after " +
                                                "the switch to storage_compatibility_mode UPGRADING";
 
+    /** The reason of the refusal of {@code CREATE MATERIALIZED VIEW} in a DSE storage compatibility mode. */
+    public static final String MATERIALIZED_VIEWS_NOT_SUPPORTED = "materialized views are not supported while the " +
+                                                                  "upgrade from DSE is in progress; create the view " +
+                                                                  "after the switch to storage_compatibility_mode " +
+                                                                  "UPGRADING";
+
     /** The error text of a repair message to or from a peer speaking the pre-4.0 dialect. */
     public static final String REPAIR_WITH_DSE_PEER = "repair is refused during the DSE 6 upgrade: repair messages cannot be exchanged " +
                                                       "with a peer speaking the pre-4.0 dialect (DSE 6); run repair " +
@@ -532,6 +538,22 @@ public final class DseUpgradeGuards
         DseCompatRefusals.refused(SCHEMA_CHANGE);
         throw new InvalidRequestException(SCHEMA_FROZEN + " (or start the node with -D" +
                                           CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_ALLOW_DDL.getKey() + "=true)");
+    }
+
+    /**
+     * Refuses a schema change that creates a materialized view, counted under {@link #SCHEMA_CHANGE}: called by
+     * {@code CreateViewStatement} in a DSE storage compatibility mode, frozen schema or not, once it has found that the
+     * view does not exist and before the guardrails of the view are applied. The upgrade from DSE does not support
+     * materialized views, and a node whose schema holds one refuses to start in the mode.
+     *
+     * @throws InvalidRequestException always
+     */
+    public static void refuseMaterializedView() throws InvalidRequestException
+    {
+        DseCompatRefusals.refused(SCHEMA_CHANGE);
+        throw new InvalidRequestException("storage_compatibility_mode " +
+                                          DatabaseDescriptor.getStorageCompatibilityMode() +
+                                          " refused: CREATE MATERIALIZED VIEW: " + MATERIALIZED_VIEWS_NOT_SUPPORTED);
     }
 
     /**

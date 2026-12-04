@@ -32,6 +32,7 @@ import org.apache.cassandra.net.DseCompatRefusals;
 import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.service.DseUpgradeGuards;
 import org.apache.cassandra.triggers.TriggersTest;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_ALLOW_DDL;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -40,7 +41,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 /**
  * The schema freeze of the DSE 6 upgrade: every kind of schema statement that would change the schema is refused in
  * {@code DSE_6} mode, through the client path and the internal one alike, unless
- * {@code cassandra.storage_compatibility_mode.allow_ddl} is set; one that changes nothing runs.
+ * {@code cassandra.storage_compatibility_mode.allow_ddl} is set; one that changes nothing runs. A materialized view is
+ * not created in the mode, property or not.
  */
 public class Dse6SchemaFreezeTest extends CQLTester
 {
@@ -69,9 +71,6 @@ public class Dse6SchemaFreezeTest extends CQLTester
     @Test
     public void everySchemaStatementIsRefusedInDse6Mode() throws Throwable
     {
-        // objects to drop or alter: a view on a table of its own, so that the main table can be dropped
-        createTable("CREATE TABLE %s (k int PRIMARY KEY, v int)");
-        String view = createView("CREATE MATERIALIZED VIEW %s AS SELECT k, v FROM %s WHERE k IS NOT NULL AND v IS NOT NULL PRIMARY KEY (v, k)");
         String table = createTable("CREATE TABLE %s (k int PRIMARY KEY, v int, x int)");
         execute("INSERT INTO %s (k, v) VALUES (1, 1)");
         String index = createIndex("CREATE INDEX ON %s (x)");
@@ -90,7 +89,6 @@ public class Dse6SchemaFreezeTest extends CQLTester
             "CREATE INDEX dse6_frozen_idx ON %s (v)",
             "CREATE CUSTOM INDEX dse6_frozen_sai ON %s (v) USING 'StorageAttachedIndex'",
             "CREATE TYPE " + KEYSPACE + ".dse6_frozen_type (a int)",
-            "CREATE MATERIALIZED VIEW " + KEYSPACE + ".dse6_frozen_view AS SELECT k, v FROM %s WHERE k IS NOT NULL AND v IS NOT NULL PRIMARY KEY (v, k)",
             "CREATE FUNCTION " + KEYSPACE + ".dse6_frozen_fn (a int) RETURNS NULL ON NULL INPUT RETURNS int LANGUAGE java AS 'return a;'",
             "CREATE TRIGGER dse6_frozen_trigger ON %s USING '" + TriggersTest.TestTrigger.class.getName() + '\'',
             "DROP INDEX " + KEYSPACE + '.' + index,
@@ -99,8 +97,6 @@ public class Dse6SchemaFreezeTest extends CQLTester
             "CREATE AGGREGATE " + KEYSPACE + ".dse6_frozen_agg (int) SFUNC " + function.substring(function.indexOf('.') + 1) + " STYPE int",
             "DROP FUNCTION " + function,
             "DROP TRIGGER dse6_existing_trigger ON %s",
-            "ALTER MATERIALIZED VIEW " + KEYSPACE + '.' + view + " WITH comment = 'frozen'",
-            "DROP MATERIALIZED VIEW " + KEYSPACE + '.' + view,
         };
         for (String statement : statements)
         {
@@ -223,11 +219,68 @@ public class Dse6SchemaFreezeTest extends CQLTester
     }
 
     @Test
+    public void createMaterializedViewIsRefusedEvenWithThePropertyThatLiftsTheFreeze() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, v int)");
+        String refusal = "storage_compatibility_mode DSE_6_8 refused: CREATE MATERIALIZED VIEW: materialized views " +
+                         "are not supported while the upgrade from DSE is in progress; create the view after the " +
+                         "switch to storage_compatibility_mode UPGRADING";
+        StorageCompatibilityMode storageModeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
+        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        try
+        {
+            String create = "CREATE MATERIALIZED VIEW " + KEYSPACE + ".dse6_view AS SELECT k, v FROM " + KEYSPACE +
+                            '.' + currentTable() + " WHERE k IS NOT NULL AND v IS NOT NULL PRIMARY KEY (v, k)";
+            // the refusal of the view, not the one of the freeze, which the property would lift
+            assertThatThrownBy(() -> executeNet(create)).isInstanceOf(InvalidQueryException.class).hasMessage(refusal);
+            try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true))
+            {
+                assertThatThrownBy(() -> executeNet(create)).isInstanceOf(InvalidQueryException.class)
+                                                           .hasMessage(refusal);
+                assertThatThrownBy(() -> execute(create.replace("VIEW ", "VIEW IF NOT EXISTS ")))
+                .isInstanceOf(InvalidRequestException.class)
+                .hasMessage(refusal);
+                // other schema changes run
+                execute("ALTER TABLE %s ADD w int");
+            }
+            assertThat(DseCompatRefusals.count(DseUpgradeGuards.SCHEMA_CHANGE)).isEqualTo(3);
+            assertThat(Schema.instance.getKeyspaceMetadata(KEYSPACE).views.getNullable("dse6_view")).isNull();
+        }
+        finally
+        {
+            DatabaseDescriptor.setStorageCompatibilityMode(storageModeBefore);
+        }
+    }
+
+    @Test
+    public void createMaterializedViewIfNotExistsOfAnExistingViewRuns() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, v int)");
+        String view = createView("CREATE MATERIALIZED VIEW %s AS SELECT k, v FROM %s " +
+                                 "WHERE k IS NOT NULL AND v IS NOT NULL PRIMARY KEY (v, k)");
+        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        String create = "CREATE MATERIALIZED VIEW IF NOT EXISTS " + KEYSPACE + '.' + view + " AS SELECT k, v FROM " +
+                        KEYSPACE + '.' + currentTable() + " WHERE k IS NOT NULL AND v IS NOT NULL PRIMARY KEY (v, k)";
+        // what an application issues at its start: no change, so no refusal, with the freeze or without it
+        executeNet(create);
+        try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true))
+        {
+            executeNet(create);
+        }
+        assertThat(DseCompatRefusals.count(DseUpgradeGuards.SCHEMA_CHANGE)).isZero();
+        assertThat(Schema.instance.getKeyspaceMetadata(KEYSPACE).views.getNullable(view)).isNotNull();
+    }
+
+    @Test
     public void noneModeIsUnchanged() throws Throwable
     {
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
         createTable("CREATE TABLE %s (k int PRIMARY KEY, v int)");
+        String view = createView("CREATE MATERIALIZED VIEW %s AS SELECT k, v FROM %s " +
+                                 "WHERE k IS NOT NULL AND v IS NOT NULL PRIMARY KEY (v, k)");
         execute("ALTER TABLE %s ADD w int");
+        execute("DROP MATERIALIZED VIEW " + KEYSPACE + '.' + view);
         execute("DROP TABLE %s");
         assertThat(DseCompatRefusals.total()).isZero();
     }
