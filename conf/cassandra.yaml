@@ -2371,9 +2371,9 @@ storage_compatibility_mode: HCD_1
 # the mode: they write the same sstables and SAI indexes, without the paxos check. A compression
 # selector or another trie version in their JVM options is refused by sstableupgrade, sstablescrub
 # and sstablesplit before they touch anything, and by any other writer when it writes; the tools
-# that only read sstables run with them. CQLSSTableWriter, which does not read
-# this file, inherits the mode through -Dcassandra.client.storage_compatibility_mode=DSE_6_8 (or
-# DSE_6_9); sstableloader writes no sstables: give it only sstables written in the mode. Nothing
+# that only read sstables run with them. CQLSSTableWriter, which does not read this file, inherits
+# the mode through -Dcassandra.client.storage_compatibility_mode=DSE_6_8 (or DSE_6_9);
+# sstableloader writes no sstables: give it only sstables written in the mode. Nothing
 # checks the value against the DSE release: with DSE_6_9 a node that ran DSE 6.8 writes SAI indexes
 # in version ca, which DSE 6.8 does not read, to be rebuilt after a rollback (with DSE_6_8 a node
 # that ran DSE 6.9 writes version aa, which DSE 6.9 reads). The mode ignores
