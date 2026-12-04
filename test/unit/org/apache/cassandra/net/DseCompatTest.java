@@ -74,6 +74,7 @@ public class DseCompatTest
     {
         assertBelowDse(MessagingService.current_version);
         assertBelowDse(MessagingService.minimum_version);
+        assertBelowDse(MessagingService.maximum_version);
         for (MessagingService.Version version : MessagingService.Version.values())
             assertBelowDse(version.value);
     }

@@ -1231,7 +1231,8 @@ public class OutboundConnection
                                     settings.framing,
                                     encryptionConnectionSummary(channel));
                         // DSE 6 compatibility mode: a version raised after the check above and before the state was
-                        // published found the connection still connecting, so its interrupt did nothing
+                        // published found the connection still connecting, so its interrupt did nothing; the
+                        // reconnection is a new Initiate, at once, which only a further raise in this window repeats
                         if (DseCompat.enabled()
                             && DseDialectVersions.supersededDialect(settings.to, success.messagingVersion,
                                                                     MessagingService.instance().versions))
