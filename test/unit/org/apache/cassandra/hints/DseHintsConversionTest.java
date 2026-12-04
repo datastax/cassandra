@@ -21,6 +21,7 @@ import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
 import java.nio.file.DirectoryIteratorException;
 import java.nio.file.FileAlreadyExistsException;
+import java.nio.file.FileSystemException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -327,22 +328,78 @@ public class DseHintsConversionTest extends CQLTester
         assertThat(warnings()).singleElement().asString().contains("unable to convert the hints file").contains("unrecoverable");
     }
 
+    /**
+     * An unrecoverable state carried by a disk error, as its suppressed exception or its cause, is still inspected;
+     * with {@code disk_failure_policy: best_effort} only it can kill.
+     */
     @Test
     public void anUnrecoverableErrorAlongsideADiskErrorIsStillInspected() throws Throwable
     {
+        assertUnrecoverableErrorInADiskErrorInspected(dseFile -> {
+            FSReadError diskError = new FSReadError(new IOException("disk read error"), dseFile.toString());
+            diskError.addSuppressed(new UnrecoverableIllegalStateException("unrecoverable"));
+            return diskError;
+        });
+    }
+
+    @Test
+    public void anUnrecoverableErrorCausingADiskErrorIsStillInspected() throws Throwable
+    {
+        assertUnrecoverableErrorInADiskErrorInspected(
+            dseFile -> new FSReadError(new UnrecoverableIllegalStateException("unrecoverable"), dseFile.toString()));
+    }
+
+    private void assertUnrecoverableErrorInADiskErrorInspected(Function<Path, FSError> failure) throws Throwable
+    {
         Path dseFile = install(DseVersion.DSE_6_8_65);
-        FSReadError diskError = new FSReadError(new IOException("disk read error"), dseFile.toString());
-        diskError.addSuppressed(new UnrecoverableIllegalStateException("unrecoverable"));
+        List<String> before = list();
+        FSError diskError = failure.apply(dseFile);
 
         List<Throwable> handled = new ArrayList<>();
-        KillerForTests killer = withDiskFailurePolicyDie(handled, () -> {
+        KillerForTests killer = withDiskFailurePolicy(Config.DiskFailurePolicy.best_effort, handled, () -> {
             assertThat(converter(id -> { throw diskError; }).convert(dseFile, now(DseVersion.DSE_6_8_65))).isNull();
         });
 
         assertThat(handled).isEmpty();
         assertThat(killer.wasKilled()).isTrue();
-        assertThat(dseFile).exists();
-        assertThat(warnings()).singleElement().asString().contains("disk read error").contains("unrecoverable");
+        assertThat(list()).containsExactlyInAnyOrderElementsOf(before);
+        assertThat(warnings()).singleElement().asString().contains("unable to convert the hints file")
+                              .contains("unrecoverable");
+    }
+
+    /**
+     * An exhaustion of file handles carried by a disk error is fatal to the stability inspector; the same disk error
+     * with an ordinary message is spared.
+     */
+    @Test
+    public void fileHandleExhaustionInsideADiskErrorIsInspected() throws Throwable
+    {
+        Path dseFile = install(DseVersion.DSE_6_8_65);
+        List<String> before = list();
+        Predicate<UUID> failing = id -> {
+            throw new FSWriteError(new FileSystemException(dseFile.toString(), null, "Too many open files"),
+                                   dseFile.toString());
+        };
+        List<Throwable> handled = new ArrayList<>();
+
+        KillerForTests killer = withDiskFailurePolicy(Config.DiskFailurePolicy.best_effort, handled, () -> {
+            assertThat(converter(failing).convert(dseFile, now(DseVersion.DSE_6_8_65))).isNull();
+        });
+
+        assertThat(killer.wasKilled()).isTrue();
+        assertThat(handled).isEmpty();
+        assertThat(list()).containsExactlyInAnyOrderElementsOf(before);
+        assertThat(warnings()).singleElement().asString().contains("Too many open files");
+
+        Predicate<UUID> ordinary = id -> {
+            throw new FSWriteError(new FileSystemException(dseFile.toString(), null, "Input/output error"),
+                                   dseFile.toString());
+        };
+        KillerForTests control = withDiskFailurePolicy(Config.DiskFailurePolicy.best_effort, handled, () -> {
+            assertThat(converter(ordinary).convert(dseFile, now(DseVersion.DSE_6_8_65))).isNull();
+        });
+        assertThat(control.wasKilled()).isFalse();
+        assertThat(handled).isEmpty();
     }
 
     /** A disk error hidden as the cause of another failure is spared too. */
@@ -607,6 +664,14 @@ public class DseHintsConversionTest extends CQLTester
      */
     private static KillerForTests withDiskFailurePolicyDie(List<Throwable> handled, ThrowingRunnable body) throws Throwable
     {
+        return withDiskFailurePolicy(Config.DiskFailurePolicy.die, handled, body);
+    }
+
+    /** As {@link #withDiskFailurePolicyDie}, with the given policy. */
+    private static KillerForTests withDiskFailurePolicy(Config.DiskFailurePolicy policy,
+                                                        List<Throwable> handled,
+                                                        ThrowingRunnable body) throws Throwable
+    {
         Config.DiskFailurePolicy previousPolicy = DatabaseDescriptor.getDiskFailurePolicy();
         KillerForTests killer = new KillerForTests();
         JVMKiller previousKiller = JVMStabilityInspector.replaceKiller(killer);
@@ -624,7 +689,7 @@ public class DseHintsConversionTest extends CQLTester
         });
         try
         {
-            DatabaseDescriptor.setDiskFailurePolicy(Config.DiskFailurePolicy.die);
+            DatabaseDescriptor.setDiskFailurePolicy(policy);
             body.run();
             return killer;
         }
@@ -665,8 +730,60 @@ public class DseHintsConversionTest extends CQLTester
                                           dseFile.getFileName() +
                                           " written by DataStax Enterprise 6 for host " + offered.get(0).hostId)
                               .contains("no space left")
-                              .endsWith("If " + offered.get(0).fileName() +
-                                        " is still on disk, it is loaded at the next start.");
+                              .endsWith(offered.get(0).fileName() + " keeps its hints: it is dispatched, after the " +
+                                        "next start of this node at the latest.");
+    }
+
+    /**
+     * The DSE file disappears while it is converted (here once the new file is opened): Files.deleteIfExists at the
+     * commit point finds it gone, which counts as deleted; the new file holds its hints and is handed over.
+     */
+    @Test
+    public void aDseFileGoneAtTheCommitPointKeepsTheNewFile() throws Throwable
+    {
+        createFixtureSchema(DseVersion.DSE_6_9_26);
+        Path dseFile = install(DseVersion.DSE_6_9_26);
+        DseHintsConverter converter = new DseHintsConverter(directory, ImmutableMap.of(), id -> true, handedOver::add,
+                                                            (dir, descriptor) -> {
+            Files.delete(dseFile);
+            return HintsWriter.create(dir, descriptor);
+        }, Files::deleteIfExists);
+        Expected expected = expected(DseVersion.DSE_6_9_26,
+                                     TableId.fromUUID(DseFixtures.fixtureTableId(DseVersion.DSE_6_9_26)));
+
+        DseHintsConverter.Counts counts = converter.convert(dseFile, now(DseVersion.DSE_6_9_26));
+
+        assertThat(counts).isNotNull();
+        assertThat(counts.converted).isEqualTo(expected.converted).isPositive();
+        assertThat(dseFile).doesNotExist();
+        assertThat(handedOver).hasSize(1);
+        assertThat(list()).containsExactlyInAnyOrderElementsOf(expectedNewFiles());
+        assertThat(DseFixtures.hintsRecords(handedOver.get(0).file(directory).toPath())).hasSize(expected.converted);
+        assertThat(warnings()).isEmpty();
+        assertThat(messages(Level.INFO)).singleElement().asString()
+                                        .contains("converted the hints file " + dseFile.getFileName())
+                                        .endsWith("deleted it and its companion files");
+    }
+
+    /**
+     * The DSE file is missing when its conversion starts (deleted since it was listed): a failure like any other,
+     * logged, with no new file left behind.
+     */
+    @Test
+    public void aDseFileMissingBeforeItsConversionIsLogged() throws Throwable
+    {
+        Path dseFile = install(DseVersion.DSE_6_9_26);
+        Files.delete(dseFile);
+        List<String> before = list();
+
+        assertThat(converter(id -> true).convert(dseFile, now(DseVersion.DSE_6_9_26))).isNull();
+
+        assertThat(list()).containsExactlyInAnyOrderElementsOf(before);
+        assertThat(handedOver).isEmpty();
+        assertThat(messages(Level.INFO)).isEmpty();
+        assertThat(warnings()).singleElement().asString()
+                              .contains("unable to convert the hints file " + dseFile.getFileName())
+                              .contains("NoSuchFileException");
     }
 
     @Test
@@ -980,6 +1097,36 @@ public class DseHintsConversionTest extends CQLTester
 
         assertThat(summary.hints.unknownHost).isEqualTo(records);
         assertThat(summary.hints.converted).isZero();
+        assertThat(dseFile).doesNotExist();
+        assertThat(catalog.getNullable(hostId)).isNull();
+    }
+
+    /** A peer of {@code system.peers} marked removed is not in the ring: the default ring check drops its hints. */
+    @Test
+    public void dse6ModeDropsTheHintsForARemovedPeer() throws Throwable
+    {
+        createFixtureSchema(DseVersion.DSE_6_8_65);
+        UUID hostId = UUID.randomUUID();
+        InetAddressAndPort peer = InetAddressAndPort.getByName("127.0.0.87");
+        long timestamp = currentTimeMillis();
+        Path dseFile = DseFixtures.writeDseHintsFile(DseVersion.DSE_6_8_65, directory.toPath(), hostId, timestamp,
+                                                     timestamp);
+        int records = DseFixtures.hintsRecords(DseVersion.DSE_6_8_65).size();
+        HintsCatalog catalog = HintsCatalog.load(directory, ImmutableMap.of());
+        Nodes.peers().update(peer, info -> info.setHostId(hostId), true);
+        Nodes.peers().remove(peer, true, false);
+        try
+        {
+            assertThat(Nodes.peers().get(peer)).isNotNull().satisfies(info -> assertThat(info.isExisting()).isFalse());
+            DseHintsConverter.Summary summary = withMode(InternodeCompatibilityMode.DSE_6,
+                                                         () -> DseHintsConverter.convertIfDse6(catalog));
+            assertThat(summary.hints.unknownHost).isEqualTo(records);
+            assertThat(summary.hints.converted).isZero();
+        }
+        finally
+        {
+            Nodes.peers().remove(peer, true, true);
+        }
         assertThat(dseFile).doesNotExist();
         assertThat(catalog.getNullable(hostId)).isNull();
     }
@@ -1461,8 +1608,8 @@ public class DseHintsConversionTest extends CQLTester
     }
 
     /**
-     * Flips a byte of the last hint: for a known host the hints before it are written, then the new file is deleted;
-     * the DSE files are kept.
+     * Flips a byte of the last hint: the file fails the checksum of that hint whether its host is in the ring (its
+     * hints decoded and written) or not (its records only checksummed); no new file is left, the DSE files are kept.
      */
     private void assertCorruptLastHintKeepsTheFiles(DseVersion version, boolean knownHost) throws Throwable
     {
