@@ -37,6 +37,9 @@ import java.util.stream.Stream;
 import java.util.zip.CRC32;
 import java.util.zip.GZIPInputStream;
 
+import org.apache.cassandra.db.Mutation;
+import org.apache.cassandra.io.util.DataOutputBuffer;
+import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.service.paxos.Ballot;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.Hex;
@@ -60,6 +63,9 @@ import static org.junit.Assert.assertTrue;
 public final class DseFixtures
 {
     public static final Path ROOT = Paths.get("test", "data", "dse-compat");
+
+    /** The size of DSE's hints file header without its parameters: version, timestamp, host id, parameters length, two CRC32s. */
+    private static final int HINTS_HEADER_SIZE = 4 + 8 + 16 + 4 + 4 + 4;
 
     /** The two DSE versions the fixtures were produced with. */
     public enum DseVersion
@@ -538,8 +544,62 @@ public final class DseFixtures
     public static Path writeDseHintsFile(DseVersion version, Path directory, UUID hostId, long timestamp, long creationTime,
                                          int descriptorVersion, String parametersJson) throws IOException
     {
+        List<byte[]> hints = new ArrayList<>();
+        for (byte[] record : hintsRecords(version))
+        {
+            byte[] hint = record.clone();
+            ByteBuffer.wrap(hint).putLong(0, creationTime);
+            hints.add(hint);
+        }
+        return writeHintsFile(directory, hostId + "-" + timestamp + "-v1.hints", hostId, timestamp, descriptorVersion,
+                              parametersJson, hints);
+    }
+
+    /**
+     * Writes a hints file as DataStax Enterprise 5.1.51 writes one, by its source:
+     * {@code <host id>-<timestamp>-1.hints} in the directory, the Cassandra 3.0 layout of version 1 (the header as in
+     * {@link #writeDseHintsFile}, with the version 1 and the parameters {@code {}}, then the hints framed the same
+     * way), holding the given hints (see {@link #dseHint}), with its two companion files:
+     * {@code <host id>-<timestamp>-1.crc32}, the CRC32 of the hints file in hexadecimal, and
+     * {@code <host id>-<timestamp>-1-Statistics.hints}, the number of hints as a long. DSE 5.1 serializes the
+     * mutations at messaging version 11, which lays them out as this software does at version 12 ({@link #mutation40}).
+     */
+    public static Path writeDse51HintsFile(Path directory, UUID hostId, long timestamp, List<byte[]> hints)
+    throws IOException
+    {
+        String base = hostId + "-" + timestamp + "-1";
+        Path file = writeHintsFile(directory, base + ".hints", hostId, timestamp, 1, "{}", hints);
+        CRC32 crc = new CRC32();
+        crc.update(Files.readAllBytes(file));
+        Files.write(directory.resolve(base + ".crc32"),
+                    Integer.toHexString((int) crc.getValue()).getBytes(StandardCharsets.UTF_8));
+        Files.write(directory.resolve(base + "-Statistics.hints"),
+                    ByteBuffer.allocate(Long.BYTES).putLong(hints.size()).array());
+        return file;
+    }
+
+    /** {@code mutation} serialized at messaging version 12, the layout of versions 10 to 12. */
+    public static ByteBuffer mutation40(Mutation mutation) throws IOException
+    {
+        try (DataOutputBuffer out = new DataOutputBuffer())
+        {
+            Mutation.serializer.serialize(mutation, out, MessagingService.VERSION_40);
+            return out.asNewBuffer();
+        }
+    }
+
+    /**
+     * A hints file named {@code name} in the directory: the header of Cassandra 3.0's layout with the given version and
+     * parameters, then the hints framed as in {@link #writeDseHintsFile(DseVersion, Path, UUID, long, long)}.
+     */
+    private static Path writeHintsFile(Path directory, String name, UUID hostId, long timestamp, int descriptorVersion,
+                                       String parametersJson, List<byte[]> hints) throws IOException
+    {
         byte[] parameters = parametersJson.getBytes(StandardCharsets.UTF_8);
-        ByteBuffer out = ByteBuffer.allocate(Math.toIntExact(Files.size(hintsFile(version))) + parameters.length);
+        int size = HINTS_HEADER_SIZE + parameters.length;
+        for (byte[] hint : hints)
+            size += 3 * Integer.BYTES + hint.length;
+        ByteBuffer out = ByteBuffer.allocate(size);
         CRC32 crc = new CRC32();
         out.putInt(descriptorVersion);
         updateChecksumInt(crc, descriptorVersion);
@@ -556,10 +616,8 @@ public final class DseFixtures
         crc.update(parameters);
         out.putInt((int) crc.getValue());
 
-        for (byte[] record : hintsRecords(version))
+        for (byte[] hint : hints)
         {
-            byte[] hint = record.clone();
-            ByteBuffer.wrap(hint).putLong(0, creationTime);
             crc.reset();
             updateChecksumInt(crc, hint.length);
             out.putInt(hint.length);
@@ -568,9 +626,22 @@ public final class DseFixtures
             crc.update(hint);
             out.putInt((int) crc.getValue());
         }
-        Path file = Files.createDirectories(directory).resolve(hostId + "-" + timestamp + "-v1.hints");
+        Path file = Files.createDirectories(directory).resolve(name);
         Files.write(file, Arrays.copyOf(out.array(), out.position()));
         return file;
+    }
+
+    /**
+     * A hint as DSE serializes it in its hints files: its creation time (8 bytes), its gc grace seconds (unsigned vint),
+     * then its mutation ({@link #mutation40} for DSE 5.1, or {@link #hintMutation} of a fixture hint).
+     */
+    public static byte[] dseHint(long creationTime, int gcgs, ByteBuffer mutation)
+    {
+        ByteBuffer hint = ByteBuffer.allocate(Long.BYTES + VIntCoding.computeUnsignedVIntSize(gcgs) + mutation.remaining());
+        hint.putLong(creationTime);
+        VIntCoding.writeUnsignedVInt32(gcgs, hint);
+        hint.put(mutation.duplicate());
+        return hint.array();
     }
 
     // the checksum helpers are deliberately independent of FBUtilities and HintsDescriptor: DseFixturesTest checks the
@@ -659,11 +730,17 @@ public final class DseFixtures
      */
     public static List<String> fixtureSchema(DseVersion version)
     {
+        return fixtureSchema(fixtureTableId(version));
+    }
+
+    /** The CQL creating {@code test_ks_fixture.t} as in {@link #fixtureSchema(DseVersion)}, with the id given. */
+    static List<String> fixtureSchema(UUID tableId)
+    {
         return Arrays.asList("CREATE KEYSPACE " + FIXTURE_KEYSPACE + " WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 1}",
                              "CREATE TYPE " + FIXTURE_KEYSPACE + ".addr (street text, zip int)",
                              "CREATE TABLE " + FIXTURE_KEYSPACE + ".t (id int, ck text, fu frozen<addr>, l list<int>, m map<text, int>, " +
                              "n bigint, s int static, tp frozen<tuple<int, text>>, u addr, v text, PRIMARY KEY (id, ck)) WITH ID = " +
-                             fixtureTableId(version));
+                             tableId);
     }
 
     /** One application state of a DSE node as {@code nodetool gossipinfo} prints it: {@code NAME:version:value}. */
