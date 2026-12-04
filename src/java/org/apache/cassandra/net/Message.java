@@ -1066,7 +1066,7 @@ public class Message<T>
             out.writeInt((int) approxTime.translate().toMillisSinceEpoch(header.createdAtNanos));
             inetAddressAndPortSerializer.serialize(header.from, out, version);
             out.writeInt(header.verb.toPre40Verb().id);
-            serializeParams(addFlagsToLegacyParams(header.params, header.flags), out, version);
+            serializeParamsPre40(addFlagsToLegacyParams(header.params, header.flags), out, version);
         }
 
         private Header deserializeHeaderPre40(DataInputPlus in, InetAddressAndPort peer, int version) throws IOException
@@ -1079,7 +1079,7 @@ public class Message<T>
             // skip from field
             inetAddressAndPortSerializer.deserialize(in, version);
             Verb verb = Verb.fromId(in.readInt());
-            Map<ParamType, Object> params = deserializeParams(in, version);
+            Map<ParamType, Object> params = deserializeParamsPre40(in, version);
             int flags = removeFlagsFromLegacyParams(params);
             return new Header(id, verb, peer, creationTimeNanos, expiresAtNanosPre40(verb, id, peer, creationTimeNanos), flags, params);
         }
@@ -1100,7 +1100,7 @@ public class Message<T>
             size += PRE_40_MESSAGE_PREFIX_SIZE;
             size += inetAddressAndPortSerializer.serializedSize(header.from, version);
             size += sizeof(header.verb.toPre40Verb().id); // refuses a verb the dialect cannot carry, as serialization does
-            size += serializedParamsSize(addFlagsToLegacyParams(header.params, header.flags), version);
+            size += serializedParamsSizePre40(addFlagsToLegacyParams(header.params, header.flags), version);
             return Ints.checkedCast(size);
         }
 
@@ -1126,7 +1126,7 @@ public class Message<T>
             Verb verb = Verb.fromId(buf.getInt(index));
             index += 4;
 
-            Map<ParamType, Object> params = extractParams(buf, index, version);
+            Map<ParamType, Object> params = extractParamsPre40(buf, index, version);
             int flags = removeFlagsFromLegacyParams(params);
 
             long createdAtNanos = calculateCreationTimeNanos(createdAtMillis, timeSnapshot, currentTimeNanos);
@@ -1370,16 +1370,18 @@ public class Message<T>
 
         private Map<ParamType, Object> addFlagsToLegacyParams(Map<ParamType, Object> params, int flags)
         {
-            if (flags == 0)
+            boolean failureCallback = MessageFlag.CALL_BACK_ON_FAILURE.isIn(flags);
+            boolean trackRepaired = MessageFlag.TRACK_REPAIRED_DATA.isIn(flags);
+            if (!failureCallback && !trackRepaired)
                 return params;
 
             Map<ParamType, Object> extended = new EnumMap<>(ParamType.class);
             extended.putAll(params);
 
-            if (MessageFlag.CALL_BACK_ON_FAILURE.isIn(flags))
+            if (failureCallback)
                 extended.put(ParamType.FAILURE_CALLBACK, LegacyFlag.instance);
 
-            if (MessageFlag.TRACK_REPAIRED_DATA.isIn(flags))
+            if (trackRepaired)
                 extended.put(ParamType.TRACK_REPAIRED_DATA, LegacyFlag.instance);
 
             return extended;
@@ -1410,33 +1412,18 @@ public class Message<T>
 
         private void serializeParams(Map<ParamType, Object> params, DataOutputPlus out, int version) throws IOException
         {
-            if (version >= VERSION_40)
-                out.writeUnsignedVInt32(params.size());
-            else
-                out.writeInt(countParamsPre40(params));
+            out.writeUnsignedVInt32(params.size());
 
             for (Map.Entry<ParamType, Object> kv : params.entrySet())
             {
                 ParamType type = kv.getKey();
-                if (version >= VERSION_40)
-                {
-                    out.writeUnsignedVInt32(type.id);
-                }
-                else
-                {
-                    if (type.legacyAlias == null)
-                        continue;
-                    out.writeUTF(type.legacyAlias);
-                }
+                out.writeUnsignedVInt32(type.id);
 
                 IVersionedSerializer serializer = type.serializer;
                 Object value = kv.getValue();
 
                 int length = Ints.checkedCast(serializer.serializedSize(value, version));
-                if (version >= VERSION_40)
-                    out.writeUnsignedVInt32(length);
-                else
-                    out.writeInt(length);
+                out.writeUnsignedVInt32(length);
 
                 serializer.serialize(value, out, version);
             }
@@ -1444,7 +1431,7 @@ public class Message<T>
 
         private Map<ParamType, Object> deserializeParams(DataInputPlus in, int version) throws IOException
         {
-            int count = version >= VERSION_40 ? in.readUnsignedVInt32() : in.readInt();
+            int count = in.readUnsignedVInt32();
 
             if (count == 0)
                 return NO_PARAMS;
@@ -1453,24 +1440,13 @@ public class Message<T>
 
             for (int i = 0; i < count; i++)
             {
-                String alias = version >= VERSION_40 ? null : in.readUTF();
-                ParamType type = version >= VERSION_40
-                               ? ParamType.lookUpById(in.readUnsignedVInt32())
-                               : ParamType.lookUpByAlias(alias);
+                ParamType type = ParamType.lookUpById(in.readUnsignedVInt32());
 
-                int length = version >= VERSION_40 ? in.readUnsignedVInt32() : in.readInt();
-                if (version < VERSION_40 && length < 0)
-                    throw new IOException(String.format("The pre-4.0 param %s has a negative declared length of %d bytes", abbreviatedPre40Alias(alias), length));
+                int length = in.readUnsignedVInt32();
 
                 if (null != type)
                 {
-                    // the pre-4.0 FWD_FRM value is a raw address whose length is only known from the param length
-                    if (version < VERSION_40 && type == ParamType.RESPOND_TO)
-                        params.put(type, InetAddressAndPort.FwdFrmSerializer.fwdFrmSerializer.pre40DeserializeWithLength(in, version, length));
-                    else if (version < VERSION_40)
-                        params.put(type, deserializeParamPre40(type, in, version, length));
-                    else
-                        params.put(type, type.serializer.deserialize(in, version));
+                    params.put(type, type.serializer.deserialize(in, version));
                 }
                 else
                 {
@@ -1481,19 +1457,88 @@ public class Message<T>
             return params;
         }
 
+        private void serializeParamsPre40(Map<ParamType, Object> params, DataOutputPlus out, int version) throws IOException
+        {
+            out.writeInt(countParamsPre40(params));
+            for (Map.Entry<ParamType, Object> entry : params.entrySet())
+            {
+                ParamType type = entry.getKey();
+                if (type.legacyAlias == null)
+                    continue;
+                Object value = entry.getValue();
+                out.writeUTF(type.legacyAlias);
+                out.writeInt(Ints.checkedCast(type.serializer.serializedSize(value, version)));
+                type.serializer.serialize(value, out, version);
+            }
+        }
+
+        private long serializedParamsSizePre40(Map<ParamType, Object> params, int version)
+        {
+            long size = Integer.BYTES;
+            for (Map.Entry<ParamType, Object> entry : params.entrySet())
+            {
+                ParamType type = entry.getKey();
+                if (type.legacyAlias != null)
+                    size += sizeof(type.legacyAlias) + Integer.BYTES + type.serializer.serializedSize(entry.getValue(), version);
+            }
+            return size;
+        }
+
+        private Map<ParamType, Object> extractParamsPre40(ByteBuffer buf, int readerIndex, int version) throws IOException
+        {
+            if (buf.getInt(readerIndex) == 0)
+                return NO_PARAMS;
+
+            int position = buf.position();
+            buf.position(readerIndex);
+            try (DataInputBuffer in = new DataInputBuffer(buf, false))
+            {
+                return deserializeParamsPre40(in, version);
+            }
+            finally
+            {
+                buf.position(position);
+            }
+        }
+
+        private Map<ParamType, Object> deserializeParamsPre40(DataInputPlus in, int version) throws IOException
+        {
+            int count = in.readInt();
+            if (count == 0)
+                return NO_PARAMS;
+
+            Map<ParamType, Object> params = new EnumMap<>(ParamType.class);
+            for (int i = 0; i < count; i++)
+            {
+                String alias = in.readUTF();
+                ParamType type = ParamType.lookUpByAlias(alias);
+                int length = in.readInt();
+                if (length < 0)
+                    throw new IOException(String.format("The pre-4.0 param %s has a negative declared length of %d bytes", abbreviatedPre40Alias(alias), length));
+
+                if (type == null)
+                    in.skipBytesFully(length);
+                else if (type == ParamType.RESPOND_TO)
+                    params.put(type, InetAddressAndPort.FwdFrmSerializer.fwdFrmSerializer.pre40DeserializeWithLength(in, version, length));
+                else
+                    params.put(type, deserializeParamPre40(type, in, version, length));
+            }
+            return params;
+        }
+
         /**
          * Reads the value of a pre-4.0 param within its declared length: a DSE 6 peer may write a value longer than
          * what its content needs (the {@code FWD_TO} of a DSE 6.9.26 coordinator is a 128-byte value of which the
          * targets use only the first bytes, the rest are zeros), so the bytes the serializer
          * leaves unread are skipped. Cassandra 4.0 and HCD 1.2 read the value with no regard for its length, and so
-         * misread the params after a longer one; this reader does not. A serializer that reads more than the declared
-         * length, or a value cut short by the end of the input, fails the message with an exception naming the param
-         * and the lengths, rather than misframe the params after it; the inbound handler then closes the connection, as
-         * for any message it cannot read.
+         * misread the params after a longer one; this reader does not. The serializer reads at most the declared
+         * length: one that needs more, or a value cut short by the end of the input, fails the message with an
+         * exception naming the param and the lengths, rather than misframe the params after it; the inbound handler
+         * then closes the connection, as for any message it cannot read.
          */
         private static Object deserializeParamPre40(ParamType type, DataInputPlus in, int version, int length) throws IOException
         {
-            TrackedDataInputPlus tracked = new TrackedDataInputPlus(in);
+            TrackedDataInputPlus tracked = new TrackedDataInputPlus(in, length);
             Object value;
             try
             {
@@ -1501,20 +1546,16 @@ public class Message<T>
             }
             catch (EOFException e)
             {
-                // the count holds only the reads that succeeded: from the declared length on, the serializer wanted more;
-                // below it, the failed read may have wanted bytes of the value, or bytes past it
+                // a read past the declared length skips to it first, so the count stops below it only at the end of the input
                 long read = tracked.getBytesRead();
                 throw paramEndOfInput(read >= length
-                                      ? String.format("The serializer of the pre-4.0 param %s needs more than its declared length of %d bytes: it read %d bytes, then reached the end of the input",
-                                                      type.legacyAlias, length, read)
+                                      ? String.format("The serializer of the pre-4.0 param %s needs more than its declared length of %d bytes",
+                                                      type.legacyAlias, length)
                                       : String.format("The input ended while the serializer of the pre-4.0 param %s was reading its value: it had read %d of the %d declared bytes",
                                                       type.legacyAlias, read, length), e);
             }
 
             long read = tracked.getBytesRead();
-            if (read > length)
-                throw new IOException(String.format("The serializer of the pre-4.0 param %s read %d bytes, more than its declared length of %d bytes",
-                                                    type.legacyAlias, read, length));
             if (read < length)
             {
                 try
@@ -1545,7 +1586,7 @@ public class Message<T>
 
         private Map<ParamType, Object> extractParams(ByteBuffer buf, int readerIndex, int version) throws IOException
         {
-            long count = version >= VERSION_40 ? getUnsignedVInt(buf, readerIndex) : buf.getInt(readerIndex);
+            long count = getUnsignedVInt(buf, readerIndex);
 
             if (count == 0)
                 return NO_PARAMS;
@@ -1587,23 +1628,16 @@ public class Message<T>
 
         private long serializedParamsSize(Map<ParamType, Object> params, int version)
         {
-            long size = version >= VERSION_40
-                      ? computeUnsignedVIntSize(params.size())
-                      : sizeof(countParamsPre40(params));
+            long size = computeUnsignedVIntSize(params.size());
 
             for (Map.Entry<ParamType, Object> kv : params.entrySet())
             {
                 ParamType type = kv.getKey();
-                if (version < VERSION_40 && type.legacyAlias == null)
-                    continue;
                 Object value = kv.getValue();
 
                 long valueLength = type.serializer.serializedSize(value, version);
 
-                if (version >= VERSION_40)
-                    size += sizeofUnsignedVInt(type.id) + sizeofUnsignedVInt(valueLength);
-                else
-                    size += sizeof(type.legacyAlias) + 4;
+                size += sizeofUnsignedVInt(type.id) + sizeofUnsignedVInt(valueLength);
 
                 size += valueLength;
             }
