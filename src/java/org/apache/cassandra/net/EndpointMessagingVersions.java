@@ -160,10 +160,16 @@ public class EndpointMessagingVersions
      */
     public int getRaw(InetAddressAndPort endpoint)
     {
-        Integer v = versions.get(endpoint);
+        Integer v = getRawIfKnown(endpoint);
         if (v == null)
             throw new IllegalStateException("getRawVersion() was called without checking knowsVersion() result first");
         return v;
+    }
+
+    /** The raw version for {@code endpoint}, or null when none is known. */
+    Integer getRawIfKnown(InetAddressAndPort endpoint)
+    {
+        return versions.get(endpoint);
     }
 
     public boolean knows(InetAddressAndPort endpoint)
