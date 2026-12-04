@@ -39,6 +39,8 @@ import org.apache.cassandra.db.filter.ColumnFilter;
 import org.apache.cassandra.db.marshal.AbstractType;
 import org.apache.cassandra.db.marshal.CompositeType;
 import org.apache.cassandra.db.marshal.UTF8Type;
+import org.apache.cassandra.db.rows.Cell;
+import org.apache.cassandra.db.rows.CellData;
 import org.apache.cassandra.db.rows.EncodingStats;
 import org.apache.cassandra.db.rows.UnfilteredSerializer;
 import org.apache.cassandra.exceptions.InvalidColumnTypeException;
@@ -141,6 +143,10 @@ public class SerializationHeader
              null);
     }
 
+    /**
+     * A header for messaging at {@code version}: at a pre-4.0 version (DSE 6 compatibility mode only) one that refuses
+     * a local deletion time past 2038 as it writes it ({@link #withPre40DeletionTimeCheck}).
+     */
     public static SerializationHeader forMessaging(TableMetadata metadata, RegularAndStaticColumns columns, EncodingStats stats, int version)
     {
         return DseCompat.isPre40Layout(version)
@@ -193,8 +199,13 @@ public class SerializationHeader
         out.writeUnsignedVInt(timestamp - stats.minTimestamp);
     }
 
+    /**
+     * This messaging header, refusing a local deletion time past 2038 as it writes it
+     * ({@link UnfilteredSerializer#checkPre40DeletionTime}): for what is serialized at the pre-4.0 {@code version}.
+     */
     public SerializationHeader withPre40DeletionTimeCheck(int version)
     {
+        assert !isForSSTable;
         if (this instanceof Pre40SerializationHeader && ((Pre40SerializationHeader) this).version == version)
             return this;
         return new Pre40SerializationHeader(keyType, clusteringTypes, columns, stats, typeMap, version);
@@ -285,14 +296,31 @@ public class SerializationHeader
      * The delta a 32-bit reader adds to the header's minimum local deletion time to get {@code Integer.MAX_VALUE}, in
      * 32-bit arithmetic as Cassandra 3.x computes it. The minimum fits in 32 bits, since no deletion time past 2038 is
      * serialized at a pre-4.0 version or written in DSE 6 compatibility mode; a minimum past 2038 is refused as such a
-     * deletion time is ({@link UnfilteredSerializer#checkPre40DeletionTime}), whether or not assertions are enabled.
-     * The minimum is never {@link org.apache.cassandra.db.rows.Cell#NO_DELETION_TIME}, which that check lets through:
-     * {@link EncodingStats} stores its epoch instead.
+     * deletion time is ({@link UnfilteredSerializer#checkPre40DeletionTime}, and for an sstable
+     * {@link #checkDse6SSTableDeletionTime}), whether or not assertions are enabled. The minimum is never
+     * {@link Cell#NO_DELETION_TIME}, which those checks let through: {@link EncodingStats} stores its epoch instead.
      */
     private int pre40LiveLocalDeletionTimeDelta(int version)
     {
-        UnfilteredSerializer.checkPre40DeletionTime(stats.minLocalDeletionTime, version);
+        if (isForSSTable)
+            checkDse6SSTableDeletionTime(stats.minLocalDeletionTime);
+        else
+            UnfilteredSerializer.checkPre40DeletionTime(stats.minLocalDeletionTime, version);
         return Integer.MAX_VALUE - (int) stats.minLocalDeletionTime;
+    }
+
+    /**
+     * The minimum local deletion time of an sstable written for DSE 6, which reads it as 32-bit: one past 2038
+     * cannot be encoded, and fails the write (flush or compaction). {@code DSE_6_8} and {@code DSE_6_9} behave as
+     * {@code HCD_1}, under which no deletion time goes past that cap, so this never fires.
+     */
+    private static void checkDse6SSTableDeletionTime(long localDeletionTime)
+    {
+        if (localDeletionTime > CellData.MAX_DELETION_TIME_2038_LEGACY_CAP
+            && localDeletionTime != Cell.NO_DELETION_TIME)
+            throw new IllegalStateException("DSE 6 compatibility mode: local deletion time " + localDeletionTime +
+                                            " is past 2038 and cannot be written in an sstable that DSE 6 reads," +
+                                            " whose deletion times are 32-bit");
     }
 
     public long readTimestamp(DataInputPlus in) throws IOException

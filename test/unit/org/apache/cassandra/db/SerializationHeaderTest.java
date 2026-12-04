@@ -401,7 +401,9 @@ public class SerializationHeaderTest
             }
             assertThatThrownBy(() -> written(pastCapForSSTable, DeletionTime.LIVE, MessagingService.VERSION_50))
                 .isInstanceOf(IllegalStateException.class)
-                .hasMessage(String.format(refusal, MessagingService.VERSION_50));
+                .hasMessage("DSE 6 compatibility mode: local deletion time " + past2038 +
+                            " is past 2038 and cannot be written in an sstable that DSE 6 reads," +
+                            " whose deletion times are 32-bit");
             assertThat(written(pastCapForMessaging, DeletionTime.LIVE, MessagingService.VERSION_40))
                 .isEqualTo(written(pastCapForMessaging, DeletionTime.LIVE));
 
