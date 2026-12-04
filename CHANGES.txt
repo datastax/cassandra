@@ -5,6 +5,7 @@
  * Fix bloom filter metrics counting the shared per-table BloomFilterTracker once per sstable and ignoring in-flight bloom filter memory of tables without live sstables (CNDB-9370)
  * Add support for JDK 21 as a non-default JDK: build, startup scripts, ASM 9.7.1, CI and packaging (HCD-645)
  * Bump netty-tcnative-boringssl-static to 2.0.84.Final (CVE-2026-116539) and netty to 4.1.139.Final (CNDB-19960)
+ * Bump netty to 4.1.140.Final (WS-2026-0284 and related) and netty-tcnative-boringssl-static to 2.0.85.Final (CNDB-20445)
  * Separate memtable memory usage tracking from limit checking, and fixes a a flush writeBarrier deadlock (CASSANDRA-21019)
 5.0.7
  * Clear BTree.FastBuilder saved overflow state on reset to prevent cross-table column contamination after schema disagreement (CASSANDRA-21216, CASSANDRA-21260)
