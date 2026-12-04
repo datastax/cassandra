@@ -20,12 +20,15 @@ package org.apache.cassandra.db;
 
 import java.net.UnknownHostException;
 import java.util.Random;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.Before;
 import org.junit.BeforeClass;
 import org.junit.Test;
 
 import org.apache.cassandra.SchemaLoader;
+import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.db.filter.ClusteringIndexSliceFilter;
 import org.apache.cassandra.db.filter.ColumnFilter;
 import org.apache.cassandra.db.filter.DataLimits;
@@ -47,6 +50,8 @@ import org.apache.cassandra.utils.FBUtilities;
 import static org.apache.cassandra.net.Verb.*;
 import static org.apache.cassandra.utils.TimeUUID.Generator.nextTimeUUID;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
 public class ReadCommandVerbHandlerTest
@@ -135,6 +140,39 @@ public class ReadCommandVerbHandlerTest
                               .from(peer())
                               .withId(messageId())
                               .build());
+    }
+
+    @Test
+    public void buildsDataResponseAtPre40PeerVersion()
+    {
+        MessagingService messaging = MessagingService.instance();
+        InetAddressAndPort peer = peer();
+        InternodeCompatibilityMode previous = DatabaseDescriptor.getInternodeCompatibilityMode();
+        try
+        {
+            DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+            messaging.versions.set(peer, MessagingService.VERSION_3014);
+            AtomicReference<ReadResponse.DataResponse> response = new AtomicReference<>();
+            messaging.outboundSink.clear();
+            messaging.outboundSink.add((message, to) -> {
+                response.set((ReadResponse.DataResponse) message.payload);
+                return false;
+            });
+
+            ReadCommand command = new TrackingSinglePartitionReadCommand(metadata);
+            handler.doVerb(Message.builder(READ_REQ, command).from(peer).withId(messageId()).build());
+
+            ReadResponse.DataResponse data = response.get();
+            assertNotNull(data);
+            assertFalse(data.mayIncludeRepairedDigest());
+            assertSame(data.pre40Data(MessagingService.VERSION_3014), data.pre40Data(MessagingService.VERSION_30));
+        }
+        finally
+        {
+            messaging.outboundSink.clear();
+            messaging.versions.reset(peer);
+            DatabaseDescriptor.setInternodeCompatibilityMode(previous);
+        }
     }
 
     private static int messageId()

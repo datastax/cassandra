@@ -379,7 +379,7 @@ public class Dse6ReadGuardTest extends CQLTester
      * compared with a range, GROUP BY with a selector function). Each empty read that carries a refused feature is
      * paired with a control, the same read with a range the row satisfies, which reaches the guard and is refused and
      * counted. Once its empty branches are dropped, an OR left with a single bracketed group is that group, a plain
-     * conjunction, and is served; an OR that keeps a bare condition beside them is refused as before.
+     * conjunction, and is served; an OR that keeps a bare condition beside them is refused.
      */
     @Test
     public void unsatisfiableReadIsAnsweredBeforeTheGuard() throws Throwable

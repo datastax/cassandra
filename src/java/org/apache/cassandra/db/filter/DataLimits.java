@@ -1617,7 +1617,7 @@ public abstract class DataLimits
             // VERSION_30 is used for migration only (DSE <-> CC compatibility is required), and the DSE 6 compatibility
             // mode speaks VERSION_3014 with DSE. DSE doesn't know THRIFT_LIMIT(2) and SUPER_COLUMN_COUNTING_LIMIT(3), so
             // DSE ordinals must be used here (DSE writes its own ordinals at OSS_3014 too). With the mode off,
-            // VERSION_3014 keeps the ordinals of the enum and VERSION_30 its checks, as before the mode existed.
+            // VERSION_3014 uses the ordinals of the enum and VERSION_30 keeps its checks.
             if (DseCompat.isPre40Layout(version))
                 out.writeByte(pre40DseCompatibilityOrdinal(limits.kind(), version));
             else if (version == MessagingService.VERSION_30)
@@ -1672,7 +1672,6 @@ public abstract class DataLimits
             Kind kind;
             if (DseCompat.isPre40Layout(version))
             {
-                // an ordinal a DSE 6 peer sends for no kind is refused with an explicit error
                 kind = ordinal < Kind.DSE_COMPATIBILITY_VALUES.length ? Kind.DSE_COMPATIBILITY_VALUES[ordinal] : null;
                 if (kind == null)
                     throw new IOException("Unknown DataLimits.Kind ordinal " + ordinal + " at messaging version " + version);
