@@ -33,6 +33,8 @@ import org.junit.BeforeClass;
 import org.junit.Test;
 
 import org.apache.cassandra.Util;
+import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.cql3.Attributes;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.cql3.UntypedResultSet;
 import org.apache.cassandra.cql3.restrictions.StatementRestrictions;
@@ -40,6 +42,9 @@ import org.apache.cassandra.db.*;
 import org.apache.cassandra.db.filter.ClusteringIndexFilter;
 import org.apache.cassandra.db.filter.ClusteringIndexSliceFilter;
 import org.apache.cassandra.db.filter.ColumnFilter;
+import org.apache.cassandra.db.partitions.PartitionUpdate;
+import org.apache.cassandra.db.rows.BTreeRow;
+import org.apache.cassandra.db.rows.CellData;
 import org.apache.cassandra.db.rows.Row;
 import org.apache.cassandra.db.rows.Unfiltered;
 import org.apache.cassandra.db.rows.UnfilteredRowIterator;
@@ -50,6 +55,7 @@ import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.FBUtilities;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.apache.cassandra.Util.throwAssert;
 import static org.junit.Assert.assertArrayEquals;
@@ -514,6 +520,39 @@ public class CassandraIndexTest extends CQLTester
     }
 
     @Test
+    public void testIndexedClusteringValueKeepsExpirationPastLimit() throws Throwable
+    {
+        Util.assumeLegacySecondaryIndex();
+        createTable("CREATE TABLE %s (k int, c int, v int, PRIMARY KEY(k,c))");
+        createIndex("CREATE INDEX ON %s(c)");
+        ColumnFamilyStore baseCfs = getCurrentColumnFamilyStore();
+        ColumnFamilyStore indexCfs = baseCfs.indexManager.listIndexes()
+                                                         .iterator()
+                                                         .next()
+                                                         .getBackingTable()
+                                                         .orElseThrow(throwAssert("No index found"));
+
+        // a row written by a node in NONE to a node in UPGRADING, which limits the expirations it computes to 2038
+        StorageCompatibilityMode mode = DatabaseDescriptor.getStorageCompatibilityMode();
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.UPGRADING);
+        try
+        {
+            long expiration = CellData.MAX_DELETION_TIME_2038_LEGACY_CAP + 3600L;
+            Row.Builder builder = BTreeRow.unsortedBuilder();
+            builder.newRow(Clustering.make(ByteBufferUtil.bytes(2)));
+            builder.addPrimaryKeyLivenessInfo(LivenessInfo.withExpirationTime(FBUtilities.timestampMicros(), Attributes.MAX_TTL, expiration));
+            DecoratedKey key = baseCfs.decorateKey(ByteBufferUtil.bytes(1));
+            new Mutation(PartitionUpdate.singleRowUpdate(baseCfs.metadata(), key, builder.build())).apply();
+
+            assertEquals(expiration, indexRow(indexCfs, 2).primaryKeyLivenessInfo().localExpirationTime());
+        }
+        finally
+        {
+            DatabaseDescriptor.setStorageCompatibilityMode(mode);
+        }
+    }
+
+    @Test
     public void indexBatchStatements() throws Throwable
     {
         // see CASSANDRA-10536
@@ -609,6 +648,11 @@ public class CassandraIndexTest extends CQLTester
     // table with executeLocally
     private void assertIndexRowTtl(ColumnFamilyStore indexCfs, int indexedValue, int ttl) throws Throwable
     {
+        assertEquals(ttl, indexRow(indexCfs, indexedValue).primaryKeyLivenessInfo().ttl());
+    }
+
+    private Row indexRow(ColumnFamilyStore indexCfs, int indexedValue) throws Throwable
+    {
         DecoratedKey indexKey = indexCfs.decorateKey(ByteBufferUtil.bytes(indexedValue));
         ClusteringIndexFilter filter = new ClusteringIndexSliceFilter(Slices.with(indexCfs.metadata().comparator,
                                                                                   Slice.ALL),
@@ -621,13 +665,10 @@ public class CassandraIndexTest extends CQLTester
         try (ReadExecutionController executionController = command.executionController();
              UnfilteredRowIterator iter = command.queryMemtableAndDisk(indexCfs, executionController))
         {
-            while( iter.hasNext())
-            {
-                Unfiltered unfiltered = iter.next();
-                assert (unfiltered.isRow());
-                Row indexRow = (Row) unfiltered;
-                assertEquals(ttl, indexRow.primaryKeyLivenessInfo().ttl());
-            }
+            Unfiltered unfiltered = iter.next();
+            assert (unfiltered.isRow());
+            assertFalse(iter.hasNext());
+            return (Row) unfiltered;
         }
     }
 
