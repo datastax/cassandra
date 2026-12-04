@@ -25,6 +25,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
 
@@ -49,6 +50,11 @@ import org.apache.cassandra.gms.EndpointState;
 import org.apache.cassandra.gms.Gossiper;
 import org.apache.cassandra.gms.HeartBeatState;
 import org.apache.cassandra.gms.VersionedValue;
+import org.apache.cassandra.inject.ActionBuilder;
+import org.apache.cassandra.inject.Expression;
+import org.apache.cassandra.inject.Injection;
+import org.apache.cassandra.inject.Injections;
+import org.apache.cassandra.inject.InvokePointBuilder;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.nodes.IPeerInfo;
 import org.apache.cassandra.nodes.Nodes;
@@ -76,6 +82,8 @@ public class DseDialectVersionsTest
 {
     private static final int DSE_DIALECT = DseCompat.DSE_DIALECT;
     private static final String DSE_RELEASE = DseVersion.DSE_6_9_26.releaseVersion;
+    /** Set to make the injected rule raise the version once, see {@link #raiseVersionOnce}. */
+    private static final AtomicBoolean raiseVersion = new AtomicBoolean();
 
     private InternodeCompatibilityMode modeBefore;
     private StorageCompatibilityMode storageModeBefore;
@@ -323,6 +331,8 @@ public class DseDialectVersionsTest
         node.set(peer, VERSION_40);
         assertThat(DseDialectVersions.supersededDialect(peer, DSE_DIALECT, node)).isTrue();
         assertThat(DseDialectVersions.supersededDialect(peer, current_version, node)).as("a connection at 4.0 or later").isFalse();
+        node.reset(peer);
+        assertThat(DseDialectVersions.supersededDialect(peer, DSE_DIALECT, node)).as("forgotten").isFalse();
     }
 
     @Test
@@ -444,6 +454,62 @@ public class DseDialectVersionsTest
             messaging.versions.reset(endpoint);
             DsePeers.reset();
         }
+    }
+
+    /**
+     * The peer's version rises after the outbound handshake completed in the dialect was checked and before the
+     * connection is established, so the interrupt of its outbound connections finds this one still connecting: the
+     * connection is made again at the current version once it is established.
+     */
+    @Test
+    public void versionRaisedWhileADialectConnectionIsEstablishedReconnectsIt() throws Throwable
+    {
+        dse6();
+        InboundSockets inbound = new InboundSockets(new InboundConnectionSettings().withAcceptMessaging(null));
+        inbound.open().sync();
+        InetAddressAndPort endpoint = inbound.sockets().stream().map(s -> s.settings.bindAddress).findFirst().get();
+        MessagingService messaging = MessagingService.instance();
+        Semaphore delivered = new Semaphore(0);
+        Supplier<? extends IVerbHandler<?>> echoHandler = Verb.ECHO_REQ.unsafeSetHandler(() -> message -> delivered.release());
+        Injection raise = Injections.newCustom("raise_version_after_superseded_dialect_check")
+                                    .add(InvokePointBuilder.newInvokePoint().onClass(DseDialectVersions.class).onMethod("supersededDialect").atExit())
+                                    .add(ActionBuilder.newActionBuilder().actions()
+                                                      .doAction(Expression.expr(DseDialectVersionsTest.class.getName()).method("raiseVersionOnce").args(Expression.arg(1))))
+                                    .build();
+        try
+        {
+            messaging.versions.reset(endpoint);
+            assertThat(DseDialectVersions.seed(Stream.of(peer(endpoint, DSE_RELEASE)), messaging.versions)).containsExactly(endpoint);
+            Injections.inject(raise);
+            raiseVersion.set(true);
+            messaging.send(Message.out(Verb.ECHO_REQ, noPayload), endpoint);
+            assertThat(delivered.tryAcquire(30, TimeUnit.SECONDS)).isTrue();
+            assertThat(raiseVersion.get()).as("raised").isFalse();
+
+            OutboundConnection connection = messaging.channelManagers.get(endpoint).connectionFor(Message.out(Verb.ECHO_REQ, noPayload));
+            messaging.send(Message.out(Verb.ECHO_REQ, noPayload), endpoint);
+            assertThat(delivered.tryAcquire(30, TimeUnit.SECONDS)).isTrue();
+            Util.spinAssertEquals(current_version, connection::messagingVersion, 10);
+            assertThat(connection.successfulConnections()).isEqualTo(2);
+        }
+        finally
+        {
+            raiseVersion.set(false);
+            Injections.deleteAll();
+            closeOutbound(messaging, endpoint);
+            inbound.close().get(30, TimeUnit.SECONDS);
+            Verb.ECHO_REQ.unsafeSetHandler(echoHandler);
+            messaging.versions.reset(endpoint);
+            DsePeers.reset();
+        }
+    }
+
+    /** Called by the injected rule: records the peer at the current version once, as a 4.0-style handshake it makes would. */
+    @SuppressWarnings("unused")
+    public static void raiseVersionOnce(InetAddressAndPort peer)
+    {
+        if (raiseVersion.compareAndSet(true, false))
+            DseDialectVersions.recordHandshakeVersion(peer, current_version, current_version);
     }
 
     /** Closes the outbound connections to {@code endpoint} and waits, so that none reconnects during the next test. */
