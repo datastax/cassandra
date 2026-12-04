@@ -516,10 +516,12 @@ public class Dse6StartupChecksTest
         {
             List<String> warnings = logsOf(Level.WARN, () -> StartupChecks.checkDsePeersWithoutFlag.execute(OPTIONS));
             assertThat(warnings).hasSize(1);
-            assertThat(warnings.get(0)).startsWith("The DSE 6 upgrade marker " + DseUpgradeMarker.path() + " may be present (its presence " +
-                                                   "cannot be checked) and the record of DSE 6 peers " + DsePeersRecord.path() + " cannot be read (")
-                                       .endsWith(") but ignored (cassandra.storage_compatibility_mode.ignore_dse_peers=true); DSE 6 peers, " +
-                                                 "if any, will be unreachable");
+            assertThat(warnings.get(0)).startsWith("The DSE 6 upgrade marker " + DseUpgradeMarker.path() +
+                                                   " may be present (its presence cannot be checked) and the record " +
+                                                   "of DSE 6 peers " + DsePeersRecord.path() + " cannot be read (")
+                                       .endsWith(") but ignored " +
+                                                 "(cassandra.storage_compatibility_mode.ignore_dse_peers=true); " +
+                                                 "DSE 6 peers, if any, will be unreachable");
         }
     }
 
@@ -656,7 +658,8 @@ public class Dse6StartupChecksTest
                     "this node has seen every listed peer at messaging version 4.0 or later " +
                     "(run once more with storage_compatibility_mode DSE_6_8 or DSE_6_9 after the last upgrade); " +
                     "delete it by hand only after checking that the listed peers " +
-                    "have left the cluster, or start with -Dcassandra.storage_compatibility_mode.ignore_dse_peers=true");
+                    "have left the cluster, or start with " +
+                    "-Dcassandra.storage_compatibility_mode.ignore_dse_peers=true");
 
         // both sources present: both named, both remedies given
         DseUpgradeMarker.writeIfAbsent();
@@ -678,9 +681,10 @@ public class Dse6StartupChecksTest
         try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS, true))
         {
             List<String> warnings = logsOf(Level.WARN, () -> StartupChecks.checkDsePeersWithoutFlag.execute(OPTIONS));
-            assertThat(warnings).containsExactly("The record of DSE 6 peers " + DsePeersRecord.path() + " listing [10.0.0.2:7000] is present " +
-                                                 "but ignored (cassandra.storage_compatibility_mode.ignore_dse_peers=true); DSE 6 peers, " +
-                                                 "if any, will be unreachable");
+            assertThat(warnings).containsExactly("The record of DSE 6 peers " + DsePeersRecord.path() +
+                                                 " listing [10.0.0.2:7000] is present but ignored " +
+                                                 "(cassandra.storage_compatibility_mode.ignore_dse_peers=true); " +
+                                                 "DSE 6 peers, if any, will be unreachable");
         }
     }
 

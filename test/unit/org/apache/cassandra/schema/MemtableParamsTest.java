@@ -526,23 +526,27 @@ public class MemtableParamsTest
     @Test
     public void testShardedRefusalNamesTheMode()
     {
-        MemtableParams shardedParams = MemtableParams.forTesting(MemtableParams.DEFAULT.factory(), "sharded-skiplist");
-        Map<StorageCompatibilityMode, String> namedModes = ImmutableMap.of(StorageCompatibilityMode.HCD_1, "HCD_1 or CASSANDRA_4",
-                                                                           StorageCompatibilityMode.CASSANDRA_4, "HCD_1 or CASSANDRA_4",
-                                                                           StorageCompatibilityMode.DSE_6_8, "DSE_6_8",
-                                                                           StorageCompatibilityMode.DSE_6_9, "DSE_6_9");
+        MemtableParams shardedParams = MemtableParams.forTesting(MemtableParams.DEFAULT.factory(),
+                                                                 "sharded-skiplist");
+        Map<StorageCompatibilityMode, String> namedModes =
+            ImmutableMap.of(StorageCompatibilityMode.HCD_1, "HCD_1 or CASSANDRA_4",
+                            StorageCompatibilityMode.CASSANDRA_4, "HCD_1 or CASSANDRA_4",
+                            StorageCompatibilityMode.DSE_6_8, "DSE_6_8",
+                            StorageCompatibilityMode.DSE_6_9, "DSE_6_9");
         for (Map.Entry<StorageCompatibilityMode, String> namedMode : namedModes.entrySet())
         {
             try
             {
                 shardedParams.asSchemaValueMap(namedMode.getKey());
-                fail("Should have thrown ConfigurationException for sharded memtable in " + namedMode.getKey() + " mode");
+                fail("Should have thrown ConfigurationException for sharded memtable in " + namedMode.getKey() +
+                     " mode");
             }
             catch (ConfigurationException e)
             {
                 assertEquals("Memtable configuration 'sharded-skiplist' is not compatible with CC4. " +
                              "Sharded memtable types were introduced in CC5. " +
-                             "Please use 'skiplist' or 'trie' when storage_compatibility_mode is " + namedMode.getValue() + '.',
+                             "Please use 'skiplist' or 'trie' when storage_compatibility_mode is " +
+                             namedMode.getValue() + '.',
                              e.getMessage());
             }
         }

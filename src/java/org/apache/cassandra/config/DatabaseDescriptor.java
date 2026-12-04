@@ -1883,20 +1883,19 @@ public class DatabaseDescriptor
             conf.uuid_sstable_identifiers_enabled = false;
         }
 
-        if (CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION.isPresent())
-        {
-            if (!isClientOrToolInitialized())
-                checkDse6TrieVersionProperty(storageMode);
-        }
-        else
+        if (!CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION.isPresent())
         {
             // the expected case, with nothing for the operator to change: INFO for the node as well (on the node the
             // mode itself is announced with a WARN once the version is verified)
+            String trieVersion = InternodeCompatibilityMode.DSE_6_TRIE_INDEX_FORMAT_VERSION;
             logger.info("storage_compatibility_mode {} sets {}={}, which was not set: " +
                         "DSE 6 cannot read newer trie indexes",
-                        storageMode, CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION.getKey(),
-                        InternodeCompatibilityMode.DSE_6_TRIE_INDEX_FORMAT_VERSION);
-            CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION.setString(InternodeCompatibilityMode.DSE_6_TRIE_INDEX_FORMAT_VERSION);
+                        storageMode, CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION.getKey(), trieVersion);
+            CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION.setString(trieVersion);
+        }
+        else if (!isClientOrToolInitialized())
+        {
+            checkDse6TrieVersionProperty(storageMode);
         }
     }
 
@@ -1915,9 +1914,11 @@ public class DatabaseDescriptor
     }
 
     /**
-     * The checks of a DSE storage mode on the JVM options of a tool or client, made where it builds the writer of a
-     * data file rather than at its initialization: {@code nodetool} and the tools that only read sstables initialise
-     * as tools too, with JVM options of their own. The node makes them at startup.
+     * The checks of a DSE storage mode on the JVM options of a tool or client (the compression selector and the trie
+     * version property) and on the trie version its format was initialised with, made where it builds the writer of
+     * a data file rather than at its initialization: {@code nodetool} and the tools that only read sstables initialise
+     * as tools too, with JVM options of their own. The node makes them at startup. ({@code Dse}: any DSE storage
+     * mode; {@code Dse6}: the trie version {@code bb} of the DSE 6 modes.)
      */
     public static void checkDseToolSSTableOutput()
     {
@@ -1934,7 +1935,8 @@ public class DatabaseDescriptor
     {
         String selectorKey = CassandraRelevantProperties.SSTABLE_COMPRESSION_SELECTOR_CLASS.getKey();
         String compressionSelector = CassandraRelevantProperties.SSTABLE_COMPRESSION_SELECTOR_CLASS.getString();
-        if (!compressionSelector.isEmpty() && !CassandraRelevantProperties.SSTABLE_COMPRESSION_SELECTOR_CLASS.getDefaultValue().equals(compressionSelector))
+        String defaultSelector = CassandraRelevantProperties.SSTABLE_COMPRESSION_SELECTOR_CLASS.getDefaultValue();
+        if (!compressionSelector.isEmpty() && !defaultSelector.equals(compressionSelector))
         {
             String message = String.format("storage_compatibility_mode %s requires the default compression selector, " +
                                            "but %s=%s: that class chooses the compressor of new tables, flushes and " +
@@ -1950,7 +1952,7 @@ public class DatabaseDescriptor
     /**
      * Runs once the sstable formats are loaded: {@code BtiFormat} reads the trie version property when its class
      * initialises, so if that happened before {@link #applyInternodeCompatibilityMode(Config)} set the property, the
-     * node (or tool) would write a version DSE cannot read. Refuse rather than write it. On the daemon path, once the
+     * node would write a version DSE cannot read. Refuse rather than write it. On the daemon path, once the
      * version is verified, this is also where the DSE 6 mode is announced with a WARN. Tools and clients make the
      * check when they write ({@link #checkDseToolSSTableOutput()}).
      */

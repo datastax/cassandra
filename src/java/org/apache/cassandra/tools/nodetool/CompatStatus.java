@@ -18,6 +18,7 @@ package org.apache.cassandra.tools.nodetool;
 
 import java.io.PrintStream;
 import java.lang.reflect.UndeclaredThrowableException;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
@@ -82,8 +83,9 @@ public class CompatStatus extends NodeTool.NodeToolCmd
         }
 
         // the record of DSE 6 peers exists in DSE_6 mode only; its entries that are not addresses with port are counted and listed too
-        boolean dse6 = StorageCompatibilityMode.DSE_6_8.name().equals(mode) ||
-                       StorageCompatibilityMode.DSE_6_9.name().equals(mode);
+        // a name this nodetool does not know (a newer server) is not a DSE 6 mode
+        boolean dse6 = Arrays.stream(StorageCompatibilityMode.values())
+                             .anyMatch(m -> m.isDse6() && m.name().equals(mode));
         String notInTheMode = " (storage_compatibility_mode " + mode + ')';
         List<String> onRecord = dse6 ? ifReported(probe::getDsePeersOnRecord) : null;
         if (!dse6)

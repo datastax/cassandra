@@ -55,7 +55,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * <p>
  * The mode sets {@code cassandra.trie_index_format_version} as a system property, which the in-JVM
  * instances share: every test restores it, so that the order of the tests does not matter. The tests run
- * in name order, the DSE 6 one first, so that a leak of the property into the other one would fail it.
+ * in name order, the DSE 6 ones first, so that a leak of the property into the other one would fail it.
  */
 @FixMethodOrder(MethodSorters.NAME_ASCENDING)
 public class Dse6ModeSmokeTest extends TestBaseImpl
@@ -76,6 +76,13 @@ public class Dse6ModeSmokeTest extends TestBaseImpl
              WithProperties ddl = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true))
         {
             buildIndexOverFlushedData(cluster, "-SAI+ca+", "-SAI+ca+u_idx+ColumnComplete.db");
+
+            NodeToolResult status = cluster.get(1).nodetoolResult("compatstatus");
+            status.asserts().success();
+            assertThat(status.getStdout()).contains("Storage compatibility mode   : DSE_6_9");
+            assertThat(status.getStdout()).contains("SSTable format written       : bti-bb");
+            String announced = "Running in storage_compatibility_mode DSE_6_9: the node writes trie bb sstables";
+            assertThat(cluster.get(1).logs().grep(announced).getResult()).hasSize(1);
         }
     }
 
@@ -158,7 +165,8 @@ public class Dse6ModeSmokeTest extends TestBaseImpl
                                  .createWithoutStarting();
         try
         {
-            try (WithProperties bb = new WithProperties().set(TRIE_INDEX_FORMAT_VERSION, InternodeCompatibilityMode.DSE_6_TRIE_INDEX_FORMAT_VERSION))
+            String bbVersion = InternodeCompatibilityMode.DSE_6_TRIE_INDEX_FORMAT_VERSION;
+            try (WithProperties bb = new WithProperties().set(TRIE_INDEX_FORMAT_VERSION, bbVersion))
             {
                 cluster.startup();
                 init(cluster);
@@ -178,16 +186,19 @@ public class Dse6ModeSmokeTest extends TestBaseImpl
 
     /**
      * Writes and flushes rows of a new table, creates an SAI index built over the flushed sstables, writes and flushes
-     * again, and checks that every sstable of the table has the completion marker of the index and that every SAI file
-     * has the name form of the expected version.
+     * again, and checks that every sstable of the table is of trie version bb with a numeric generation and has the
+     * completion marker of the index, and that every SAI file has the name form of the expected version.
      */
     private static void buildIndexOverFlushedData(Cluster cluster, String saiForm, String completionMarker)
     {
         cluster.schemaChange(withKeyspace("CREATE TABLE %s.u (id int PRIMARY KEY, v text)"));
+        String insert = withKeyspace("INSERT INTO %s.u (id, v) VALUES (?, ?)");
         for (int i = 0; i < 10; i++)
-            cluster.coordinator(1).execute(withKeyspace("INSERT INTO %s.u (id, v) VALUES (?, ?)"), ConsistencyLevel.ONE, i, "v" + i);
+            cluster.coordinator(1).execute(insert, ConsistencyLevel.ONE, i, "v" + i);
         cluster.get(1).flush(KEYSPACE);
-        List<String> built = tableFiles(cluster, "u").stream().filter(f -> f.endsWith("-Data.db")).collect(Collectors.toList());
+        List<String> built = tableFiles(cluster, "u").stream()
+                                                     .filter(f -> f.endsWith("-Data.db"))
+                                                     .collect(Collectors.toList());
         assertThat(built).isNotEmpty();
 
         cluster.schemaChange(withKeyspace("CREATE INDEX u_idx ON %s.u (v) USING 'sai'"));
@@ -195,15 +206,19 @@ public class Dse6ModeSmokeTest extends TestBaseImpl
             SecondaryIndexManager indexManager = Keyspace.open(KEYSPACE).getColumnFamilyStore("u").indexManager;
             return indexManager.isIndexQueryable(indexManager.getIndexByName("u_idx"));
         }));
-        cluster.coordinator(1).execute(withKeyspace("INSERT INTO %s.u (id, v) VALUES (?, ?)"), ConsistencyLevel.ONE, 10, "v10");
+        cluster.coordinator(1).execute(insert, ConsistencyLevel.ONE, 10, "v10");
         cluster.get(1).flush(KEYSPACE);
 
         List<String> files = tableFiles(cluster, "u");
         List<String> data = files.stream().filter(f -> f.endsWith("-Data.db")).collect(Collectors.toList());
         assertThat(data).containsAll(built).hasSizeGreaterThan(built.size());
+        assertThat(data).allMatch(f -> f.matches("bb-[0-9]+-bti-Data\\.db"),
+                                  "trie version bb, numeric generation: " + data);
         for (String f : data)
             assertThat(files).contains(f.replace("-Data.db", completionMarker));
-        assertThat(files.stream().filter(f -> f.contains("-SAI"))).allMatch(f -> f.contains(saiForm));
+        List<String> sai = files.stream().filter(f -> f.contains("-SAI")).collect(Collectors.toList());
+        assertThat(sai).isNotEmpty();
+        assertThat(sai).allMatch(f -> f.contains(saiForm), "SAI version " + saiForm + ": " + sai);
     }
 
     /** The names of the files of a table of the keyspace, in every data directory of the instance. */
@@ -213,7 +228,8 @@ public class Dse6ModeSmokeTest extends TestBaseImpl
             List<String> files = new ArrayList<>();
             for (Object dir : DatabaseDescriptor.getAllDataFileLocations())
             {
-                File[] tables = new File(dir.toString(), TestBaseImpl.KEYSPACE).listFiles((d, name) -> name.startsWith(table + '-'));
+                File ks = new File(dir.toString(), TestBaseImpl.KEYSPACE);
+                File[] tables = ks.listFiles((d, name) -> name.startsWith(table + '-'));
                 if (tables != null)
                     for (File t : tables)
                         files.addAll(Arrays.asList(t.list()));
@@ -232,7 +248,8 @@ public class Dse6ModeSmokeTest extends TestBaseImpl
         if (saiIndex)
             cluster.schemaChange(withKeyspace("CREATE CUSTOM INDEX ON %s.t(v) USING 'StorageAttachedIndex'"));
         for (int i = 0; i < 10; i++)
-            cluster.coordinator(1).execute(withKeyspace("INSERT INTO %s.t (id, v) VALUES (?, ?)"), ConsistencyLevel.ONE, i, "v" + i);
+            cluster.coordinator(1).execute(withKeyspace("INSERT INTO %s.t (id, v) VALUES (?, ?)"),
+                                           ConsistencyLevel.ONE, i, "v" + i);
         cluster.get(1).flush(KEYSPACE);
 
         List<String> dataFiles = cluster.get(1).callOnInstance(() -> {

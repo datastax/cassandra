@@ -94,8 +94,8 @@ public final class DseCompat
     public static final int NET_VERSION_PUBLISHED = MessagingService.VERSION_40;
 
     /**
-     * The value of {@link CassandraRelevantProperties#STORAGE_COMPATIBILITY_MODE_DSE_VERSION} meaning no DSE version: no
-     * {@code DSE_GOSSIP_STATE} for DSE nodes.
+     * The value of {@link CassandraRelevantProperties#STORAGE_COMPATIBILITY_MODE_DSE_VERSION} meaning no DSE version:
+     * no {@code DSE_GOSSIP_STATE} for DSE nodes.
      */
     public static final String NO_DSE_VERSION = "none";
 
@@ -124,12 +124,12 @@ public final class DseCompat
         String configured = CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_DSE_VERSION.getString();
         if (NO_DSE_VERSION.equals(configured))
             return null;
+        String key = CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_DSE_VERSION.getKey();
         if (!GOSSIPED_DSE_VERSION.matcher(configured).matches())
             throw new ConfigurationException(String.format("%s is '%s': it must be '%s' or the DSE version 6.8.0 or 6.8.1, so that " +
                                                            "DSE nodes do not send this node the range reads of a storage-attached index " +
                                                            "query with a verb only DSE nodes understand",
-                                                           CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_DSE_VERSION.getKey(), configured,
-                                                           NO_DSE_VERSION));
+                                                           key, configured, NO_DSE_VERSION));
         return configured;
     }
 

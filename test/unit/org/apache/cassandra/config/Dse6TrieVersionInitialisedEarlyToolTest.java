@@ -52,7 +52,8 @@ public class Dse6TrieVersionInitialisedEarlyToolTest
                                          .with("cassandra.settings.storage_compatibility_mode", "DSE_6_8"))
         {
             // freezes the trie version of this JVM at the default, cc
-            Class.forName("org.apache.cassandra.io.sstable.format.bti.BtiFormat$BtiVersion", true, getClass().getClassLoader());
+            Class.forName("org.apache.cassandra.io.sstable.format.bti.BtiFormat$BtiVersion", true,
+                          getClass().getClassLoader());
 
             DatabaseDescriptor.toolInitialization();
             assertThat(TRIE_INDEX_FORMAT_VERSION.getString()).isEqualTo("bb");

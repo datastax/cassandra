@@ -35,6 +35,7 @@ import org.apache.cassandra.io.sstable.format.bti.BtiFormat;
 import org.apache.cassandra.io.sstable.metadata.MetadataCollector;
 import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.io.util.FileUtils;
+import org.apache.cassandra.io.util.SequentialWriter;
 import org.apache.cassandra.io.util.SequentialWriterOption;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
@@ -165,10 +166,25 @@ public class InternodeCompatibilityModeToolTest
                 .hasMessage("storage_compatibility_mode DSE_6_8 requires trie index format version bb, but " +
                             "cassandra.trie_index_format_version=cc: DSE 6 cannot read newer trie indexes");
             }
-            // an unset option is not checked, only the version the format was initialised with, bb
+            // an unset option is not checked, only the version the format was initialised with, bb: the writer is built
             try (WithProperties cleared = new WithProperties().clear(TRIE_INDEX_FORMAT_VERSION))
             {
-                DatabaseDescriptor.checkDseToolSSTableOutput();
+                assertThat(DatabaseDescriptor.isDse6SSTableOutput()).isTrue();
+                File dir = new File(FileUtils.getTempDir(), "ks/tbl-" + System.nanoTime());
+                dir.tryCreateDirectories();
+                Descriptor written = new Descriptor(dir, "ks", "tbl", new SequenceBasedSSTableId(1),
+                                                    DatabaseDescriptor.getSelectedSSTableFormat());
+                try (SequentialWriter writer = DataComponent.buildWriter(written, metadata,
+                                                                         SequentialWriterOption.DEFAULT,
+                                                                         new MetadataCollector(metadata.comparator),
+                                                                         OperationType.WRITE))
+                {
+                    assertThat(writer).isNotNull();
+                }
+                finally
+                {
+                    dir.deleteRecursive();
+                }
             }
         }
     }

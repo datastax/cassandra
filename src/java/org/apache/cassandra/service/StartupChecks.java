@@ -946,7 +946,8 @@ public class StartupChecks
             if (CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS.getBoolean())
             {
                 logger.warn("{} but ignored ({}=true); DSE 6 peers, if any, will be unreachable",
-                            Character.toUpperCase(found.charAt(0)) + found.substring(1), CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS.getKey());
+                            Character.toUpperCase(found.charAt(0)) + found.substring(1),
+                            CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS.getKey());
                 return;
             }
             StringBuilder remedy = new StringBuilder();
@@ -975,13 +976,14 @@ public class StartupChecks
             // a configuration refusal whatever the evidence, an unreadable record included: the start outside the mode
             // is what is refused, and the mode is one of its remedies (loadDsePeersRecord, which cannot do without the
             // record, reports the same file as a disk state error)
+            String ignoreKey = CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS.getKey();
             throw new StartupException(StartupException.ERR_WRONG_CONFIG,
                                        String.format("storage_compatibility_mode is %s but %s: " +
                                                      "DSE 6 peers may still be in the cluster. Set " +
                                                      "storage_compatibility_mode: DSE_6_8 or DSE_6_9, or %s, " +
                                                      "or start with -D%s=true",
                                                      DatabaseDescriptor.getStorageCompatibilityMode(), found, remedy,
-                                                     CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS.getKey()));
+                                                     ignoreKey));
         }
     };
 

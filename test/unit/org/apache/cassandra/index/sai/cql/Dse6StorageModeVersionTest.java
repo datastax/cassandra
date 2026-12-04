@@ -77,11 +77,20 @@ public class Dse6StorageModeVersionTest extends SAITester
     @Test
     public void configuredSelectorClassWins()
     {
-        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         try (WithProperties selector = new WithProperties().set(SAI_VERSION_SELECTOR_CLASS, DbSelector.class.getName()))
         {
-            assertThat(Version.Selector.fromProperty().select(KEYSPACE)).isEqualTo(Version.DB);
+            // installed as at startup, when Version reads the property
+            SAIUtil.setCurrentVersion(Version.Selector.fromProperty());
+            for (StorageCompatibilityMode mode : new StorageCompatibilityMode[]{ StorageCompatibilityMode.DSE_6_8,
+                                                                                 StorageCompatibilityMode.DSE_6_9 })
+            {
+                DatabaseDescriptor.setStorageCompatibilityMode(mode);
+                assertThat(Version.current(KEYSPACE)).as(mode.name()).isEqualTo(Version.DB);
+            }
         }
+        // the default selector again: the version of the mode, DSE_6_9
+        SAIUtil.resetCurrentVersion();
+        assertThat(Version.current(KEYSPACE)).isEqualTo(Version.CA);
     }
 
     public static class DbSelector implements Version.Selector

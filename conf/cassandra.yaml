@@ -2366,15 +2366,20 @@ storage_compatibility_mode: HCD_1
 # compacts must use compressors DSE reads: it requires the default compression selector (no
 # -Dcassandra.sstable.compression.selector.class) and flush_compression fast or table. Offline tools
 # that read this file (sstablescrub, sstableupgrade, sstablesplit, ...) inherit the on-disk half of
-# the mode: they write the same sstables and SAI indexes, without the paxos check. Clients that do
-# not read this file (CQLSSTableWriter, sstableloader) inherit it through the system property
-# -Dcassandra.client.storage_compatibility_mode=DSE_6_8 (or DSE_6_9). Nothing checks the value
-# against the DSE release: with DSE_6_9 a node that ran DSE 6.8 writes SAI indexes in version ca,
-# which DSE 6.8 does not read, to be rebuilt after a rollback (with DSE_6_8 a node that ran DSE 6.9
-# writes version aa, which DSE 6.9 reads). A selector set with -Dcassandra.sai.version.selector.class
+# the mode: they write the same sstables and SAI indexes, without the paxos check. A compression
+# selector or another trie version in their JVM options is refused by sstableupgrade, sstablescrub
+# and sstablesplit before they touch anything, and by any other writer when it writes; the tools
+# that only read sstables run with them. CQLSSTableWriter, which does not read
+# this file, inherits the mode through -Dcassandra.client.storage_compatibility_mode=DSE_6_8 (or
+# DSE_6_9); sstableloader writes no sstables: give it only sstables written in the mode. Nothing
+# checks the value against the DSE release: with DSE_6_9 a node that ran DSE 6.8 writes SAI indexes
+# in version ca, which DSE 6.8 does not read, to be rebuilt after a rollback (with DSE_6_8 a node
+# that ran DSE 6.9 writes version aa, which DSE 6.9 reads). The mode ignores
+# -Dcassandra.sai.latest.version, but a selector set with -Dcassandra.sai.version.selector.class
 # takes precedence over the mode on nodes, tools and clients alike: leave it unset while in the mode,
-# or the SAI indexes are written in the selector's version. The only valid change of the value is to
-# UPGRADING or NONE, with a rolling restart once every node runs this software.
+# or the SAI indexes are written in the selector's version. Set storage_compatibility_mode to
+# UPGRADING with a rolling restart once every node runs this software, then to NONE with another
+# rolling restart once every node runs UPGRADING.
 
 # Changes defaults considered production safest for HCD users
 # hcd_guardrail_defaults: false
