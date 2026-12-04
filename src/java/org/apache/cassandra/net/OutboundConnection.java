@@ -1153,7 +1153,9 @@ public class OutboundConnection
                 {
                     boolean isSSLFailure = isSSLError(cause);
                     Promise<Result<MessagingSuccess>> result = AsyncPromise.withExecutor(eventLoop);
-                    state = new Connecting(state.disconnected(), result, eventLoop.schedule(() -> attempt(result, isSSLFailure), max(100, retryRateMillis), MILLISECONDS));
+                    state = new Connecting(state.disconnected(), result,
+                                           eventLoop.schedule(() -> attempt(result, isSSLFailure),
+                                                              max(100, retryRateMillis), MILLISECONDS));
                     retryRateMillis = min(1000, retryRateMillis * 2);
                 }
                 else
@@ -1230,7 +1232,9 @@ public class OutboundConnection
                                     encryptionConnectionSummary(channel));
                         // DSE 6 compatibility mode: a version raised after the check above and before the state was
                         // published found the connection still connecting, so its interrupt did nothing
-                        if (DseCompat.enabled() && DseDialectVersions.supersededDialect(settings.to, success.messagingVersion, MessagingService.instance().versions))
+                        if (DseCompat.enabled()
+                            && DseDialectVersions.supersededDialect(settings.to, success.messagingVersion,
+                                                                    MessagingService.instance().versions))
                             disconnectGracefully(established);
                         break;
 
