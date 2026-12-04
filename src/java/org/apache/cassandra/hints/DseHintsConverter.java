@@ -335,13 +335,12 @@ final class DseHintsConverter
             summary.filesConverted++;
             summary.hints.add(counts);
         }
-        logger.info("DSE 6 compatibility mode: {} hints file(s) written by DataStax Enterprise 6 found in {}, {} converted and deleted, " +
-                    "{} left in place after a failure; {} hint(s) converted, {} dropped " +
+        logger.info("DSE 6 compatibility mode: {} hints file(s) written by DataStax Enterprise 6 found in {}, " +
+                    "{} converted and deleted, {} left in place after a failure; {} hint(s) converted, {} dropped " +
                     "({} for a host not in the ring, {} for an unknown table, {} for an unknown column, {} expired)",
                     summary.filesFound, hintsDirectory, summary.filesConverted, summary.filesKept,
-                    summary.hints.converted,
-                    summary.hints.dropped(), summary.hints.unknownHost, summary.hints.unknownTable, summary.hints.unknownColumn,
-                    summary.hints.expired);
+                    summary.hints.converted, summary.hints.dropped(), summary.hints.unknownHost,
+                    summary.hints.unknownTable, summary.hints.unknownColumn, summary.hints.expired);
         return summary;
     }
 

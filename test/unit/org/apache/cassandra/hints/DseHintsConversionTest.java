@@ -447,12 +447,13 @@ public class DseHintsConversionTest extends CQLTester
         List<String> before = list();
         long onDisk = HintsServiceMetrics.hintsOnDisk.getCount();
         List<String> opened = new ArrayList<>();
-        DseHintsConverter converter = new DseHintsConverter(directory, ImmutableMap.of(), id -> true, handedOver::add,
-                                                            (dir, descriptor) -> {
+        DseHintsConverter.WriterOpener opener = (dir, descriptor) -> {
             Files.createFile(descriptor.file(dir).toPath());
             opened.add(descriptor.fileName());
             throw new IOException("descriptor write failed");
-        }, Files::delete);
+        };
+        DseHintsConverter converter = new DseHintsConverter(directory, ImmutableMap.of(), id -> true, handedOver::add,
+                                                            opener, Files::delete);
 
         assertThat(converter.convert(dseFile, now(DseVersion.DSE_6_8_65))).isNull();
 
@@ -470,13 +471,14 @@ public class DseHintsConversionTest extends CQLTester
         Path dseFile = install(DseVersion.DSE_6_8_65);
         List<String> before = list();
         List<Path> taken = new ArrayList<>();
-        DseHintsConverter converter = new DseHintsConverter(directory, ImmutableMap.of(), id -> true, handedOver::add,
-                                                            (dir, descriptor) -> {
+        DseHintsConverter.WriterOpener opener = (dir, descriptor) -> {
             Path file = descriptor.file(dir).toPath();
             Files.write(file, new byte[]{ 1, 2, 3 });
             taken.add(file);
             throw new FileAlreadyExistsException(file.toString());
-        }, Files::delete);
+        };
+        DseHintsConverter converter = new DseHintsConverter(directory, ImmutableMap.of(), id -> true, handedOver::add,
+                                                            opener, Files::delete);
 
         assertThat(converter.convert(dseFile, now(DseVersion.DSE_6_8_65))).isNull();
 
@@ -511,14 +513,15 @@ public class DseHintsConversionTest extends CQLTester
         long onDisk = HintsServiceMetrics.hintsOnDisk.getCount();
         long[] onDiskAtTheCommitPoint = new long[1];
         List<String> atTheCommitPoint = new ArrayList<>();
-        DseHintsConverter converter = new DseHintsConverter(directory, ImmutableMap.of(), id -> true, handedOver::add,
-                                                            HintsWriter::create, file -> {
+        DseHintsConverter.DseFileDeleter deleter = file -> {
             onDiskAtTheCommitPoint[0] = HintsServiceMetrics.hintsOnDisk.getCount();
             atTheCommitPoint.addAll(list());
             if (failure instanceof IOException)
                 throw (IOException) failure;
             throw (Error) failure;
-        });
+        };
+        DseHintsConverter converter = new DseHintsConverter(directory, ImmutableMap.of(), id -> true, handedOver::add,
+                                                            HintsWriter::create, deleter);
         Expected expected = expected(DseVersion.DSE_6_8_65, TableId.fromUUID(DseFixtures.fixtureTableId(DseVersion.DSE_6_8_65)));
 
         KillerForTests killer = withDiskFailurePolicyDie(new ArrayList<>(), () -> assertThat(converter.convert(dseFile, now(DseVersion.DSE_6_8_65))).isNull());
@@ -559,8 +562,7 @@ public class DseHintsConversionTest extends CQLTester
         Path dseFile = install(DseVersion.DSE_6_8_65);
         List<String> before = list();
         long onDisk = HintsServiceMetrics.hintsOnDisk.getCount();
-        DseHintsConverter converter = new DseHintsConverter(directory, ImmutableMap.of(), id -> true, handedOver::add,
-                                                            (dir, descriptor) -> {
+        DseHintsConverter.WriterOpener opener = (dir, descriptor) -> {
             HintsWriter real = HintsWriter.create(dir, descriptor);
             return new HintsWriter(dir, descriptor, real.getFile(), real.channel, INativeLibrary.instance.getfd(real.channel), real.globalCRC)
             {
@@ -570,7 +572,9 @@ public class DseHintsConversionTest extends CQLTester
                     throw new IOException("flush failed");
                 }
             };
-        }, Files::delete);
+        };
+        DseHintsConverter converter = new DseHintsConverter(directory, ImmutableMap.of(), id -> true, handedOver::add,
+                                                            opener, Files::delete);
 
         assertThat(converter.convert(dseFile, now(DseVersion.DSE_6_8_65))).isNull();
 
@@ -603,14 +607,15 @@ public class DseHintsConversionTest extends CQLTester
         List<String> before = list();
         OutOfMemoryError oom = new OutOfMemoryError("test");
         long now = now(DseVersion.DSE_6_8_65);
-        DseHintsConverter converter = new DseHintsConverter(directory, ImmutableMap.of(), id -> true, handedOver::add,
-                                                            (dir, descriptor) -> {
+        DseHintsConverter.WriterOpener opener = (dir, descriptor) -> {
             Files.createFile(descriptor.file(dir).toPath());
             RuntimeException e = new RuntimeException(oom);
             if (withDiskError)
                 e.addSuppressed(new FSWriteError(new IOException("disk error"), descriptor.fileName()));
             throw e;
-        }, Files::delete);
+        };
+        DseHintsConverter converter = new DseHintsConverter(directory, ImmutableMap.of(), id -> true, handedOver::add,
+                                                            opener, Files::delete);
         List<Throwable> inspected = new ArrayList<>();
         BiConsumer<Throwable, Boolean> previousHandler = JVMStabilityInspector.getGlobalErrorHandler();
         List<Throwable> handled = new ArrayList<>();
@@ -743,11 +748,12 @@ public class DseHintsConversionTest extends CQLTester
     {
         createFixtureSchema(DseVersion.DSE_6_9_26);
         Path dseFile = install(DseVersion.DSE_6_9_26);
-        DseHintsConverter converter = new DseHintsConverter(directory, ImmutableMap.of(), id -> true, handedOver::add,
-                                                            (dir, descriptor) -> {
+        DseHintsConverter.WriterOpener opener = (dir, descriptor) -> {
             Files.delete(dseFile);
             return HintsWriter.create(dir, descriptor);
-        }, Files::deleteIfExists);
+        };
+        DseHintsConverter converter = new DseHintsConverter(directory, ImmutableMap.of(), id -> true, handedOver::add,
+                                                            opener, Files::deleteIfExists);
         Expected expected = expected(DseVersion.DSE_6_9_26,
                                      TableId.fromUUID(DseFixtures.fixtureTableId(DseVersion.DSE_6_9_26)));
 
@@ -903,10 +909,11 @@ public class DseHintsConversionTest extends CQLTester
     {
         createFixtureSchema(DseVersion.DSE_6_8_65);
         Path dseFile = install(DseVersion.DSE_6_8_65);
-        DseHintsConverter converter = new DseHintsConverter(directory, ImmutableMap.of(), id -> true, handedOver::add,
-                                                            HintsWriter::create, file -> {
+        DseHintsConverter.DseFileDeleter deleter = file -> {
             throw new IOException("delete refused");
-        });
+        };
+        DseHintsConverter converter = new DseHintsConverter(directory, ImmutableMap.of(), id -> true, handedOver::add,
+                                                            HintsWriter::create, deleter);
 
         assertThat(converter.convert(dseFile, now(DseVersion.DSE_6_8_65))).isNull();
 
@@ -982,10 +989,11 @@ public class DseHintsConversionTest extends CQLTester
         Path dseFile = install(DseVersion.DSE_6_8_65);
         Files.write(dseFile, new byte[0]);
         List<String> before = list();
-        DseHintsConverter converter = new DseHintsConverter(directory, ImmutableMap.of(), id -> true, handedOver::add,
-                                                            HintsWriter::create, file -> {
+        DseHintsConverter.DseFileDeleter deleter = file -> {
             throw new IOException("delete refused");
-        });
+        };
+        DseHintsConverter converter = new DseHintsConverter(directory, ImmutableMap.of(), id -> true, handedOver::add,
+                                                            HintsWriter::create, deleter);
 
         DseHintsConverter.Summary summary = converter.convertAll(dir -> Collections.singletonList(dseFile), now(DseVersion.DSE_6_8_65));
 
@@ -1107,7 +1115,7 @@ public class DseHintsConversionTest extends CQLTester
     {
         createFixtureSchema(DseVersion.DSE_6_8_65);
         UUID hostId = UUID.randomUUID();
-        InetAddressAndPort peer = InetAddressAndPort.getByName("127.0.0.87");
+        InetAddressAndPort peer = InetAddressAndPort.getByName("127.0.0.88");
         long timestamp = currentTimeMillis();
         Path dseFile = DseFixtures.writeDseHintsFile(DseVersion.DSE_6_8_65, directory.toPath(), hostId, timestamp,
                                                      timestamp);
@@ -1275,10 +1283,11 @@ public class DseHintsConversionTest extends CQLTester
         Path dseFile = install(DseVersion.DSE_6_8_65);
         Files.write(dseFile, new byte[0]);
         List<String> before = list();
-        DseHintsConverter converter = new DseHintsConverter(directory, ImmutableMap.of(), id -> true, handedOver::add,
-                                                            HintsWriter::create, file -> {
+        DseHintsConverter.DseFileDeleter deleter = file -> {
             throw new UncheckedIOException(new IOException("delete refused"));
-        });
+        };
+        DseHintsConverter converter = new DseHintsConverter(directory, ImmutableMap.of(), id -> true, handedOver::add,
+                                                            HintsWriter::create, deleter);
 
         DseHintsConverter.Summary summary = converter.convertAll(dir -> Collections.singletonList(dseFile), now(DseVersion.DSE_6_8_65));
 
@@ -1288,6 +1297,44 @@ public class DseHintsConversionTest extends CQLTester
                               .isEqualTo("DSE 6 compatibility mode: the hints file " + dseFile.getFileName() + " written by DataStax " +
                                          "Enterprise 6 is empty, with no hint to convert, and could not be deleted: " +
                                          "java.io.UncheckedIOException: java.io.IOException: delete refused. It is tried again at the next start of this node.");
+    }
+
+    /**
+     * Out of memory while an empty DSE file is deleted goes on uninspected, after its WARN; the guard of the dispatch
+     * start inspects it once and throws it on.
+     */
+    @Test
+    public void outOfMemoryDeletingAnEmptyDseFileIsInspectedOnceAtTheDispatchStart() throws Throwable
+    {
+        Path dseFile = install(DseVersion.DSE_6_8_65);
+        Files.write(dseFile, new byte[0]);
+        List<String> before = list();
+        OutOfMemoryError oom = new OutOfMemoryError("test");
+        long now = now(DseVersion.DSE_6_8_65);
+        DseHintsConverter.DseFileDeleter deleter = file -> {
+            throw new RuntimeException(oom);
+        };
+        DseHintsConverter converter = new DseHintsConverter(directory, ImmutableMap.of(), id -> true, handedOver::add,
+                                                            HintsWriter::create, deleter);
+        List<Throwable> inspected = new ArrayList<>();
+        BiConsumer<Throwable, Boolean> previousHandler = JVMStabilityInspector.getGlobalErrorHandler();
+        try
+        {
+            JVMStabilityInspector.setGlobalErrorHandler((error, uncaught) -> inspected.add(error));
+            assertThatThrownBy(() -> DseHintsConverter.convertAtDispatchStart(
+                () -> converter.convertAll(dir -> Collections.singletonList(dseFile), now)))
+            .isInstanceOf(RuntimeException.class)
+            .hasCause(oom);
+        }
+        finally
+        {
+            JVMStabilityInspector.setGlobalErrorHandler(previousHandler);
+        }
+        assertThat(inspected).filteredOn(OutOfMemoryError.class::isInstance).containsExactly(oom);
+        assertThat(list()).containsExactlyInAnyOrderElementsOf(before);
+        assertThat(warnings()).singleElement().asString()
+                              .contains("is empty, with no hint to convert, and could not be deleted")
+                              .contains("java.lang.OutOfMemoryError: test");
     }
 
     @Test
