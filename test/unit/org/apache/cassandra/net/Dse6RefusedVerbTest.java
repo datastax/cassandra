@@ -101,8 +101,8 @@ public class Dse6RefusedVerbTest
     }
 
     /**
-     * With the mode off nothing is refused, as before the mode existed: a message to a peer recorded below 4.0 (which no
-     * handshake records without the mode) is queued on a connection like any other, its callback left to its timeout.
+     * With the mode off nothing is refused: a message to a peer recorded below 4.0 (which no handshake records without
+     * the mode) is queued on a connection like any other, its callback left to its timeout.
      */
     @Test
     public void notRefusedWithTheModeOff() throws Throwable

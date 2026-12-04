@@ -969,9 +969,7 @@ public class Message<T>
         {
             serializeHeader(message.header, out, version);
             out.writeUnsignedVInt32(message.payloadSize(version));
-            // as payloadSize: a response read from a peer at the pre-4.0 dialect carries the generic REQUEST_RSP or
-            // INTERNAL_RSP verb, whose payload serializer is the one of the pending request's response verb
-            message.getPayloadSerializer().serialize(message.payload, out, version);
+            message.verb().serializer().serialize(message.payload, out, version);
         }
 
         private <T> Message<T> deserializePost40(DataInputPlus in, InetAddressAndPort peer, int version) throws IOException
@@ -1158,7 +1156,7 @@ public class Message<T>
             {
                 int payloadSize = message.payloadSize(version);
                 out.writeInt(payloadSize);
-                message.getPayloadSerializer().serialize(message.payload, out, version);
+                message.getPayloadSerializerPre40().serialize(message.payload, out, version);
             }
             else
             {
@@ -1183,7 +1181,7 @@ public class Message<T>
                 skipHeaderPre40(in);
 
             int payloadSize = in.readInt();
-            T payload = deserializePayloadPre40(in, header, version, getPayloadSerializer(header.verb, header.id, header.from), payloadSize);
+            T payload = deserializePayloadPre40(in, header, version, getPayloadSerializerPre40(header.verb, header.id, header.from), payloadSize);
 
             Message<T> message = new Message<>(header, payload);
 
@@ -1231,11 +1229,9 @@ public class Message<T>
             if (message.isFailureResponse())
                 message = toPre40FailureResponse(message);
 
-            long size = 0;
-            size += serializedHeaderSizePre40(message.header, version);
-            int payloadSize = message.payloadSize(version);
-            size += sizeof(payloadSize);
-            size += payloadSize;
+            long size = (long) serializedHeaderSizePre40(message.header, version) + Integer.BYTES;
+            if (message.payload != null && message.payload != NoPayload.noPayload)
+                size += message.payloadSize(version);
             return Ints.checkedCast(size);
         }
 
@@ -1719,17 +1715,30 @@ public class Message<T>
                              : 0;
             return Ints.checkedCast(payloadSize);
         }
+
+        private <T> int payloadSizePre40(Message<T> message, int version)
+        {
+            long payloadSize = message.payload != null && message.payload != NoPayload.noPayload
+                             ? message.getPayloadSerializerPre40().serializedSize(message.payload, version)
+                             : 0;
+            return Ints.checkedCast(payloadSize);
+        }
     }
 
     private IVersionedAsymmetricSerializer<T, ?> getPayloadSerializer()
     {
-        return getPayloadSerializer(verb(), id(), from());
+        return verb().serializer();
+    }
+
+    private IVersionedAsymmetricSerializer<T, ?> getPayloadSerializerPre40()
+    {
+        return getPayloadSerializerPre40(verb(), id(), from());
     }
 
     // Verb#serializer() is null for the generic pre-4.0 response verbs REQUEST_RSP and INTERNAL_RSP, which a DSE 6
     // peer uses for every response: the payload serializer is then the one of the response verb
     // of the request the callback was registered for.
-    private static <In, Out> IVersionedAsymmetricSerializer<In, Out> getPayloadSerializer(Verb verb, long id, InetAddressAndPort from)
+    private static <In, Out> IVersionedAsymmetricSerializer<In, Out> getPayloadSerializerPre40(Verb verb, long id, InetAddressAndPort from)
     {
         IVersionedAsymmetricSerializer<In, Out> serializer = verb.serializer();
         return null != serializer
@@ -1834,7 +1843,7 @@ public class Message<T>
                 int[] sizes = pre40Sizes(version).payloadSizes;
                 int index = version - VERSION_30;
                 if (sizes[index] < 0)
-                    sizes[index] = serializer.payloadSize(this, version);
+                    sizes[index] = serializer.payloadSizePre40(this, version);
                 return sizes[index];
             }
             case VERSION_40:
