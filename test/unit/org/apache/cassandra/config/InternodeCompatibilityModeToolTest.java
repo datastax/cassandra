@@ -49,7 +49,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * Offline tools (sstablescrub, sstableupgrade, sstablesplit, ...) reading a cassandra.yaml that says
  * {@code storage_compatibility_mode: DSE_6_8} do not speak the internode protocol, so for them the DSE 6 mode is
  * {@code NONE}, but they inherit its on-disk half: what they write stays readable by DSE 6 (the compression selector
- * is checked when they write a data file). In a class of its own:
+ * and the trie version are checked when they write a data file). In a class of its own:
  * {@code toolInitialization} and the trie version of {@code BtiFormat} happen once per JVM.
  */
 public class InternodeCompatibilityModeToolTest
@@ -134,8 +134,8 @@ public class InternodeCompatibilityModeToolTest
                 // refused before the uuid setting is forced
                 assertThat(config.uuid_sstable_identifiers_enabled).isTrue();
             }
-            // the selector comes from the tool's own JVM options: refused where it writes a data file, not at its
-            // initialization, which nodetool and the tools that only read sstables share
+            // the selector and the trie version come from the tool's own JVM options: refused where it writes a data
+            // file, not at its initialization, which nodetool and the tools that only read sstables share
             TableMetadata metadata = TableMetadata.builder("ks", "tbl")
                                                   .addPartitionKeyColumn("k", Int32Type.instance)
                                                   .build();
@@ -152,6 +152,23 @@ public class InternodeCompatibilityModeToolTest
                                                                    OperationType.WRITE))
                 .isInstanceOf(ConfigurationException.class)
                 .hasMessage(InternodeCompatibilityModeTest.compressionSelectorRefusal("org.example.CustomSelector"));
+            }
+            try (WithProperties trie = new WithProperties().set(TRIE_INDEX_FORMAT_VERSION, "cc"))
+            {
+                Config dse6 = new Config();
+                dse6.storage_compatibility_mode = StorageCompatibilityMode.DSE_6_8;
+                DatabaseDescriptor.applyInternodeCompatibilityMode(dse6);
+                assertThatThrownBy(() -> DataComponent.buildWriter(descriptor, metadata, SequentialWriterOption.DEFAULT,
+                                                                   new MetadataCollector(metadata.comparator),
+                                                                   OperationType.WRITE))
+                .isInstanceOf(ConfigurationException.class)
+                .hasMessage("storage_compatibility_mode DSE_6_8 requires trie index format version bb, but " +
+                            "cassandra.trie_index_format_version=cc: DSE 6 cannot read newer trie indexes");
+            }
+            // an unset option is not checked, only the version the format was initialised with, bb
+            try (WithProperties cleared = new WithProperties().clear(TRIE_INDEX_FORMAT_VERSION))
+            {
+                DatabaseDescriptor.checkDseToolSSTableOutput();
             }
         }
     }

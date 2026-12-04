@@ -1841,8 +1841,8 @@ public class DatabaseDescriptor
      * The on-disk half of DSE_6: the bti format at trie version bb, numeric sstable generations, and, for what is
      * flushed and compacted, compressors DSE 6 is known to read (the default compression selector, and
      * {@code flush_compression} {@code fast} or {@code table}: {@code adaptive} would flush with
-     * {@code AdaptiveCompressor}, {@code none} with {@code NoopCompressor}). Tools and clients check the selector when
-     * they write ({@link #checkDseToolSSTableOutput()}).
+     * {@code AdaptiveCompressor}, {@code none} with {@code NoopCompressor}). Tools and clients check the selector and
+     * the trie version when they write ({@link #checkDseToolSSTableOutput()}).
      */
     private static void applyDse6SSTableOutput(Config conf, StorageCompatibilityMode storageMode)
     {
@@ -1883,18 +1883,10 @@ public class DatabaseDescriptor
             conf.uuid_sstable_identifiers_enabled = false;
         }
 
-        String trieVersion = InternodeCompatibilityMode.DSE_6_TRIE_INDEX_FORMAT_VERSION;
-        String trieKey = CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION.getKey();
         if (CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION.isPresent())
         {
-            String requested = CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION.getString();
-            if (!trieVersion.equals(requested))
-            {
-                String message = String.format("storage_compatibility_mode %s requires trie index format version %s, " +
-                                               "but %s=%s: DSE 6 cannot read newer trie indexes",
-                                               storageMode, trieVersion, trieKey, requested);
-                throw new ConfigurationException(message, false);
-            }
+            if (!isClientOrToolInitialized())
+                checkDse6TrieVersionProperty(storageMode);
         }
         else
         {
@@ -1902,8 +1894,23 @@ public class DatabaseDescriptor
             // mode itself is announced with a WARN once the version is verified)
             logger.info("storage_compatibility_mode {} sets {}={}, which was not set: " +
                         "DSE 6 cannot read newer trie indexes",
-                        storageMode, trieKey, trieVersion);
-            CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION.setString(trieVersion);
+                        storageMode, CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION.getKey(),
+                        InternodeCompatibilityMode.DSE_6_TRIE_INDEX_FORMAT_VERSION);
+            CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION.setString(InternodeCompatibilityMode.DSE_6_TRIE_INDEX_FORMAT_VERSION);
+        }
+    }
+
+    private static void checkDse6TrieVersionProperty(StorageCompatibilityMode storageMode)
+    {
+        String trieVersion = InternodeCompatibilityMode.DSE_6_TRIE_INDEX_FORMAT_VERSION;
+        String requested = CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION.getString(null);
+        if (requested != null && !trieVersion.equals(requested))
+        {
+            String message = String.format("storage_compatibility_mode %s requires trie index format version %s, " +
+                                           "but %s=%s: DSE 6 cannot read newer trie indexes",
+                                           storageMode, trieVersion,
+                                           CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION.getKey(), requested);
+            throw new ConfigurationException(message, false);
         }
     }
 
@@ -1915,7 +1922,11 @@ public class DatabaseDescriptor
     public static void checkDseToolSSTableOutput()
     {
         if (isClientOrToolInitialized() && isDse6SSTableOutput())
+        {
             checkDseCompressionSelector(getConfiguredStorageCompatibilityMode());
+            checkDse6TrieVersionProperty(getConfiguredStorageCompatibilityMode());
+            checkDse6TrieVersion();
+        }
     }
 
     /** The compressor of what is flushed and compacted must stay one DSE 6 reads, as the tables' own are. */
@@ -1940,13 +1951,24 @@ public class DatabaseDescriptor
      * Runs once the sstable formats are loaded: {@code BtiFormat} reads the trie version property when its class
      * initialises, so if that happened before {@link #applyInternodeCompatibilityMode(Config)} set the property, the
      * node (or tool) would write a version DSE cannot read. Refuse rather than write it. On the daemon path, once the
-     * version is verified, this is also where the DSE 6 mode is announced with a WARN (not for tools and clients).
+     * version is verified, this is also where the DSE 6 mode is announced with a WARN. Tools and clients make the
+     * check when they write ({@link #checkDseToolSSTableOutput()}).
      */
     @VisibleForTesting
     static void verifyDse6SSTableFormat()
     {
-        if (!dse6SSTableOutput)
+        if (!dse6SSTableOutput || isClientOrToolInitialized())
             return;
+        checkDse6TrieVersion();
+        // logged once the version is known to be the one written
+        if (internodeCompatibilityMode.isDse6())
+            logger.warn("Running in storage_compatibility_mode {}: the node writes trie {} sstables with numeric " +
+                        "generations and requires paxos_variant v1, until storage_compatibility_mode is changed",
+                        storageCompatibilityMode, InternodeCompatibilityMode.DSE_6_TRIE_INDEX_FORMAT_VERSION);
+    }
+
+    private static void checkDse6TrieVersion()
+    {
         String trieVersion = InternodeCompatibilityMode.DSE_6_TRIE_INDEX_FORMAT_VERSION;
         String effective = getSelectedSSTableFormat().getLatestVersion().version;
         if (!trieVersion.equals(effective))
@@ -1957,11 +1979,6 @@ public class DatabaseDescriptor
                                            CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION.getKey(), trieVersion);
             throw new ConfigurationException(message, false);
         }
-        // logged once the version is known to be the one written
-        if (internodeCompatibilityMode.isDse6())
-            logger.warn("Running in storage_compatibility_mode {}: the node writes trie {} sstables with numeric " +
-                        "generations and requires paxos_variant v1, until storage_compatibility_mode is changed",
-                        storageCompatibilityMode, effective);
     }
 
     private static void applySSTableFormats()
