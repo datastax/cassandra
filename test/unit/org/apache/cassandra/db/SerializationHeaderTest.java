@@ -325,10 +325,10 @@ public class SerializationHeaderTest
     }
 
     /**
-     * A LIVE deletion time sent to a pre-4.0 peer (a DSE 6 node, in DSE 6 compatibility mode) is written with the local
-     * deletion time delta that a 32-bit reader, as DSE 6 and Cassandra 3.x have, decodes to {@code Integer.MAX_VALUE},
-     * and is sized so. At the other versions, in sstables and without the mode, LIVE is written as without a version;
-     * other deletion times are written as without a version at every version.
+     * A LIVE deletion time sent to a pre-4.0 peer (a DSE 6 node, in DSE 6 compatibility mode) or written in an sstable
+     * in that mode is written with the local deletion time delta that a 32-bit reader, as DSE 6 and Cassandra 3.x
+     * have, decodes to {@code Integer.MAX_VALUE}, and is sized so. In messages from 4.0 on and without the mode, LIVE
+     * is written as without a version; other deletion times are written as without a version at every version.
      */
     @Test
     public void testLiveDeletionTimeForPre40Peers() throws IOException
@@ -349,30 +349,28 @@ public class SerializationHeaderTest
         try
         {
             DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
-            for (int version : pre40)
-            {
-                byte[] live = written(forMessaging, DeletionTime.LIVE, version);
-                try (DataInputBuffer in = new DataInputBuffer(live))
-                {
-                    assertThat(forMessaging.readTimestamp(in)).isEqualTo(Long.MIN_VALUE);
-                    assertThat((int) in.readUnsignedVInt() + (int) minLocalDeletionTime).isEqualTo(Integer.MAX_VALUE);
-                    assertThat(in.available()).isZero();
-                }
-                // and this software reads it back as LIVE
-                try (DataInputBuffer in = new DataInputBuffer(live))
-                {
-                    assertThat(forMessaging.readDeletionTime(in)).isEqualTo(DeletionTime.LIVE);
-                }
-                assertThat(live).isNotEqualTo(written(forMessaging, DeletionTime.LIVE));
-            }
             for (MessagingService.Version version : MessagingService.Version.values())
             {
                 for (SerializationHeader header : new SerializationHeader[]{ forMessaging, forSSTable })
                 {
-                    if (header == forMessaging && version.value < MessagingService.VERSION_40)
+                    byte[] live = written(header, DeletionTime.LIVE, version.value);
+                    if (header == forMessaging && version.value >= MessagingService.VERSION_40)
+                    {
+                        assertThat(live).isEqualTo(written(header, DeletionTime.LIVE));
                         continue;
-                    assertThat(written(header, DeletionTime.LIVE, version.value))
-                        .isEqualTo(written(header, DeletionTime.LIVE));
+                    }
+                    try (DataInputBuffer in = new DataInputBuffer(live))
+                    {
+                        assertThat(header.readTimestamp(in)).isEqualTo(Long.MIN_VALUE);
+                        assertThat((int) in.readUnsignedVInt() + (int) minLocalDeletionTime).isEqualTo(Integer.MAX_VALUE);
+                        assertThat(in.available()).isZero();
+                    }
+                    // and this software reads it back as LIVE
+                    try (DataInputBuffer in = new DataInputBuffer(live))
+                    {
+                        assertThat(header.readDeletionTime(in)).isEqualTo(DeletionTime.LIVE);
+                    }
+                    assertThat(live).isNotEqualTo(written(header, DeletionTime.LIVE));
                 }
             }
             for (MessagingService.Version version : MessagingService.Version.values())
@@ -400,9 +398,10 @@ public class SerializationHeaderTest
                 assertThatThrownBy(() -> pastCapForMessaging.deletionTimeSerializedSize(DeletionTime.LIVE, version))
                     .isInstanceOf(IllegalStateException.class)
                     .hasMessage(String.format(refusal, version));
-                assertThat(written(pastCapForSSTable, DeletionTime.LIVE, version))
-                    .isEqualTo(written(pastCapForSSTable, DeletionTime.LIVE));
             }
+            assertThatThrownBy(() -> written(pastCapForSSTable, DeletionTime.LIVE, MessagingService.VERSION_50))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage(String.format(refusal, MessagingService.VERSION_50));
             assertThat(written(pastCapForMessaging, DeletionTime.LIVE, MessagingService.VERSION_40))
                 .isEqualTo(written(pastCapForMessaging, DeletionTime.LIVE));
 
@@ -410,6 +409,11 @@ public class SerializationHeaderTest
             for (int version : pre40)
                 assertThat(written(forMessaging, DeletionTime.LIVE, version))
                     .isEqualTo(written(forMessaging, DeletionTime.LIVE));
+            for (MessagingService.Version version : MessagingService.Version.values())
+                assertThat(written(forSSTable, DeletionTime.LIVE, version.value))
+                    .isEqualTo(written(forSSTable, DeletionTime.LIVE));
+            assertThat(written(pastCapForSSTable, DeletionTime.LIVE, MessagingService.VERSION_50))
+                .isEqualTo(written(pastCapForSSTable, DeletionTime.LIVE));
         }
         finally
         {
