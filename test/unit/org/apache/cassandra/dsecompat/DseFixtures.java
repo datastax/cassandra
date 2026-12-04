@@ -551,7 +551,8 @@ public final class DseFixtures
             ByteBuffer.wrap(hint).putLong(0, creationTime);
             hints.add(hint);
         }
-        return writeDseHintsFile(directory, hostId, timestamp, descriptorVersion, parametersJson, hints);
+        return writeHintsFile(directory, hostId + "-" + timestamp + "-v1.hints", hostId, timestamp, descriptorVersion,
+                              parametersJson, hints);
     }
 
     /**
@@ -585,45 +586,6 @@ public final class DseFixtures
             Mutation.serializer.serialize(mutation, out, MessagingService.VERSION_40);
             return out.asNewBuffer();
         }
-    }
-
-    private static Path writeDseHintsFile(Path directory, UUID hostId, long timestamp, int descriptorVersion, String parametersJson,
-                                          List<byte[]> hints) throws IOException
-    {
-        byte[] parameters = parametersJson.getBytes(StandardCharsets.UTF_8);
-        int size = HINTS_HEADER_SIZE + parameters.length;
-        for (byte[] hint : hints)
-            size += 3 * Integer.BYTES + hint.length;
-        ByteBuffer out = ByteBuffer.allocate(size);
-        CRC32 crc = new CRC32();
-        out.putInt(descriptorVersion);
-        updateChecksumInt(crc, descriptorVersion);
-        out.putLong(timestamp);
-        updateChecksumLong(crc, timestamp);
-        out.putLong(hostId.getMostSignificantBits());
-        updateChecksumLong(crc, hostId.getMostSignificantBits());
-        out.putLong(hostId.getLeastSignificantBits());
-        updateChecksumLong(crc, hostId.getLeastSignificantBits());
-        out.putInt(parameters.length);
-        updateChecksumInt(crc, parameters.length);
-        out.putInt((int) crc.getValue());
-        out.put(parameters);
-        crc.update(parameters);
-        out.putInt((int) crc.getValue());
-
-        for (byte[] hint : hints)
-        {
-            crc.reset();
-            updateChecksumInt(crc, hint.length);
-            out.putInt(hint.length);
-            out.putInt((int) crc.getValue());
-            out.put(hint);
-            crc.update(hint);
-            out.putInt((int) crc.getValue());
-        }
-        Path file = Files.createDirectories(directory).resolve(hostId + "-" + timestamp + "-v1.hints");
-        Files.write(file, Arrays.copyOf(out.array(), out.position()));
-        return file;
     }
 
     /**
