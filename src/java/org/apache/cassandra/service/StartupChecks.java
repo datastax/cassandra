@@ -778,10 +778,11 @@ public class StartupChecks
      * with a non-numeric identifier; commit log segments of a version above the 4.0 line, DSE's {@code 680} included
      * (DSE 5.1 writes version 6, the node in the mode version 7). Every file listed is one DSE 5.1 could not read after
      * a rollback. Once every check has passed, the post action writes the marker of the upgrade from DSE 5.1, which a
-     * later start in {@code NONE} is refused by. When that marker does not exist yet (a new upgrade), the post action
-     * first deletes the record of the values of DSE 5.1's columns of {@code system.local} and {@code system.peers} an
-     * earlier upgrade left ({@link Dse51SystemTables#deleteRecordOfAnEarlierUpgrade}); when that record cannot be
-     * deleted, the marker is not written, and the start is refused ({@link Dse51SystemTables#loadOrReadAtStart}).
+     * later start in {@code NONE} or {@code DSE_6} is refused by. When that marker does not exist yet (a new upgrade),
+     * the post action first deletes the record of the values of DSE 5.1's columns of {@code system.local} and
+     * {@code system.peers} an earlier upgrade left ({@link Dse51SystemTables#deleteRecordOfAnEarlierUpgrade}); when
+     * that record cannot be deleted, the marker is not written, and the start is refused
+     * ({@link Dse51SystemTables#loadOrReadAtStart}).
      */
     public static final StartupCheck checkDse6Artefacts = new StartupCheck()
     {
@@ -1048,10 +1049,24 @@ public class StartupChecks
      * (the files {@code DSE_5_1} writes, {@link DseUpgradeMarker#path(InternodeCompatibilityMode)} and
      * {@link DsePeersRecord#path(InternodeCompatibilityMode)}), naming DSE 5.1 and {@code DSE_5_1}. The DSE 6 files are
      * checked first, and the DSE 5.1 ones only when no DSE 6 file is found (a node of one upgrade has no file of the
-     * other): with the override property set, the WARN names the DSE 6 files alone, on purpose, so that its text is
-     * that of a node of the upgrade from DSE 6 whatever else the metadata directory holds (one that cannot be read
-     * included, where every file "may be present"). A start in {@code DSE_5_1} is not refused by its own files, nor one
-     * in {@code DSE_6} by them.
+     * other, unless it was started in {@code DSE_6} with the override despite the DSE 5.1 files, below; the DSE 5.1
+     * files are then refused once the DSE 6 ones are deleted): with the override property set, the WARN names the DSE 6
+     * files alone, on purpose, so that its text is that of a node of the upgrade from DSE 6 whatever else the metadata
+     * directory holds (one that cannot be read included, where every file "may be present"). A start in {@code DSE_5_1}
+     * is not refused by its own files.
+     * <p>
+     * With {@code DSE_6} it refuses, in the same way, while the marker of the upgrade from DSE 5.1 is present or its
+     * record lists a peer: such a node took part in the upgrade from DSE 5.1, and started in {@code DSE_6} by mistake
+     * it would speak DSE 6's dialect to its DSE 5.1 peers. Only files known to be there ({@code Files.exists}) count,
+     * so that a {@code DSE_6} node that never ran in {@code DSE_5_1} is not affected, nor is one whose metadata
+     * directory is not a directory or cannot be searched, where {@code Files.exists} is false. A record that is there
+     * but cannot be read refuses the start, as with {@code NONE}. The refusal names the remedies of both cases: a node
+     * of the upgrade from DSE 5.1 starts in {@code DSE_5_1} again, and a node of the upgrade from DSE 6 whose DSE 5.1
+     * files are left from an earlier upgrade from DSE 5.1 deletes them once no DSE 5.1 node is left in the cluster, its
+     * peers not speaking DSE 5.1's dialect. The DSE 6 files are not read. With the override property set the start
+     * goes on and writes the DSE 6 upgrade marker, as every start in {@code DSE_6} does, which then refuses the start
+     * in {@code DSE_5_1} until it is deleted; the DSE 5.1 files stay, and refuse a start with {@code NONE} once the
+     * DSE 6 ones are deleted.
      */
     public static final StartupCheck checkDsePeersWithoutFlag = new StartupCheck()
     {
@@ -1061,7 +1076,13 @@ public class StartupChecks
         {
             InternodeCompatibilityMode mode = DatabaseDescriptor.getInternodeCompatibilityMode();
             if (mode.isDse6())
+            {
+                // only the DSE_5_1 mode writes these files: a node that never ran in it has neither
+                if (Files.exists(DseUpgradeMarker.path(InternodeCompatibilityMode.DSE_5_1)) ||
+                    Files.exists(DsePeersRecord.path(InternodeCompatibilityMode.DSE_5_1)))
+                    refuseWhileDsePeersMayRemain(InternodeCompatibilityMode.DSE_5_1);
                 return;
+            }
             boolean dse6Found = refuseWhileDsePeersMayRemain(InternodeCompatibilityMode.DSE_6);
             if (!dse6Found && !mode.isDse51())
                 refuseWhileDsePeersMayRemain(InternodeCompatibilityMode.DSE_5_1);
@@ -1110,8 +1131,11 @@ public class StartupChecks
         String found = String.join(" and ", evidence);
         if (CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS.getBoolean())
         {
-            logger.warn("{} but ignored ({}=true); {} peers, if any, will be unreachable",
-                        Character.toUpperCase(found.charAt(0)) + found.substring(1), ignoreKey, release);
+            // a node in DSE_6 speaks DSE 6's dialect to them, which does not make them unreachable
+            String consequence = DatabaseDescriptor.getInternodeCompatibilityMode().isDse6()
+                                 ? "will be spoken to as DSE 6 nodes" : "will be unreachable";
+            logger.warn("{} but ignored ({}=true); {} peers, if any, {}",
+                        Character.toUpperCase(found.charAt(0)) + found.substring(1), ignoreKey, release, consequence);
             return true;
         }
         StringBuilder remedy = new StringBuilder();
@@ -1123,15 +1147,12 @@ public class StartupChecks
         else if (!dsePeers.isEmpty())
         {
             remedy.append(marker ? "; " : "");
-            // only the DSE 6 record is maintained, and so empties itself
-            if (source.isDse6())
-                remedy.append("the record empties itself once this node has seen every listed peer at messaging ")
-                      .append("version 4.0 or later (run once more with storage_compatibility_mode ")
-                      .append(storageModes(source))
-                      .append(" after the last upgrade); delete it by hand only after checking that the listed peers ")
-                      .append("have left the cluster");
-            else
-                remedy.append("delete it by hand once every listed peer runs this software or has left the cluster");
+            // the node maintains the record of either upgrade while it runs in that mode, so it empties itself
+            remedy.append("the record empties itself once this node has seen every listed peer at messaging ")
+                  .append("version 4.0 or later (run once more with storage_compatibility_mode ")
+                  .append(storageModes(source))
+                  .append(" after the last upgrade); delete it by hand only after checking that the listed peers ")
+                  .append("have left the cluster");
             List<String> notAddresses = new ArrayList<>();
             for (String entry : dsePeers)
             {
@@ -1146,12 +1167,26 @@ public class StartupChecks
         // a configuration refusal whatever the evidence, an unreadable record included: the start without the mode of
         // the upgrade is what is refused, and that mode is one of its remedies (loadDsePeersRecord, which cannot do
         // without the record, reports the same file as a disk state error)
+        String remedies;
+        InternodeCompatibilityMode mode = DatabaseDescriptor.getInternodeCompatibilityMode();
+        if (mode.isDse6())
+            // the DSE 5.1 files on a node in DSE_6: a node of the upgrade from DSE 5.1 started in DSE_6 by mistake goes
+            // back to DSE_5_1, but one of the upgrade from DSE 6 that kept them from an earlier upgrade from DSE 5.1
+            // has peers that do not speak DSE 5.1's dialect, and deletes them instead
+            remedies = String.format("On a node of the upgrade from %s, set storage_compatibility_mode: %s, or %s. " +
+                                     "On a node of the upgrade from %s whose %s files are left from an earlier " +
+                                     "upgrade from %s, delete those files once no %s node is left in the cluster. " +
+                                     "Or start with -D%s=true",
+                                     release, storageModes(source), remedy, mode.source(), release, release, release,
+                                     ignoreKey);
+        else
+            remedies = String.format("Set storage_compatibility_mode: %s, or %s, or start with -D%s=true",
+                                     storageModes(source), remedy, ignoreKey);
         throw new StartupException(StartupException.ERR_WRONG_CONFIG,
                                    String.format("storage_compatibility_mode is %s but %s: %s peers may still be in " +
-                                                 "the cluster. Set storage_compatibility_mode: %s, or %s, or start " +
-                                                 "with -D%s=true",
+                                                 "the cluster. %s",
                                                  DatabaseDescriptor.getStorageCompatibilityMode(), found, release,
-                                                 storageModes(source), remedy, ignoreKey));
+                                                 remedies));
     }
 
     /** The storage modes that turn on the compatibility mode of {@code source}, as the texts name them. */
@@ -1161,8 +1196,9 @@ public class StartupChecks
     }
 
     /**
-     * In {@code DSE_6} mode, loads the record of DSE 6 peers persisted by the previous run ({@link DsePeersRecord})
-     * before any connection is made, so that a DSE peer that stays down during this run is not forgotten.
+     * In {@code DSE_6} or {@code DSE_5_1} mode, loads the record of the mode's DSE peers persisted by the previous run
+     * ({@link DsePeersRecord}) before any connection is made, so that a DSE peer that stays down during this run is not
+     * forgotten.
      */
     public static final StartupCheck loadDsePeersRecord = new StartupCheck()
     {

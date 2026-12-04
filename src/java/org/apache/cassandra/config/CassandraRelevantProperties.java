@@ -1092,8 +1092,10 @@ public enum CassandraRelevantProperties
     START_GOSSIP("cassandra.start_gossip", "true"),
     START_NATIVE_TRANSPORT("cassandra.start_native_transport"),
     /**
-     * Lifts the schema freeze of the DSE 6 compatibility mode: schema changes are refused while the mode is on unless
-     * this is set (DSE 6 peers would not understand the schema this software writes).
+     * Lifts the schema freeze of the DSE 6 and DSE 5.1 compatibility modes: schema changes are refused while the mode
+     * is on unless this is set (DSE peers would not understand the schema this software writes). In the DSE 5.1 mode a
+     * statement giving a table or a view a compressor DSE 5.1 does not read, or encryption, is refused even when this
+     * is set.
      */
     STORAGE_COMPATIBILITY_MODE_ALLOW_DDL("cassandra.storage_compatibility_mode.allow_ddl", "false"),
     /**
@@ -1124,7 +1126,11 @@ public enum CassandraRelevantProperties
     /**
      * Let a node start outside the DSE 6 compatibility mode although the DSE 6 upgrade marker file
      * or the record of DSE 6 peers is still present in its metadata directory (for example a marker left behind,
-     * or a DSE 6 peer that was removed while this node was down).
+     * or a DSE 6 peer that was removed while this node was down). It lets a node start in the same way with
+     * {@code NONE} or {@code DSE_6} although the marker or the record of the upgrade from DSE 5.1 is present, and in
+     * {@code DSE_5_1} although the DSE 6 ones are; the files found are logged at WARN. Started so in {@code DSE_6}, the
+     * node still writes the DSE 6 upgrade marker, which then refuses its start in {@code DSE_5_1} until it is deleted;
+     * the DSE 5.1 files stay, so each later start in {@code DSE_6} needs the property too.
      */
     STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS("cassandra.storage_compatibility_mode.ignore_dse_peers", "false"),
     /**
