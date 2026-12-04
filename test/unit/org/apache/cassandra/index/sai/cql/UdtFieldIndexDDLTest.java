@@ -323,7 +323,8 @@ public class UdtFieldIndexDDLTest extends SAITester
     public void testRefusedShapes() throws Throwable
     {
         String withDuration = createType("CREATE TYPE %s (d duration, i int)");
-        String withOthers = createType("CREATE TYPE %s (d duration, v vector<float, 2>, g frozen<" + geo + ">, i int, wd frozen<" + withDuration + ">)");
+        String withOthers = createType("CREATE TYPE %s (d duration, v vector<float, 2>, g frozen<" + geo + ">, i int, wd frozen<" + withDuration + ">, " +
+                                        "m frozen<map<text, int>>)");
         createTable("CREATE TABLE %s (id int PRIMARY KEY, addr frozen<" + address + ">, o frozen<" + withOthers + ">, " +
                     "od frozen<" + withDuration + ">, n int, mk map<frozen<" + geo + ">, int>, addrs list<frozen<" + address + ">>, " +
                     "t tuple<int, duration>)");
@@ -334,7 +335,10 @@ public class UdtFieldIndexDDLTest extends SAITester
         assertInvalidMessage("neither a user-defined type nor a tuple", "CREATE INDEX ON %s(addr.city.x) USING 'sai'");
         assertInvalidMessage("Undefined column name nope", "CREATE INDEX ON %s(nope.x) USING 'sai'");
 
-        // vector and duration fields
+        // map, vector and duration fields
+        assertInvalidMessage("Cannot access field m of type frozen<map<text, int>>: map fields are not supported", "CREATE INDEX ON %s(o.m) USING 'sai'");
+        assertInvalidMessage("map fields are not supported", "CREATE INDEX ON %s(values(o.m)) USING 'sai'");
+        assertInvalidMessage("map fields are not supported", "CREATE INDEX ON %s(full(o.m)) USING 'sai'");
         assertInvalidMessage("Cannot create a storage-attached index on vector field: o.v", "CREATE INDEX ON %s(o.v) USING 'sai'");
         assertInvalidMessage("secondary indexes are not supported on durations", "CREATE INDEX ON %s(o.d) USING 'sai'");
         assertInvalidMessage("secondary indexes are not supported on durations", "CREATE INDEX ON %s(t.field2) USING 'sai'");

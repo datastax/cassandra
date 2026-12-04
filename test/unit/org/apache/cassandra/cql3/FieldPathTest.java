@@ -363,11 +363,6 @@ public class FieldPathTest
         assertThat(collect(resolve(frozen, "tags"), frozen, TupleType.buildValue(text("s"), text("Rome")), true)).isEmpty();
         assertThat(collect(resolve(frozen, "city"), frozen, null, false)).isEmpty();
 
-        // a frozen map field, by its values
-        UserType withMap = udt("wm", false, "m", MapType.getInstance(UTF8Type.instance, Int32Type.instance, false)).freeze();
-        ByteBuffer withMapValue = TupleType.buildValue(CollectionSerializer.pack(Arrays.asList(text("k1"), integer(1), text("k2"), integer(2)), 2));
-        assertThat(collect(resolve(withMap, "m"), withMap, withMapValue, true)).containsExactly(integer(1), integer(2));
-
         // the cells of a non-frozen UDT, with the expiration time of the expiring ones
         ColumnMetadata column = ColumnMetadata.regularColumn(KS, "t", "p", PERSON);
         long now = 1000;

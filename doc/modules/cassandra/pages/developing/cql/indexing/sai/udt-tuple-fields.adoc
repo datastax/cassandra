@@ -136,8 +136,8 @@ Each index costs about as much as an index on a column; see the `sai_indexes_per
 
 These targets are refused:
 
-* a field of a vector or `duration` type;
-* a path through the keys of a map, and `keys()` or `entries()` on a field;
+* a field of a map, vector or `duration` type;
+* `keys()` or `entries()` on a field;
 * a field target with a legacy secondary index or a custom index class: only SAI indexes fields.
 
 `ALTER TYPE ... ADD` is supported (the values written before have no value for the new field).
@@ -172,7 +172,7 @@ Field restrictions are only accepted in `SELECT` statements: not in the `WHERE` 
 == Limitations
 
 * `IS NULL` is not supported (on fields or columns).
-* No map-entry restriction on a field (`addr.m['k'] = 'v'`), no `CONTAINS KEY` on a field, no index on the keys or entries of a map field: the values of a map field can be searched with `CONTAINS`.
+* No map fields: a field of a map type can't be restricted or indexed.
 * No `ORDER BY` (including ANN and BM25) and no `GROUP BY` on fields.
 * No vector or `duration` fields.
 * A value whose term is larger than the maximum term size of the index (8 KiB by default; for an index with an analyzer, the size of the analyzed value) isn't indexed: the write only logs a warning, and the queries served by the index, `IS NOT NULL` included, don't return the row, while the same queries with `ALLOW FILTERING` on a table without index do.
@@ -251,8 +251,8 @@ For `CREATE SEARCH INDEX ... WITH COLUMNS p.age`, create one SAI index per field
 |
 
 | `{!tuple}direc.mapfieldkey2:dynVal2` (map entries as dynamic fields)
-| `WHERE direc.mapfield CONTAINS 'dynVal2'`
-| matches the value under any key, so it can return more rows than DSE: the application must check the key (no map-entry restriction on fields)
+| not supported
+| the fields of map type can't be restricted or indexed
 
 | `WHERE skill = {name: 'masonry', type: 'bricks'}`, `WHERE skill = ('masonry', 'bricks')`
 | the same, with an SAI index on the whole frozen column (`CREATE INDEX ON t (skill) USING 'sai'`)
