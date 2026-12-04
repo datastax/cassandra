@@ -216,7 +216,8 @@ public class Dse6IndexClassesTest extends CQLTester
             });
             assertThat(getCurrentColumnFamilyStore().indexManager.getIndexByName("foreign_index")).isInstanceOf(NoopIndex.class);
 
-            // but the table cannot be altered while the index is in its schema, in any mode
+            // but the table cannot be altered while the index is in its schema, in any mode (in DSE_6 the error comes
+            // before the refusal of the schema freeze)
             for (InternodeCompatibilityMode mode : new InternodeCompatibilityMode[]{ InternodeCompatibilityMode.NONE, InternodeCompatibilityMode.DSE_6 })
             {
                 DatabaseDescriptor.setInternodeCompatibilityMode(mode);
@@ -225,10 +226,14 @@ public class Dse6IndexClassesTest extends CQLTester
                 .hasMessageContaining("Unable to find custom indexer class '" + FOREIGN_INDEX + "'");
             }
 
-            // and dropping it works
-            execute("DROP INDEX " + KEYSPACE + ".foreign_index");
-            assertThat(currentTableMetadata().indexes.isEmpty()).isTrue();
-            execute("ALTER TABLE %s ADD d int");
+            // and dropping it works (the loop ends in DSE_6, whose schema freeze is lifted by its property)
+            try (WithProperties allowDdl = new WithProperties().set(CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_ALLOW_DDL,
+                                                                    true))
+            {
+                execute("DROP INDEX " + KEYSPACE + ".foreign_index");
+                assertThat(currentTableMetadata().indexes.isEmpty()).isTrue();
+                execute("ALTER TABLE %s ADD d int");
+            }
         }
     }
 }
