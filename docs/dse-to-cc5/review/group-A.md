@@ -35,7 +35,8 @@ with `storage_compatibility_mode: HCD_1`; no change in behaviour. After the end 
 more commit: `DseSystemKeyspaces.deferred` and its javadoc, and the INFO of `StorageService.setUpSystemKeyspace`, say
 the additions are made "at the first start with storage_compatibility_mode UPGRADING (or a later mode), among them: …"
 (the CIDR and identity tables are created only outside the 4.x storage modes, so at that start too); five unit tests
-follow and in-JVM `Dse6SystemKeyspacesTest` ends in `UPGRADING`. No logic change.
+follow and in-JVM `Dse6SystemKeyspacesTest` ends in `UPGRADING`. No logic change. After materialized views were dropped
+from the upgrade (P07, P20 and P26 removed): rebased on P13, which now sits on P06; no change of its own.
 
 **Tier:** 1 — changes the schema exchange verbs (pull answers and push handling) and how the replicated system
 keyspaces' schema is set up at startup, the persistent schema state that a rollback to DSE must find unchanged.
@@ -144,8 +145,8 @@ of `PartitionDenylist.isKeyPermitted` and `getDeniedKeysInRangeCount`.
 * Does the requester's `MigrationCoordinator` treat `failureResponse(UNKNOWN)` as "retry later or elsewhere" in this
   fork, as the javadoc claims, and with bounded retries?
 * Is every reader of a deferred table or column handled? The list in the `DseSystemKeyspaces` javadoc covers auth, the
-  denylist, the trace ports and repair history. Other features writing to `system_distributed` (for example view build
-  status) are not listed.
+  denylist, the trace ports and repair history. Other features writing to `system_distributed` are not listed; the
+  build status of materialized views cannot be written in the mode, since P15 and P17 refuse views there.
 * Should `setUpSystemKeyspace` refuse instead of create when a replicated keyspace is missing in the mode, rather than
   rely on P15's bootstrap refusal?
 
@@ -164,30 +165,37 @@ moved to `UPGRADING`: one more commit: the remedy of the guards, the frozen sche
 status WARN of `DseUpgradeGuards` say "switch to storage_compatibility_mode UPGRADING"; `Dse6UpgradeGuardsTest`,
 `StreamDeserializingTaskBulkLoadTest`, in-JVM `Dse6GuardsTest`, `Dse6LostDseNodeTest` (the node without the mode in
 `UPGRADING`) and `Dse6ResourceIndexFillTest` (its restart outside the mode in `UPGRADING`) follow. No logic change.
+After materialized views were dropped from the upgrade (P07, P20 and P26 removed): one more commit:
+`CreateViewStatement.apply` refuses `CREATE MATERIALIZED VIEW` in the mode, with or without `allow_ddl`
+(`DseUpgradeGuards.refuseMaterializedView`, counted as a schema change), and `Dse6SchemaFreezeTest` follows; the
+javadoc edit of `DseViewHiddenColumnCatalog` and the edits of three view tests went with P07.
 
 **Tier:** 1 — adds checks to existing lifecycle and topology entry points that run on every cluster: startup join,
 shadow rounds, removenode, assassinate, repair, sstable rewrites, import and the start of an incoming bulk load
 (`StreamDeserializingTask`). It also adds a schema-freeze test to every DDL in `AlterSchemaStatement.execute` (the
-refusing wrapper applies only in the DSE 6 mode without `cassandra.storage_compatibility_mode.allow_ddl`) and a refusal
-inside the repair `PrepareMessage` serializer.
+refusing wrapper applies only in the DSE 6 mode without `cassandra.storage_compatibility_mode.allow_ddl`), a refusal of
+`CREATE MATERIALIZED VIEW` in the mode, and a refusal inside the repair `PrepareMessage` serializer.
 
-**Size and shape:** 21 production files (~910 added, ~60 removed), of which the new `DseUpgradeGuards` is ~590. 22 test
-files (~2840 added), including `Dse6UpgradeGuardsTest` (~1120), the new `StreamDeserializingTaskBulkLoadTest` (~160),
-three in-JVM classes and an in-JVM test added to P06's `Dse6ResourceIndexFillTest` (~240). No fixtures. Five commits:
+**Size and shape:** 21 production files (~940 added, ~57 removed), of which the new `DseUpgradeGuards` is ~620. 19 test
+files (~2850 added), including `Dse6UpgradeGuardsTest` (~1130), the new `StreamDeserializingTaskBulkLoadTest` (~165),
+three in-JVM classes and an in-JVM test added to P06's `Dse6ResourceIndexFillTest` (~235). No fixtures. Seven commits:
 the guards, a follow-up on lost nodes, two test commits added with P06's review fixes (DSE's `grantables` column kept
-at the first start outside the mode; the in-JVM sequence of an upgrade before the fill), and the fixes of the P15
-review. Its one javadoc edit of `CassandraAuthorizer.grant` (a creator's permissions are written in the mode only
-with `allow_ddl`) now applies to P06's rewritten javadoc. Javadoc-only production edits can be skimmed:
-`CassandraAuthorizer`, `DatabaseDescriptor`, `InternodeCompatibilityMode`, `DseCompatRefusals`, `DsePeers` (except
-`presumedSnapshot`), `DseSystemKeyspaces`, `MigrationCoordinator`, the `DefaultSchemaUpdateHandler` log texts,
-`DseViewHiddenColumnCatalog` and `CassandraRelevantProperties` (the javadoc of `allow_ddl`).
+at the first start outside the mode; the in-JVM sequence of an upgrade before the fill), the fixes of the P15 review,
+the switch to `UPGRADING` in the texts, and the refusal of materialized views. Its one javadoc edit of
+`CassandraAuthorizer.grant` (a creator's permissions are written in the mode only with `allow_ddl`) now applies to
+P06's rewritten javadoc. Javadoc-only production edits can be skimmed: `CassandraAuthorizer`, `DatabaseDescriptor`,
+`InternodeCompatibilityMode`, `DseCompatRefusals`, `DsePeers` (except `presumedSnapshot`), `DseSystemKeyspaces`,
+`MigrationCoordinator`, the `DefaultSchemaUpdateHandler` log texts and `CassandraRelevantProperties` (the javadoc of
+`allow_ddl`).
 
 **Gating:** the upgrade counts as in progress while `DseUpgradeGuards.upgradeInProgress()` is true: in the DSE 6 mode,
 or while `pre40Peers()` is not empty. `pre40Peers()` lists any entry of `MessagingService.versions` whose value maps
 below `VERSION_40` through `DseCompat.messagingVersionFromGossip` (11 or less, or 256 and up). The schema freeze, the
 status line and the `PrepareMessage` refusal apply only in the DSE 6 mode, and so does the removal of a lost node:
 without the mode `removenode`, its force and `assassinate` are refused while the upgrade is in progress, whatever the
-node removed. Always-on changes for a cluster that never had DSE:
+node removed. `CreateViewStatement.apply` calls `DseUpgradeGuards.refuseMaterializedView` only when
+`DseCompat.enabled()` (the DSE 6 mode here, the DSE 5.1 mode too from P31), whatever `allow_ddl` says. Always-on changes
+for a cluster that never had DSE:
 * `refuseJoinWithDsePeersInGossip` runs in every mode, in `prepareForReplacement` and in `checkForEndpointCollision`
   (when bootstrap is not complete). It refuses on any shadow-round `NET_VERSION` that maps below 4.0.
 * Each guarded operation calls `upgradeInProgress()`. Without the mode that reads a snapshot of the version map,
@@ -223,6 +231,12 @@ node removed. Always-on changes for a cluster that never had DSE:
     matter?
   * Paths that change the schema without `AlterSchemaStatement` are not frozen (for example `CQLSSTableWriter`,
     `SchemaTransformations` users). Is that intended?
+* `src/java/org/apache/cassandra/cql3/statements/schema/CreateViewStatement.java` — `apply`, and
+  `DseUpgradeGuards.refuseMaterializedView`: in the mode the statement is refused once the keyspace, the base table and
+  the name are checked and before the base table's own checks, so an `IF NOT EXISTS` of an existing view returns the
+  schema unchanged, and a statement that fails earlier (views disabled, missing base table) keeps its own error. Under
+  the freeze the wrapper applies the statement, so the view refusal comes instead of the freeze text. The refusal is
+  counted under `schema change` in `apply`, a transformation the update handler may apply more than once.
 * `src/java/org/apache/cassandra/service/DseUpgradeGuards.java` — `lostNodeKind`, `isLostNode`, `liveDsePeers`,
   `refuseRemoveNodeWhileUpgrading`, `refuseAssassinateWhileUpgrading`, `refuseForcedRemovalWhileUpgrading`,
   `refuseRemovalWithoutTheMode`. "Lost" means not alive to this node and of a known kind: a pre-4.0 `NET_VERSION` in
@@ -269,6 +283,10 @@ node removed. Always-on changes for a cluster that never had DSE:
   that block and the flushes.
 * `src/java/org/apache/cassandra/cql3/statements/schema/AlterSchemaStatement.java` — `execute`. History: 2b2c6decfaf,
   2021, CASSANDRA-17044. Invariant: the transformation passed to `Schema.instance.transform` is the statement itself.
+* `src/java/org/apache/cassandra/cql3/statements/schema/CreateViewStatement.java` — `apply`, one gated call after the
+  existing-view check. History: 207c80c1fd6, 2016, CASSANDRA-13426 (DDL statements as idempotent transformations of
+  the schema, `IF NOT EXISTS` returning it unchanged). Invariant: `apply` only computes the new schema; the refusal
+  adds a counter, as the freeze does.
 * `src/java/org/apache/cassandra/repair/messages/PrepareMessage.java` — `serializer`. History: f9ff8843774, 2019,
   CASSANDRA-15163, and efe830e1f7e, 2021, CASSANDRA-16542 (the `MIXED_MODE_ERROR` check that stops a 4.0 node breaking
   a 3.x connection). The new check runs before it.
@@ -319,6 +337,10 @@ node removed. Always-on changes for a cluster that never had DSE:
   written to the network. A rerun is idempotent.
 * Schema freeze: a refused statement is applied in full before the refusal and may emit guardrail warnings (javadoc).
   An update handler that applies the transformation more than once counts each refusal more than once.
+* Materialized views: a refused `CREATE MATERIALIZED VIEW` changes nothing. A view created on a node outside the mode
+  still reaches the nodes of this software in the mode through the schema exchange (P14 exchanges schema between them;
+  P17's in-JVM `Dse6ModeToUpgradingTest` shows a `CREATE TABLE` through the first `UPGRADING` node reaching them), and
+  such a node then refuses its next start in the mode (P17).
 
 **Test integrity**
 * Existing tests changed (all added by earlier patches of this series):
@@ -333,9 +355,6 @@ node removed. Always-on changes for a cluster that never had DSE:
     (`nodeN_ResourceIndexFill:M`), checks that the thread is gone once every node filled, and checks the role found
     in the index rather than the shape of the result. Tightened, not weakened.
   * `Dse6SchemaExchangeTest`: expected log texts updated to the new wording.
-  * `DseViewHiddenColumnCatalogTest`, `DseViewHiddenColumnsTest`, `DseViewUpdatesFixtureTest`: switch the mode off
-    around `importNewSSTables` (now refused in the DSE 6 mode) and restore it. The assertions are unchanged, but the
-    import under test no longer runs in the mode.
   * `DsePeersRecordTest`: additions only. `Dse6StartupChecksTest` is no longer touched (its tests of the silence went
     with the silence).
   * No upstream test file is modified.
@@ -345,7 +364,11 @@ node removed. Always-on changes for a cluster that never had DSE:
   * `StreamDeserializingTaskBulkLoadTest`: unit; feeds a serialized `StreamInitMessage` of `BULK_LOAD` to the real
     task on an embedded channel and asserts the WARN, a one-byte `SESSION_FAILED` reply, no receiving stream, the
     closed channel and the counter; a repair stream and a bulk load outside the mode with no DSE peer pass.
-  * `Dse6SchemaFreezeTest`: CQLTester, client and internal paths.
+  * `Dse6SchemaFreezeTest`: CQLTester, client and internal paths. `everySchemaStatementIsRefusedInDse6Mode` no longer
+    lists the view statements; `createMaterializedViewIsRefusedEvenWithThePropertyThatLiftsTheFreeze`
+    asserts the whole text without and with `allow_ddl`, also for `IF NOT EXISTS` of a missing view, three counted
+    refusals and no view; `createMaterializedViewIfNotExistsOfAnExistingViewRuns` (a view created before the mode)
+    counts nothing; `noneModeIsUnchanged` creates and drops a view.
   * `DsePeersRecordDrainTest`: per the commit message, it fails without the drain call.
   * `DseUpgradeGuardsWithoutMessagingTest`: runs as a tool (`toolInitialization`); the guards see no peer in either
     mode and do not register the messaging MBean.
@@ -374,6 +397,8 @@ node removed. Always-on changes for a cluster that never had DSE:
   * `startStatusLog` scheduling in a running node.
   * Freeze bypass through non-`AlterSchemaStatement` schema paths.
   * The `sstableloader` tool itself, and the bulk-load refusal on an in-JVM node without the mode (unit test only).
+  * The refusal of `CREATE MATERIALIZED VIEW` on an in-JVM node (unit test only), and a view reaching a node in the
+    mode through the schema exchange.
 
 **Suggested reviewer questions**
 * Does any deployment of this fork start nodes with `ds.current_messaging_version` at 10 or 11? That is the only way
@@ -389,6 +414,9 @@ node removed. Always-on changes for a cluster that never had DSE:
   running it may not read the receiving node's log?
 * Should `FrozenSchemaStatement` be rejected up front for statements whose `apply` has side effects (guardrail
   warnings, UDF compilation), instead of applying in full and then refusing?
+* The view refusal says "create the view after the switch to storage_compatibility_mode UPGRADING". A view created
+  through the first node in `UPGRADING` reaches the nodes still in the mode, which then refuse a start in the mode
+  (P17) until they too run `UPGRADING`. Should the text say "once every node runs UPGRADING"?
 * Throwing `UnsupportedOperationException` from `PrepareMessage.serializer.deserialize`: what does inbound messaging do
   with it, and can a DSE peer trigger it repeatedly?
 * `resumeBootstrap` and `joinRing` refuse while upgrading, but the startup path already refuses an incomplete bootstrap.

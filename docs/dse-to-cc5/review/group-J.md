@@ -40,7 +40,11 @@ HCD 2.0 refuses to start "with a storage_compatibility_mode other than DSE_5_1";
 `storage_compatibility_mode` `DSE_5_1` (not printed); `DSE6_UPGRADE_FILES` says "in the DSE 6 mode"; the tests write
 their rows as a client with `cassandra.client.storage_compatibility_mode=DSE_5_1`. After the P19 review: no change of
 its own. After the end of the upgrade moved to `UPGRADING`: one more commit: two findings of `Dse51NodeInspector` say
-"set to storage_compatibility_mode UPGRADING"; `Dse51PreflightTest` follows. No logic change.
+"set to storage_compatibility_mode UPGRADING"; `Dse51PreflightTest` follows. No logic change. After materialized views
+were dropped from the upgrade (P07, P20 and P26 removed): one more commit: `Dse51Markers` no longer reads the compaction
+of the views (`view` removed), since the schema inspection reports every view as `MATERIALIZED_VIEW` (P36); the
+compaction findings of `Dse51NodeInspector` name tables only, and `ROW_LEVEL_ACCESS` says a view, restricted to rows or
+not, is dropped; `Dse51PreflightTest` and `Dse6NonCoreTracesTest` follow.
 
 **Tier:** 2 — a new offline, read-only inspection of DSE 5.1 nodes inside the tool. The only server-side edits widen the
 visibility of constants and refactor the start check of the DSE 5.1 mode (`Dse6NonCoreTraces`, added by this series in
@@ -75,9 +79,9 @@ extract helpers from `Dse6NonCoreTraces.verifyDse51AtStartup`, which runs only i
   `Dse51Markers`. Start-check loops (P33) were moved into helpers that the server and the tool share. Check that the
   start-time refusal still lists the same traces in the same order. `columns.peer` became
   `columns.nodeWorkloads().peer`, built in `StoredColumns.nodeWorkloads()` from the same `peer` field. The markers
-  never yield the custom indexes of a class this software cannot load (P33's refusal since the P06 review): they are
-  left to the schema inspection, which reports them only from P36 on, so at this patch the tool does not report them
-  on a DSE 5.1 node (an `INSPECTION_ERROR` if a marker ever named that group).
+  never yield the custom indexes of a class this software cannot load (P33's refusal since the P06 review) nor the
+  materialized views: both are left to the schema inspection, which reports them only from P36 on, so at this patch
+  the tool does not report them on a DSE 5.1 node (an `INSPECTION_ERROR` if a marker ever named either group).
 * `tools/dsepreflight/NodeInspector.java` — `checkPartitioner`, `checkDseYamlFeatures`, `checkAuthentication`,
   `scanDataDirectories`, `scanTableDirectory`, `checkDiskSpace`, `checkLiveCommands/Status/Schema/...`. The DSE 6
   inspection (P22) was split into static helpers "moved ... as it was". Confirm that the DSE 6 order of checks is kept,
@@ -138,15 +142,23 @@ extract helpers from `Dse6NonCoreTraces.verifyDse51AtStartup`, which runs only i
 keeps its "start it with storage_compatibility_mode HCD_1, or a later mode" instead of naming the removed setting, and
 `Dse51ColumnTypesTest` follows; no other change. After the P19 review: no change of its own. After the end of the
 upgrade moved to `UPGRADING`: the start refusal of `Dse51ColumnTypes` and its test as P34 now words them (its commits
-resolved so on replay); no other change.
+resolved so on replay); no other change. After materialized views were dropped from the upgrade (P07, P20 and P26
+removed): one more commit: `RESTRICTED_VIEW` leaves the node inspection, the report (`restricted_views` of `NodeReport`)
+and the aggregate, since a view restricted to rows is dropped like any other, which removes its `rows/` grants; P23's
+`MATERIALIZED_VIEW` covers DSE 5.1 nodes, its remedy prefixed "on DSE 5.1, before the first node is upgraded: " and
+asking first for the repair of the row `VIEW_TABLE_ROW` names beside a view, whose own repair now ends with the drop;
+`HIDDEN_COLUMNS` is gone from the branches of the check sequence; `checkColumnTypes` covers tables only;
+`Dse51PreflightTest` (without `inTheMixedPhaseAViewThatCannotBeLoadedIsLeftToTheStepOfTheViews`), `ClusterAggregateTest`
+(`aViewRestrictedOnOneNodeIsNamedForThatNode` becomes `aRowBesideAViewOnOneNodeIsNamedForThatNode`) and
+`Dse6NonCoreTracesTest` follow.
 
 **Tier:** 2 — DSE 5.1 schema checks and DSE 5.1 report aggregation inside the tool. The server-side edits only make
 helpers public and add new public helpers (`Dse51ColumnTypes`, `Dse6NonCoreTraces`), plus one sentence in a start
 refusal of the DSE 5.1 mode.
 
-**Size and shape:** tool code about +1370/−215 (`SchemaInspector` about 900 changed lines, `Dse51NodeInspector`
-about 420, `ClusterAggregate` about 240). Server code about +70/−15. Tests about +1790 (`Dse51PreflightTest` about
-1340, new `ClusterAggregateTest` cases about 340). The mixed-phase remedy strings can be skimmed.
+**Size and shape:** tool code about +1190/−205 (`SchemaInspector`, `Dse51NodeInspector`, `ClusterAggregate`,
+`NodeReport` and the step texts). Server code about +70/−16. Tests about +1580. The mixed-phase remedy strings can be
+skimmed.
 
 **Gating:** `SchemaInspector.forDse51(...)` runs only from the DSE 5.1 inspection (P35 routing). The aggregate changes
 only its header and its text when DSE 5.1 reports are present. Since the P06 review the findings `SASI_INDEX` and
@@ -160,12 +172,17 @@ inspection of a DSE 5.1 node blocks on as COLUMN_TYPE". `Dse6NonCoreTraces` gain
 **Where to look**
 * `tools/dsepreflight/SchemaInspector.java` — the private constructor and `forDse51`, and the `if (dse51)` /
   `if (!dse51)` branches in the main check sequence (`checkViewTableRows`, `checkVectorColumns`, `checkColumnTypes`,
-  `HIDDEN_COLUMNS`, `GRAPH_SCHEMA_TABLES`). The DSE 6 path takes the public constructor with `dse51=false`. Question:
+  `GRAPH_SCHEMA_TABLES`). The DSE 6 path takes the public constructor with `dse51=false`. Question:
   the commit states that DSE 6 output is unchanged, and `DsePreflightTest` (149) is reported unchanged; does any shared
   branch, for example the new `if (schemaRead)` block, change the order of DSE 6 findings?
 * `tools/dsepreflight/SchemaInspector.java` — `checkColumnTypes` uses `Dse51ColumnTypes.unreadableColumns`, the same
-  rule as the start check of P34. It runs on tables built from DSE 5.1's schema and on views whose base table is built.
+  rule as the start check of P34. It runs on the tables built from DSE 5.1's schema (views are `MATERIALIZED_VIEW`).
   Question: does a table that cannot be built (UNLOADABLE_TABLE) ever hide a COLUMN_TYPE that the server would refuse?
+* `tools/dsepreflight/SchemaInspector.java` — `checkViews`, `viewRemedy`, `checkViewTableRows`: `checkViewTableRows`
+  runs first, so a row a failed `UNRESTRICT ROWS` left beside a view is `VIEW_TABLE_ROW`, not a table, and the remedy
+  of `MATERIALIZED_VIEW` asks to repair that row before the drop (`DROP_FAILS_BESIDE_THE_ROW`); in the mixed phase it
+  is `NO_VIEW_CHANGE_IN_MIXED_PHASE`. Question: is the order of the two remedies the one the start check of P33 asks
+  for, with no step left that drops a view while the row is there?
 * `tools/dsepreflight/SchemaInspector.java` — `schemaChange` and `NO_SCHEMA_CHANGE_IN_MIXED_PHASE`. Mixed-phase
   remedies depend on `mixedPhase`, which comes from UPGRADED_PEERS. Question: is UPGRADED_PEERS a reliable signal on a
   DSE 5.1 node, whose `system.peers` is the only source?
@@ -173,7 +190,7 @@ inspection of a DSE 5.1 node blocks on as COLUMN_TYPE". `Dse6NonCoreTraces` gain
   `KEYSPACE_REPLICATION`). These count nodes per data centre from `system.local`/`system.peers`, and keyspaces reported
   as traces are left out (`keyspacesLeftOut`).
 * `tools/dsepreflight/ClusterAggregate.java` — `aggregate`. `DSE51_REPORT` is replaced by `MIXED_SOURCES`, plus
-  `Sources`, `DSE_RELEASE` (5.1.51 only), `NO_PEERS_RECORDED`, and `RESTRICTED_VIEW` across nodes. `source` is
+  `Sources`, `DSE_RELEASE` (5.1.51 only) and `NO_PEERS_RECORDED`. `source` is
   `@JsonIgnore`, so the JSON of DSE 6 aggregates stays as it was.
 * `service/Dse6NonCoreTraces.java` — `dse51TracedKeyspaces` and `isDse51CompactionTrace` restate the start check's
   rules for the tool. Confirm that they match `addDse51KeyspaceTraces` and `addCompactionTrace` exactly.
@@ -192,13 +209,16 @@ inspection of a DSE 5.1 node blocks on as COLUMN_TYPE". `Dse6NonCoreTraces` gain
 **Test integrity**
 * Existing tests changed: `Dse51ColumnTypesTest` (the expected refusal text updated to the new sentence, still
   compared whole). `DsePreflightToolTest.aDse51NodeIsInspectedAsAnOfflineClientThroughMain` now expects blocking
-  findings `THRIFT, COMPACT_STORAGE, SASI_INDEX, ROW_LEVEL_ACCESS, RESTRICTED_VIEW, VIEW_TABLE_ROW` in any order,
+  findings `THRIFT, COMPACT_STORAGE, SASI_INDEX, ROW_LEVEL_ACCESS, MATERIALIZED_VIEW, VIEW_TABLE_ROW` in any order,
   where it expected exactly `THRIFT`, because the schema is now checked. Inside this group, `Dse51PreflightTest`
   (added in P35) loses `theAggregateRefusesTheReportsOfDse51Nodes`, whose behaviour was removed; it is replaced by
   `ClusterAggregateTest` cases. It also loses the "remedy not validated" text assertions.
 * New tests: `Dse51PreflightTest` cases run on the captured DSE 5.1.51 schema, including
-  `anIndexClassTheNodeRefusesBlocks` (a class not found and one that is no index) and the whole `SASI_INDEX` text. Some
-  schema rows (a custom column type, restricted tables and views, UDFs) are written by this software as `me` sstables,
+  `anIndexClassTheNodeRefusesBlocks` (a class not found and one that is no index) and the whole `SASI_INDEX` text.
+  `theSchemaAsDseLeftItBlocks` asserts the whole `MATERIALIZED_VIEW` text and remedy on the two views DSE 5.1.51
+  wrote (one restricted to rows, with the row of a failed `UNRESTRICT ROWS` beside it); `namesThatNeedQuotesAreQuoted`
+  and the mixed-phase cases cover the quoting and `NO_VIEW_CHANGE_IN_MIXED_PHASE`. Some
+  schema rows (a custom column type, restricted tables, views, UDFs) are written by this software as `me` sstables,
   not captured from DSE. `ClusterAggregateTest` builds reports in memory and as JSON files.
 * Not covered by any test in the patch: nothing found beyond the mixed-phase detection relying on
   `system.peers`.
@@ -230,7 +250,8 @@ the ERRORs of `StartupChecks.writeUpgradeMarker` say "a later start without stor
 `cassandra.client.storage_compatibility_mode=DSE_5_1`; no change in behaviour. After the P19 review: no change of its
 own. After the end of the upgrade moved to `UPGRADING`: one more commit: `DSE51_SYSTEM_COLUMNS_COPIES` of
 `Dse51RollbackInspection` names "the switch to storage_compatibility_mode UPGRADING"; `Dse51RollbackInspectionTest`
-asserts the whole text. No logic change.
+asserts the whole text. No logic change. After materialized views were dropped from the upgrade (P07, P20 and P26
+removed): no change of its own.
 
 **Tier:** 2 — a new read-only rollback check (`--rollback-check`) and a DSE 5.1 path of `--paxos-rollback`. On the
 server side, three log texts now come from constants with the same output, including one in upstream

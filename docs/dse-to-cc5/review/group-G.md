@@ -27,7 +27,8 @@ the harness no longer sets the SAI version JVM-wide; `DseDialectTestBase.configu
 (outside the mode) and restarts them in `DSE_6_8`, and loses its class-wide and per-test SAI version settings and its
 assertions on the SAI version derived from a stored DSE 6.8 or 6.9 release (~35 lines); the `compatstatus` assertions
 check the line `Storage compatibility mode : DSE_6_8`. After the end of the upgrade moved to `UPGRADING`: no change of
-its own.
+its own. After materialized views were dropped from the upgrade (P07, P20 and P26 removed): based on P06 instead of P07;
+the same diff, no change of its own.
 
 **Tier:** 3 — test code and build/CI scripts only; no file under `src/` or `conf/` is changed. The CI script change
 removes tests from the regular `jvm-dtest` split, which matters for coverage, not for runtime.
@@ -124,13 +125,15 @@ DseDialectTestBase` are removed from the `jvm-dtest` split and run only by the n
 (`storage_compatibility_mode DSE_6_8 refused: …`, `cassandra.storage_compatibility_mode.dse_restrictions_*` and
 `cassandra.storage_compatibility_mode.ignore_dse_restrictions`), and a class javadoc says "the switch to HCD_1"; no
 other change. After the P19 review: no change of its own. After the end of the upgrade moved to `UPGRADING`: one more
-commit: a javadoc of `MixedModeMultiDcPaxosTest` says "the repair after the switch to UPGRADING". Test only.
+commit: a javadoc of `MixedModeMultiDcPaxosTest` says "the repair after the switch to UPGRADING". Test only. After
+materialized views were dropped from the upgrade (P07, P20 and P26 removed): `MixedModeMultiDcViewTest` is removed from
+its first commit, and the preview branch it sits on merges P19 in place of P26. Test only.
 
-**Tier:** 3 — seven new in-JVM test classes; no production, build or existing test file changed.
+**Tier:** 3 — six new in-JVM test classes; no production, build or existing test file changed.
 
-**Size and shape:** test: ~1530 lines in `MixedModeMultiDcAccessControlTest`, `MixedModeMultiDcBatchlogCounterTest`,
-`MixedModeMultiDcEachQuorumTest`, `MixedModeMultiDcPaxosTest`, `MixedModeMultiDcPlacementTest`,
-`MixedModeMultiDcReadRepairTest`, `MixedModeMultiDcViewTest` under
+**Size and shape:** test: ~1370 lines in `MixedModeMultiDcAccessControlTest`, `MixedModeMultiDcBatchlogCounterTest`,
+`MixedModeMultiDcEachQuorumTest`, `MixedModeMultiDcPaxosTest`, `MixedModeMultiDcPlacementTest` and
+`MixedModeMultiDcReadRepairTest` under
 `test/distributed/org/apache/cassandra/distributed/test/dsecompat/`. All extend `DseDialectTestBase` and use the
 six-node `TwoDataCenters` layout of P13 (nodes 1, 4, 5 upgraded).
 
@@ -146,8 +149,7 @@ six-node `TwoDataCenters` layout of P13 (nodes 1, 4, 5 upgraded).
 * Simulated or out of scope, as the classes state: `MixedModeMultiDcAccessControlTest` calls
   `Dse6AccessControlCheck.verifyAfterJoin` by reflection, not through startup (no gossip);
   `MixedModeMultiDcPaxosTest` checks that the HCD 1.2 coordinator writes a hint and a read repairs the row, not what
-  DSE's hint dispatch does; `MixedModeMultiDcViewTest` states DSE 6's own view-update code (deletions of old view
-  entries sent to every replica of every DC) is not exercised; `MixedModeMultiDcPlacementTest` compares placements with
+  DSE's hint dispatch does; `MixedModeMultiDcPlacementTest` compares placements with
   those HCD 1.2 computed before the upgrade, not with DSE's (its rack layout is stated to be the one observed on a DSE
   6.9.26 cluster).
 * Not covered: the same gaps as P13 (handshake, gossip, DSE-peer classification), now across data centers.
@@ -166,9 +168,7 @@ six-node `TwoDataCenters` layout of P13 (nodes 1, 4, 5 upgraded).
   handshake rely on unit tests against captured bytes.
 * No production file is changed in P13 or P21 to make the harness work; the workarounds live in test code
   (`initializeInstance` system-property pinning, class-assertion switch for HCD 1.2 `Batch`, isolated native-library
-  classes, config check off). A later series patch (P20) extends `DseDialectTestBase`
-  to create an empty DSE `system_schema.hidden_columns` directory before each upgrade, because without it an upgraded
-  node with views refuses to start; that is another simulated piece of DSE state.
+  classes, config check off). No later patch of the series extends `DseDialectTestBase`.
 * P21 depends on `TwoDataCenters` and `DseDialectTestBase` from P13, whose upgraded nodes run in `DSE_6_8`, so the
   DSE 6.9 `ca` combination is not run by these mixed-cluster tests.
 * The CI wiring of `jvm-dtest-dse` (Jenkinsfile) is not part of either patch.

@@ -165,10 +165,12 @@ class did; and the cap of ten ERRORs counts the batches kept at once (`undecodab
 reset only when the set emptied, so that once the periodic check forgets deleted rows the ERRORs resume and the notice
 of the cap can be logged again.
 
-**Rebuilt:** after the P09 review: the in-JVM tests start their upgraded nodes with `storage_compatibility_mode:
-DSE_6_8` and no SAI version property, and the javadocs of `DseBatchlogReplayTest` and `DsePaxosRowsTest` say "with and
-without the DSE 6 compatibility mode"; no production change. After the end of the upgrade moved to `UPGRADING`: no
-change of its own.
+**Rebuilt:** after the P09 review: the in-JVM tests start their upgraded nodes with
+`storage_compatibility_mode: DSE_6_8` and no SAI version property, and the javadocs of `DseBatchlogReplayTest` and
+`DsePaxosRowsTest` say "with and without the DSE 6 compatibility mode"; no production change. After the end of the
+upgrade moved to `UPGRADING`: no change of its own. After materialized views were dropped from the upgrade (P07, P20 and
+P26 removed): one more commit: the javadoc of `DseBatchlogReplayTest.dseBatchNamingAnUnknownColumnIsKept` no longer
+gives the hidden column of a DSE view as its example. Test only.
 
 **Tier:** 1 — it changes the batchlog replay loop and the decoding of `system.paxos` rows for every cluster, including
 ones that never ran DSE.
@@ -256,6 +258,10 @@ had DSE:
   real fixtures.
 * LWT on a partition holding a Paxos row of an unknown DSE version fails until the row expires (TTL from the table's
   `gc_grace_seconds`) or a superuser deletes it on every replica.
+* Materialized views: the upgrade does not support them, so the views are dropped on DSE before it. A batch DSE stored
+  that still writes to a dropped view is dropped whole through the `UnknownTableException` path, its mutations of known
+  tables included (`dseBatchOfAnUnknownTableIsDroppedInNoneMode`, `...InDse6Mode`); nothing in this patch decodes view
+  updates.
 * Rollback to DSE: DSE batches replayed by this software are deleted from `system.batches`, after their mutations
   were applied; no row is rewritten. Whether DSE reads the `system.paxos` rows this software writes after the switch
   is not decided by this patch (not established here).

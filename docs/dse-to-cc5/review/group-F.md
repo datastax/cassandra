@@ -236,7 +236,9 @@ itself, with P06's pure helpers. After the P15 review: its hunks in `DseUpgradeG
 bulk-load refusal (19 refusals counted, from P15); no change of its own. After the P09 review: its three properties are
 named `cassandra.storage_compatibility_mode.<name>`, its refusals start with a helper `refused()` that names the storage
 mode, and `compatstatus` prints "not checked (storage_compatibility_mode <mode>)" outside the mode; no change in
-behaviour. After the end of the upgrade moved to `UPGRADING`: no change of its own.
+behaviour. After the end of the upgrade moved to `UPGRADING`: no change of its own. After materialized views were
+dropped from the upgrade (P07, P20 and P26 removed): its hunk of `Instance.java` adds the `StartupException` import
+P07 used to bring; no other change.
 
 **Tier:** 1 — two passes are added to the `CassandraDaemon.setup` sequence, and the second one blocks for up to
 120 s after the node has joined the ring. A periodic blocking cluster-wide read is also scheduled on the shared
@@ -359,15 +361,20 @@ time, with writes and reads at `ALL` and LWTs through every node at every step, 
 `UPGRADING` node reaching the nodes still in the mode, and the refusal of a return to `DSE_6_9` after the start in
 `UPGRADING` (`StartupChecks.checkDse6Artefacts`, asserted to name a commit log segment of version 110 and a `cc`
 sstable). Not covered there: long TTLs (P41), internode TLS, a drain before each stop (the harness cannot shut a drained
-instance down).
+instance down). After materialized views were dropped from the upgrade (P07, P20 and P26 removed): one more commit:
+the check refuses a materialized view outside the system keyspaces (feature "Materialized views", `Kind.VIEW`), the
+INFO of a start without trace ends with "nor a materialized view", and the new in-JVM `Dse6ViewRefusalTest` and
+`Dse6NonCoreTracesTest` follow.
 
 **Tier:** 2 — a new startup refusal of the DSE 6 mode only (workloads in DSE's `nodes/*` files, Search indexes,
-`solr.data`, Graph, Analytics, DSEFS/CFS and Advanced Replication keyspaces, and custom indexes of a class this software
-cannot load). Its failure mode is a refused start; the index hunk adds one mode-only refusal to P06's code.
+`solr.data`, Graph, Analytics, DSEFS/CFS and Advanced Replication keyspaces, custom indexes of a class this software
+cannot load, and materialized views). Its failure mode is a refused start; the index hunk adds one mode-only refusal to
+P06's code.
 
-**Size and shape:** production ~617 lines in the new `Dse6NonCoreTraces.java` plus ~80 lines in 9 existing files
-(plumbing, comments and message text); test harness ~11 lines in `Instance.java`; tests ~1,800 lines (2 new classes
-plus 3 extended). Two commits; the second adds the refusal of unloadable index classes. Skim: `CC4NodesFileReader` and
+**Size and shape:** production ~670 lines in the new `Dse6NonCoreTraces.java` plus ~80 lines in 9 existing files
+(plumbing, comments and message text); test harness ~11 lines in `Instance.java`; tests ~2,270 lines (5 new classes,
+`DseModeToUpgradingTestBase` among them, plus 3 extended). Four commits: the check, the refusal of unloadable index
+classes, the switch to `UPGRADING` in the texts, and the refusal of materialized views. Skim: `CC4NodesFileReader` and
 `DseNodeWorkloads` (comment-only) and the `compatstatus` printing. `DseSchemaLoadTest` (670 lines) tests the loading of
 the DSE schema (`LocalStrategy` keyspaces and system keyspace definitions). No production change in this patch touches
 that loading.
@@ -380,6 +387,7 @@ that loading.
 * Always-on changes for a cluster that never had DSE:
   * `compatstatus` prints "Non-core DSE traces : not checked (storage_compatibility_mode <mode>)", and the MBean
     attribute `DseNonCoreTraces` is null.
+  * Materialized views are refused at the start in the mode only; outside it a view starts and works as before.
   * The `SecondaryIndexManager.dseOnlyIndexRefusal` text gains a sentence.
 
 **Where to look**
@@ -395,6 +403,13 @@ that loading.
   IndexMetadata)` constructor, is refused. The classes are loaded without initialization, so one whose static
   initializer fails is not seen. This reimplements what `SecondaryIndexManager.createInstance` and
   `FBUtilities.classForName` do; can the two drift (class loader, trusted implementations)?
+* `Dse6NonCoreTraces.java` — `addViewTraces`, `viewTrace`, `NOT_DSE_FEATURES` (last commit): every view of a keyspace
+  outside `SchemaConstants.isSystemKeyspace` is a trace, named with its base table and quoted where CQL needs it (`?`
+  for a base table a partial row does not name); the views and the unloadable indexes, which are no DSE feature, get a
+  sentence each when they are the only traces, and join the list of features otherwise. The check runs before any
+  keyspace is opened, so no sstable of a view is read (asserted in-JVM). Its remedy is the drop of the views on DSE
+  after a rollback of the node; the INFO of a clean start ends with "nor a materialized view". Are DSE's own keyspaces
+  (`dse_system`, ...) meant to be checked for views, as they are?
 * `Dse6NonCoreTraces.java` — `addWorkloadTraces` / `nonCore`: `Unknown` is not treated as a trace, so that an entry
   for a peer already upgraded does not block the next node. Could a Search or Analytics peer ever be recorded as
   `Unknown` by DSE?
@@ -418,7 +433,10 @@ that loading.
 * The refusal comes after the schema load, when the node has already written its first files (imported node
   metadata, the local metadata of `system.local`, new commit log segments). The javadoc names a rollback as the way
   back to DSE, so the remedy for a refused node is the rollback of that node, not just a DSE restart. The same holds
-  for an index of a class this software cannot load (second commit).
+  for an index of a class this software cannot load (second commit) and for a materialized view (last commit): the
+  views are dropped on DSE, before the upgrade (the preflight tool blocks on them, P23) or after the rollback.
+* A view that reaches a node through the schema exchange after its start (one created on a node outside the mode, see
+  P15) is seen only at the node's next start in the mode, which it refuses.
 * `nodes/peers` entries can be stale and this software never rewrites the file. The override is the only way out
   and stays needed until the switch to `HCD_1` (per the refusal text).
 * `dse.yaml` relocations (the DSEFS keyspace name, `solr_data_dir`, the Advanced Replication directory) are not seen.
@@ -433,23 +451,34 @@ that loading.
   * `CompatStatusTest`: the expected output order is extended with the new line.
   * `Dse6GuardsTest`: new tests only; the class comment is reworded. No assertion was weakened.
 * New tests:
-  * `Dse6NonCoreTracesTest` (`CQLTester`, 20 tests) installs the real DSE `nodes/` fixtures
+  * `Dse6NonCoreTracesTest` (`CQLTester`, 22 tests) installs the real DSE `nodes/` fixtures
     (`DseFixtures.installNodesDirectory`) and edits their workload fields. Its index-class cases use SASI, fabricated
     classes (not an index, an interface, an abstract index, a package-private class, a protected nested class
     (loadable), no constructor), the DSE SAI alias and the ignore property; a class found whose dependency is missing is
-    not tested (per the commit message).
+    not tested (per the commit message). Its view cases, `aMaterializedViewIsATraceOutsideTheSystemKeyspaces` (quoted
+    names, a view next to a DSE feature and next to an unloadable index, the system keyspaces skipped) and
+    `theWholeCheckRefusesAMaterializedView`, assert the whole refusal text.
+  * In-JVM `Dse6ViewRefusalTest.aNodeWithAMaterializedViewDoesNotStartInDse6Mode`: one node of this software creates a
+    view in `HCD_1` (trie `bb` sstables, numeric generations), flushes it and restarts in `DSE_6_8`; it asserts the
+    whole refusal, no "Opening" line for an sstable of the view or of its base table, and one for `system.local`. The
+    view and its schema rows are this software's, not DSE's. It extends `TestBaseImpl`, so it runs in the regular
+    in-JVM split.
   * The `Dse6GuardsTest` cases are real in-JVM starts. The Search index row is inserted by hand into
     `system_schema.indexes`, and `solr.data` is an empty directory. The unloadable index class has no in-JVM case.
   * `noneModeIsUnchanged` checks that a node outside the mode ignores the traces.
   * `DseSchemaLoadTest` parses the DSE 6.9.26 `describe-schema.txt` fixture into `system_schema` rows.
 * Not covered by any test in the patch: a real DSE Search schema row (with options beyond `class_name`/`target`), a
-  `graph_engine` value written by DSE, and DSE 6.8 node files with non-core workloads, if the fixtures lack them (not
-  established).
+  `graph_engine` value written by DSE, DSE 6.8 node files with non-core workloads, if the fixtures lack them (not
+  established), and the start of a node whose `system_schema.views` (with DSE's columns) was written by DSE 6.
 
 **Suggested reviewer questions**
 * Is excluding `Unknown` safe, or should an `Unknown` entry in `nodes/local` (this node's own record) count as a trace?
 * Should `DseSchemaLoadTest` move to the patch whose production code it exercises?
 * Should `indexClassLoad` call the loading code of `SecondaryIndexManager` rather than restate its rules?
+* The view refusal is tested on a view this software created. Not established: that the schema load of a node whose
+  view rows DSE 6.8 or 6.9 wrote reaches the check rather than failing earlier on them. Lab runs of an earlier version
+  of the series, whose data set had a view, did load on upgraded nodes a schema with a view written by DSE 6.8.65, but
+  not with this check in place. Does the code show it?
 * Rule R2 (arguable): the check exempts an index class that is not found when
   `cassandra.index.unknown_custom_class.ignore` is set, so such an index runs as a `NoopIndex` in the mode, a case the
   preflight tool blocks (`UNLOADABLE_CLASS`). P06 keeps the property's behaviour in every mode; should the mode refuse
