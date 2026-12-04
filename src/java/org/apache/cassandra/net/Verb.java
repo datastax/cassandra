@@ -356,9 +356,10 @@ public class Verb
 
     /**
      * The request verb ids a DSE 6 peer accepts in the pre-4.0 dialect (messaging version 11): the Cassandra 3.0
-     * ordinals that DSE maps to one of its own verbs. Every other id is either a 3.0 verb
-     * DSE dropped (it asserts on 7, 8, 10-13, 17, 21, 25, 26, 30, 32, 36-41) or unknown to it (42 and above closes
-     * the connection), so a message with such a verb must never be sent to such a peer.
+     * ordinals that DSE maps to one of its own verbs. Every other id maps to no DSE verb (7, 8, 10-13, 17, 21, 25, 26,
+     * 30, 36-41), is DSE's repair verb (32: DSE sends no repair message at version 11), or is unknown
+     * to DSE (42 and above closes the connection), so a message with such a verb must never be sent to such a peer,
+     * and one received from it is invalid.
      */
     private static final int[] PRE40_REQUEST_IDS = { 0, 1, 2, 3, 5, 6, 9, 14, 15, 16, 18, 19, 20, 22, 24, 27, 28, 29, 31, 33, 34, 35 };
 
