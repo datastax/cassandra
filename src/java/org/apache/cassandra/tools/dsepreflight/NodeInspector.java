@@ -2336,13 +2336,16 @@ final class NodeInspector
         else
             steps.add("DSE core only: not checked completely (not read: " + String.join(", ", notRead) + ')');
         List<String> viewsNotRead = schema == null ? List.of("the schema") : schema.viewInputsNotRead();
+        // in the mixed phase no view is dropped, as the remedy of MATERIALIZED_VIEW says
         if (schema != null && !schema.viewsToDrop.isEmpty())
-            steps.add("Materialized views: drop " + list(schema.viewsToDrop) + " before the upgrade" +
+            steps.add("Materialized views: " +
+                      (mixedPhase() ? SchemaInspector.VIEW_MIXED_PHASE_REMEDY + " (see MATERIALIZED_VIEW)"
+                                    : "drop " + list(schema.viewsToDrop) + " on DSE before the upgrade") +
                       (viewsNotRead.isEmpty() ? "" : "; not checked completely (not read: " + String.join(", ", viewsNotRead) + ')'));
         else if (!viewsNotRead.isEmpty())
             steps.add("Materialized views: not checked completely (not read: " + String.join(", ", viewsNotRead) + ')');
         else
-            steps.add("Materialized views: " + schema.viewCount + " view(s), none to drop");
+            steps.add("Materialized views: none");
         steps.add("NodeSync: " + (nodesyncDisabledInYaml ? "enabled: false is set under nodesync: in DSE's cassandra.yaml; check nodetool nodesyncservice status"
                                                          : "add enabled: false under nodesync: in DSE's cassandra.yaml and run nodetool nodesyncservice disable"));
         steps.add("Replication of system_auth: " + (schema == null || schema.authReplicationStep == null ? "not checked (the schema could not be read, or its inspection failed)"

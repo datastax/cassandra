@@ -165,9 +165,8 @@ public class DsePreflightTest
     private static final String TRACES_USE = "HCD 2.0 writes the traces of queries to system_traces at ANY (and, once repairs are allowed again " +
                                              "after the upgrade, those of repairs, which it reads back at ONE)";
     /** What HCD 2.0 does with system_distributed, as KEYSPACE_REPLICATION says it. */
-    private static final String DISTRIBUTED_USE = "HCD 2.0 writes the build status of materialized views to system_distributed at ONE and reads it " +
-                                                  "at ONE (and, once repairs are allowed again after the upgrade, writes the repair history there " +
-                                                  "at ANY)";
+    private static final String DISTRIBUTED_USE = "HCD 2.0 writes the repair history to system_distributed at ANY, " +
+                                                  "once repairs are allowed again after the upgrade";
     /** How a KEYSPACE_REPLICATION message ends outside the mixed phase. */
     private static final String KEYSPACE_REPLICATION_RECOMMENDED = "; replicas in every data center, 3 (or as many as its nodes if fewer) recommended, " +
                                                                    "keep it available in each";
@@ -453,7 +452,7 @@ public class DsePreflightTest
         // the printed variant is the one the DSE_6 mode accepts
         assertThat(DatabaseDescriptor.isDse6PaxosVariant(Config.PaxosVariant.valueOf(report.upgradePath.settings.get("paxos_variant")))).isTrue();
         assertThat(report.upgradePath.upgradeSteps).noneMatch(s -> s.contains("cassandra.sai.latest.version"))
-                                                   .contains("Materialized views: 1 view(s), none to drop")
+                                                   .contains("Materialized views: none")
                                                    // DSE grants the proxy permissions to the creator of every role
                                                    .contains("Security: review the access control warnings above")
                                                    .contains("DSE core only: no trace of DSE Search, Graph, Analytics, DSEFS or Advanced " +
@@ -471,13 +470,13 @@ public class DsePreflightTest
         assertThat(run.messages("PROXY_GRANT")).contains("role 'cassandra' on roles/dseadmin: [PROXY.EXECUTE, PROXY.LOGIN]");
         assertThat(run.messages("AUTH_REPLICA")).contains("read from this node's replica (25 rows)")
                                                 .endsWith("so check the reports of every node");
-        assertThat(run.messages("VIEWS_HANDLED")).contains("lab.wide_by_v (hidden column .v)");
         assertThat(run.messages("DSE_RELEASE")).isEqualTo("DSE 6.8 (6.8.65) is accepted; the upgrade requires the latest DSE 6.8 or 6.9 patch " +
                                                           "release, which this tool does not check; DSE 6.9 is preferred");
         @SuppressWarnings("unchecked")
         Map<String, Object> schema = (Map<String, Object>) report.inputs.get("schema");
         assertThat((Integer) schema.get("keyspaces")).isGreaterThan(10);
-        assertThat(schema).containsEntry("views", 1).doesNotContainKey("role_permissions_rows");
+        // the fixture node's view is dropped, its rows of system_schema.columns left behind are not read
+        assertThat(schema).containsEntry("views", 0).doesNotContainKey("role_permissions_rows");
         assertThat(report.upgradePath.upgradeSteps).contains("Sstable formats: every sstable is in DSE 6's trie format");
         // the lab cluster the schema was taken from replicates system_auth in its one data center, on its three nodes
         assertThat(run.findings("SYSTEM_AUTH_REPLICATION")).isEmpty();
@@ -728,7 +727,7 @@ public class DsePreflightTest
     private static final String VECTOR_REMEDY = "remove these columns or tables, or move that data by other means, " +
                                                 "before the upgrade; a vector in the primary key goes only with its " +
                                                 "table, and once a column is dropped (ALTER TABLE ... DROP, after the " +
-                                                "indexes and views on it), nodetool upgradesstables -a <keyspace> " +
+                                                "indexes on it), nodetool upgradesstables -a <keyspace> " +
                                                 "<table> on every DSE node rewrites the sstables without its data";
 
     @Test
@@ -780,7 +779,7 @@ public class DsePreflightTest
     }
 
     @Test
-    public void theIndexesAndViewsOfAVectorColumnAreNamed() throws IOException
+    public void theIndexesOfAVectorColumnAreNamed() throws IOException
     {
         DseNodeFixture node = node();
         addTable(node, "lab", "docs", stcs(), lz4(), Set.of("compound"), Map.of("embedding", "vector<float, 3>"));
@@ -793,18 +792,12 @@ public class DsePreflightTest
                        row("lab", "docs", "docs_v").with("kind", "CUSTOM")
                                                    .with("options", Map.of("class_name", "org.apache.cassandra.index.sai.StorageAttachedIndex",
                                                                            "target", "v")));
-        node.writeRows("system_schema", "views", KEYSPACES_KEY, List.of("view_name"), view("lab", "docs_by_v", "docs"));
-        node.writeRows("system_schema", "columns", KEYSPACES_KEY, COLUMNS_KEY,
-                       column("lab", "docs_by_v", "v", "partition_key", 0, "text"),
-                       column("lab", "docs_by_v", "pk", "clustering", 0, "int").with("clustering_order", "asc"),
-                       column("lab", "docs_by_v", "embedding", "regular", -1, "vector<float, 3>"));
         Run run = assertBlocked(run(node), SchemaInspector.VECTOR_COLUMN);
         assertThat(run.codes(Finding.Severity.BLOCKING)).containsExactly(SchemaInspector.VECTOR_COLUMN);
         assertThat(run.messages(SchemaInspector.VECTOR_COLUMN))
             .isEqualTo(VECTOR_MESSAGE + "lab.docs has the vector column embedding (vector<float, 3>); the indexes on " +
                        "it: lab.docs.docs_ann (org.apache.cassandra.index.sai.StorageAttachedIndex, similarity_function " +
-                       "COSINE), lab.docs.docs_short (StorageAttachedIndex); the materialized views that select it: " +
-                       "lab.docs_by_v (embedding)");
+                       "COSINE), lab.docs.docs_short (StorageAttachedIndex)");
     }
 
     @Test
@@ -924,7 +917,7 @@ public class DsePreflightTest
         assertThat(run.messages("TDE_TABLE")).contains("lab.secret (compression class org.apache.cassandra.io.compress.Encryptor)")
                                              .contains("system_info_encryption.enabled is true");
         assertThat(run.messages("TDE_TABLE")).contains("encrypted (TDE) tables: lab.secret (compression class org.apache.cassandra.io.compress.Encryptor); " +
-                                                       "the upgrade applies to clusters without encrypted tables or views")
+                                                       "the upgrade applies to clusters without encrypted tables")
                                              .contains(SYSTEM_INFO_ENCRYPTION_MESSAGE);
         assertThat(run.findings("TDE_TABLE")).filteredOn(f -> f.message.equals(SYSTEM_INFO_ENCRYPTION_MESSAGE)).singleElement()
                                              .extracting(f -> f.remedy).isEqualTo(SYSTEM_INFO_ENCRYPTION_REMEDY);
@@ -941,7 +934,7 @@ public class DsePreflightTest
     {
         String encryptingClass = " (compression class org.apache.cassandra.io.compress.EncryptingLZ4Compressor)";
         String userTableMessage = "encrypted (TDE) tables: lab.secret" + encryptingClass + "; the upgrade applies to clusters without " +
-                                  "encrypted tables or views";
+                                  "encrypted tables";
         String userTableRemedy = "decrypt them on DSE (ALTER TABLE ... WITH compression = {'class': 'LZ4Compressor'}, then nodetool " +
                                  "upgradesstables -a on every node) before the upgrade";
         String offMessage = "tables that system_info_encryption of dse.yaml encrypted, whose schema still names an encrypting compression " +
@@ -1043,17 +1036,83 @@ public class DsePreflightTest
         assertThat(run.messages("JAVASCRIPT_UDF")).contains("lab.plus_one(int)").contains("lab.minus_one(int)").doesNotContain("java_ok");
     }
 
+    private static final String VIEW_MESSAGE_END = "; the in-place upgrade to HCD 2.0 does not support materialized " +
+                                                   "views, and an upgraded node refuses to start while its schema " +
+                                                   "holds one";
+
     @Test
-    public void viewHiddenColumnsOtherThanTheRegularKeyColumnBlock() throws IOException
+    public void aMaterializedViewBlocks() throws IOException
     {
-        DseNodeFixture node = node();
-        node.writeRows("system_schema", SchemaInspector.HIDDEN_COLUMNS, KEYSPACES_KEY, COLUMNS_KEY,
-                       row("lab", "wide_by_v", ".extra").with("kind", "regular").with("required_for_liveness", false).with("type", "int")
-                                                       .with("position", -1).with("clustering_order", "none")
-                                                       .with("column_name_bytes", ByteBufferUtil.bytes(".extra")));
-        Run run = assertBlocked(run(node), "VIEW_HIDDEN_COLUMNS");
-        assertThat(run.messages("VIEW_HIDDEN_COLUMNS")).contains("lab.wide_by_v: DSE keeps the hidden columns [");
-        assertThat(run.report.upgradePath.upgradeSteps).anyMatch(s -> s.startsWith("Materialized views: drop lab.wide_by_v"));
+        DseNodeFixture node = DseNodeFixture.create(temporaryFolder.newFolder().toPath(), true);
+        Run run = assertBlocked(run(node), SchemaInspector.MATERIALIZED_VIEW);
+        assertThat(run.codes(Finding.Severity.BLOCKING)).containsExactly(SchemaInspector.MATERIALIZED_VIEW);
+        assertThat(run.findings(SchemaInspector.MATERIALIZED_VIEW)).extracting(f -> f.message, f -> f.remedy)
+            .containsExactly(tuple("materialized views: lab.wide_by_v (base table lab.wide)" + VIEW_MESSAGE_END,
+                                   "drop them on DSE before the upgrade (DROP MATERIALIZED VIEW " +
+                                   "<keyspace>.<view>); the applications that read them read the base table or a " +
+                                   "table they maintain; create them again on HCD 2.0 after the switch to " +
+                                   "storage_compatibility_mode UPGRADING if needed"));
+        assertThat(run.report.upgradePath.upgradeSteps)
+            .contains("Materialized views: drop lab.wide_by_v on DSE before the upgrade");
+        @SuppressWarnings("unchecked")
+        Map<String, Object> schema = (Map<String, Object>) run.report.inputs.get("schema");
+        assertThat(schema).containsEntry("views", 1);
+    }
+
+    @Test
+    public void aMaterializedViewInTheMixedPhaseAsksToUpgradeNoFurtherNode() throws IOException
+    {
+        DseNodeFixture node = DseNodeFixture.create(temporaryFolder.newFolder().toPath(),
+                                                    DseFixtures.nodesDirectoryMixed(), true);
+        Run run = assertBlocked(run(node), SchemaInspector.MATERIALIZED_VIEW);
+        assertThat(run.findings(SchemaInspector.MATERIALIZED_VIEW)).extracting(f -> f.remedy)
+            .containsExactly("the upgrade has started (UPGRADED_PEERS), so these views stay as they are (no " +
+                             "schema change in the mixed phase): upgrade no further node and report to the " +
+                             "upgrade owner");
+        assertThat(run.report.upgradePath.upgradeSteps)
+            .contains("Materialized views: " + SchemaInspector.VIEW_MIXED_PHASE_REMEDY + " (see MATERIALIZED_VIEW)");
+    }
+
+    @Test
+    public void everyMaterializedViewIsListedOnceWhateverItsOptionsOrColumns() throws IOException
+    {
+        DseNodeFixture node = DseNodeFixture.create(temporaryFolder.newFolder().toPath(), true);
+        // views HCD 2.0 could not load, on tiered storage, encrypted: listed under MATERIALIZED_VIEW only
+        Map<String, String> tiered = Map.of("class", SchemaInspector.TIERED_COMPACTION_STRATEGY);
+        Map<String, String> encrypted = Map.of("class", "org.apache.cassandra.io.compress.Encryptor",
+                                               "cipher_algorithm", "AES/ECB/PKCS5Padding");
+        node.writeRows("system_schema", "views", KEYSPACES_KEY, List.of("view_name"),
+                       view("lab", "no_columns", "wide"), view("lab", "orphan", "gone"),
+                       view("lab", "tiered", "wide").with("compaction", tiered),
+                       view("lab", "secret", "wide").with("compression", encrypted),
+                       view("system_distributed", "not_a_trace", "view_build_status"));
+        node.writeRows("system_schema", "columns", KEYSPACES_KEY, COLUMNS_KEY,
+                       column("lab", "orphan", "pk", "partition_key", 0, "int"),
+                       column("lab", "orphan", "v", "clustering", 0, "text"));
+        Run run = assertBlocked(run(node), SchemaInspector.MATERIALIZED_VIEW);
+        assertThat(run.codes(Finding.Severity.BLOCKING)).containsExactly(SchemaInspector.MATERIALIZED_VIEW);
+        assertThat(run.messages(SchemaInspector.MATERIALIZED_VIEW))
+            .isEqualTo("materialized views: lab.no_columns (base table lab.wide), lab.orphan (base table lab.gone), " +
+                       "lab.secret (base table lab.wide), lab.tiered (base table lab.wide), " +
+                       "lab.wide_by_v (base table lab.wide)" + VIEW_MESSAGE_END);
+        assertThat(run.report.upgradePath.upgradeSteps)
+            .contains("Materialized views: drop lab.no_columns, lab.orphan, lab.secret, lab.tiered, lab.wide_by_v on " +
+                      "DSE before the upgrade");
+    }
+
+    @Test
+    public void aViewRowWithoutItsBaseTableIsListedWithAQuestionMark() throws IOException
+    {
+        DseNodeFixture node = DseNodeFixture.create(temporaryFolder.newFolder().toPath(), true);
+        node.writeRows("system_schema", "views", KEYSPACES_KEY, List.of("view_name"),
+                       withTableOptions(row("lab", "partial"), stcs(), lz4()));
+        Run run = assertBlocked(run(node), SchemaInspector.MATERIALIZED_VIEW);
+        assertThat(run.codes(Finding.Severity.BLOCKING)).containsExactly(SchemaInspector.MATERIALIZED_VIEW);
+        assertThat(run.messages(SchemaInspector.MATERIALIZED_VIEW))
+            .isEqualTo("materialized views: lab.partial (base table lab.?), lab.wide_by_v (base table lab.wide)" +
+                       VIEW_MESSAGE_END);
+        assertThat(run.report.upgradePath.upgradeSteps)
+            .contains("Materialized views: drop lab.partial, lab.wide_by_v on DSE before the upgrade");
     }
 
     // ---- access controls and authentication ----
@@ -3777,32 +3836,6 @@ public class DsePreflightTest
     }
 
     @Test
-    public void aViewOnTieredStorageBlocks() throws IOException
-    {
-        DseNodeFixture node = node();
-        node.writeRows("system_schema", "views", KEYSPACES_KEY, List.of("view_name"),
-                       row("lab", "wide_by_v").with("compaction", Map.of("class", SchemaInspector.TIERED_COMPACTION_STRATEGY)));
-        Run run = assertBlocked(run(node), "TIERED_STORAGE");
-        assertThat(run.messages("TIERED_STORAGE")).contains("materialized views using DSE tiered storage: lab.wide_by_v");
-        assertThat(run.findings("TIERED_STORAGE").get(0).remedy).contains("ALTER MATERIALIZED VIEW ... WITH compaction = {'class': " +
-                                                                          "'SizeTieredCompactionStrategy'}").doesNotContain("Unified");
-    }
-
-    @Test
-    public void anEncryptedViewBlocks() throws IOException
-    {
-        DseNodeFixture node = node();
-        node.writeRows("system_schema", "views", KEYSPACES_KEY, List.of("view_name"),
-                       row("lab", "wide_by_v").with("compression", Map.of("class", "org.apache.cassandra.io.compress.Encryptor",
-                                                                          "cipher_algorithm", "AES/ECB/PKCS5Padding")));
-        Run run = assertBlocked(run(node), "TDE_TABLE");
-        assertThat(run.messages("TDE_TABLE"))
-        .isEqualTo("encrypted (TDE) materialized views: lab.wide_by_v (compression class org.apache.cassandra.io.compress.Encryptor); the " +
-                   "upgrade applies to clusters without encrypted tables or views");
-        assertThat(run.findings("TDE_TABLE").get(0).remedy).startsWith("decrypt them on DSE (ALTER MATERIALIZED VIEW ... WITH compression = ");
-    }
-
-    @Test
     public void peersOfAReleaseThatIsNeitherDse6NorHcd20Block() throws IOException
     {
         DseNodeFixture node = node();
@@ -3937,7 +3970,7 @@ public class DsePreflightTest
             assertThat(run.codes(Finding.Severity.BLOCKING)).doesNotContain("NOT_A_DSE_NODE");
             // the other parts still ran
             assertThat(run.report.inputs).containsKey("live_sstable_bytes");
-            assertThat(run.messages("VIEWS_HANDLED")).contains("lab.wide_by_v");
+            assertThat(run.report.upgradePath.upgradeSteps).contains("Materialized views: none");
         }
         finally
         {
@@ -3948,16 +3981,6 @@ public class DsePreflightTest
     @Test
     public void schemaTheToolCannotReadBlocks() throws IOException
     {
-        DseNodeFixture node = node();
-        try (Stream<Path> tables = Files.list(node.data.resolve("system_schema")))
-        {
-            for (Path directory : tables.filter(p -> p.getFileName().toString().startsWith(SchemaInspector.HIDDEN_COLUMNS + '-')).collect(Collectors.toList()))
-                deleteTree(directory);
-        }
-        Run noHiddenColumns = assertBlocked(run(node), "UNREADABLE_SCHEMA");
-        assertThat(noHiddenColumns.messages("UNREADABLE_SCHEMA")).contains("materialized views but no data directory holds DSE's system_schema.hidden_columns");
-        assertThat(noHiddenColumns.report.upgradePath.upgradeSteps).contains("Materialized views: not checked completely (not read: system_schema.hidden_columns)");
-
         DseNodeFixture corrupt = node();
         try (Stream<Path> files = Files.walk(corrupt.data.resolve("system_schema")))
         {
@@ -4108,14 +4131,13 @@ public class DsePreflightTest
         assertThat(run.messages("UNREADABLE_SCHEMA")).contains("cannot read system_schema.indexes");
         assertThat(run.report.upgradePath.upgradeSteps).contains("DSE core only: not checked completely (not read: system_schema.indexes)");
 
-        DseNodeFixture hidden = node();
-        corruptData(schemaTableDirectory(hidden, SchemaInspector.HIDDEN_COLUMNS));
-        Run hiddenRun = assertBlocked(run(hidden), "UNREADABLE_SCHEMA");
-        assertThat(hiddenRun.findings("UNREADABLE_SCHEMA")).hasSize(1);
-        assertThat(hiddenRun.messages("UNREADABLE_SCHEMA")).contains("cannot read system_schema." + SchemaInspector.HIDDEN_COLUMNS)
-                                                           .doesNotContain("no data directory holds");
-        assertThat(hiddenRun.report.upgradePath.upgradeSteps).contains("Materialized views: not checked completely (not read: system_schema." +
-                                                                       SchemaInspector.HIDDEN_COLUMNS + ')');
+        DseNodeFixture views = DseNodeFixture.create(temporaryFolder.newFolder().toPath(), true);
+        corruptData(schemaTableDirectory(views, "views"));
+        Run viewsRun = assertBlocked(run(views), "UNREADABLE_SCHEMA");
+        assertThat(viewsRun.findings("UNREADABLE_SCHEMA")).hasSize(1);
+        assertThat(viewsRun.messages("UNREADABLE_SCHEMA")).contains("cannot read system_schema.views");
+        assertThat(viewsRun.report.upgradePath.upgradeSteps)
+            .contains("Materialized views: not checked completely (not read: system_schema.views)");
     }
 
     @Test
@@ -4130,30 +4152,6 @@ public class DsePreflightTest
         assertThat(node.fingerprint()).as("the tool wrote to the node's files").isEqualTo(before);
         assertThat(run.messages("UNREADABLE_SCHEMA")).contains("format, which this tool does not read: run nodetool upgradesstables on DSE first");
         assertThat(run.codes(Finding.Severity.BLOCKING)).contains("SSTABLE_FORMAT");
-    }
-
-    @Test
-    public void aViewDseListsNoHiddenColumnForIsANote() throws IOException
-    {
-        DseNodeFixture node = node();
-        node.deletePartitions("system_schema", SchemaInspector.HIDDEN_COLUMNS, KEYSPACES_KEY, COLUMNS_KEY, "lab");
-        Run run = assertReady(run(node));
-        assertThat(run.messages("VIEW_OLD_FORMAT")).contains("lab.wide_by_v");
-        assertThat(run.report.upgradePath.upgradeSteps).contains("Materialized views: 1 view(s), none to drop");
-    }
-
-    @Test
-    public void viewsHcd20CannotLoadAreToDrop() throws IOException
-    {
-        DseNodeFixture node = node();
-        node.writeRows("system_schema", "views", KEYSPACES_KEY, List.of("view_name"),
-                       view("lab", "no_columns", "wide"), view("lab", "orphan", "gone"));
-        node.writeRows("system_schema", "columns", KEYSPACES_KEY, COLUMNS_KEY,
-                       column("lab", "orphan", "pk", "partition_key", 0, "int"), column("lab", "orphan", "v", "clustering", 0, "text"));
-        Run run = assertBlocked(run(node), "UNLOADABLE_TABLE");
-        assertThat(run.messages("UNLOADABLE_TABLE")).contains("lab.no_columns: no column in system_schema.columns")
-                                                    .contains("lab.orphan: its base table lab.gone cannot be loaded");
-        assertThat(run.report.upgradePath.upgradeSteps).contains("Materialized views: drop lab.no_columns, lab.orphan before the upgrade");
     }
 
     /**

@@ -32,6 +32,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.function.Consumer;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import java.util.zip.CRC32;
 
@@ -96,8 +97,17 @@ final class DseNodeFixture
         this.commitLog = storage.resolve("commitlog");
     }
 
-    /** The DSE 6.8.65 node of the fixtures in {@code root}, with the {@code local} and {@code peers} files of {@code nodesSource}. */
+    /**
+     * The DSE 6.8.65 node of the fixtures in {@code root}, with the {@code local} and {@code peers} files of
+     * {@code nodesSource}, without the materialized view of the fixture (dropped, as before an upgrade).
+     */
     static DseNodeFixture create(Path root, Path nodesSource) throws IOException
+    {
+        return create(root, nodesSource, false);
+    }
+
+    /** As {@link #create(Path, Path)}, keeping the materialized view of the fixture with {@code withView}. */
+    static DseNodeFixture create(Path root, Path nodesSource, boolean withView) throws IOException
     {
         DseNodeFixture node = new DseNodeFixture(root);
         Files.createDirectories(node.conf);
@@ -114,6 +124,8 @@ final class DseNodeFixture
         Path nodes = Files.createDirectories(node.metadata.resolve("nodes"));
         Files.copy(nodesSource.resolve("local"), nodes.resolve("local"));
         Files.copy(nodesSource.resolve("peers"), nodes.resolve("peers"));
+        if (!withView)
+            node.dropView();
         return node;
     }
 
@@ -121,17 +133,45 @@ final class DseNodeFixture
      * The first node of the cluster the fixtures were taken from, 192.168.57.11 in rack {@code rack1}, as it was before
      * any node was upgraded: the nodes files of {@code nodes/dse-6.8.65} (both peers on DSE), with the configuration of
      * the second node moved to the first node's address and rack (the nodes of that cluster have the same configuration
-     * but for these).
+     * but for these), without the materialized view of the fixture.
      */
     static DseNodeFixture create(Path root) throws IOException
+    {
+        return create(root, false);
+    }
+
+    /** As {@link #create(Path)}, keeping the materialized view of the fixture with {@code withView}. */
+    static DseNodeFixture create(Path root, boolean withView) throws IOException
     {
         Path nodes = Files.createDirectories(root.resolve("nodes-source"));
         Files.copy(DseFixtures.nodesLocal(DseFixtures.DseVersion.DSE_6_8_65), nodes.resolve("local"));
         Files.copy(DseFixtures.nodesPeers(DseFixtures.DseVersion.DSE_6_8_65), nodes.resolve("peers"));
-        DseNodeFixture node = create(root.resolve("node"), nodes);
+        DseNodeFixture node = create(root.resolve("node"), nodes, withView);
         replace(node.conf.resolve("cassandra.yaml"), "192.168.57.12", "192.168.57.11");
         replace(node.conf.resolve("cassandra-rackdc.properties"), "rack=rack2", "rack=rack1");
         return node;
+    }
+
+    /**
+     * Leaves out the sstables of {@code system_schema.views}, whose only row is the fixture's view: the schema of a
+     * node whose view was dropped (the rows of the view in {@code system_schema.columns} stay, as they may on DSE).
+     * Plain file deletions, so that a tool run as an offline client finds nothing initialized.
+     */
+    private void dropView() throws IOException
+    {
+        try (Stream<Path> tables = Files.list(data.resolve("system_schema")))
+        {
+            List<Path> views = tables.filter(t -> t.getFileName().toString().startsWith("views-"))
+                                     .collect(Collectors.toList());
+            for (Path table : views)
+            {
+                try (Stream<Path> files = Files.list(table))
+                {
+                    for (Path file : files.filter(Files::isRegularFile).collect(Collectors.toList()))
+                        Files.delete(file);
+                }
+            }
+        }
     }
 
     private static void replace(Path file, String from, String to) throws IOException

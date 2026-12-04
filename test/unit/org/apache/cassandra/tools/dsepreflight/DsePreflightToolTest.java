@@ -62,7 +62,7 @@ public class DsePreflightToolTest extends OfflineToolUtils
         NodeReport report = JsonUtils.JSON_OBJECT_MAPPER.readValue(Files.readAllBytes(json), NodeReport.class);
         assertThat(report.result).isEqualTo(NodeReport.READY);
         assertThat(report.findings).noneMatch(f -> f.code.equals("SSTABLE_FORMAT") || f.code.equals("UNREADABLE_SCHEMA"));
-        assertThat(report.findings).anyMatch(f -> f.code.equals("VIEWS_HANDLED") && f.message.contains("lab.wide_by_v"));
+        assertThat(report.upgradePath.upgradeSteps).contains("Materialized views: none");
 
         assertSchemaNotLoaded();
         assertKeyspaceNotLoaded();
