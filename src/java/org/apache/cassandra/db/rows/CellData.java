@@ -56,7 +56,9 @@ public interface CellData<V, C extends CellData<?, ?>> extends IDataSize
 
     public static long getVersionedMaxDeletiontionTime()
     {
-        if (DatabaseDescriptor.getStorageCompatibilityMode().isBefore(5))
+        // bti bb stores signed 32-bit deletion times: capped in the DSE 6 modes, also for the tools and clients in
+        // them, which run with the storage mode NONE
+        if (DatabaseDescriptor.getStorageCompatibilityMode().isBefore(5) || DatabaseDescriptor.isDse6SSTableOutput())
             return MAX_DELETION_TIME_2038_LEGACY_CAP;
 
         if (DatabaseDescriptor.getStorageCompatibilityMode().disabled())

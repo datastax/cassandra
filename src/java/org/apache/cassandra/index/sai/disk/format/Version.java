@@ -32,6 +32,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import org.apache.cassandra.config.CassandraRelevantProperties;
+import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.index.sai.IndexContext;
 import org.apache.cassandra.index.sai.disk.v1.V1OnDiskFormat;
 import org.apache.cassandra.index.sai.disk.v2.V2OnDiskFormat;
@@ -371,9 +372,21 @@ public class Version implements Comparable<Version>
         Version DEFAULT_VERSION = Version.parse(CassandraRelevantProperties.SAI_CURRENT_VERSION.getString());
 
         /**
-         * Default version selector that uses the same version for all keyspaces.
+         * Default version selector that uses the same version for all keyspaces: the one the DSE release of a DSE 6
+         * storage compatibility mode writes ({@link DatabaseDescriptor#getConfiguredStorageCompatibilityMode()}),
+         * otherwise {@link #DEFAULT_VERSION}.
          */
-        Selector DEFAULT = keyspace -> DEFAULT_VERSION;
+        Selector DEFAULT = keyspace -> {
+            switch (DatabaseDescriptor.getConfiguredStorageCompatibilityMode())
+            {
+                case DSE_6_8:
+                    return AA;
+                case DSE_6_9:
+                    return CA;
+                default:
+                    return DEFAULT_VERSION;
+            }
+        };
 
         /**
          * @param keyspace the keyspace for which to select a version, assumed to belong to an existing keyspace.

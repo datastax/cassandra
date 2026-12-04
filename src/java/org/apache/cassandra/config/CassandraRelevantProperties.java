@@ -175,6 +175,12 @@ public enum CassandraRelevantProperties
      * CompletableFuture fetched from the cache to complete. This is part of a migitation for DBPE-13261.
      */
     CHUNK_CACHE_REBUFFER_WAIT_TIMEOUT_MS("cassandra.chunk_cache_rebuffer_wait_timeout_ms", "30000"),
+    /**
+     * The {@code storage_compatibility_mode} whose on-disk output a client that reads no cassandra.yaml writes
+     * ({@code CQLSSTableWriter}, the bulk loader): {@code DSE_6_8} or {@code DSE_6_9} for what DSE 6 reads. Read by
+     * clients only; it wins over the storage mode of a {@code Config} supplied to the client initialisation.
+     */
+    CLIENT_STORAGE_COMPATIBILITY_MODE("cassandra.client.storage_compatibility_mode"),
     CLOCK_GLOBAL("cassandra.clock"),
     CLOCK_MONOTONIC_APPROX("cassandra.monotonic_clock.approx"),
     CLOCK_MONOTONIC_PRECISE("cassandra.monotonic_clock.precise"),
@@ -1091,6 +1097,24 @@ public enum CassandraRelevantProperties
     SSTABLE_UUID_IMPL("cassandra.sstable.id.uuid_impl", "uuid"),
     START_GOSSIP("cassandra.start_gossip", "true"),
     START_NATIVE_TRANSPORT("cassandra.start_native_transport"),
+    /**
+     * Reserved for schema changes in the DSE 6 compatibility mode ({@code storage_compatibility_mode} {@code DSE_6_8}
+     * or {@code DSE_6_9}): nothing reads it yet; the tests of the mode set it.
+     */
+    STORAGE_COMPATIBILITY_MODE_ALLOW_DDL("cassandra.storage_compatibility_mode.allow_ddl", "false"),
+    /**
+     * The DSE version for a node in the DSE 6 compatibility mode to give DSE nodes as its
+     * {@code dse_version}: 6.8.0 or 6.8.1, below 6.8.2, so that DSE nodes send the range reads of index queries with a
+     * verb this software understands, or {@code none} for none. {@code DseCompat#gossipedDseVersion} reads it and
+     * refuses any other value.
+     */
+    STORAGE_COMPATIBILITY_MODE_DSE_VERSION("cassandra.storage_compatibility_mode.dse_version", "6.8.1"),
+    /**
+     * Let a node start outside the DSE 6 compatibility mode although the DSE 6 upgrade marker file
+     * or the record of DSE 6 peers is still present in its metadata directory (for example a marker left behind,
+     * or a DSE 6 peer that was removed while this node was down).
+     */
+    STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS("cassandra.storage_compatibility_mode.ignore_dse_peers", "false"),
     STORAGE_DIR("cassandra.storagedir"),
     STORAGE_HOOK("cassandra.storage_hook"),
     STORAGE_PORT("cassandra.storage_port"),

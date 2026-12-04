@@ -2242,6 +2242,9 @@ default_secondary_index_enabled: true
 # Possible values are:
 #
 # ** CASSANDRA_4: Stays compatible with the 4.x line in features, formats and component versions.
+# ** HCD_1: Stays compatible with the 4.x line in features, formats and component versions.
+# ** DSE_6_8, DSE_6_9: Transitional, for a cluster upgraded in place from DataStax Enterprise 6.8 or 6.9:
+#                the DSE 6 compatibility mode (see below).
 # ** UPGRADING:   The cluster monitors the version of each node during this interim stage. This has a cost but ensures
 #                all new features, formats, versions, etc. are enabled safely.
 # ** NONE:        Start with all the new features and formats enabled.
@@ -2257,3 +2260,32 @@ default_secondary_index_enabled: true
 #   compatibility mode would no longer toggle behaviors as when it was running in the UPGRADING mode.
 #
 storage_compatibility_mode: NONE
+
+# The DSE 6 compatibility mode. Set storage_compatibility_mode to DSE_6_8 (from DSE 6.8) or DSE_6_9
+# (from DSE 6.9) on every node of a cluster that is being upgraded in place from DataStax Enterprise,
+# the value of the DSE release the cluster runs. The node writes the formats of HCD_1 and keeps its
+# on-disk output readable by DSE, so that a node can be rolled back: SAI indexes in the on-disk
+# version of the DSE release (aa for DSE 6.8, ca for DSE 6.9), and trie sstables of version bb (it
+# sets cassandra.trie_index_format_version=bb, and refuses to start if that property names another
+# version) with numeric generations: it forces uuid_sstable_identifiers_enabled off (set
+# uuid_sstable_identifiers_enabled: false as well to avoid a warning at every start of the node and
+# of the offline tools). It requires sstable format bti and paxos_variant v1 (DSE has no Paxos v2,
+# and v1_without_linearizable_reads_or_rejected_writes breaks the linearizability of LWTs against
+# DSE); a runtime change of the Paxos variant to another one is refused. What the node flushes and
+# compacts must use compressors DSE reads: it requires the default compression selector (no
+# -Dcassandra.sstable.compression.selector.class) and flush_compression fast or table. Offline tools
+# that read this file (sstablescrub, sstableupgrade, sstablesplit, ...) inherit the on-disk half of
+# the mode: they write the same sstables and SAI indexes, without the paxos check. A compression
+# selector or another trie version in their JVM options is refused by sstableupgrade, sstablescrub
+# and sstablesplit before they touch anything, and by any other writer when it writes; the tools
+# that only read sstables run with them. CQLSSTableWriter, which does not read
+# this file, inherits the mode through -Dcassandra.client.storage_compatibility_mode=DSE_6_8 (or
+# DSE_6_9); sstableloader writes no sstables: give it only sstables written in the mode. Nothing
+# checks the value against the DSE release: with DSE_6_9 a node that ran DSE 6.8 writes SAI indexes
+# in version ca, which DSE 6.8 does not read, to be rebuilt after a rollback (with DSE_6_8 a node
+# that ran DSE 6.9 writes version aa, which DSE 6.9 reads). The mode ignores
+# -Dcassandra.sai.latest.version, but a selector set with -Dcassandra.sai.version.selector.class
+# takes precedence over the mode on nodes, tools and clients alike: leave it unset while in the mode,
+# or the SAI indexes are written in the selector's version. Set storage_compatibility_mode to
+# UPGRADING with a rolling restart once every node runs this software, then to NONE with another
+# rolling restart once every node runs UPGRADING.
