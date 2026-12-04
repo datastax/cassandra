@@ -152,8 +152,7 @@ row and one `.v` cell with an empty value and the same timestamp, no TTL and no 
 `sstablemetadata` (`sstablemetadata-wide_by_v.txt`) counts `totalColumnsSet: 5000` and
 `RegularColumns: .v:org.apache.cassandra.db.marshal.UTF8Type`; both ran on the DSE node against the
 sstable as copied. DSE keeps such a hidden column for
-a regular base column in the view primary key and decides the liveness of a view row by its cell alone
-(`org.apache.cassandra.db.view.DseViewHiddenColumns` describes the rules).
+a regular base column in the view primary key and decides the liveness of a view row by its cell alone.
 
 `select-star.txt` is what DSE answered, unchanged cqlsh output, for
 
@@ -167,9 +166,8 @@ run on the same node while the whole cluster ran DSE 6.8.65: 5000 rows, in the o
 
 Every row of this view sstable was written by an `INSERT`, so its hidden cell has the timestamp of its
 primary key liveness; rows whose hidden cell differs (base rows written by `UPDATE`, a changed, deleted
-or expiring `v`) are not in it. The tests cover those with sstables written through a table that has a
-regular column named `.v`; a DSE-written set needs writes on a DSE cluster that this fixture's
-collection did not make.
+or expiring `v`) are not in it. The upgrade from DSE does not support materialized views (they are
+dropped on DSE before it): these files record what DSE writes for one.
 
 ## `handshake/<version>.txt`
 
