@@ -306,7 +306,8 @@ public class InboundConnectionInitiator
                 InetSocketAddress remote = (InetSocketAddress) ctx.channel().remoteAddress();
                 if (initiate == null)
                 {
-                    // nothing decodable arrived (a port check, a partial or a pre-4.0 first message outside the mode)
+                    // no first message decoded: none or part of one arrived, a pre-4.0 one outside the mode, or one
+                    // the mode does not recognise
                     logger.debug("no handshake message from {} within {} ms (on {}); closing the socket",
                                  remote, HandshakeProtocol.TIMEOUT_MILLIS, settings.bindAddress);
                     failHandshake(ctx);
@@ -368,11 +369,11 @@ public class InboundConnectionInitiator
 
         /**
          * The upstream handler does not cancel the handshake timeout when the channel closes, so the timeout still
-         * fires for a socket the peer closed before the handshake completed: it logs
-         * {@code Timeout handshaking with ...} once a first message was decoded and a debug line otherwise. This stays
-         * so for every case but the one {@link #isAbandonedByDse} recognises (DSE 6 compatibility mode only): such a
-         * socket that closes cancels the timeout with a debug line, since a DSE 6.8.65 node closes it to reconnect at
-         * 11.
+         * fires for a socket the peer closed before the handshake completed: with no first message decoded it logs a
+         * debug line; after a pre-4.0 first message (DSE 6 compatibility mode only: a 4.0-style one completes or fails
+         * the handshake at once) it logs {@code Timeout handshaking with ...}, except in the case
+         * {@link #isAbandonedByDse} recognises: such a socket that closes cancels the timeout with a debug line, since
+         * a DSE 6.8.65 node closes it to reconnect at 11.
          * <p>
          * Our handshake failures ({@link #failHandshake}, also run by the timeout) remove this handler before closing and
          * a completed handshake removes it, so neither gets here; the close of every accepted socket when the inbound
@@ -399,7 +400,7 @@ public class InboundConnectionInitiator
         {
             if (initiate == null)
                 initiate(ctx, in);
-            else if (initiate.isPre40() && confirmOutboundPre40 == null)
+            else if (DseCompat.enabled() && initiate.isPre40() && confirmOutboundPre40 == null)
             {
                 if (in.isReadable())
                     pre40ConfirmStarted = true;
@@ -701,7 +702,8 @@ public class InboundConnectionInitiator
             }
 
             FrameDecoder frameDecoder;
-            boolean pre40 = useMessagingVersion < VERSION_40; // DSE 6 compatibility mode: unframed, or the pre-4.0 LZ4 block stream
+            // DSE 6 compatibility mode: unframed, or the pre-4.0 LZ4 block stream
+            boolean pre40 = DseCompat.enabled() && useMessagingVersion < VERSION_40;
             switch (initiate.framing)
             {
                 case LZ4:
