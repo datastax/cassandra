@@ -733,7 +733,7 @@ public class StartupChecks
     private static final String DSE_6_MAX_BIG_VERSION = "me";
 
     /**
-     * With {@code internode_compatibility_mode: DSE_6}, refuses to start if the data directories or the commit log
+     * In the DSE 6 compatibility mode, refuses to start if the data directories or the commit log
      * directory hold a file that shows the node already ran without the mode:
      * <ul>
      *     <li>trie ({@code bti}) sstables of a version newer than {@code bb};</li>
@@ -792,8 +792,10 @@ public class StartupChecks
 
             if (!unreadableByDse.isEmpty())
                 throw new StartupException(StartupException.ERR_WRONG_DISK_STATE,
-                                           "cannot enter DSE_6 compatibility mode: the node already ran without it, " +
-                                           "these files could not be read correctly, or at all, by DSE 6 after a rollback: " +
+                                           "cannot enter storage_compatibility_mode " +
+                                           DatabaseDescriptor.getStorageCompatibilityMode() + ": the node already " +
+                                           "ran without it, these files could not be read correctly, or at all, by " +
+                                           "DSE 6 after a rollback: " +
                                            Joiner.on(", ").join(unreadableByDse) +
                                            ". Restore the node from its pre-upgrade snapshot. Deleting these files instead " +
                                            "loses this node's copy of their data: do it only if that data is replicated on " +
@@ -828,11 +830,13 @@ public class StartupChecks
         {
             if (Files.exists(DseUpgradeMarker.path()))
                 logger.warn("Unable to write the content of the DSE 6 upgrade marker {}; the file exists, which is all " +
-                            "that matters: a later start with internode_compatibility_mode NONE is refused while it does",
+                            "that matters: a later start without storage_compatibility_mode DSE_6_8 or DSE_6_9 is " +
+                            "refused while it does",
                             DseUpgradeMarker.path(), e);
             else
-                logger.error("Unable to write the DSE 6 upgrade marker {}: unless the file exists, a later start with " +
-                             "internode_compatibility_mode NONE will not be refused while DSE 6 peers may remain; create it by hand",
+                logger.error("Unable to write the DSE 6 upgrade marker {}: unless the file exists, a later start " +
+                             "without storage_compatibility_mode DSE_6_8 or DSE_6_9 will not be refused while DSE 6 " +
+                             "peers may remain; create it by hand",
                              DseUpgradeMarker.path(), e);
         }
     }
@@ -899,7 +903,7 @@ public class StartupChecks
     }
 
     /**
-     * With {@code internode_compatibility_mode: NONE}, refuses to start while the DSE 6 upgrade marker is present or
+     * Outside the DSE 6 compatibility mode, refuses to start while the DSE 6 upgrade marker is present or
      * while the node's own record of DSE 6 peers ({@link DsePeersRecord}) is not empty: DSE peers may still be in the
      * cluster, and a node without the mode cannot talk to them. These two files are the only sources of truth here;
      * no guess is made from release versions. The record is what this node persisted the last time it ran: the
@@ -939,10 +943,11 @@ public class StartupChecks
                 evidence.add("the record of DSE 6 peers " + DsePeersRecord.path() +
                              (recordProblem == null ? " listing " + dsePeers + " is present" : " cannot be read (" + recordProblem + ')'));
             String found = String.join(" and ", evidence);
-            if (CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS.getBoolean())
+            if (CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS.getBoolean())
             {
                 logger.warn("{} but ignored ({}=true); DSE 6 peers, if any, will be unreachable",
-                            Character.toUpperCase(found.charAt(0)) + found.substring(1), CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS.getKey());
+                            Character.toUpperCase(found.charAt(0)) + found.substring(1),
+                            CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS.getKey());
                 return;
             }
             StringBuilder remedy = new StringBuilder();
@@ -955,7 +960,8 @@ public class StartupChecks
             {
                 remedy.append(marker ? "; " : "")
                       .append("the record empties itself once this node has seen every listed peer at messaging version 4.0 or later ")
-                      .append("(run once more with DSE_6 after the last upgrade); delete it by hand only after checking that the listed ")
+                      .append("(run once more with storage_compatibility_mode DSE_6_8 or DSE_6_9 after the last ")
+                      .append("upgrade); delete it by hand only after checking that the listed ")
                       .append("peers have left the cluster");
                 List<String> notAddresses = new ArrayList<>();
                 for (String entry : dsePeers)
@@ -967,15 +973,17 @@ public class StartupChecks
                 if (!notAddresses.isEmpty())
                     remedy.append("; the entries ").append(notAddresses).append(" are not addresses with port (<ip>:<port>) and must be removed from it by hand");
             }
-            // a configuration refusal whatever the evidence, an unreadable record included: the start with NONE is what is
-            // refused, and DSE_6 is one of its remedies (loadDsePeersRecord, which cannot do without the record, reports
-            // the same file as a disk state error)
+            // a configuration refusal whatever the evidence, an unreadable record included: the start outside the mode
+            // is what is refused, and the mode is one of its remedies (loadDsePeersRecord, which cannot do without the
+            // record, reports the same file as a disk state error)
+            String ignoreKey = CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS.getKey();
             throw new StartupException(StartupException.ERR_WRONG_CONFIG,
-                                       String.format("internode_compatibility_mode is NONE but %s: " +
-                                                     "DSE 6 peers may still be in the cluster. Set internode_compatibility_mode: DSE_6, or %s, " +
+                                       String.format("storage_compatibility_mode is %s but %s: " +
+                                                     "DSE 6 peers may still be in the cluster. Set " +
+                                                     "storage_compatibility_mode: DSE_6_8 or DSE_6_9, or %s, " +
                                                      "or start with -D%s=true",
-                                                     found, remedy,
-                                                     CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS.getKey()));
+                                                     DatabaseDescriptor.getStorageCompatibilityMode(), found, remedy,
+                                                     ignoreKey));
         }
     };
 

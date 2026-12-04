@@ -41,7 +41,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * A start in {@code internode_compatibility_mode: NONE} that the DSE 6 upgrade marker refuses, run through
+ * A start outside the DSE 6 compatibility mode that the DSE 6 upgrade marker refuses, run through
  * {@link CassandraDaemon#setup}: the refusal comes before the commit log starts, so the start leaves the node's
  * directories as they were (before the check, setup touches them only to migrate the local system data across several
  * data directories, which the start in {@code DSE_6} that wrote the marker already did), and the start in
@@ -136,16 +136,16 @@ public class Dse6StartupRefusalTest
         assertThatThrownBy(() -> new CassandraDaemon(true).setup())
         .isExactlyInstanceOf(RuntimeException.class)
         .hasNoCause()
-        .hasMessageStartingWith("internode_compatibility_mode is NONE but the DSE 6 upgrade marker " +
+        .hasMessageStartingWith("storage_compatibility_mode is NONE but the DSE 6 upgrade marker " +
                                 DseUpgradeMarker.path() + " is present");
 
         assertThat(content()).isEqualTo(before);
         assertThat(DatabaseDescriptor.getCommitLogLocation().toPath()).isEmptyDirectory();
 
-        // the same in the operator's terms: the remedy the refusal names, DSE_6 with the storage mode it requires,
-        // finds nothing to refuse
+        // the same in the operator's terms: the remedy the refusal names, storage_compatibility_mode DSE_6_8, finds
+        // nothing to refuse
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
-        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.HCD_1);
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         StartupChecks.checkDse6Artefacts.execute(OPTIONS);
     }
 }
