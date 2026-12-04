@@ -986,14 +986,12 @@ def _type_arguments(cql_type):
 def _field_names(ctxt, cass, cql_type, through_collections):
     """
     Returns the names of the fields of a UDT or tuple type (field1, field2, ... for a tuple), or those of the elements
-    of a list or set (the values of a map) of UDTs or tuples if through_collections is true.
+    of a list or set of UDTs or tuples if through_collections is true.
     """
     cql_type = _strip_frozen(cql_type)
     if through_collections:
         if cql_type.startswith('list<') or cql_type.startswith('set<'):
             cql_type = _strip_frozen(_type_arguments(cql_type)[0])
-        elif cql_type.startswith('map<'):
-            cql_type = _strip_frozen(_type_arguments(cql_type)[-1])
     if cql_type.startswith('tuple<'):
         return ['field%d' % (i + 1) for i in range(len(_type_arguments(cql_type)))]
     if '<' in cql_type or cql_type in simple_cql_types:

@@ -54,7 +54,7 @@ import org.apache.cassandra.utils.ByteBufferUtil;
 
 /**
  * The path from a column of a table to a value nested in it: a field of a user-defined type, a component of a
- * tuple, possibly through the elements of lists and sets and the values of maps, at any depth (for example
+ * tuple, possibly through the elements of lists and sets, at any depth (for example
  * {@code addrs.loc.lat} on a {@code list<frozen<address>>} column).
  * <p>
  * The path is relative to the type of the column in the schema, frozen or not, and it reads the values of the column
@@ -65,7 +65,7 @@ import org.apache.cassandra.utils.ByteBufferUtil;
  * <ul>
  *     <li>{@link Step.Kind#FIELD}: the field of a UDT or the component of a tuple at a position. Tuple components
  *     have no names: in CQL they are named {@code field1}, {@code field2}, ... (1-based, as DSE Search does).</li>
- *     <li>{@link Step.Kind#ELEMENTS}: every element of a list or a set, or every value of a map. It is implicit in
+ *     <li>{@link Step.Kind#ELEMENTS}: every element of a list or a set. It is implicit in
  *     CQL: it is inserted when a field is accessed on a collection whose elements are UDTs or tuples.</li>
  * </ul>
  * Paths use positions, not names: they are not affected by adding fields to a type ({@code ALTER TYPE ... ADD}),
@@ -127,17 +127,13 @@ public final class FieldPath
         StringBuilder prefix = new StringBuilder();
         for (FieldIdentifier name : names)
         {
-            // cross the collections, whose elements (map values) must be UDTs or tuples to access a field of them
+            // cross the lists and sets, whose elements must be UDTs or tuples to access a field of them
             while (type.isCollection())
             {
                 CollectionType<?> collection = (CollectionType<?>) type;
                 if (collection.kind == CollectionType.Kind.MAP)
-                {
-                    MapType<?, ?> map = (MapType<?, ?>) collection;
-                    if (!isTupleOrUDT(map.getValuesType()) && isTupleOrUDT(map.getKeysType()))
-                        throw new InvalidRequestException(String.format("Cannot access field %s of %s: field paths through the keys of a map are not supported",
-                                                                        name, describe(prefix)));
-                }
+                    throw new InvalidRequestException(String.format("Cannot access field %s of %s of type %s: field paths through maps are not supported",
+                                                                    name, describe(prefix), type.asCQL3Type()));
                 type = elementsType(collection);
                 steps.add(Step.ELEMENTS);
             }
@@ -232,7 +228,7 @@ public final class FieldPath
 
     /**
      * @param path the path to a collection of the column, {@code null} for the column itself
-     * @return the path to the elements of that collection (to the values of a map): the given path followed by an
+     * @return the path to the elements of that collection: the given path followed by an
      * {@link Step#ELEMENTS elements} step, the prefix of the paths relative to the elements (see
      * {@link #concat(FieldPath)})
      */
@@ -281,7 +277,7 @@ public final class FieldPath
 
     /**
      * @param columnType the type of the column the path starts from
-     * @param unpackLeaf whether a collection leaf is read as its elements (map values) rather than as one value
+     * @param unpackLeaf whether a collection leaf is read as its elements rather than as one value
      * @return whether the path can reach more than one value per row: when it crosses a collection, or when its
      * leaf is a collection that is unpacked
      */
@@ -373,7 +369,7 @@ public final class FieldPath
      *
      * @param columnType the type of the column the path starts from
      * @param value the serialized value of the column, possibly {@code null}
-     * @param unpackLeaf whether a collection leaf is read as its elements (map values) rather than as one value
+     * @param unpackLeaf whether a collection leaf is read as its elements rather than as one value
      * @param consumer the consumer of the values; {@code null} values (unset fields) are not given to it
      */
     public void collectValues(AbstractType<?> columnType, @Nullable ByteBuffer value, boolean unpackLeaf, Consumer<ByteBuffer> consumer)
@@ -390,7 +386,7 @@ public final class FieldPath
      * @param columnType the type of the column the path starts from, multi-cell
      * @param data the cells of the column, possibly {@code null}
      * @param nowInSec the current time, the cells that are not live at that time are ignored
-     * @param unpackLeaf whether a collection leaf is read as its elements (map values) rather than as one value
+     * @param unpackLeaf whether a collection leaf is read as its elements rather than as one value
      * @param consumer the consumer of the values; {@code null} values (unset fields) are not given to it
      */
     public void collectValues(AbstractType<?> columnType,
@@ -442,7 +438,7 @@ public final class FieldPath
                     continue;
                 if (expiringCells != null && cell.isExpiring())
                     expiringCells.accept(cell.localDeletionTime());
-                // the elements of sets are the cell paths, those of lists and the values of maps are the cell values
+                // the elements of sets are the cell paths, those of lists are the cell values
                 ByteBuffer element = collection.kind == CollectionType.Kind.SET ? cell.path().get(0) : cell.buffer();
                 collect(elementType, element, 1, unpackLeaf, consumer);
             }
@@ -504,7 +500,7 @@ public final class FieldPath
         {
             if (cell == null || !cell.isLive(nowInSec))
                 continue;
-            // the elements of sets are the cell paths, those of lists and the values of maps are the cell values
+            // the elements of sets are the cell paths, those of lists are the cell values
             ByteBuffer element = isSet ? cell.path().get(0) : cell.buffer();
             if (element != null && anyValue(next, element, element.position(), element.limit(), 1, context, predicate))
                 return true;
@@ -545,21 +541,14 @@ public final class FieldPath
             return predicate.test(context, value);
         }
 
-        // the elements of a frozen collection: a count, then the sizes and bytes of each element (key and value for
-        // a map), a negative size for a null element
-        CollectionType<?> collection = (CollectionType<?>) type;
+        // the elements of a frozen list or set: a count, then the sizes and bytes of each element, a negative size
+        // for a null element
         AbstractType<?> elementType = Step.ELEMENTS.apply(type);
-        boolean isMap = collection.kind == CollectionType.Kind.MAP;
         int offset = start;
         int count = readSize(buffer, offset, end);
         offset += 4;
         for (int i = 0; i < count; i++)
         {
-            if (isMap)
-            {
-                int keySize = readSize(buffer, offset, end);
-                offset += 4 + Math.max(keySize, 0);
-            }
             int size = readSize(buffer, offset, end);
             offset += 4;
             if (size < 0)
@@ -874,7 +863,7 @@ public final class FieldPath
         {
             /** The field of a UDT or the component of a tuple at a position. */
             FIELD(0),
-            /** The elements of a list or a set, or the values of a map. */
+            /** The elements of a list or a set. */
             ELEMENTS(1);
 
             /** The tag of the steps of this kind in the serialized paths, see {@link #serialize}. Never change it. */
@@ -944,6 +933,8 @@ public final class FieldPath
 
             if (!type.isCollection())
                 throw new IllegalStateException("Cannot read the elements of non-collection type " + type.asCQL3Type());
+            if (type instanceof MapType)
+                throw new IllegalStateException("Field paths through maps are not supported: " + type.asCQL3Type());
             return elementsType((CollectionType<?>) type);
         }
 

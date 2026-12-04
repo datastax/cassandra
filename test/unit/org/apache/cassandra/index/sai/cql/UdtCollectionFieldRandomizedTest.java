@@ -46,7 +46,7 @@ import org.apache.cassandra.index.sai.disk.format.Version;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * Random element-level writes to a list, a set and a map of UDTs, and random restrictions on the fields of their
+ * Random writes to a list, a set and a frozen list of UDTs, and random restrictions on the fields of their
  * elements and {@code CONTAINS ELEMENT} groups, checked against a model of the rows, with SAI indexes on a random
  * subset of the fields: the queries are served by the indexes, by the filtering, or by both, and must give the rows
  * of the model whatever the indexes, with the data in the memtable, in several SSTables and compacted.
@@ -66,7 +66,7 @@ public class UdtCollectionFieldRandomizedTest extends SAITester
     private static final int ROWS_PER_PARTITION = 5;
     private static final int WRITES_PER_ROUND = 150;
     private static final int QUERIES_PER_STATE = 80;
-    private static final String[] COLUMNS = { "l", "s", "m" };
+    private static final String[] COLUMNS = { "l", "s", "f" };
     private static final String[] CITIES = { "a", "b", "c" };
     private static final int ZIPS = 4;
 
@@ -116,12 +116,12 @@ public class UdtCollectionFieldRandomizedTest extends SAITester
         }
     }
 
-    /** The model of a row: the elements of its list, of its set, and the values of its map by key. */
+    /** The model of a row: the elements of its list, of its set and of its frozen list. */
     private static final class ModelRow
     {
         final List<Element> list = new ArrayList<>();
         final Set<Element> set = new LinkedHashSet<>();
-        final Map<Integer, Element> map = new TreeMap<>();
+        final List<Element> frozen = new ArrayList<>();
 
         Collection<Element> elements(String column)
         {
@@ -132,7 +132,7 @@ public class UdtCollectionFieldRandomizedTest extends SAITester
                 case "s":
                     return set;
                 default:
-                    return map.values();
+                    return frozen;
             }
         }
     }
@@ -202,7 +202,7 @@ public class UdtCollectionFieldRandomizedTest extends SAITester
     {
         String address = createType("CREATE TYPE %s (city text, zip int)");
         createTable("CREATE TABLE %s (pk int, ck int, " +
-                    "l list<frozen<" + address + ">>, s set<frozen<" + address + ">>, m map<int, frozen<" + address + ">>, " +
+                    "l list<frozen<" + address + ">>, s set<frozen<" + address + ">>, f frozen<list<frozen<" + address + ">>>, " +
                     "PRIMARY KEY (pk, ck))");
         disableCompaction();
         for (String column : COLUMNS)
@@ -255,10 +255,9 @@ public class UdtCollectionFieldRandomizedTest extends SAITester
         List<Integer> key = Arrays.asList(pk, ck);
         String where = " WHERE pk = " + pk + " AND ck = " + ck;
         Element element = randomElement();
-        int mapKey = getRandom().nextIntBetween(0, 3);
 
         // no row deletions: the default memtable fails when a collection is overwritten after its row is deleted
-        int kind = getRandom().nextIntBetween(1, 11);
+        int kind = getRandom().nextIntBetween(1, 9);
 
         // the row exists even without elements
         ModelRow row = rows.get(key);
@@ -273,13 +272,6 @@ public class UdtCollectionFieldRandomizedTest extends SAITester
             kind = 1;
         if (kind == 6 && indexed.contains("s"))
             kind = 4;
-        if (indexed.contains("m"))
-        {
-            if (kind == 9)
-                kind = 7;
-            while (row.map.containsKey(mapKey))
-                mapKey++;
-        }
         switch (kind)
         {
             case 1:
@@ -307,23 +299,17 @@ public class UdtCollectionFieldRandomizedTest extends SAITester
                 row.set.remove(element);
                 break;
             case 7:
-            case 8:
-                write(key, "UPDATE %s SET m[" + mapKey + "] = " + element.literal() + where);
-                row.map.put(mapKey, element);
-                break;
-            case 9:
-                write(key, "DELETE m[" + mapKey + "] FROM %s" + where);
-                row.map.remove(mapKey);
-                break;
-            case 10:
                 String column = COLUMNS[getRandom().nextIntBetween(0, COLUMNS.length - 1)];
                 write(key, "UPDATE %s SET " + column + " = null" + where);
                 row.elements(column).clear();
                 break;
             default:
-                write(key, "UPDATE %s SET m = {" + mapKey + ": " + element.literal() + '}' + where);
-                row.map.clear();
-                row.map.put(mapKey, element);
+                // a frozen list is written as a whole
+                row.frozen.clear();
+                row.frozen.add(element);
+                if (kind == 9)
+                    row.frozen.add(randomElement());
+                write(key, "UPDATE %s SET f = " + row.frozen.stream().map(Element::literal).collect(Collectors.joining(", ", "[", "]")) + where);
         }
     }
 

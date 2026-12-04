@@ -243,9 +243,7 @@ public class FieldPathTest
         for (AbstractType<?> type : Arrays.asList(ListType.getInstance(frozen, true),
                                                   ListType.getInstance(frozen, false),
                                                   SetType.getInstance(frozen, true),
-                                                  SetType.getInstance(frozen, false),
-                                                  MapType.getInstance(UTF8Type.instance, frozen, true),
-                                                  MapType.getInstance(Int32Type.instance, frozen, false)))
+                                                  SetType.getInstance(frozen, false)))
         {
             FieldPath city = resolve(type, "city");
             assertThat(city.steps()).containsExactly(Step.ELEMENTS, Step.field(1));
@@ -293,12 +291,19 @@ public class FieldPathTest
             .isInstanceOf(InvalidRequestException.class)
             .hasMessageContaining("Cannot access field field2 of type frozen<map<text, int>>: map fields are not supported");
 
-        // map keys can't be traversed
-        assertThatThrownBy(() -> resolve(MapType.getInstance(frozen, Int32Type.instance, true), "city"))
-        .isInstanceOf(InvalidRequestException.class)
-        .hasMessageContaining("field paths through the keys of a map are not supported");
-        // when both keys and values are UDTs, the values are traversed
-        assertThat(resolve(MapType.getInstance(GEO.freeze(), frozen, true), "city").steps()).containsExactly(Step.ELEMENTS, Step.field(1));
+        // maps can't be traversed: neither their keys nor their values, frozen or not, at any level
+        for (AbstractType<?> map : Arrays.asList(MapType.getInstance(frozen, Int32Type.instance, true),
+                                                 MapType.getInstance(UTF8Type.instance, frozen, true),
+                                                 MapType.getInstance(UTF8Type.instance, frozen, false),
+                                                 MapType.getInstance(GEO.freeze(), frozen, true),
+                                                 ListType.getInstance(MapType.getInstance(UTF8Type.instance, frozen, false), true)))
+            assertThatThrownBy(() -> resolve(map, "city")).isInstanceOf(InvalidRequestException.class)
+                                                          .hasMessageContaining("field paths through maps are not supported");
+        // nor read by a path received from another node
+        AbstractType<?> mapOfAddresses = MapType.getInstance(UTF8Type.instance, frozen, true);
+        assertThatThrownBy(() -> FieldPath.of(Arrays.asList(Step.ELEMENTS, Step.field(1))).leafType(mapOfAddresses))
+            .isInstanceOf(IllegalStateException.class)
+            .hasMessageContaining("Field paths through maps are not supported");
     }
 
     @Test
@@ -409,15 +414,6 @@ public class FieldPathTest
         assertThat(collect(resolve(listType, "loc", "lat"), listType, list, false)).containsExactly(real(1.0), real(1.0));
         assertThat(collect(resolve(listType, "tags"), listType, list, true)).containsExactly(text("x"), text("y"), text("z"), text("x"));
 
-        AbstractType<?> mapType = MapType.getInstance(UTF8Type.instance, frozen, false);
-        ByteBuffer map = CollectionSerializer.pack(Arrays.asList(text("home"), rome, text("work"), milan), 2);
-        assertThat(collect(resolve(mapType, "zip"), mapType, map, false)).containsExactly(integer(200), integer(100));
-
-        // a frozen map leaf, indexed by its values
-        UserType withMap = udt("wm", false, "m", MapType.getInstance(UTF8Type.instance, Int32Type.instance, false)).freeze();
-        ByteBuffer withMapValue = TupleType.buildValue(CollectionSerializer.pack(Arrays.asList(text("k1"), integer(1), text("k2"), integer(2)), 2));
-        assertThat(collect(resolve(withMap, "m"), withMap, withMapValue, true)).containsExactly(integer(1), integer(2));
-
         // an empty collection
         assertThat(collect(resolve(listType, "city"), listType, CollectionSerializer.pack(new ArrayList<>(), 0), false)).isEmpty();
     }
@@ -463,14 +459,9 @@ public class FieldPathTest
                          BufferCell.live(set, 1, ByteBufferUtil.EMPTY_BYTE_BUFFER, CellPath.create(milan)));
         assertThat(collect(resolve(set.type, "zip"), set, setRow, now, false)).containsExactlyInAnyOrder(integer(200), integer(100));
 
-        ColumnMetadata map = ColumnMetadata.regularColumn(KS, "t", "m", MapType.getInstance(UTF8Type.instance, frozen, true));
-        Row mapRow = row(BufferCell.live(map, 1, rome, CellPath.create(text("home"))),
-                         BufferCell.live(map, 1, milan, CellPath.create(text("work"))));
-        assertThat(collect(resolve(map.type, "city"), map, mapRow, now, false)).containsExactly(text("Rome"), text("Milan"));
-
         // no cells
         List<ByteBuffer> values = new ArrayList<>();
-        resolve(map.type, "city").collectValues(map.type, null, now, false, values::add);
+        resolve(list.type, "city").collectValues(list.type, null, now, false, values::add);
         assertThat(values).isEmpty();
     }
 

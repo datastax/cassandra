@@ -3,7 +3,7 @@
 ## 1. Summary
 
 SAI can index one field of a user-defined type (UDT) or tuple column, at any nesting depth, including the
-fields of the elements of lists, sets and maps of UDTs or tuples, and CQL `SELECT` statements can restrict
+fields of the elements of lists and sets of UDTs or tuples, and CQL `SELECT` statements can restrict
 those fields directly in the `WHERE` clause:
 
 ```
@@ -18,7 +18,6 @@ CREATE TABLE users (
     p person,                                -- a non-frozen UDT
     t tuple<text, int, double>,              -- a tuple
     addrs list<frozen<address>>,             -- a list of UDTs
-    m map<int, frozen<address>>,             -- a map of UDTs
     ts list<frozen<tuple<text, int>>>        -- a list of tuples
 );
 
@@ -77,12 +76,13 @@ The target is the column name followed by the path to the field:
 | `p.home.loc.lat` | a nested field, any depth | `WHERE p.home.loc.lat >= 1.0` |
 | `t.field2` | a tuple component | `WHERE t.field2 IN (1, 2)` |
 | `addrs.city`, `values(addrs).city` | a field of the elements of a list or set (the same index) | `WHERE addrs.city = 'Rome'` (some element is in Rome) |
-| `m.city`, `values(m).city` | a field of the values of a map (the same index) | `WHERE m.city = 'Rome'` (some value is in Rome) |
 | `addr.tags` | a collection field: its values | `WHERE addr.tags CONTAINS 'y'` |
 | `full(addr.tags)` | a frozen collection field as a whole | `WHERE addr.tags = {'x', 'y'}` |
 
-- A path crosses the elements of a list or set, and the values of a map, implicitly, at any number of levels:
-  `addrs.city` is the `city` of every element of `addrs`. Paths through map keys are refused.
+- A path crosses the elements of a list or set implicitly, at any number of levels: `addrs.city` is the `city`
+  of every element of `addrs`.
+- Maps are refused: a path can't end with a field of map type (`addr.m`) nor cross a map of UDTs or tuples
+  (`m.city`), and `CONTAINS ELEMENT` isn't supported on maps. DSE Search refuses maps of UDTs too.
 - `keys()` and `entries()` on a field are refused, as are the fields of vector or `duration` type and the
   field targets with any index class other than SAI.
 - The index definition stores its target in the `target` option, as the indexes on columns do, in a canonical
@@ -183,8 +183,8 @@ ambiguous with tuple literals and casts.
 ### 4.1 `FieldPath`
 
 `org.apache.cassandra.cql3.FieldPath` is an immutable list of steps from a column type to a field:
-`Field(position)` (a UDT field or tuple component) and `Elements` (the elements of a list or set, or the
-values of a map, inserted implicitly when a step crosses a collection of UDTs or tuples). It resolves a list
+`Field(position)` (a UDT field or tuple component) and `Elements` (the elements of a list or set, inserted
+implicitly when a step crosses a collection of UDTs or tuples). It resolves a list
 of names against a column type, gives the type of the field and its CQL specification (the receiver of bind
 markers), renders the CQL form, and visits the values of the path in a row or in a serialized value:
 `collectValues` (all the values) and `anyValue` (stop at the first value deciding a predicate). Non-frozen
@@ -330,12 +330,13 @@ query with `ALLOW FILTERING` on a table without indexes (the "twin table" oracle
   by the index, `IS NOT NULL` included, miss the row, while `ALLOW FILTERING` without index returns it.
 - An empty value of a type other than the strings (an `int` from `blobAsInt(0x)`) is not indexed: `IS NOT
   NULL` served by the index misses the row, while the filter returns it.
-- Map fields (`addr.m`): they can't be restricted or indexed.
+- Maps: the fields of map type (`addr.m`), the fields of the keys or values of a map of UDTs or tuples
+  (`m.city`) and `CONTAINS ELEMENT` on a map.
 - Analyzers on collection fields; vector and `duration` fields.
 - `ORDER BY` (including ANN and BM25) on fields.
 - `IS NULL` on fields (and columns).
 - `GROUP BY` on fields.
-- Paths through map keys; nested groups; returning the matching elements rather than whole rows.
+- Nested groups; returning the matching elements rather than whole rows.
 - Inside a group, an unset field doesn't satisfy `!=` (DSE's `NOT f:v` does); `addrs CONTAINS ELEMENT
   (x != 23)` is the DSE form, `addrs.x != 23` is "no element equals". On collections,
   `NOT CONTAINS ELEMENT (f IS NOT NULL)` gives "no element has the field".
@@ -354,7 +355,7 @@ query with `ALLOW FILTERING` on a table without indexes (the "twin table" oracle
   the planning of the expressions on fields.
 - `UdtFieldIndexDDLTest`: accepted and refused targets and options, naming, `DESCRIBE`, `ALTER TYPE`, builds
   after flush and compaction.
-- `UdtCollectionFieldQueryTest` and `UdtElementMatchQueryTest`: the fields inside lists, sets and maps, and
+- `UdtCollectionFieldQueryTest` and `UdtElementMatchQueryTest`: the fields inside lists and sets, and
   the groups. `DseSearchUdtCompatibilityTest`: the scenarios of DSE's own UDT and tuple search tests and the
   behaviour recorded on a DSE 6.9 node, each CQL query annotated with its `solr_query`.
 - `UdtFieldQueryTest`, `UdtFieldIsNotNullTest`, `UdtFieldFilteringTest`, `SelectSingleColumnRelationTest`: the
