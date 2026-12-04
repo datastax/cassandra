@@ -192,7 +192,7 @@ public enum Stage
     {
         if (!CUSTOM_TASK_EXECUTION_CALLBACK_CLASS.isPresent())
         {
-            executor().execute(command);
+            executor().maybeExecuteImmediately(command);
             return;
         }
         long enqueueStartTime = Clock.Global.nanoTime();

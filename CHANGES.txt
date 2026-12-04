@@ -1,5 +1,8 @@
 5.0.9
  * Short read protection now covers GROUP BY queries, and replica filtering protection avoids unneeded short read protection requests (CNDB-20381)
+ * Expose immediately-executed tasks in the queries virtual table (CASSANDRA-21471)
+ * Stage.maybeExecuteImmediately queues every task when no task execution callback class is set, and inline tasks are not counted as completed (CNDB-20440)
+ * SEPExecutor.maybeExecuteImmediately does not always execute tasks immediately despite available worker capacity (CASSANDRA-21429)
  * Support for add and replace in IntervalTree (CASSANDRA-20513)
  * Add SSTableIntervalTree latency metric (CASSANDRA-20502)
  * Fix bloom filter metrics counting the shared per-table BloomFilterTracker once per sstable and ignoring in-flight bloom filter memory of tables without live sstables (CNDB-9370)
