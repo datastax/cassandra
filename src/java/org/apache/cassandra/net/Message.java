@@ -1955,8 +1955,8 @@ public class Message<T>
     }
 
     /**
-     * A pre-4.0 message (DSE 6 compatibility mode) with a length or count that no valid message has: the stream cannot
-     * be framed any further, and the connection is closed.
+     * Thrown for a pre-4.0 message (DSE 6 compatibility mode) with an invalid length or count, or a verb id outside the
+     * dialect. The inbound handler closes the connection.
      */
     static class InvalidPre40MessageException extends RuntimeException
     {
