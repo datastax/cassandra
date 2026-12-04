@@ -220,8 +220,8 @@ public abstract class AlterSchemaStatement implements CQLStatement.SingleKeyspac
      * A schema statement in {@code storage_compatibility_mode: DSE_5_1}, schema freeze or not ({@code allow_ddl}): it
      * refuses a result that creates a table, or changes the compression of a table or a view, with a compressor DSE 5.1
      * does not read or with encryption ({@link Dse51Compressors#refusedStatementChanges}), so that such a table is
-     * refused when the statement runs, not at the next start of the node, and one that creates or changes a table or a
-     * view so that a column has a type this software does not write for DSE 5.1
+     * refused when the statement runs, not at the next start of the node, and one that creates a table, or changes a
+     * table or a view, so that a column has a type this software does not write for DSE 5.1
      * ({@link Dse51ColumnTypes#refusedStatementChanges}), which no sstable written for DSE 5.1 can hold. Applied by the
      * same update handler under the same lock as the statement it wraps, which it applies in full first, so a statement
      * that fails to apply, or that the schema freeze refuses, fails with its own error. It adds no side effect but the

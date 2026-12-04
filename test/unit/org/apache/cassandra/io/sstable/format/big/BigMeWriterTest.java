@@ -151,7 +151,6 @@ public class BigMeWriterTest extends CQLTester
         DatabaseDescriptor.daemonInitialization(() -> config);
         CQLTester.setUpClass();
         Guardrails.instance.setCompactTablesEnabled(true);
-        DatabaseDescriptor.setMaterializedViewsEnabled(true);
     }
 
     @AfterClass
@@ -312,10 +311,11 @@ public class BigMeWriterTest extends CQLTester
     }
 
     /**
-     * The six user sstables of the DSE 5.1.51 fixtures, rewritten from the rows read in them, come out with DSE's bytes
-     * (see the class javadoc). The components that hold compressed bytes, or are computed from them, are compared with
-     * what DSE 5.1.51 compressed with the native LZ4 library only where this software compresses with it too (another
-     * implementation need not give the same bytes); the others are compared everywhere.
+     * The user sstables of the DSE 5.1.51 fixtures but the view's (the upgrade does not support materialized views),
+     * rewritten from the rows read in them, come out with DSE's bytes (see the class javadoc). The components that hold
+     * compressed bytes, or are computed from them, are compared with what DSE 5.1.51 compressed with the native LZ4
+     * library only where this software compresses with it too (another implementation need not give the same bytes);
+     * the others are compared everywhere.
      */
     @Test
     public void theSSTablesOfDse51AreWrittenAsDse51WroteThem() throws Throwable
@@ -328,9 +328,6 @@ public class BigMeWriterTest extends CQLTester
                      LZ4_64K + " AND ID = 6facf040-d9c7-11f1-9bf3-35f92a6d7d8d");
         schemaChange("CREATE TABLE " + KS + ".wide (pk int, ck int, v text, PRIMARY KEY (pk, ck))" + LZ4_64K +
                      " AND ID = 70c51702-d9c7-11f1-9bf3-35f92a6d7d8d");
-        schemaChange("CREATE MATERIALIZED VIEW " + KS + ".wide_by_v AS SELECT pk, ck, v FROM " + KS + ".wide " +
-                     "WHERE v IS NOT NULL AND pk IS NOT NULL AND ck IS NOT NULL PRIMARY KEY (v, pk, ck)" + LZ4_64K +
-                     " AND ID = 712d4eb0-d9c7-11f1-9bf3-35f92a6d7d8d");
         // the SASI index is left out: this software has no SASI
         schemaChange("CREATE TABLE " + KS + ".sasi_t (id int PRIMARY KEY, v text)" + LZ4_64K +
                      " AND ID = 71b56a71-d9c7-11f1-9bf3-35f92a6d7d8d");
@@ -342,7 +339,6 @@ public class BigMeWriterTest extends CQLTester
         // rows (partitions) of each table, as DSE 5.1.51's flush holds them
         assertSameAsDse51("t", 100);
         assertSameAsDse51("wide", 10);
-        assertSameAsDse51("wide_by_v", 7);
         assertSameAsDse51("sasi_t", 20);
         assertSameAsDse51("compact_dense", 5);
         assertSameAsDse51("compact_static", 5);

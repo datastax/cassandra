@@ -400,7 +400,7 @@ public final class Dse51Compressors
             return;
         List<TableMetadata> tables = new ArrayList<>();
         for (KeyspaceMetadata keyspace : keyspaces())
-            keyspace.tablesAndViews().forEach(tables::add);
+            keyspace.tables.forEach(tables::add);
         SSTablesOnDisk onDisk = sstablesOnDisk(tables);
         if (!onDisk.notRead.isEmpty())
             logger.warn("{}", notReadWarning(onDisk.notRead));
@@ -670,6 +670,7 @@ public final class Dse51Compressors
         List<String> tables = new ArrayList<>();
         for (KeyspaceMetadata keyspace : keyspaces)
         {
+            // views for the statement check; at start a view is refused before the schema load
             for (TableMetadata table : keyspace.tablesAndViews())
             {
                 CompressionParams compression = table.params.compression;
@@ -682,7 +683,7 @@ public final class Dse51Compressors
     }
 
     /**
-     * The refusal of the start, naming every table and view {@link #unreadable}, {@link #encrypted} or
+     * The refusal of the start, naming every table {@link #unreadable}, {@link #encrypted} or
      * {@link #withMinCompressRatio} found, with the remedy, which keeps every sstable at the version DSE 5.1 reads: one
      * more start in the mode with {@code ignore_dse51_compression}, in which their compression is changed and their
      * sstables are rewritten.
@@ -694,8 +695,8 @@ public final class Dse51Compressors
                READ_BY_DSE51_TEXT + ". Start this node once more in the mode with -D" +
                CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_IGNORE_DSE51_COMPRESSION.getKey() + "=true, " +
                "which logs this at WARN instead; then change the compression of the tables named to one of them " +
-               "without " + CompressionParams.MIN_COMPRESS_RATIO + ", or to none (ALTER TABLE or ALTER MATERIALIZED " +
-               "VIEW, with -D" + CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_ALLOW_DDL.getKey() +
+               "without " + CompressionParams.MIN_COMPRESS_RATIO + ", or to none (ALTER TABLE, with -D" +
+               CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_ALLOW_DDL.getKey() +
                "=true too), " + REWRITE_TEXT + ", and restart the node in the mode without those properties";
     }
 
@@ -707,7 +708,7 @@ public final class Dse51Compressors
                CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_IGNORE_DSE51_COMPRESSION.getKey() + "=true " +
                "although " + reasons(unreadable, encrypted, withRatio) + ". " + READ_BY_DSE51_TEXT + ". Change the " +
                "compression of the tables named to one of them without " + CompressionParams.MIN_COMPRESS_RATIO +
-               ", or to none (ALTER TABLE or ALTER MATERIALIZED VIEW, with -D" +
+               ", or to none (ALTER TABLE, with -D" +
                CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_ALLOW_DDL.getKey() + "=true), " + REWRITE_TEXT +
                ", and restart the node without those properties" +
                (unreadable.isEmpty() && encrypted.isEmpty()

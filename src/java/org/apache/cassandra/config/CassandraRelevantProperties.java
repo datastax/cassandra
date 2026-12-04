@@ -1131,8 +1131,8 @@ public enum CassandraRelevantProperties
      */
     STORAGE_COMPATIBILITY_MODE_DSE_VERSION("cassandra.storage_compatibility_mode.dse_version", "6.8.1"),
     /**
-     * In the DSE 5.1 compatibility mode, turns the refusal of the start while a table or a view is compressed with a
-     * compressor DSE 5.1 does not read, encrypted, or given a {@code min_compress_ratio}
+     * In the DSE 5.1 compatibility mode, turns the refusal of the start while a table is compressed with a compressor
+     * DSE 5.1 does not read, encrypted, or given a {@code min_compress_ratio}
      * ({@code Dse51Compressors#verifyAtStartup}), and while an sstable on disk is compressed with such a compressor or
      * encrypted ({@code Dse51Compressors#verifySSTablesAtStartup}), into a WARN naming them, for the one start in the
      * mode that changes their compression and rewrites their sstables, so that every sstable stays at the version DSE

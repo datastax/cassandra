@@ -238,6 +238,7 @@ public final class Dse51ColumnTypes
                                     " (" + unreadable + ')');
                 }
             }
+            // a view here came from a node not in the mode: the mode refuses one at start and at CREATE
             for (TableMetadata table : keyspace.tablesAndViews())
             {
                 TableMetadata old = previous == null ? null : previous.getTableOrViewNullable(table.name);
@@ -255,7 +256,7 @@ public final class Dse51ColumnTypes
     }
 
     /**
-     * Every column of a table or a view of {@code keyspaces} of a type this software does not write for DSE 5.1, as
+     * Every column of a table of {@code keyspaces} of a type this software does not write for DSE 5.1, as
      * {@code keyspace.table.column (part)}, sorted.
      */
     @VisibleForTesting
@@ -263,7 +264,7 @@ public final class Dse51ColumnTypes
     {
         List<String> refused = new ArrayList<>();
         for (KeyspaceMetadata keyspace : keyspaces)
-            for (TableMetadata table : keyspace.tablesAndViews())
+            for (TableMetadata table : keyspace.tables)
                 refused.addAll(unreadableColumns(table));
         refused.sort(null);
         return refused;
@@ -286,7 +287,7 @@ public final class Dse51ColumnTypes
     }
 
     /**
-     * In {@code DSE_5_1}, refuses to start while a table or a view of the schema has a column of a type this software
+     * In {@code DSE_5_1}, refuses to start while a table of the schema has a column of a type this software
      * does not write for DSE 5.1 ({@link #unreadable}): this node could write no sstable of it. The statements and
      * the schema changes received in the mode refuse such a column, so it came with the schema of DSE 5.1 or from a
      * run of this node outside the mode ({@link #startRefusal}). Does nothing in the other modes.

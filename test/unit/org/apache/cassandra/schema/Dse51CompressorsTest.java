@@ -237,7 +237,7 @@ public class Dse51CompressorsTest extends CQLTester
                            " is ignored: the sstables this node writes for DSE 5.1 have no uncompressed chunk. " +
                            "DSE 5.1 reads LZ4Compressor, SnappyCompressor and DeflateCompressor, every chunk " +
                            "compressed. Change the compression of the tables named to one of them without " +
-                           "min_compress_ratio, or to none (ALTER TABLE or ALTER MATERIALIZED VIEW, with " +
+                           "min_compress_ratio, or to none (ALTER TABLE, with " +
                            "-Dcassandra.storage_compatibility_mode.allow_ddl=true), " + REWRITE + ", and restart " +
                            "the node without those properties");
                 // a compressor DSE 5.1 does not read: the sstables written until then are unreadable to it
@@ -607,7 +607,7 @@ public class Dse51CompressorsTest extends CQLTester
                      "Start this node once more in the mode with " +
                      "-Dcassandra.storage_compatibility_mode.ignore_dse51_compression=true, which logs this at " +
                      "WARN instead; then change the compression of the tables named to one of them without " +
-                     "min_compress_ratio, or to none (ALTER TABLE or ALTER MATERIALIZED VIEW, with " +
+                     "min_compress_ratio, or to none (ALTER TABLE, with " +
                      "-Dcassandra.storage_compatibility_mode.allow_ddl=true too), " +
                      REWRITE + ", and restart the node in the mode without those properties";
         assertThat(Dse51Compressors.refusal(List.of("ks.t (ZstdCompressor)"), List.of(), List.of()))
