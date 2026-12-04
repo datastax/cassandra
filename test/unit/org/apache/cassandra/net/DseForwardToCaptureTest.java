@@ -321,6 +321,34 @@ public class DseForwardToCaptureTest
         .hasMessage("The pre-4.0 param FWD_TO has a negative count of targets: -1");
     }
 
+    /**
+     * A verb id the pre-4.0 dialect does not carry fails the message as invalid, whether this software gives it to a
+     * request of its own (a multi-range read, a ping, Paxos v2), to none (DSE's repair verb 32), or knows no verb with
+     * it: the message is not taken for one of this software's requests.
+     */
+    @Test
+    public void verbsOutsideTheDialectAreRefused() throws Exception
+    {
+        int[] ids = { Verb.MULTI_RANGE_REQ.id, 32, Verb.PING_REQ.id, Verb.PAXOS2_PREPARE_REQ.id, Integer.MAX_VALUE };
+        for (int id : ids)
+        {
+            byte[] message = pre40Message(id, 0, out -> {});
+            String refusal = "Invalid pre-4.0 message: verb id " + id + ", not a verb of the pre-4.0 dialect";
+            assertThatThrownBy(() -> Message.serializer.extractHeader(ByteBuffer.wrap(message), peer,
+                                                                      approxTime.now(), VERSION_3014))
+            .as("verb id %d", id)
+            .isInstanceOf(Message.InvalidPre40MessageException.class)
+            .hasMessage(refusal);
+            try (DataInputBuffer in = new DataInputBuffer(message))
+            {
+                assertThatThrownBy(() -> Message.serializer.deserialize(in, peer, VERSION_3014))
+                .as("verb id %d", id)
+                .isInstanceOf(Message.InvalidPre40MessageException.class)
+                .hasMessage(refusal);
+            }
+        }
+    }
+
     /** Round-trips 4.0 forwarding and tracing params in both compatibility modes. */
     @Test
     public void paramsFromVersion40Unchanged() throws Exception
@@ -496,6 +524,11 @@ public class DseForwardToCaptureTest
     /** A pre-4.0 echo request of {@link #peer} with no payload and the given params, written by {@code params}. */
     private static byte[] pre40Message(int paramCount, ParamsWriter params) throws IOException
     {
+        return pre40Message(Verb.ECHO_REQ.toPre40Verb().id, paramCount, params);
+    }
+
+    private static byte[] pre40Message(int verbId, int paramCount, ParamsWriter params) throws IOException
+    {
         try (DataOutputBuffer out = new DataOutputBuffer())
         {
             out.writeInt(Message.PROTOCOL_MAGIC);
@@ -504,7 +537,7 @@ public class DseForwardToCaptureTest
             byte[] address = peer.getAddress().getAddress();
             out.writeByte(address.length);
             out.write(address);
-            out.writeInt(Verb.ECHO_REQ.toPre40Verb().id);
+            out.writeInt(verbId);
             out.writeInt(paramCount);
             params.write(out);
             out.writeInt(0);
