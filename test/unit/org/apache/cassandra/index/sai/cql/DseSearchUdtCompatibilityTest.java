@@ -197,7 +197,7 @@ public class DseSearchUdtCompatibilityTest extends SAITester
 
         // CREATE SEARCH INDEX ... (all the leaves by default): one index per leaf used by the queries
         for (String target : new String[]{ "direc.city", "direc.zip", "direc.time", "direc.empty_field", "direc.listfield",
-                                           "direc.setfield", "direc.mapfield", "direc.name.firstname", "direc.names.firstname",
+                                           "direc.setfield", "direc.name.firstname", "direc.names.firstname",
                                            "direc.names.hobbies", "udtcol_list.street", "udtcol_list.city",
                                            "udtcol_list.name.firstname", "udtcol_set.street", "tuplecolumn.field1",
                                            "tuplecolumn.field2", "tuplecolumn.field3", "tuplecolumn.field5", "tuplecolumn.field6",
@@ -299,23 +299,20 @@ public class DseSearchUdtCompatibilityTest extends SAITester
 
     /**
      * {@code Cql3TupleTest.testDynFieldSearch}: the dynamic fields of a map inside a UDT. DSE indexes each entry of
-     * {@code mapfield} as a field named after the key ({@code direc.mapfieldkey2}); SAI has no map-entry restriction on
-     * fields, the values of the map can be searched with {@code CONTAINS} (any key).
+     * {@code mapfield} as a field named after the key ({@code direc.mapfieldkey2}); the fields of map type are not
+     * supported here.
      */
     @Test
     public void testDynFieldSearch() throws Throwable
     {
         createCql3TupleTestTables();
-        inAllStates(() -> {
-            // {!tuple}direc.mapfieldkey2:dynVal2 selects row 1 only: CONTAINS also matches row 2, where dynVal2 is
-            // the value of key3
-            assertIds("direc.mapfield CONTAINS 'dynVal2'", 1, 2);
-            assertIds("direc.mapfield CONTAINS 'dynVal3'", 2);
-        });
-        // no map-entry restriction on a field, and no CONTAINS KEY on fields
+        // {!tuple}direc.mapfieldkey2:dynVal2
+        assertInvalidMessage("map fields are not supported",
+                             "SELECT id FROM %s WHERE direc.mapfield CONTAINS 'dynVal2' ALLOW FILTERING");
         assertInvalidSyntax("SELECT id FROM %s WHERE direc.mapfield['key2'] = 'dynVal2' ALLOW FILTERING");
-        assertInvalidMessage("is not supported on fields: direc.mapfield",
+        assertInvalidMessage("map fields are not supported",
                              "SELECT id FROM %s WHERE direc.mapfield CONTAINS KEY 'key2' ALLOW FILTERING");
+        assertInvalidMessage("map fields are not supported", "CREATE INDEX ON %s(direc.mapfield) USING 'sai'");
     }
 
     /**
@@ -917,24 +914,20 @@ public class DseSearchUdtCompatibilityTest extends SAITester
     }
 
     /**
-     * u_map: DSE Search refuses to index a map of UDTs ("Dynamic fields cannot be tuple/UDT on CQL3 tables"); SAI
-     * indexes the fields of its values.
+     * u_map: DSE Search refuses to index a map of UDTs ("Dynamic fields cannot be tuple/UDT on CQL3 tables"), and
+     * so does SAI.
      */
     @Test
     public void testMapOfUdts() throws Throwable
     {
         createRuntimeTypes();
         createTables("CREATE TABLE %s (id int PRIMARY KEY, addrs " + collection("map", "text, frozen<" + address + '>') + ')');
-        index("values(addrs).city");
-        index("addrs.zip");
-        write("INSERT INTO %s (id, addrs) VALUES (1, {'home': {city: 'Rome', zip: 200}, 'work': {city: 'Milan', zip: 100}})");
-        write("INSERT INTO %s (id, addrs) VALUES (2, {'home': {city: 'Rome', zip: 100}})");
-
-        inAllStates(() -> {
-            assertIds("addrs.city = 'Rome'", 1, 2);
-            assertIds("addrs CONTAINS ELEMENT (city = 'Rome' AND zip = 100)", 2);
-            assertIds("addrs.city = 'Rome' AND addrs.zip = 100", 1, 2);
-        });
+        assertInvalidMessage("field paths through maps are not supported", "CREATE INDEX ON %s(values(addrs).city) USING 'sai'");
+        assertInvalidMessage("field paths through maps are not supported", "CREATE INDEX ON %s(addrs.zip) USING 'sai'");
+        assertInvalidMessage("field paths through maps are not supported",
+                             "SELECT id FROM %s WHERE addrs.city = 'Rome' ALLOW FILTERING");
+        assertInvalidMessage("CONTAINS ELEMENT is not supported on maps",
+                             "SELECT id FROM %s WHERE addrs CONTAINS ELEMENT (city = 'Rome' AND zip = 100) ALLOW FILTERING");
     }
 
     /**

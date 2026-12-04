@@ -81,7 +81,7 @@ public class UdtElementMatchQueryTest extends SAITester
     /** The kinds of collections of UDTs and tuples. */
     private enum Kind
     {
-        LIST, SET, MAP
+        LIST, SET
     }
 
     private String geo;
@@ -116,19 +116,15 @@ public class UdtElementMatchQueryTest extends SAITester
             case LIST:
                 type = "list<" + element + '>';
                 break;
-            case SET:
-                type = "set<" + element + '>';
-                break;
             default:
-                type = "map<text, " + element + '>';
+                type = "set<" + element + '>';
                 break;
         }
         return frozen ? "frozen<" + type + '>' : type;
     }
 
     /**
-     * @return the CQL literal of a collection of the given kind with the given elements (the keys of a map are
-     * {@code k0}, {@code k1}, ...)
+     * @return the CQL literal of a collection of the given kind with the given elements
      */
     private static String literal(Kind kind, String... elements)
     {
@@ -137,8 +133,6 @@ public class UdtElementMatchQueryTest extends SAITester
         {
             if (i > 0)
                 builder.append(", ");
-            if (kind == Kind.MAP)
-                builder.append("'k").append(i).append("': ");
             builder.append(elements[i]);
         }
         return builder.append(kind == Kind.LIST ? "]" : "}").toString();
@@ -312,12 +306,6 @@ public class UdtElementMatchQueryTest extends SAITester
     public void testSetOfUDTs() throws Throwable
     {
         testCollectionOfUDTs(Kind.SET);
-    }
-
-    @Test
-    public void testMapOfUDTs() throws Throwable
-    {
-        testCollectionOfUDTs(Kind.MAP);
     }
 
     /**
@@ -910,8 +898,18 @@ public class UdtElementMatchQueryTest extends SAITester
     {
         createTable("CREATE TABLE %s (id int PRIMARY KEY, addrs " + collection(Kind.LIST, "frozen<" + address + '>') + ", " +
                     "addr frozen<" + address + ">, nums " + collection(Kind.LIST, "int") + ", v int, " +
-                    "m map<text, int>)");
+                    "m map<text, int>, mu map<text, frozen<" + address + ">>, fmu frozen<map<text, frozen<" + address + ">>>)");
         index("addrs.city");
+
+        // maps are not supported, not even maps of UDTs
+        assertInvalidMessage(String.format(ElementMatchRelation.ON_MAP_MESSAGE, "mu", "map<text, frozen<" + address + ">>"),
+                             "SELECT id FROM %s WHERE mu CONTAINS ELEMENT (city = 'Rome') ALLOW FILTERING");
+        assertInvalidMessage("CONTAINS ELEMENT is not supported on maps: mu is of type",
+                             "SELECT id FROM %s WHERE mu NOT CONTAINS ELEMENT (city = 'Rome') ALLOW FILTERING");
+        assertInvalidMessage("CONTAINS ELEMENT is not supported on maps: fmu is of type",
+                             "SELECT id FROM %s WHERE fmu CONTAINS ELEMENT (city = 'Rome' AND zip = 1) ALLOW FILTERING");
+        assertInvalidMessage("CONTAINS ELEMENT is not supported on maps: m is of type",
+                             "SELECT id FROM %s WHERE m CONTAINS ELEMENT (x = 1) ALLOW FILTERING");
 
         // the collection must be a collection of UDTs or tuples
         assertInvalidMessage(String.format(ElementMatchRelation.NOT_A_COLLECTION_OF_UDTS_MESSAGE, "addr", "frozen<" + address + '>'),

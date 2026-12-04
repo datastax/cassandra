@@ -87,7 +87,7 @@ public class UdtCollectionFieldQueryTest extends SAITester
     /** The kinds of collections of UDTs and tuples. */
     private enum Kind
     {
-        LIST, SET, MAP
+        LIST, SET
     }
 
     private String geo;
@@ -122,19 +122,15 @@ public class UdtCollectionFieldQueryTest extends SAITester
             case LIST:
                 type = "list<" + element + '>';
                 break;
-            case SET:
-                type = "set<" + element + '>';
-                break;
             default:
-                type = "map<text, " + element + '>';
+                type = "set<" + element + '>';
                 break;
         }
         return frozen ? "frozen<" + type + '>' : type;
     }
 
     /**
-     * @return the CQL literal of a collection of the given kind with the given elements (the keys of a map are
-     * {@code k0}, {@code k1}, ...)
+     * @return the CQL literal of a collection of the given kind with the given elements
      */
     private static String literal(Kind kind, String... elements)
     {
@@ -143,8 +139,6 @@ public class UdtCollectionFieldQueryTest extends SAITester
         {
             if (i > 0)
                 builder.append(", ");
-            if (kind == Kind.MAP)
-                builder.append("'k").append(i).append("': ");
             builder.append(elements[i]);
         }
         return builder.append(kind == Kind.LIST ? "]" : "}").toString();
@@ -300,12 +294,6 @@ public class UdtCollectionFieldQueryTest extends SAITester
     public void testSetOfUDTs() throws Throwable
     {
         testCollectionOfUDTs(Kind.SET);
-    }
-
-    @Test
-    public void testMapOfUDTs() throws Throwable
-    {
-        testCollectionOfUDTs(Kind.MAP);
     }
 
     /**
@@ -543,10 +531,10 @@ public class UdtCollectionFieldQueryTest extends SAITester
                 assertIds("addrs.city != 'Turin' ALLOW FILTERING", 2);
             });
 
-            // a list element replaced by its index, a map value replaced by its key
-            if (kind != Kind.SET && !frozen)
+            // a list element replaced by its index
+            if (kind == Kind.LIST && !frozen)
             {
-                write("UPDATE %s SET addrs[" + (kind == Kind.LIST ? "0" : "'k1'") + "] = " + rome + " WHERE id = 1");
+                write("UPDATE %s SET addrs[0] = " + rome + " WHERE id = 1");
                 checkFlushedAndCompacted(() -> {
                     assertIds("addrs.city = 'Milan'");
                     assertIds("addrs.city = 'Rome'", 1);
@@ -557,8 +545,7 @@ public class UdtCollectionFieldQueryTest extends SAITester
     }
 
     /**
-     * Adds an element to a collection: appended to a list, added to a set, put in a map (with a key that isn't used
-     * by the literals), or, for a frozen collection, the whole collection is overwritten with the given literal.
+     * Adds an element to a collection: appended to a list, added to a set, or, for a frozen collection, the whole collection is overwritten with the given literal.
      */
     private void appendElement(Kind kind, int id, String element, String frozenLiteral)
     {
@@ -572,18 +559,15 @@ public class UdtCollectionFieldQueryTest extends SAITester
             case LIST:
                 write("UPDATE %s SET addrs = addrs + [" + element + "] WHERE id = ?", id);
                 break;
-            case SET:
-                write("UPDATE %s SET addrs = addrs + {" + element + "} WHERE id = ?", id);
-                break;
             default:
-                write("UPDATE %s SET addrs['n" + element.hashCode() + "'] = " + element + " WHERE id = ?", id);
+                write("UPDATE %s SET addrs = addrs + {" + element + "} WHERE id = ?", id);
                 break;
         }
     }
 
     /**
-     * Removes the first element of a collection, the given one: by its index from a list, by value from a set, by
-     * its key ({@code k0}) from a map, or, for a frozen collection, the whole collection is overwritten with the given
+     * Removes the first element of a collection, the given one: by its index from a list, by value from a set, or,
+     * for a frozen collection, the whole collection is overwritten with the given
      * literal.
      */
     private void removeFirstElement(Kind kind, int id, String element, String frozenLiteral)
@@ -598,11 +582,8 @@ public class UdtCollectionFieldQueryTest extends SAITester
             case LIST:
                 write("DELETE addrs[0] FROM %s WHERE id = ?", id);
                 break;
-            case SET:
-                write("UPDATE %s SET addrs = addrs - {" + element + "} WHERE id = ?", id);
-                break;
             default:
-                write("DELETE addrs['k0'] FROM %s WHERE id = ?", id);
+                write("UPDATE %s SET addrs = addrs - {" + element + "} WHERE id = ?", id);
                 break;
         }
     }
@@ -1001,7 +982,8 @@ public class UdtCollectionFieldQueryTest extends SAITester
     public void testInvalidQueries() throws Throwable
     {
         createTable("CREATE TABLE %s (id int PRIMARY KEY, addrs " + collection(Kind.LIST, "frozen<" + address + '>') + ", " +
-                    "mk map<frozen<" + geo + ">, int>)");
+                    "mk map<frozen<" + geo + ">, int>, mv map<int, frozen<" + geo + ">>, fm frozen<map<int, frozen<" + geo + ">>>, " +
+                    "lm list<frozen<map<int, frozen<" + geo + ">>>>)");
         index("addrs.city");
 
         // the error messages name the field
@@ -1025,9 +1007,16 @@ public class UdtCollectionFieldQueryTest extends SAITester
                              "SELECT id FROM %s WHERE addrs.tags != {'a'}");
         assertInvalidMessage(String.format(StatementRestrictions.HAS_UNSUPPORTED_INDEX_RESTRICTION_MESSAGE_SINGLE, "addrs.tags"),
                              "SELECT id FROM %s WHERE addrs.tags CONTAINS 'a' AND addrs.tags != {'b'}");
-        // the paths through the keys of a map
-        assertInvalidMessage("field paths through the keys of a map are not supported",
-                             "SELECT id FROM %s WHERE mk.lat = 1.0 ALLOW FILTERING");
+        // the paths through maps, by their keys or by their values
+        for (String column : new String[]{ "mk", "mv", "fm", "lm" })
+        {
+            assertInvalidMessage("Invalid restriction on " + column + ".lat: Cannot access field lat of the column of type",
+                                 "SELECT id FROM %s WHERE " + column + ".lat = 1.0 ALLOW FILTERING");
+            assertInvalidMessage("field paths through maps are not supported",
+                                 "SELECT id FROM %s WHERE " + column + ".lat = 1.0 ALLOW FILTERING");
+            assertInvalidMessage("field paths through maps are not supported",
+                                 "SELECT id FROM %s WHERE " + column + ".lat IS NOT NULL ALLOW FILTERING");
+        }
         // IS NOT NULL (P5, see UdtFieldIsNotNullTest), served by the index on the field
         execute("INSERT INTO %s (id, addrs) VALUES (1, [{city: 'Rome'}, {zip: 1}])");
         execute("INSERT INTO %s (id, addrs) VALUES (2, [{zip: 1}])");

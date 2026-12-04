@@ -222,12 +222,11 @@ public class UdtFieldIndexDDLTest extends SAITester
     public void testTokenizingAnalyzerInsideCollections() throws Throwable
     {
         createTable("CREATE TABLE %s (id int PRIMARY KEY, addrs list<frozen<" + address + ">>, " +
-                    "m map<text, frozen<" + address + ">>, t tuple<int, frozen<list<frozen<" + address + ">>>>)");
+                    "t tuple<int, frozen<list<frozen<" + address + ">>>>)");
         String[][] refused = {
             { "addrs.city", "addrs.city" },
             { "values(addrs).street", "addrs.street" },
             { "addrs.tags", "addrs.tags" },
-            { "m.city", "m.city" },
             { "t.field2.city", "t.field2.city" },
         };
         for (String[] target : refused)
@@ -242,7 +241,6 @@ public class UdtFieldIndexDDLTest extends SAITester
         // the non-tokenizing options
         createIndex("CREATE INDEX city_idx ON %s(addrs.city) USING 'sai' WITH OPTIONS = {'case_sensitive': 'false'}");
         createIndex("CREATE INDEX street_idx ON %s(addrs.street) USING 'sai' WITH OPTIONS = {'normalize': 'true', 'ascii': 'true'}");
-        createIndex("CREATE INDEX m_city_idx ON %s(m.city) USING 'sai' WITH OPTIONS = {'case_sensitive': 'false'}");
         assertThat(getIndexContext("city_idx").isAnalyzed()).isTrue();
         execute("INSERT INTO %s (id, addrs) VALUES (1, [{city: 'Rome'}, {city: 'Milan'}])");
         assertIndexContent(() -> assertMatches("city_idx", "milan", 1));
@@ -337,28 +335,22 @@ public class UdtFieldIndexDDLTest extends SAITester
     @Test
     public void testListOfUDTs() throws Throwable
     {
-        testCollectionOfUDTs("list<frozen<" + address + ">>", "[", "]", false);
+        testCollectionOfUDTs("list<frozen<" + address + ">>", "[", "]");
     }
 
     @Test
     public void testFrozenListOfUDTs() throws Throwable
     {
-        testCollectionOfUDTs("frozen<list<frozen<" + address + ">>>", "[", "]", false);
+        testCollectionOfUDTs("frozen<list<frozen<" + address + ">>>", "[", "]");
     }
 
     @Test
     public void testSetOfUDTs() throws Throwable
     {
-        testCollectionOfUDTs("set<frozen<" + address + ">>", "{", "}", false);
+        testCollectionOfUDTs("set<frozen<" + address + ">>", "{", "}");
     }
 
-    @Test
-    public void testMapOfUDTs() throws Throwable
-    {
-        testCollectionOfUDTs("map<text, frozen<" + address + ">>", "{", "}", true);
-    }
-
-    private void testCollectionOfUDTs(String type, String open, String close, boolean map) throws Throwable
+    private void testCollectionOfUDTs(String type, String open, String close) throws Throwable
     {
         createTable("CREATE TABLE %s (id int PRIMARY KEY, addrs " + type + ")");
         index("city_idx", "addrs.city");
@@ -373,9 +365,9 @@ public class UdtFieldIndexDDLTest extends SAITester
         // the explicit and implicit forms are the same index
         assertInvalidMessage("is a duplicate of existing index city_idx", "CREATE INDEX dup_idx ON %s(values(addrs).city) USING 'sai'");
 
-        String rome = (map ? "'r': " : "") + "{city: 'Rome', zip: 200, loc: {lat: 1.0}, tags: {'x'}}";
-        String milan = (map ? "'m': " : "") + "{city: 'Milan', zip: 100, loc: {lat: 3.0}, tags: {'y', 'z'}}";
-        String rome2 = (map ? "'r': " : "") + "{city: 'Rome', zip: 100, loc: {lat: 5.0}}";
+        String rome = "{city: 'Rome', zip: 200, loc: {lat: 1.0}, tags: {'x'}}";
+        String milan = "{city: 'Milan', zip: 100, loc: {lat: 3.0}, tags: {'y', 'z'}}";
+        String rome2 = "{city: 'Rome', zip: 100, loc: {lat: 5.0}}";
         execute("INSERT INTO %s (id, addrs) VALUES (1, " + open + rome + ", " + milan + close + ")");
         execute("INSERT INTO %s (id, addrs) VALUES (2, " + open + rome2 + close + ")");
         execute("INSERT INTO %s (id, addrs) VALUES (3, " + open + close + ")");
@@ -463,7 +455,8 @@ public class UdtFieldIndexDDLTest extends SAITester
         String withOthers = createType("CREATE TYPE %s (d duration, v vector<float, 2>, g frozen<" + geo + ">, i int, wd frozen<" + withDuration + ">, " +
                                         "m frozen<map<text, int>>)");
         createTable("CREATE TABLE %s (id int PRIMARY KEY, addr frozen<" + address + ">, o frozen<" + withOthers + ">, " +
-                    "od frozen<" + withDuration + ">, n int, mk map<frozen<" + geo + ">, int>, addrs list<frozen<" + address + ">>, " +
+                    "od frozen<" + withDuration + ">, n int, mk map<frozen<" + geo + ">, int>, mv map<int, frozen<" + geo + ">>, " +
+                    "fm frozen<map<int, frozen<" + geo + ">>>, addrs list<frozen<" + address + ">>, " +
                     "t tuple<int, duration>)");
 
         assertInvalidMessage("Undefined field country", "CREATE INDEX ON %s(addr.country) USING 'sai'");
@@ -487,8 +480,11 @@ public class UdtFieldIndexDDLTest extends SAITester
         index("od_idx", "od.i");
         index("t_idx", "t.field1");
 
-        // map keys
-        assertInvalidMessage("field paths through the keys of a map are not supported", "CREATE INDEX ON %s(mk.lat) USING 'sai'");
+        // maps of UDTs, by their keys or by their values
+        assertInvalidMessage("field paths through maps are not supported", "CREATE INDEX ON %s(mk.lat) USING 'sai'");
+        assertInvalidMessage("field paths through maps are not supported", "CREATE INDEX ON %s(mv.lat) USING 'sai'");
+        assertInvalidMessage("field paths through maps are not supported", "CREATE INDEX ON %s(values(mv).lat) USING 'sai'");
+        assertInvalidMessage("field paths through maps are not supported", "CREATE INDEX ON %s(fm.lat) USING 'sai'");
         assertInvalidMessage("mismatched input '.'", "CREATE INDEX ON %s(keys(addr.tags)) USING 'sai'");
         assertInvalidMessage("mismatched input '.'", "CREATE INDEX ON %s(entries(addr.tags)) USING 'sai'");
 

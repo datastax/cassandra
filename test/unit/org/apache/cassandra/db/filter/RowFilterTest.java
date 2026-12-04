@@ -600,6 +600,12 @@ public class RowFilterTest
         assertThatThrownBy(() -> new RowFilter.FieldExpression(m, FieldPath.of(Arrays.asList(FieldPath.Step.field(1))), Operator.CONTAINS, Int32Type.instance.decompose(1), null))
             .isInstanceOf(InvalidRequestException.class)
             .hasMessageContaining("map fields are not supported");
+        // a path through a map
+        ColumnMetadata mapOfTuples = ColumnMetadata.regularColumn("testks", "fields", "mt", MapType.getInstance(UTF8Type.instance, withMap, true));
+        assertThatThrownBy(() -> new RowFilter.FieldExpression(mapOfTuples, FieldPath.of(Arrays.asList(FieldPath.Step.ELEMENTS, FieldPath.Step.field(0))),
+                                                               Operator.EQ, Int32Type.instance.decompose(1), null))
+            .isInstanceOf(InvalidRequestException.class)
+            .hasMessageContaining("Field paths through maps are not supported");
     }
 
     private static TableMetadata collectionFieldsTable()

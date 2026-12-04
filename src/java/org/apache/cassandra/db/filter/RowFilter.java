@@ -2185,7 +2185,7 @@ public class RowFilter
      * A row where the field is unset (or the column is null) doesn't satisfy the expression, except for
      * {@link Operator#NOT_CONTAINS}, as for {@link SimpleExpression}.
      * <p>
-     * A path through collections ({@link FieldPath#hasElements() elements}: list or set elements, map values) reaches
+     * A path through collections ({@link FieldPath#hasElements() elements} of lists and sets) reaches
      * any number of values per row, the field of each element (the unset fields are skipped). The expression is then
      * satisfied by the rows where <em>some</em> value satisfies it, but for the negative operators ({@code !=},
      * {@code NOT IN}, {@code NOT CONTAINS}), satisfied by the rows where <em>no</em> value equals (contains) the value
@@ -2241,7 +2241,11 @@ public class RowFilter
                 throw new InvalidRequestException(String.format("Invalid field path %s for %s %s of type %s: it doesn't end with a field",
                                                                 fieldPath, root, column.name, rootType.asCQL3Type()));
             this.isMultiValued = fieldPath.hasElements();
-            // the coordinator only builds these expressions with supported operators; a replica checks what it reads
+            // the coordinator only builds these expressions on supported fields, with supported operators; a replica
+            // checks what it reads
+            if (fieldType.unwrap() instanceof MapType)
+                throw new InvalidRequestException(String.format("Invalid field path %s for %s %s of type %s: map fields are not supported",
+                                                                fieldPath, root, column.name, rootType.asCQL3Type()));
             if (!supportsOperator(fieldType, operator))
                 throw new InvalidRequestException(String.format("Unsupported operator %s on field %s of type %s",
                                                                 operator, targetCQLString(), fieldType.asCQL3Type()));

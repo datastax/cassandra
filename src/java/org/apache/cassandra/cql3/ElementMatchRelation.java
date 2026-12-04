@@ -29,11 +29,13 @@ import org.apache.cassandra.cql3.restrictions.StatementRestrictions;
 import org.apache.cassandra.cql3.statements.Bound;
 import org.apache.cassandra.db.filter.IndexHints;
 import org.apache.cassandra.db.marshal.AbstractType;
+import org.apache.cassandra.db.marshal.MapType;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.index.IndexRegistry;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.TableMetadata;
 
+import static org.apache.cassandra.cql3.statements.RequestValidations.checkFalse;
 import static org.apache.cassandra.cql3.statements.RequestValidations.checkTrue;
 import static org.apache.cassandra.cql3.statements.RequestValidations.invalidRequest;
 
@@ -43,7 +45,7 @@ import static org.apache.cassandra.cql3.statements.RequestValidations.invalidReq
  * {@code addrs NOT CONTAINS ELEMENT (...)} those where no element does (including the rows without elements).
  * <p>
  * The collection is a column, or a field of a UDT or tuple column ({@code p.home.names CONTAINS ELEMENT (...)}), of
- * type list, set or map (its values) of UDTs or tuples, frozen or not. The conditions are a WHERE expression (AND,
+ * type list or set of UDTs or tuples, frozen or not. The conditions are a WHERE expression (AND,
  * OR, parentheses) of relations whose names are paths relative to the elements, at any depth ({@code loc.lat < 2}),
  * with the operators of the relations on fields (see {@link SingleColumnRelation}): they're the relations on the
  * absolute paths ({@code addrs.loc.lat < 2}, see {@link SingleColumnRelation#withColumnPrefix}), evaluated on each
@@ -54,6 +56,9 @@ public final class ElementMatchRelation extends Relation
 {
     public static final String NOT_A_COLLECTION_OF_UDTS_MESSAGE =
     "CONTAINS ELEMENT requires a collection of user-defined types or tuples, but %s is of type %s";
+
+    public static final String ON_MAP_MESSAGE =
+    "CONTAINS ELEMENT is not supported on maps: %s is of type %s";
 
     public static final String UNSUPPORTED_RELATION_MESSAGE =
     "Only relations on the fields of the elements are supported in CONTAINS ELEMENT groups: %s";
@@ -130,6 +135,7 @@ public final class ElementMatchRelation extends Relation
         }
 
         AbstractType<?> collectionType = (collectionPath == null ? column.type : collectionPath.leafType(column.type)).unwrap();
+        checkFalse(collectionType instanceof MapType, ON_MAP_MESSAGE, collectionAsString(), collectionType.asCQL3Type());
         checkTrue(collectionType.isCollection() && FieldPath.isTupleOrUDT(FieldPath.Step.ELEMENTS.apply(collectionType).unwrap()),
                   NOT_A_COLLECTION_OF_UDTS_MESSAGE, collectionAsString(), collectionType.asCQL3Type());
 
