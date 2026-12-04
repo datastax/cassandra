@@ -1585,11 +1585,6 @@ public class NodeProbe implements AutoCloseable
         return msProxy.getDroppedMessages();
     }
 
-    public String getInternodeCompatibilityMode()
-    {
-        return msProxy.getInternodeCompatibilityMode();
-    }
-
     public String getStorageCompatibilityMode()
     {
         return msProxy.getStorageCompatibilityMode();

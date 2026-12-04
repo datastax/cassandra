@@ -93,6 +93,10 @@ public class StandaloneScrubber
 
         try
         {
+            // the checks of a DSE storage mode, before any snapshot, rather than for each sstable it rewrites
+            if (!options.manifestCheckOnly)
+                DatabaseDescriptor.checkDseToolSSTableOutput();
+
             // load keyspace descriptions.
             Schema.instance.loadFromDisk();
 

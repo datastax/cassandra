@@ -33,6 +33,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import org.apache.cassandra.config.CassandraRelevantProperties;
+import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.index.sai.IndexContext;
 import org.apache.cassandra.index.sai.disk.v1.V1OnDiskFormat;
 import org.apache.cassandra.index.sai.disk.v2.V2OnDiskFormat;
@@ -383,13 +384,23 @@ public class Version implements Comparable<Version>
         Version DEFAULT_VERSION = Version.parse(CassandraRelevantProperties.SAI_CURRENT_VERSION.getString());
 
         /**
-         * Default version selector that uses the same version for all keyspaces. Unless the version
-         * is set explicitly, a node in a storage compatibility mode before 5.0 uses {@link #EC},
-         * which every HCD 1.2 release reads, so the node can still roll back.
+         * Default version selector that uses the same version for all keyspaces: the one the DSE release of a DSE 6
+         * storage compatibility mode writes ({@link DatabaseDescriptor#getConfiguredStorageCompatibilityMode()}).
+         * Otherwise, unless the version is set explicitly, a node in a storage compatibility mode before 5.0 uses
+         * {@link #EC}, which every HCD 1.2 release reads, so the node can still roll back.
          */
-        Selector DEFAULT = CassandraRelevantProperties.SAI_CURRENT_VERSION.isPresent()
-                           ? keyspace -> DEFAULT_VERSION
-                           : keyspace -> getCompatibleVersion();
+        Selector DEFAULT = keyspace -> {
+            switch (DatabaseDescriptor.getConfiguredStorageCompatibilityMode())
+            {
+                case DSE_6_8:
+                    return AA;
+                case DSE_6_9:
+                    return CA;
+                default:
+                    return CassandraRelevantProperties.SAI_CURRENT_VERSION.isPresent() ? DEFAULT_VERSION
+                                                                                      : getCompatibleVersion();
+            }
+        };
 
         private static Version getCompatibleVersion()
         {

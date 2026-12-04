@@ -94,8 +94,8 @@ public final class DseCompat
     public static final int NET_VERSION_PUBLISHED = MessagingService.VERSION_40;
 
     /**
-     * The value of {@link CassandraRelevantProperties#INTERNODE_COMPATIBILITY_MODE_DSE_VERSION} meaning no DSE version: no
-     * {@code DSE_GOSSIP_STATE} for DSE nodes.
+     * The value of {@link CassandraRelevantProperties#STORAGE_COMPATIBILITY_MODE_DSE_VERSION} meaning no DSE version:
+     * no {@code DSE_GOSSIP_STATE} for DSE nodes.
      */
     public static final String NO_DSE_VERSION = "none";
 
@@ -113,7 +113,7 @@ public final class DseCompat
 
     /**
      * The DSE version for a node in DSE 6 compatibility mode to give DSE nodes
-     * ({@link CassandraRelevantProperties#INTERNODE_COMPATIBILITY_MODE_DSE_VERSION}), or null for none
+     * ({@link CassandraRelevantProperties#STORAGE_COMPATIBILITY_MODE_DSE_VERSION}), or null for none
      * ({@link #NO_DSE_VERSION}).
      *
      * @throws ConfigurationException if the property is neither {@link #NO_DSE_VERSION} nor such a version
@@ -121,15 +121,15 @@ public final class DseCompat
     @Nullable
     public static String gossipedDseVersion()
     {
-        String configured = CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_DSE_VERSION.getString();
+        String configured = CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_DSE_VERSION.getString();
         if (NO_DSE_VERSION.equals(configured))
             return null;
+        String key = CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_DSE_VERSION.getKey();
         if (!GOSSIPED_DSE_VERSION.matcher(configured).matches())
             throw new ConfigurationException(String.format("%s is '%s': it must be '%s' or the DSE version 6.8.0 or 6.8.1, so that " +
                                                            "DSE nodes do not send this node the range reads of a storage-attached index " +
                                                            "query with a verb only DSE nodes understand",
-                                                           CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_DSE_VERSION.getKey(), configured,
-                                                           NO_DSE_VERSION));
+                                                           key, configured, NO_DSE_VERSION));
         return configured;
     }
 
@@ -198,7 +198,7 @@ public final class DseCompat
      * The messaging version to decode bytes a node stored in a system table next to the messaging version they were
      * serialized at ({@code system.paxos}, {@code system.batches}) with. A version below {@link #DSE_60_VERSION} is this
      * software's and is returned as it is. A DSE 6 version, left in the table by DSE before the node was upgraded, is mapped
-     * to the layout DSE wrote at that version, in every {@code internode_compatibility_mode}: the rows outlive the mode. DSE
+     * to the layout DSE wrote at that version, in every storage compatibility mode: the rows outlive the mode. DSE
      * serializes mutations and partition updates at the WRITES version of its messaging version (the DSE 6.8.65 rows of
      * {@code test/data/dse-compat/paxos} carry the maximum timestamp only that version writes; for the other DSE versions
      * this follows from DSE's version matrix, see {@link #DSE_60_VERSION}): DSE_68 from DSE 6.8 on, which is
