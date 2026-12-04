@@ -173,7 +173,7 @@ public class MixedVersionWideRowsTest extends SAITester
         .containsAll(flushLast ? versions : versions.subList(0, versions.size() - 1));
 
         List<String> queries = new ArrayList<>();
-        String select = "SELECT pk, ck FROM %s WHERE ";
+        String select = "SELECT pk, ck FROM " + KEYSPACE + ".%s WHERE ";
         for (int a = 0; a < 4; a++)
             for (int b = 0; b < 4; b++)
                 queries.add(select + "a = " + a + " AND b = " + b);
@@ -192,7 +192,7 @@ public class MixedVersionWideRowsTest extends SAITester
                 queries.add(select + "st = " + st + " AND a >= 2 AND b <= 1");
                 queries.add(select + "st = " + st + " OR b = 3");
             }
-            queries.add("SELECT pk FROM %s WHERE st = 1 AND a = 2 PER PARTITION LIMIT 1");
+            queries.add("SELECT pk FROM " + KEYSPACE + ".%s WHERE st = 1 AND a = 2 PER PARTITION LIMIT 1");
         }
 
         for (int level : new int[]{ 1, 0 })
@@ -200,8 +200,8 @@ public class MixedVersionWideRowsTest extends SAITester
             CassandraRelevantProperties.SAI_QUERY_OPT_LEVEL.setInt(level);
             for (String query : queries)
             {
-                List<String> expected = makeRowStrings(executeFormattedQuery(String.format(query + " ALLOW FILTERING", KEYSPACE + '.' + plain)));
-                List<String> actual = makeRowStrings(executeFormattedQuery(String.format(query, KEYSPACE + '.' + indexed)));
+                List<String> expected = makeRowStrings(executeFormattedQuery(String.format(query, plain) + " ALLOW FILTERING"));
+                List<String> actual = makeRowStrings(executeFormattedQuery(String.format(query, indexed)));
                 assertThat(actual).as("%s at optimization level %s over versions %s", query, level, versions).isEqualTo(expected);
             }
         }
