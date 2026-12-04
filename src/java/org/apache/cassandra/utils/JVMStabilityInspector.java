@@ -129,6 +129,20 @@ public final class JVMStabilityInspector
         inspectThrowable(t, diskHandler, false);
     }
 
+    /**
+     * As {@link #inspectThrowable(Throwable)}, for the failure of an operation that is tried again later, such as the
+     * conversion of DSE hints files at the start: each {@link FSError} of the failure (itself, a cause or a suppressed
+     * exception) reaches neither the global error handler nor the disk error handler, so the disk failure policy does
+     * not act on it. The causes and suppressed exceptions of an FSError are inspected as usual: an out of memory error,
+     * an unrecoverable state or an exhaustion of file handles there is still fatal. A {@link CorruptSSTableException}
+     * is not skipped. As with {@link #inspectThrowable(Throwable)}, a cycle of causes or suppressed exceptions is not
+     * guarded against.
+     */
+    public static void inspectThrowableIgnoringFSError(Throwable t)
+    {
+        inspectThrowable(t, diskHandler, false, true);
+    }
+
     public static void inspectCommitLogThrowable(String message, Throwable t)
     {
         inspectThrowable(t, commitLogHandler.apply(message), false);
@@ -144,17 +158,26 @@ public final class JVMStabilityInspector
 
     public static void inspectThrowable(Throwable t, Consumer<Throwable> fn, boolean isUncaughtException) throws OutOfMemoryError
     {
+        inspectThrowable(t, fn, isUncaughtException, false);
+    }
+
+    private static void inspectThrowable(Throwable t, Consumer<Throwable> fn, boolean isUncaughtException,
+                                         boolean ignoreFSError)
+    {
         if (t == null)
             return;
-        globalHandler.accept(t, isUncaughtException);
-        fn.accept(t);
+        if (!ignoreFSError || !(t instanceof FSError))
+        {
+            globalHandler.accept(t, isUncaughtException);
+            fn.accept(t);
+        }
 
         if (t.getSuppressed() != null)
             for (Throwable suppressed : t.getSuppressed())
-                inspectThrowable(suppressed, fn, isUncaughtException);
+                inspectThrowable(suppressed, fn, isUncaughtException, ignoreFSError);
 
         if (t.getCause() != null)
-            inspectThrowable(t.getCause(), fn, isUncaughtException);
+            inspectThrowable(t.getCause(), fn, isUncaughtException, ignoreFSError);
     }
 
     private static void defaultGlobalErrorHandler(Throwable t, boolean isUncaughtException)
