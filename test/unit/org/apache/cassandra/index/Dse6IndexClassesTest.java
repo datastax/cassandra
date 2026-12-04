@@ -31,12 +31,14 @@ import org.apache.cassandra.cql3.ColumnIdentifier;
 import org.apache.cassandra.cql3.statements.schema.IndexTarget;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.distributed.shared.WithProperties;
+import org.apache.cassandra.exceptions.ConfigurationException;
 import org.apache.cassandra.index.sai.StorageAttachedIndex;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.IndexMetadata;
 import org.apache.cassandra.schema.KeyspaceMetadata;
 import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.TableMetadata;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -44,26 +46,33 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 /**
  * Index classes in a schema that came from DataStax Enterprise: the 6.8 name of the storage-attached index
  * resolves to ours, and an index type this software does not have is refused in every mode, DSE's with a text of
- * its own.
+ * its own; in the DSE 6 mode a DSE Search index is refused whatever the properties (DSE Search is not supported).
  */
 public class Dse6IndexClassesTest extends CQLTester
 {
     private static final String SOLR_INDEX = "com.datastax.bdp.search.solr.Cql3SolrSecondaryIndex";
     /** An index class that exists nowhere. */
     private static final String FOREIGN_INDEX = "com.example.MissingIndex";
+    /** A DSE index class that is not a DSE Search one. */
+    private static final String OTHER_DSE_INDEX = "com.datastax.bdp.example.MissingIndex";
 
     private InternodeCompatibilityMode modeBefore;
+
+    private StorageCompatibilityMode storageModeBefore;
 
     @Before
     public void saveMode()
     {
         modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
+        storageModeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
     }
 
     @After
     public void restoreMode()
     {
         DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
+        DatabaseDescriptor.setStorageCompatibilityMode(storageModeBefore);
     }
 
     @Test
@@ -130,22 +139,89 @@ public class Dse6IndexClassesTest extends CQLTester
                                                                  Map.of(IndexTarget.CUSTOM_INDEX_OPTION_NAME, FOREIGN_INDEX,
                                                                         IndexTarget.TARGET_OPTION_NAME, "c"));
 
-        // a DSE index class is refused with a text of its own, any other missing class with the usual error
+        IndexMetadata otherDse = IndexMetadata.fromSchemaMetadata("dse_other_index",
+                                                                  IndexMetadata.Kind.CUSTOM,
+                                                                  Map.of(IndexTarget.CUSTOM_INDEX_OPTION_NAME, OTHER_DSE_INDEX,
+                                                                         IndexTarget.TARGET_OPTION_NAME, "c"));
+
+        // a DSE index class is refused with a text of its own (a DSE Search one, in the DSE 6 mode, with the text of
+        // that mode), any other missing class with the usual error
         for (InternodeCompatibilityMode mode : new InternodeCompatibilityMode[]{ InternodeCompatibilityMode.NONE, InternodeCompatibilityMode.DSE_6 })
         {
             DatabaseDescriptor.setInternodeCompatibilityMode(mode);
             assertThatThrownBy(() -> cfs.indexManager.addIndex(solrLike, true))
             .as(mode.toString())
             .cause()
-            .hasMessage("Cannot load the DSE-only index " +
-                        KEYSPACE + '.' + currentTable() + ".dse_solr_index (com.datastax.bdp.search.solr.Cql3SolrSecondaryIndex). " +
-                        "DSE Search and the other DSE features outside DSE core are not supported by this software, and a cluster " +
-                        "using them cannot be upgraded: the index must be dropped on DSE before the upgrade");
+            .hasMessage(mode == InternodeCompatibilityMode.DSE_6 ? searchIndexRefusal("dse_solr_index", SOLR_INDEX)
+                                                                 : dseOnlyIndexRefusal("dse_solr_index", SOLR_INDEX));
+            assertThatThrownBy(() -> cfs.indexManager.addIndex(otherDse, true))
+            .as(mode.toString())
+            .cause()
+            .hasMessage(dseOnlyIndexRefusal("dse_other_index", OTHER_DSE_INDEX));
             assertThatThrownBy(() -> cfs.indexManager.addIndex(foreign, true))
             .as(mode.toString())
             .hasMessageContaining("Unable to find Index class")
             .hasMessageNotContaining("DSE-only");
             assertThat(cfs.indexManager.listIndexes()).isEmpty();
+        }
+    }
+
+    /** The refusal of an index of the current table of a DSE class, in every mode. */
+    private String dseOnlyIndexRefusal(String index, String className)
+    {
+        return "Cannot load the DSE-only index " + KEYSPACE + '.' + currentTable() + '.' + index + " (" + className + "). DSE Search and the " +
+               "other DSE features outside DSE core are not supported by this software, and a cluster using them cannot be upgraded: the " +
+               "index must be dropped on DSE before the upgrade (a node being upgraded that refuses it: roll it back to DSE, drop the " +
+               "index there and upgrade it again)";
+    }
+
+    /** The refusal of an index of the current table of a DSE Search class in DSE_6 mode. */
+    private String searchIndexRefusal(String index, String className)
+    {
+        return "storage_compatibility_mode DSE_6_8 refused: the schema contains the DSE Search index " +
+               KEYSPACE + '.' + currentTable() + '.' + index + " (" + className + "); DSE Search is not supported by " +
+               "this software. Roll this node back to DSE, drop the search index there (DROP SEARCH INDEX ON " +
+               KEYSPACE + '.' + currentTable() + ") and upgrade it again";
+    }
+
+    @Test
+    public void searchIndexIsRefusedInDse6ModeWhateverTheProperties() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, v text)");
+        ColumnFamilyStore cfs = getCurrentColumnFamilyStore();
+        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        // every DSE Search class, DSE 6's and the earlier releases' names, whatever the target
+        String[][] searchIndexes = { { "t_solr_query_index", SOLR_INDEX, "solr_query" },
+                                     { "thrift_index", "com.datastax.bdp.search.solr.ThriftSolrSecondaryIndex", "v" },
+                                     { "legacy_index", "com.datastax.bdp.cassandra.index.solr.Cql3SolrSecondaryIndex", "v" } };
+        try (WithProperties properties = new WithProperties().set(CassandraRelevantProperties.INDEX_UNKNOWN_IGNORE, true))
+        {
+            for (String[] search : searchIndexes)
+            {
+                IndexMetadata index = IndexMetadata.fromSchemaMetadata(search[0], IndexMetadata.Kind.CUSTOM,
+                                                                       Map.of(IndexTarget.CUSTOM_INDEX_OPTION_NAME, search[1],
+                                                                              IndexTarget.TARGET_OPTION_NAME, search[2]));
+                assertThatThrownBy(() -> cfs.indexManager.addIndex(index, true))
+                .as(search[1])
+                .cause()
+                .hasMessage(searchIndexRefusal(search[0], search[1]));
+                assertThat(cfs.indexManager.getIndexByName(search[0])).isNull();
+                // the validation of a table carrying it refuses it as a missing class, as for any other
+                assertThatThrownBy(() -> index.validate(currentTableMetadata()))
+                .as(search[1])
+                .isInstanceOf(ConfigurationException.class)
+                .hasMessage("Unable to find custom indexer class '" + search[1] + '\'');
+            }
+        }
+        // without the mode the ignore property still loads it as a no-op index
+        IndexMetadata thriftSearch = IndexMetadata.fromSchemaMetadata("thrift_index", IndexMetadata.Kind.CUSTOM,
+                                                                      Map.of(IndexTarget.CUSTOM_INDEX_OPTION_NAME, "com.datastax.bdp.search.solr.ThriftSolrSecondaryIndex",
+                                                                             IndexTarget.TARGET_OPTION_NAME, "v"));
+        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
+        try (WithProperties properties = new WithProperties().set(CassandraRelevantProperties.INDEX_UNKNOWN_IGNORE, true))
+        {
+            cfs.indexManager.addIndex(thriftSearch, true);
+            assertThat(cfs.indexManager.getIndexByName("thrift_index")).isInstanceOf(NoopIndex.class);
         }
     }
 

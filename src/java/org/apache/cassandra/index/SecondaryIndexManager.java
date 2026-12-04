@@ -126,6 +126,7 @@ import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.IndexMetadata;
 import org.apache.cassandra.schema.Indexes;
 import org.apache.cassandra.service.ClientState;
+import org.apache.cassandra.service.Dse6NonCoreTraces;
 import org.apache.cassandra.service.pager.SinglePartitionPager;
 import org.apache.cassandra.tracing.Tracing;
 import org.apache.cassandra.transport.ProtocolVersion;
@@ -975,7 +976,8 @@ public class SecondaryIndexManager implements IndexRegistry, INotificationConsum
         return "Cannot load the DSE-only index " +
                baseCfs.getKeyspaceName() + '.' + baseCfs.getTableName() + '.' + indexDef.name + " (" + className + "). DSE Search and the " +
                "other DSE features outside DSE core are not supported by this software, and a cluster using them cannot be upgraded: the " +
-               "index must be dropped on DSE before the upgrade";
+               "index must be dropped on DSE before the upgrade (a node being upgraded that refuses it: roll it back " +
+               "to DSE, drop the index there and upgrade it again)";
     }
 
     @Nullable
@@ -1000,7 +1002,16 @@ public class SecondaryIndexManager implements IndexRegistry, INotificationConsum
                 {
                     // ConfigurationException can only be thrown from FBUtilities.classForName(…)
                     //  anything from the index constructor will get wrapped in an InvocationTargetException
-                    if (INDEX_UNKNOWN_IGNORE.getBoolean())
+                    if (DatabaseDescriptor.isDse6CompatibilityMode() && Dse6NonCoreTraces.isSearchIndexClass(className))
+                    {
+                        // DSE Search is not supported, whatever the properties: the startup check refuses such a
+                        // schema first
+                        String refusal = Dse6NonCoreTraces.searchIndexRefusal(baseCfs.getKeyspaceName(),
+                                                                              baseCfs.getTableName(), indexDef.name,
+                                                                              className);
+                        throw new ConfigurationException(refusal, e);
+                    }
+                    else if (INDEX_UNKNOWN_IGNORE.getBoolean())
                     {
                         logger.error("Cannot find index type {}, but '{}' is true so creating noop index {}",
                                      className, INDEX_UNKNOWN_IGNORE.getKey(), indexDef.name);
