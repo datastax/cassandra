@@ -17,13 +17,14 @@
 package org.apache.cassandra.config;
 
 /**
- * The transitional mode of an in-place upgrade from another database.
+ * The transitional mode of an in-place upgrade from another database, derived from {@code storage_compatibility_mode}
+ * (it is not configured on its own).
  * <p>
- * {@link #DSE_6} is a transitional mode for the in-place upgrade of a DataStax Enterprise 6.9 (or 6.8)
- * cluster. It keeps the node's on-disk output readable by DSE so that a node can be rolled back (trie
- * sstables of version {@link #DSE_6_TRIE_INDEX_FORMAT_VERSION} with numeric generations), and requires
- * {@code storage_compatibility_mode: HCD_1}, the {@code bti} sstable format and {@code paxos_variant: v1}.
- * Offline tools and clients inherit the on-disk half only.
+ * {@link #DSE_6} is the mode of {@code storage_compatibility_mode} {@code DSE_6_8} or {@code DSE_6_9}, for the in-place
+ * upgrade of a DataStax Enterprise 6.8 or 6.9 cluster. It keeps the node's on-disk output readable by DSE so that a
+ * node can be rolled back (trie sstables of version {@link #DSE_6_TRIE_INDEX_FORMAT_VERSION} with numeric generations,
+ * SAI indexes in the version of the DSE release), and requires the {@code bti} sstable format and
+ * {@code paxos_variant: v1}. Offline tools and clients inherit the on-disk half only.
  * <p>
  * The mode is removed with a rolling restart once every node runs this software.
  */

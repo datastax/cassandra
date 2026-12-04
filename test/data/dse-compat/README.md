@@ -1,7 +1,7 @@
 # Artefacts written by real DataStax Enterprise nodes
 
-These files are the test fixtures of the DSE 6 internode compatibility mode
-(`internode_compatibility_mode: DSE_6`, see `docs/dse-to-cc5/`). They were produced by running DSE,
+These files are the test fixtures of the DSE 6 compatibility mode
+(`storage_compatibility_mode: DSE_6_8` or `DSE_6_9`, see `docs/dse-to-cc5/`). They were produced by running DSE,
 never by hand (the one exception, `conf/`, is the configuration the lab's Ansible rendered for a DSE
 node), and are read through `org.apache.cassandra.dsecompat.DseFixtures`. Two DSE versions:
 
