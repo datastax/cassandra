@@ -40,6 +40,7 @@ import org.apache.cassandra.metrics.ClientMetrics;
 import org.apache.cassandra.net.ResourceLimits;
 import org.apache.cassandra.transport.messages.ErrorMessage;
 import org.apache.cassandra.utils.JVMStabilityInspector;
+import org.apache.cassandra.utils.Throwables;
 
 import static org.apache.cassandra.transport.CQLMessageHandler.RATE_LIMITER_DELAY_UNIT;
 import static org.apache.cassandra.transport.ClientResourceLimits.GLOBAL_REQUEST_LIMITER;
@@ -226,6 +227,7 @@ public class PreV5Handlers
 
                     endpointPayloadTracker));
             
+            request.getSource().release();
             throw ErrorMessage.wrap(exception, request.getSource().header.streamId);
         }
 
@@ -309,8 +311,7 @@ public class PreV5Handlers
                 ErrorMessage errorMessage = ErrorMessage.fromException(cause, handler);
                 ChannelFuture future = ctx.writeAndFlush(errorMessage.encode(getConnectionVersion(ctx)));
                 // On protocol exception, close the channel as soon as the message have been sent.
-                // Most cases of PE are wrapped so the type check below is expected to fail more often than not.
-                // At this moment Fatal exceptions are not thrown in v4, but just as a precaustion we check for them here
+                // Most cases of PE are wrapped and not fatal, so the check below is expected to fail more often than not.
                 if (isFatal(cause))
                     future.addListener((ChannelFutureListener) f -> ctx.close());
             }
@@ -321,7 +322,8 @@ public class PreV5Handlers
 
         private static boolean isFatal(Throwable cause)
         {
-            return cause instanceof ProtocolException; // this matches previous versions which didn't annotate exceptions as fatal or not
+            return cause instanceof ProtocolException // this matches previous versions which didn't annotate exceptions as fatal or not
+                   || Throwables.anyCauseMatches(cause, t -> t instanceof ProtocolException && ((ProtocolException) t).isFatal());
         }
     }
 

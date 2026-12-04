@@ -60,6 +60,14 @@ Upgrading
       communicate with AWS IMDS of version 2. This change is transparent, there does not need 
       to be done anything upon upgrade. Furthermore, IMDS of version 2 can be configured to be required in AWS EC2 console.
       Consult cassandra-rackdc.properties for more details. (CASSANDRA-16555)
+    - Native protocol V5 requests are refused when their body is larger than the new
+      native_transport_max_message_size_in_bytes. It defaults to the smallest of max_mutation_size_in_kb (in bytes),
+      native_transport_max_concurrent_requests_in_bytes and native_transport_max_concurrent_requests_in_bytes_per_ip,
+      and may not be set above either of the latter two. To accept larger requests, both in-flight limits must cover
+      the request body; the default follows them up to max_mutation_size_in_kb. Above that, raise
+      max_mutation_size_in_kb or set native_transport_max_message_size_in_bytes; a value set explicitly must also
+      cover the request body. Without THROW_ON_OVERLOAD, a request within that size now waits until its bytes fit
+      within the in-flight limits. (CASSANDRA-20052)
 
 Deprecation
 ---------

@@ -84,7 +84,7 @@ public class Dispatcher
                     FlushItem<?> toFlush;
                     if (ex == null)
                     {
-                        toFlush = forFlusher.toFlushItem(channel, request, response);
+                        toFlush = toFlushItem(forFlusher, channel, request, response);
                         Message.logger.trace("Responding: {}, v={}", response, connection.getVersion());
                     }
                     else
@@ -93,7 +93,7 @@ public class Dispatcher
                         ExceptionHandlers.UnexpectedChannelExceptionHandler handler = new ExceptionHandlers.UnexpectedChannelExceptionHandler(channel, true);
                         ErrorMessage error = ErrorMessage.fromException(ex, handler);
                         error.setStreamId(request.getStreamId());
-                        toFlush = forFlusher.toFlushItem(channel, request, error);
+                        toFlush = toFlushItem(forFlusher, channel, request, error);
                     }
                     flush(toFlush);
                 });
@@ -104,6 +104,36 @@ public class Dispatcher
             // again here on the "originating" stage to make sure the next request starts from a clean slate:
             ClientWarn.instance.resetWarnings();
             Tracing.instance.set(null);
+        }
+    }
+
+    /**
+     * Answers the request with a server error if its response can't be encoded, as the flush item is what releases
+     * the request. The fallback encodes only a fixed error code and message.
+     */
+    private static FlushItem<?> toFlushItem(FlushItemConverter forFlusher, Channel channel, Message.Request request, Message.Response response)
+    {
+        try
+        {
+            return forFlusher.toFlushItem(channel, request, response);
+        }
+        catch (Throwable t)
+        {
+            JVMStabilityInspector.inspectThrowable(t);
+            NoSpamLogger.log(logger, NoSpamLogger.Level.ERROR, 1, TimeUnit.MINUTES, "Failed to encode the response to a {} request", request.type, t);
+            ErrorMessage error = ErrorMessage.fromException(new ServerError("Failed to encode the response"));
+            error.setStreamId(request.getStreamId());
+            error.attach(request.connection());
+            try
+            {
+                return forFlusher.toFlushItem(channel, request, error);
+            }
+            catch (Throwable t2)
+            {
+                // the caller is a CompletableFuture callback whose future is discarded
+                JVMStabilityInspector.inspectThrowable(t2);
+                throw t2;
+            }
         }
     }
 

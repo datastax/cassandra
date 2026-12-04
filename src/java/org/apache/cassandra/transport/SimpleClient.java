@@ -501,9 +501,14 @@ public class SimpleClient implements Closeable
                                         errorHandler,
                                         ctx.channel().attr(Connection.attributeKey).get().isThrowOnOverload())
                 {
-                    protected boolean processRequest(Envelope request)
+                    protected long maxMessageSize()
                     {
-                        boolean continueProcessing = super.processRequest(request);
+                        return Math.min(resources.endpointLimit().limit(), resources.globalLimit().limit());
+                    }
+
+                    protected boolean processRequest(Envelope request, Overload backpressure)
+                    {
+                        boolean continueProcessing = super.processRequest(request, backpressure);
                         releaseCapacity(Ints.checkedCast(request.header.bodySizeInBytes));
                         return continueProcessing;
                     }
