@@ -151,7 +151,7 @@ public class MessageTest
                       .build();
     }
 
-    /** With the mode off no peer speaks the pre-4.0 dialect: every entry point of the codec refuses it, as the 4.0 assertions did. */
+    /** Every codec entry point rejects pre-4.0 messages with the mode off. */
     @Test
     public void pre40LayoutIsRefusedWithTheModeOff() throws Exception
     {
@@ -161,7 +161,7 @@ public class MessageTest
         try (DataOutputBuffer out = new DataOutputBuffer())
         {
             assertEquals(refusal, assertThrows(AssertionError.class, () -> serializer.serialize(msg, out, VERSION_3014)).getMessage());
-            // the size cache has no entry for the version, as before the mode existed
+            // the size cache has no entry for the version
             assertEquals("Unkown serialization version " + VERSION_3014, assertThrows(IllegalStateException.class, () -> msg.serializedSize(VERSION_3014)).getMessage());
         }
 

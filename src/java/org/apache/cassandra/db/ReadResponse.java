@@ -46,7 +46,12 @@ public abstract class ReadResponse
 
     public static ReadResponse createDataResponse(UnfilteredPartitionIterator data, ReadCommand command, RepairedDataInfo rdi)
     {
-        return new LocalDataResponse(data, command, rdi);
+        return createDataResponse(data, command, rdi, MessagingService.current_version);
+    }
+
+    static ReadResponse createDataResponse(UnfilteredPartitionIterator data, ReadCommand command, RepairedDataInfo rdi, int version)
+    {
+        return new LocalDataResponse(data, command, rdi, version);
     }
 
     public static ReadResponse createSimpleDataResponse(UnfilteredPartitionIterator data, ColumnFilter selection)
@@ -194,31 +199,35 @@ public abstract class ReadResponse
     // built on the owning node responding to a query
     private static class LocalDataResponse extends DataResponse
     {
-        /** In DSE 6 compatibility mode only, null without it: serializes the data again for a pre-4.0 peer. */
+        /**
+         * In DSE 6 compatibility mode only, null without it and for data built at a pre-4.0 version: serializes the
+         * data again for a pre-4.0 peer.
+         */
         private final Pre40Data pre40;
 
-        private LocalDataResponse(UnfilteredPartitionIterator iter, ReadCommand command, RepairedDataInfo rdi)
+        private LocalDataResponse(UnfilteredPartitionIterator iter, ReadCommand command, RepairedDataInfo rdi, int version)
         {
-            this(iter, command.columnFilter(), rdi.getDigest(), rdi.isConclusive());
+            // the repaired data digest is complete only once build() has consumed the iterator
+            super(build(iter, command.columnFilter(), version),
+                  rdi.getDigest(), rdi.isConclusive(),
+                  version,
+                  DeserializationHelper.Flag.LOCAL);
+            // data built at a pre-4.0 version is sent as built at every version: readDeletionTime reads LIVE from the
+            // timestamp alone
+            pre40 = version < MessagingService.VERSION_40 ? null : newPre40Data(iter, command.columnFilter());
         }
 
         private LocalDataResponse(UnfilteredPartitionIterator iter, ColumnFilter selection)
         {
-            this(iter, selection, null, false);
+            super(build(iter, selection), null, false, MessagingService.current_version, DeserializationHelper.Flag.LOCAL);
+            pre40 = newPre40Data(iter, selection);
         }
 
-        private LocalDataResponse(UnfilteredPartitionIterator iter,
-                                  ColumnFilter selection,
-                                  ByteBuffer repairedDataDigest,
-                                  boolean isRepairedDigestConclusive)
+        private static Pre40Data newPre40Data(UnfilteredPartitionIterator iter, ColumnFilter selection)
         {
-            super(build(iter, selection),
-                  repairedDataDigest, isRepairedDigestConclusive,
-                  MessagingService.current_version,
-                  DeserializationHelper.Flag.LOCAL);
             // the data is read again with the very table and filter it was built with (the table of the iterator,
             // which build() has consumed, is still at hand)
-            pre40 = DseCompat.enabled() ? new Pre40Data(iter.metadata(), selection) : null;
+            return DseCompat.enabled() ? new Pre40Data(iter.metadata(), selection) : null;
         }
 
         @Override
@@ -229,9 +238,14 @@ public abstract class ReadResponse
 
         private static ByteBuffer build(UnfilteredPartitionIterator iter, ColumnFilter selection)
         {
+            return build(iter, selection, MessagingService.current_version);
+        }
+
+        private static ByteBuffer build(UnfilteredPartitionIterator iter, ColumnFilter selection, int version)
+        {
             try (DataOutputBuffer buffer = new DataOutputBuffer())
             {
-                UnfilteredPartitionIterators.serializerForIntraNode().serialize(iter, selection, buffer, MessagingService.current_version);
+                UnfilteredPartitionIterators.serializerForIntraNode().serialize(iter, selection, buffer, version);
                 return buffer.buffer();
             }
             catch (IOException e)
@@ -249,8 +263,9 @@ public abstract class ReadResponse
      * ({@link SerializationHeader#writeDeletionTime(DeletionTime, DataOutputPlus, int)}). The message is sized, then
      * written: the last serialization is kept for the second call. The data is read again with the column filter it
      * was built with, so that it is serialized again as built. The cost, in DSE 6 compatibility mode only: one more
-     * small object per local data response, and for a response to a DSE 6 peer one more deserialization and
-     * serialization of its data, and a second copy of it, kept as long as the response.
+     * small object per local data response not built at a pre-4.0 version, and for such a response sent to a DSE 6
+     * peer (one whose version was not known when it was built) one more deserialization and serialization of its data,
+     * and a second copy of it, kept as long as the response.
      */
     private static final class Pre40Data
     {
@@ -321,7 +336,8 @@ public abstract class ReadResponse
     static abstract class DataResponse extends ReadResponse
     {
         // TODO: can the digest be calculated over the raw bytes now?
-        // The response, serialized in the current messaging version
+        // The response, serialized in the current messaging version (in DSE 6 compatibility mode, at a pre-4.0 one when
+        // built for such a coordinator)
         private final ByteBuffer data;
         private final ByteBuffer repairedDataDigest;
         private final boolean isRepairedDigestConclusive;

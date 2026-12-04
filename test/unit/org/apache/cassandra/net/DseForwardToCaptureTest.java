@@ -290,7 +290,38 @@ public class DseForwardToCaptureTest
         }
     }
 
-    /** From version 4.0 on the params are read as before, in mode NONE and DSE_6: FWD_TO, FWD_FRM and the trace session. */
+    /** A FWD_TO count larger than the targets of its value fails at the declared length, before anything is sized from it. */
+    @Test
+    public void forwardToCountLargerThanItsValue() throws Exception
+    {
+        InetAddressAndPort target = InetAddressAndPort.getByName("127.0.0.43");
+        byte[] message = pre40Message(1, out -> {
+            out.writeUTF("FWD_TO");
+            out.writeInt(4 + 1 + 4 + 4);
+            out.writeInt(Integer.MAX_VALUE);
+            out.writeByte(4);
+            out.write(target.getAddress().getAddress());
+            out.writeInt(18);
+        });
+        assertThatThrownBy(() -> Message.serializer.extractHeader(ByteBuffer.wrap(message), peer, approxTime.now(), VERSION_3014))
+        .isInstanceOf(EOFException.class)
+        .hasMessage("The serializer of the pre-4.0 param FWD_TO needs more than its declared length of 13 bytes");
+    }
+
+    @Test
+    public void negativeForwardToCount() throws Exception
+    {
+        byte[] message = pre40Message(1, out -> {
+            out.writeUTF("FWD_TO");
+            out.writeInt(4);
+            out.writeInt(-1);
+        });
+        assertThatThrownBy(() -> Message.serializer.extractHeader(ByteBuffer.wrap(message), peer, approxTime.now(), VERSION_3014))
+        .isInstanceOf(IOException.class)
+        .hasMessage("The pre-4.0 param FWD_TO has a negative count of targets: -1");
+    }
+
+    /** Round-trips 4.0 forwarding and tracing params in both compatibility modes. */
     @Test
     public void paramsFromVersion40Unchanged() throws Exception
     {
@@ -365,7 +396,7 @@ public class DseForwardToCaptureTest
         }
     }
 
-    /** A serializer that reads more than the declared length fails the message rather than misframe the next param. */
+    /** A serializer that needs more than the declared length fails the message rather than read the next param. */
     @Test
     public void valueLongerThanItsDeclaredLength() throws Exception
     {
@@ -378,14 +409,11 @@ public class DseForwardToCaptureTest
             out.writeByte(0);
         });
         assertThatThrownBy(() -> Message.serializer.extractHeader(ByteBuffer.wrap(message), peer, approxTime.now(), VERSION_3014))
-        .isInstanceOf(IOException.class)
-        .hasMessage("The serializer of the pre-4.0 param TraceSession read 16 bytes, more than its declared length of 8 bytes");
+        .isInstanceOf(EOFException.class)
+        .hasMessage("The serializer of the pre-4.0 param TraceSession needs more than its declared length of 8 bytes");
     }
 
-    /**
-     * A serializer that needs more than the declared length and finds the end of the input says so, whether it stopped
-     * at the declared length or after it.
-     */
+    /** A serializer that needs more than the declared length says so, also where the input ends at or after it. */
     @Test
     public void valueLongerThanItsDeclaredLengthAtTheEndOfTheInput() throws Exception
     {
@@ -398,9 +426,9 @@ public class DseForwardToCaptureTest
         assertThat(Message.serializer.inferMessageSize(ByteBuffer.wrap(atTheLength), 0, atTheLength.length, VERSION_3014)).as("message size").isEqualTo(atTheLength.length);
         assertThatThrownBy(() -> Message.serializer.extractHeader(ByteBuffer.wrap(atTheLength), peer, approxTime.now(), VERSION_3014))
         .isInstanceOf(EOFException.class)
-        .hasMessage("The serializer of the pre-4.0 param TraceSession needs more than its declared length of 8 bytes: it read 8 bytes, then reached the end of the input");
+        .hasMessage("The serializer of the pre-4.0 param TraceSession needs more than its declared length of 8 bytes");
 
-        // the first long takes the 4 bytes of the value and the 4 of the payload size; the second finds nothing
+        // the first long would take the 4 bytes of the value and the 4 of the payload size
         byte[] pastTheLength = pre40Message(1, out -> {
             out.writeUTF("TraceSession");
             out.writeInt(4);
@@ -408,13 +436,10 @@ public class DseForwardToCaptureTest
         });
         assertThatThrownBy(() -> Message.serializer.extractHeader(ByteBuffer.wrap(pastTheLength), peer, approxTime.now(), VERSION_3014))
         .isInstanceOf(EOFException.class)
-        .hasMessage("The serializer of the pre-4.0 param TraceSession needs more than its declared length of 4 bytes: it read 8 bytes, then reached the end of the input");
+        .hasMessage("The serializer of the pre-4.0 param TraceSession needs more than its declared length of 4 bytes");
     }
 
-    /**
-     * The input ends inside a value: while the serializer reads it, whether the failed read wanted bytes of the value or
-     * bytes past it, or while the padding after it is skipped.
-     */
+    /** The input ends inside a value: while the serializer reads it, or while the padding after it is skipped. */
     @Test
     public void valueCutShortByTheEndOfTheInput() throws Exception
     {
@@ -427,16 +452,6 @@ public class DseForwardToCaptureTest
         assertThatThrownBy(() -> Message.serializer.extractHeader(ByteBuffer.wrap(inTheValue), peer, approxTime.now(), VERSION_3014))
         .isInstanceOf(EOFException.class)
         .hasMessage("The input ended while the serializer of the pre-4.0 param TraceSession was reading its value: it had read 8 of the 20 declared bytes");
-
-        // the 12 declared bytes are all there, the payload size included: the second long of the session wants 4 more
-        byte[] pastTheValue = pre40Message(1, out -> {
-            out.writeUTF("TraceSession");
-            out.writeInt(12);
-            out.write(new byte[8]);
-        });
-        assertThatThrownBy(() -> Message.serializer.extractHeader(ByteBuffer.wrap(pastTheValue), peer, approxTime.now(), VERSION_3014))
-        .isInstanceOf(EOFException.class)
-        .hasMessage("The input ended while the serializer of the pre-4.0 param TraceSession was reading its value: it had read 8 of the 12 declared bytes");
 
         // the session is whole; the 8 bytes of padding to skip find only the 4 of the payload size
         byte[] inThePadding = pre40Message(1, out -> {

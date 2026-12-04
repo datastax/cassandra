@@ -72,8 +72,12 @@ public final class DseReadGuard
      */
     public static void checkReadCommand(ReadCommand command)
     {
-        if (!DseCompat.enabled())
-            return;
+        if (DseCompat.enabled())
+            checkSupportedRead(command);
+    }
+
+    private static void checkSupportedRead(ReadCommand command)
+    {
         String feature = unsupportedReadFeature(command);
         if (feature != null)
         {
@@ -90,7 +94,7 @@ public final class DseReadGuard
         if (!DseCompat.enabled())
             return;
         for (ReadCommand command : commands)
-            checkReadCommand(command);
+            checkSupportedRead(command);
     }
 
     /** The first DS-only read feature the command uses, or null when the dialect can carry it. */
@@ -104,12 +108,12 @@ public final class DseReadGuard
             return "an index hint";
         if (filter.optimizerOptions != null && filter.optimizerOptions != OptimizerOptions.NONE)
             return "an SAI optimizer option";
-        if (hasDisjunction(filter.root()))
+        if (filter.containsDisjunctions())
             return "a disjunction (OR) in the WHERE clause";
         // the 3.0 layout has a flat list of expressions only
         if (!filter.root().children().isEmpty())
             return "a nested group of conditions in the WHERE clause";
-        for (RowFilter.Expression expression : filter.expressions())
+        for (RowFilter.Expression expression : filter.root().expressions())
         {
             if (expression.kindCode() >= FIRST_DS_ONLY_EXPRESSION_KIND)
                 return "a row-filter expression of kind " + expression.kindCode();
@@ -126,15 +130,5 @@ public final class DseReadGuard
         if (groupBy != null && groupBy.kind() == AggregationSpecification.Kind.AGGREGATE_BY_PK_PREFIX_WITH_SELECTOR)
             return "GROUP BY with a selector function";
         return null;
-    }
-
-    private static boolean hasDisjunction(RowFilter.FilterElement element)
-    {
-        if (element.isDisjunction())
-            return true;
-        for (RowFilter.FilterElement child : element.children())
-            if (hasDisjunction(child))
-                return true;
-        return false;
     }
 }
