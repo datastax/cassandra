@@ -177,8 +177,9 @@ public enum CassandraRelevantProperties
     CHUNK_CACHE_REBUFFER_WAIT_TIMEOUT_MS("cassandra.chunk_cache_rebuffer_wait_timeout_ms", "30000"),
     /**
      * The {@code storage_compatibility_mode} whose on-disk output a client that reads no cassandra.yaml writes
-     * ({@code CQLSSTableWriter}, the bulk loader): {@code DSE_6_8} or {@code DSE_6_9} for what DSE 6 reads. Read by
-     * clients only; it wins over the storage mode of a {@code Config} supplied to the client initialisation.
+     * ({@code CQLSSTableWriter}, the bulk loader): {@code DSE_6_8} or {@code DSE_6_9} for what DSE 6 reads,
+     * {@code DSE_5_1} for the checks of the DSE 5.1 mode. Read by clients only; it wins over the storage mode of a
+     * {@code Config} supplied to the client initialisation.
      */
     CLIENT_STORAGE_COMPATIBILITY_MODE("cassandra.client.storage_compatibility_mode"),
     CLOCK_GLOBAL("cassandra.clock"),

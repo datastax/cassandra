@@ -934,9 +934,10 @@ public class StartupChecks
     };
 
     /**
-     * Outside the DSE 6 compatibility mode, refuses to start while the DSE 6 upgrade marker is present or
-     * while the node's own record of DSE 6 peers ({@link DsePeersRecord}) is not empty: DSE peers may still be in the
-     * cluster, and a node without the mode cannot talk to them. These two files are the only sources of truth here;
+     * Outside the DSE 6 compatibility mode (also in the DSE 5.1 mode, which does not talk to DSE 6 peers either),
+     * refuses to start while the DSE 6 upgrade marker is present or while the node's own record of DSE 6 peers
+     * ({@link DsePeersRecord}) is not empty: DSE peers may still be in the cluster, and a node without the DSE 6 mode
+     * cannot talk to them. These two files are the only sources of truth here;
      * no guess is made from release versions. The record is what this node persisted the last time it ran: the
      * startup checks run before gossip and before any connection, so no live messaging version is known yet. The check
      * fails closed: a marker whose presence cannot be determined, or a record that cannot be read, refuses the start
@@ -1003,9 +1004,9 @@ public class StartupChecks
                 if (!notAddresses.isEmpty())
                     remedy.append("; the entries ").append(notAddresses).append(" are not addresses with port (<ip>:<port>) and must be removed from it by hand");
             }
-            // a configuration refusal whatever the evidence, an unreadable record included: the start outside the mode
-            // is what is refused, and the mode is one of its remedies (loadDsePeersRecord, which cannot do without the
-            // record, reports the same file as a disk state error)
+            // a configuration refusal whatever the evidence, an unreadable record included: the start outside the
+            // DSE 6 mode is what is refused, and that mode is one of its remedies (loadDsePeersRecord, which cannot do
+            // without the record, reports the same file as a disk state error)
             throw new StartupException(StartupException.ERR_WRONG_CONFIG,
                                        String.format("storage_compatibility_mode is %s but %s: " +
                                                      "DSE 6 peers may still be in the cluster. Set " +
