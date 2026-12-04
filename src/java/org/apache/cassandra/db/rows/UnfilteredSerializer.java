@@ -160,14 +160,14 @@ public class UnfilteredSerializer
     private void serialize(Row row, SerializationHelper helper, DataOutputPlus out, long previousUnfilteredSize, int version)
     throws IOException
     {
-        if (DseCompat.isPre40Layout(version) && !helper.header.isForSSTable())
-            checkPre40DeletionTimes(row, version);
+        SerializationHeader header = helper.header;
+        if (DseCompat.isPre40Layout(version) && !header.isForSSTable())
+            header = header.withPre40DeletionTimeCheck(version);
 
         int flags = 0;
         int extendedFlags = 0;
 
         boolean isStatic = row.isStatic();
-        SerializationHeader header = helper.header;
         LivenessInfo pkLiveness = row.primaryKeyLivenessInfo();
         Row.Deletion deletion = row.deletion();
         boolean hasComplexDeletion = row.hasComplexDeletion();
@@ -206,7 +206,7 @@ public class UnfilteredSerializer
         {
             try (DataOutputBuffer dob = DataOutputBuffer.scratchBuffer.get())
             {
-                serializeRowBody(row, flags, helper, dob, version);
+                serializeRowBody(row, flags, helper, header, dob, version);
 
                 out.writeUnsignedVInt(dob.position() + TypeSizes.sizeofUnsignedVInt(previousUnfilteredSize));
                 // We write the size of the previous unfiltered to make reverse queries more efficient (and simpler).
@@ -217,17 +217,15 @@ public class UnfilteredSerializer
         }
         else
         {
-            serializeRowBody(row, flags, helper, out, version);
+            serializeRowBody(row, flags, helper, header, out, version);
         }
     }
 
     @Inline
-    private void serializeRowBody(Row row, int flags, SerializationHelper helper, DataOutputPlus out, int version)
+    private void serializeRowBody(Row row, int flags, SerializationHelper helper, SerializationHeader header, DataOutputPlus out, int version)
     throws IOException
     {
         boolean isStatic = row.isStatic();
-
-        SerializationHeader header = helper.header;
         Columns headerColumns = header.columns(isStatic);
         LivenessInfo pkLiveness = row.primaryKeyLivenessInfo();
         Row.Deletion deletion = row.deletion();
@@ -240,7 +238,7 @@ public class UnfilteredSerializer
             header.writeLocalDeletionTime(pkLiveness.localExpirationTime(), out);
         }
         if ((flags & HAS_DELETION) != 0)
-            header.writeDeletionTime(deletion.time(), out, version);
+            header.writeDeletionTime(deletion.time(), out);
 
         if ((flags & HAS_ALL_COLUMNS) == 0)
             Columns.serializer.serializeSubset(row.columns(), headerColumns, out);
@@ -338,10 +336,10 @@ public class UnfilteredSerializer
     /**
      * DSE 6 compatibility mode: the pre-4.0 dialect has 32-bit local deletion times, the last one early in 2038, and a
      * DSE 6 peer would read a later one as a negative, invalid, time. {@code DSE_6_8} and {@code DSE_6_9} behave as
-     * {@code HCD_1}, under which no deletion time goes past that cap, so this never fires; it fails fast, before
-     * anything is written, if one ever does. {@link Cell#NO_DELETION_TIME} (live) is never written as a deletion time.
-     * It covers what is serialized at the peer's version: mutations, hints, batches, Paxos commits, and the data of a
-     * read response, which the replica builds at the current version and serializes again at the peer's.
+     * {@code HCD_1}, under which no deletion time goes past that cap, so this never fires; if one ever does, the
+     * message fails to serialize and is not sent. {@link Cell#NO_DELETION_TIME} (live) is never written as a deletion
+     * time. It covers what is serialized at the peer's version: mutations, hints, batches, Paxos commits, and the data
+     * of a read response.
      */
     public static void checkPre40DeletionTime(long localDeletionTime, int version)
     {
@@ -428,7 +426,7 @@ public class UnfilteredSerializer
             size += header.localDeletionTimeSerializedSize(pkLiveness.localExpirationTime());
         }
         if (!deletion.isLive())
-            size += header.deletionTimeSerializedSize(deletion.time(), version);
+            size += header.deletionTimeSerializedSize(deletion.time());
 
         if (!hasAllColumns)
             size += Columns.serializer.serializedSubsetSize(row.columns(), header.columns(isStatic));
