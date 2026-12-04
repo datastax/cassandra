@@ -201,8 +201,8 @@ public class Dse51PreflightTest
         assertThat(report.dse51.rowLevelAccessControlEnforced).isTrue();
         assertThat(run.findings("ROW_LEVEL_ACCESS").get(0).remedy)
         .contains("UNRESTRICT ROWS on every restricted table, REVOKE the rows/ grants, then set " +
-                  "allow_row_level_security: false; for a materialized view restricted to rows, ask the upgrade " +
-                  "owner, since its remedy is not validated yet (never UNRESTRICT ROWS on a view");
+                  "allow_row_level_security: false; a materialized view, restricted or not, is dropped (see " +
+                  "MATERIALIZED_VIEW; never UNRESTRICT ROWS on a view");
         Set<String> warnings = new HashSet<>(run.codes(Finding.Severity.WARNING));
         warnings.removeAll(List.of("JAVA", "LOW_DISK_SPACE")); // they depend on the machine
         assertThat(warnings).containsExactlyInAnyOrder("ROW_LEVEL_ACCESS", "SNITCH", "PENDING_HINTS",
@@ -325,29 +325,27 @@ public class Dse51PreflightTest
 
     /**
      * A table on DateTieredCompactionStrategy, which DSE 5.1.51 has and HCD 2.0 does not, is reported among the
-     * markers in a group of its own, and a view on DSE's TieredCompactionStrategy with DSE's features; the rows are
-     * written as one more big me sstable of system_schema.tables and of system_schema.views.
+     * markers in a group of its own, and a table on DSE's TieredCompactionStrategy with DSE's features; the rows are
+     * written as one more big me sstable of system_schema.tables.
      */
     @Test
     public void aTableOnDateTieredCompactionIsReportedAmongTheMarkers() throws IOException
     {
         Dse51NodeFixture node = thriftOff();
         node.writeRows("system_schema", "tables", KEYSPACES_KEY, List.of("table_name"),
-                       row("test_ks", "dtcs").with("compaction", Map.of("class", DTCS)));
-        node.writeRows("system_schema", "views", KEYSPACES_KEY, List.of("view_name"),
-                       row("test_ks", "tiered_view").with("compaction", Map.of("class", TIERED)));
+                       row("test_ks", "dtcs").with("compaction", Map.of("class", DTCS)),
+                       row("test_ks", "tiered").with("compaction", Map.of("class", TIERED)));
         Map<String, String> before = node.fingerprint();
         DsePreflightTest.Run run = assertBlocked(run(node), "REMOVED_COMPACTION");
         assertThat(node.fingerprint()).isEqualTo(before);
         assertThat(run.messages("REMOVED_COMPACTION"))
-        .isEqualTo("tables or materialized views on a compaction strategy this software no longer has: table " +
+        .isEqualTo("tables on a compaction strategy this software no longer has: table " +
                    "test_ks.dtcs (compaction " + DTCS + "); a node in DSE_5_1 mode refuses to start while it finds " +
                    "them, and a change made on DSE 5.1 once the upgrade has started does not reach the upgraded nodes");
         assertThat(run.findings("REMOVED_COMPACTION").get(0).remedy)
         .contains("compaction = {'class': 'TimeWindowCompactionStrategy', ...}");
         assertThat(run.messages("TIERED_STORAGE"))
-        .startsWith("DSE tiered storage and in-memory tables: materialized view test_ks.tiered_view (compaction " +
-                    TIERED + ')');
+        .startsWith("DSE tiered storage and in-memory tables: table test_ks.tiered (compaction " + TIERED + ')');
         // the sstables the test wrote are big me with numeric generations, as DSE 5.1's
         assertThat(run.findings("SSTABLE_FORMAT")).isEmpty();
     }
@@ -370,7 +368,8 @@ public class Dse51PreflightTest
         {
             if (feature == Dse6NonCoreTraces.Feature.UNREADABLE)
                 continue; // read failures of DSE 6's nodes files only
-            if (feature == Dse6NonCoreTraces.Feature.UNLOADABLE_INDEXES)
+            if (feature == Dse6NonCoreTraces.Feature.UNLOADABLE_INDEXES ||
+                feature == Dse6NonCoreTraces.Feature.MATERIALIZED_VIEWS)
             {
                 // left to the schema inspection: the markers never yield it
                 assertThat(Dse51NodeInspector.markerFinding(feature, List.of("index ks.t.i (X)")).code)

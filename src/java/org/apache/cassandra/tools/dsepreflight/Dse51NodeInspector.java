@@ -514,9 +514,10 @@ final class Dse51NodeInspector
 
     /**
      * The traces the start of a node in {@code DSE_5_1} mode refuses (the workloads of {@code system.local} and
-     * {@code system.peers}, the keyspaces, the indexes and the compaction of the tables and views of
-     * {@code system_schema}, the {@code solr.data} directories), one blocking finding per feature, so that the
-     * operator removes them on DSE 5.1 before the first node is upgraded.
+     * {@code system.peers}, the keyspaces, the indexes and the compaction of the tables of {@code system_schema}, the
+     * {@code solr.data} directories), one blocking finding per feature, so that the operator removes them on DSE 5.1
+     * before the first node is upgraded. The materialized views are the schema inspection's
+     * ({@code MATERIALIZED_VIEW}).
      */
     private void inspectMarkers()
     {
@@ -547,10 +548,6 @@ final class Dse51NodeInspector
         if (tables != null)
             for (UntypedResultSet.Row row : tables.rows)
                 markers.table(row.getString("keyspace_name"), row.getString("table_name"), compactionClass(row));
-        DseTableReader.TableRows views = readSchema(SchemaKeyspaceTables.VIEWS, List.of("view_name"), false);
-        if (views != null)
-            for (UntypedResultSet.Row row : views.rows)
-                markers.view(row.getString("keyspace_name"), row.getString("view_name"), compactionClass(row));
         markers.solrData(layout.dataDirectories.toArray(new File[0]));
         if (!schemaNotRead.isEmpty())
             findings.add(blocking("UNREADABLE_SCHEMA",
@@ -645,16 +642,16 @@ final class Dse51NodeInspector
                                 "and drop it, empty or not");
             case TIERED_AND_IN_MEMORY:
                 return blocking("TIERED_STORAGE", found + "; HCD 2.0 has neither compaction class" + upgraded,
-                                before + "alter the tables and materialized views listed to a compaction strategy of " +
-                                "Apache Cassandra (ALTER TABLE or ALTER MATERIALIZED VIEW ... WITH compaction)");
+                                before + "alter the tables listed to a compaction strategy of Apache Cassandra " +
+                                "(ALTER TABLE ... WITH compaction)");
             case REMOVED_COMPACTION:
-                return blocking("REMOVED_COMPACTION", "tables or materialized views on " + found + upgraded,
-                                before + "alter them to TimeWindowCompactionStrategy (ALTER TABLE or ALTER " +
-                                "MATERIALIZED VIEW ... WITH compaction = {'class': " +
-                                "'TimeWindowCompactionStrategy', ...})");
+                return blocking("REMOVED_COMPACTION", "tables on " + found + upgraded,
+                                before + "alter them to TimeWindowCompactionStrategy (ALTER TABLE ... WITH " +
+                                "compaction = {'class': 'TimeWindowCompactionStrategy', ...})");
             default:
                 // never passed: the files of DSE 6 that cannot be read, no trace of a DSE 5.1 node, and the custom
-                // indexes of a class HCD 2.0 cannot load, which the schema inspection reports
+                // indexes of a class HCD 2.0 cannot load and the materialized views, which the schema inspection
+                // reports
                 return blocking("INSPECTION_ERROR", found, "report the error with the output of the tool");
         }
     }
@@ -1042,15 +1039,14 @@ final class Dse51NodeInspector
                                  "DSE 5.1 enforces row-level access control on this node (DseAuthorizer, " +
                                  "authorization_options.enabled and allow_row_level_security true in dse.yaml): a " +
                                  "user who holds only rows/ grants on a restricted table sees only the rows they " +
-                                 "name; HCD 2.0 does not enforce it, and refuses to start while a table or view is " +
+                                 "name; HCD 2.0 does not enforce it, and refuses to start while a table is " +
                                  "restricted or a rows/ grant exists",
                                  "on DSE 5.1, before the first node is upgraded: give the users who read restricted " +
                                  "tables the access they need without row-level access control (or none), UNRESTRICT " +
                                  "ROWS on every restricted table, REVOKE the rows/ grants, then set " +
-                                 "allow_row_level_security: false; for a materialized view restricted to rows, ask " +
-                                 "the upgrade owner, since its remedy is not validated yet (never UNRESTRICT ROWS on " +
-                                 "a view: on DSE 5.1.51 it fails and leaves a row in system_schema after which the " +
-                                 "node does not start)"));
+                                 "allow_row_level_security: false; a materialized view, restricted or not, is " +
+                                 "dropped (see MATERIALIZED_VIEW; never UNRESTRICT ROWS on a view: on DSE 5.1.51 it " +
+                                 "fails and leaves a row in system_schema after which the node does not start)"));
         else if (allowed)
             findings.add(info("ROW_LEVEL_ACCESS",
                               "allow_row_level_security is true in dse.yaml, but DSE 5.1 does not enforce row-level " +
@@ -1059,9 +1055,8 @@ final class Dse51NodeInspector
                                              : "the authorizer is not DseAuthorizer") +
                               "): restrictions and rows/ grants left in the schema still keep HCD 2.0 from starting; " +
                               "remove them before the first node is upgraded: UNRESTRICT ROWS on a restricted table " +
-                              "and REVOKE of the rows/ grants; for a materialized view restricted to rows, ask the " +
-                              "upgrade owner, since its remedy is not validated yet (never UNRESTRICT ROWS on a " +
-                              "view)"));
+                              "and REVOKE of the rows/ grants; a materialized view, restricted or not, is dropped " +
+                              "(see MATERIALIZED_VIEW; never UNRESTRICT ROWS on a view)"));
     }
 
     // ---- data directories ----

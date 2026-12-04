@@ -148,7 +148,8 @@ import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_CO
  * Once the node has joined and gossip has settled, {@link #verifyDse51GossipedWorkloads} refuses the start too when a
  * DSE 5.1 peer gossips a workload other than {@code Cassandra} (live values, which the override does not cover), and
  * the status task of {@code DseUpgradeGuards} checks them again periodically ({@link #recheckDse51GossipedWorkloads}).
- * The preflight tool gathers the same traces of a DSE 5.1 node, offline, with the same rules ({@link Dse51Markers}).
+ * The preflight tool gathers the same traces of a DSE 5.1 node, offline, with the same rules ({@link Dse51Markers}),
+ * but the materialized views and the custom indexes this software cannot load, which its schema inspection reports.
  */
 public final class Dse6NonCoreTraces
 {
@@ -533,8 +534,8 @@ public final class Dse6NonCoreTraces
      * The traces {@link #verifyDse51AtStartup} refuses, gathered offline from the files of a DSE 5.1 node by the
      * preflight tool, which reads the rows itself (from the sstables of {@code system.local}, {@code system.peers} and
      * {@code system_schema}) and passes them here one by one: the same rules, in the same order, with nothing refused
-     * or logged, except the custom indexes of a class this software cannot load, which the tool reports with its
-     * schema inspection. Not thread-safe.
+     * or logged, except the custom indexes of a class this software cannot load and the materialized views, which the
+     * tool reports with its schema inspection. Not thread-safe.
      */
     public static final class Dse51Markers
     {
@@ -565,13 +566,6 @@ public final class Dse6NonCoreTraces
         public Dse51Markers table(String keyspace, String table, @Nullable String compactionClass)
         {
             addCompactionTrace(traces, "table " + keyspace + '.' + table, compactionClass);
-            return this;
-        }
-
-        /** One row of {@code system_schema.views}, with the class of its compaction (null when absent). */
-        public Dse51Markers view(String keyspace, String view, @Nullable String compactionClass)
-        {
-            addCompactionTrace(traces, "materialized view " + keyspace + '.' + view, compactionClass);
             return this;
         }
 

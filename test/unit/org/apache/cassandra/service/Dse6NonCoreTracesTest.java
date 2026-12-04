@@ -1388,9 +1388,6 @@ public class Dse6NonCoreTracesTest extends CQLTester
         for (UntypedResultSet.Row row : executeOnceInternal("SELECT * FROM system_schema.tables"))
             markers.table(row.getString("keyspace_name"), row.getString("table_name"),
                           row.getFrozenTextMap("compaction").get("class"));
-        for (UntypedResultSet.Row row : executeOnceInternal("SELECT * FROM system_schema.views"))
-            markers.view(row.getString("keyspace_name"), row.getString("view_name"),
-                         row.getFrozenTextMap("compaction").get("class"));
         markers.solrData(DatabaseDescriptor.getAllDataFileLocations());
         return markers.byFeature()
                       .entrySet()
