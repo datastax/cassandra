@@ -85,6 +85,8 @@ public class FieldRestrictionsRandomizedTest extends CQLTester
         return cmp != 0 ? cmp : a.get(1).compareTo(b.get(1));
     });
 
+    private int flushes;
+
     @BeforeClass
     public static void setUpNetwork()
     {
@@ -101,6 +103,7 @@ public class FieldRestrictionsRandomizedTest extends CQLTester
                     "t tuple<text, int>, PRIMARY KEY (pk, ck))");
         // the tombstones of the deleted fields and columns are compared with the live values of the other SSTables
         disableCompaction();
+        afterTableCreated();
 
         // every row exists, so that the model doesn't depend on the liveness of the rows
         for (int pk = 0; pk < PARTITIONS; pk++)
@@ -118,7 +121,10 @@ public class FieldRestrictionsRandomizedTest extends CQLTester
             write();
             // several SSTables, with rows whose fields are spread over them
             if (i % (WRITES / 4) == WRITES / 4 - 1 && i < WRITES - 1)
+            {
                 flush();
+                afterFlush(++flushes);
+            }
         }
 
         checkQueries("memtable and SSTables");
@@ -126,6 +132,34 @@ public class FieldRestrictionsRandomizedTest extends CQLTester
         checkQueries("SSTables");
         compact();
         checkQueries("compacted");
+    }
+
+    /**
+     * Called once the table is created, before any write: for the subclasses that create indexes. The paths of the
+     * fields of the table are those of {@link #fieldPaths()}.
+     */
+    protected void afterTableCreated()
+    {
+    }
+
+    /**
+     * Called after each of the flushes done between the writes.
+     *
+     * @param count the number of flushes so far
+     */
+    protected void afterFlush(int count) throws Throwable
+    {
+    }
+
+    /**
+     * @return the paths of the restricted fields, in CQL form
+     */
+    protected static List<String> fieldPaths()
+    {
+        List<String> paths = new ArrayList<>();
+        for (Field field : Field.values())
+            paths.add(field.path);
+        return paths;
     }
 
     private void write()

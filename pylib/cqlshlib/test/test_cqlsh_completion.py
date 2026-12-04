@@ -914,6 +914,10 @@ class TestCqlshCompletion(CqlshCompletionCase):
         self.trycompletions('CREATE I', immediate='NDEX ')
         self.trycompletions('CREATE INDEX ', choices=['<new_index_name>', 'IF', 'ON'])
         self.trycompletions('CREATE INDEX example ', immediate='ON ')
+        # the fields of a UDT column
+        self.trycompletions('CREATE INDEX example ON songs (info.',
+                            choices=['founded', 'members', 'description'],
+                            other_choices_ok=True)
 
     def test_complete_in_drop_index(self):
         self.trycompletions('DROP I', immediate='NDEX ')

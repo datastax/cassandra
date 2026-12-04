@@ -108,13 +108,37 @@ New features
       Limitations: no IS NULL restriction; no restrictions on the fields of map type; no ORDER BY or GROUP BY on
       fields; no restrictions on the fields of the elements of collections of UDTs or tuples. Field restrictions
       are only accepted in SELECT WHERE clauses (not in the WHERE clauses of UPDATE, DELETE or materialized views).
+    - SAI indexes on the fields of UDT and tuple columns: CREATE INDEX ON t (addr.city) USING 'sai' indexes one field
+      of a frozen or non-frozen UDT or tuple column, at any nesting depth (p.home.loc.lat, t.field2); addr.tags
+      indexes the values of a collection field, full(addr.tags) its whole value. The field indexes serve =, !=, <, <=,
+      >, >=, IN, NOT IN, LIKE, CONTAINS / NOT CONTAINS and IS NOT NULL on the fields; the restrictions that no index
+      serves need ALLOW FILTERING and give the same rows. An index with an analyzer on a field serves the : operator
+      only: = on a field is never analyzed, unlike on columns.
+      Limitations: one index per field; no analyzers on collection fields; no map, vector or duration fields; no
+      ORDER BY, BM25 or ANN on fields; ALTER TYPE ... RENAME of an indexed field is refused. See the SAI
+      documentation page "Indexes on UDT and tuple fields", which also maps the DSE Search tuple queries.
+    - The system views system_views.indexes and system_views.sai_column_indexes have two new columns: field_path
+      (the path to the indexed field, null for an index on a column) and target (the index target in CQL form).
 
 Upgrading
 ---------
-    - During a rolling upgrade, use the restrictions on the fields of UDT and tuple columns only once all the nodes
-      are upgraded: a query with a field restriction that reaches a replica that isn't upgraded fails. The replica
-      logs "Unknown index expression kind" at ERROR and answers with a failure, and the client receives a read
-      failure ("... failures: UNKNOWN from ..."), never wrong results.
+    - SAI indexes on UDT and tuple fields don't change the on-disk formats or the messaging protocol, and existing
+      indexes don't need to be rebuilt. Create field indexes only once all the nodes are upgraded. Schema changes
+      during a rolling upgrade are discouraged but not enforced between 5.0.x versions: a field index created while
+      some nodes are not upgraded makes those nodes fail to load it with "Unable to parse targets for index ...", until
+      they are upgraded or the index is dropped.
+    - During a rolling upgrade, use field restrictions only once all the nodes are upgraded: a query with a field
+      restriction (with ALLOW FILTERING, as no field index can exist yet) that reaches a replica that isn't upgraded
+      fails. The replica logs "Unknown index expression kind" at ERROR and answers with a failure, and the client
+      receives a read failure ("... failures: UNKNOWN from ..."), never wrong results.
+    - Before downgrading to a version without this feature, drop the indexes on UDT and tuple fields: the older
+      version can't load them.
+    - SAI NOT CONTAINS and NOT CONTAINS KEY on non-frozen collection columns no longer subtract the rows of the index
+      terms that may be stale, which returned too few rows: when a source (memtable or SSTable) may hold expired cells
+      (TTL), it doesn't subtract its keys, and when the table has partition deletions or range tombstones (or, for the
+      SSTables of tables with clustering columns, any tombstone), the restriction is evaluated by scanning the keys and
+      filtering the rows. Such queries may be slower on tables with deletions or TTLs. The previous behaviour can
+      be restored with -Dcassandra.sai.non_equality_stale_terms_check.enabled=false.
     - Breaking change in CQL LIKE patterns: every '%' is now a wildcard wherever it appears (previously only the
       leading and trailing ones), '_' is now a single-character wildcard (previously a literal character), and a
       pattern without wildcards matches only equal values. Queries whose pattern contains '_' or an inner '%' may
