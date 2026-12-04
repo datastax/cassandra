@@ -645,10 +645,11 @@ public class V11SerializationAuditTest extends CQLTester
 
     /**
      * A response read at 11 carries the generic REQUEST_RSP verb. While its callback is registered it can be sized and
-     * serialized again at any version, both through the serializer of the request's response verb (as in HCD 1.2).
+     * serialized again at 10 and 11 through the serializer of the request's response verb (as in HCD 1.2). From 4.0 on
+     * a verb without a serializer has none, with the mode or without it.
      */
     @Test
-    public void responseReadAtVersion11SerializesAtEveryVersion() throws Throwable
+    public void responseReadAtVersion11SerializesAtVersion11() throws Throwable
     {
         createTable("CREATE TABLE %s (k int, c int, v text, PRIMARY KEY (k, c))");
         TableMetadata metadata = currentTableMetadata();
@@ -660,12 +661,24 @@ public class V11SerializationAuditTest extends CQLTester
             Message<?> response = request.responseWith(ReadResponse.createDigestResponse(EmptyIterators.unfilteredPartition(metadata), read));
             Message<?> received = roundTrip(response, Verb.REQUEST_RSP.id);
             assertSame(Verb.REQUEST_RSP, received.verb());
-            for (int version : new int[]{ MessagingService.VERSION_40, MessagingService.current_version })
+            for (int version : new int[]{ MessagingService.VERSION_30, VERSION_3014 })
             {
                 try (DataOutputBuffer out = new DataOutputBuffer())
                 {
                     Message.serializer.serialize(received, out, version);
                     assertEquals("version " + version, received.serializedSize(version), out.getLength());
+                }
+            }
+            for (InternodeCompatibilityMode mode : new InternodeCompatibilityMode[]{ InternodeCompatibilityMode.NONE, InternodeCompatibilityMode.DSE_6 })
+            {
+                DatabaseDescriptor.setInternodeCompatibilityMode(mode);
+                for (int version : new int[]{ MessagingService.VERSION_40, MessagingService.current_version })
+                {
+                    try (DataOutputBuffer out = new DataOutputBuffer())
+                    {
+                        assertThrows(mode + ", version " + version, NullPointerException.class,
+                                     () -> Message.serializer.serialize(received, out, version));
+                    }
                 }
             }
         }
@@ -1154,9 +1167,9 @@ public class V11SerializationAuditTest extends CQLTester
     }
 
     /**
-     * With the mode off versions 10 and 11 keep what they did before the mode existed: the payload serializers that
-     * asserted 4.0 assert it, the size caches have no entry for them, and a 4.0 peer's value under a pre-4.0-only param
-     * id is skipped.
+     * With the mode off the pre-4.0 layouts are not used at versions 10 and 11: the payload serializers that assert 4.0
+     * assert it, the size caches have no entry for them, and a 4.0 peer's value under a pre-4.0-only param id is
+     * skipped.
      */
     @Test
     public void pre40LayoutsAreNotUsedWithTheModeOff() throws Throwable
@@ -1193,7 +1206,7 @@ public class V11SerializationAuditTest extends CQLTester
             assertThrows(AssertionError.class, () -> ForwardingInfo.serializer.deserialize(new DataInputBuffer(anyBytes), version));
             assertThrows(AssertionError.class, () -> RequestFailureReason.serializer.deserialize(new DataInputBuffer(anyBytes), version));
             assertThrows(AssertionError.class, () -> InetAddressAndPort.FwdFrmSerializer.fwdFrmSerializer.pre40DeserializeWithLength(new DataInputBuffer(anyBytes), version, 4));
-            // the address-only layout (a 4- or 16-byte address, no port) is refused whatever the version, as before
+            // Address-only values are refused regardless of the version.
             for (byte[] addressOnly : new byte[][]{ { 4, 127, 0, 0, 42 }, ByteBuffer.allocate(17).put(0, (byte) 16).array() })
             {
                 assertEquals("pre-4.0 serialization size " + addressOnly[0],
@@ -1205,8 +1218,8 @@ public class V11SerializationAuditTest extends CQLTester
             assertEquals("Unknown serialization version: " + version, assertThrows(IllegalStateException.class, () -> counterMutation.serializedSize(version)).getMessage());
         }
 
-        // the ids of the pre-4.0-only params (2, 3, 4, 7): from a 4.0 peer their value is skipped, as before they existed,
-        // and the params after them are read as usual
+        // the ids of the pre-4.0-only params (2, 3, 4, 7): from a 4.0 peer their value is skipped, and the params after
+        // them are read
         Map<ParamType, Object> pre40Only = new HashMap<>();
         pre40Only.put(ParamType.FAILURE_RESPONSE, LegacyFlag.instance);
         pre40Only.put(ParamType.FAILURE_REASON, RequestFailureReason.READ_TOO_MANY_TOMBSTONES);

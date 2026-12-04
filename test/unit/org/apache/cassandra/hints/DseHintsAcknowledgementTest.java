@@ -493,7 +493,7 @@ public class DseHintsAcknowledgementTest
         }
     }
 
-    /** The WARN is about DSE 6 nodes only: a failure from a peer at 4.0 or later keeps the file as before, silently. */
+    /** A failed acknowledgement at 4.0 or later keeps the file without a warning. */
     @Test
     public void noDse6WarningForAPeerAt40OrLater() throws Throwable
     {
