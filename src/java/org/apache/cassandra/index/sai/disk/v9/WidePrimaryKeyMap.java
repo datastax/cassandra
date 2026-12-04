@@ -200,7 +200,7 @@ public class WidePrimaryKeyMap extends SkinnyPrimaryKeyMap
         // The partition of the key is not here: the first row of the next partition is the ceiling
         if (partitionCmp > 0)
             return ~rowId;
-        if (key.clustering().isEmpty())
+        if (isPartitionKey(key))
             return rowId;
 
         // Now search within the partition for the clustering key
@@ -295,7 +295,7 @@ public class WidePrimaryKeyMap extends SkinnyPrimaryKeyMap
             // the floor is the *greatest* row ID associated with this prefix.
             if (key.isTokenOnly())
                 return lastRowOfToken(rowId);
-            if (key.clustering().isEmpty())
+            if (isPartitionKey(key))
                 return startOfNextPartition(rowId) - 1;
 
             // If STATIC CLUSTERING, then rowID is the last row in the matching partition.
@@ -340,6 +340,14 @@ public class WidePrimaryKeyMap extends SkinnyPrimaryKeyMap
             clustering = Clustering.EMPTY;
 
         return clustering;
+    }
+
+    // Whether the key designates the whole partition: empty or null clustering (RowAwarePrimaryKeyMap keys designate
+    // the static row with null).
+    private static boolean isPartitionKey(PrimaryKey key)
+    {
+        Clustering<?> clustering = key.clustering();
+        return clustering == null || clustering.isEmpty();
     }
 
     // Returns the rowId of the next partition or the number of rows if supplied rowId is in the last partition.
