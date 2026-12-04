@@ -1139,31 +1139,21 @@ public class OutboundConnection
                     noSpamLogger.error("{} failed to connect", id(), cause);
 
                 JVMStabilityInspector.inspectThrowable(cause);
+                retryLater(cause);
+            }
 
+            /**
+             * Schedules the next attempt after the current delay (the delay doubles up to a second), or none without
+             * messages; also used in DSE 6 compatibility mode, with no cause, for a connection made again that is not a
+             * failure.
+             */
+            private void retryLater(Throwable cause)
+            {
                 if (hasPending())
                 {
                     boolean isSSLFailure = isSSLError(cause);
                     Promise<Result<MessagingSuccess>> result = AsyncPromise.withExecutor(eventLoop);
                     state = new Connecting(state.disconnected(), result, eventLoop.schedule(() -> attempt(result, isSSLFailure), max(100, retryRateMillis), MILLISECONDS));
-                    retryRateMillis = min(1000, retryRateMillis * 2);
-                }
-                else
-                {
-                    // this Initiate will be discarded
-                    state = Disconnected.dormant(state.disconnected().maintenance);
-                }
-            }
-
-            /**
-             * DSE 6 compatibility mode: schedules the next attempt after the current delay, as {@link #onFailure} does
-             * (the delay doubles up to a second), or none without messages, for a connection that is not a failure.
-             */
-            private void retryLater()
-            {
-                if (hasPending())
-                {
-                    Promise<Result<MessagingSuccess>> result = AsyncPromise.withExecutor(eventLoop);
-                    state = new Connecting(state.disconnected(), result, eventLoop.schedule(() -> attempt(result, false), max(100, retryRateMillis), MILLISECONDS));
                     retryRateMillis = min(1000, retryRateMillis * 2);
                 }
                 else
@@ -1192,7 +1182,7 @@ public class OutboundConnection
                             {
                                 noSpamLogger.info("{} made in the pre-4.0 dialect again, although {} is at messaging version 4.0 or later; retrying later",
                                                   id(), settings.to);
-                                retryLater();
+                                retryLater(null);
                             }
                             else
                             {
@@ -1238,6 +1228,10 @@ public class OutboundConnection
                                     success.messagingVersion,
                                     settings.framing,
                                     encryptionConnectionSummary(channel));
+                        // DSE 6 compatibility mode: a version raised after the check above and before the state was
+                        // published found the connection still connecting, so its interrupt did nothing
+                        if (DseCompat.enabled() && DseDialectVersions.supersededDialect(settings.to, success.messagingVersion, MessagingService.instance().versions))
+                            disconnectGracefully(established);
                         break;
 
                     case RETRY:
