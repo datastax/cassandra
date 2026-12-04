@@ -462,6 +462,8 @@ public class MemtableParamsTest
     {
         // Test both HCD_1 and CASSANDRA_4 modes (they should behave identically)
         for (StorageCompatibilityMode mode : new StorageCompatibilityMode[]{StorageCompatibilityMode.HCD_1,
+                                                                             StorageCompatibilityMode.DSE_6_8,
+                                                                             StorageCompatibilityMode.DSE_6_9,
                                                                              StorageCompatibilityMode.CASSANDRA_4})
         {
             // Test DEFAULT memtable - CC4 writes empty map {} for "default" configuration

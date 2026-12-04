@@ -1585,11 +1585,6 @@ public class NodeProbe implements AutoCloseable
         return msProxy.getDroppedMessages();
     }
 
-    public String getInternodeCompatibilityMode()
-    {
-        return msProxy.getInternodeCompatibilityMode();
-    }
-
     public String getStorageCompatibilityMode()
     {
         return msProxy.getStorageCompatibilityMode();
@@ -1605,6 +1600,11 @@ public class NodeProbe implements AutoCloseable
         return msProxy.getEndpointMessagingVersions();
     }
 
+    public Map<String, String> getDsePeers()
+    {
+        return msProxy.getDsePeers();
+    }
+
     public Map<String, Long> getDseCompatRefusals()
     {
         return msProxy.getDseCompatRefusals();
@@ -1613,6 +1613,16 @@ public class NodeProbe implements AutoCloseable
     public List<String> getDsePeersOnRecord()
     {
         return msProxy.getDsePeersOnRecord();
+    }
+
+    public Map<String, List<String>> getDseAccessControlCheck()
+    {
+        return msProxy.getDseAccessControlCheck();
+    }
+
+    public String getDseNonCoreTraces()
+    {
+        return msProxy.getDseNonCoreTraces();
     }
 
     /** @deprecated See CASSANDRA-6719 */

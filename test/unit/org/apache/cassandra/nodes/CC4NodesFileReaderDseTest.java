@@ -51,6 +51,10 @@ import org.apache.cassandra.dsecompat.DseFixtures;
 import org.apache.cassandra.dsecompat.DseFixtures.DseVersion;
 import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.locator.InetAddressAndPort;
+import org.apache.cassandra.net.DseCompat;
+import org.apache.cassandra.net.DseDialectVersions;
+import org.apache.cassandra.net.DsePeers;
+import org.apache.cassandra.net.EndpointMessagingVersions;
 import org.apache.cassandra.nodes.Dse6UpgradeNodesPersistence.ImportState;
 import org.apache.cassandra.utils.CassandraVersion;
 import org.msgpack.jackson.dataformat.MessagePackFactory;
@@ -61,7 +65,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 /**
  * The CC4 node-metadata reader against files written by real DSE 6.8.65 and 6.9.26 nodes (among them
  * the files of every node of a DSE 6.9.26 cluster of two data centers), and the import of
- * {@link Dse6UpgradeNodesPersistence} in {@code internode_compatibility_mode: DSE_6}: DSE's files stay in place for a
+ * {@link Dse6UpgradeNodesPersistence} in the DSE 6 compatibility mode: DSE's files stay in place for a
  * rollback, the import happens once per version of DSE's files, and the marker recording it is bound to the host id
  * and to the size, modification time and CRC32 of the files it covers. The imports in {@code NONE} and those of the
  * shared helpers take the class the node takes ({@link Nodes#nodesDirectoryImport()}): without the mode and without a
@@ -102,6 +106,8 @@ public class CC4NodesFileReaderDseTest extends CQLTester
         finally
         {
             Dse6UpgradeNodesPersistence.resetPendingCompletion();
+            // DseDialectVersions.seed presumes the peers it seeds to be DSE nodes: forget them
+            DsePeers.reset();
             DatabaseDescriptor.setMetadataDirectory(originalMetadataDir);
             DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
             new File(tempDir).deleteRecursive();
@@ -154,6 +160,31 @@ public class CC4NodesFileReaderDseTest extends CQLTester
         assertThat(info.getListenAddressAndPort()).isEqualTo(address("192.168.57.11", 7000));
         // as for 6.9.26, the fixture's native port is also the configured one
         assertThat(info.getNativeTransportAddressAndPort()).isEqualTo(address("192.168.57.11", 9042));
+    }
+
+    /**
+     * The peers imported from DSE's {@code nodes/peers} carry DSE's release ({@code 4.0.0.<build>}): all of them are
+     * first connected to in the pre-4.0 dialect ({@code DseDialectVersions}), so that no DSE node gets the 4.0-style
+     * probe from an upgraded node.
+     */
+    @Test
+    public void importedDsePeersAreSeededAtTheDialect() throws Exception
+    {
+        for (DseVersion version : DseVersion.values())
+        {
+            DseFixtures.installNodesDirectory(tempDir, version, false);
+            List<PeerInfo> peers = CC4NodesFileReader.tryReadPeers().collect(Collectors.toList());
+            assertThat(peers).as(version.name()).isNotEmpty();
+            EndpointMessagingVersions versions = new EndpointMessagingVersions();
+            assertThat(DseDialectVersions.seed(peers.stream(), versions))
+            .as(version.name())
+            .containsExactlyInAnyOrderElementsOf(peers.stream().map(PeerInfo::getPeerAddressAndPort).collect(Collectors.toList()));
+            for (PeerInfo peer : peers)
+            {
+                assertThat(peer.getReleaseVersion()).isEqualTo(new CassandraVersion(version.releaseVersion));
+                assertThat(versions.getRaw(peer.getPeerAddressAndPort())).isEqualTo(DseCompat.DSE_DIALECT);
+            }
+        }
     }
 
     @Test
@@ -1054,6 +1085,48 @@ public class CC4NodesFileReaderDseTest extends CQLTester
             assertThat(peers).as("peers of node %s", node).hasSize(DseFixtures.TWO_DC_NODES - 1);
             for (PeerInfo peer : peers)
                 TwoDcNode.assertPeer(node, peer, DseVersion.DSE_6_9_26.releaseVersion);
+        }
+    }
+
+    /**
+     * The import of the files DSE wrote in the mixed phase of the two-data-center cluster, once {@code dc2} ran this software:
+     * the data center and rack of the peers of both releases are imported; the seeding of the dialect from the imported
+     * peers (what {@code DseDialectVersions.seedFromSavedPeers} does at startup with the saved peers) assumes it only for
+     * the peers stored with a DSE 6 release (on node 1 the two other nodes of {@code dc1}, on node 4 the three nodes of
+     * {@code dc1}).
+     */
+    @Test
+    public void dse6ModeImportsTheMixedPhaseFilesOfTwoDataCenters() throws Exception
+    {
+        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        Map<Integer, List<Integer>> dsePeers = Map.of(1, List.of(2, 3), 4, List.of(1, 2, 3));
+        Map<Integer, List<Integer>> upgradedPeers = Map.of(1, List.of(4, 5, 6), 4, List.of(5, 6));
+        for (int node : new int[]{ 1, 4 })
+        {
+            TwoDcNode self = TwoDcNode.of(node);
+            importIntoEmptyTables(tempDir.resolve("mixed-node" + node), DseFixtures.nodesDirectoryTwoDataCentersMixed(node), self.hostId);
+
+            NodesPersistence tables = new NodesPersistence();
+            LocalInfo local = tables.loadLocal();
+            assertThat(local.getDataCenter()).as("node %s", node).isEqualTo(self.dataCenter);
+            assertThat(local.getRack()).as("node %s", node).isEqualTo(self.rack);
+            List<PeerInfo> peers = tables.loadPeers().collect(Collectors.toList());
+            assertThat(peers).as("peers of node %s", node).hasSize(DseFixtures.TWO_DC_NODES - 1);
+            for (PeerInfo peer : peers)
+            {
+                int peerNode = TwoDcNode.of(peer.getPeerAddressAndPort()).node;
+                boolean upgraded = upgradedPeers.get(node).contains(peerNode);
+                TwoDcNode.assertPeer(node, peer, upgraded ? "5.0.7.0-SNAPSHOT" : DseVersion.DSE_6_9_26.releaseVersion);
+            }
+
+            EndpointMessagingVersions versions = new EndpointMessagingVersions();
+            assertThat(DseDialectVersions.seed(peers.stream(), versions))
+            .as("peers of node %s assumed at the dialect", node)
+            .containsExactlyInAnyOrderElementsOf(dsePeers.get(node).stream().map(n -> TwoDcNode.of(n).address()).collect(Collectors.toList()));
+            for (int dse : dsePeers.get(node))
+                assertThat(versions.getRaw(TwoDcNode.of(dse).address())).as("node %s about DSE node %s", node, dse).isEqualTo(DseCompat.DSE_DIALECT);
+            for (int upgraded : upgradedPeers.get(node))
+                assertThat(versions.knows(TwoDcNode.of(upgraded).address())).as("node %s about upgraded node %s", node, upgraded).isFalse();
         }
     }
 

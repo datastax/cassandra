@@ -28,7 +28,7 @@ import org.apache.cassandra.dsecompat.DseFixtures.DseVersion;
 import org.apache.cassandra.exceptions.ConfigurationException;
 import org.apache.cassandra.utils.CassandraVersion;
 
-import static org.apache.cassandra.config.CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_DSE_VERSION;
+import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_DSE_VERSION;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -56,6 +56,32 @@ public class DseCompatTest
     public void restoreMode()
     {
         DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
+    }
+
+    /** A DSE messaging version in a handshake is {@code relative << 8}, relative 1 to 255; nothing else is one. */
+    @Test
+    public void dseHandshakeVersionsAreTheRelativeVersionsShiftedBy8()
+    {
+        for (int version : new int[]{ 256, 1024, 1536, 65280 })
+            assertThat(DseCompat.isDseHandshakeVersion(version)).as(Integer.toString(version)).isTrue();
+        for (int version : new int[]{ 0, 11, 255, 257, 300, 1025, 65281, 65536, Integer.MAX_VALUE, -256, Integer.MIN_VALUE })
+            assertThat(DseCompat.isDseHandshakeVersion(version)).as(Integer.toString(version)).isFalse();
+    }
+
+    /** A messaging version of this software is never taken for a DSE one. */
+    @Test
+    public void messagingVersionsOfThisSoftwareStayBelowDse()
+    {
+        assertBelowDse(MessagingService.current_version);
+        assertBelowDse(MessagingService.minimum_version);
+        for (MessagingService.Version version : MessagingService.Version.values())
+            assertBelowDse(version.value);
+    }
+
+    private static void assertBelowDse(int version)
+    {
+        assertThat(version).isLessThan(DseCompat.DSE_HANDSHAKE_MIN);
+        assertThat(DseCompat.isDseHandshakeVersion(version)).as(Integer.toString(version)).isFalse();
     }
 
     @Test
@@ -157,28 +183,28 @@ public class DseCompatTest
     @Test
     public void gossipedDseVersion()
     {
-        try (WithProperties unset = new WithProperties().clear(INTERNODE_COMPATIBILITY_MODE_DSE_VERSION))
+        try (WithProperties unset = new WithProperties().clear(STORAGE_COMPATIBILITY_MODE_DSE_VERSION))
         {
             assertThat(DseCompat.gossipedDseVersion()).isEqualTo("6.8.1");
         }
-        try (WithProperties v680 = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_DSE_VERSION, "6.8.0"))
+        try (WithProperties v680 = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_DSE_VERSION, "6.8.0"))
         {
             assertThat(DseCompat.gossipedDseVersion()).isEqualTo("6.8.0");
         }
-        try (WithProperties none = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_DSE_VERSION, DseCompat.NO_DSE_VERSION))
+        try (WithProperties none = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_DSE_VERSION, DseCompat.NO_DSE_VERSION))
         {
             assertThat(DseCompat.gossipedDseVersion()).isNull();
         }
         for (String refused : new String[]{ "6.8.2", "6.9.26", "6.8", "6.8.1.0", "" })
         {
-            try (WithProperties other = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_DSE_VERSION, refused))
+            try (WithProperties other = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_DSE_VERSION, refused))
             {
                 assertThatThrownBy(DseCompat::gossipedDseVersion).as(refused)
                                                                  .isInstanceOf(ConfigurationException.class)
-                                                                 .hasMessage(INTERNODE_COMPATIBILITY_MODE_DSE_VERSION.getKey() + " is '" + refused + "': it must be 'none' or the " +
-                                                                             "DSE version 6.8.0 or 6.8.1, so that DSE nodes do not send this node " +
-                                                                             "the range reads of a storage-attached index query with a verb only " +
-                                                                             "DSE nodes understand");
+                                                                 .hasMessage(STORAGE_COMPATIBILITY_MODE_DSE_VERSION.getKey() + " is '" + refused + "': it must be 'none' (no DSE " +
+                                                                             "version) or the DSE version 6.8.0 or 6.8.1, which this node gossips " +
+                                                                             "to DSE nodes so that they do not send it the range reads of a " +
+                                                                             "storage-attached index query with a verb only DSE nodes understand");
             }
         }
     }
