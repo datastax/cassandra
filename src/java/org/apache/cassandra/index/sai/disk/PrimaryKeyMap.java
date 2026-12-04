@@ -30,6 +30,9 @@ import org.apache.cassandra.io.sstable.SSTableId;
 /**
  * A bidirectional map of {@link PrimaryKey} to row Id. Implementations of this interface
  * are not expected to be threadsafe.
+ * <p>
+ * The lookups of a key ({@link #exactRowIdOrInvertedCeiling}, {@link #ceiling}, {@link #ceilingOfToken},
+ * {@link #floor}) can only go forward: to look up a key before an earlier lookup's, use a new map.
  */
 @NotThreadSafe
 public interface PrimaryKeyMap extends Closeable

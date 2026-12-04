@@ -29,6 +29,7 @@ import org.apache.cassandra.index.sai.disk.v1.bitpack.NumericValuesMeta;
 import org.apache.cassandra.index.sai.utils.SAICodecUtils;
 import org.apache.cassandra.index.sai.utils.TypeUtil;
 import org.apache.cassandra.io.util.FileHandle;
+import org.apache.cassandra.io.util.FileUtils;
 import org.apache.cassandra.utils.FastByteOperations;
 import org.apache.cassandra.utils.Throwables;
 import org.apache.cassandra.utils.bytecomparable.ByteComparable;
@@ -191,27 +192,28 @@ public class KeyLookup
 
         IndexInputCursor(FileHandle keysFileHandle, LongArray.Factory blockOffsetsFactory)
         {
+            // keysFileHandle is shared with the other cursors: close only our own input on failure
+            this.keysInput = IndexInputReader.create(keysFileHandle);
             try
             {
-                this.keysInput = IndexInputReader.create(keysFileHandle);
                 SAICodecUtils.validate(this.keysInput);
 
                 this.blockShift = this.keysInput.readVInt();
                 this.blockMask = (1 << this.blockShift) - 1;
                 this.clustering = this.keysInput.readByte() == 1;
+
+                this.keysFilePointer = this.keysInput.getFilePointer();
+                this.blockOffsets = new LongArray.DeferredLongArray(blockOffsetsFactory::open);
+                this.currentKey = new BytesRef(keyLookupMeta.maxKeyLength);
+                this.nextBlockKey = new BytesRef(keyLookupMeta.maxKeyLength);
+
+                keysInput.seek(keysFilePointer);
+                readKey(currentPointId, currentKey);
             }
-            catch (IOException e)
+            catch (Throwable t)
             {
-                throw Throwables.unchecked(Throwables.close(e, keysFileHandle));
+                throw Throwables.unchecked(Throwables.close(t, keysInput));
             }
-
-            this.keysFilePointer = this.keysInput.getFilePointer();
-            this.blockOffsets = new LongArray.DeferredLongArray(blockOffsetsFactory::open);
-            this.currentKey = new BytesRef(keyLookupMeta.maxKeyLength);
-            this.nextBlockKey = new BytesRef(keyLookupMeta.maxKeyLength);
-
-            keysInput.seek(keysFilePointer);
-            readKey(currentPointId, currentKey);
         }
 
         /**
@@ -451,8 +453,7 @@ public class KeyLookup
         @Override
         public void close() throws IOException
         {
-            blockOffsets.close();
-            keysInput.close();
+            FileUtils.close(blockOffsets, keysInput);
         }
     }
 }

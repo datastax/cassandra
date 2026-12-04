@@ -28,7 +28,11 @@ import org.apache.cassandra.db.Clustering;
 import org.apache.cassandra.db.DecoratedKey;
 import org.apache.cassandra.db.marshal.BytesType;
 import org.apache.cassandra.dht.Murmur3Partitioner;
+import org.apache.cassandra.index.sai.disk.format.IndexComponentType;
+import org.apache.cassandra.index.sai.disk.format.IndexComponents;
 import org.apache.cassandra.index.sai.disk.format.IndexDescriptor;
+import org.apache.cassandra.index.sai.disk.v1.MetadataSource;
+import org.apache.cassandra.index.sai.disk.v1.bitpack.NumericValuesMeta;
 import org.apache.cassandra.index.sai.utils.SaiRandomizedTest;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.utils.ByteBufferUtil;
@@ -96,6 +100,17 @@ public class V9SSTableComponentsWriterTest extends SaiRandomizedTest
         add(writer, keys.get(1));
         assertRejected(writer, keys.get(0));
         writer.abort(null);
+    }
+
+    @Test
+    public void testNoPartitions() throws Throwable
+    {
+        IndexDescriptor descriptor = newClusteringIndexDescriptor(TABLE);
+        new V9SSTableComponentsWriter(descriptor.newPerSSTableComponentsForWrite()).complete(Stopwatch.createStarted());
+
+        IndexComponents.ForRead components = descriptor.perSSTableComponents();
+        MetadataSource metadata = MetadataSource.loadMetadata(components);
+        assertEquals(0, new NumericValuesMeta(metadata.get(components.get(IndexComponentType.PARTITION_TO_SIZE))).valueCount);
     }
 
     private V9SSTableComponentsWriter newWriter() throws Throwable

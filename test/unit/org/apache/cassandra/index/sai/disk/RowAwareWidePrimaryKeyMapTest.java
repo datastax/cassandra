@@ -19,6 +19,8 @@ package org.apache.cassandra.index.sai.disk;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Set;
 import java.util.function.ToLongFunction;
 
@@ -37,6 +39,7 @@ import org.apache.cassandra.index.sai.SAITester;
 import org.apache.cassandra.index.sai.disk.format.IndexComponents;
 import org.apache.cassandra.index.sai.disk.format.IndexDescriptor;
 import org.apache.cassandra.index.sai.disk.format.Version;
+import org.apache.cassandra.index.sai.disk.v1.bitpack.NumericValuesWriter;
 import org.apache.cassandra.index.sai.utils.PrimaryKey;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
 
@@ -230,6 +233,49 @@ public class RowAwareWidePrimaryKeyMapTest extends SAITester.Versioned.RowAware
 
         assertThat(floor(afterLastToken(map))).as("after last token expects the last")
                                                   .isEqualTo(map.count() - 1);
+    }
+
+    @Test
+    public void testFloorOfPartitionOverSeveralRowBlocks() throws Throwable
+    {
+        // The first block of the row to partition array holds partitions of 8 rows. The second starts with a partition
+        // of 2000 rows followed by partitions of one row, so its minimum is well below the partition id of its first row.
+        int smallPartitions = NumericValuesWriter.MONOTONIC_BLOCK_SIZE / 8;
+        int partitions = smallPartitions + 201;
+        createTable("CREATE TABLE %s (pk int, ck int, int_value int, PRIMARY KEY (pk, ck))");
+        String index = createIndex("CREATE CUSTOM INDEX ON %s(int_value) USING 'StorageAttachedIndex'");
+        List<DecoratedKey> keys = new ArrayList<>();
+        for (int pk = 0; pk < partitions; pk++)
+            keys.add(partitioner.decorateKey(Int32Type.instance.decompose(pk)));
+        keys.sort(DecoratedKey::compareTo);
+
+        long[] lastRows = new long[partitions];
+        long rows = 0;
+        for (int i = 0; i < partitions; i++)
+        {
+            int size = i < smallPartitions ? 8 : i == smallPartitions ? 2000 : 1;
+            for (int ck = 0; ck < size; ck++)
+                execute("INSERT INTO %s (pk, ck, int_value) VALUES (?, ?, ?)", Int32Type.instance.compose(keys.get(i).getKey()), ck, ck);
+            rows += size;
+            lastRows[i] = rows - 1;
+        }
+        flush();
+
+        ColumnFamilyStore cfs = getCurrentColumnFamilyStore();
+        SSTableReader sstable = cfs.getLiveSSTables().iterator().next();
+        IndexComponents.ForRead components = IndexDescriptor.load(sstable, Set.of(createIndexContext(index, Int32Type.instance)))
+                                                            .perSSTableComponents();
+        try (PrimaryKeyMap.Factory factory = components.onDiskFormat().newPrimaryKeyMapFactory(components, pkFactory, sstable))
+        {
+            for (int i = 0; i < partitions; i++)
+            {
+                PrimaryKey partitionKey = pkFactory.create(keys.get(i), Clustering.EMPTY);
+                try (PrimaryKeyMap map = factory.newPerSSTablePrimaryKeyMap())
+                {
+                    assertThat(map.floor(partitionKey)).as("floor of partition %d", i).isEqualTo(lastRows[i]);
+                }
+            }
+        }
     }
 
     // ceiling() and exactRowIdOrInvertedCeiling() walk the primary key trie statefully and only support increasing
