@@ -23,11 +23,20 @@ import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
+import org.apache.cassandra.db.compaction.OperationType;
+import org.apache.cassandra.db.marshal.Int32Type;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.exceptions.ConfigurationException;
 import org.apache.cassandra.index.sai.disk.format.Version;
+import org.apache.cassandra.io.sstable.Descriptor;
+import org.apache.cassandra.io.sstable.SequenceBasedSSTableId;
+import org.apache.cassandra.io.sstable.format.DataComponent;
 import org.apache.cassandra.io.sstable.format.bti.BtiFormat;
 import org.apache.cassandra.io.sstable.metadata.MetadataCollector;
+import org.apache.cassandra.io.util.File;
+import org.apache.cassandra.io.util.FileUtils;
+import org.apache.cassandra.io.util.SequentialWriterOption;
+import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.CONFIG_ALLOW_SYSTEM_PROPERTIES;
@@ -39,7 +48,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 /**
  * Offline tools (sstablescrub, sstableupgrade, sstablesplit, ...) reading a cassandra.yaml that says
  * {@code storage_compatibility_mode: DSE_6_8} do not speak the internode protocol, so for them the DSE 6 mode is
- * {@code NONE}, but they inherit its on-disk half: what they write stays readable by DSE 6. In a class of its own:
+ * {@code NONE}, but they inherit its on-disk half: what they write stays readable by DSE 6 (the compression selector
+ * is checked when they write a data file). In a class of its own:
  * {@code toolInitialization} and the trie version of {@code BtiFormat} happen once per JVM.
  */
 public class InternodeCompatibilityModeToolTest
@@ -124,15 +134,24 @@ public class InternodeCompatibilityModeToolTest
                 // refused before the uuid setting is forced
                 assertThat(config.uuid_sstable_identifiers_enabled).isTrue();
             }
+            // the selector comes from the tool's own JVM options: refused where it writes a data file, not at its
+            // initialization, which nodetool and the tools that only read sstables share
+            TableMetadata metadata = TableMetadata.builder("ks", "tbl")
+                                                  .addPartitionKeyColumn("k", Int32Type.instance)
+                                                  .build();
+            Descriptor descriptor = new Descriptor(new File(FileUtils.getTempDir(), "ks/tbl"), "ks", "tbl",
+                                                   new SequenceBasedSSTableId(1),
+                                                   DatabaseDescriptor.getSelectedSSTableFormat());
             try (WithProperties selector = new WithProperties().set(SSTABLE_COMPRESSION_SELECTOR_CLASS, "org.example.CustomSelector"))
             {
                 Config dse6 = new Config();
                 dse6.storage_compatibility_mode = StorageCompatibilityMode.DSE_6_8;
-                dse6.uuid_sstable_identifiers_enabled = true;
-                assertThatThrownBy(() -> DatabaseDescriptor.applyInternodeCompatibilityMode(dse6))
+                DatabaseDescriptor.applyInternodeCompatibilityMode(dse6);
+                assertThatThrownBy(() -> DataComponent.buildWriter(descriptor, metadata, SequentialWriterOption.DEFAULT,
+                                                                   new MetadataCollector(metadata.comparator),
+                                                                   OperationType.WRITE))
                 .isInstanceOf(ConfigurationException.class)
                 .hasMessage(InternodeCompatibilityModeTest.compressionSelectorRefusal("org.example.CustomSelector"));
-                assertThat(dse6.uuid_sstable_identifiers_enabled).isTrue();
             }
         }
     }

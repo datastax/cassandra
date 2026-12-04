@@ -1841,7 +1841,8 @@ public class DatabaseDescriptor
      * The on-disk half of DSE_6: the bti format at trie version bb, numeric sstable generations, and, for what is
      * flushed and compacted, compressors DSE 6 is known to read (the default compression selector, and
      * {@code flush_compression} {@code fast} or {@code table}: {@code adaptive} would flush with
-     * {@code AdaptiveCompressor}, {@code none} with {@code NoopCompressor}).
+     * {@code AdaptiveCompressor}, {@code none} with {@code NoopCompressor}). Tools and clients check the selector when
+     * they write ({@link #checkDseToolSSTableOutput()}).
      */
     private static void applyDse6SSTableOutput(Config conf, StorageCompatibilityMode storageMode)
     {
@@ -1855,20 +1856,8 @@ public class DatabaseDescriptor
             throw new ConfigurationException(message, false);
         }
 
-        // the compressor of what this node flushes and compacts must stay one DSE 6 reads, as the tables' own are
-        String selectorKey = CassandraRelevantProperties.SSTABLE_COMPRESSION_SELECTOR_CLASS.getKey();
-        String compressionSelector = CassandraRelevantProperties.SSTABLE_COMPRESSION_SELECTOR_CLASS.getString();
-        if (!compressionSelector.isEmpty() && !CassandraRelevantProperties.SSTABLE_COMPRESSION_SELECTOR_CLASS.getDefaultValue().equals(compressionSelector))
-        {
-            String message = String.format("storage_compatibility_mode %s requires the default compression selector, " +
-                                           "but %s=%s: that class chooses the compressor of new tables, flushes and " +
-                                           "compactions, which DSE 6 is not known to read; remove -D%s from the JVM " +
-                                           "options (conf/jvm-server.options or JVM_EXTRA_OPTS for the node, " +
-                                           "conf/jvm-clients.options or JVM_OPTS for a tool), then restart the node " +
-                                           "or run the tool again",
-                                           storageMode, selectorKey, compressionSelector, selectorKey);
-            throw new ConfigurationException(message, false);
-        }
+        if (!isClientOrToolInitialized())
+            checkDseCompressionSelector(storageMode);
         Config.FlushCompression flushCompression = conf == null ? null : conf.flush_compression;
         if (flushCompression == Config.FlushCompression.adaptive || flushCompression == Config.FlushCompression.none)
         {
@@ -1915,6 +1904,35 @@ public class DatabaseDescriptor
                         "DSE 6 cannot read newer trie indexes",
                         storageMode, trieKey, trieVersion);
             CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION.setString(trieVersion);
+        }
+    }
+
+    /**
+     * The checks of a DSE storage mode on the JVM options of a tool or client, made where it builds the writer of a
+     * data file rather than at its initialization: {@code nodetool} and the tools that only read sstables initialise
+     * as tools too, with JVM options of their own. The node makes them at startup.
+     */
+    public static void checkDseToolSSTableOutput()
+    {
+        if (isClientOrToolInitialized() && isDse6SSTableOutput())
+            checkDseCompressionSelector(getConfiguredStorageCompatibilityMode());
+    }
+
+    /** The compressor of what is flushed and compacted must stay one DSE 6 reads, as the tables' own are. */
+    private static void checkDseCompressionSelector(StorageCompatibilityMode storageMode)
+    {
+        String selectorKey = CassandraRelevantProperties.SSTABLE_COMPRESSION_SELECTOR_CLASS.getKey();
+        String compressionSelector = CassandraRelevantProperties.SSTABLE_COMPRESSION_SELECTOR_CLASS.getString();
+        if (!compressionSelector.isEmpty() && !CassandraRelevantProperties.SSTABLE_COMPRESSION_SELECTOR_CLASS.getDefaultValue().equals(compressionSelector))
+        {
+            String message = String.format("storage_compatibility_mode %s requires the default compression selector, " +
+                                           "but %s=%s: that class chooses the compressor of new tables, flushes and " +
+                                           "compactions, which DSE 6 is not known to read; remove -D%s from the JVM " +
+                                           "options (conf/jvm-server.options or JVM_EXTRA_OPTS for the node, " +
+                                           "conf/jvm-clients.options or JVM_OPTS for a tool), then restart the node " +
+                                           "or run the tool again",
+                                           storageMode, selectorKey, compressionSelector, selectorKey);
+            throw new ConfigurationException(message, false);
         }
     }
 

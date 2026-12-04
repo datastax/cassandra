@@ -21,16 +21,20 @@ import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
 import org.apache.cassandra.distributed.shared.WithProperties;
+import org.apache.cassandra.exceptions.ConfigurationException;
 import org.apache.cassandra.exceptions.InvalidRequestException;
+import org.apache.cassandra.schema.DefaultCompressionSelector;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.CLIENT_STORAGE_COMPATIBILITY_MODE;
+import static org.apache.cassandra.config.CassandraRelevantProperties.SSTABLE_COMPRESSION_SELECTOR_CLASS;
 import static org.apache.cassandra.config.CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * {@code CQLSSTableWriter} run with {@code -Dcassandra.client.storage_compatibility_mode=DSE_6_8} writes bti
  * {@code bb}, whose local deletion times are signed 32-bit: an expiration past 2038 is refused, as on a node in the
- * mode. In a class of its own: {@code clientInitialization} happens once per JVM.
+ * mode, and a custom compression selector is refused when the writer is built. In a class of its own:
+ * {@code clientInitialization} happens once per JVM.
  */
 public class CQLSSTableWriterDse6ClientTest
 {
@@ -52,5 +56,27 @@ public class CQLSSTableWriterDse6ClientTest
             .isInstanceOf(InvalidRequestException.class)
             .hasMessageContaining("exceeds maximum supported expiration date of 2038-01-19");
         }
+    }
+
+    @Test
+    public void testCustomCompressionSelector() throws Exception
+    {
+        try (WithProperties properties = new WithProperties().clear(TRIE_INDEX_FORMAT_VERSION)
+                                                             .set(CLIENT_STORAGE_COMPATIBILITY_MODE, "DSE_6_8")
+                                                             .set(SSTABLE_COMPRESSION_SELECTOR_CLASS, CustomSelector.class.getName()))
+        {
+            CQLSSTableWriter.Builder builder = CQLSSTableWriter.builder()
+                                                               .inDirectory(tempFolder.newFolder().getAbsolutePath())
+                                                               .forTable("CREATE TABLE ks.selector (k int PRIMARY KEY, v int)")
+                                                               .using("INSERT INTO ks.selector (k, v) VALUES (?, ?)");
+            assertThatThrownBy(builder::build)
+            .isInstanceOf(ConfigurationException.class)
+            .hasMessageStartingWith("storage_compatibility_mode DSE_6_8 requires the default compression selector, " +
+                                    "but cassandra.sstable.compression.selector.class=" + CustomSelector.class.getName());
+        }
+    }
+
+    public static class CustomSelector extends DefaultCompressionSelector
+    {
     }
 }
