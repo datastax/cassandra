@@ -147,10 +147,14 @@ public class SerializationHeader
      * A header for messaging at {@code version}: at a pre-4.0 version (DSE 6 compatibility mode only) one that refuses
      * a local deletion time past 2038 as it writes it ({@link #withPre40DeletionTimeCheck}).
      */
-    public static SerializationHeader forMessaging(TableMetadata metadata, RegularAndStaticColumns columns, EncodingStats stats, int version)
+    public static SerializationHeader forMessaging(TableMetadata metadata,
+                                                   RegularAndStaticColumns columns,
+                                                   EncodingStats stats,
+                                                   int version)
     {
         return DseCompat.isPre40Layout(version)
-               ? new Pre40SerializationHeader(metadata.partitionKeyType, metadata.comparator.subtypes(), columns, stats, null, version)
+               ? new Pre40SerializationHeader(metadata.partitionKeyType, metadata.comparator.subtypes(), columns, stats,
+                                              null, version)
                : new SerializationHeader(false, metadata, columns, stats);
     }
 

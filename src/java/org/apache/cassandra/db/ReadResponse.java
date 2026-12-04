@@ -49,7 +49,10 @@ public abstract class ReadResponse
         return createDataResponse(data, command, rdi, MessagingService.current_version);
     }
 
-    static ReadResponse createDataResponse(UnfilteredPartitionIterator data, ReadCommand command, RepairedDataInfo rdi, int version)
+    static ReadResponse createDataResponse(UnfilteredPartitionIterator data,
+                                           ReadCommand command,
+                                           RepairedDataInfo rdi,
+                                           int version)
     {
         return new LocalDataResponse(data, command, rdi, version);
     }
@@ -205,7 +208,10 @@ public abstract class ReadResponse
          */
         private final Pre40Data pre40;
 
-        private LocalDataResponse(UnfilteredPartitionIterator iter, ReadCommand command, RepairedDataInfo rdi, int version)
+        private LocalDataResponse(UnfilteredPartitionIterator iter,
+                                  ReadCommand command,
+                                  RepairedDataInfo rdi,
+                                  int version)
         {
             // the repaired data digest is complete only once build() has consumed the iterator
             super(build(iter, command.columnFilter(), version),
@@ -219,7 +225,8 @@ public abstract class ReadResponse
 
         private LocalDataResponse(UnfilteredPartitionIterator iter, ColumnFilter selection)
         {
-            super(build(iter, selection), null, false, MessagingService.current_version, DeserializationHelper.Flag.LOCAL);
+            super(build(iter, selection), null, false, MessagingService.current_version,
+                  DeserializationHelper.Flag.LOCAL);
             pre40 = newPre40Data(iter, selection);
         }
 

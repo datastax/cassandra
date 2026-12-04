@@ -120,17 +120,21 @@ public class ReadResponseTest
             assertSame(at10, response.pre40Data(MessagingService.VERSION_30));
             assertNotEquals(asBuilt, at11);
 
-            UnfilteredPartitionIterator partitions = new SingletonUnfilteredPartitionIterator(update.unfilteredIterator());
+            UnfilteredPartitionIterator partitions =
+                new SingletonUnfilteredPartitionIterator(update.unfilteredIterator());
             ReadResponse.DataResponse forPeer =
-                (ReadResponse.DataResponse) command.createResponse(partitions, RepairedDataInfo.NO_OP_REPAIRED_DATA_INFO,
+                (ReadResponse.DataResponse) command.createResponse(partitions,
+                                                                  RepairedDataInfo.NO_OP_REPAIRED_DATA_INFO,
                                                                   MessagingService.VERSION_3014);
             assertEquals(at11, forPeer.pre40Data(MessagingService.VERSION_3014));
-            assertSame(forPeer.pre40Data(MessagingService.VERSION_3014), forPeer.pre40Data(MessagingService.VERSION_30));
+            assertSame(forPeer.pre40Data(MessagingService.VERSION_3014),
+                       forPeer.pre40Data(MessagingService.VERSION_30));
             assertEquals(response.digest(command), forPeer.digest(command));
             try (DataOutputBuffer out = new DataOutputBuffer())
             {
                 ReadResponse.serializer.serialize(forPeer, out, MessagingService.current_version);
-                assertEquals(ReadResponse.serializer.serializedSize(forPeer, MessagingService.current_version), out.getLength());
+                assertEquals(ReadResponse.serializer.serializedSize(forPeer, MessagingService.current_version),
+                             out.getLength());
                 try (DataInputBuffer in = new DataInputBuffer(out.buffer(), false))
                 {
                     ReadResponse received = ReadResponse.serializer.deserialize(in, MessagingService.current_version);

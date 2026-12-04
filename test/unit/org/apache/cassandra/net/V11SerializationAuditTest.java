@@ -669,7 +669,8 @@ public class V11SerializationAuditTest extends CQLTester
                     assertEquals("version " + version, received.serializedSize(version), out.getLength());
                 }
             }
-            for (InternodeCompatibilityMode mode : new InternodeCompatibilityMode[]{ InternodeCompatibilityMode.NONE, InternodeCompatibilityMode.DSE_6 })
+            for (InternodeCompatibilityMode mode : new InternodeCompatibilityMode[]{ InternodeCompatibilityMode.NONE,
+                                                                                     InternodeCompatibilityMode.DSE_6 })
             {
                 DatabaseDescriptor.setInternodeCompatibilityMode(mode);
                 for (int version : new int[]{ MessagingService.VERSION_40, MessagingService.current_version })
@@ -1144,7 +1145,8 @@ public class V11SerializationAuditTest extends CQLTester
         UnfilteredPartitionIterator withoutMode = new SingletonUnfilteredPartitionIterator(update.unfilteredIterator());
         ReadResponse responseWithoutMode = ReadResponse.createDataResponse(withoutMode, command,
                                                                            RepairedDataInfo.NO_OP_REPAIRED_DATA_INFO);
-        // and sstables keep the default encoding, at the versions of the nb (VERSION_30) and oa/bti (VERSION_50) formats
+        // and sstables keep the default encoding, at the versions of the nb (VERSION_30) and oa/bti (VERSION_50)
+        // formats
         for (int version : new int[]{ MessagingService.VERSION_30, MessagingService.VERSION_50 })
         {
             Dse6DeletionTimeReader dse6 = new Dse6DeletionTimeReader(forSSTable, metadata);

@@ -91,7 +91,8 @@ public class UnfilteredRowIteratorSerializer
     public void serialize(UnfilteredRowIterator iterator, ColumnFilter selection, DataOutputPlus out, int version, int rowEstimate) throws IOException
     {
 
-        SerializationHeader header = SerializationHeader.forMessaging(iterator.metadata(), iterator.columns(), iterator.stats(), version);
+        SerializationHeader header = SerializationHeader.forMessaging(iterator.metadata(), iterator.columns(),
+                                                                      iterator.stats(), version);
 
         try
         {
