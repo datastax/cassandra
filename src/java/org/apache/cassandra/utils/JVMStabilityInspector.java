@@ -153,7 +153,8 @@ public final class JVMStabilityInspector
         inspectThrowable(t, fn, isUncaughtException, false);
     }
 
-    private static void inspectThrowable(Throwable t, Consumer<Throwable> fn, boolean isUncaughtException, boolean ignoreFSError)
+    private static void inspectThrowable(Throwable t, Consumer<Throwable> fn, boolean isUncaughtException,
+                                         boolean ignoreFSError)
     {
         if (t == null)
             return;
