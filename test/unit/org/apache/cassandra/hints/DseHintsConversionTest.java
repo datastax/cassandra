@@ -30,6 +30,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BiConsumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
@@ -84,6 +85,7 @@ import org.apache.cassandra.utils.vint.VIntCoding;
 
 import static org.apache.cassandra.utils.Clock.Global.currentTimeMillis;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * The conversion of the hints files DataStax Enterprise 6 left on a node upgraded in place into hints files of this
@@ -519,6 +521,70 @@ public class DseHintsConversionTest extends CQLTester
         assertThat(HintsServiceMetrics.hintsOnDisk.getCount()).isEqualTo(onDisk);
         assertThat(handedOver).isEmpty();
         assertThat(warnings()).singleElement().asString().contains("flush failed");
+    }
+
+    /**
+     * Out of memory in the conversion of a file (here when the new file is opened) goes on, after the partial new file
+     * is deleted; the stability inspector sees it once, at the dispatch start, a disk error beside it spared.
+     */
+    @Test
+    public void outOfMemoryIsInspectedOnceAtTheDispatchStart() throws Throwable
+    {
+        assertOutOfMemoryInspectedOnce(false);
+    }
+
+    @Test
+    public void outOfMemoryWithADiskErrorIsInspectedOnceAtTheDispatchStart() throws Throwable
+    {
+        assertOutOfMemoryInspectedOnce(true);
+    }
+
+    private void assertOutOfMemoryInspectedOnce(boolean withDiskError) throws Throwable
+    {
+        createFixtureSchema(DseVersion.DSE_6_8_65);
+        Path dseFile = install(DseVersion.DSE_6_8_65);
+        List<String> before = list();
+        OutOfMemoryError oom = new OutOfMemoryError("test");
+        long now = now(DseVersion.DSE_6_8_65);
+        DseHintsConverter converter = new DseHintsConverter(directory, ImmutableMap.of(), id -> true, handedOver::add,
+                                                            (dir, descriptor) -> {
+            Files.createFile(descriptor.file(dir).toPath());
+            RuntimeException e = new RuntimeException(oom);
+            if (withDiskError)
+                e.addSuppressed(new FSWriteError(new IOException("disk error"), descriptor.fileName()));
+            throw e;
+        }, Files::delete);
+        List<Throwable> inspected = new ArrayList<>();
+        BiConsumer<Throwable, Boolean> previousHandler = JVMStabilityInspector.getGlobalErrorHandler();
+        List<Throwable> handled = new ArrayList<>();
+        try
+        {
+            // records instead of throwing the error, as a replaced handler may: the guard throws it on all the same
+            JVMStabilityInspector.setGlobalErrorHandler((error, uncaught) -> inspected.add(error));
+            KillerForTests killer = withDiskFailurePolicyDie(handled, () -> {
+                assertThatThrownBy(() -> converter.convert(dseFile, now)).isInstanceOf(RuntimeException.class)
+                                                                         .hasCause(oom);
+                assertThat(inspected).as("inspected by the conversion of the file").isEmpty();
+                assertThatThrownBy(() -> DseHintsConverter.convertAtDispatchStart(
+                    () -> converter.convertAll(DseHintsConverter::dseHintsFiles, now)))
+                .isInstanceOf(RuntimeException.class)
+                .hasCause(oom);
+            });
+            // holds only because the recording handler replaces the default one, the only caller of the killer
+            assertThat(killer.wasKilled()).isFalse();
+        }
+        finally
+        {
+            JVMStabilityInspector.setGlobalErrorHandler(previousHandler);
+        }
+        assertThat(inspected).filteredOn(OutOfMemoryError.class::isInstance).containsExactly(oom);
+        assertThat(inspected).noneMatch(FSError.class::isInstance);
+        // one per conversion of the file: the direct call and the one through the dispatch start
+        assertThat(warnings()).hasSize(2).allSatisfy(w -> assertThat(w).contains("unable to convert the hints file")
+                                                                     .contains("java.lang.OutOfMemoryError: test"));
+        assertThat(handled).as("disk failure handler calls").isEmpty();
+        assertThat(list()).containsExactlyInAnyOrderElementsOf(before);
+        assertThat(handedOver).isEmpty();
     }
 
     /** The guard of the dispatch start spares a disk error too. */
