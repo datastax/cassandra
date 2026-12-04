@@ -161,7 +161,7 @@ public class UnfilteredSerializer
     throws IOException
     {
         SerializationHeader header = helper.header;
-        if (DseCompat.isPre40Layout(version) && !header.isForSSTable())
+        if (!header.isForSSTable() && DseCompat.isPre40Layout(version))
             header = header.withPre40DeletionTimeCheck(version);
 
         int flags = 0;
@@ -300,18 +300,8 @@ public class UnfilteredSerializer
     throws IOException
     {
         SerializationHeader header = helper.header;
-        if (DseCompat.isPre40Layout(version) && !header.isForSSTable())
-        {
-            if (marker.isBoundary())
-            {
-                checkPre40DeletionTime(((RangeTombstoneBoundaryMarker) marker).endDeletionTime().localDeletionTime(), version);
-                checkPre40DeletionTime(((RangeTombstoneBoundaryMarker) marker).startDeletionTime().localDeletionTime(), version);
-            }
-            else
-            {
-                checkPre40DeletionTime(((RangeTombstoneBoundMarker) marker).deletionTime().localDeletionTime(), version);
-            }
-        }
+        if (!header.isForSSTable() && DseCompat.isPre40Layout(version))
+            header = header.withPre40DeletionTimeCheck(version);
         out.writeByte((byte)IS_MARKER);
         ClusteringBoundOrBoundary.serializer.serialize(marker.clustering(), out, version, header.clusteringTypes());
 
@@ -337,45 +327,17 @@ public class UnfilteredSerializer
      * DSE 6 compatibility mode: the pre-4.0 dialect has 32-bit local deletion times, the last one early in 2038, and a
      * DSE 6 peer would read a later one as a negative, invalid, time. {@code DSE_6_8} and {@code DSE_6_9} behave as
      * {@code HCD_1}, under which no deletion time goes past that cap, so this never fires; if one ever does, the
-     * message fails to serialize and is not sent. {@link Cell#NO_DELETION_TIME} (live) is never written as a deletion
-     * time. It covers what is serialized at the peer's version: mutations, hints, batches, Paxos commits, and the data
-     * of a read response.
+     * message fails to serialize and is not sent (the data of a read response built for a DSE 6 coordinator fails the
+     * read on the replica). {@link Cell#NO_DELETION_TIME} (live) is never written as a deletion time. It covers what
+     * is serialized at the peer's version: mutations, hints, batches, Paxos commits, and the data of a read response.
+     * Sstables written for DSE 6 have their own check of the header's minimum
+     * ({@link SerializationHeader#writeDeletionTime(DeletionTime, DataOutputPlus, int)}).
      */
     public static void checkPre40DeletionTime(long localDeletionTime, int version)
     {
         if (localDeletionTime > CellData.MAX_DELETION_TIME_2038_LEGACY_CAP && localDeletionTime != Cell.NO_DELETION_TIME)
             throw new IllegalStateException("DSE 6 compatibility mode: local deletion time " + localDeletionTime + " is past 2038 and cannot be sent at messaging version " +
                                             version + ", whose deletion times are 32-bit");
-    }
-
-    private static void checkPre40DeletionTimes(Row row, int version)
-    {
-        LivenessInfo pkLiveness = row.primaryKeyLivenessInfo();
-        if (pkLiveness.isExpiring())
-            checkPre40DeletionTime(pkLiveness.localExpirationTime(), version);
-        if (!row.deletion().isLive())
-            checkPre40DeletionTime(row.deletion().time().localDeletionTime(), version);
-        for (ColumnData data : row)
-        {
-            if (data.column().isSimple())
-            {
-                checkPre40DeletionTime((Cell<?>) data, version);
-            }
-            else
-            {
-                ComplexColumnData complex = (ComplexColumnData) data;
-                if (!complex.complexDeletion().isLive())
-                    checkPre40DeletionTime(complex.complexDeletion().localDeletionTime(), version);
-                for (Cell<?> cell : complex)
-                    checkPre40DeletionTime(cell, version);
-            }
-        }
-    }
-
-    private static void checkPre40DeletionTime(Cell<?> cell, int version)
-    {
-        if (cell.isExpiring() || cell.isTombstone())
-            checkPre40DeletionTime(cell.localDeletionTime(), version);
     }
 
     public long serializedSize(Unfiltered unfiltered, SerializationHelper helper, int version)
