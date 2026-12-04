@@ -205,7 +205,7 @@ public class MutationVerbHandlerForwardingTest
         assertThat(forwarded.get(target1)).as("one message for every target").isSameAs(forwarded.get(target2));
     }
 
-    /** Mode NONE keeps the behaviour of this software before the DSE 6 mode: the forwarder's id, whatever FWD_TO lists. */
+    /** Mode NONE sends every target the forwarder's id. */
     @Test
     public void forwarderIdInModeNone()
     {
