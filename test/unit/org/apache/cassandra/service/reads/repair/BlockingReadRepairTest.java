@@ -205,9 +205,9 @@ public class BlockingReadRepairTest extends AbstractReadRepairTest
     }
 
     /**
-     * Without DSE 6 compatibility mode the per-version mutations still start at {@code MessagingService.minimum_version}
-     * as before the mode existed: a replica stored below it (only possible through a gossiped version, the handshake
-     * refuses such a peer) still fails the speculation as it did.
+     * Without DSE 6 compatibility mode the per-version mutations start at {@code MessagingService.minimum_version}: a
+     * replica stored below it (only possible through a gossiped version, the handshake refuses such a peer) fails the
+     * speculation.
      */
     @Test
     public void pre40ReplicaWithoutDse6ModeKeepsTheIndexing()
@@ -227,7 +227,6 @@ public class BlockingReadRepairTest extends AbstractReadRepairTest
             handler.sendInitialRepairs();
             handler.mutationsSent.clear();
 
-            // deliberate NONE-invariance pin: without the mode the indexing stays as it was before the mode existed
             Assert.assertThrows("NONE mode keeps the minimum_version indexing", ArrayIndexOutOfBoundsException.class,
                                 () -> handler.maybeSendAdditionalWrites(0, TimeUnit.NANOSECONDS));
             Assert.assertTrue(handler.mutationsSent.isEmpty());
