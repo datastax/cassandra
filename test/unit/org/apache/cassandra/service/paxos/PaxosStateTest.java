@@ -41,6 +41,7 @@ import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.FBUtilities;
 
 import static java.util.concurrent.TimeUnit.MICROSECONDS;
+import static java.util.concurrent.TimeUnit.MILLISECONDS;
 import static org.apache.cassandra.config.Config.PaxosStatePurging.gc_grace;
 import static org.apache.cassandra.config.Config.PaxosStatePurging.legacy;
 import static org.apache.cassandra.config.Config.PaxosStatePurging.repaired;
@@ -85,15 +86,15 @@ public class PaxosStateTest
         PaxosState.commitDirect(beforeTruncate);
         assertDataPresent(cfs, Util.dk(key), "val", value);
 
-        // Truncate then attempt to commit again, mutation should
-        // be ignored as the proposal predates the truncation
+        // Truncate then attempt to commit a proposal whose ballot is just before the truncation,
+        // mutation should be ignored as the proposal predates the truncation
         cfs.truncateBlocking();
-        PaxosState.commitDirect(beforeTruncate);
+        long truncatedAt = SystemKeyspace.getTruncatedAt(update.metadata().id);
+        PaxosState.commitDirect(newProposal(MILLISECONDS.toMicros(truncatedAt) - 1, update));
         assertNoDataPresent(cfs, Util.dk(key));
 
-        // Now try again with a ballot created after the truncation
-        long timestamp = SystemKeyspace.getTruncatedAt(update.metadata().id) + 1;
-        Commit afterTruncate = newProposal(timestamp, update);
+        // Now try again with a ballot from the millisecond of the truncation, which doesn't predate it
+        Commit afterTruncate = newProposal(MILLISECONDS.toMicros(truncatedAt), update);
         PaxosState.commitDirect(afterTruncate);
         assertDataPresent(cfs, Util.dk(key), "val", value);
     }
@@ -255,9 +256,9 @@ public class PaxosStateTest
         }
     }
 
-    private Commit newProposal(long ballotMillis, PartitionUpdate update)
+    private Commit newProposal(long ballotMicros, PartitionUpdate update)
     {
-        return Commit.newProposal(atUnixMicros(ballotMillis, NONE), update);
+        return Commit.newProposal(atUnixMicros(ballotMicros, NONE), update);
     }
 
     private Proposal emptyProposal(String k)
