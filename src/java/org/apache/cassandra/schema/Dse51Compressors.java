@@ -47,8 +47,8 @@ import org.apache.cassandra.utils.FBUtilities;
  * with any other one cannot be opened by a DSE 5.1 node: it reports the sstable as corrupt and, with its default
  * {@code disk_failure_policy: stop}, does not start. The node flushes and compacts with the compressor of each table
  * (the compression selector and {@code flush_compression} are checked by {@link DatabaseDescriptor}), so in
- * {@code storage_compatibility_mode: DSE_5_1} it refuses to start while a table or a view of its schema is
- * compressed with another compressor, or encrypted: the encryption of this software is not supported in the mode. The
+ * {@code storage_compatibility_mode: DSE_5_1} it refuses to start while a table of its schema is compressed with
+ * another compressor, or encrypted: the encryption of this software is not supported in the mode. The
  * check runs once the schema is loaded and before any keyspace is opened.
  * <p>
  * The same check of one table's compression ({@link #check(CompressionParams)}) refuses, in the mode, a schema
@@ -151,6 +151,7 @@ public final class Dse51Compressors
             for (TableMetadata table : keyspace.tables)
                 if (setsCompression(previous == null ? null : previous.getTableOrViewNullable(table.name), table))
                     tables.add(table);
+            // a view here came from a node not in the mode: the mode refuses one at start and at CREATE
             for (ViewMetadata view : keyspace.views)
                 if (setsCompression(previous == null ? null : previous.getTableOrViewNullable(view.name()),
                                     view.metadata))

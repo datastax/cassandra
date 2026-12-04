@@ -71,6 +71,7 @@ import org.apache.cassandra.exceptions.RequestExecutionException;
 import org.apache.cassandra.exceptions.RequestValidationException;
 import org.apache.cassandra.exceptions.UnauthorizedException;
 import org.apache.cassandra.gms.Gossiper;
+import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.SchemaConstants;
 import org.apache.cassandra.schema.TableMetadata;
@@ -116,10 +117,11 @@ public class CassandraAuthorizer implements IAuthorizer
     private static final String DSE_UPDATE = "UPDATE";
     private static final String DSE_TRUNCATE = "TRUNCATE";
     private static final List<String> DSE_MODIFY = ImmutableList.of(DSE_UPDATE, DSE_TRUNCATE);
-    // the permissions of this software that DSE 6 does not have: DSE's own are CREATE, ALTER, DROP, SELECT, MODIFY,
-    // AUTHORIZE, DESCRIBE, EXECUTE, UPDATE, TRUNCATE and BACKUP, and how it reads a name it does not have is not known,
-    // so they are not written on data resources, the only ones with such permissions, to the table DSE nodes read in
-    // the DSE 6 compatibility mode, see grant()
+    // the permissions of this software that DSE 6 and DSE 5.1 do not have: DSE 6's own are CREATE, ALTER, DROP,
+    // SELECT, MODIFY, AUTHORIZE, DESCRIBE, EXECUTE, UPDATE, TRUNCATE and BACKUP, DSE 5.1's the same without UPDATE,
+    // TRUNCATE and BACKUP, and how either reads a name it does not have is not known, so they are not written on data
+    // resources, the only ones with such permissions, to the table DSE nodes read in the DSE 6 and DSE 5.1
+    // compatibility modes, see grant()
     private static final Set<Permission> UNKNOWN_TO_DSE = Sets.immutableEnumSet(EnumSet.complementOf(EnumSet.of(Permission.CREATE,
                                                                                                                  Permission.ALTER,
                                                                                                                  Permission.DROP,
@@ -135,6 +137,13 @@ public class CassandraAuthorizer implements IAuthorizer
     // to this software's definition keeps (SchemaTransformations#updateSystemKeyspace leaves the columns it lacks)
     private static final ColumnIdentifier DSE_GRANTABLES = ColumnIdentifier.getInterned("grantables", true);
     private static final PageSize RESOURCE_INDEX_FILL_PAGE_SIZE = PageSize.inRows(1000);
+    /**
+     * The name, in this node's built indexes ({@code system."IndexInfo"}, next to the record of the fill), of the
+     * record that this node ran in the DSE 5.1 compatibility mode, see {@link #recordResourceIndexFillOwed()}; no index
+     * of {@code system_auth} has this name.
+     */
+    @VisibleForTesting
+    public static final String RESOURCE_INDEX_FILL_OWED = AuthKeyspace.RESOURCE_ROLE_INDEX + "_fill_owed";
     private static final NoSpamLogger noSpamLogger = NoSpamLogger.getLogger(logger, 1L, TimeUnit.MINUTES);
 
     private static final String ROLE = "role";
@@ -153,7 +162,8 @@ public class CassandraAuthorizer implements IAuthorizer
      * which may lack the table (the 6.9.26 schema capture has none, nor has a fresh DSE 5.1.51 install): then GRANT and
      * REVOKE update the permissions only, DROP ROLE deletes them, and the roles holding permissions on a dropped
      * resource are found by filtering the permissions. When DSE's definition has the table, it is maintained as without
-     * the mode, so that DSE's own index stays complete.
+     * the mode: in DSE_6, so that DSE's own index stays complete; in DSE_5_1, whose DSE nodes are not known to maintain
+     * it, it is not trusted until it is filled, see {@link #recordResourceIndexFillOwed()}.
      * <p>
      * An index created at the first start outside the DSE compatibility modes holds none of the grants made
      * before (on DSE or in the mode) until it is filled, see {@link #fillResourceIndex()}.
@@ -167,32 +177,60 @@ public class CassandraAuthorizer implements IAuthorizer
 
     /**
      * Whether this node has yet to fill the reverse index of a {@code system_auth} that came from DataStax Enterprise
-     * (its role_permissions has DSE's {@code grantables} column): the index holds none of the grants made while it was
-     * missing until it is filled, see {@link #fillResourceIndex()}. Until then the roles holding permissions on a
-     * dropped resource are found by filtering the permissions.
+     * (its role_permissions has DSE 6's {@code grantables} column, or this node recorded in the DSE 5.1 compatibility
+     * mode that it owes the fill, see {@link #recordResourceIndexFillOwed()}): the index holds none of the grants made
+     * while it was missing, or not maintained, until it is filled, see {@link #fillResourceIndex()}. Until then the
+     * roles holding permissions on a dropped resource are found by filtering the permissions.
      */
     @VisibleForTesting
     static boolean resourceIndexFillPending()
     {
         TableMetadata permissions = Schema.instance.getTableMetadata(SchemaConstants.AUTH_KEYSPACE_NAME, AuthKeyspace.ROLE_PERMISSIONS);
-        return permissions != null && permissions.getColumn(DSE_GRANTABLES) != null &&
+        if (permissions == null)
+            return false;
+        boolean fromDse = permissions.getColumn(DSE_GRANTABLES) != null ||
+                          SystemKeyspace.isIndexBuilt(SchemaConstants.AUTH_KEYSPACE_NAME, RESOURCE_INDEX_FILL_OWED);
+        return fromDse &&
                !SystemKeyspace.isIndexBuilt(SchemaConstants.AUTH_KEYSPACE_NAME, AuthKeyspace.RESOURCE_ROLE_INDEX);
     }
 
     /**
-     * Whether {@link #setup()} schedules {@link #fillResourceIndex()}: not in the DSE 6 compatibility mode, where the DSE
-     * replicas have no such table.
+     * Whether {@link #setup()} schedules {@link #fillResourceIndex()}: not in a DSE compatibility mode, where DSE nodes
+     * may write grants without an entry in the index.
      */
     @VisibleForTesting
     static boolean fillsResourceIndex()
     {
-        return !DatabaseDescriptor.isDse6CompatibilityMode() && resourceIndexFillPending();
+        return !DatabaseDescriptor.isDseCompatibilityMode() && resourceIndexFillPending();
+    }
+
+    /**
+     * In the DSE 5.1 compatibility mode, records in this node's built indexes, under
+     * {@link #RESOURCE_INDEX_FILL_OWED}, that the node fills the reverse index at its first start without the mode:
+     * DSE 5.1 is not known to maintain the index (a fresh DSE 5.1.51 install has no such table, so a table left by an
+     * older release is not trusted), and its role_permissions has no {@code grantables} column to tell. Called by
+     * {@code StorageService#doAuthSetup} whatever the authorizer, once {@code system_auth} is loaded. The record is
+     * written once, outlives the restarts and is kept once the fill is recorded; a node rolled back to DSE 5.1 gets the
+     * {@code system} tables of its snapshot back, and DSE reads no row of {@code IndexInfo} it has no index of.
+     */
+    public static void recordResourceIndexFillOwed()
+    {
+        String auth = SchemaConstants.AUTH_KEYSPACE_NAME;
+        if (!DatabaseDescriptor.isDse51CompatibilityMode() ||
+            Schema.instance.getTableMetadata(auth, AuthKeyspace.ROLE_PERMISSIONS) == null ||
+            SystemKeyspace.isIndexBuilt(auth, RESOURCE_INDEX_FILL_OWED))
+            return;
+        SystemKeyspace.setIndexBuilt(auth, RESOURCE_INDEX_FILL_OWED);
+        logger.info("{}.{} may lack grants DSE 5.1 made: this node fills it once it runs with " +
+                    "storage_compatibility_mode UPGRADING (or a later mode)", auth, AuthKeyspace.RESOURCE_ROLE_INDEX);
     }
 
     /**
      * Fills the reverse index with an entry for every row of role_permissions once the live nodes agree on the schema,
      * and records it in this node's built indexes. Returns false if it did not, to be tried again. Each node fills the
-     * whole index once, a node added or replaced later included: the writes are idempotent.
+     * whole index once, the writes being idempotent: after an upgrade from DSE 6 a node added or replaced later too
+     * (DSE 6's {@code grantables} column stays in the schema), after an upgrade from DSE 5.1 only the nodes that ran in
+     * the mode; the index being one replicated table, the fill of any of them populates it.
      */
     @VisibleForTesting
     static boolean fillResourceIndex()
@@ -300,32 +338,36 @@ public class CassandraAuthorizer implements IAuthorizer
 
     /**
      * Grants the permissions the role does not have yet; DSE's {@code UPDATE} + {@code TRUNCATE} count as
-     * {@code MODIFY}. In the DSE 6 compatibility mode, on a data resource, {@code GRANT MODIFY} writes the name
-     * {@code MODIFY} whatever the row holds, as DSE's {@code GRANT MODIFY} does: a DSE node's {@code REVOKE UPDATE} or
-     * {@code REVOKE TRUNCATE} can break the pair, and the row is read at {@code LOCAL_ONE}, so it may miss what a DSE
-     * node just revoked. {@code GRANT ALL} and a creator's permissions leave a pair the row holds as it is, as DSE's
-     * do, so that a DSE node's {@code REVOKE UPDATE} still takes the writes away. The permissions
-     * DSE 6 does not have ({@code UNMASK}, {@code SELECT_MASKED}) are not written on a data resource:
+     * {@code MODIFY}. In the DSE 6 and DSE 5.1 compatibility modes, on a data resource, {@code GRANT MODIFY} writes the
+     * name {@code MODIFY} whatever the row holds, as DSE's {@code GRANT MODIFY} does: a DSE node's
+     * {@code REVOKE UPDATE} or {@code REVOKE TRUNCATE} can break the pair, and the row is read at {@code LOCAL_ONE}, so
+     * it may miss what a DSE node just revoked. {@code GRANT ALL} and a creator's permissions leave a pair the row
+     * holds as it is, as DSE's do, so that a DSE node's {@code REVOKE UPDATE} still takes the writes away. The
+     * permissions DSE does not have ({@code UNMASK}, {@code SELECT_MASKED}) are not written on a data resource:
      * {@code GRANT ALL} and a creator's permissions (with {@code allow_ddl}) leave them out with a client warning (they
      * are returned as granted, so that {@code GRANT} does not report them as already granted), and a {@code GRANT}
      * naming them otherwise is refused.
      *
-     * @throws InvalidRequestException in the DSE 6 compatibility mode, for a {@code GRANT} naming a permission DSE 6
-     *                                 does not have on a data resource, other than {@code GRANT ALL} (or a
-     *                                 {@code GRANT} naming every permission of the resource, the same set)
+     * @throws InvalidRequestException in the DSE 6 and DSE 5.1 compatibility modes, for a {@code GRANT} naming a
+     *                                 permission DSE does not have on a data resource, other than {@code GRANT ALL}
+     *                                 (or a {@code GRANT} naming every permission of the resource, the same set)
      */
     public Set<Permission> grant(AuthenticatedUser performer, Set<Permission> permissions, IResource resource, RoleResource grantee)
     throws RequestValidationException, RequestExecutionException
     {
         Set<Permission> unknownToDse = readByDse(resource) ? Sets.intersection(permissions, UNKNOWN_TO_DSE) : Collections.emptySet();
         if (!unknownToDse.isEmpty() && !permissions.equals(resource.applicablePermissions()))
+        {
+            String pronoun = unknownToDse.size() == 1 ? "it" : "them";
             throw new InvalidRequestException(String.format("%s cannot be granted with storage_compatibility_mode " +
-                                                            "DSE_6_8 or DSE_6_9: DataStax Enterprise, which reads " +
-                                                            "the same %s.%s, does not have %s. Grant %s once the " +
-                                                            "upgrade is complete (storage_compatibility_mode " +
-                                                            "UPGRADING, or a later mode, on every node)",
-                                                            joined(unknownToDse), SchemaConstants.AUTH_KEYSPACE_NAME, AuthKeyspace.ROLE_PERMISSIONS,
-                                                            unknownToDse.size() == 1 ? "it" : "them", unknownToDse.size() == 1 ? "it" : "them"));
+                                                            "%s: DataStax Enterprise, which reads the same %s.%s, " +
+                                                            "does not have %s. Grant %s once the upgrade is complete " +
+                                                            "(storage_compatibility_mode UPGRADING, or a later mode, " +
+                                                            "on every node)",
+                                                            joined(unknownToDse), DseCompat.textStorageModes(),
+                                                            SchemaConstants.AUTH_KEYSPACE_NAME,
+                                                            AuthKeyspace.ROLE_PERMISSIONS, pronoun, pronoun));
+        }
 
         Set<String> storedNames = storedPermissionNames(grantee, resource);
         Set<Permission> existingPermissions = existingPermissions(grantee, resource, storedNames, permissions);
@@ -345,11 +387,12 @@ public class CassandraAuthorizer implements IAuthorizer
             names.add(Permission.MODIFY.name());
         if (!notGranted.isEmpty())
         {
-            String message = String.format("%s not granted to role '%s' on %s: with storage_compatibility_mode " +
-                                           "DSE_6_8 or DSE_6_9 only the permissions DataStax Enterprise also has are " +
-                                           "written. Grant %s once the upgrade is complete " +
-                                           "(storage_compatibility_mode UPGRADING, or a later mode, on every node)",
-                                           joined(notGranted), grantee.getRoleName(), resource.getName(), notGranted.size() == 1 ? "it" : "them");
+            String message = String.format("%s not granted to role '%s' on %s: with storage_compatibility_mode %s " +
+                                           "only the permissions DataStax Enterprise also has are written. Grant %s " +
+                                           "once the upgrade is complete (storage_compatibility_mode UPGRADING, or a " +
+                                           "later mode, on every node)",
+                                           joined(notGranted), grantee.getRoleName(), resource.getName(),
+                                           DseCompat.textStorageModes(), notGranted.size() == 1 ? "it" : "them");
             logger.info(message);
             ClientWarn.instance.warn(message);
         }
@@ -367,9 +410,9 @@ public class CassandraAuthorizer implements IAuthorizer
     /**
      * Revokes the permissions the role has. Revoking {@code MODIFY} on a data resource also removes DSE's
      * {@code UPDATE} and {@code TRUNCATE} from the row, together or alone, so that DSE nodes and a rollback to DSE do
-     * not keep granting them. In the DSE 6 compatibility mode the three names are always removed, since the row is read
-     * at {@code LOCAL_ONE} and may miss what a DSE node just granted; without it only the names read are. DSE names the
-     * role held alone are not reported as revoked, but named in a client warning.
+     * not keep granting them. In the DSE 6 and DSE 5.1 compatibility modes the three names are always removed, since
+     * the row is read at {@code LOCAL_ONE} and may miss what a DSE node just granted; without them only the names read
+     * are. DSE names the role held alone are not reported as revoked, but named in a client warning.
      */
     public Set<Permission> revoke(AuthenticatedUser performer, Set<Permission> permissions, IResource resource, RoleResource revokee)
     throws RequestValidationException, RequestExecutionException
@@ -421,11 +464,11 @@ public class CassandraAuthorizer implements IAuthorizer
     }
 
     // whether DSE nodes read the permissions of the resource, so that only the permissions DSE has are written, GRANT
-    // MODIFY always writes the name MODIFY, and REVOKE MODIFY removes every name DSE may hold for it: in the DSE 6
-    // compatibility mode, on data resources
+    // MODIFY always writes the name MODIFY, and REVOKE MODIFY removes every name DSE may hold for it: in the DSE 6 and
+    // DSE 5.1 compatibility modes, on data resources
     private static boolean readByDse(IResource resource)
     {
-        return DatabaseDescriptor.isDse6CompatibilityMode() && resource instanceof DataResource;
+        return DatabaseDescriptor.isDseCompatibilityMode() && resource instanceof DataResource;
     }
 
     // Called when deleting a role with DROP ROLE query.
@@ -438,7 +481,8 @@ public class CassandraAuthorizer implements IAuthorizer
         try
         {
             List<CQLStatement> statements = new ArrayList<>();
-            // without the reverse index (DSE 6 compatibility mode on a DSE system_auth that has none) only the permissions are deleted
+            // without the reverse index (a DSE compatibility mode on a DSE system_auth that has none) only the
+            // permissions are deleted
             if (maintainsResourceIndex())
             {
                 UntypedResultSet rows = process(String.format("SELECT resource FROM %s.%s WHERE role = '%s'",
@@ -483,7 +527,7 @@ public class CassandraAuthorizer implements IAuthorizer
         Set<RoleResource> affectedRoles = new HashSet<>();
         try
         {
-            // without the reverse index (DSE 6 compatibility mode on a DSE system_auth that has none), or before it is
+            // without the reverse index (a DSE compatibility mode on a DSE system_auth that has none), or before it is
             // filled, the roles are found in the permissions
             boolean resourceIndex = maintainsResourceIndex();
             UntypedResultSet rows = resourceIndex && !resourceIndexFillPending()

@@ -64,8 +64,8 @@ import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * In {@code storage_compatibility_mode: DSE_5_1} the node refuses to start while a table or a view is compressed with
- * a compressor DSE 5.1 does not read; LZ4, Snappy, Deflate and no compression are accepted, and the other modes check
+ * In {@code storage_compatibility_mode: DSE_5_1} the node refuses to start while a table is compressed with a
+ * compressor DSE 5.1 does not read; LZ4, Snappy, Deflate and no compression are accepted, and the other modes check
  * nothing. In the mode a schema statement, {@code allow_ddl} or not, and a schema change received from another node
  * that set such a compressor are refused too.
  */
