@@ -19,6 +19,7 @@
 package org.apache.cassandra.io.sstable.format;
 
 import org.apache.cassandra.config.CassandraRelevantProperties;
+import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.db.compaction.OperationType;
 import org.apache.cassandra.io.compress.CompressedSequentialWriter;
 import org.apache.cassandra.io.sstable.Component;
@@ -58,6 +59,7 @@ public class DataComponent
                                                MetadataCollector metadataCollector,
                                                OperationType operationType)
     {
+        DatabaseDescriptor.checkDseToolSSTableOutput();
         if (metadata.params.compression.isEnabled())
         {
             final CompressionParams compressionParams = buildCompressionParams(metadata, operationType);

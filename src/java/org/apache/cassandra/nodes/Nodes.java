@@ -229,7 +229,7 @@ public class Nodes
 
     /**
      * The import of the {@code nodes} directory of the metadata directory: DSE's files in
-     * {@code internode_compatibility_mode: DSE_6} or after an import made in it ({@link Dse6UpgradeNodesPersistence}),
+     * the DSE 6 compatibility mode or after an import made in it ({@link Dse6UpgradeNodesPersistence}),
      * else CC4's ({@link CC4UpgradeNodesPersistence}).
      */
     @VisibleForTesting

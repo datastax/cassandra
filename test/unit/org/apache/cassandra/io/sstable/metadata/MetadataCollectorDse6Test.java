@@ -41,7 +41,7 @@ import org.apache.cassandra.utils.EstimatedHistogram;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * The histograms of the stats component in {@code internode_compatibility_mode: DSE_6}: the cell count histogram has
+ * The histograms of the stats component in the DSE 6 compatibility mode: the cell count histogram has
  * DSE 6's 114 buckets (115 entries on disk), as the sstables DSE 6.8.65 and 6.9.26 wrote have, so that DSE can add
  * them up with its own after a rollback, and a compaction in {@code DSE_6} rewrites an earlier sstable's 118 into
  * DSE's 114; with {@code NONE} it keeps this software's 118 (CASSANDRA-15164). The partition size histogram has 150
