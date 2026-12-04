@@ -19,7 +19,6 @@ package org.apache.cassandra.distributed.test.dsecompat;
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
-import java.util.Map;
 import java.util.concurrent.Callable;
 import java.util.concurrent.TimeUnit;
 
@@ -238,22 +237,31 @@ public class Dse6ResourceIndexFillTest extends TestBaseImpl
     @Test
     public void indexIsFilledAtTheFirstStartWithoutTheModeAfterAnUpgradeFromDse51() throws Throwable
     {
-        // the schema freeze of the mode is lifted for the DDL
+        // the schema freeze of the mode is lifted for the DDL; node 3 runs in the mode with another authorizer, and
+        // owes the fill all the same
         try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true);
              Cluster cluster = Cluster.build(3)
-                                      .withInstanceInitializer(DseSystemAuth::install)
-                                      .withConfig(c -> c.with(NETWORK, GOSSIP)
-                                                        .set("authenticator", "PasswordAuthenticator")
-                                                        .set("authorizer", "CassandraAuthorizer")
-                                                        .set("storage_compatibility_mode", "HCD_1")
-                                                        .set("uuid_sstable_identifiers_enabled", false)
-                                                        .set("sstable", Map.of("selected_format", "big")))
+                                      .withInstanceInitializer((classLoader, node) -> {
+                                          DseSystemAuth.install(classLoader, node);
+                                          Dse51NewNodes.install(classLoader, node);
+                                      })
+                                      .withConfig(c -> {
+                                          c.with(NETWORK, GOSSIP)
+                                           .set("authenticator", "PasswordAuthenticator")
+                                           .set("authorizer", c.num() == 3 ? "AllowAllAuthorizer"
+                                                                           : "CassandraAuthorizer");
+                                          Dse51NewNodes.configure(c);
+                                      })
                                       .createWithoutStarting())
         {
-            // the first start stands for DSE 5.1: system_auth with DSE 5.1's tables, nothing filled
+            // the nodes stand for upgraded DSE 5.1 nodes, in the mode from their first start on (the mode refuses the
+            // sstables a first start without it would write): system_auth with DSE 5.1's tables, nothing filled. The
+            // first ones to start, whose cluster-wide read of the DSE access controls cannot reach LOCAL_QUORUM,
+            // check their own replica
             DseSystemAuth.State.enabled = true;
             DseSystemAuth.State.dse51 = true;
-            try
+            try (WithProperties localCheck = new WithProperties()
+                                             .set(STORAGE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY, true))
             {
                 cluster.startup();
             }
@@ -268,8 +276,7 @@ public class Dse6ResourceIndexFillTest extends TestBaseImpl
             for (String table : new String[]{ "t1", "t2", "t3" })
                 cluster.schemaChange(withKeyspace("CREATE TABLE %s." + table + " (k int PRIMARY KEY)"));
 
-            // node 3 runs in the mode with another authorizer: it owes the fill all the same
-            cluster.get(3).config().set("authorizer", "AllowAllAuthorizer");
+            // a restart in the mode keeps the record, written once
             try (WithProperties localCheck = new WithProperties()
                                              .set(STORAGE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY, true))
             {

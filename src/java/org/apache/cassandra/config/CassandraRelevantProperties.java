@@ -1094,8 +1094,8 @@ public enum CassandraRelevantProperties
     /**
      * Lifts the schema freeze of the DSE 6 and DSE 5.1 compatibility modes: schema changes are refused while the mode
      * is on unless this is set (DSE peers would not understand the schema this software writes). In the DSE 5.1 mode a
-     * statement giving a table or a view a compressor DSE 5.1 does not read, or encryption, is refused even when this
-     * is set.
+     * statement giving a table or a view a compressor DSE 5.1 does not read, encryption, a {@code min_compress_ratio}
+     * or a column of a type this software does not write for DSE 5.1 is refused even when this is set.
      */
     STORAGE_COMPATIBILITY_MODE_ALLOW_DDL("cassandra.storage_compatibility_mode.allow_ddl", "false"),
     /**
@@ -1130,6 +1130,17 @@ public enum CassandraRelevantProperties
      * two modes; any other value refuses the start (see {@code DseCompat#gossipedDseVersion}).
      */
     STORAGE_COMPATIBILITY_MODE_DSE_VERSION("cassandra.storage_compatibility_mode.dse_version", "6.8.1"),
+    /**
+     * In the DSE 5.1 compatibility mode, turns the refusal of the start while a table is compressed with a compressor
+     * DSE 5.1 does not read, encrypted, or given a {@code min_compress_ratio}
+     * ({@code Dse51Compressors#verifyAtStartup}), and while an sstable on disk is compressed with such a compressor or
+     * encrypted ({@code Dse51Compressors#verifySSTablesAtStartup}), into a WARN naming them, for the one start in the
+     * mode that changes their compression and rewrites their sstables, so that every sstable stays at the version DSE
+     * 5.1 reads. The schema statements, schema changes and JMX settings that would set such a compression are refused
+     * all the same.
+     */
+    STORAGE_COMPATIBILITY_MODE_IGNORE_DSE51_COMPRESSION(
+        "cassandra.storage_compatibility_mode.ignore_dse51_compression", "false"),
     /**
      * Let a node start outside the DSE 6 compatibility mode although the DSE 6 upgrade marker file
      * or the record of DSE 6 peers is still present in its metadata directory (for example a marker left behind,
