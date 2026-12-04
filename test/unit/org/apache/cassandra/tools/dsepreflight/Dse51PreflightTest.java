@@ -27,7 +27,6 @@ import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
-import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -83,10 +82,10 @@ import static org.assertj.core.api.Assertions.entry;
  * of the Search and Graph cluster), its schema, hints and commit log. The node as DSE 5.1.51 ran it is ready once
  * Thrift is off and the changes its schema needs are made ({@link #schemaChangesMade}); its schema as captured
  * ({@link #schemaAsCaptured}) holds what the schema checks block: two compact tables, a SASI index, a table and a view
- * restricted to rows, and the row a failed UNRESTRICT ROWS on the view left. Each problem added to a copy makes the
- * tool name it. The schema rows a test adds or deletes are written as big {@code me} sstables by this JVM, a client in
- * the DSE 5.1 compatibility mode, since the fixtures hold no table on a compaction strategy this software lacks, no
- * other release, and no rows/ grant in node 1's replica of system_auth.role_permissions.
+ * restricted to rows, another view, and the row a failed UNRESTRICT ROWS on the view left. Each problem added to a
+ * copy makes the tool name it. The schema rows a test adds or deletes are written as big {@code me} sstables by this
+ * JVM, a client in the DSE 5.1 compatibility mode, since the fixtures hold no table on a compaction strategy this
+ * software lacks, no other release, and no rows/ grant in node 1's replica of system_auth.role_permissions.
  */
 public class Dse51PreflightTest
 {
@@ -94,6 +93,9 @@ public class Dse51PreflightTest
     private static final String DTCS = "org.apache.cassandra.db.compaction.DateTieredCompactionStrategy";
     private static final String TIERED = "org.apache.cassandra.db.compaction.TieredCompactionStrategy";
     private static final String CFS_COMPACTION = "com.datastax.bdp.hadoop.cfs.compaction.CFSCompactionStrategy";
+    /** The two views of node 1's schema as captured, as MATERIALIZED_VIEW names them. */
+    private static final String VIEWS = "test_ks.rlac_by_v (base table test_ks.rlac), test_ks.wide_by_v (base table " +
+                                        "test_ks.wide)";
 
     @Rule
     public TemporaryFolder temporaryFolder = new TemporaryFolder();
@@ -141,11 +143,9 @@ public class Dse51PreflightTest
 
     /**
      * Node 1 once the changes its schema needs before the upgrade are made on DSE 5.1, written over what DSE wrote:
-     * the two compact tables and the SASI index dropped, the restriction of the table rlac to rows removed, the view
-     * rlac_by_v restricted to rows created again without the restriction (its row rewritten without the key: a real
-     * drop and creation would also give the view a new id, which no check depends on), and the row of
-     * system_schema.tables a failed UNRESTRICT ROWS on it left removed (no repair of it is validated; the test needs a
-     * node without it).
+     * the two compact tables and the SASI index dropped, the restriction of the table rlac to rows removed, the row of
+     * system_schema.tables a failed UNRESTRICT ROWS on the view rlac_by_v left removed, and the two views dropped
+     * (their rows of system_schema.columns left behind, which no check reads).
      */
     private static Dse51NodeFixture schemaChangesMade(Dse51NodeFixture node) throws IOException
     {
@@ -157,8 +157,8 @@ public class Dse51PreflightTest
                        row("test_ks", "rlac").with("extensions", Map.of()));
         node.deleteRows(SchemaInspector.SCHEMA, "tables", KEYSPACES_KEY, List.of("table_name"),
                         row("test_ks", "rlac_by_v"));
-        node.writeRows(SchemaInspector.SCHEMA, "views", KEYSPACES_KEY, List.of("view_name"),
-                       row("test_ks", "rlac_by_v").with("extensions", Map.of()));
+        node.deleteRows(SchemaInspector.SCHEMA, "views", KEYSPACES_KEY, List.of("view_name"),
+                        row("test_ks", "rlac_by_v"), row("test_ks", "wide_by_v"));
         return node;
     }
 
@@ -343,18 +343,15 @@ public class Dse51PreflightTest
                   "DSE core only: no trace of DSE Search, Graph, Analytics, DSEFS, CFS, Advanced Replication, tiered " +
                   "storage or in-memory tables, nor a compaction strategy HCD 2.0 no longer has, was found",
                   "Schema: no table, index, type or function HCD 2.0 refuses or cannot load was found",
-                  "Materialized views: 2 view(s), none to change in this node's schema; a RESTRICT ROWS on a view " +
-                  "is in the schema of the node that ran it only until that node restarts; after it, the other nodes " +
-                  "take it from that node's schema: aggregate the reports of every node",
+                  "Materialized views: none",
                   "Security: review the access control warnings above");
         // the keyspaces of system and system_schema, which DSE 5.1 lists in its schema too, are left out
         assertThat(report.inputs.get("schema"))
-        .isEqualTo(Map.of("keyspaces", 11, "tables", 26, "views", 2,
+        .isEqualTo(Map.of("keyspaces", 11, "tables", 26, "views", 0,
                           "keyspace_names", List.of("dse_insights", "dse_insights_local", "dse_leases", "dse_perf",
                                                     "dse_security", "dse_system", "system_auth", "system_distributed",
                                                     "system_traces", "test_ks", "test_ks_fixture"),
                           "keyspaces_left_out", List.of("system", "system_schema")));
-        assertThat(report.dse51.restrictedViews).isEmpty();
         assertThat(report.dse51.viewTableRows).isEmpty();
         assertThat(report.accessControls.authorizationEnabled).isTrue();
         assertThat(report.accessControls.rolePermissionsRows).isEqualTo(3);
@@ -389,22 +386,20 @@ public class Dse51PreflightTest
 
     /**
      * Node 1's schema as DSE 5.1.51 left it: its two compact tables, its SASI index, its table restricted to rows, its
-     * view restricted to rows (on node 1 only, which ran RESTRICT ROWS on it) and the row of system_schema.tables the
-     * failed UNRESTRICT ROWS on the view left there, each blocking; DSE's proxy grants a warning. In the mixed phase
-     * (an upgraded peer) the remedies of the view and of its row change no view; with a column of the view of a type
-     * this software does not have, the view is one to drop and create again, before the mixed phase, and in it no view
-     * is changed: the step of the views says so, and the step of the schema leaves the view to it.
+     * two views (one restricted to rows) and the row of system_schema.tables the failed UNRESTRICT ROWS on a view left
+     * there, each blocking; DSE's proxy grants a warning. In the mixed phase (an upgraded peer) the remedies of the
+     * views and of the row drop no view, and the step of the views says so.
      */
     @Test
     public void theSchemaAsDseLeftItBlocks() throws IOException
     {
         Dse51NodeFixture node = schemaAsCaptured();
         Map<String, String> before = node.fingerprint();
-        DsePreflightTest.Run run = assertBlocked(run(node), "RESTRICTED_VIEW");
+        DsePreflightTest.Run run = assertBlocked(run(node), SchemaInspector.MATERIALIZED_VIEW);
         assertThat(node.fingerprint()).isEqualTo(before);
         assertThat(run.codes(Finding.Severity.BLOCKING))
-        .containsExactlyInAnyOrder("COMPACT_STORAGE", "SASI_INDEX", "ROW_LEVEL_ACCESS", "RESTRICTED_VIEW",
-                                   "VIEW_TABLE_ROW");
+        .containsExactlyInAnyOrder("COMPACT_STORAGE", "SASI_INDEX", "ROW_LEVEL_ACCESS",
+                                   SchemaInspector.MATERIALIZED_VIEW, "VIEW_TABLE_ROW");
 
         // DSE's own compact tables of the system keyspace, which DSE 5.1 lists in system_schema, are left out
         assertThat(run.messages("COMPACT_STORAGE"))
@@ -431,22 +426,14 @@ public class Dse51PreflightTest
                   "<keyspace>.<table> for each, then REVOKE their rows/ grants, which UNRESTRICT ROWS leaves")
         .endsWith(SchemaInspector.NEVER_UNRESTRICT_VIEW);
 
-        assertThat(run.messages("RESTRICTED_VIEW"))
-        .isEqualTo("materialized views restricted to rows by DSE row-level access control (DSE_RLACA) in this " +
-                   "node's schema: test_ks.rlac_by_v (tenant column region); HCD 2.0 does not enforce it, and a node " +
-                   "in DSE_5_1 mode refuses to start while its schema holds it; DSE 5.1 keeps a RESTRICT ROWS on a " +
-                   "view in the schema of the node that ran it only until that node restarts; after it, the other " +
-                   "nodes take it from that node's schema, so the reports of the other nodes may not show it");
-        // the row beside the view is repaired first, the drop of the view failing beside it
-        assertThat(run.findings("RESTRICTED_VIEW").get(0).remedy)
-        .startsWith("on DSE 5.1, before the first node is upgraded: for test_ks.rlac_by_v, repair the row " +
-                    "VIEW_TABLE_ROW names beside it first (a DROP MATERIALIZED VIEW on that node fails and leaves " +
-                    "the row without columns); give the users who read these views")
-        .endsWith("; then REVOKE the rows/ grants on each view, drop it (DROP MATERIALIZED VIEW, which also " +
-                  "removes the view's rows/ grants) and create it again without the restriction, which builds it " +
-                  "again from its base table; " + SchemaInspector.NEVER_UNRESTRICT_VIEW)
-        .doesNotContain("UNRESTRICT ROWS ON")
-        .doesNotContain("upgrade owner");
+        // every view, restricted to rows or not; the one beside the row only once the row is repaired
+        assertThat(run.messages(SchemaInspector.MATERIALIZED_VIEW))
+        .isEqualTo("materialized views: " + VIEWS + "; the in-place upgrade to HCD 2.0 does not support materialized " +
+                   "views, and an upgraded node refuses to start while its schema holds one");
+        assertThat(run.findings(SchemaInspector.MATERIALIZED_VIEW).get(0).remedy)
+        .isEqualTo("on DSE 5.1, before the first node is upgraded: for test_ks.rlac_by_v, repair first the row " +
+                   "VIEW_TABLE_ROW names beside each (a DROP MATERIALIZED VIEW on that node fails and leaves the row " +
+                   "without columns); " + SchemaInspector.VIEW_REMEDY);
 
         String leftover = "the table row test_ks.rlac_by_v (id " + Dse51Fixtures.RLAC_VIEW_ID + ") beside the " +
                           "materialized view test_ks.rlac_by_v (id " + Dse51Fixtures.RLAC_VIEW_ID + ')';
@@ -462,11 +449,10 @@ public class Dse51PreflightTest
                    "system_schema.tables WHERE keyspace_name = '<keyspace>' AND table_name = '<table>', the table " +
                    "row named, which has the view's name where a failed UNRESTRICT ROWS left it (and the view's " +
                    "rows of system_schema.columns only if a DROP MATERIALIZED VIEW already ran on it), drain and " +
-                   "restart it, check the schema agreement with nodetool describecluster, then remove the view's " +
-                   "restriction, which that restart spreads to every node: REVOKE the view's rows/ grants, drop the " +
-                   "view, unless a DROP MATERIALIZED VIEW already ran, and create it again without the " +
-                   "restriction; then run the tool again (a node already down takes the procedures the upgrade " +
-                   "documentation gives for it); " +
+                   "restart it, check the schema agreement with nodetool describecluster, then drop the view " +
+                   "(DROP MATERIALIZED VIEW, which also removes its rows/ grants), unless one already ran; then run " +
+                   "the tool again (a node already down takes the procedures the upgrade documentation gives for " +
+                   "it); " +
                    SchemaInspector.NEVER_UNRESTRICT_VIEW);
         // the row is not checked as a table
         assertThat(run.findings("UNLOADABLE_TABLE")).isEmpty();
@@ -485,37 +471,30 @@ public class Dse51PreflightTest
         });
 
         NodeReport report = run.report;
-        assertThat(report.dse51.restrictedViews).containsExactly("test_ks.rlac_by_v (tenant column region)");
         assertThat(report.dse51.viewTableRows).containsExactly(leftover);
         assertThat(report.upgradePath.upgradeSteps)
         .contains("Schema: change on DSE 5.1, before the first node is upgraded, what COMPACT_STORAGE, SASI_INDEX " +
                   "name",
                   "Materialized views: on DSE 5.1, repair the rows VIEW_TABLE_ROW names while DSE still runs on " +
-                  "this node, before it is stopped (see VIEW_TABLE_ROW); on DSE 5.1, REVOKE the rows/ grants on " +
-                  "test_ks.rlac_by_v (tenant column region), then drop it and create it again without the " +
-                  "restriction (see RESTRICTED_VIEW; DROP MATERIALIZED VIEW, which also removes the view's rows/ " +
-                  "grants), only once the row VIEW_TABLE_ROW names beside it is repaired (a DROP MATERIALIZED VIEW " +
-                  "on that node fails and leaves the row without columns); a RESTRICT ROWS on a view is in the " +
-                  "schema of the node that ran it only until that node restarts; after it, the other nodes take it " +
-                  "from that node's schema: aggregate the reports of every node",
+                  "this node, before it is stopped (see VIEW_TABLE_ROW); drop test_ks.rlac_by_v, test_ks.wide_by_v " +
+                  "on DSE 5.1 before the upgrade (see MATERIALIZED_VIEW)",
                   "Security: resolve the blocking access control findings above, on DSE 5.1");
 
-        // in the mixed phase no view is dropped or created: the remedies say so
+        // in the mixed phase no view is dropped: the remedies say so
         List<Finding> mixed = new ArrayList<>();
         SchemaInspector.forDse51(List.of(new File(node.data)), null, Murmur3Partitioner.instance, true,
                                  Map.of(), 0, true, true, true, mixed).inspect();
-        for (String code : List.of("RESTRICTED_VIEW", "VIEW_TABLE_ROW"))
-            assertThat(mixed.stream().filter(f -> f.code.equals(code)).findFirst().orElseThrow(AssertionError::new)
-                            .remedy)
-            .as(code)
-            .isEqualTo(SchemaInspector.MIXED_PHASE_NO_VIEW_CHANGE_PREFIX +
-                       (code.equals("RESTRICTED_VIEW") ? SchemaInspector.KEEP_VIEW_GRANTS_IN_MIXED_PHASE : "") +
-                       SchemaInspector.NEVER_UNRESTRICT_VIEW)
-            .startsWith("the upgrade has started (UPGRADED_PEERS): no view is dropped or created in the mixed " +
-                        "phase, whose DSE schema changes the upgraded nodes do not take: upgrade no further node " +
-                        "and report to the upgrade owner; ")
-            .endsWith("never UNRESTRICT ROWS on a view: on DSE 5.1.51 it fails and leaves on the node that ran it a " +
-                      "row of system_schema.tables after which DSE does not start that node");
+        assertThat(mixed.stream().filter(f -> f.code.equals(SchemaInspector.MATERIALIZED_VIEW)).findFirst()
+                        .orElseThrow(AssertionError::new).remedy)
+        .isEqualTo(SchemaInspector.NO_VIEW_CHANGE_IN_MIXED_PHASE);
+        assertThat(mixed.stream().filter(f -> f.code.equals("VIEW_TABLE_ROW")).findFirst()
+                        .orElseThrow(AssertionError::new).remedy)
+        .isEqualTo(SchemaInspector.MIXED_PHASE_NO_VIEW_CHANGE_PREFIX + SchemaInspector.NEVER_UNRESTRICT_VIEW)
+        .startsWith("the upgrade has started (UPGRADED_PEERS): no view is dropped or created in the mixed " +
+                    "phase, whose DSE schema changes the upgraded nodes do not take: upgrade no further node " +
+                    "and report to the upgrade owner; ")
+        .endsWith("never UNRESTRICT ROWS on a view: on DSE 5.1.51 it fails and leaves on the node that ran it a " +
+                  "row of system_schema.tables after which DSE does not start that node");
         // and no other schema change
         for (String code : List.of("COMPACT_STORAGE", "SASI_INDEX"))
             assertThat(mixed.stream().filter(f -> f.code.equals(code)).findFirst().orElseThrow(AssertionError::new)
@@ -526,144 +505,15 @@ public class Dse51PreflightTest
                        "whose DSE schema changes the upgraded nodes do not take: upgrade no further node and report " +
                        "to the upgrade owner");
 
-        // a column of the view of a type this software does not have: the view is one to drop and create again
-        node.writeRows(SchemaInspector.SCHEMA, "columns", KEYSPACES_KEY, List.of("table_name", "column_name"),
-                       row("test_ks", "rlac_by_v", "bad").with("clustering_order", "none")
-                                                         .with("column_name_bytes", ByteBufferUtil.bytes("bad"))
-                                                         .with("kind", "regular")
-                                                         .with("position", -1)
-                                                         .with("type", "'org.apache.cassandra.db.marshal.NoSuchType'"));
-        String everyNode = "a RESTRICT ROWS on a view is in the schema of the node that ran it only until that node " +
-                           "restarts; after it, the other nodes take it from that node's schema: aggregate the " +
-                           "reports of every node";
-        DsePreflightTest.Run unloadable = assertBlocked(run(node), "UNLOADABLE_TABLE");
-        assertThat(unloadable.findings("UNLOADABLE_TABLE"))
-        .filteredOn(f -> f.message.startsWith("materialized views HCD 2.0 cannot load: test_ks.rlac_by_v"))
-        .singleElement()
-        .satisfies(f -> assertThat(f.remedy).isEqualTo("drop these views on DSE before the upgrade and create them " +
-                                                       "again once no node runs DSE"));
-        assertThat(unloadable.report.upgradePath.upgradeSteps)
-        .filteredOn(s -> s.startsWith("Materialized views: "))
-        .singleElement()
-        .asString()
-        .contains("drop test_ks.rlac_by_v on DSE 5.1, and create it again once no node runs DSE; " + everyNode);
-        assertThat(unloadable.report.upgradePath.upgradeSteps)
-        .filteredOn(s -> s.startsWith("Schema: "))
-        .containsExactly("Schema: change on DSE 5.1, before the first node is upgraded, what COMPACT_STORAGE, " +
-                         "SASI_INDEX, UNLOADABLE_TABLE name");
-
-        // in the mixed phase, a peer already on this software, the step and the remedy say that no view is changed
+        // in the mixed phase, a peer already on this software, the step of the views says that no view is dropped
         node.writeRows("system", "peers", List.of("peer"), List.of(),
                        row(InetAddress.getByName("127.0.51.14")).with("release_version",
                                                                       FBUtilities.getReleaseVersionString()));
-        DsePreflightTest.Run mixedRun = assertBlocked(run(node), "UNLOADABLE_TABLE");
+        DsePreflightTest.Run mixedRun = assertBlocked(run(node), SchemaInspector.MATERIALIZED_VIEW);
         assertThat(mixedRun.report.peers).anyMatch(p -> p.upgraded);
-        assertThat(mixedRun.findings("UNLOADABLE_TABLE"))
-        .filteredOn(f -> f.message.startsWith("materialized views HCD 2.0 cannot load: test_ks.rlac_by_v"))
-        .singleElement()
-        .satisfies(f -> assertThat(f.remedy).isEqualTo(SchemaInspector.NO_VIEW_CHANGE_IN_MIXED_PHASE));
         assertThat(mixedRun.report.upgradePath.upgradeSteps)
-        .contains("Materialized views: the upgrade has started (UPGRADED_PEERS): no view is dropped or created in " +
-                  "the mixed phase, whose DSE schema changes the upgraded nodes do not take: upgrade no further node " +
-                  "and report to the upgrade owner (see RESTRICTED_VIEW, VIEW_TABLE_ROW, UNLOADABLE_TABLE); " +
-                  everyNode);
-        assertThat(mixedRun.report.upgradePath.upgradeSteps)
-        .filteredOn(s -> s.startsWith("Schema: "))
-        .containsExactly("Schema: " + SchemaInspector.NO_SCHEMA_CHANGE_IN_MIXED_PHASE + " (see COMPACT_STORAGE, " +
-                         "SASI_INDEX); for the views UNLOADABLE_TABLE names, see Materialized views");
-    }
-
-    /**
-     * In the mixed phase a view HCD 2.0 cannot load, the only blocking finding of the schema, is left to the step of
-     * the views, which changes no view then; a table or a dropped column HCD 2.0 cannot load besides it brings
-     * UNLOADABLE_TABLE back to the step of the schema, which still points to the views; a table of system_schema that
-     * cannot be read is named after the pointer.
-     */
-    @Test
-    public void inTheMixedPhaseAViewThatCannotBeLoadedIsLeftToTheStepOfTheViews() throws IOException
-    {
-        Dse51NodeFixture node = viewThatCannotBeLoadedInTheMixedPhase();
-        DsePreflightTest.Run run = assertBlocked(run(node), "UNLOADABLE_TABLE");
-        assertThat(run.report.peers).anyMatch(p -> p.upgraded);
-        assertThat(run.findings("UNLOADABLE_TABLE"))
-        .singleElement()
-        .satisfies(f -> assertThat(f.remedy).isEqualTo(SchemaInspector.NO_VIEW_CHANGE_IN_MIXED_PHASE));
-        assertThat(run.report.upgradePath.upgradeSteps)
-        .filteredOn(s -> s.startsWith("Schema: ") || s.startsWith("Materialized views: "))
-        .containsExactly("Schema: for the views UNLOADABLE_TABLE names, see Materialized views",
-                         "Materialized views: " + SchemaInspector.NO_VIEW_CHANGE_IN_MIXED_PHASE +
-                         " (see UNLOADABLE_TABLE); a RESTRICT ROWS on a view is in the schema of the node that ran " +
-                         "it only until that node restarts; after it, the other nodes take it from that node's " +
-                         "schema: aggregate the reports of every node");
-
-        // a table HCD 2.0 cannot load besides the view: the step of the schema names UNLOADABLE_TABLE again
-        node.writeRows(SchemaInspector.SCHEMA, "columns", KEYSPACES_KEY, List.of("table_name", "column_name"),
-                       row("test_ks", "t", "bad").with("clustering_order", "none")
-                                                 .with("column_name_bytes", ByteBufferUtil.bytes("bad"))
-                                                 .with("kind", "regular")
-                                                 .with("position", -1)
-                                                 .with("type", "'org.apache.cassandra.db.marshal.NoSuchType'"));
-        DsePreflightTest.Run withTable = assertBlocked(run(node), "UNLOADABLE_TABLE");
-        assertThat(withTable.findings("UNLOADABLE_TABLE"))
-        .filteredOn(f -> f.message.startsWith("tables HCD 2.0 cannot load: "))
-        .singleElement()
-        .satisfies(f -> assertThat(f.remedy).isEqualTo(SchemaInspector.NO_SCHEMA_CHANGE_IN_MIXED_PHASE));
-        assertThat(withTable.report.upgradePath.upgradeSteps)
-        .filteredOn(s -> s.startsWith("Schema: ") || s.startsWith("Materialized views: "))
-        .containsExactly("Schema: " + SchemaInspector.NO_SCHEMA_CHANGE_IN_MIXED_PHASE + " (see UNLOADABLE_TABLE); " +
-                         "for the views UNLOADABLE_TABLE names, see Materialized views",
-                         "Materialized views: " + SchemaInspector.NO_VIEW_CHANGE_IN_MIXED_PHASE +
-                         " (see UNLOADABLE_TABLE); a RESTRICT ROWS on a view is in the schema of the node that ran " +
-                         "it only until that node restarts; after it, the other nodes take it from that node's " +
-                         "schema: aggregate the reports of every node");
-
-        // a dropped column of a type HCD 2.0 cannot load besides the view: UNLOADABLE_TABLE stays too
-        Dse51NodeFixture dropped = viewThatCannotBeLoadedInTheMixedPhase();
-        dropped.writeRows(SchemaInspector.SCHEMA, "dropped_columns", KEYSPACES_KEY,
-                          List.of("table_name", "column_name"),
-                          row("test_ks", "t", "old").with("dropped_time", new Date(1))
-                                                    .with("type", "'org.apache.cassandra.db.marshal.NoSuchType'"));
-        DsePreflightTest.Run withDropped = assertBlocked(run(dropped), "UNLOADABLE_TABLE");
-        assertThat(withDropped.findings("UNLOADABLE_TABLE"))
-        .filteredOn(f -> f.message.startsWith("dropped columns of a type HCD 2.0 cannot load"))
-        .singleElement()
-        .satisfies(f -> assertThat(f.remedy).isEqualTo(SchemaInspector.NO_SCHEMA_CHANGE_IN_MIXED_PHASE));
-        assertThat(withDropped.report.upgradePath.upgradeSteps)
-        .filteredOn(s -> s.startsWith("Schema: "))
-        .containsExactly("Schema: " + SchemaInspector.NO_SCHEMA_CHANGE_IN_MIXED_PHASE + " (see UNLOADABLE_TABLE); " +
-                         "for the views UNLOADABLE_TABLE names, see Materialized views");
-
-        // the view alone, with a table of system_schema that cannot be read: the step says both
-        Dse51NodeFixture notRead = viewThatCannotBeLoadedInTheMixedPhase();
-        Path functions = notRead.data.resolve("system_schema").resolve("functions-96489b7980be3e14a70166a0b9159450");
-        try (Stream<Path> files = Files.list(functions))
-        {
-            for (Path file : (Iterable<Path>) files::iterator)
-                if (file.getFileName().toString().endsWith("-Data.db"))
-                    Files.write(file, new byte[]{ 1, 2, 3 });
-        }
-        assertThat(assertBlocked(run(notRead), "UNLOADABLE_TABLE").report.upgradePath.upgradeSteps)
-        .filteredOn(s -> s.startsWith("Schema: "))
-        .singleElement()
-        .asString()
-        .startsWith("Schema: for the views UNLOADABLE_TABLE names, see Materialized views; not checked completely " +
-                    "(not read: system_schema.functions");
-    }
-
-    /** {@link #thriftOff}'s node with a column of its view of a type this software does not have, a peer upgraded. */
-    private Dse51NodeFixture viewThatCannotBeLoadedInTheMixedPhase() throws IOException
-    {
-        Dse51NodeFixture node = thriftOff();
-        node.writeRows(SchemaInspector.SCHEMA, "columns", KEYSPACES_KEY, List.of("table_name", "column_name"),
-                       row("test_ks", "rlac_by_v", "bad").with("clustering_order", "none")
-                                                         .with("column_name_bytes", ByteBufferUtil.bytes("bad"))
-                                                         .with("kind", "regular")
-                                                         .with("position", -1)
-                                                         .with("type", "'org.apache.cassandra.db.marshal.NoSuchType'"));
-        node.writeRows("system", "peers", List.of("peer"), List.of(),
-                       row(InetAddress.getByName("127.0.51.14")).with("release_version",
-                                                                      FBUtilities.getReleaseVersionString()));
-        return node;
+        .contains("Materialized views: " + SchemaInspector.NO_VIEW_CHANGE_IN_MIXED_PHASE + " (see VIEW_TABLE_ROW, " +
+                  "MATERIALIZED_VIEW)");
     }
 
     /**
@@ -685,7 +535,7 @@ public class Dse51PreflightTest
         .isEqualTo("DSE row-level access control grants in system_auth.role_permissions: role 'reader' on " +
                    "rows/EU/data/test_ks/rlac: [SELECT], role 'reader' on rows/EU/data/test_ks/rlac_by_v: [SELECT]; " +
                    "HCD 2.0 does not enforce them, and a node in DSE_5_1 mode refuses to start while one exists, " +
-                   "whether or not a table or view is still restricted to rows");
+                   "whether or not a table is still restricted to rows");
         assertThat(grants.remedy)
         .isEqualTo("on DSE 5.1, before the first node is upgraded: REVOKE each of them (REVOKE SELECT ON '<value>' " +
                    "ROWS IN <keyspace>.<table> FROM <role>, and the same for MODIFY): UNRESTRICT ROWS does not " +
@@ -710,8 +560,8 @@ public class Dse51PreflightTest
     }
 
     /**
-     * The remedies of the table and the view restricted to rows on node 1's schema as captured, as DSE 5.1 enforces
-     * row-level access control on the node, does not, or as it is not known.
+     * The remedy of the table restricted to rows on node 1's schema as captured, as DSE 5.1 enforces row-level access
+     * control on the node, does not, or as it is not known.
      */
     @Test
     public void theRemediesOfTheRestrictionsFollowWhetherDseEnforcesThem() throws IOException
@@ -725,32 +575,25 @@ public class Dse51PreflightTest
             List<Finding> findings = new ArrayList<>();
             SchemaInspector.forDse51(List.of(new File(node.data)), null, Murmur3Partitioner.instance, enforced,
                                      Map.of(), 0, false, false, false, findings).inspect();
-            for (String code : List.of("ROW_LEVEL_ACCESS", "RESTRICTED_VIEW"))
-            {
-                Finding finding = findings.stream().filter(f -> f.code.equals(code)).findFirst()
-                                          .orElseThrow(() -> new AssertionError(code + " with " + enforced));
-                // the view has the row a failed UNRESTRICT ROWS leaves beside it, repaired first
-                String first = code.equals("RESTRICTED_VIEW")
-                               ? "for test_ks.rlac_by_v, repair the row VIEW_TABLE_ROW names beside it first (a DROP " +
-                                 "MATERIALIZED VIEW on that node fails and leaves the row without columns); "
-                               : "";
-                if (enforced == null || enforced)
-                    assertThat(finding.remedy).as("%s with %s", code, enforced)
-                                              .startsWith("on DSE 5.1, before the first node is upgraded: " + first +
-                                                          "give the users who read these ")
-                                              .contains(notes.get(enforced));
-                else
-                    assertThat(finding.remedy).as("%s with %s", code, enforced)
-                                              .startsWith("on DSE 5.1, before the first node is upgraded: " + first +
-                                                          (code.equals("ROW_LEVEL_ACCESS")
-                                                           ? "UNRESTRICT ROWS ON"
-                                                           : "REVOKE the rows/ grants"));
-            }
+            Finding finding = findings.stream()
+                                      .filter(f -> f.code.equals("ROW_LEVEL_ACCESS") &&
+                                                   f.message.startsWith("tables restricted to rows"))
+                                      .findFirst()
+                                      .orElseThrow(() -> new AssertionError("ROW_LEVEL_ACCESS with " + enforced));
+            if (enforced == null || enforced)
+                assertThat(finding.remedy).as("with %s", enforced)
+                                          .startsWith("on DSE 5.1, before the first node is upgraded: give the users " +
+                                                      "who read these ")
+                                          .contains(notes.get(enforced));
+            else
+                assertThat(finding.remedy).as("with %s", enforced)
+                                          .startsWith("on DSE 5.1, before the first node is upgraded: UNRESTRICT " +
+                                                      "ROWS ON");
         }
 
         // through the tool: allow_row_level_security false in dse.yaml, so DSE does not enforce it
         node.replace(NodeLayout.DSE_YAML, "    allow_row_level_security: true", "    allow_row_level_security: false");
-        DsePreflightTest.Run run = assertBlocked(run(node), "RESTRICTED_VIEW");
+        DsePreflightTest.Run run = assertBlocked(run(node), "ROW_LEVEL_ACCESS");
         assertThat(run.report.dse51.rowLevelAccessControlEnforced).isFalse();
         assertThat(blocking(run, "ROW_LEVEL_ACCESS").remedy)
         .startsWith("on DSE 5.1, before the first node is upgraded: UNRESTRICT ROWS ON <keyspace>.<table> for each");
@@ -805,8 +648,8 @@ public class Dse51PreflightTest
     }
 
     /**
-     * A table and a view restricted to rows whose names need quotes in CQL, written here (the fixtures' names are all
-     * lower case): both are named as the start refusal names them, quoted.
+     * A table restricted to rows and a view whose names need quotes in CQL, written here (the fixtures' names are all
+     * lower case): both are named as the start refusals name them, quoted.
      */
     @Test
     public void namesThatNeedQuotesAreQuoted() throws IOException
@@ -818,10 +661,10 @@ public class Dse51PreflightTest
                        row("test_ks", "MixedT").with("extensions", restricted));
         node.writeRows(SchemaInspector.SCHEMA, "views", KEYSPACES_KEY, List.of("view_name"),
                        row("test_ks", "RlacV").with("extensions", restricted).with("base_table_name", "rlac"));
-        DsePreflightTest.Run run = assertBlocked(run(node), "RESTRICTED_VIEW");
+        DsePreflightTest.Run run = assertBlocked(run(node), SchemaInspector.MATERIALIZED_VIEW);
         assertThat(blocking(run, "ROW_LEVEL_ACCESS").message).contains(": test_ks.\"MixedT\" (tenant column region);");
-        assertThat(run.messages("RESTRICTED_VIEW")).contains(": test_ks.\"RlacV\" (tenant column region);");
-        assertThat(run.report.dse51.restrictedViews).containsExactly("test_ks.\"RlacV\" (tenant column region)");
+        assertThat(run.messages(SchemaInspector.MATERIALIZED_VIEW))
+        .contains(": test_ks.\"RlacV\" (base table test_ks.rlac);");
     }
 
     /** The blocking finding of {@code code} of a run, of which there must be one. */
@@ -1086,11 +929,10 @@ public class Dse51PreflightTest
      * In the mixed phase no schema change is made, as for the views: the remedies of every schema finding of a DSE 5.1
      * node the Schema step names (here the capture's COMPACT_STORAGE and SASI_INDEX, and a keyspace, a user type, a
      * table and an index of a class, a table with a column type, a legacy authentication table, a JavaScript and a
-     * Python function, an encrypted table and an encrypted view, written here) and the Schema step say so, where
-     * before the mixed phase they ask for the change on DSE, each with its text as before; so do the remedy of the
-     * capture's table restricted to rows (its UNRESTRICT ROWS) and the Security step, while the REVOKE of a rows/
-     * grant, written here, stays, but for those of a table or view still restricted (with a table only, a view only,
-     * or both restricted); and the same finding of a DSE 6 node keeps its remedy in the mixed phase.
+     * Python function, an encrypted table, written here) and the Schema step say so, where before the mixed phase they
+     * ask for the change on DSE, each with its text as before; so do the remedy of the capture's table restricted to
+     * rows (its UNRESTRICT ROWS) and the Security step, while the REVOKE of a rows/ grant, written here, stays, but for
+     * those of a table still restricted; and the same finding of a DSE 6 node keeps its remedy in the mixed phase.
      */
     @Test
     public void inTheMixedPhaseNoSchemaChangeIsMade() throws IOException
@@ -1131,8 +973,6 @@ public class Dse51PreflightTest
                                                           .with("type", "text"));
         node.writeRows(SchemaInspector.SCHEMA, "functions", KEYSPACES_KEY, List.of("function_name", "argument_types"),
                        function("plus_one", "javascript"), function("minus_one", "python"));
-        node.writeRows(SchemaInspector.SCHEMA, "views", KEYSPACES_KEY, List.of("view_name"),
-                       row("test_ks", "rlac_by_v").with("compression", Map.of("class", encrypting)));
         // rows/ grants on the capture's table and view restricted to rows
         node.writeRows("system_auth", "role_permissions", List.of("role"), List.of("resource"),
                        row("reader", "rows/EU/data/test_ks/rlac").with("permissions", Set.of("SELECT")),
@@ -1168,10 +1008,7 @@ public class Dse51PreflightTest
                                              "DSE"));
         remedies.put("TDE_TABLE", List.of("decrypt them on DSE (ALTER TABLE ... WITH compression = {'class': " +
                                           "'LZ4Compressor'}, then nodetool upgradesstables -a on every node) before " +
-                                          "the upgrade",
-                                          "decrypt them on DSE (ALTER MATERIALIZED VIEW ... WITH compression = " +
-                                          "{'class': 'LZ4Compressor'}, then nodetool upgradesstables -a on every " +
-                                          "node) before the upgrade"));
+                                          "the upgrade"));
         DsePreflightTest.Run before = assertBlocked(run(node), "UNLOADABLE_KEYSPACE");
         assertThat(before.report.peers).noneMatch(p -> p.upgraded);
         // the table with a column type HCD 2.0 cannot load, beside the capture's table of a user type it lacks; the
@@ -1239,23 +1076,21 @@ public class Dse51PreflightTest
                                                           "on DSE 5.1: " + revoke +
                                                           SchemaInspector.NOT_THE_GRANTS_OF_RESTRICTED));
         assertThat(SchemaInspector.NOT_THE_GRANTS_OF_RESTRICTED)
-        .isEqualTo("; not those of a table or view still restricted to rows, in the schema of this node or of " +
-                   "another (see ROW_LEVEL_ACCESS of the tables, RESTRICTED_VIEW and the aggregate's " +
-                   "RESTRICTED_VIEW), whose roles would lose their rows on the DSE 5.1 nodes");
+        .isEqualTo("; not those of a table still restricted to rows (see ROW_LEVEL_ACCESS of the tables), whose " +
+                   "roles would lose their rows on the DSE 5.1 nodes");
         assertThat(before.report.upgradePath.upgradeSteps)
         .contains("Security: resolve the blocking access control findings above, on DSE 5.1");
-        String tablesAndViews = "for the tables restricted to rows (ROW_LEVEL_ACCESS), " +
-                                SchemaInspector.NO_SCHEMA_CHANGE_IN_MIXED_PHASE + "; for the views restricted to " +
-                                "rows, see Materialized views";
+        String securityStep = "for the tables restricted to rows (ROW_LEVEL_ACCESS), " +
+                                SchemaInspector.NO_SCHEMA_CHANGE_IN_MIXED_PHASE;
         assertThat(mixed.report.upgradePath.upgradeSteps)
         .contains("Security: resolve the other blocking access control findings above, on DSE 5.1; " +
-                  tablesAndViews);
-        // without the grants, the restricted table and view are the only findings of the step
+                  securityStep);
+        // without the grants, the restricted table is the only finding of the step
         node.deleteRows("system_auth", "role_permissions", List.of("role"), List.of("resource"),
                         row("reader", "rows/EU/data/test_ks/rlac"), row("reader", "rows/EU/data/test_ks/rlac_by_v"));
         DsePreflightTest.Run withoutGrants = assertBlocked(run(node), "UNLOADABLE_KEYSPACE");
         assertThat(withoutGrants.findings("ROW_LEVEL_ACCESS")).noneMatch(f -> f.message.startsWith(grants));
-        assertThat(withoutGrants.report.upgradePath.upgradeSteps).contains("Security: " + tablesAndViews);
+        assertThat(withoutGrants.report.upgradePath.upgradeSteps).contains("Security: " + securityStep);
 
         // role_permissions not read: no grant known, the step says what was not read
         Dse51NodeFixture noPermissions = schemaAsCaptured();
@@ -1266,39 +1101,27 @@ public class Dse51PreflightTest
                                 row(InetAddress.getByName("127.0.51.14")).with("release_version",
                                                                                FBUtilities.getReleaseVersionString()));
         assertThat(assertBlocked(run(noPermissions), "UNREADABLE_SCHEMA").report.upgradePath.upgradeSteps)
-        .contains("Security: " + tablesAndViews + "; not checked completely (not read: " +
+        .contains("Security: " + securityStep + "; not checked completely (not read: " +
                   "system_auth.role_permissions)");
 
-        // a restricted table without a restricted view, and a restricted view without a restricted table: the step
-        // names what is found, the clause of the grants is the same
-        for (boolean tableRestricted : new boolean[]{ true, false })
-        {
-            Dse51NodeFixture one = schemaAsCaptured();
-            if (tableRestricted)
-                one.writeRows(SchemaInspector.SCHEMA, "views", KEYSPACES_KEY, List.of("view_name"),
-                              row("test_ks", "rlac_by_v").with("extensions", Map.of()));
-            else
-                one.writeRows(SchemaInspector.SCHEMA, "tables", KEYSPACES_KEY, List.of("table_name"),
-                              row("test_ks", "rlac").with("extensions", Map.of()));
-            one.writeRows("system_auth", "role_permissions", List.of("role"), List.of("resource"),
-                          row("reader", "rows/EU/data/test_ks/rlac").with("permissions", Set.of("SELECT")));
-            one.writeRows("system", "peers", List.of("peer"), List.of(),
-                          row(InetAddress.getByName("127.0.51.14")).with("release_version",
-                                                                         FBUtilities.getReleaseVersionString()));
-            DsePreflightTest.Run run = assertBlocked(run(one), "ROW_LEVEL_ACCESS");
-            String what = tableRestricted ? "table" : "view";
-            assertThat(run.findings("ROW_LEVEL_ACCESS")).as(what)
-                                                        .filteredOn(f -> f.message.startsWith(grants))
-                                                        .singleElement()
-                                                        .satisfies(f -> assertThat(f.remedy).isEqualTo(
-                                                            "on DSE 5.1: " + revoke +
-                                                            SchemaInspector.NOT_THE_GRANTS_OF_RESTRICTED));
-            assertThat(run.report.upgradePath.upgradeSteps).as(what)
-            .contains("Security: resolve the other blocking access control findings above, on DSE 5.1; " +
-                      (tableRestricted ? "for the tables restricted to rows (ROW_LEVEL_ACCESS), " +
-                                         SchemaInspector.NO_SCHEMA_CHANGE_IN_MIXED_PHASE
-                                       : "for the views restricted to rows, see Materialized views"));
-        }
+        // the view no longer restricted: the step names the table, the clause of the grants is the same
+        Dse51NodeFixture one = schemaAsCaptured();
+        one.writeRows(SchemaInspector.SCHEMA, "views", KEYSPACES_KEY, List.of("view_name"),
+                      row("test_ks", "rlac_by_v").with("extensions", Map.of()));
+        one.writeRows("system_auth", "role_permissions", List.of("role"), List.of("resource"),
+                      row("reader", "rows/EU/data/test_ks/rlac").with("permissions", Set.of("SELECT")));
+        one.writeRows("system", "peers", List.of("peer"), List.of(),
+                      row(InetAddress.getByName("127.0.51.14")).with("release_version",
+                                                                     FBUtilities.getReleaseVersionString()));
+        DsePreflightTest.Run run = assertBlocked(run(one), "ROW_LEVEL_ACCESS");
+        assertThat(run.findings("ROW_LEVEL_ACCESS")).filteredOn(f -> f.message.startsWith(grants))
+                                                    .singleElement()
+                                                    .satisfies(f -> assertThat(f.remedy).isEqualTo(
+                                                        "on DSE 5.1: " + revoke +
+                                                        SchemaInspector.NOT_THE_GRANTS_OF_RESTRICTED));
+        assertThat(run.report.upgradePath.upgradeSteps)
+        .contains("Security: resolve the other blocking access control findings above, on DSE 5.1; for the tables " +
+                  "restricted to rows (ROW_LEVEL_ACCESS), " + SchemaInspector.NO_SCHEMA_CHANGE_IN_MIXED_PHASE);
 
         // a DSE 6 node in the mixed phase keeps the remedy: what a DSE 5.1 inspection says then is not a DSE 6 text
         DseNodeFixture dse6 = DseNodeFixture.create(temporaryFolder.newFolder().toPath());
@@ -1431,9 +1254,9 @@ public class Dse51PreflightTest
     /**
      * A column of a type HCD 2.0 loads but does not write for DSE 5.1 (a class outside the types of Cassandra 3.11
      * and DSE's own, as a custom type of DSE 5.1 is), added here to the captured table test_ks.t, blocks before the
-     * first node: an upgraded node would refuse to start on it, by the same rule. Such a column of the base table of a
-     * materialized view, added to the captured view too, is named in both; once the base table cannot be loaded, the
-     * table and its view are UNLOADABLE_TABLE's alone; in the mixed phase no schema change is made.
+     * first node: an upgraded node would refuse to start on it, by the same rule. Such a column of another table is
+     * named too; once that table cannot be loaded, it is UNLOADABLE_TABLE's alone; in the mixed phase no schema change
+     * is made.
      */
     @Test
     public void aColumnOfATypeTheModeDoesNotWriteBlocks() throws IOException
@@ -1455,26 +1278,23 @@ public class Dse51PreflightTest
                    "test_ks.t.custom (" + type + "); an upgraded node refuses to start on them");
         assertThat(run.findings("COLUMN_TYPE").get(0).remedy)
         .isEqualTo("on DSE 5.1, before the first node is upgraded: drop these columns (ALTER TABLE ... DROP, once " +
-                   "the secondary indexes on them and the materialized views that select them are dropped, the " +
-                   "views to be created again without them), or their tables for a column of the primary key, " +
+                   "the secondary indexes on them are dropped), or their tables for a column of the primary key, " +
                    "moving their data to columns of another type first if it is needed");
         assertThat(run.report.upgradePath.upgradeSteps)
         .filteredOn(s -> s.startsWith("Schema: "))
         .containsExactly("Schema: change on DSE 5.1, before the first node is upgraded, what COLUMN_TYPE name");
 
-        // such a column of the base table of a materialized view, which the view selects: both are named
-        for (String table : List.of("rlac", "rlac_by_v"))
-            node.writeRows(SchemaInspector.SCHEMA, "columns", KEYSPACES_KEY, List.of("table_name", "column_name"),
-                           row("test_ks", table, "custom").with("clustering_order", "none")
-                                                          .with("column_name_bytes", ByteBufferUtil.bytes("custom"))
-                                                          .with("kind", "regular")
-                                                          .with("position", -1)
-                                                          .with("type", '\'' + type + '\''));
+        // such a column of another table: both are named
+        node.writeRows(SchemaInspector.SCHEMA, "columns", KEYSPACES_KEY, List.of("table_name", "column_name"),
+                       row("test_ks", "rlac", "custom").with("clustering_order", "none")
+                                                       .with("column_name_bytes", ByteBufferUtil.bytes("custom"))
+                                                       .with("kind", "regular")
+                                                       .with("position", -1)
+                                                       .with("type", '\'' + type + '\''));
         assertThat(assertBlocked(run(node), "COLUMN_TYPE").messages("COLUMN_TYPE"))
-        .contains("): test_ks.rlac.custom (" + type + "), test_ks.rlac_by_v.custom (" + type + "), " +
-                  "test_ks.t.custom (" + type + "); ");
+        .contains("): test_ks.rlac.custom (" + type + "), test_ks.t.custom (" + type + "); ");
 
-        // a base table HCD 2.0 cannot load: the table and its view are UNLOADABLE_TABLE's alone
+        // a table HCD 2.0 cannot load: it is UNLOADABLE_TABLE's alone
         node.writeRows(SchemaInspector.SCHEMA, "columns", KEYSPACES_KEY, List.of("table_name", "column_name"),
                        row("test_ks", "rlac", "bad").with("clustering_order", "none")
                                                     .with("column_name_bytes", ByteBufferUtil.bytes("bad"))
@@ -1484,9 +1304,7 @@ public class Dse51PreflightTest
         DsePreflightTest.Run unloadableBase = assertBlocked(run(node), "COLUMN_TYPE");
         assertThat(unloadableBase.messages("COLUMN_TYPE")).contains("): test_ks.t.custom (" + type + "); ")
                                                           .doesNotContain("test_ks.rlac");
-        assertThat(unloadableBase.messages("UNLOADABLE_TABLE"))
-        .contains("test_ks.rlac: ")
-        .contains("test_ks.rlac_by_v: its base table test_ks.rlac cannot be loaded");
+        assertThat(unloadableBase.messages("UNLOADABLE_TABLE")).contains("test_ks.rlac: ");
 
         // in the mixed phase, a peer already on this software: no schema change
         node.writeRows("system", "peers", List.of("peer"), List.of(),
@@ -1514,12 +1332,10 @@ public class Dse51PreflightTest
         assertThat(run.report.upgradePath.upgradeSteps)
         .contains("DSE core only: not checked completely (not read: " + failed + ')',
                   "Schema: not checked completely (not read: " + failed + ')',
-                  "Materialized views: not checked (see INSPECTION_ERROR); a RESTRICT ROWS on a view is in the " +
-                  "schema of the node that ran it only until that node restarts; after it, the other nodes take it " +
-                  "from that node's schema: aggregate the reports of every node",
+                  "Materialized views: not checked (see INSPECTION_ERROR)",
                   "Security: review the access control warnings above; not checked completely (not read: the " +
                   "schema, system_auth.role_permissions, " + failed + ')');
-        assertThat(run.report.dse51.restrictedViews).isNull();
+        assertThat(run.report.dse51.viewTableRows).isNull();
     }
 
     @Test
@@ -1844,12 +1660,9 @@ public class Dse51PreflightTest
         .contains("DSE core only: not checked completely (not read: system_schema.keyspaces (no sstable of the " +
                   "table))",
                   "Schema: not checked completely (not read: system_schema.keyspaces (no sstable of the table))",
-                  "Materialized views: not checked (the schema could not be read); a RESTRICT ROWS on a view is in " +
-                  "the schema of the node that ran it only until that node restarts; after it, the other nodes take " +
-                  "it from that node's schema: aggregate the reports of every node",
+                  "Materialized views: not checked (the schema could not be read)",
                   "Security: review the access control warnings above; not checked completely (not read: the " +
                   "schema)");
-        assertThat(schema.report.dse51.restrictedViews).isNull();
         assertThat(schema.report.dse51.viewTableRows).isNull();
         // system_auth.role_permissions is still read
         assertThat(schema.report.accessControls.rolePermissionsRows).isEqualTo(3);
@@ -1879,7 +1692,6 @@ public class Dse51PreflightTest
         }
         DsePreflightTest.Run noViews = assertBlocked(run(views), "UNREADABLE_SCHEMA");
         assertThat(noViews.messages("UNREADABLE_SCHEMA")).startsWith("cannot read system_schema.views (");
-        assertThat(noViews.report.dse51.restrictedViews).isNull();
         assertThat(noViews.report.dse51.viewTableRows).isNull();
         assertThat(noViews.report.upgradePath.upgradeSteps)
         .anyMatch(s -> s.startsWith("Materialized views: not checked completely (not read: system_schema.views"));
@@ -1963,16 +1775,13 @@ public class Dse51PreflightTest
         Path captured = temporaryFolder.newFolder("captured").toPath();
         NodeReport asCaptured = assertBlocked(DsePreflightTest.run(captured.resolve("node1.json"),
                                                                    schemaAsCaptured().args()),
-                                              "RESTRICTED_VIEW").report;
+                                              SchemaInspector.MATERIALIZED_VIEW).report;
         peerReports(captured, asCaptured);
         ClusterAggregate.AggregateReport blocked = ClusterAggregate.aggregate(captured);
         assertThat(blocked.result).isEqualTo(NodeReport.BLOCKED);
-        assertThat(blocked.findings).filteredOn(f -> f.code.equals("RESTRICTED_VIEW"))
+        assertThat(blocked.findings).filteredOn(f -> f.code.equals("NODE_BLOCKED"))
                                     .singleElement()
-                                    .satisfies(f -> assertThat(f.message).startsWith(
-                                        "materialized views restricted to rows, with the nodes whose schema holds " +
-                                        "the restriction: test_ks.rlac_by_v (tenant column region) on " +
-                                        "[127.0.51.11]; "));
+                                    .satisfies(f -> assertThat(f.message).contains(SchemaInspector.MATERIALIZED_VIEW));
         assertThat(blocked.findings).filteredOn(f -> f.code.equals("VIEW_TABLE_ROW"))
                                     .singleElement()
                                     .satisfies(f -> assertThat(f.message).contains(
@@ -1985,8 +1794,8 @@ public class Dse51PreflightTest
     /**
      * Writes the reports of nodes 2 and 3 into {@code directory}, each a copy of node 1's {@code report} with the
      * identity node 1's system.peers records for it (address, host id, data center, rack, release, schema version),
-     * node 1 and the other node as its peers, and without what only node 1's schema holds: the view restricted to rows
-     * and the row a failed UNRESTRICT ROWS on it left.
+     * node 1 and the other node as its peers, and without what only node 1's schema holds: the row a failed
+     * UNRESTRICT ROWS on a view left.
      */
     private static void peerReports(Path directory, NodeReport report) throws IOException
     {
@@ -2014,8 +1823,7 @@ public class Dse51PreflightTest
             copy.node.schemaVersion = peer.schemaVersion;
             copy.peers = new ArrayList<>(List.of(self));
             report.peers.stream().filter(p -> p != peer).forEach(copy.peers::add);
-            copy.findings.removeIf(f -> f.code.equals("RESTRICTED_VIEW") || f.code.equals("VIEW_TABLE_ROW"));
-            copy.dse51.restrictedViews = List.of();
+            copy.findings.removeIf(f -> f.code.equals("VIEW_TABLE_ROW"));
             copy.dse51.viewTableRows = List.of();
             copy.result = copy.blocked() ? NodeReport.BLOCKED : NodeReport.READY;
             Files.write(directory.resolve("node" + i++ + ".json"),

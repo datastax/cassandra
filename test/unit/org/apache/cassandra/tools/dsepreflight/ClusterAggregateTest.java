@@ -1352,53 +1352,34 @@ public class ClusterAggregateTest
     }
 
     /**
-     * A view restricted to rows and the row a failed UNRESTRICT ROWS left are each in the schema of the nodes that ran
-     * the statements only: the aggregate names those nodes, the others' reports holding neither.
+     * The row a failed UNRESTRICT ROWS left is in the schema of the node that ran the statement only: the aggregate
+     * names that node, the others' reports not holding it.
      */
     @Test
-    public void aViewRestrictedOnOneNodeIsNamedForThatNode() throws IOException
+    public void aRowBesideAViewOnOneNodeIsNamedForThatNode() throws IOException
     {
         Path reports = dse51Cluster(3);
-        String view = "ks.v (tenant column region)";
         String row = "the table row ks.v (id 00000000-0000-0000-0000-00000000000a) beside the materialized view ks.v " +
                      "(id 00000000-0000-0000-0000-00000000000a)";
         rewrite(reports.resolve("node1.json"), report -> {
-            report.dse51.restrictedViews = List.of(view);
             report.dse51.viewTableRows = List.of(row);
-            report.findings.add(Finding.blocking("RESTRICTED_VIEW", "a view restricted to rows", "drop it"));
             report.findings.add(Finding.blocking("VIEW_TABLE_ROW", "a row of system_schema.tables", "report"));
-            report.result = NodeReport.BLOCKED;
-        });
-        rewrite(reports.resolve("node3.json"), report -> {
-            report.dse51.restrictedViews = List.of(view);
-            report.findings.add(Finding.blocking("RESTRICTED_VIEW", "a view restricted to rows", "drop it"));
             report.result = NodeReport.BLOCKED;
         });
         Aggregate aggregate = aggregate(reports);
         assertThat(aggregate.exitCode).isEqualTo(DsePreflight.EXIT_BLOCKED);
-        assertThat(aggregate.codes("BLOCKING")).containsExactlyInAnyOrder("NODE_BLOCKED", "RESTRICTED_VIEW",
-                                                                          "VIEW_TABLE_ROW");
-        assertThat(aggregate.messages("RESTRICTED_VIEW"))
-        .isEqualTo("materialized views restricted to rows, with the nodes whose schema holds the restriction: " + view +
-                   " on [10.0.0.1, 10.0.0.3]; DSE 5.1 keeps a RESTRICT ROWS on a view in the schema of the node that " +
-                   "ran it only until that node restarts; after it, the other nodes take it from that node's schema, " +
-                   "and a node in DSE_5_1 mode refuses to start while its schema holds one");
-        assertThat(remedy(aggregate, "RESTRICTED_VIEW"))
-        .isEqualTo("on DSE 5.1, before the first node is upgraded: repair first the row VIEW_TABLE_ROW names " +
-                   "beside a view, on its node (a DROP MATERIALIZED VIEW on that node fails and leaves the row " +
-                   "without columns); give the users who read these views through rows/ grants the access they need " +
-                   "without row-level access control where DSE enforces it (the ROW_LEVEL_ACCESS finding of a " +
-                   "node's settings says so), then REVOKE the rows/ grants on each view, drop it (DROP MATERIALIZED " +
-                   "VIEW, which also removes the view's rows/ grants) and create it again without the restriction; " +
-                   SchemaInspector.NEVER_UNRESTRICT_VIEW);
+        assertThat(aggregate.codes("BLOCKING")).containsExactlyInAnyOrder("NODE_BLOCKED", "VIEW_TABLE_ROW");
         assertThat(aggregate.messages("VIEW_TABLE_ROW")).contains(row + " on [10.0.0.1]; DSE 5.1.51 leaves such a row");
         assertThat(remedy(aggregate, "VIEW_TABLE_ROW"))
         .isEqualTo("on DSE 5.1, before the first node is upgraded, repair each row on its node while DSE still runs " +
                    "there, before it is stopped: " + SchemaKeyspace.DSE51_TABLE_ROW_REPAIR + "; then run the tool " +
                    "again on that node (a node already down takes the procedures the upgrade documentation gives " +
                    "for it); " + SchemaInspector.NEVER_UNRESTRICT_VIEW);
+        assertThat(SchemaKeyspace.DSE51_TABLE_ROW_REPAIR)
+        .endsWith("then drop the view (DROP MATERIALIZED VIEW, which also removes its rows/ grants), unless one " +
+                  "already ran");
 
-        // in the mixed phase, a peer already on HCD 2.0 in a report: no view is dropped or created
+        // in the mixed phase, a peer already on HCD 2.0 in a report: no view is dropped
         rewrite(reports.resolve("node2.json"), report -> {
             NodeReport.Peer upgraded = new NodeReport.Peer();
             upgraded.address = "10.0.0.9";
@@ -1407,10 +1388,6 @@ public class ClusterAggregateTest
             report.peers.add(upgraded);
         });
         Aggregate mixed = aggregate(reports);
-        assertThat(remedy(mixed, "RESTRICTED_VIEW"))
-        .isEqualTo(SchemaInspector.MIXED_PHASE_NO_VIEW_CHANGE_PREFIX + "keep the rows/ grants on these views (no " +
-                   "REVOKE: their roles would lose their rows on the DSE 5.1 nodes); " +
-                   SchemaInspector.NEVER_UNRESTRICT_VIEW);
         assertThat(remedy(mixed, "VIEW_TABLE_ROW"))
         .isEqualTo(SchemaInspector.MIXED_PHASE_NO_VIEW_CHANGE_PREFIX + SchemaInspector.NEVER_UNRESTRICT_VIEW);
     }
@@ -1533,8 +1510,8 @@ public class ClusterAggregateTest
     }
 
     /**
-     * A ready report of a DSE 5.1 node without the views its schema restricts or the rows it holds (one of another
-     * build, or edited) cannot be read: the cluster-wide check of views would take it for none. A blocked report
+     * A ready report of a DSE 5.1 node without the leftover rows of views its schema holds (one of another build, or
+     * edited) cannot be read: the cluster-wide check of those rows would take it for none. A blocked report
      * without a release (its system.local unread) is named by NODE_BLOCKED, not by DSE_RELEASE.
      */
     @Test
@@ -1544,12 +1521,11 @@ public class ClusterAggregateTest
         editJson(reports.resolve("node2.json"), json -> {
             @SuppressWarnings("unchecked")
             Map<String, Object> dse51 = (Map<String, Object>) json.get("dse51");
-            dse51.remove("restricted_views");
+            dse51.remove("view_table_rows");
         });
         rewrite(reports.resolve("node3.json"), report -> {
             report.node.releaseVersion = null;
             report.node.dseVersion = null;
-            report.dse51.restrictedViews = null;
             report.dse51.viewTableRows = null;
             report.result = NodeReport.BLOCKED;
             report.findings.add(Finding.blocking("NOT_A_DSE_NODE", "system.local cannot be read", "point the tool"));
@@ -1566,18 +1542,17 @@ public class ClusterAggregateTest
         assertThat(aggregate.codes("BLOCKING")).containsExactlyInAnyOrder("UNREADABLE_REPORT", "NODE_BLOCKED",
                                                                           "MISSING_REPORT", "DSE_RELEASE");
         assertThat(aggregate.messages("UNREADABLE_REPORT"))
-        .contains("node2.json (ready, but its dse51 section lacks restricted_views or view_table_rows)");
+        .contains("node2.json (ready, but its dse51 section lacks view_table_rows)");
         assertThat(aggregate.messages("DSE_RELEASE")).endsWith(": 10.0.0.1 (DSE 5.1.50)");
         assertThat(aggregate.messages("VIEWS_NOT_KNOWN"))
-        .isEqualTo("DSE 5.1 nodes whose views restricted to rows and leftover rows are not known (their reports are " +
-                   "blocked without them: the schema or system_schema.views could not be read, or the inspection " +
-                   "of the schema failed): 10.0.0.3; RESTRICTED_VIEW and VIEW_TABLE_ROW name only the other nodes " +
-                   "until they are inspected again");
+        .isEqualTo("DSE 5.1 nodes whose leftover rows of views are not known (their reports are blocked without " +
+                   "them: the schema or system_schema.views could not be read, or the inspection of the schema " +
+                   "failed): 10.0.0.3; VIEW_TABLE_ROW names only the other nodes until they are inspected again");
     }
 
     /**
      * An incomplete report of a DSE 5.1 node, its live state not read, leaves the cluster not ready, as a DSE 6 one
-     * does, and must give its views as a ready one does.
+     * does, and must give the leftover rows of its views as a ready one does.
      */
     @Test
     public void incompleteReportsOfDse51NodesAreNotReady() throws IOException
@@ -1598,9 +1573,9 @@ public class ClusterAggregateTest
         assertThat(incomplete.messages("NODE_INCOMPLETE"))
         .isEqualTo("nodes whose live state was not checked completely (LIVE_UNAVAILABLE in their reports): " +
                    address(1));
-        rewrite(reports.resolve("node1.json"), report -> report.dse51.restrictedViews = null);
+        rewrite(reports.resolve("node1.json"), report -> report.dse51.viewTableRows = null);
         assertThat(aggregate(reports).messages("UNREADABLE_REPORT"))
-        .contains("node1.json (incomplete, but its dse51 section lacks restricted_views or view_table_rows)");
+        .contains("node1.json (incomplete, but its dse51 section lacks view_table_rows)");
     }
 
     /** In the mixed phase the remedy of a stale entry of system.peers is no topology change. */
@@ -1666,7 +1641,6 @@ public class ClusterAggregateTest
             rewrite(reports.resolve("node" + i + ".json"), report -> {
                 report.dse51 = new NodeReport.Dse51();
                 report.dse51.source = Dse51NodeInspector.SOURCE;
-                report.dse51.restrictedViews = List.of();
                 report.dse51.viewTableRows = List.of();
                 report.node.releaseVersion = Dse51NodeInspector.RELEASE_VERSION;
                 report.node.dseVersion = Dse51NodeInspector.DSE_VERSION;

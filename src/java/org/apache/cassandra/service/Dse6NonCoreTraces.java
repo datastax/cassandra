@@ -701,7 +701,7 @@ public final class Dse6NonCoreTraces
     }
 
     /**
-     * Whether {@code compactionClass}, the compaction class of a table or a view of DSE 5.1, is one the start check
+     * Whether {@code compactionClass}, the compaction class of a table of DSE 5.1, is one the start check
      * of {@code DSE_5_1} refuses as a trace ({@link #addCompactionTrace}), by its short or its long name: the preflight
      * tool reports it among the traces, not as a class it cannot load.
      */

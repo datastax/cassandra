@@ -121,7 +121,8 @@ public class DsePreflightToolTest extends OfflineToolUtils
         assertThat(report.findings).filteredOn(f -> f.severity == Finding.Severity.BLOCKING)
                                    .extracting(f -> f.code)
                                    .containsExactlyInAnyOrder("THRIFT", "COMPACT_STORAGE", "SASI_INDEX",
-                                                              "ROW_LEVEL_ACCESS", "RESTRICTED_VIEW", "VIEW_TABLE_ROW");
+                                                              "ROW_LEVEL_ACCESS", "MATERIALIZED_VIEW",
+                                                              "VIEW_TABLE_ROW");
         assertThat(report.node.hostId).isEqualTo("c8896567-fb1e-4ce9-bb92-c8a31586e679");
 
         assertSchemaNotLoaded();

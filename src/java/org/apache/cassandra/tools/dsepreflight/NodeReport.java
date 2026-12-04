@@ -222,14 +222,6 @@ public final class NodeReport
         @JsonProperty("tls")
         public Map<String, String> tls = new LinkedHashMap<>();
         /**
-         * the materialized views restricted to rows in this node's schema, as {@code ks.view (tenant column c)}: DSE
-         * 5.1 keeps a {@code RESTRICT ROWS} on a view on the node that ran it only until that node restarts, so the
-         * aggregate names the nodes;
-         * null when the schema or its views could not be read, or its inspection failed
-         */
-        @JsonProperty("restricted_views")
-        public List<String> restrictedViews;
-        /**
          * the rows of {@code system_schema.tables} named after a materialized view, or with its id, in this node's
          * schema, which a failed {@code UNRESTRICT ROWS} on the view left on the node that ran it; null when the schema
          * or its views could not be read, or its inspection failed

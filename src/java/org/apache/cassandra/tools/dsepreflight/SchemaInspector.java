@@ -83,11 +83,10 @@ import static org.apache.cassandra.tools.dsepreflight.NodeInspector.rootCause;
  * {@link Dse6AccessControlCheck}), which refuse the same things on the first start of an upgraded node.
  * <p>
  * The schema of a DSE 5.1 node ({@link #forDse51}) is read from its big sstables and checked by the same parsers, with
- * what DSE 5.1 has and lacks: no hidden columns, graph engine or graph tables, so that a view needs no hidden column;
- * the replication checked as DSE 6's, against the nodes of {@code system.local} and {@code system.peers}; the traces
- * of the features HCD 2.0 does not support left to the node inspection, which gathers them with the rules of the start
- * check of {@code DSE_5_1}; and the checks of DSE 5.1 alone, blocking: SASI indexes, the materialized views restricted
- * to rows, and the rows a failed {@code UNRESTRICT ROWS} on a view leaves.
+ * what DSE 5.1 has and lacks: no graph engine or graph tables; the replication checked as DSE 6's, against the nodes
+ * of {@code system.local} and {@code system.peers}; the traces of the features HCD 2.0 does not support left to the
+ * node inspection, which gathers them with the rules of the start check of {@code DSE_5_1}; and the checks of DSE 5.1
+ * alone, blocking: SASI indexes and the rows a failed {@code UNRESTRICT ROWS} on a view leaves.
  */
 final class SchemaInspector
 {
@@ -188,9 +187,9 @@ final class SchemaInspector
                                                                 "upgraded nodes do not take: upgrade no further " +
                                                                 "node and report to the upgrade owner";
     /**
-     * What a DSE 5.1 inspection says in the mixed phase where its remedies drop and create a view, a schema change the
-     * upgraded nodes do not take from DSE: the remedies of {@code RESTRICTED_VIEW}, {@code VIEW_TABLE_ROW} and the
-     * {@code UNLOADABLE_TABLE} of views, and the {@code Materialized views} step.
+     * What a DSE 5.1 inspection says in the mixed phase where its remedies drop a view, a schema change the upgraded
+     * nodes do not take from DSE: the remedies of {@code MATERIALIZED_VIEW} and {@code VIEW_TABLE_ROW}, and the
+     * {@code Materialized views} step.
      */
     static final String NO_VIEW_CHANGE_IN_MIXED_PHASE =
         MIXED_PHASE_STARTED + "no view is dropped or created" + MIXED_PHASE_CHANGES_NOT_TAKEN;
@@ -204,52 +203,36 @@ final class SchemaInspector
      */
     static final String NO_SCHEMA_CHANGE_IN_MIXED_PHASE =
         MIXED_PHASE_STARTED + "no schema change is made" + MIXED_PHASE_CHANGES_NOT_TAKEN;
-    /** The remedy of {@code RESTRICTED_VIEW} and {@code VIEW_TABLE_ROW} in the mixed phase, before their end. */
+    /** The remedy of {@code VIEW_TABLE_ROW} in the mixed phase, before its end. */
     static final String MIXED_PHASE_NO_VIEW_CHANGE_PREFIX = NO_VIEW_CHANGE_IN_MIXED_PHASE + "; ";
     /**
-     * What the remedies of a view restricted to rows say in the mixed phase, after
-     * {@link #MIXED_PHASE_NO_VIEW_CHANGE_PREFIX}: the view is neither dropped nor created then, so the grants on it
-     * stay.
+     * The end of the remedy of the rows/ grants of a DSE 5.1 node in the mixed phase: no table still restricted to rows
+     * loses its grants.
      */
-    static final String KEEP_VIEW_GRANTS_IN_MIXED_PHASE = "keep the rows/ grants on these views (no REVOKE: their " +
-                                                          "roles would lose their rows on the DSE 5.1 nodes); ";
-    /**
-     * The end of the remedy of the rows/ grants of a DSE 5.1 node in the mixed phase: no table or view still restricted
-     * to rows loses its grants. Said whatever this node's schema holds: a view's {@code RESTRICT ROWS} can be in the
-     * schema of another node only, and a schema not read tells nothing.
-     */
-    static final String NOT_THE_GRANTS_OF_RESTRICTED = "; not those of a table or view still restricted to rows, in " +
-                                                       "the schema of this node or of another (see ROW_LEVEL_ACCESS " +
-                                                       "of the tables, RESTRICTED_VIEW and the aggregate's " +
-                                                       "RESTRICTED_VIEW), whose roles would lose their rows on the " +
-                                                       "DSE 5.1 nodes";
-    /** What the remedies of a view restricted to rows say of the drop of the view. */
-    static final String DROP_REMOVES_VIEW_GRANTS = "DROP MATERIALIZED VIEW, which also removes the view's rows/ grants";
-    /** What the remedies of a view restricted to rows say of a view beside which {@code VIEW_TABLE_ROW} names a row. */
-    static final String DROP_FAILS_BESIDE_THE_ROW = "a DROP MATERIALIZED VIEW on that node fails and leaves the row " +
-                                                    "without columns";
-    /** How a view's {@code RESTRICT ROWS} spreads, as a local trial on DSE 5.1.51 nodes found. */
-    static final String RESTRICTION_SPREADS_AT_RESTART = "only until that node restarts; after it, the other nodes " +
-                                                         "take it from that node's schema";
+    static final String NOT_THE_GRANTS_OF_RESTRICTED = "; not those of a table still restricted to rows (see " +
+                                                       "ROW_LEVEL_ACCESS of the tables), whose roles would lose " +
+                                                       "their rows on the DSE 5.1 nodes";
+    /** What the remedy of a view says of a view beside which {@code VIEW_TABLE_ROW} names a row. */
+    static final String DROP_FAILS_BESIDE_THE_ROW = "a DROP MATERIALIZED VIEW on that node fails and leaves the " +
+                                                    "row without columns";
     /** What the remedies of a DSE 5.1 node say of {@code UNRESTRICT ROWS} on a view. */
     static final String NEVER_UNRESTRICT_VIEW = "never UNRESTRICT ROWS on a view: on DSE 5.1.51 it fails and leaves " +
                                                 "on the node that ran it a row of system_schema.tables after which " +
                                                 "DSE does not start that node";
 
     /**
-     * Whether the schema is DSE 5.1's ({@link #forDse51}): read from big sstables; no {@code hidden_columns},
-     * {@code graph_engine}, {@code vertices} or {@code edges}, so that no view has a hidden column; the traces of the
-     * features HCD 2.0 does not support left to the node inspection ({@code Dse6NonCoreTraces.Dse51Markers}), which
-     * takes the rows read here ({@link #rowsOf}); the replication checked against the nodes of {@code system.local}
-     * and {@code system.peers}, with no NodeSync in its remedies; and the checks of DSE 5.1 alone: SASI indexes, the
-     * materialized views restricted to rows, and the rows of {@code system_schema.tables} a failed
+     * Whether the schema is DSE 5.1's ({@link #forDse51}): read from big sstables; no {@code graph_engine},
+     * {@code vertices} or {@code edges}; the traces of the features HCD 2.0 does not support left to the node
+     * inspection ({@code Dse6NonCoreTraces.Dse51Markers}), which takes the rows read here ({@link #rowsOf}); the
+     * replication checked against the nodes of {@code system.local} and {@code system.peers}, with no NodeSync in its
+     * remedies; and the checks of DSE 5.1 alone: SASI indexes and the rows of {@code system_schema.tables} a failed
      * {@code UNRESTRICT ROWS} on a view leaves.
      */
     private final boolean dse51;
     /**
      * With {@link #dse51}: whether DSE 5.1 enforces row-level access control on this node, as the node inspection read
-     * it from {@code cassandra.yaml} and {@code dse.yaml}; null when it is not known. The remedies of the tables and
-     * views restricted to rows depend on it.
+     * it from {@code cassandra.yaml} and {@code dse.yaml}; null when it is not known. The remedies of the tables
+     * restricted to rows depend on it.
      */
     @Nullable
     private final Boolean rowLevelAccessControlEnforced;
@@ -356,11 +339,6 @@ final class SchemaInspector
      */
     private final Map<String, String> notReadByTable = new LinkedHashMap<>();
     /**
-     * With {@link #dse51}: the materialized views restricted to rows in this node's schema, as
-     * {@code ks.view (tenant column c)}, sorted.
-     */
-    final List<String> restrictedViews = new ArrayList<>();
-    /**
      * With {@link #dse51}: the rows of {@code system_schema.tables} named after a materialized view of their keyspace,
      * or with its id, as the start refusal of {@code DSE_5_1} names them, sorted.
      */
@@ -376,24 +354,16 @@ final class SchemaInspector
      * ({@code Dse6NonCoreTraces.dse51TracedKeyspaces}), left out of the checks here.
      */
     private final Set<String> tracedKeyspaces = new TreeSet<>();
-    /** With {@link #dse51}: the keyspace and name of each view a row of {@link #viewTableRows} is beside. */
-    private final Set<Pair<String, String>> viewsWithTableRow = new HashSet<>();
     /**
-     * With {@link #dse51}: the views of {@link #restrictedViews} a row of {@link #viewTableRows} is beside, as
-     * {@code ks.view}, sorted: not to be dropped before the repair of that row is chosen.
+     * With {@link #dse51}: each view a row of {@link #viewTableRows} is beside, as {@code ks.view}, sorted: not to be
+     * dropped before that row is repaired.
      */
-    final Set<String> restrictedViewsWithTableRow = new TreeSet<>();
+    private final Set<String> viewsWithTableRow = new TreeSet<>();
     /** With {@link #dse51}: what {@link #replicationClasses} gives. */
     @Nullable
     private Map<String, String> replicationClassByKeyspace;
-    /** With {@link #dse51}: whether a table or view of the schema has an encrypting compression ({@code TDE_TABLE}). */
+    /** With {@link #dse51}: whether a table of the schema has an encrypting compression ({@code TDE_TABLE}). */
     boolean encryptedTablesFound;
-    /**
-     * Whether an {@code UNLOADABLE_TABLE} names tables or dropped columns, not only views: the step of the schema of a
-     * DSE 5.1 node leaves the views to the step of the views in the mixed phase. Set by both inspections, read by the
-     * DSE 5.1 one only.
-     */
-    boolean unloadableTablesFound;
     /**
      * With {@link #dse51}: whether a table is restricted to rows ({@code ROW_LEVEL_ACCESS}), whose remedy, the
      * {@code UNRESTRICT ROWS} of the table, is a schema change, none of which is made in the mixed phase.
@@ -1757,7 +1727,6 @@ final class SchemaInspector
                                   schemaChange("ALTER these tables on DSE to classes DSE and HCD 2.0 both have (for " +
                                                "example SizeTieredCompactionStrategy or LeveledCompactionStrategy, " +
                                                "LZ4Compressor)")));
-        unloadableTablesFound |= !unloadableTables.isEmpty();
         if (!unloadableTables.isEmpty())
             findings.add(blocking("UNLOADABLE_TABLE",
                                   "tables HCD 2.0 cannot load: " + list(unloadableTables),
@@ -1954,11 +1923,10 @@ final class SchemaInspector
     }
 
     /**
-     * With {@link #dse51}: blocks on a column of a table or a view of a type this software does not write for DSE 5.1
+     * With {@link #dse51}: blocks on a column of a table of a type this software does not write for DSE 5.1
      * ({@link Dse51ColumnTypes#unreadable}): a type outside those of Cassandra 3.11 and DSE's geometric and date range
      * types, such as a custom type of a class DSE 5.1 and this software both load. An upgraded node refuses to start
-     * on such a column, by the same rule; a type HCD 2.0 cannot load at all, and a view whose base table it cannot
-     * load, are {@code UNLOADABLE_TABLE}'s instead.
+     * on such a column, by the same rule; a type HCD 2.0 cannot load at all is {@code UNLOADABLE_TABLE}'s instead.
      */
     private void checkColumnTypes()
     {
@@ -1971,10 +1939,9 @@ final class SchemaInspector
                               "outside those of Cassandra 3.11 and DSE's geometric and date range types, such as a " +
                               "custom type): " + list(columns) + "; an upgraded node refuses to start on them",
                               schemaChange(DSE51_BEFORE + "drop these columns (ALTER TABLE ... DROP, once the " +
-                                           "secondary indexes on them and the materialized views that select them " +
-                                           "are dropped, the views to be created again without them), or their " +
-                                           "tables for a column of the primary key, moving their data to columns of " +
-                                           "another type first if it is needed")));
+                                           "secondary indexes on them are dropped), or their tables for a column of " +
+                                           "the primary key, moving their data to columns of another type first if " +
+                                           "it is needed")));
     }
 
     // ---- views ----
@@ -2005,7 +1972,24 @@ final class SchemaInspector
                                   "materialized views: " + list(found) + "; the in-place upgrade to HCD 2.0 does " +
                                   "not support materialized views, and an upgraded node refuses to start while its " +
                                   "schema holds one",
-                                  mixedPhase ? VIEW_MIXED_PHASE_REMEDY : VIEW_REMEDY));
+                                  viewRemedy()));
+    }
+
+    /**
+     * The remedy of {@code MATERIALIZED_VIEW}: the drop of the views on DSE; with {@link #dse51}, a view beside which
+     * {@code VIEW_TABLE_ROW} names a row dropped only once that row is repaired, and no drop in the mixed phase.
+     */
+    private String viewRemedy()
+    {
+        if (!dse51)
+            return mixedPhase ? VIEW_MIXED_PHASE_REMEDY : VIEW_REMEDY;
+        if (mixedPhase)
+            return NO_VIEW_CHANGE_IN_MIXED_PHASE;
+        return DSE51_BEFORE +
+               (viewsWithTableRow.isEmpty()
+                ? ""
+                : "for " + list(viewsWithTableRow) + ", repair first the row VIEW_TABLE_ROW names beside each (" +
+                  DROP_FAILS_BESIDE_THE_ROW + "); ") + VIEW_REMEDY;
     }
 
     // ---- vector columns ----
@@ -2194,7 +2178,7 @@ final class SchemaInspector
                                                                                          : null),
                                                                           qualified(keyspace.getKey(), entry.getKey()),
                                                                           String.valueOf(viewId))));
-                viewsWithTableRow.add(Pair.create(keyspace.getKey(), entry.getKey()));
+                viewsWithTableRow.add(safe(qualified(keyspace.getKey(), entry.getKey())));
                 // the row a failed UNRESTRICT ROWS leaves has the name of the view; one with its id only is a table
                 if (table.equals(entry.getKey()) && viewTableRowNames.add(Pair.create(keyspace.getKey(), table)) &&
                     tables.getOrDefault(keyspace.getKey(), Map.of()).containsKey(table))
@@ -2243,7 +2227,6 @@ final class SchemaInspector
                 unloadable.add(name + " (type " + (row.has("type") ? row.getString("type") : null) + ": " + message(e) + ')');
             }
         }
-        unloadableTablesFound |= !unloadable.isEmpty();
         if (!unloadable.isEmpty())
             findings.add(blocking("UNLOADABLE_TABLE",
                                   "dropped columns of a type HCD 2.0 cannot load (the schema load parses them too): " + list(unloadable),
@@ -2408,15 +2391,14 @@ final class SchemaInspector
                                   "they would grant access, and an upgraded node refuses to start while they exist",
                                   "UNRESTRICT each of them on DSE before the upgrade"));
         rowGrantsFound = dse51 && !rowGrants.isEmpty();
-        // in the mixed phase the REVOKE, no schema change, still applies, but not to the grants of a table or view
-        // still restricted to rows, on this node or another, whose UNRESTRICT ROWS, drop and creation are not made
-        // then: their roles would lose their rows on DSE 5.1
+        // in the mixed phase the REVOKE, no schema change, still applies, but not to the grants of a table still
+        // restricted to rows, whose UNRESTRICT ROWS is not made then: their roles would lose their rows on DSE 5.1
         if (!rowGrants.isEmpty() && dse51)
             findings.add(blocking("ROW_LEVEL_ACCESS",
                                   "DSE row-level access control grants in system_auth.role_permissions: " +
                                   list(rowGrants) + "; HCD 2.0 does not enforce them, and a node in DSE_5_1 mode " +
-                                  "refuses to start while one exists, whether or not a table or view is still " +
-                                  "restricted to rows",
+                                  "refuses to start while one exists, whether or not a table is still restricted " +
+                                  "to rows",
                                   (mixedPhase ? "on DSE 5.1: " : DSE51_BEFORE) +
                                   "REVOKE each of them (REVOKE SELECT ON '<value>' ROWS IN " +
                                   "<keyspace>.<table> FROM <role>, and the same for MODIFY): UNRESTRICT ROWS does " +
@@ -2472,7 +2454,7 @@ final class SchemaInspector
                     viewTableRowNames.contains(Pair.create(keyspace.getKey(), entry.getKey())))
                     continue;
                 Map<String, ByteBuffer> extensions = row.getFrozenMap("extensions", UTF8Type.instance, BytesType.instance);
-                // with DSE 5.1 named as its views are, as the start refusal names them
+                // with DSE 5.1 quoted where CQL needs it, as the start refusal names them
                 String name = dse51 ? safe(qualified(keyspace.getKey(), entry.getKey()))
                                     : keyspace.getKey() + '.' + entry.getKey();
                 ByteBuffer tenant = extensions.get(Dse6AccessControlCheck.RLAC_EXTENSION_KEY);
@@ -2484,8 +2466,6 @@ final class SchemaInspector
                     otherExtensions.add(name + ": " + safe(others.toString()));
             }
         }
-        if (dse51)
-            checkDse51RowLevelViews();
         rowRestrictedTablesFound = dse51 && !restricted.isEmpty();
         if (!restricted.isEmpty() && dse51)
             findings.add(blocking("ROW_LEVEL_ACCESS",
@@ -2493,7 +2473,7 @@ final class SchemaInspector
                                   Dse6AccessControlCheck.RLAC_EXTENSION_KEY + "): " + list(restricted) + "; HCD 2.0 " +
                                   "does not enforce it, and a node in DSE_5_1 mode refuses to start while a table " +
                                   "holds it",
-                                  schemaChange(DSE51_BEFORE + accessBeforeRestrictionsGo("tables") +
+                                  schemaChange(DSE51_BEFORE + accessBeforeRestrictionsGo() +
                                                "UNRESTRICT ROWS ON <keyspace>.<table> for each, then REVOKE their " +
                                                "rows/ grants, which UNRESTRICT ROWS leaves (see ROW_LEVEL_ACCESS of " +
                                                "system_auth.role_permissions); " + NEVER_UNRESTRICT_VIEW)));
@@ -2509,64 +2489,15 @@ final class SchemaInspector
     }
 
     /**
-     * With {@link #dse51}: the materialized views whose {@code extensions} hold the key
-     * {@value Dse6AccessControlCheck#RLAC_EXTENSION_KEY}. DSE 5.1 writes it with {@code RESTRICT ROWS} on a view in the
-     * schema of the node that runs the statement only until that node restarts, after which the other nodes take it
-     * from that node's schema, so a node's report names the views restricted in its own schema,
-     * and the aggregate of the reports names the nodes. The remedy is never {@code UNRESTRICT ROWS}: the view is
-     * dropped and created again without the restriction.
-     */
-    private void checkDse51RowLevelViews()
-    {
-        for (Map.Entry<String, Map<String, UntypedResultSet.Row>> keyspace : views.entrySet())
-        {
-            for (Map.Entry<String, UntypedResultSet.Row> entry : keyspace.getValue().entrySet())
-            {
-                UntypedResultSet.Row row = entry.getValue();
-                if (!row.has("extensions"))
-                    continue;
-                ByteBuffer tenant = row.getFrozenMap("extensions", UTF8Type.instance, BytesType.instance)
-                                       .get(Dse6AccessControlCheck.RLAC_EXTENSION_KEY);
-                if (tenant == null)
-                    continue;
-                restrictedViews.add(safe(qualified(keyspace.getKey(), entry.getKey())) + " (tenant column " +
-                                    Dse6AccessControlCheck.tenantColumn(tenant) + ')');
-                if (viewsWithTableRow.contains(Pair.create(keyspace.getKey(), entry.getKey())))
-                    restrictedViewsWithTableRow.add(safe(qualified(keyspace.getKey(), entry.getKey())));
-            }
-        }
-        Collections.sort(restrictedViews);
-        if (!restrictedViews.isEmpty())
-            findings.add(blocking("RESTRICTED_VIEW",
-                                  "materialized views restricted to rows by DSE row-level access control (" +
-                                  Dse6AccessControlCheck.RLAC_EXTENSION_KEY + ") in this node's schema: " +
-                                  list(restrictedViews) + "; HCD 2.0 does not enforce it, and a node in DSE_5_1 mode " +
-                                  "refuses to start while its schema holds it; DSE 5.1 keeps a RESTRICT ROWS on a " +
-                                  "view in the schema of the node that ran it " + RESTRICTION_SPREADS_AT_RESTART +
-                                  ", so the reports of the other nodes may not show it",
-                                  (mixedPhase
-                                   ? MIXED_PHASE_NO_VIEW_CHANGE_PREFIX + KEEP_VIEW_GRANTS_IN_MIXED_PHASE
-                                   : DSE51_BEFORE +
-                                     (restrictedViewsWithTableRow.isEmpty()
-                                      ? ""
-                                      : "for " + list(restrictedViewsWithTableRow) + ", repair the row " +
-                                        "VIEW_TABLE_ROW names beside it first (" + DROP_FAILS_BESIDE_THE_ROW + "); ") +
-                                     accessBeforeRestrictionsGo("views") + "REVOKE the rows/ grants on each view, " +
-                                     "drop it (" + DROP_REMOVES_VIEW_GRANTS + ") and create it again without the " +
-                                     "restriction, which builds it again from its base table; ") +
-                                  NEVER_UNRESTRICT_VIEW));
-    }
-
-    /**
-     * With {@link #dse51}: what the remedies of the {@code what} restricted to rows ask first where DSE 5.1 enforces
+     * With {@link #dse51}: what the remedy of the tables restricted to rows asks first where DSE 5.1 enforces
      * row-level access control, or may: the access of the users who read them by rows, which HCD 2.0 has no grant for.
      * Nothing where this node's settings show that DSE 5.1 does not enforce it.
      */
-    private String accessBeforeRestrictionsGo(String what)
+    private String accessBeforeRestrictionsGo()
     {
         if (Boolean.FALSE.equals(rowLevelAccessControlEnforced))
             return "";
-        return "give the users who read these " + what + " through rows/ grants the access they need without " +
+        return "give the users who read these tables through rows/ grants the access they need without " +
                "row-level access control (or none), since HCD 2.0 has no grant by rows" +
                (rowLevelAccessControlEnforced == null ? " (whether DSE enforces row-level access control on this " +
                                                         "node could not be read)"

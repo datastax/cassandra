@@ -557,8 +557,8 @@ final class Dse51NodeInspector
     /**
      * The checks of the schema and of {@code system_auth.role_permissions} ({@link SchemaInspector#forDse51}), with
      * what the report and the aggregate take from them: the rows of {@code role_permissions} read, whether DSE checks
-     * permissions, the views restricted to rows in this node's schema and the rows a failed {@code UNRESTRICT ROWS}
-     * on a view left (both null when the schema or its views could not be read, or its inspection failed).
+     * permissions, and the rows a failed {@code UNRESTRICT ROWS} on a view left (null when the schema or its views
+     * could not be read, or its inspection failed).
      */
     private void inspectSchema()
     {
@@ -569,12 +569,9 @@ final class Dse51NodeInspector
         report.accessControls.rolePermissionsRows = schema.rolePermissionsRead ? schema.rolePermissionsRows : null;
         if (!schema.schemaRead)
             return;
-        // without system_schema.views neither is known, which the aggregate must not take for none
+        // without system_schema.views the rows are not known, which the aggregate must not take for none
         if (schema.viewInputsNotRead().isEmpty())
-        {
-            dse51.restrictedViews = new ArrayList<>(schema.restrictedViews);
             dse51.viewTableRows = new ArrayList<>(schema.viewTableRows);
-        }
         Map<String, Object> summary = new LinkedHashMap<>();
         summary.put("keyspaces", schema.keyspaceCount);
         summary.put("tables", schema.tableCount);
@@ -1085,8 +1082,7 @@ final class Dse51NodeInspector
                                  "tables the access they need without row-level access control (or none), UNRESTRICT " +
                                  "ROWS on every restricted table, REVOKE the rows/ grants, then set " +
                                  "allow_row_level_security: false; a materialized view, restricted or not, is " +
-                                 "dropped (see MATERIALIZED_VIEW; never UNRESTRICT ROWS on a view: on DSE 5.1.51 it " +
-                                 "fails and leaves a row in system_schema after which the node does not start)"));
+                                 "dropped (see MATERIALIZED_VIEW; " + SchemaInspector.NEVER_UNRESTRICT_VIEW + ')'));
         else if (allowed)
             findings.add(info("ROW_LEVEL_ACCESS",
                               "allow_row_level_security is true in dse.yaml, but DSE 5.1 does not enforce row-level " +
@@ -1096,7 +1092,7 @@ final class Dse51NodeInspector
                               "): restrictions and rows/ grants left in the schema still keep HCD 2.0 from starting; " +
                               "remove them before the first node is upgraded: UNRESTRICT ROWS on a restricted table " +
                               "and REVOKE of the rows/ grants; a materialized view, restricted or not, is dropped " +
-                              "(see MATERIALIZED_VIEW; never UNRESTRICT ROWS on a view)"));
+                              "(see MATERIALIZED_VIEW; " + SchemaInspector.NEVER_UNRESTRICT_VIEW + ')'));
     }
 
     // ---- data directories ----
@@ -1793,32 +1789,19 @@ final class Dse51NodeInspector
             notRead.add("the inspection of the schema failed, see INSPECTION_ERROR");
         String schemaNotRead = notRead.isEmpty() ? "" : "not checked completely (not read: " + list(notRead) + ')';
         List<String> schemaCodes = present(SCHEMA_CODES);
-        // TDE_TABLE of an encrypted table or view of the schema, not of system_info_encryption
+        // TDE_TABLE of an encrypted table of the schema, not of system_info_encryption
         if (schema.encryptedTablesFound)
             schemaCodes.add("TDE_TABLE");
-        // in the mixed phase the views HCD 2.0 cannot load are left to the step of the views, which drops and creates
-        // no view then; UNLOADABLE_TABLE stays in the list only while it also names tables or dropped columns
         boolean mixedPhase = report.peers.stream().anyMatch(peer -> peer.upgraded);
-        String unloadableViews = "";
-        if (mixedPhase && !schema.viewsToDrop.isEmpty() && has("UNLOADABLE_TABLE"))
-        {
-            if (!schema.unloadableTablesFound)
-                schemaCodes.remove("UNLOADABLE_TABLE");
-            unloadableViews = "for the views UNLOADABLE_TABLE names, see Materialized views";
-        }
         // in the mixed phase no schema change is made, as for the views (see the Materialized views step)
         if (!schemaCodes.isEmpty() && mixedPhase)
             steps.add("Schema: " + SchemaInspector.NO_SCHEMA_CHANGE_IN_MIXED_PHASE + " (see " +
                       String.join(", ", schemaCodes) + ')' +
-                      (unloadableViews.isEmpty() ? "" : "; " + unloadableViews) +
                       (schemaNotRead.isEmpty() ? "" : "; " + schemaNotRead));
         else if (!schemaCodes.isEmpty())
             steps.add("Schema: change on DSE 5.1, before the first node is upgraded, what " +
                       String.join(", ", schemaCodes) + " name" +
-                      (unloadableViews.isEmpty() ? "" : "; " + unloadableViews) +
                       (schemaNotRead.isEmpty() ? "" : "; " + schemaNotRead));
-        else if (!unloadableViews.isEmpty())
-            steps.add("Schema: " + unloadableViews + (schemaNotRead.isEmpty() ? "" : "; " + schemaNotRead));
         else if (schemaNotRead.isEmpty() && schema.schemaRead)
             steps.add("Schema: no table, index, type or function HCD 2.0 refuses or cannot load was found");
         else
@@ -1830,53 +1813,33 @@ final class Dse51NodeInspector
         steps.add("Replication of the other system keyspaces: " +
                   (schema.otherReplicationStep == null ? replicationNotChecked : schema.otherReplicationStep));
 
-        String everyNode = "a RESTRICT ROWS on a view is in the schema of the node that ran it " +
-                           SchemaInspector.RESTRICTION_SPREADS_AT_RESTART + ": aggregate the reports of every node";
         List<String> views = new ArrayList<>();
         List<String> viewCodes = new ArrayList<>();
-        if (!schema.restrictedViews.isEmpty())
-            viewCodes.add("RESTRICTED_VIEW");
         if (!schema.viewTableRows.isEmpty())
             viewCodes.add("VIEW_TABLE_ROW");
         if (!schema.viewsToDrop.isEmpty())
-            viewCodes.add("UNLOADABLE_TABLE");
-        // in the mixed phase no view is dropped or created; otherwise the rows first, the drop of a view failing beside
-        // its row
+            viewCodes.add(SchemaInspector.MATERIALIZED_VIEW);
+        // in the mixed phase no view is dropped; otherwise the rows first, the drop of a view failing beside its row
         if (mixedPhase && !viewCodes.isEmpty())
             views.add(SchemaInspector.NO_VIEW_CHANGE_IN_MIXED_PHASE + " (see " + String.join(", ", viewCodes) + ')');
         if (!mixedPhase && !schema.viewTableRows.isEmpty())
             views.add("on DSE 5.1, repair the rows VIEW_TABLE_ROW names while DSE still runs on this node, before it " +
                       "is stopped (see VIEW_TABLE_ROW)");
-        if (!mixedPhase && !schema.restrictedViews.isEmpty())
-            views.add("on DSE 5.1, REVOKE the rows/ grants on " + list(schema.restrictedViews) + ", then drop " +
-                      (schema.restrictedViews.size() == 1 ? "it and create it" : "them and create them") +
-                      " again without the restriction (see RESTRICTED_VIEW; " +
-                      SchemaInspector.DROP_REMOVES_VIEW_GRANTS + ")" +
-                      (schema.restrictedViewsWithTableRow.isEmpty()
-                       ? ""
-                       : schema.restrictedViewsWithTableRow.size() == schema.restrictedViews.size()
-                         ? ", only once the row VIEW_TABLE_ROW names beside " +
-                           (schema.restrictedViews.size() == 1 ? "it" : "each") + " is repaired (" +
-                           SchemaInspector.DROP_FAILS_BESIDE_THE_ROW + ')'
-                         : ", " + list(schema.restrictedViewsWithTableRow) + " only once the row VIEW_TABLE_ROW " +
-                           "names beside it is repaired (" + SchemaInspector.DROP_FAILS_BESIDE_THE_ROW + ')'));
         if (!mixedPhase && !schema.viewsToDrop.isEmpty())
-            views.add("drop " + list(schema.viewsToDrop) + " on DSE 5.1, and create " +
-                      (schema.viewsToDrop.size() == 1 ? "it" : "them") + " again once no node runs DSE");
+            views.add("drop " + list(schema.viewsToDrop) + " on DSE 5.1 before the upgrade (see MATERIALIZED_VIEW)");
         if (!schemaInspected && !schema.schemaRead)
-            steps.add("Materialized views: not checked (see INSPECTION_ERROR); " + everyNode);
+            steps.add("Materialized views: not checked (see INSPECTION_ERROR)");
         else if (!schema.schemaRead)
-            steps.add("Materialized views: not checked (the schema could not be read); " + everyNode);
+            steps.add("Materialized views: not checked (the schema could not be read)");
         else if (!schemaInspected || !schema.viewInputsNotRead().isEmpty())
             steps.add("Materialized views: " + (views.isEmpty() ? "" : String.join("; ", views) + "; ") +
                       "not checked completely (" + (schemaInspected ? "not read: " +
                                                                       list(schema.viewInputsNotRead())
-                                                                    : "see INSPECTION_ERROR") + "); " + everyNode);
+                                                                    : "see INSPECTION_ERROR") + ')');
         else if (views.isEmpty())
-            steps.add("Materialized views: " + schema.viewCount + " view(s), none to change in this node's schema; " +
-                      everyNode);
+            steps.add("Materialized views: none");
         else
-            steps.add("Materialized views: " + String.join("; ", views) + "; " + everyNode);
+            steps.add("Materialized views: " + String.join("; ", views));
 
         List<String> securityNotRead = new ArrayList<>();
         if (layout.unreadable.containsKey(NodeLayout.DSE_YAML))
@@ -1886,25 +1849,21 @@ final class Dse51NodeInspector
             securityNotRead.add("the inspection of the schema failed, see INSPECTION_ERROR");
         String securityIncomplete = securityNotRead.isEmpty() ? "" : "not checked completely (not read: " +
                                                                      String.join(", ", securityNotRead) + ')';
-        // in the mixed phase no schema change is made: neither the UNRESTRICT ROWS of a table nor the drop of a view
-        boolean restrictedViews = !schema.restrictedViews.isEmpty();
-        if (mixedPhase && (schema.rowRestrictedTablesFound || restrictedViews))
+        // in the mixed phase no schema change is made: no UNRESTRICT ROWS of a table
+        if (mixedPhase && schema.rowRestrictedTablesFound)
         {
             List<String> security = new ArrayList<>();
             // the grants: RESTRICT, which the step of before names, cannot be found on a DSE 5.1 node, whose
             // role_permissions has no restricted column
             if (schema.rowGrantsFound)
                 security.add("resolve the other blocking access control findings above, on DSE 5.1");
-            if (schema.rowRestrictedTablesFound)
-                security.add("for the tables restricted to rows (ROW_LEVEL_ACCESS), " +
-                             SchemaInspector.NO_SCHEMA_CHANGE_IN_MIXED_PHASE);
-            if (restrictedViews)
-                security.add("for the views restricted to rows, see Materialized views");
+            security.add("for the tables restricted to rows (ROW_LEVEL_ACCESS), " +
+                         SchemaInspector.NO_SCHEMA_CHANGE_IN_MIXED_PHASE);
             if (!securityIncomplete.isEmpty())
                 security.add(securityIncomplete);
             steps.add("Security: " + String.join("; ", security));
         }
-        else if (has("RESTRICT", "ROW_LEVEL_ACCESS", "RESTRICTED_VIEW"))
+        else if (has("RESTRICT", "ROW_LEVEL_ACCESS"))
             steps.add("Security: resolve the blocking access control findings above, on DSE 5.1" +
                       (securityIncomplete.isEmpty() ? "" : "; " + securityIncomplete));
         else if (warns("ROW_LEVEL_ACCESS", "PROXY_GRANT", "DELEGATION", "LONE_WRITE_GRANT", "DSE_ONLY_PERMISSION",

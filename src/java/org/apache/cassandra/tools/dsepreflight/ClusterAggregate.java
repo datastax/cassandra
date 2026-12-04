@@ -97,10 +97,9 @@ import static org.apache.cassandra.tools.dsepreflight.NodeInspector.list;
  * <p>
  * The reports of DSE 5.1 nodes ({@link NodeReport#dse51}) are aggregated by the same rules, their identity read from
  * {@code system.local} and {@code system.peers}, which the texts then name, and by three more: every DSE 5.1 node runs
- * DSE 5.1.51 ({@code DSE_RELEASE}); the views restricted to rows ({@code RESTRICTED_VIEW}) and the rows of
- * {@code system_schema.tables} a failed {@code UNRESTRICT ROWS} on a view left ({@code VIEW_TABLE_ROW}) are named with
- * the nodes whose schema holds them, since DSE 5.1 keeps both on the node that ran the statement only (a view's
- * restriction until that node restarts). Reports of DSE 5.1 nodes beside reports of DSE 6 nodes block the cluster
+ * DSE 5.1.51 ({@code DSE_RELEASE}); the rows of {@code system_schema.tables} a failed {@code UNRESTRICT ROWS} on a
+ * view left ({@code VIEW_TABLE_ROW}) are named with the nodes whose schema holds them, since DSE 5.1 keeps them on the
+ * node that ran the statement only. Reports of DSE 5.1 nodes beside reports of DSE 6 nodes block the cluster
  * ({@code MIXED_SOURCES}), the texts then naming DSE 6's files. The printed aggregate names the release of the nodes
  * of its reports in its header ({@link AggregateReport#source}).
  */
@@ -359,10 +358,9 @@ final class ClusterAggregate
         // no peer
         Set<String> reportedNodes = new TreeSet<>();
         List<String> withoutPeers = new ArrayList<>();
-        // of the reports of DSE 5.1 nodes: those not at DSE 5.1.51, and the views restricted to rows and the rows a
-        // failed UNRESTRICT ROWS on a view left, each with the nodes whose schema holds it
+        // of the reports of DSE 5.1 nodes: those not at DSE 5.1.51, and the rows a failed UNRESTRICT ROWS on a view
+        // left, each with the nodes whose schema holds it
         List<String> notDse51551 = new ArrayList<>();
-        Map<String, Set<String>> restrictedViews = new TreeMap<>();
         Map<String, Set<String>> viewTableRows = new TreeMap<>();
         List<String> viewsNotKnown = new ArrayList<>();
         for (Map.Entry<Path, NodeReport> entry : reports.entrySet())
@@ -419,14 +417,11 @@ final class ClusterAggregate
                                     (release == null || dseVersion == null ? "" : ", ") +
                                     (dseVersion == null ? "" : "DSE " + dseVersion) + ')');
                 }
-                // a ready or incomplete report always has both (problem); a blocked one may not: its views are not
+                // a ready or incomplete report always has them (problem); a blocked one may not: its rows are not
                 // known
-                if (report.dse51.restrictedViews == null || report.dse51.viewTableRows == null)
+                if (report.dse51.viewTableRows == null)
                     viewsNotKnown.add(node);
-                if (report.dse51.restrictedViews != null)
-                    for (String view : report.dse51.restrictedViews)
-                        restrictedViews.computeIfAbsent(view, v -> new TreeSet<>()).add(node);
-                if (report.dse51.viewTableRows != null)
+                else
                     for (String row : report.dse51.viewTableRows)
                         viewTableRows.computeIfAbsent(row, r -> new TreeSet<>()).add(node);
             }
@@ -515,39 +510,14 @@ final class ClusterAggregate
                                   "the nodes record different schema versions in " + sources.local + ": " +
                                   groups(schemaVersions),
                                   "wait for schema agreement (nodetool describecluster shows one version), then run the tool on every node again"));
-        // a peer already on HCD 2.0 in a report: the views are no longer dropped and created again
+        // a peer already on HCD 2.0 in a report: no view is dropped in the mixed phase
         boolean mixedPhase = reports.values().stream().anyMatch(r -> r.peers.stream().anyMatch(p -> p.upgraded));
-        if (!restrictedViews.isEmpty())
-        {
-            List<String> items = new ArrayList<>();
-            restrictedViews.forEach((view, nodes) -> items.add(view + " on " + nodes));
-            findings.add(blocking("RESTRICTED_VIEW",
-                                  "materialized views restricted to rows, with the nodes whose schema holds the " +
-                                  "restriction: " + list(items) + "; DSE 5.1 keeps a RESTRICT ROWS on a view in the " +
-                                  "schema of the node that ran it " + SchemaInspector.RESTRICTION_SPREADS_AT_RESTART +
-                                  ", and a node in DSE_5_1 mode refuses to start while its schema holds one",
-                                  (mixedPhase
-                                   ? SchemaInspector.MIXED_PHASE_NO_VIEW_CHANGE_PREFIX +
-                                     SchemaInspector.KEEP_VIEW_GRANTS_IN_MIXED_PHASE
-                                   : "on DSE 5.1, before the first node is upgraded: " +
-                                     (viewTableRows.isEmpty()
-                                      ? ""
-                                      : "repair first the row VIEW_TABLE_ROW names beside a view, on its node (" +
-                                        SchemaInspector.DROP_FAILS_BESIDE_THE_ROW + "); ") +
-                                     "give the users who read these views through rows/ grants the access they need " +
-                                     "without row-level access control where DSE enforces it (the ROW_LEVEL_ACCESS " +
-                                     "finding of a node's settings says so), then REVOKE the rows/ grants on each " +
-                                     "view, drop it (" + SchemaInspector.DROP_REMOVES_VIEW_GRANTS + ") and create it " +
-                                     "again without the restriction; ") +
-                                  SchemaInspector.NEVER_UNRESTRICT_VIEW));
-        }
         if (!viewsNotKnown.isEmpty())
             findings.add(info("VIEWS_NOT_KNOWN",
-                              "DSE 5.1 nodes whose views restricted to rows and leftover rows are not known (their " +
-                              "reports are blocked without them: the schema or system_schema.views could not be " +
-                              "read, or the inspection of the schema failed): " + list(viewsNotKnown) + "; " +
-                              "RESTRICTED_VIEW and VIEW_TABLE_ROW name only the other nodes until they are " +
-                              "inspected again"));
+                              "DSE 5.1 nodes whose leftover rows of views are not known (their reports are " +
+                              "blocked without them: the schema or system_schema.views could not be read, or the " +
+                              "inspection of the schema failed): " + list(viewsNotKnown) + "; VIEW_TABLE_ROW names " +
+                              "only the other nodes until they are inspected again"));
         if (!viewTableRows.isEmpty())
         {
             List<String> items = new ArrayList<>();
@@ -738,7 +708,7 @@ final class ClusterAggregate
      * Why a node report cannot be aggregated; null when it can. An incomplete report has the finding that makes it
      * so, {@code LIVE_UNAVAILABLE}. A ready or incomplete report must name its node fully, as the node inspection of a
      * node whose {@code nodes/local} it read does: host id, an address, cluster name, release and schema version; a
-     * ready or incomplete report of a DSE 5.1 node also its restricted views and leftover rows, empty or not.
+     * ready or incomplete report of a DSE 5.1 node also the leftover rows of its views, empty or not.
      */
     private static String problem(NodeReport report)
     {
@@ -754,12 +724,11 @@ final class ClusterAggregate
              node.releaseVersion == null || node.schemaVersion == null))
             return (incomplete ? "incomplete" : "ready") + ", but its node section lacks the host id, the addresses, " +
                    "the cluster name, the release or the schema version";
-        // a ready or incomplete report of a DSE 5.1 node gives what its schema holds of views, which no other node's
-        // report shows
+        // a ready or incomplete report of a DSE 5.1 node gives the leftover rows of views its schema holds, which no
+        // other node's report shows
         if ((NodeReport.READY.equals(report.result) || incomplete) && report.dse51 != null &&
-            (report.dse51.restrictedViews == null || report.dse51.viewTableRows == null))
-            return (incomplete ? "incomplete" : "ready") + ", but its dse51 section lacks restricted_views or " +
-                   "view_table_rows";
+            report.dse51.viewTableRows == null)
+            return (incomplete ? "incomplete" : "ready") + ", but its dse51 section lacks view_table_rows";
         return null;
     }
 
