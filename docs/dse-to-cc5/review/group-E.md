@@ -167,7 +167,8 @@ cassandra.yaml"); `-Dcassandra.internode_compatibility_mode` is no longer read, 
 from `Version.Selector.DEFAULT` with the storage mode `DSE_6_8` or `DSE_6_9` set, and its javadocs and names say "the
 version of the DSE release" and "the default version" instead of "the pin" (~19 more lines; `UNPINNED` becomes
 `DEFAULT_SAI_VERSION`, and the commit message follows). After the P19 review: no change of its own. After the end of the
-upgrade moved to `UPGRADING`: no change of its own.
+upgrade moved to `UPGRADING`: no change of its own. After materialized views were dropped from the upgrade (P07, P20 and
+P26 removed): no change of its own.
 
 **Tier:** 3 — test-only: one new unit test class, one javadoc line in a test fixture helper and a correction of the
 fixture README; no production file changed.
@@ -296,6 +297,23 @@ changes are comments. Nothing changes for a cluster that never ran DSE.
 **Suggested reviewer questions**
 * A marker written by a node before this change keeps its old last sentence ("… storage_compatibility_mode: HCD_1 (or
   a later mode)"): acceptable, since it is written once, at the first start in the mode?
+
+## P43 — the DSE fixtures README: materialized views are not supported
+
+**Review state:** not opened for review yet.
+
+**Tier:** 3 — documentation of test fixtures only: `test/data/dse-compat/README.md`, on the feature branch since P01,
+described DSE's hidden view columns and the tests that read them, which the series no longer has. It now
+says that the upgrade from DSE does not support materialized views and that the view files among the fixtures record
+what DSE writes for one.
+
+**Size and shape:** one commit on the feature branch, 1 file, +3/−5. No code, no test.
+
+**Gating:** none; nothing changes for any cluster.
+
+**Suggested reviewer questions**
+* Should the view files of the fixtures be deleted rather than described, now that no test reads their hidden
+  columns?
 
 ## Group notes
 * P40 tests what P09 relies on (that `aa`/`ca` written by this tree match DSE's files), but through a different

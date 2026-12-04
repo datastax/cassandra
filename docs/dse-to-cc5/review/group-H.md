@@ -43,7 +43,8 @@ text names `storage_compatibility_mode`; the `INTERNODE_TLS` remedy and the `leg
 "switch to storage_compatibility_mode HCD_1 first". After the P19 review: no change of its own. After the end of the
 upgrade moved to `UPGRADING`: one more commit: the `MIXED_PHASE_MARKER` finding says to delete the marker "before
 storage_compatibility_mode is set to UPGRADING"; `DsePreflightTest` and in-JVM `DsePaxosStateTest` follow. No logic
-change.
+change. After materialized views were dropped from the upgrade (P07, P20 and P26 removed): the comment edit of
+`DseViewWireFormatTest` went with P20; no other change.
 
 **Tier:** 2 — a new, explicitly invoked, read-only offline tool; the three existing production files it touches get a
 log message wording change (the DSE 6 mode only), one new enum constant and a javadoc edit.
@@ -52,7 +53,7 @@ log message wording change (the DSE 6 mode only), one new enum constant and a ja
 `NodeLayout` 300, `LiveState` 235, `NodeReport` 200, `DseTableReader` 160, `Finding` 80, plus `nodes/DseNodesFiles`
 164 and `nodes/DseNodeRecord` 88) and the 45-line script `tools/bin/dsepreflight`; 3 existing production files, about
 10 lines. Tests: 5 new files, about 2,830 lines (`DsePreflightTest` 2,250, `DseNodeFixture` 307, `DseNodesFilesTest`
-148, `DsePreflightToolTest` 78, `HintsDescriptorBytes` 46); 5 existing test files, about 60 lines. The finding texts of
+148, `DsePreflightToolTest` 78, `HintsDescriptorBytes` 46); 4 existing test files, about 55 lines. The finding texts of
 `NodeInspector` (most of its length) can be skimmed; the read paths (`DseTableReader`, `DseNodesFiles`, the hints and
 commit log scans) cannot.
 
@@ -110,7 +111,7 @@ nothing changes at runtime: `BatchlogManager` changes only the text of an ERROR 
   it now asserts that `nodetool repair --paxos-only`, `-full` and incremental are refused with the guard's message and
   that `DseCompatRefusals.count("repair")` grows by one on each node (strengthened; it tests guards that are already in
   the base, not this tool). `DseBatchlogReplayTest.repairWhen` — expected message updated with the production text.
-  `DseBatchlogStateTest`, `DseViewWireFormatTest`, `DsePaxosRowsTest` — comments only.
+  `DseBatchlogStateTest`, `DsePaxosRowsTest` — comments only.
 * New tests: `DsePreflightTest` runs the tool on `DseNodeFixture`, a node laid out from the real DSE 6.8.65 captures of
   `test/data/dse-compat` (configuration, `system_schema` and `system_auth.role_permissions` sstables, `nodes` files),
   edited per test; some tests add a `bb` sstable written by this software's `SSTableTxnWriter` (not by DSE) to simulate
@@ -142,22 +143,26 @@ nothing changes at runtime: `BatchlogManager` changes only the text of an ERROR 
 indexes use the node's own test and say that an upgraded node refuses to start with them. After the P09 review: its
 tests assert the line "storage_compatibility_mode to set: DSE_6_8" and no `cassandra.sai.latest.version` in the upgrade
 steps; two `SchemaInspector` javadocs name the DSE 6 mode in place of the removed setting; no change in behaviour. After
-the P19 review: no change of its own. After the end of the upgrade moved to `UPGRADING`: no change of its own.
+the P19 review: no change of its own. After the end of the upgrade moved to `UPGRADING`: no change of its own. After
+materialized views were dropped from the upgrade (P07, P20 and P26 removed): one more commit: one blocking finding,
+`MATERIALIZED_VIEW`, replaces `VIEW_HIDDEN_COLUMNS`, `VIEW_OLD_FORMAT`, `VIEWS_HANDLED`, the `UNREADABLE_SCHEMA` case
+of DSE's `system_schema.hidden_columns` and the view variants of `TIERED_STORAGE`, `TDE_TABLE` and `UNLOADABLE_TABLE`;
+DSE's hidden columns are no longer read; the step "Materialized views" asks to drop the views on DSE, or in the mixed
+phase to upgrade no further node; `DseNodeFixture` drops the fixture's view unless a test keeps it.
 
 **Tier:** 2 — schema and access-control checks inside the offline tool; the shared production classes it touches get
 javadoc, two visibility widenings and one new pure accessor.
 
-**Size and shape:** production: 1 new file `SchemaInspector` (about 1,980 lines); tool files changed about 600 lines
-(`NodeInspector` +426, `DseTableReader` +133, `DsePreflight`, `NodeReport`); 4 shared production files about 35 lines.
-Tests: `DsePreflightTest` +3,200, `DseNodeFixture` +64, `DsePreflightToolTest` +14, `CassandraAuthorizerDseNamesTest`
+**Size and shape:** production: 1 new file `SchemaInspector` (about 1,900 lines); tool files changed about 600 lines
+(`NodeInspector` +429, `DseTableReader` +133, `DsePreflight`, `NodeReport`); 3 shared production files about 45 lines.
+Tests: `DsePreflightTest` +3,230, `DseNodeFixture` +110, `DsePreflightToolTest` +14, `CassandraAuthorizerDseNamesTest`
 (javadoc). Finding texts can be skimmed; the schema decoding (`SchemaInspector` reading of `system_schema` rows and
 `DseTableReader.metadataFromHeaders`) cannot.
 
 **Gating:** only when the tool runs. For a cluster that never had DSE: `SchemaKeyspace.createTableParamsFromRow`
 becomes `public` (no behaviour change); `Dse6NonCoreTraces.indexClassLoad` and its enum `IndexClassLoad` become
 `public`; `Dse6NonCoreTraces.nonCoreKeyspaceFeature` is a new read-only accessor of the
-existing `NON_CORE_KEYSPACES` map; `CassandraAuthorizer` and `DseViewHiddenColumns` are javadoc only. Nothing changes at
-runtime.
+existing `NON_CORE_KEYSPACES` map; `CassandraAuthorizer` is javadoc only. Nothing changes at runtime.
 
 **Where to look**
 * `SchemaInspector` — builds `TableMetadata` from DSE's `system_schema` rows read offline, calling
@@ -179,6 +184,12 @@ runtime.
   then decode wrongly?
 * `SchemaInspector` replication checks (`RECOMMENDED_REPLICAS`, `MIXED_PHASE_NO_CHANGE`) — advice only; check the
   mixed-phase remedies never ask for a schema change or repair that the DSE 6 guards refuse.
+* `SchemaInspector.checkViews`, `VIEW_REMEDY`, `VIEW_MIXED_PHASE_REMEDY`, and `NodeInspector`'s step "Materialized
+  views": every row of `system_schema.views` outside `SchemaConstants.isSystemKeyspace` blocks, once, whatever its
+  options, named by P17's `Dse6NonCoreTraces.viewTrace` (a row without `base_table_name` gives `?`), so the tool and the
+  start check of the node name a view alike. The remedy drops the views on DSE; in the mixed phase it asks to upgrade
+  no further node, since no schema change is made then. The rows a dropped view leaves in `system_schema.columns` are
+  not read.
 
 **Modified or deleted existing code**
 * `src/java/org/apache/cassandra/schema/SchemaKeyspace.java` — `createTableParamsFromRow`: `@VisibleForTesting static`
@@ -194,7 +205,6 @@ runtime.
 * `src/java/org/apache/cassandra/auth/CassandraAuthorizer.java` — javadoc of `dseLoneWriteGrantName`,
   `unknownPermissionNames`, `isKnownResourceName` — History: added by this series (patch "DSE grants in system_auth and
   DSE index classes", P06).
-* `src/java/org/apache/cassandra/db/view/DseViewHiddenColumns.java` — javadoc only; added by this series.
 
 **Failure and rollback risks**
 * A divergence between `SchemaInspector` and the server-side refusals gives either a false BLOCKED (safe) or a false
@@ -209,10 +219,18 @@ runtime.
   `PROXY_GRANT`; `TIERED_STORAGE` text changed from the `dse.yaml` option to the table's compaction class).
   `DsePreflightToolTest.OPTIONAL_THREADS` grows from `Attach Listener` to twelve thread patterns (`Reference-Reaper`,
   `ScheduledTasks`, `OptionalTasks`, `ForkJoinPool.commonPool-worker-*`, ...): a weakened leftover-thread check,
-  explained as threads started by the sstable read; the same test gains an assertion on `VIEWS_HANDLED`.
+  explained as threads started by the sstable read; the same test gains an assertion on the step "Materialized views:
+  none".
   `CassandraAuthorizerDseNamesTest`: javadoc only.
 * New tests: real DSE 6.8.65 `system_schema`/`system_auth` sstables from the fixtures, plus tables and rows added per
   test with this software's writer (`DseNodeFixture`), so the "DSE wrote this" part is real only for the base fixture.
+  The fixture's view (`lab.wide_by_v`) is left out by deleting the sstables of `system_schema.views`, as on a node
+  whose view was dropped; `DseNodeFixture.create(..., true)` keeps it. The view cases: `aMaterializedViewBlocks`,
+  `aMaterializedViewInTheMixedPhaseAsksToUpgradeNoFurtherNode`,
+  `everyMaterializedViewIsListedOnceWhateverItsOptionsOrColumns` (views on tiered storage, encrypted, without
+  columns, of a missing base table) and `aViewRowWithoutItsBaseTableIsListedWithAQuestionMark`; all but the
+  mixed-phase case assert `MATERIALIZED_VIEW` as the only blocking code, and each asserts the whole message or remedy
+  and the step. The view rows they add are written by this software.
 * Not covered by any test in the patch: a DSE 6.9 schema fixture is not established as used by `SchemaInspector` tests
   (the fixture node is DSE 6.8.65).
 
@@ -233,7 +251,9 @@ runtime.
 ## P24 — preflight tool, cluster aggregate (#2761)
 
 **Rebuilt:** after the P09 review: no change of its own. After the P19 review: no change of its own. After the end of
-the upgrade moved to `UPGRADING`: no change of its own.
+the upgrade moved to `UPGRADING`: no change of its own. After materialized views were dropped from the upgrade (P07, P20
+and P26 removed): one more commit, a test: `ClusterAggregateTest.aMaterializedViewBlocksEveryNodeOfTheCluster`. No
+production change.
 
 **Tier:** 3 — reads only JSON reports from a directory and writes at most the `--json` file; no shared production
 class touched.
@@ -254,7 +274,9 @@ class touched.
 * Existing tests changed: `DsePreflightTest` (added by P22) — the help text and exit-code text assertions were updated
   for the new mode; none removed without replacement.
 * New tests: `ClusterAggregateTest` builds node reports as JSON and, for some cases, takes them from real runs of the
-  tool on fixtures.
+  tool on fixtures. `aMaterializedViewBlocksEveryNodeOfTheCluster` takes the `MATERIALIZED_VIEW` finding of a real
+  run on the fixture node with its view and puts it in three reports: `NODE_BLOCKED` lists each node with it, nothing
+  else is added (a view is in the schema of every node, so no finding of the aggregate is needed).
 * Not covered by any test in the patch: none.
 
 **Suggested reviewer questions**
@@ -265,7 +287,8 @@ class touched.
 ## P25 — preflight tool, Paxos rollback (#2762)
 
 **Rebuilt:** after the P09 review: one test comment reworded; no other change. After the P19 review: no change of its
-own. After the end of the upgrade moved to `UPGRADING`: no change of its own.
+own. After the end of the upgrade moved to `UPGRADING`: no change of its own. After materialized views were dropped
+from the upgrade (P07, P20 and P26 removed): no change of its own.
 
 **Tier:** 2 — new offline mode that never writes to the node, but whose output (serial reads to run before DSE starts
 again) is what protects open Paxos rounds at a rollback, so a wrong or missing read leads to a silent outcome (an old
