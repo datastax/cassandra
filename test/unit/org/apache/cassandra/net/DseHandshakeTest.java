@@ -95,7 +95,7 @@ import static org.assertj.core.api.InstanceOfAssertFactories.STRING;
  * real sockets: DSE's first message is answered with the 3.0.14 dialect and the third message completes
  * the handshake; our first message to a known DSE peer is the pre-4.0 one; a DSE reply to our 4.0-style
  * first message makes us reconnect at the dialect. With the mode off, every pre-4.0 byte sequence is
- * rejected exactly as before.
+ * rejected.
  */
 public class DseHandshakeTest
 {
@@ -393,7 +393,7 @@ public class DseHandshakeTest
         return result;
     }
 
-    /** In DSE_6 mode the 4.0-style first message carries the requested version in the legacy byte; with NONE, min as before. */
+    /** In DSE_6 mode the 4.0-style first message carries the requested version in the legacy byte; with NONE, acceptVersions.min. */
     @Test
     public void our40StyleFirstMessageCarriesTheRequestedVersionOnlyInDse6Mode() throws Exception
     {
@@ -411,7 +411,7 @@ public class DseHandshakeTest
         none();
         assertThat(Initiate.maybeDecode(Unpooled.wrappedBuffer(dseBytes))).isEqualTo(dse);
 
-        // NONE: the byte is acceptVersions.min, exactly as before this mode existed
+        // NONE: the byte is acceptVersions.min
         Initiate plain = new Initiate(accept, SMALL_MESSAGES, Framing.CRC, from);
         assertThat(bytes(plain.encode())).containsExactly(expected40StyleInitiate(SMALL_CRC_FLAGS | VERSION_40 << 8 | VERSION_40 << 16 | current_version << 24, from));
     }
@@ -508,7 +508,7 @@ public class DseHandshakeTest
         }
     }
 
-    /** The pre-4.0 address layout (size 4 or 16, no port) is read only in DSE_6 mode; with NONE it is refused as before. */
+    /** The pre-4.0 address layout (size 4 or 16, no port) is read only in DSE_6 mode; with NONE it is refused. */
     @Test
     public void pre40AddressLayoutOnlyInDse6Mode() throws Exception
     {
@@ -1718,6 +1718,19 @@ public class DseHandshakeTest
         assertThat(timedOut.log).extracting(ILoggingEvent::getFormattedMessage).noneMatch(m -> m.contains("third message"));
     }
 
+    /** No answer, no warning or error, the channel closed by the timeout with one debug line. */
+    private static void assertQuietTimeoutWithoutAFirstMessage(TimedOut timedOut, String as)
+    {
+        assertThat(timedOut.replies).as(as).isEmpty();
+        assertThat(timedOut.openBeforeTimeout).as(as).isEqualTo(!timedOut.peerClosed);
+        assertThat(timedOut.openAfterTimeout).as(as).isFalse();
+        assertThat(timedOut.log).as(as).extracting(ILoggingEvent::getLevel).noneMatch(l -> l.isGreaterOrEqual(Level.WARN));
+        assertThat(timedOut.logBeforeTimeout).as(as).isEmpty();
+        assertThat(timedOut.log).as(as).extracting(ILoggingEvent::getFormattedMessage)
+                                .containsExactly("no handshake message from " + ABANDONING_PEER + " within " + HandshakeProtocol.TIMEOUT_MILLIS +
+                                                 " ms (on " + inboundSettings().bindAddress + "); closing the socket");
+    }
+
     /** What a DSE 6.8.65 node gives up, in the debug lines: a socket answered below 12, or the one of its own first message. */
     private static String givesUp(int requested)
     {
@@ -1866,40 +1879,38 @@ public class DseHandshakeTest
     }
 
     /**
-     * Part of DSE's flagged first message, then silence or a close: we never answered, so nothing explains it and the
-     * timeout is an error, also when the peer closed the socket.
+     * No bytes or part of DSE's flagged first message, then silence or a close: we never answered and nothing was decoded,
+     * so the timeout closes the socket with a debug line, as with the mode off.
      */
     @Test
-    public void partialFirstMessageIsAnError() throws Exception
+    public void timeoutWithoutAFirstMessageIsQuiet() throws Exception
     {
         dse6();
         byte[] partial = Arrays.copyOf(flaggedMsg1(DseVersion.DSE_6_8_65), 4);
-        for (boolean peerCloses : new boolean[]{ false, true })
+        for (byte[][] received : new byte[][][]{ {}, { partial } })
         {
-            TimedOut timedOut = timeOutAfter(peerCloses, partial);
-            assertThat(timedOut.replies).as("peer closes: " + peerCloses).isEmpty();
-            assertTimeoutError(timedOut);
+            for (boolean peerCloses : new boolean[]{ false, true })
+                assertQuietTimeoutWithoutAFirstMessage(timeOutAfter(peerCloses, received),
+                                                       "bytes: " + received.length + ", peer closes: " + peerCloses);
         }
     }
 
     /**
-     * With the mode off the same first messages are never answered and their timeout is the error it always was, also when
-     * the peer closed the socket before it fired; nothing else is logged, before or after the timeout.
+     * With the mode off no bytes, a partial first message and pre-4.0 first messages are never decoded or answered: the
+     * timeout closes the socket with a debug line and nothing is logged at WARN or above, also when the peer closed the
+     * socket before it fired.
      */
     @Test
-    public void handshakeTimeoutIsAnErrorWithTheModeOff() throws Exception
+    public void timeoutWithoutAFirstMessageIsQuietWithTheModeOff() throws Exception
     {
         none();
-        for (byte[] msg1 : new byte[][]{ PLAIN_PRE40_AT_12, flaggedMsg1(DseVersion.DSE_6_8_65) })
+        byte[][][] cases = { {}, { Arrays.copyOf(PLAIN_PRE40_AT_12, 4) }, { PLAIN_PRE40_AT_12 }, { flaggedMsg1(DseVersion.DSE_6_8_65) } };
+        for (byte[][] received : cases)
         {
             for (boolean peerCloses : new boolean[]{ false, true })
             {
-                TimedOut timedOut = timeOutAfter(peerCloses, msg1);
-                String as = "requested " + (msg1[6] & 0xFF) + ", peer closes: " + peerCloses;
-                assertThat(timedOut.replies).as(as).isEmpty();
-                assertTimeoutError(timedOut);
-                assertThat(timedOut.logBeforeTimeout).as(as).isEmpty();
-                assertThat(timedOut.log).as(as).hasSize(1);
+                String as = "received " + Arrays.deepToString(received) + ", peer closes: " + peerCloses;
+                assertQuietTimeoutWithoutAFirstMessage(timeOutAfter(peerCloses, received), as);
             }
         }
     }
