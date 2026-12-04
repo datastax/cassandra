@@ -21,8 +21,11 @@ package org.apache.cassandra.transport.messages;
 import org.junit.Assert;
 import org.junit.Test;
 
+import org.apache.cassandra.db.marshal.Redactable;
+import org.apache.cassandra.db.marshal.Redaction;
 import org.apache.cassandra.transport.Message;
 import org.apache.cassandra.transport.ProtocolVersion;
+import org.assertj.core.api.Assertions;
 
 public class PrepareMessageTest extends EncodeAndDecodeTestBase<PrepareMessage>
 {
@@ -32,6 +35,18 @@ public class PrepareMessageTest extends EncodeAndDecodeTestBase<PrepareMessage>
         PrepareMessage origin = new PrepareMessage("SELECT * FROM keyspace.tbl WHERE name='ßètæ'", "keyspace");
         PrepareMessage newMessage = encodeThenDecode(origin, ProtocolVersion.V5);
         Assert.assertEquals(origin.toString(), newMessage.toString());
+    }
+
+    @Test
+    public void testRedaction()
+    {
+        PrepareMessage message = new PrepareMessage("SELECT * FROM keyspace.tbl WHERE name='secret'", "keyspace");
+        Assertions.assertThat(message).isInstanceOf(Redactable.class);
+
+        // requests are redacted by default, since their string representation is meant for logs
+        Assert.assertFalse(message.toString().contains("secret"));
+        Assert.assertEquals(message.toString(Redaction.REDACT), message.toString());
+        Assert.assertTrue(message.toString(Redaction.NONE).contains("secret"));
     }
 
     protected Message.Codec<PrepareMessage> getCodec()

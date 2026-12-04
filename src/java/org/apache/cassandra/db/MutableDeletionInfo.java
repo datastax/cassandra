@@ -24,6 +24,8 @@ import java.util.SortedSet;
 import com.google.common.base.Objects;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.db.marshal.Redactable;
+import org.apache.cassandra.db.marshal.Redaction;
 import org.apache.cassandra.db.rows.*;
 import org.apache.cassandra.utils.ObjectSizes;
 import org.apache.cassandra.utils.memory.ByteBufferCloner;
@@ -31,7 +33,7 @@ import org.apache.cassandra.utils.memory.ByteBufferCloner;
 /**
  * A mutable implementation of {@code DeletionInfo}.
  */
-public class MutableDeletionInfo implements DeletionInfo
+public class MutableDeletionInfo implements DeletionInfo, Redactable
 {
     protected static final long EMPTY_SIZE = ObjectSizes.measure(new MutableDeletionInfo(0, 0));
 
@@ -208,13 +210,18 @@ public class MutableDeletionInfo implements DeletionInfo
     @Override
     public String toString()
     {
+        return toString(Redaction.REDACT);
+    }
+
+    public String toString(Redaction redaction)
+    {
         if (ranges == null || ranges.isEmpty())
             return String.format("{%s}", partitionDeletion);
         else
-            return String.format("{%s, ranges=%s}", partitionDeletion, rangesAsString());
+            return String.format("{%s, ranges=%s}", partitionDeletion, rangesAsString(redaction));
     }
 
-    private String rangesAsString()
+    private String rangesAsString(Redaction redaction)
     {
         assert !ranges.isEmpty();
         StringBuilder sb = new StringBuilder();
@@ -223,7 +230,7 @@ public class MutableDeletionInfo implements DeletionInfo
         while (iter.hasNext())
         {
             RangeTombstone i = iter.next();
-            sb.append(i.deletedSlice().toString(cc));
+            sb.append(i.deletedSlice().toString(cc, redaction));
             sb.append('@');
             sb.append(i.deletionTime());
         }

@@ -24,8 +24,11 @@ import org.apache.cassandra.db.DeletionPurger;
 import org.apache.cassandra.db.Digest;
 import org.apache.cassandra.db.context.CounterContext;
 import org.apache.cassandra.db.marshal.AbstractType;
+import org.apache.cassandra.db.marshal.ByteBufferAccessor;
 import org.apache.cassandra.db.marshal.CollectionType;
 import org.apache.cassandra.db.marshal.MultiCellCapableType;
+import org.apache.cassandra.db.marshal.Redaction;
+import org.apache.cassandra.db.marshal.RedactionUtil;
 import org.apache.cassandra.db.marshal.ValueAccessor;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.serializers.MarshalException;
@@ -199,10 +202,13 @@ public abstract class AbstractCell<V> extends Cell<V>
     }
 
     @Override
-    public String toString()
+    public String toString(Redaction redaction)
     {
         if (isCounterCell())
-            return String.format("[%s=%d ts=%d]", column().name, CounterContext.instance().total(value(), accessor()), timestamp());
+            return String.format("[%s=%s ts=%d]",
+                                 column().name,
+                                 redaction == Redaction.REDACT ? RedactionUtil.redact(Long.BYTES) : CounterContext.instance().total(value(), accessor()),
+                                 timestamp());
 
         AbstractType<?> type = column().type;
         if (type instanceof CollectionType && type.isMultiCell())
@@ -210,25 +216,27 @@ public abstract class AbstractCell<V> extends Cell<V>
             CollectionType<?> ct = (CollectionType<?>) type;
             return String.format("[%s[%s]=%s %s]",
                                  column().name,
-                                 path() == null ? "?" : ct.nameComparator().getString(path().get(0)),
-                                 isTombstone() ? "<tombstone>" : ct.valueComparator().getString(value(), accessor()),
+                                 path() == null ? "?" : ct.nameComparator().getString(path().get(0), ByteBufferAccessor.instance, redaction),
+                                 isTombstone() ? "<tombstone>" : ct.valueComparator().getString(value(), accessor(), redaction),
                                  livenessInfoString());
         }
         if (isTombstone())
             return String.format("[%s=<tombstone> %s]", column().name, livenessInfoString());
         else
-            return String.format("[%s=%s %s]", column().name, safeToString(type), livenessInfoString());
+            return String.format("[%s=%s %s]", column().name, safeToString(type, redaction), livenessInfoString());
     }
 
-    private String safeToString(AbstractType<?> type)
+    private String safeToString(AbstractType<?> type, Redaction redaction)
     {
         try
         {
-            return type.getString(value(), accessor());
+            return type.getString(value(), accessor(), redaction);
         }
         catch (Exception e)
         {
-            return "0x" + ByteBufferUtil.bytesToHex(buffer());
+            return redaction == Redaction.REDACT
+                   ? RedactionUtil.redact(buffer(), type.isValueLengthFixed())
+                   : "0x" + ByteBufferUtil.bytesToHex(buffer());
         }
     }
 

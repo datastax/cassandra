@@ -42,6 +42,7 @@ import org.apache.cassandra.db.rows.ComplexColumnData;
 import org.apache.cassandra.db.rows.Row;
 import org.apache.cassandra.io.sstable.SSTableId;
 import org.apache.cassandra.schema.ColumnMetadata;
+import org.apache.cassandra.db.marshal.Redaction;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.utils.BiLongAccumulator;
 import org.apache.cassandra.utils.LongAccumulator;
@@ -137,12 +138,6 @@ public class RowWithSource implements Row
     public boolean isEmptyAfterDeletion()
     {
         return row.isEmptyAfterDeletion();
-    }
-
-    @Override
-    public String toString(TableMetadata metadata)
-    {
-        return row.toString(metadata);
     }
 
     @Override
@@ -287,15 +282,9 @@ public class RowWithSource implements Row
     }
 
     @Override
-    public String toString(TableMetadata metadata, boolean fullDetails)
+    public String toString(TableMetadata metadata, boolean includeClusterKeys, boolean fullDetails, Redaction redaction)
     {
-        return row.toString(metadata, fullDetails);
-    }
-
-    @Override
-    public String toString(TableMetadata metadata, boolean includeClusterKeys, boolean fullDetails)
-    {
-        return row.toString(metadata, includeClusterKeys, fullDetails);
+        return row.toString(metadata, includeClusterKeys, fullDetails, redaction);
     }
 
     @Override

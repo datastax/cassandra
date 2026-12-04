@@ -25,6 +25,7 @@ import com.google.common.annotations.VisibleForTesting;
 import io.netty.buffer.ByteBuf;
 import org.apache.cassandra.cql3.Constants;
 import org.apache.cassandra.cql3.ResultSet;
+import org.apache.cassandra.db.marshal.Redaction;
 import org.apache.cassandra.transport.CBUtil;
 import org.apache.cassandra.transport.Event;
 import org.apache.cassandra.transport.Message;
@@ -136,7 +137,7 @@ public abstract class ResultMessage<T extends ResultMessage<T>> extends Message.
         };
 
         @Override
-        public String toString()
+        public String toString(Redaction redaction)
         {
             return "EMPTY RESULT";
         }
@@ -174,7 +175,7 @@ public abstract class ResultMessage<T extends ResultMessage<T>> extends Message.
         };
 
         @Override
-        public String toString()
+        public String toString(Redaction redaction)
         {
             return "RESULT set keyspace " + keyspace;
         }
@@ -231,9 +232,9 @@ public abstract class ResultMessage<T extends ResultMessage<T>> extends Message.
         }
 
         @Override
-        public String toString()
+        public String toString(Redaction redaction)
         {
-            return "ROWS " + result;
+            return "ROWS " + result.toString(redaction);
         }
 
         @Override
@@ -357,9 +358,9 @@ public abstract class ResultMessage<T extends ResultMessage<T>> extends Message.
         }
 
         @Override
-        public String toString()
+        public String toString(Redaction redaction)
         {
-            return "RESULT PREPARED " + statementId + " " + metadata + " (resultMetadata=" + resultMetadata + ")";
+            return "RESULT PREPARED " + statementId + ' ' + metadata + " (resultMetadata=" + resultMetadata + ')';
         }
     }
 
@@ -414,7 +415,7 @@ public abstract class ResultMessage<T extends ResultMessage<T>> extends Message.
         }
 
         @Override
-        public String toString()
+        public String toString(Redaction redaction)
         {
             return "RESULT schema change " + change;
         }

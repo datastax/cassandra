@@ -19,6 +19,7 @@ package org.apache.cassandra.db;
 
 import java.util.Objects;
 
+import org.apache.cassandra.db.marshal.Redaction;
 import org.apache.cassandra.db.rows.RangeTombstoneMarker;
 
 /**
@@ -62,7 +63,12 @@ public class RangeTombstone
 
     public String toString(ClusteringComparator comparator)
     {
-        return slice.toString(comparator) + '@' + deletion;
+        return toString(comparator, Redaction.NONE);
+    }
+
+    public String toString(ClusteringComparator comparator, Redaction redaction)
+    {
+        return slice.toString(comparator, redaction) + '@' + deletion;
     }
 
     @Override

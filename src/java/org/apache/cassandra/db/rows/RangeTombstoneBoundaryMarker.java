@@ -20,6 +20,7 @@ package org.apache.cassandra.db.rows;
 import java.nio.ByteBuffer;
 import java.util.Objects;
 
+import org.apache.cassandra.db.marshal.Redaction;
 import org.apache.cassandra.db.marshal.ValueAccessor;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.db.*;
@@ -211,10 +212,11 @@ public class RangeTombstoneBoundaryMarker extends AbstractRangeTombstoneMarker<C
         return Math.max(startDeletion.markedForDeleteAt(), endDeletion.markedForDeleteAt());
     }
 
-    public String toString(TableMetadata metadata)
+    @Override
+    protected String toString(TableMetadata metadata, Redaction redaction)
     {
         return String.format("Marker %s@%d/%d-%d/%d",
-                             bound.toString(metadata),
+                             bound.toString(metadata, redaction),
                              endDeletion.markedForDeleteAt(), endDeletion.localDeletionTime(),
                              startDeletion.markedForDeleteAt(), startDeletion.localDeletionTime());
     }

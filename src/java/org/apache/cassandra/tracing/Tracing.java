@@ -36,6 +36,7 @@ import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.CQLStatement;
 import org.apache.cassandra.cql3.statements.BatchStatement;
 import org.apache.cassandra.cql3.statements.ModificationStatement;
+import org.apache.cassandra.db.marshal.Redactable;
 import org.apache.cassandra.io.IVersionedSerializer;
 import org.apache.cassandra.io.util.DataInputPlus;
 import org.apache.cassandra.io.util.DataOutputPlus;
@@ -401,6 +402,28 @@ public abstract class Tracing extends ExecutorLocals.Impl
             return;
 
         state.trace(format, arg);
+    }
+
+    /**
+     * Traces a message with an argument that can present itself either in clear or redacted, such as user data.
+     * <p>
+     * The client that requested the trace gets the message with the argument in clear, and the server logs get the
+     * message with the redacted argument. The argument is only converted to strings if there is an active tracing
+     * session.
+     * <p>
+     * Since {@link Redactable} is a functional interface, this overload allows to pass a lambda or a method reference
+     * without a cast, which is not possible with {@link #trace(String, Object)}.
+     *
+     * @param format the message format, with a single {@code {}} placeholder for the argument
+     * @param redactable the argument
+     */
+    public static void trace(String format, Redactable redactable)
+    {
+        final TraceState state = instance.get();
+        if (state == null) // inline isTracing to avoid implicit two calls to state.get()
+            return;
+
+        state.trace(format, redactable);
     }
 
     public static void trace(String format, Object arg1, Object arg2)

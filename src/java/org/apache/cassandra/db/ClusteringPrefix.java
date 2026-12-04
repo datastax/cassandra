@@ -26,6 +26,7 @@ import java.util.function.ToIntFunction;
 import org.apache.cassandra.cache.IMeasurableMemory;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.db.marshal.AbstractType;
+import org.apache.cassandra.db.marshal.Redaction;
 import org.apache.cassandra.db.marshal.ByteArrayAccessor;
 import org.apache.cassandra.db.marshal.ByteBufferAccessor;
 import org.apache.cassandra.db.marshal.CompositeType;
@@ -268,7 +269,12 @@ public interface ClusteringPrefix<V> extends IMeasurableMemory, Clusterable
 
     default String stringAt(int i, ClusteringComparator comparator)
     {
-        return comparator.subtype(i).getString(get(i), accessor());
+        return stringAt(i, comparator, Redaction.NONE);
+    }
+
+    default String stringAt(int i, ClusteringComparator comparator, Redaction redaction)
+    {
+        return comparator.subtype(i).getString(get(i), accessor(), redaction);
     }
 
     default void validate()
@@ -328,12 +334,24 @@ public interface ClusteringPrefix<V> extends IMeasurableMemory, Clusterable
     }
 
     /**
-     * Generates a proper string representation of the prefix.
+     * Generates a proper string representation of the prefix, without redacting its values.
      *
      * @param metadata the metadata for the table the clustering prefix is of.
      * @return a human-readable string representation fo this prefix.
      */
-    public String toString(TableMetadata metadata);
+    public default String toString(TableMetadata metadata)
+    {
+        return toString(metadata, Redaction.NONE);
+    }
+
+    /**
+     * Generates a proper string representation of the prefix.
+     *
+     * @param metadata the metadata for the table the clustering prefix is of.
+     * @param redaction whether the values of the prefix should be redacted
+     * @return a human-readable string representation fo this prefix.
+     */
+    public String toString(TableMetadata metadata, Redaction redaction);
 
     /**
      * Returns this prefix as a start bound.

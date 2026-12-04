@@ -37,6 +37,8 @@ import org.slf4j.LoggerFactory;
 
 import org.apache.cassandra.concurrent.ExecutorLocals;
 import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.db.marshal.Redactable;
+import org.apache.cassandra.db.marshal.Redaction;
 import org.apache.cassandra.exceptions.OverloadedException;
 import org.apache.cassandra.metrics.ClientMetrics;
 import org.apache.cassandra.service.StorageService;
@@ -211,7 +213,7 @@ public abstract class Message
         return String.format("(%s:%s:%s)", type, streamId, connection == null ? "null" :  connection.getVersion().asInt());
     }
 
-    public static abstract class Request extends Message
+    public static abstract class Request extends Message implements Redactable
     {
         private boolean tracingRequested;
         public final long createdAtNanos;
@@ -223,6 +225,32 @@ public abstract class Message
 
             if (type.direction != Direction.REQUEST)
                 throw new IllegalArgumentException();
+        }
+
+        /**
+         * @return the string representation of this request, redacting any sensitive data so it is safe to log
+         */
+        @Override
+        public final String toString()
+        {
+            return toString(Redaction.REDACT);
+        }
+
+        /**
+         * Returns a string representation of this request. Requests that can contain sensitive data, such as the
+         * values in a CQL query, should redact it when asked to do so. Redaction should be applied when the
+         * representation is written to logs, and it shouldn't be applied when it is meant for authorized users.
+         *
+         * @param redaction whether the sensitive data in the request should be redacted
+         * @return the string representation of this request
+         */
+        @Override
+        public String toString(Redaction redaction)
+        {
+            return "Request{" +
+                   "tracingRequested=" + tracingRequested +
+                   ", createdAtNanos=" + createdAtNanos +
+                   '}';
         }
 
         /**
@@ -319,18 +347,9 @@ public abstract class Message
         {
             return tracingRequested;
         }
-
-        @Override
-        public String toString()
-        {
-            return "Request{" +
-                   "tracingRequested=" + tracingRequested +
-                   ", createdAtNanos=" + createdAtNanos +
-                   '}';
-        }
     }
 
-    public static abstract class Response extends Message
+    public static abstract class Response extends Message implements Redactable
     {
         protected TimeUUID tracingId;
         protected List<String> warnings;
@@ -341,6 +360,26 @@ public abstract class Message
 
             if (type.direction != Direction.RESPONSE)
                 throw new IllegalArgumentException();
+        }
+
+        @Override
+        public final String toString()
+        {
+            return toString(Redaction.REDACT);
+        }
+
+        /**
+         * Returns a string representation of this response. Responses that can contain sensitive data, such as the
+         * message of an error, should redact it when asked to do so. Redaction should be applied when the
+         * representation is written to logs, and it shouldn't be applied when it is meant for authorized users.
+         *
+         * @param redaction whether the sensitive data in the response should be redacted
+         * @return the string representation of this response
+         */
+        @Override
+        public String toString(Redaction redaction)
+        {
+            return super.toString();
         }
 
         public Message setTracingId(TimeUUID tracingId)

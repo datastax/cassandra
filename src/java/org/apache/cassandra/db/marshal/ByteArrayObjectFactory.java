@@ -36,7 +36,7 @@ class ByteArrayObjectFactory implements ValueAccessor.ObjectFactory<byte[]>
 {
     private static final Clustering<byte[]> EMPTY_CLUSTERING = new ArrayClustering(AbstractArrayClusteringPrefix.EMPTY_VALUES_ARRAY)
     {
-        public String toString(TableMetadata metadata)
+        public String toString(TableMetadata metadata, Redaction redaction)
         {
             return "EMPTY";
         }

@@ -28,6 +28,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Queue;
 
+import javax.annotation.Nonnull;
+
 import com.google.common.collect.ImmutableList;
 import org.junit.BeforeClass;
 import org.junit.Test;
@@ -40,6 +42,8 @@ import org.apache.cassandra.cql3.VariableSpecifications;
 import org.apache.cassandra.cql3.statements.BatchStatement;
 import org.apache.cassandra.cql3.statements.ModificationStatement;
 import org.apache.cassandra.cql3.statements.UseStatement;
+import org.apache.cassandra.db.marshal.Redactable;
+import org.apache.cassandra.db.marshal.Redaction;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.utils.TimeUUID;
 import org.apache.cassandra.net.Message;
@@ -51,6 +55,7 @@ import org.apache.cassandra.utils.progress.ProgressEvent;
 
 import static org.apache.cassandra.utils.TimeUUID.Generator.nextTimeUUID;
 import static java.lang.String.format;
+import static org.assertj.core.api.Assertions.assertThat;
 
 public final class TracingTest extends CQLTester
 {
@@ -146,6 +151,111 @@ public final class TracingTest extends CQLTester
         assert "test-3".equals(traces.get(3));
         assert tracing.getPayloads().containsKey("test-key");
         assert customPayloadValue.equals(tracing.getPayloads().get("test-key"));
+    }
+
+    @Test
+    public void testTraceSensitive()
+    {
+        List<String> sensitiveTraces = new ArrayList<>();
+        List<String> redactedTraces = new ArrayList<>();
+        List<String> notifications = new ArrayList<>();
+
+        TraceState state = sensitiveTraceState(sensitiveTraces, redactedTraces);
+        state.enableActivityNotification("test-tag");
+        state.addProgressListener((tag, pe) -> notifications.add(pe.getMessage()));
+
+        // the client receives the message with the sensitive data, and the redacted one is only offered to the logs
+        state.traceSensitive("test-sensitive", "test-redacted");
+        assertThat(sensitiveTraces).containsExactly("test-sensitive");
+        assertThat(redactedTraces).containsExactly("test-redacted");
+        assertThat(notifications).containsExactly("test-sensitive");
+
+        // regular traces use the same message for both
+        state.trace("test-plain");
+        assertThat(sensitiveTraces).containsExactly("test-sensitive", "test-plain");
+        assertThat(redactedTraces).containsExactly("test-redacted", "test-plain");
+        assertThat(notifications).containsExactly("test-sensitive", "test-plain");
+
+        assertThat(state.waitActivity(1)).isEqualTo(TraceState.Status.ACTIVE);
+    }
+
+    @Test
+    public void testTraceRedactableArguments()
+    {
+        List<String> sensitiveTraces = new ArrayList<>();
+        List<String> redactedTraces = new ArrayList<>();
+        List<Redaction> requested = new ArrayList<>();
+        Redactable arg = redaction -> {
+            requested.add(redaction);
+            return redaction == Redaction.NONE ? "secret" : "redacted";
+        };
+
+        // without a tracing session the argument is not even converted to strings
+        assertThat(Tracing.isTracing()).isFalse();
+        Tracing.trace("test-arg: {}", arg);
+        Tracing.trace("test-lambda: {}", redaction -> { requested.add(redaction); return "x"; });
+        Tracing.trace("test-args: {} {}", arg, "plain");
+        Tracing.trace("test-args: {} {} {}", arg, "plain", 1);
+        assertThat(requested).isEmpty();
+
+        // with a tracing session the client gets the sensitive string and the logs get the redacted one
+        Tracing.instance.set(sensitiveTraceState(sensitiveTraces, redactedTraces));
+        try
+        {
+            Tracing.trace("test-arg: {}", arg);
+            Tracing.trace("test-args: {} {}", "plain", arg);
+            Tracing.trace("test-args: {} {} {}", arg, "plain", 1);
+            Tracing.trace("test-plain: {}", "plain");
+            // a null argument is traced as such, independently of its static type
+            Redactable nullRedactable = null;
+            Tracing.trace("test-null: {}", nullRedactable);
+            Tracing.trace("test-null: {}", (Object) nullRedactable);
+            // lambdas and method references can be passed without a cast
+            Tracing.trace("test-lambda: {}", redaction -> redaction == Redaction.NONE ? "secret" : "redacted");
+        }
+        finally
+        {
+            Tracing.instance.set(null);
+        }
+        assertThat(requested).containsExactly(Redaction.NONE, Redaction.REDACT,
+                                              Redaction.NONE, Redaction.REDACT,
+                                              Redaction.NONE, Redaction.REDACT);
+        assertThat(sensitiveTraces).containsExactly("test-arg: secret",
+                                                    "test-args: plain secret",
+                                                    "test-args: secret plain 1",
+                                                    "test-plain: plain",
+                                                    "test-null: null",
+                                                    "test-null: null",
+                                                    "test-lambda: secret");
+        assertThat(redactedTraces).containsExactly("test-arg: redacted",
+                                                   "test-args: plain redacted",
+                                                   "test-args: redacted plain 1",
+                                                   "test-plain: plain",
+                                                   "test-null: null",
+                                                   "test-null: null",
+                                                   "test-lambda: redacted");
+    }
+
+    private static @Nonnull TraceState sensitiveTraceState(List<String> sensitiveTraces, List<String> redactedTraces)
+    {
+        return new TraceState(ClientState.forInternalCalls(),
+                              InetAddressAndPort.getLoopbackAddress(),
+                              nextTimeUUID(),
+                              Tracing.TraceType.REPAIR)
+        {
+            @Override
+            protected void traceImpl(String message)
+            {
+                sensitiveTraces.add(message);
+            }
+
+            @Override
+            protected void traceImpl(String sensitiveMessage, String redactedMessage)
+            {
+                redactedTraces.add(redactedMessage);
+                super.traceImpl(sensitiveMessage, redactedMessage);
+            }
+        };
     }
 
     @Test

@@ -25,6 +25,8 @@ import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.db.DeletionPurger;
 import org.apache.cassandra.db.LivenessInfo;
 import org.apache.cassandra.db.SerializationHeader;
+import org.apache.cassandra.db.marshal.Redactable;
+import org.apache.cassandra.db.marshal.Redaction;
 import org.apache.cassandra.db.marshal.ValueAccessor;
 import org.apache.cassandra.io.util.DataInputPlus;
 import org.apache.cassandra.io.util.DataOutputPlus;
@@ -42,7 +44,7 @@ import org.apache.cassandra.utils.memory.Cloner;
  *   2) expiring cells: on top of regular cells, those have a ttl and a local deletion time (when they are expired).
  *   3) tombstone cells: those won't have value, but they have a local deletion time (when the tombstone was created).
  */
-public abstract class Cell<V> extends ColumnData implements CellData<V, Cell<?>>
+public abstract class Cell<V> extends ColumnData implements CellData<V, Cell<?>>, Redactable
 {
     public final static Comparator<Cell<?>> comparator = (c1, c2) ->
     {
@@ -55,6 +57,19 @@ public abstract class Cell<V> extends ColumnData implements CellData<V, Cell<?>>
     };
 
     public static final Serializer serializer = new BufferCell.Serializer();
+
+    @Override
+    public final String toString()
+    {
+        return toString(Redaction.REDACT);
+    }
+
+    /**
+     * @param redaction whether the value of this cell should be redacted
+     * @return a human-readable representation of this cell
+     */
+    @Override
+    public abstract String toString(Redaction redaction);
 
     public interface Factory<V>
     {

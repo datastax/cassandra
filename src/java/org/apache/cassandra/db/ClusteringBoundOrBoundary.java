@@ -26,6 +26,7 @@ import java.util.List;
 
 import org.apache.cassandra.db.marshal.ByteArrayAccessor;
 import org.apache.cassandra.db.marshal.ByteBufferAccessor;
+import org.apache.cassandra.db.marshal.Redaction;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.db.marshal.AbstractType;
 import org.apache.cassandra.io.util.DataInputPlus;
@@ -70,12 +71,18 @@ public interface ClusteringBoundOrBoundary<V> extends ClusteringPrefix<V>
         return ByteBufferAccessor.instance.factory().boundOrBoundary(kind(), newValues);
     }
 
-    default String toString(TableMetadata metadata)
+    @Override
+    default String toString(TableMetadata metadata, Redaction redaction)
     {
-        return toString(metadata.comparator);
+        return toString(metadata.comparator, redaction);
     }
 
     default String toString(ClusteringComparator comparator)
+    {
+        return toString(comparator, Redaction.NONE);
+    }
+
+    default String toString(ClusteringComparator comparator, Redaction redaction)
     {
         StringBuilder sb = new StringBuilder();
         sb.append(kind()).append('(');
@@ -83,7 +90,7 @@ public interface ClusteringBoundOrBoundary<V> extends ClusteringPrefix<V>
         {
             if (i > 0)
                 sb.append(", ");
-            sb.append(comparator.subtype(i).getString(get(i), accessor()));
+            sb.append(comparator.subtype(i).getString(get(i), accessor(), redaction));
         }
         return sb.append(')').toString();
     }

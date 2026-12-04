@@ -22,6 +22,7 @@ import java.util.Objects;
 
 import org.apache.cassandra.db.ClusteringBound;
 import org.apache.cassandra.db.DeletionTime;
+import org.apache.cassandra.db.marshal.Redaction;
 import org.apache.cassandra.schema.TableMetadata;
 
 public class ArtificialBoundMarker extends RangeTombstoneBoundMarker
@@ -52,8 +53,8 @@ public class ArtificialBoundMarker extends RangeTombstoneBoundMarker
     }
 
     @Override
-    public String toString(TableMetadata metadata)
+    protected String toString(TableMetadata metadata, Redaction redaction)
     {
-        return String.format("LowerBoundMarker %s", bound.toString(metadata));
+        return String.format("LowerBoundMarker %s", bound.toString(metadata, redaction));
     }
 }

@@ -23,6 +23,7 @@ import java.nio.ByteBuffer;
 import org.apache.cassandra.db.CellSourceIdentifier;
 import org.apache.cassandra.db.DeletionPurger;
 import org.apache.cassandra.db.Digest;
+import org.apache.cassandra.db.marshal.Redaction;
 import org.apache.cassandra.db.marshal.ValueAccessor;
 import org.apache.cassandra.db.memtable.Memtable;
 import org.apache.cassandra.db.rows.Cell;
@@ -59,6 +60,12 @@ public class CellWithSource<T> extends Cell<T>
     public CellSourceIdentifier sourceTable()
     {
         return source;
+    }
+
+    @Override
+    public String toString(Redaction redaction)
+    {
+        return cell.toString(redaction);
     }
 
     @Override

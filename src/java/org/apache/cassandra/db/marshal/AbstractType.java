@@ -233,6 +233,17 @@ public abstract class AbstractType<T> implements Comparator<ByteBuffer>, Assignm
         return serializer.toString(serializer.deserialize(value, accessor));
     }
 
+    /**
+     * Same as {@link #getString(Object, ValueAccessor)}, but the value is replaced by a placeholder if redaction is
+     * requested, so the result doesn't contain sensitive data.
+     */
+    public final <V> String getString(V value, ValueAccessor<V> accessor, Redaction redaction)
+    {
+        return redaction == Redaction.REDACT
+               ? RedactionUtil.redact(value == null ? null : accessor.toBuffer(value), isValueLengthFixed())
+               : getString(value, accessor);
+    }
+
     public final String getString(ByteBuffer bytes)
     {
         return getString(bytes, ByteBufferAccessor.instance);
@@ -240,10 +251,9 @@ public abstract class AbstractType<T> implements Comparator<ByteBuffer>, Assignm
 
     public final String getString(ByteBuffer bytes, Redaction redaction)
     {
-        if (redaction == Redaction.REDACT)
-            return RedactionUtil.redact(bytes, isValueLengthFixed());
-
-        return getString(bytes, ByteBufferAccessor.instance);
+        return redaction == Redaction.REDACT
+               ? RedactionUtil.redact(bytes, isValueLengthFixed())
+               : getString(bytes, ByteBufferAccessor.instance);
     }
 
     public final String getString(ByteBuffer bytes, boolean truncate)
