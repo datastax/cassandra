@@ -202,6 +202,7 @@ public final class DseDialectVersions
             }
             else
             {
+                // set returns the new version for a peer it did not know: below 4.0 versionRaised ignores it
                 int previousVersion = versions.set(peer, version);
                 wasPre40 = DseCompat.messagingVersionFromGossip(previousVersion) < VERSION_40;
             }

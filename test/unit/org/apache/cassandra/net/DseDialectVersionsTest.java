@@ -486,6 +486,10 @@ public class DseDialectVersionsTest
                                     .build();
         try
         {
+            // the peer gossips 4.0, as an upgraded peer does, so that the inbound side of this node (the peer here)
+            // does not record the dialect from the third message, racing with the raise
+            assertThat(Gossiper.instance.getEndpointStateForEndpoint(endpoint)).isNull();
+            Gossiper.instance.initializeNodeUnsafe(endpoint, UUID.randomUUID(), VERSION_40, 1);
             messaging.versions.reset(endpoint);
             assertThat(DseDialectVersions.seed(Stream.of(peer(endpoint, DSE_RELEASE)), messaging.versions))
             .containsExactly(endpoint);
@@ -508,6 +512,7 @@ public class DseDialectVersionsTest
             Injections.deleteAll();
             closeOutbound(messaging, endpoint);
             inbound.close().get(30, TimeUnit.SECONDS);
+            Gossiper.instance.unsafeAnnulEndpoint(endpoint);
             Verb.ECHO_REQ.unsafeSetHandler(echoHandler);
             messaging.versions.reset(endpoint);
             DsePeers.reset();
