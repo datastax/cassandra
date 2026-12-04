@@ -33,7 +33,9 @@ import com.google.common.util.concurrent.Uninterruptibles;
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.BeforeClass;
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
 
 import org.apache.cassandra.ServerTestUtils;
 import org.apache.cassandra.config.DatabaseDescriptor;
@@ -54,6 +56,9 @@ import org.apache.cassandra.security.EncryptionContext;
 public class CommitLogSegmentManagerCDCTest extends CQLTester
 {
     private static final Random random = new Random();
+
+    @Rule
+    public TemporaryFolder folder = new TemporaryFolder();
 
     @BeforeClass
     public static void setUpClass()
@@ -83,7 +88,7 @@ public class CommitLogSegmentManagerCDCTest extends CQLTester
     public void testStartupReplayInDse6ModeDeletesTheDseSegmentAndItsCdcLink() throws Throwable
     {
         InternodeCompatibilityMode previous = DatabaseDescriptor.getInternodeCompatibilityMode();
-        Path directory = Files.createTempDirectory("dse-segment");
+        Path directory = folder.newFolder("dse-segment").toPath();
         CommitLogDescriptor descriptor = new CommitLogDescriptor(CommitLogDescriptor.VERSION_DSE_68, 1790248906233L,
                                                                  null, new EncryptionContext());
         Path segment = directory.resolve(descriptor.fileName());
@@ -107,7 +112,6 @@ public class CommitLogSegmentManagerCDCTest extends CQLTester
             DatabaseDescriptor.setInternodeCompatibilityMode(previous);
             Files.deleteIfExists(link);
             Files.deleteIfExists(segment);
-            Files.deleteIfExists(directory);
         }
     }
 
