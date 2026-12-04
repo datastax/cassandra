@@ -2237,7 +2237,7 @@ default_secondary_index_enabled: true
 #
 # This will also determine if certain features that depend on newer formats are available. For example, extended TTL
 # (up to 2106) depends on the sstable, commit-log, hints, and messaging versions introduced by Cassandra 5.0, so that
-# feature won't be available if this property is set to CASSANDRA_4. See the upgrade guide for more details.
+# feature is only available in NONE. See the upgrade guide for more details.
 #
 # Possible values are:
 #
@@ -2251,7 +2251,7 @@ default_secondary_index_enabled: true
 # . Do a rolling upgrade, starting all nodes in CASSANDRA_X compatibility mode.
 # . Once the new binary is rendered stable, do a rolling restart with the UPGRADING mode. The cluster will keep new
 #   features disabled until all nodes are started in the UPGRADING mode; when that happens, new features controlled by
-#   the storage compatibility mode are enabled.
+#   the storage compatibility mode are enabled. Expirations after 2038 wait for NONE.
 # . Do a rolling restart with all nodes starting with the NONE mode. This eliminates the cost of checking node versions
 #   and ensures stability. If Cassandra was started at the previous version by accident, a node with disabled
 #   compatibility mode would no longer toggle behaviors as when it was running in the UPGRADING mode.

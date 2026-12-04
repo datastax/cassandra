@@ -2330,7 +2330,7 @@ drop_compact_storage_enabled: false
 #
 # This will also determine if certain features that depend on newer formats are available. For example, extended TTL
 # (up to 2106) depends on the sstable, commit-log, hints, and messaging versions introduced by Cassandra 5.0, so that
-# feature won't be available if this property is set to HCD_1.
+# feature is only available in NONE.
 #
 # Possible values are:
 #
@@ -2344,7 +2344,7 @@ drop_compact_storage_enabled: false
 # . Do a rolling upgrade, starting all nodes in HCD_1 compatibility mode.
 # . Once the new binary is rendered stable, do a rolling restart with the UPGRADING mode. The cluster will keep new
 #   features disabled until all nodes are started in the UPGRADING mode; when that happens, new features controlled by
-#   the storage compatibility mode are enabled.
+#   the storage compatibility mode are enabled. Expirations after 2038 wait for NONE.
 # . Do a rolling restart with all nodes starting with the NONE mode. This eliminates the cost of checking node versions
 #   and ensures stability. If Cassandra was started at the previous version by accident, a node with disabled
 #   compatibility mode would no longer toggle behaviors as when it was running in the UPGRADING mode.
