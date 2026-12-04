@@ -43,15 +43,16 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 /**
  * Internode TLS in the DSE 6 compatibility mode: DSE 6 nodes dial an upgraded node's {@code ssl_storage_port} for the
  * connections they encrypt (DSE 6.8 and 6.9 before 6.9.7 always, DSE 6.9.7+ once it has stored a messaging version
- * below DSE 6.9.7's for the node), so a node in {@code DSE_6} mode with internode encryption on listens there, TLS
- * only, although {@code legacy_ssl_storage_port_enabled} is false, and logs why at INFO; the same node with
- * {@code NONE} does not (upstream). The extra socket refuses a plain connection. The two nodes, one in each mode, keep
- * talking over TLS on {@code storage_port}.
+ * below DSE 6.9.7's for the node), so a node in the mode with internode encryption on listens there, TLS only, although
+ * {@code legacy_ssl_storage_port_enabled} is false, and logs why at INFO; a node without the mode does not (upstream).
+ * The extra socket refuses a plain connection. The two nodes keep talking over TLS on {@code storage_port}.
  * <p>
  * Only the inbound side is tested here. No DSE node takes part, and no in-JVM node chooses its port the way DSE does:
  * the two nodes of this software talk at a 4.0 or later version, so the port this node dials a DSE node on
- * ({@code DseTlsPorts.withDsePort}) is covered by {@code DseTlsPortsTest}. The node enters the mode on a
- * restart, as an upgraded DSE node does, after a first start without it on the storage settings DSE reads.
+ * ({@code DseTlsPorts.withDsePort}) is covered by {@code DseTlsPortsTest}. The first start stands for DSE 6: both
+ * nodes start without the mode, on the storage settings DSE reads. Node 1 is then upgraded, restarted in
+ * {@code DSE_6_8} as an upgraded DSE 6.8 node starts; node 2, a node of this software without the mode, does not
+ * listen there.
  */
 public class Dse6InternodeTlsPortTest extends AbstractEncryptionOptionsImpl
 {
@@ -84,7 +85,7 @@ public class Dse6InternodeTlsPortTest extends AbstractEncryptionOptionsImpl
                 init(cluster);
             }
             cluster.schemaChange(withKeyspace("CREATE TABLE %s.t (id int PRIMARY KEY, v int)"));
-            // NONE: nothing listens on ssl_storage_port without the legacy setting
+            // outside the mode nothing listens on ssl_storage_port unless the legacy setting is on
             for (int node = 1; node <= 2; node++)
                 assertNotListening(cluster.get(node));
 
@@ -103,7 +104,7 @@ public class Dse6InternodeTlsPortTest extends AbstractEncryptionOptionsImpl
             assertNotListening(cluster.get(2));
             assertThat(cluster.get(2).logs().grep(EXTRA_SOCKET_LOG).getResult()).isEmpty();
 
-            // the nodes of this software still reach each other with TLS on storage_port, in both directions
+            // the two nodes of this software still reach each other with TLS on storage_port, in both directions
             for (int i = 0; i < 10; i++)
                 cluster.coordinator(1 + i % 2).execute(withKeyspace("INSERT INTO %s.t (id, v) VALUES (?, ?)"), ConsistencyLevel.ALL, i, i);
             for (int node = 1; node <= 2; node++)
