@@ -33,7 +33,7 @@ import org.apache.cassandra.utils.TimeUUID;
 
 /**
  * DSE 6 compatibility: the names and the remove records of the transaction logs written while the node, or a tool,
- * writes the sstables DSE 6 reads ({@code internode_compatibility_mode: DSE_6}), so that DSE 6, after a rollback,
+ * writes the sstables DSE 6 reads (the DSE 6 compatibility mode), so that DSE 6, after a rollback,
  * completes at its start a transaction this software left unfinished: the inputs of a committed compaction whose
  * deletion a drain dropped (run against DSE), or the new files of a flush a crash interrupted (inferred from the same
  * records, not run).
@@ -52,10 +52,11 @@ import org.apache.cassandra.utils.TimeUUID;
  * transaction, and DSE completed, in those runs, a committed compaction log with records, and a committed log without
  * records of each of the types it accepts.
  * <p>
- * Once the flag is dropped, a remove record left by this mode is accepted at the next start through the legacy branch
- * of {@link LogFile#verifyRecord} (with a WARN), as long as its time is still the latest modification time of the
- * sstable's files; a record whose sstable had its stats file written again after the record, which this mode accepts
- * ({@link #isDse6RemoveRecord}), is then refused as any log whose files changed. Drop the flag on a drained node.
+ * Once the node has left the mode, a remove record left by the mode is accepted at the next start through the legacy
+ * branch of {@link LogFile#verifyRecord} (with a WARN), as long as its time is still the latest modification time of
+ * the sstable's files; a record whose sstable had its stats file written again after the record, which this mode
+ * accepts ({@link #isDse6RemoveRecord}), is then refused as any log whose files changed. Leave the mode on a drained
+ * node.
  */
 final class DseTransactionLogs
 {

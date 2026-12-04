@@ -45,9 +45,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * Which import {@link Nodes} takes for a {@code nodes} directory ({@link Nodes#nodesDirectoryImport()}), and that the
- * import of {@link Dse6UpgradeNodesPersistence} with the flag dropped flushes nothing and archives the directory
- * inline, as {@link CC4UpgradeNodesPersistence} does. The import of DSE's files in
- * {@code internode_compatibility_mode: DSE_6} is tested by {@link CC4NodesFileReaderDseTest}.
+ * import of {@link Dse6UpgradeNodesPersistence} outside the DSE 6 compatibility mode flushes nothing and archives the
+ * directory inline, as {@link CC4UpgradeNodesPersistence} does. The import of DSE's files in the DSE 6 compatibility
+ * mode is tested by {@link CC4NodesFileReaderDseTest}.
  */
 public class Dse6UpgradeNodesPersistenceTest extends CQLTester
 {
