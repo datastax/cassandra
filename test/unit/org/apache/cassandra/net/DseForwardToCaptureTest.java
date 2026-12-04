@@ -327,14 +327,16 @@ public class DseForwardToCaptureTest
     }
 
     /**
-     * A verb id the pre-4.0 dialect does not carry fails the message as invalid, whether this software gives it to a
-     * request of its own (a multi-range read, a ping, Paxos v2), to none (DSE's repair verb 32), or knows no verb with
-     * it: the message is not taken for one of this software's requests.
+     * A verb id the pre-4.0 dialect does not send fails the message as invalid, whether this software gives it to a
+     * verb of its own (a multi-range read, a ping, Paxos v2, a response of its own), to none (DSE's repair verb 32), or
+     * knows no verb with it: the message is not taken for one of this software's verbs. So does an address of the
+     * sender of neither 4 nor 16 bytes.
      */
     @Test
     public void verbsOutsideTheDialectAreRefused() throws Exception
     {
-        int[] ids = { Verb.MULTI_RANGE_REQ.id, 32, Verb.PING_REQ.id, Verb.PAXOS2_PREPARE_REQ.id, Integer.MAX_VALUE };
+        int[] ids = { Verb.MULTI_RANGE_REQ.id, 32, Verb.PING_REQ.id, Verb.PAXOS2_PREPARE_REQ.id, Verb.READ_RSP.id,
+                      Verb.FAILURE_RSP.id, Integer.MAX_VALUE };
         for (int id : ids)
         {
             byte[] message = pre40Message(id, 0, out -> {});
@@ -352,6 +354,13 @@ public class DseForwardToCaptureTest
                 .hasMessage(refusal);
             }
         }
+
+        byte[] fiveByteAddress = pre40Message(0, out -> {});
+        fiveByteAddress[ADDRESS_OFFSET] = 5;
+        assertThatThrownBy(() -> Message.serializer.extractHeader(ByteBuffer.wrap(fiveByteAddress), peer,
+                                                                  approxTime.now(), VERSION_3014))
+        .isInstanceOf(Message.InvalidPre40MessageException.class)
+        .hasMessage("Invalid pre-4.0 message: address length 5, neither 4 nor 16");
     }
 
     /** Round-trips 4.0 forwarding and tracing params in both compatibility modes. */
