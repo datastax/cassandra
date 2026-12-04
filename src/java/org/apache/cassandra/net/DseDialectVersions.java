@@ -147,27 +147,10 @@ public final class DseDialectVersions
         }
     }
 
-    /**
-     * The raw version {@code versions} has for {@code peer}, or null when it has none, including when the version is
-     * forgotten concurrently (the handshakes, gossip and the removal of a node update the node's versions on different
-     * threads).
-     */
-    private static Integer rawVersion(EndpointMessagingVersions versions, InetAddressAndPort peer)
-    {
-        try
-        {
-            return versions.knows(peer) ? versions.getRaw(peer) : null;
-        }
-        catch (IllegalStateException e)
-        {
-            return null;
-        }
-    }
-
     /** True when {@code versions} knows {@code peer} at the pre-4.0 dialect (or at a DSE version, which maps to it). */
     static boolean isPre40(EndpointMessagingVersions versions, InetAddressAndPort peer)
     {
-        Integer raw = rawVersion(versions, peer);
+        Integer raw = versions.getRawIfKnown(peer);
         return raw != null && DseCompat.messagingVersionFromGossip(raw) < VERSION_40;
     }
 
@@ -177,7 +160,7 @@ public final class DseDialectVersions
      */
     private static int version40OrLater(EndpointMessagingVersions versions, InetAddressAndPort peer)
     {
-        Integer raw = rawVersion(versions, peer);
+        Integer raw = versions.getRawIfKnown(peer);
         // a raw DSE version (256 or more) is the dialect, not a version above the current one
         if (raw == null || DseCompat.messagingVersionFromGossip(raw) < VERSION_40)
             return -1;
@@ -215,12 +198,12 @@ public final class DseDialectVersions
             keep = version < VERSION_40 && !onlyDseSendsIt && gossipedVersion40OrLater(Gossiper.instance.getEndpointStateForEndpoint(peer)) > 0;
             if (keep)
             {
-                kept = rawVersion(versions, peer);
+                kept = versions.getRawIfKnown(peer);
             }
             else
             {
-                wasPre40 = isPre40(versions, peer);
-                versions.set(peer, version);
+                int previousVersion = versions.set(peer, version);
+                wasPre40 = DseCompat.messagingVersionFromGossip(previousVersion) < VERSION_40;
             }
         }
         if (keep)
