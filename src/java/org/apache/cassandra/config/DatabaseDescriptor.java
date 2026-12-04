@@ -5873,9 +5873,9 @@ public class DatabaseDescriptor
     /**
      * True while the node runs in {@code storage_compatibility_mode} {@code DSE_6_8} or {@code DSE_6_9} (never for
      * tools and clients); the gate of the code paths only DSE 6 needs, among them the on-disk format DSE 6 reads, DSE's
-     * gossip ordinals and states, the TLS ports, the wire format of the views and the access-control check. The pre-4.0
-     * internode dialect and the operations refused during the upgrade are gated by {@link #isDseCompatibilityMode()},
-     * true in {@code DSE_5_1} too (the operations are refused outside the modes too while DSE peers are seen).
+     * gossip ordinals and states, the TLS ports and the access-control check. The pre-4.0 internode dialect and the
+     * operations refused during the upgrade are gated by {@link #isDseCompatibilityMode()}, true in {@code DSE_5_1} too
+     * (the operations are refused outside the modes too while DSE peers are seen).
      */
     public static boolean isDse6CompatibilityMode()
     {

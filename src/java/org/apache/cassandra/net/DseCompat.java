@@ -172,8 +172,8 @@ public final class DseCompat
     /**
      * True while the node accepts DSE peers, in the DSE 6 compatibility mode or {@code DSE_5_1}: the
      * guard of every pre-4.0 code path, of the operational guards of the upgrade and of the schema freeze. Both sources
-     * speak messaging version 11 with this software. What only DSE 6 needs (its gossip states and TLS ports, its views
-     * and access controls) is guarded by {@link #isDse6()} instead.
+     * speak messaging version 11 with this software. What only DSE 6 needs (its gossip states and TLS ports, its
+     * access controls) is guarded by {@link #isDse6()} instead.
      */
     public static boolean enabled()
     {

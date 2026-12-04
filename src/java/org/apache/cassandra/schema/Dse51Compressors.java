@@ -131,8 +131,8 @@ public final class Dse51Compressors
 
     /**
      * In {@code DSE_5_1}, the refusal of a schema statement that changes {@code before} into {@code after} so that a
-     * table or a view is created, or its compression changed, with a compression {@link #check} does not accept; null
-     * when there is none, or outside the mode. The refusal names each such table with its compressor
+     * table is created, or the compression of a table or a view changed, with a compression {@link #check} does not
+     * accept; null when there is none, or outside the mode. The refusal names each such table with its compressor
      * ({@link #unreadable} and {@link #encrypted} name them so) and the compressors DSE 5.1 reads. Only the tables and
      * views whose compression the change sets are checked: the start check refuses a schema that holds another one.
      */
