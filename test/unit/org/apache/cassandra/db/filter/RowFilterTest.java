@@ -40,6 +40,7 @@ import org.apache.cassandra.db.marshal.AbstractType;
 import org.apache.cassandra.db.marshal.DoubleType;
 import org.apache.cassandra.db.marshal.Int32Type;
 import org.apache.cassandra.db.marshal.ListType;
+import org.apache.cassandra.db.marshal.MapType;
 import org.apache.cassandra.db.marshal.Redaction;
 import org.apache.cassandra.db.marshal.SetType;
 import org.apache.cassandra.db.marshal.TupleType;
@@ -59,6 +60,7 @@ import org.apache.cassandra.db.rows.Unfiltered;
 import org.apache.cassandra.db.rows.UnfilteredRowIterator;
 import org.apache.cassandra.dht.Murmur3Partitioner;
 import org.apache.cassandra.exceptions.InvalidPatternException;
+import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.io.util.DataInputBuffer;
 import org.apache.cassandra.io.util.DataOutputBuffer;
 import org.apache.cassandra.net.MessagingService;
@@ -581,6 +583,13 @@ public class RowFilterTest
         assertFieldExpressionRejected(metadata, version, addr, Operator.CONTAINS, zip, "Unsupported operator CONTAINS on field addr.zip");
         assertFieldExpressionRejected(metadata, version, addr, Operator.NOT_CONTAINS, zip, "Unsupported operator NOT CONTAINS on field addr.zip");
         assertFieldExpressionRejected(metadata, version, addr, Operator.CONTAINS_KEY, zip, "Unsupported operator CONTAINS KEY on field addr.zip");
+
+        // a map field
+        TupleType withMap = new TupleType(Arrays.asList(Int32Type.instance, MapType.getInstance(UTF8Type.instance, Int32Type.instance, false)));
+        ColumnMetadata m = ColumnMetadata.regularColumn("testks", "fields", "m", withMap);
+        assertThatThrownBy(() -> new RowFilter.FieldExpression(m, FieldPath.of(Arrays.asList(FieldPath.Step.field(1))), Operator.CONTAINS, Int32Type.instance.decompose(1), null))
+            .isInstanceOf(InvalidRequestException.class)
+            .hasMessageContaining("map fields are not supported");
     }
 
     /**

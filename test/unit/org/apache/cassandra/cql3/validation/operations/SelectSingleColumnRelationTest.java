@@ -1450,7 +1450,6 @@ public class SelectSingleColumnRelationTest extends CQLTester
             {
                 assertRowsIgnoringOrder(execute("SELECT id FROM %s WHERE " + c + ".tags CONTAINS 'a' ALLOW FILTERING"), row(1));
                 assertRowsIgnoringOrder(execute("SELECT id FROM %s WHERE " + c + ".tags CONTAINS 'b' AND " + c + ".nums CONTAINS 1 ALLOW FILTERING"), row(1));
-                assertRowsIgnoringOrder(execute("SELECT id FROM %s WHERE " + c + ".m CONTAINS 2 ALLOW FILTERING"), row(2));
                 // a field without a value contains nothing
                 assertRowsIgnoringOrder(execute("SELECT id FROM %s WHERE " + c + ".tags NOT CONTAINS 'a' ALLOW FILTERING"), row(2), row(3), row(4));
                 assertRowsIgnoringOrder(execute("SELECT id FROM %s WHERE " + c + ".tags = {'a', 'b'} ALLOW FILTERING"), row(1));
@@ -1459,8 +1458,15 @@ public class SelectSingleColumnRelationTest extends CQLTester
                 assertRowsIgnoringOrder(execute("SELECT id FROM %s WHERE w = 1 AND " + c + ".name = 'x' ALLOW FILTERING"), row(1));
                 assertRowsIgnoringOrder(execute("SELECT id FROM %s WHERE w = 2 AND " + c + ".tags NOT CONTAINS 'a' ALLOW FILTERING"), row(3), row(4));
 
-                assertInvalidMessage("CONTAINS KEY is not supported on fields: " + c + ".m",
-                                     "SELECT id FROM %s WHERE " + c + ".m CONTAINS KEY 'k' ALLOW FILTERING");
+                assertInvalidMessage("CONTAINS KEY is not supported on fields: " + c + ".tags",
+                                     "SELECT id FROM %s WHERE " + c + ".tags CONTAINS KEY 'k' ALLOW FILTERING");
+                // the map fields are not supported
+                String mapError = "Cannot access field m of type frozen<map<text, int>>: map fields are not supported";
+                assertInvalidMessage(mapError, "SELECT id FROM %s WHERE " + c + ".m CONTAINS 2 ALLOW FILTERING");
+                assertInvalidMessage(mapError, "SELECT id FROM %s WHERE " + c + ".m NOT CONTAINS 2 ALLOW FILTERING");
+                assertInvalidMessage(mapError, "SELECT id FROM %s WHERE " + c + ".m CONTAINS KEY 'k' ALLOW FILTERING");
+                assertInvalidMessage(mapError, "SELECT id FROM %s WHERE " + c + ".m = {'k': 1} ALLOW FILTERING");
+                assertInvalidMessage(mapError, "SELECT id FROM %s WHERE " + c + ".m IS NOT NULL ALLOW FILTERING");
                 assertInvalidMessage("Cannot use CONTAINS on non-collection field " + c + ".name",
                                      "SELECT id FROM %s WHERE " + c + ".name CONTAINS 'x' ALLOW FILTERING");
             }

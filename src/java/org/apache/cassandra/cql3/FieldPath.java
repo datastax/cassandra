@@ -28,6 +28,7 @@ import com.google.common.collect.ImmutableList;
 
 import org.apache.cassandra.db.TypeSizes;
 import org.apache.cassandra.db.marshal.AbstractType;
+import org.apache.cassandra.db.marshal.MapType;
 import org.apache.cassandra.db.marshal.TupleType;
 import org.apache.cassandra.db.marshal.UserType;
 import org.apache.cassandra.db.rows.Cell;
@@ -97,7 +98,7 @@ public final class FieldPath
      * @param columnType the type of the column the path starts from
      * @param names the names of the fields, in order; tuple components are named {@code field1}, {@code field2}, ...
      * @return the resolved path
-     * @throws InvalidRequestException if a name does not resolve to a field
+     * @throws InvalidRequestException if a name does not resolve to a field, or if the field is a map
      */
     public static FieldPath resolve(AbstractType<?> columnType, List<FieldIdentifier> names)
     {
@@ -145,6 +146,9 @@ public final class FieldPath
                 prefix.append('.');
             prefix.append(ColumnIdentifier.maybeQuote(name.toString()));
         }
+        if (type.unwrap() instanceof MapType)
+            throw new InvalidRequestException(String.format("Cannot access %s of type %s: map fields are not supported",
+                                                            describe(prefix), type.asCQL3Type()));
         return new FieldPath(ImmutableList.copyOf(steps));
     }
 

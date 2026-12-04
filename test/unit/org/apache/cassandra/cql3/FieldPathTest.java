@@ -31,6 +31,7 @@ import org.apache.cassandra.db.marshal.AbstractType;
 import org.apache.cassandra.db.marshal.DoubleType;
 import org.apache.cassandra.db.marshal.Int32Type;
 import org.apache.cassandra.db.marshal.ListType;
+import org.apache.cassandra.db.marshal.MapType;
 import org.apache.cassandra.db.marshal.ReversedType;
 import org.apache.cassandra.db.marshal.SetType;
 import org.apache.cassandra.db.marshal.TupleType;
@@ -212,6 +213,10 @@ public class FieldPathTest
         assertThatThrownBy(() -> resolve(ListType.getInstance(Int32Type.instance, true), "x")).isInstanceOf(InvalidRequestException.class)
                                                                                              .hasMessageContaining("neither a user-defined type nor a tuple");
         assertThatThrownBy(() -> FieldPath.resolve(frozen, new ArrayList<>())).isInstanceOf(InvalidRequestException.class);
+        // a map field
+        assertThatThrownBy(() -> resolve(new TupleType(Arrays.asList(Int32Type.instance, MapType.getInstance(UTF8Type.instance, Int32Type.instance, false))), "field2"))
+            .isInstanceOf(InvalidRequestException.class)
+            .hasMessageContaining("Cannot access field field2 of type frozen<map<text, int>>: map fields are not supported");
 
         // the fields of the elements of a collection are not reached
         assertThatThrownBy(() -> resolve(ListType.getInstance(frozen, true), "city")).isInstanceOf(InvalidRequestException.class)

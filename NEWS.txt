@@ -105,10 +105,9 @@ New features
       named field1, field2, ..., as in DSE Search. The operators are =, !=, <, <=, >, >=, IN, NOT IN, CONTAINS /
       NOT CONTAINS (collection fields) and IS NOT NULL. These restrictions need ALLOW FILTERING. A field without a
       value satisfies no restriction, != and NOT IN included, except NOT CONTAINS.
-      Limitations: no IS NULL restriction; no CONTAINS KEY and no map-entry restrictions (m['k'] = v) on fields; no
-      ORDER BY or GROUP BY on fields; no restrictions on the fields of the elements of collections of UDTs or
-      tuples. Field restrictions are only accepted in SELECT WHERE clauses (not in the WHERE clauses of UPDATE,
-      DELETE or materialized views).
+      Limitations: no IS NULL restriction; no restrictions on the fields of map type; no ORDER BY or GROUP BY on
+      fields; no restrictions on the fields of the elements of collections of UDTs or tuples. Field restrictions
+      are only accepted in SELECT WHERE clauses (not in the WHERE clauses of UPDATE, DELETE or materialized views).
 
 Upgrading
 ---------
