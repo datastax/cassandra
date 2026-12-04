@@ -376,6 +376,18 @@ public class Verb
     }
 
     /**
+     * True for a verb a peer speaking the pre-4.0 dialect (DSE 6 compatibility mode) sends: the generic responses
+     * {@link #REQUEST_RSP} and {@link #INTERNAL_RSP}, and the requests whose id is one of {@link #PRE40_REQUEST_IDS}.
+     * {@link #toPre40Verb()} gives no other verb.
+     */
+    boolean isSentInPre40Dialect()
+    {
+        if (this == REQUEST_RSP || this == INTERNAL_RSP)
+            return true;
+        return kind != CUSTOM && !isResponse() && Arrays.binarySearch(PRE40_REQUEST_IDS, id) >= 0;
+    }
+
+    /**
      * The verb a peer speaking the pre-4.0 dialect (DSE 6 compatibility mode) sees for this verb.
      * <p>
      * Requests keep their id, which for every verb that existed in Cassandra 3.0 is the 3.0 ordinal. Responses

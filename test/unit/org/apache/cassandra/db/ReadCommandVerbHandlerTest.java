@@ -154,24 +154,13 @@ public class ReadCommandVerbHandlerTest
         {
             DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
             messaging.versions.set(peer, MessagingService.VERSION_3014);
-            AtomicReference<ReadResponse.DataResponse> response = new AtomicReference<>();
-            messaging.outboundSink.clear();
-            messaging.outboundSink.add((message, to) -> {
-                response.set((ReadResponse.DataResponse) message.payload);
-                return false;
-            });
 
-            ReadCommand command = new TrackingSinglePartitionReadCommand(metadata);
-            handler.doVerb(Message.builder(READ_REQ, command).from(peer).withId(messageId()).build());
-
-            ReadResponse.DataResponse data = response.get();
-            assertNotNull(data);
+            ReadResponse.DataResponse data = respond(new TrackingSinglePartitionReadCommand(metadata), peer);
             assertFalse(data.mayIncludeRepairedDigest());
             assertSame(data.pre40Data(MessagingService.VERSION_3014), data.pre40Data(MessagingService.VERSION_30));
         }
         finally
         {
-            messaging.outboundSink.clear();
             messaging.versions.reset(peer);
             DatabaseDescriptor.setInternodeCompatibilityMode(previous);
         }
