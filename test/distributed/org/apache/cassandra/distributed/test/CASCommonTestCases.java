@@ -104,6 +104,35 @@ public abstract class CASCommonTestCases extends CASTestBase
     }
 
     @Test
+    public void incompleteProposeBeforeTruncate() throws Throwable
+    {
+        String tableName = tableName();
+        String fullTableName = KEYSPACE + "." + tableName;
+        getCluster().schemaChange("CREATE TABLE " + fullTableName + " (pk int, ck int, v int, PRIMARY KEY (pk, ck))");
+
+        IMessageFilters.Filter drop1 = getCluster().filters().verbs(PAXOS2_PROPOSE_REQ.id, PAXOS_PROPOSE_REQ.id).from(1).to(2, 3).drop();
+        try
+        {
+            getCluster().coordinator(1).execute("INSERT INTO " + fullTableName + " (pk, ck, v) VALUES (1, 1, 1) IF NOT EXISTS", org.apache.cassandra.distributed.api.ConsistencyLevel.QUORUM);
+            Assert.assertTrue(false);
+        }
+        catch (RuntimeException t)
+        {
+            if (!t.getClass().getName().equals(CasWriteTimeoutException.class.getName()))
+                throw new AssertionError(t);
+        }
+        drop1.off();
+        getCluster().coordinator(1).execute("TRUNCATE " + fullTableName, org.apache.cassandra.distributed.api.ConsistencyLevel.ALL);
+
+        // the proposal accepted before the truncation is not completed
+        try (AutoCloseable drop = drop(getCluster(), 1, to(2), to(), to()))
+        {
+            getCluster().coordinator(1).execute("UPDATE " + fullTableName + " SET v = 2 WHERE pk = 1 and ck = 1 IF v = 1", org.apache.cassandra.distributed.api.ConsistencyLevel.QUORUM);
+            assertRows(getCluster().coordinator(1).execute("SELECT * FROM " + fullTableName + " WHERE pk = 1", org.apache.cassandra.distributed.api.ConsistencyLevel.SERIAL));
+        }
+    }
+
+    @Test
     public void incompleteCommit() throws Throwable
     {
         String tableName = tableName();

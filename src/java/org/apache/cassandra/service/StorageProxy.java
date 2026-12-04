@@ -38,6 +38,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
+import java.util.function.LongSupplier;
 import java.util.stream.Collectors;
 import javax.annotation.Nullable;
 
@@ -1192,7 +1193,7 @@ public class StorageProxy implements StorageProxyMBean
         if (shouldBlock)
         {
             AbstractReplicationStrategy rs = replicaPlan.replicationStrategy();
-            responseHandler = rs.getWriteResponseHandler(replicaPlan, null, WriteType.SIMPLE, proposal::makeMutation, requestTime);
+            responseHandler = rs.getWriteResponseHandler(replicaPlan, null, WriteType.SIMPLE, proposal, requestTime);
         }
 
         Message<Commit> message = Message.outWithFlag(PAXOS_COMMIT_REQ, proposal, MessageFlag.CALL_BACK_ON_FAILURE);
@@ -1223,7 +1224,7 @@ public class StorageProxy implements StorageProxyMBean
                 }
                 if (allowHints && shouldHint(replica))
                 {
-                    submitHint(proposal.makeMutation(), replica, null);
+                    submitHint(proposal, replica);
                 }
             }
         }
@@ -3440,9 +3441,37 @@ public class StorageProxy implements StorageProxyMBean
         submitHint(mutation, EndpointsForToken.of(target.range().right, target), responseHandler);
     }
 
+    /**
+     * Hints a Paxos commit as created at its ballot, so that the hint is not applied if the table was truncated
+     * after the ballot, as {@link PaxosState} doesn't apply the commit.
+     */
+    public static void submitHint(Commit commit, Replica target)
+    {
+        submitHint(commit.makeMutation(), EndpointsForToken.of(target.range().right, target), null, () -> commit.ballot.unix(MILLISECONDS));
+    }
+
     private static void submitHint(Mutation mutation,
                                    EndpointsForToken targets,
                                    AbstractWriteResponseHandler<IMutation> responseHandler)
+    {
+        submitHint(mutation, targets, responseHandler, () -> hintCreationTime(mutation, responseHandler));
+    }
+
+    private static long hintCreationTime(Mutation mutation, AbstractWriteResponseHandler<IMutation> responseHandler)
+    {
+        long creationTime = currentTimeMillis();
+        if (DatabaseDescriptor.isUseCreationTimeForHintTtl())
+        {
+            long mutationCreationTimeNanos = responseHandler != null ? responseHandler.getRequestTime().startedAtNanos() : mutation.getApproxCreatedAtNanos();
+            creationTime -= TimeUnit.MILLISECONDS.convert(Math.max(0, approxTime.now() - mutationCreationTimeNanos), NANOSECONDS);
+        }
+        return creationTime;
+    }
+
+    private static void submitHint(Mutation mutation,
+                                   EndpointsForToken targets,
+                                   AbstractWriteResponseHandler<IMutation> responseHandler,
+                                   LongSupplier creationTimeSupplier)
     {
         Replicas.assertFull(targets); // hints should not be written for transient replicas
         HintRunnable runnable = new HintRunnable(targets)
@@ -3463,12 +3492,7 @@ public class StorageProxy implements StorageProxyMBean
                         logger.debug("Discarding hint for endpoint not part of ring: {}", target);
                 }
 
-                long creationTime = currentTimeMillis();
-                if (DatabaseDescriptor.isUseCreationTimeForHintTtl())
-                {
-                    long mutationCreationTimeNanos = responseHandler != null ? responseHandler.getRequestTime().startedAtNanos() : mutation.getApproxCreatedAtNanos();
-                    creationTime -= TimeUnit.MILLISECONDS.convert(Math.max(0, approxTime.now() - mutationCreationTimeNanos), NANOSECONDS);
-                }
+                long creationTime = creationTimeSupplier.getAsLong();
                 logger.trace("Adding hints for {} with creation time {} ms", validTargets, creationTime);
                 HintsService.instance.write(hostIds, Hint.create(mutation,  creationTime));
                 validTargets.forEach(HintsService.instance.metrics::incrCreatedHints);
