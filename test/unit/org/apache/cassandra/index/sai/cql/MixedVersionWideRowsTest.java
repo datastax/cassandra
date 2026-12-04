@@ -18,6 +18,7 @@ package org.apache.cassandra.index.sai.cql;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Random;
 
 import org.junit.After;
@@ -73,6 +74,59 @@ public class MixedVersionWideRowsTest extends SAITester
         {
             for (int firstPk : new int[]{ 0, -14 })
                 assertSameRowsAsFiltering(List.of(Version.parse(older), Version.parse(older), Version.GA), false, false, firstPk, older.hashCode());
+        }
+    }
+
+    // The version changes while the indexes, which keep the version they were created with, have memtable rows.
+    @Test
+    public void testVersionChangeWithMemtableIndexes() throws Throwable
+    {
+        for (Version[] versions : new Version[][]{ { Version.EC, Version.GA }, { Version.GA, Version.EC } })
+        {
+            for (boolean wide : new boolean[]{ false, true })
+            {
+                SAIUtil.setCurrentVersion(versions[0]);
+                createTable(wide ? "CREATE TABLE %s (pk int, ck int, s int static, v int, vec vector<float, 2>, PRIMARY KEY (pk, ck))"
+                                 : "CREATE TABLE %s (pk int PRIMARY KEY, v int, vec vector<float, 2>)");
+                disableCompaction();
+                createIndex("CREATE INDEX ON %s(v) USING 'sai'");
+                createIndex("CREATE INDEX ON %s(vec) USING 'sai' WITH OPTIONS = {'similarity_function' : 'euclidean'}");
+                if (wide)
+                    createIndex("CREATE INDEX ON %s(s) USING 'sai'");
+                waitForTableIndexesQueryable();
+
+                SAIUtil.setVersionSelector(new SAIUtil.CustomVersionSelector(versions[1], Map.of()));
+                List<Object[]> expected = new ArrayList<>();
+                for (int pk = 0; pk < 10; pk++)
+                {
+                    if (!wide)
+                    {
+                        execute("INSERT INTO %s (pk, v, vec) VALUES (?, ?, ?)", pk, pk % 2, vector((float) pk + 1, 1f));
+                        if (pk % 2 == 1)
+                            expected.add(row(pk));
+                        continue;
+                    }
+                    execute("INSERT INTO %s (pk, s) VALUES (?, ?)", pk, pk % 2);
+                    for (int ck = 0; ck < 2; ck++)
+                        execute("INSERT INTO %s (pk, ck, v, vec) VALUES (?, ?, ?, ?)", pk, ck, ck, vector((float) 2 * pk + ck + 1, 1f));
+                    if (pk % 2 == 1)
+                        expected.add(row(pk, 1));
+                }
+
+                String query = wide ? "SELECT pk, ck FROM %s WHERE v = 1 AND s = 1" : "SELECT pk FROM %s WHERE v = 1";
+                String annQuery = wide ? "SELECT pk, ck FROM %s ORDER BY vec ANN OF [0, 0] LIMIT 3"
+                                       : "SELECT pk FROM %s ORDER BY vec ANN OF [0, 0] LIMIT 3";
+                Object[][] nearest = wide ? new Object[][]{ row(0, 0), row(0, 1), row(1, 0) }
+                                          : new Object[][]{ row(0), row(1), row(2) };
+                assertRowsIgnoringOrder(execute(query), expected.toArray(new Object[0][]));
+                assertRows(execute(annQuery), nearest);
+                flush();
+                ColumnFamilyStore cfs = getCurrentColumnFamilyStore();
+                StorageAttachedIndexGroup group = StorageAttachedIndexGroup.getIndexGroup(cfs);
+                assertThat(cfs.getLiveSSTables()).allMatch(s -> group.descriptorFor(s).perSSTableComponents().version().equals(versions[1]));
+                assertRowsIgnoringOrder(execute(query), expected.toArray(new Object[0][]));
+                assertRows(execute(annQuery), nearest);
+            }
         }
     }
 
