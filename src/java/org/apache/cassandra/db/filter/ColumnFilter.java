@@ -903,7 +903,7 @@ public abstract class ColumnFilter
         /**
          * Whether the fetched columns are sent: always, except in the pre-4.0 layout of Cassandra 3.0.0-3.0.13 (messaging
          * version 10), where the receiver fetches all the columns of the table, as HCD 1.2 does. Only in DSE 6
-         * compatibility mode: with the mode off version 10 keeps the layout it had before the mode existed.
+         * compatibility mode: with the mode off version 10 sends them.
          */
         private static boolean hasFetchedColumns(int version)
         {
