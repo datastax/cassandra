@@ -30,6 +30,7 @@ import java.util.stream.Collectors;
 
 import org.junit.After;
 import org.junit.Before;
+import org.junit.BeforeClass;
 import org.junit.Test;
 
 import ch.qos.logback.classic.Level;
@@ -58,6 +59,9 @@ import org.apache.cassandra.schema.Indexes;
 import org.apache.cassandra.schema.KeyspaceMetadata;
 import org.apache.cassandra.schema.KeyspaceParams;
 import org.apache.cassandra.schema.Schema;
+import org.apache.cassandra.schema.SchemaConstants;
+import org.apache.cassandra.schema.SchemaTestUtil;
+import org.apache.cassandra.schema.SystemDistributedKeyspace;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.schema.Tables;
 import org.apache.cassandra.service.Dse6NonCoreTraces.IndexClassLoad;
@@ -82,7 +86,8 @@ public class Dse6NonCoreTracesTest extends CQLTester
 {
     private static final String OVERRIDE_KEY = STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEER_WORKLOADS.getKey();
     private static final String SOLR_INDEX = "com.datastax.bdp.search.solr.Cql3SolrSecondaryIndex";
-    private static final String NO_TRACE = "DSE 6 compatibility mode: no trace of DSE Search, Graph, Analytics, DSEFS, CFS or Advanced Replication found";
+    private static final String NO_TRACE = "DSE 6 compatibility mode: no trace of DSE Search, Graph, Analytics, " +
+                                           "DSEFS, CFS or Advanced Replication found, nor a materialized view";
     private static final String REMEDY_PREFIX = ". Roll this node back to DSE, remove them there (";
     private static final String REMEDY_SUFFIX = ") and upgrade it again";
     private static final String PEER_ADVICE = ". An entry of nodes/peers is stale when that node has since been restarted as a Cassandra-only " +
@@ -99,6 +104,14 @@ public class Dse6NonCoreTracesTest extends CQLTester
     private StorageCompatibilityMode storageModeBefore;
     private File metadataBefore;
     private Path root;
+
+    @BeforeClass
+    public static void setUpSystemDistributed()
+    {
+        // the drop of a materialized view records it in system_distributed, which a test node has without the network
+        if (Schema.instance.getKeyspaceMetadata(SchemaConstants.DISTRIBUTED_KEYSPACE_NAME) == null)
+            SchemaTestUtil.addOrUpdateKeyspace(SystemDistributedKeyspace.metadata(), true);
+    }
 
     @Before
     public void setUp() throws Exception
@@ -481,6 +494,76 @@ public class Dse6NonCoreTracesTest extends CQLTester
                 return schema.withAddedOrUpdated(ksm.withSwapped(ksm.tables.withSwapped(table)));
             });
         }
+    }
+
+    // ---- materialized views ----
+
+    private static final String VIEWS = "storage_compatibility_mode DSE_6_8 refused: the schema holds materialized " +
+                                        "views, which the in-place upgrade from DSE does not support: ";
+    private static final String DROP_VIEWS = "drop the materialized views with DROP MATERIALIZED VIEW " +
+                                             "<keyspace>.<view> (their base tables keep their data)";
+    private static final String VIEWS_GROUP = "Materialized views: ";
+
+    @Test
+    public void aMaterializedViewIsATraceOutsideTheSystemKeyspaces() throws Throwable
+    {
+        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, v int)");
+        String view = createViewAsync("CREATE MATERIALIZED VIEW %s AS SELECT k, v FROM %s " +
+                                      "WHERE k IS NOT NULL AND v IS NOT NULL PRIMARY KEY (v, k)");
+        KeyspaceMetadata keyspace = Schema.instance.getKeyspaceMetadata(KEYSPACE);
+        String trace = KEYSPACE + '.' + view + " (base table " + KEYSPACE + '.' + currentTable() + ')';
+
+        Traces traces = new Traces();
+        Dse6NonCoreTraces.addViewTraces(traces, List.of(keyspace, keyspace.rename("system_distributed"),
+                                                        keyspace.rename("system_traces")));
+        assertThat(descriptions(traces)).containsExactly("MATERIALIZED_VIEWS " + trace);
+        assertThat(refusal(traces, false)).isEqualTo(VIEWS + trace + REMEDY_PREFIX + DROP_VIEWS + REMEDY_SUFFIX);
+
+        // next to a DSE feature, the refusal names both
+        Traces withAdvancedReplication = keyspaces("dse_advrep");
+        withAdvancedReplication.add(Kind.VIEW, trace);
+        assertThat(refusal(withAdvancedReplication, false))
+        .isEqualTo(FOUND + "DSE Advanced Replication: keyspace dse_advrep; " + VIEWS_GROUP + trace + REMEDY_PREFIX +
+                   "stop Advanced Replication, migrate what its keyspace holds if it is needed and drop it, empty or " +
+                   "not; " + DROP_VIEWS + REMEDY_SUFFIX);
+
+        // next to a custom index of a class this software cannot load, one sentence each
+        Traces withIndex = new Traces();
+        withIndex.add(Kind.UNLOADABLE_INDEX, "index ks.t.i (" + SASI_INDEX + ')');
+        withIndex.add(Kind.VIEW, trace);
+        assertThat(refusal(withIndex, false))
+        .isEqualTo(UNLOADABLE + "index ks.t.i (" + SASI_INDEX + "). The schema holds materialized views, which the " +
+                   "in-place upgrade from DSE does not support: " + trace + REMEDY_PREFIX + DROP_INDEXES + "; " +
+                   DROP_VIEWS + REMEDY_SUFFIX);
+
+        // names are quoted where CQL needs it, so that the DROP the remedy names can take them as they are
+        assertThat(Dse6NonCoreTraces.viewTrace("ks", "MixedV", "base table"))
+        .isEqualTo("ks.\"MixedV\" (base table ks.\"base table\")");
+    }
+
+    @Test
+    public void theWholeCheckRefusesAMaterializedView() throws Throwable
+    {
+        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, v int)");
+        String view = createViewAsync("CREATE MATERIALIZED VIEW %s AS SELECT k, v FROM %s " +
+                                      "WHERE k IS NOT NULL AND v IS NOT NULL PRIMARY KEY (v, k)");
+        String trace = KEYSPACE + '.' + view + " (base table " + KEYSPACE + '.' + currentTable() + ')';
+
+        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        assertThatThrownBy(Dse6NonCoreTraces::verifyAtStartup)
+        .isInstanceOfSatisfying(StartupException.class,
+                                e -> assertThat(e.returnCode).isEqualTo(StartupException.ERR_WRONG_CONFIG))
+        .hasMessage(VIEWS + trace + REMEDY_PREFIX + DROP_VIEWS + REMEDY_SUFFIX);
+        assertThat(Dse6NonCoreTraces.status()).isNull();
+
+        // the view dropped, the node starts
+        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
+        execute("DROP MATERIALIZED VIEW " + KEYSPACE + '.' + view);
+        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        assertThat(logsOf(Level.INFO, Dse6NonCoreTraces::verifyAtStartup)).containsExactly(NO_TRACE);
+        assertThat(Dse6NonCoreTraces.status()).isEqualTo("none");
     }
 
     @Test

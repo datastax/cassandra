@@ -35,6 +35,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.cql3.ColumnIdentifier;
 import org.apache.cassandra.cql3.QueryProcessor;
 import org.apache.cassandra.cql3.UntypedResultSet;
 import org.apache.cassandra.cql3.statements.schema.IndexTarget;
@@ -50,6 +51,7 @@ import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.SchemaConstants;
 import org.apache.cassandra.schema.SchemaKeyspaceTables;
 import org.apache.cassandra.schema.TableMetadata;
+import org.apache.cassandra.schema.ViewMetadata;
 import org.apache.cassandra.utils.FBUtilities;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.INDEX_UNKNOWN_IGNORE;
@@ -80,10 +82,12 @@ import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_CO
  * the keyspace is opened (after the expansion of the aliases: DSE 6.8's name of SAI is one): a class not found, unless
  * {@code cassandra.index.unknown_custom_class.ignore} is set, which loads it as a no-op index; a class found that is
  * not a concrete index class, public in its class file, with a public constructor of an index, whatever the
- * properties. The classes are not initialized, so one whose static initializer fails is not seen.
+ * properties. The classes are not initialized, so one whose static initializer fails is not seen. It refuses as well
+ * a materialized view in a keyspace other than the system keyspaces: the in-place upgrade from DSE does not support
+ * materialized views, so no sstable of a DSE view is ever opened.
  * Not traces: DSE core's own keyspaces ({@code dse_system}, {@code dse_system_local}, {@code dse_security},
  * {@code dse_perf}, {@code dse_leases}, {@code dse_insights}, {@code dse_insights_local}, {@code dse_audit}), the
- * {@code system*} keyspaces, and {@code solr_admin}: DSE core creates it on every node, whatever its workload (it is
+ * system keyspaces, and {@code solr_admin}: DSE core creates it on every node, whatever its workload (it is
  * in the schema of a single-node Cassandra-workload DSE 6.9.26 cluster, see
  * {@code test/data/dse-compat/schema/dse-6.9.26/describe-schema.txt}; DSE 6.9's {@code SolrKeyspace} is in
  * {@code dse-core}), so its presence tells nothing about DSE Search. What {@code dse.yaml} relocates is not seen,
@@ -118,6 +122,10 @@ public final class Dse6NonCoreTraces
     {
         return "storage_compatibility_mode " + DatabaseDescriptor.getStorageCompatibilityMode() + " refused: ";
     }
+
+    /** What removes the materialized views on DSE, in a refusal. */
+    private static final String DROP_VIEWS = "drop the materialized views with DROP MATERIALIZED VIEW " +
+                                             "<keyspace>.<view> (their base tables keep their data)";
     /** The directory DSE Search keeps its index files in, in the first data directory by default. */
     public static final String SOLR_DATA = "solr.data";
     static final String THIS_NODE = "this node (nodes/local)";
@@ -134,6 +142,8 @@ public final class Dse6NonCoreTraces
         ADVANCED_REPLICATION("DSE Advanced Replication"),
         /** not a DSE feature: the custom indexes of a class that is neither DSE Search nor loadable here */
         UNLOADABLE_INDEXES("Custom indexes of a class this software cannot load"),
+        /** not a DSE feature: the materialized views, which the in-place upgrade from DSE does not support */
+        MATERIALIZED_VIEWS("Materialized views"),
         /** not a feature: the DSE files the check could not read, so it cannot tell whether they hold traces */
         UNREADABLE("DSE files that cannot be read");
 
@@ -161,7 +171,9 @@ public final class Dse6NonCoreTraces
         GRAPH_KEYSPACE(Feature.GRAPH),
         SEARCH_INDEX(Feature.SEARCH),
         SOLR_DATA_DIRECTORY(Feature.SEARCH),
-        UNLOADABLE_INDEX(Feature.UNLOADABLE_INDEXES);
+        UNLOADABLE_INDEX(Feature.UNLOADABLE_INDEXES),
+        /** a materialized view of the schema, outside the system keyspaces */
+        VIEW(Feature.MATERIALIZED_VIEWS);
 
         /** the feature of every trace of this kind, null when it depends on the trace */
         @Nullable
@@ -177,6 +189,10 @@ public final class Dse6NonCoreTraces
             return this == PEER_ENTRY || this == UNREADABLE_NODES_PEERS;
         }
     }
+
+    /** The traces that are not of a DSE feature, each with a sentence of its own when they are the only ones. */
+    private static final Set<Feature> NOT_DSE_FEATURES = EnumSet.of(Feature.UNLOADABLE_INDEXES,
+                                                                    Feature.MATERIALIZED_VIEWS);
 
     /** The keyspaces of the features this software does not support; names are case-sensitive. */
     static final Map<String, Feature> NON_CORE_KEYSPACES = ImmutableMap.<String, Feature>builder()
@@ -314,6 +330,7 @@ public final class Dse6NonCoreTraces
                                                           .collect(Collectors.toList());
         addSearchIndexTraces(traces, keyspaces);
         addUnloadableIndexTraces(traces, keyspaces, INDEX_UNKNOWN_IGNORE.getBoolean());
+        addViewTraces(traces, keyspaces);
         addSolrDataTraces(traces, DatabaseDescriptor.getAllDataFileLocations());
         verify(traces, STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEER_WORKLOADS.getBoolean());
     }
@@ -428,6 +445,30 @@ public final class Dse6NonCoreTraces
         }
     }
 
+    /** The materialized views of {@code keyspaces}, those of the system keyspaces apart. */
+    @VisibleForTesting
+    static void addViewTraces(Traces traces, Iterable<KeyspaceMetadata> keyspaces)
+    {
+        for (KeyspaceMetadata keyspace : keyspaces)
+        {
+            if (keyspace == null || SchemaConstants.isSystemKeyspace(keyspace.name))
+                continue;
+            for (ViewMetadata view : keyspace.views)
+                traces.add(Kind.VIEW, viewTrace(view.keyspace(), view.name(), view.baseTableName));
+        }
+    }
+
+    /**
+     * How a refusal names a materialized view: its name and the one of its base table, quoted where CQL needs it;
+     * {@code ?} for a base table a partial schema row does not name.
+     */
+    public static String viewTrace(String keyspace, String view, @Nullable String baseTable)
+    {
+        String quotedKeyspace = ColumnIdentifier.maybeQuote(keyspace);
+        return quotedKeyspace + '.' + ColumnIdentifier.maybeQuote(view) + " (base table " + quotedKeyspace + '.' +
+               (baseTable == null ? "?" : ColumnIdentifier.maybeQuote(baseTable)) + ')';
+    }
+
     /** Whether {@code SecondaryIndexManager} can build an index of a class, and if not whether it finds the class. */
     @VisibleForTesting
     enum IndexClassLoad
@@ -531,7 +572,8 @@ public final class Dse6NonCoreTraces
             throw new StartupException(unreadable ? StartupException.ERR_WRONG_DISK_STATE : StartupException.ERR_WRONG_CONFIG, refusal(refused), cause);
         }
 
-        String found = "DSE 6 compatibility mode: no trace of DSE Search, Graph, Analytics, DSEFS, CFS or Advanced Replication found";
+        String found = "DSE 6 compatibility mode: no trace of DSE Search, Graph, Analytics, DSEFS, CFS or Advanced " +
+                       "Replication found, nor a materialized view";
         if (unreadablePeers == null && ignoredEntries.isEmpty())
         {
             logger.info(found);
@@ -580,15 +622,25 @@ public final class Dse6NonCoreTraces
             remedies.add("stop Advanced Replication, migrate what its keyspace holds if it is needed and drop it, empty or not");
         if (kinds.contains(Kind.UNLOADABLE_INDEX))
             remedies.add("drop the indexes of a class this software cannot load (DROP INDEX <keyspace>.<index>)");
+        if (kinds.contains(Kind.VIEW))
+            remedies.add(DROP_VIEWS);
 
         List<String> sentences = new ArrayList<>();
         // a file that cannot be read is no trace: it only keeps the check from telling whether there is one; the custom
-        // indexes this software cannot load are not a DSE feature
-        boolean dseFeature = !EnumSet.of(Feature.UNLOADABLE_INDEXES, Feature.UNREADABLE)
-                                     .containsAll(byFeature.keySet());
-        if (byFeature.keySet().equals(EnumSet.of(Feature.UNLOADABLE_INDEXES)))
-            sentences.add("the schema holds custom indexes of a class this software cannot load: " +
-                          join(byFeature.get(Feature.UNLOADABLE_INDEXES)));
+        // indexes this software cannot load and the materialized views are not a DSE feature
+        boolean dseFeature = byFeature.keySet().stream()
+                                      .anyMatch(f -> f != Feature.UNREADABLE && !NOT_DSE_FEATURES.contains(f));
+        if (NOT_DSE_FEATURES.containsAll(byFeature.keySet()))
+        {
+            // one sentence per feature
+            if (byFeature.containsKey(Feature.UNLOADABLE_INDEXES))
+                sentences.add("the schema holds custom indexes of a class this software cannot load: " +
+                              join(byFeature.get(Feature.UNLOADABLE_INDEXES)));
+            if (byFeature.containsKey(Feature.MATERIALIZED_VIEWS))
+                sentences.add((sentences.isEmpty() ? "the" : "The") + " schema holds materialized views, which the " +
+                              "in-place upgrade from DSE does not support: " +
+                              join(byFeature.get(Feature.MATERIALIZED_VIEWS)));
+        }
         else
             sentences.add((dseFeature ? "found traces of DSE features that this software does not support"
                                       : "cannot check for traces of DSE features that this software does not support") +
