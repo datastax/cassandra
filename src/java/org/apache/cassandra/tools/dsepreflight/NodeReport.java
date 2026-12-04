@@ -221,6 +221,13 @@ public final class NodeReport
         /** the TLS settings of {@code server_encryption_options} and {@code client_encryption_options}, by key */
         @JsonProperty("tls")
         public Map<String, String> tls = new LinkedHashMap<>();
+        /**
+         * the rows of {@code system_schema.tables} named after a materialized view, or with its id, in this node's
+         * schema, which a failed {@code UNRESTRICT ROWS} on the view left on the node that ran it; null when the schema
+         * or its views could not be read, or its inspection failed
+         */
+        @JsonProperty("view_table_rows")
+        public List<String> viewTableRows;
     }
 
     /** One {@code nodetool} command. */
