@@ -1083,10 +1083,10 @@ public class Message<T>
         }
 
         /**
-         * The verb of a message from a pre-4.0 peer: one the dialect carries ({@link Verb#existsInPre40Dialect()}). Any
+         * The verb of a message from a pre-4.0 peer: one the dialect sends ({@link Verb#isSentInPre40Dialect()}). Any
          * other id fails the message as invalid, as an id unknown to this software does, and the connection is closed:
-         * an id that this software gives to a request of its own (a multi-range read, a ping, Paxos v2) is not taken
-         * for that request.
+         * an id that this software gives to a verb of its own (a multi-range read, a ping, Paxos v2, a response of its
+         * own) is not taken for that verb.
          */
         private static Verb pre40VerbFromId(int id)
         {
@@ -1099,7 +1099,7 @@ public class Message<T>
             {
                 verb = null;
             }
-            if (verb == null || !verb.existsInPre40Dialect())
+            if (verb == null || !verb.isSentInPre40Dialect())
                 throw new InvalidPre40MessageException("verb id " + id + ", not a verb of the pre-4.0 dialect");
             return verb;
         }
