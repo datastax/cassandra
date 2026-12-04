@@ -41,15 +41,9 @@ public class V9RowAwarePrimaryKeyFactory extends V2RowAwarePrimaryKeyFactory
     }
 
     @Override
-    public PrimaryKey createDeferred(Token token, Supplier<PrimaryKey> primaryKeySupplier)
+    protected V2RowAwarePrimaryKeyFactory.RowAwarePrimaryKey newPrimaryKey(Token token, DecoratedKey partitionKey, Clustering<?> clustering, Supplier<PrimaryKey> primaryKeySupplier)
     {
-        return new RowAwarePrimaryKey(token, null, null, primaryKeySupplier);
-    }
-
-    @Override
-    public PrimaryKey create(DecoratedKey partitionKey, Clustering<?> clustering)
-    {
-        return new RowAwarePrimaryKey(partitionKey.getToken(), partitionKey, clustering, null);
+        return new RowAwarePrimaryKey(token, partitionKey, clustering, primaryKeySupplier);
     }
 
     private class RowAwarePrimaryKey extends V2RowAwarePrimaryKeyFactory.RowAwarePrimaryKey

@@ -18,10 +18,8 @@
 
 package org.apache.cassandra.index.sai.disk.v9;
 
-import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
-import java.util.function.BiFunction;
 import java.util.function.LongUnaryOperator;
 
 import javax.annotation.concurrent.NotThreadSafe;
@@ -31,6 +29,7 @@ import org.apache.cassandra.db.BufferDecoratedKey;
 import org.apache.cassandra.db.Clustering;
 import org.apache.cassandra.db.DecoratedKey;
 import org.apache.cassandra.dht.IPartitioner;
+import org.apache.cassandra.dht.Token;
 import org.apache.cassandra.index.sai.disk.PrimaryKeyMap;
 import org.apache.cassandra.index.sai.disk.format.IndexComponentType;
 import org.apache.cassandra.index.sai.disk.format.IndexComponents;
@@ -48,6 +47,7 @@ import org.apache.cassandra.io.sstable.SSTableId;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.io.util.FileHandle;
 import org.apache.cassandra.io.util.FileUtils;
+import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.Throwables;
 import org.apache.cassandra.utils.bytecomparable.ByteSource;
 import org.apache.cassandra.utils.bytecomparable.ByteSourceInverse;
@@ -87,6 +87,7 @@ public class SkinnyPrimaryKeyMap implements PrimaryKeyMap
         protected final KeyLookup partitionKeyReader;
         protected final IPartitioner partitioner;
         protected final V9RowAwarePrimaryKeyFactory primaryKeyFactory;
+        private final long count;
 
         private final FileHandle rowToTokenFile;
         private final FileHandle rowToPartitionFile;
@@ -106,6 +107,7 @@ public class SkinnyPrimaryKeyMap implements PrimaryKeyMap
                 NumericValuesMeta tokensMeta = new NumericValuesMeta(metadataSource.get(perSSTableComponents.get(IndexComponentType.ROW_TO_TOKEN)));
                 rowToTokenFileLocal = perSSTableComponents.get(IndexComponentType.ROW_TO_TOKEN).createFileHandle();
                 this.rowToTokenReaderFactory = new BlockPackedReader(rowToTokenFileLocal, tokensMeta);
+                this.count = tokensMeta.valueCount;
 
                 NumericValuesMeta partitionsMeta = new NumericValuesMeta(metadataSource.get(perSSTableComponents.get(IndexComponentType.ROW_TO_PARTITION)));
                 rowToPartitionFileLocal = perSSTableComponents.get(IndexComponentType.ROW_TO_PARTITION).createFileHandle();
@@ -117,9 +119,9 @@ public class SkinnyPrimaryKeyMap implements PrimaryKeyMap
                 partitionKeyBlockOffsetsFileLocal = perSSTableComponents.get(IndexComponentType.PARTITION_KEY_BLOCK_OFFSETS).createFileHandle();
                 this.partitionKeyReader = new KeyLookup(partitionKeyBlocksFileLocal, partitionKeyBlockOffsetsFileLocal, partitionKeysMeta, partitionKeyBlockOffsetsMeta);
             }
-            catch (IOException e)
+            catch (Throwable t)
             {
-                throw Throwables.unchecked(Throwables.close(e, rowToTokenFileLocal, rowToPartitionFileLocal, partitionKeyBlocksFileLocal, partitionKeyBlockOffsetsFileLocal));
+                throw Throwables.unchecked(Throwables.close(t, rowToTokenFileLocal, rowToPartitionFileLocal, partitionKeyBlocksFileLocal, partitionKeyBlockOffsetsFileLocal));
             }
             this.perSSTableComponents = perSSTableComponents;
 
@@ -147,6 +149,12 @@ public class SkinnyPrimaryKeyMap implements PrimaryKeyMap
                                            primaryKeyFactory,
                                            sstableId,
                                            hasStaticColumns);
+        }
+
+        @Override
+        public long count()
+        {
+            return count;
         }
 
         @Override
@@ -196,8 +204,8 @@ public class SkinnyPrimaryKeyMap implements PrimaryKeyMap
     @Override
     public PrimaryKey primaryKeyFromRowId(long sstableRowId)
     {
-        long token = rowIdToTokenArray.get(sstableRowId);
-        return primaryKeyFactory.createDeferred(partitioner.getTokenFactory().fromLongValue(token), () -> supplier(sstableRowId));
+        Token token = partitioner.getTokenFactory().fromLongValue(rowIdToTokenArray.get(sstableRowId));
+        return primaryKeyFactory.createDeferred(token, () -> supplier(token, sstableRowId));
     }
 
     @Override
@@ -209,16 +217,17 @@ public class SkinnyPrimaryKeyMap implements PrimaryKeyMap
 
     /**
      * Common implementation for row ID lookup operations that handles PrimaryKeyWithSource optimization
-     * and token collision detection.
+     * and token collisions.
      *
      * @param key                the primary key to lookup
      * @param tokenLookup        function to perform the initial token-based lookup
-     * @param collisionDetection function to handle token collisions
+     * @param collisionDetection function that finds the row of the key among the rows that have its token: it gets
+     *                           the row ID the token lookup found
      * @return the row ID
      */
     protected long lookupRowId(PrimaryKey key,
                                LongUnaryOperator tokenLookup,
-                               BiFunction<PrimaryKey, Long, Long> collisionDetection)
+                               CollisionDetection collisionDetection)
     {
         if (key instanceof PrimaryKeyWithSource)
         {
@@ -229,14 +238,18 @@ public class SkinnyPrimaryKeyMap implements PrimaryKeyMap
         long rowId = tokenLookup.applyAsLong(key.token().getLongValue());
         if (key.isTokenOnly() || rowId < 0)
             return rowId;
-        // The first index might not have been the correct match in the case of token collisions.
-        return collisionDetection.apply(key, rowId);
+        return collisionDetection.rowId(key, rowId);
+    }
+
+    protected interface CollisionDetection
+    {
+        long rowId(PrimaryKey key, long tokenRowId);
     }
 
     @Override
     public long exactRowIdOrInvertedCeiling(PrimaryKey key)
     {
-        return lookupRowId(key, rowIdToTokenArray::indexOf, this::tokenCeilingCollisionDetection);
+        return lookupRowId(key, rowIdToTokenArray::indexOf, this::tokenCollisionDetection);
     }
 
     @Override
@@ -252,60 +265,93 @@ public class SkinnyPrimaryKeyMap implements PrimaryKeyMap
     }
 
     @Override
+    public long ceilingOfToken(PrimaryKey key)
+    {
+        // The first row of the token, without reading the keys of its rows, which are in the order of their keys.
+        return lookupRowId(key, rowIdToTokenArray::ceilingIndex, (k, rowId) -> rowId);
+    }
+
+    @Override
+    public boolean isBefore(long sstableRowId, PrimaryKey key)
+    {
+        if (key.isTokenOnly())
+            return false;
+        if (key instanceof PrimaryKeyWithSource && ((PrimaryKeyWithSource) key).getSourceSstableId().equals(sstableId))
+            return false;
+
+        return rowIdToTokenArray.get(sstableRowId) == key.token().getLongValue()
+               && comparePartitionKey(sstableRowId, key) < 0;
+    }
+
+    @Override
     public void close()
     {
         FileUtils.closeQuietly(Arrays.asList(partitionKeyCursor, rowIdToTokenArray, rowIdToPartitionIdArray));
     }
 
-    /**
-     * Generic token collision detection that handles both ceiling and floor operations.
-     * Look for token collision if the adjacent token in the token array matches the
-     * current token. If we find a collision, we need to compare the partition key instead.
-     *
-     * @param key the key to search for
-     * @param rowId      the initial row ID from token lookup
-     * @param direction  1 for ceiling (forward search), -1 for floor (backward search)
-     * @return the adjusted row ID after collision detection
-     */
-    private long tokenCollisionDetection(PrimaryKey key, long rowId, int direction)
+    // rowId is the first row with the token of the key, whose rows are in the order of their partition keys
+    private long tokenCollisionDetection(PrimaryKey key, long rowId)
     {
-        assert direction == 1 || direction == -1 : "Direction must be 1 (ceiling) or -1 (floor)";
-
-        long tokenValue = key.token().getLongValue();
-        long nextRowId = rowId + direction;
-
-        // Look for collisions while we haven't reached the boundaries and tokens match
-        while (nextRowId >= 0 && nextRowId < rowIdToTokenArray.length() && tokenValue == rowIdToTokenArray.get(nextRowId))
+        long token = key.token().getLongValue();
+        long rowCount = rowIdToTokenArray.length();
+        while (rowId < rowCount && rowIdToTokenArray.get(rowId) == token)
         {
-            // For ceiling: check if the partition key at current rowId is >= lookup key
-            // For floor: check if the partition key at current rowId is <= lookup key
-            int comparison = readPartitionKey(rowId).compareTo(key.partitionKey());
-            if ((direction == 1 && comparison >= 0) || (direction == -1 && comparison <= 0))
+            int cmp = comparePartitionKey(rowId, key);
+            if (cmp == 0)
                 return rowId;
-
-            rowId = nextRowId;
-            nextRowId = rowId + direction;
+            if (cmp > 0)
+                return ~rowId;
+            rowId++;
         }
-        // Note: We would normally expect to get here without going into the while loop
+        return rowId < rowCount ? ~rowId : Long.MIN_VALUE;
+    }
+
+    // rowId is the first row with a token greater than or equal to the token of the key
+    private long tokenCeilingCollisionDetection(PrimaryKey key, long rowId)
+    {
+        long token = key.token().getLongValue();
+        long rowCount = rowIdToTokenArray.length();
+        while (rowId < rowCount && rowIdToTokenArray.get(rowId) == token)
+        {
+            if (comparePartitionKey(rowId, key) >= 0)
+                return rowId;
+            rowId++;
+        }
+        return rowId < rowCount ? rowId : -1;
+    }
+
+    // rowId is the last row with a token less than or equal to the token of the key
+    private long tokenFloorCollisionDetection(PrimaryKey key, long rowId)
+    {
+        long token = key.token().getLongValue();
+        while (rowId >= 0 && rowIdToTokenArray.get(rowId) == token)
+        {
+            if (comparePartitionKey(rowId, key) <= 0)
+                return rowId;
+            rowId--;
+        }
         return rowId;
     }
 
-    protected long tokenCeilingCollisionDetection(PrimaryKey primaryKey, long rowId)
+    /**
+     * Compares the partition key of a row with the partition key of the given key, which must have the same token.
+     */
+    protected int comparePartitionKey(long sstableRowId, PrimaryKey key)
     {
-        return tokenCollisionDetection(primaryKey, rowId, 1);
+        return ByteBufferUtil.compareUnsigned(readPartitionKeyBytes(sstableRowId), key.partitionKey().getKey());
     }
 
-    protected long tokenFloorCollisionDetection(PrimaryKey primaryKey, long rowId)
+    protected PrimaryKey supplier(Token token, long sstableRowId)
     {
-        return tokenCollisionDetection(primaryKey, rowId, -1);
+        return primaryKeyFactory.create(readPartitionKey(token, sstableRowId), Clustering.EMPTY);
     }
 
-    protected PrimaryKey supplier(long sstableRowId)
+    protected DecoratedKey readPartitionKey(Token token, long sstableRowId)
     {
-        return primaryKeyFactory.create(readPartitionKey(sstableRowId), Clustering.EMPTY);
+        return new BufferDecoratedKey(token, readPartitionKeyBytes(sstableRowId));
     }
 
-    protected DecoratedKey readPartitionKey(long sstableRowId)
+    private ByteBuffer readPartitionKeyBytes(long sstableRowId)
     {
         long partitionId = rowIdToPartitionIdArray.get(sstableRowId);
         ByteSource.Peekable peekable = ByteSource.peekable(partitionKeyCursor.seekToPointId(partitionId).asComparableBytes(TypeUtil.BYTE_COMPARABLE_VERSION));
@@ -314,7 +360,6 @@ public class SkinnyPrimaryKeyMap implements PrimaryKeyMap
 
         assert keyBytes != null : "Primary key from map did not contain a partition key";
 
-        ByteBuffer keyBuffer = ByteBuffer.wrap(keyBytes);
-        return new BufferDecoratedKey(partitioner.getToken(keyBuffer), keyBuffer);
+        return ByteBuffer.wrap(keyBytes);
     }
 }

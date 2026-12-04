@@ -94,9 +94,9 @@ public class V9OnDiskFormat extends V8OnDiskFormat
     @Override
     public int openFilesPerSSTable(boolean hasClustering)
     {
-        // For the V9 format the number of open files depends on whether the table has clustering.
-        // The number of open files correspond to the number of components except {@link IndexComponentType.GROUP_COMPLETION_MARKER}.
-        return (hasClustering ? SKINNY_PER_SSTABLE_COMPONENTS.size() : WIDE_PER_SSTABLE_COMPONENTS.size()) - 1;
+        // The files the primary key map factories keep open: the components other than GROUP_COMPLETION_MARKER and
+        // GROUP_META, and on skinny tables PARTITION_TO_SIZE, which their map doesn't read.
+        return hasClustering ? 7 : 4;
     }
 
     @Override

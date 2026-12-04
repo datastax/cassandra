@@ -100,7 +100,7 @@ public abstract class AbstractBlockPackedReader implements LongArray
     public long floorIndex(long targetValue)
     {
         // Check if we're before the start of the array
-        if (targetValue < get(0))
+        if (valueCount == 0 || targetValue < delta(0, 0))
             return -1;
 
         return findBlockIndexForFloor(targetValue);
@@ -162,7 +162,7 @@ public abstract class AbstractBlockPackedReader implements LongArray
      */
     private long findBlockIndexForFloor(long targetValue)
     {
-        int blockIndex = binarySearchBlockMaxValues(targetValue);
+        int blockIndex = binarySearchBlockFirstValues(targetValue);
 
         // blockIndex is now the block that might contain our floor value
         // Search for the floor value within the identified block
@@ -237,31 +237,23 @@ public abstract class AbstractBlockPackedReader implements LongArray
     }
 
     /**
-     * Binary search block max values to find the block containing the floor.
-     * Searches the last value of each block (block max) to determine which block
-     * could contain the largest value <= target.
-     *
-     * @return positive block index for exact match on block max, negative for non-exact match
+     * Binary search for the last block whose first value is less than or equal to the target, the block of the floor.
+     * Unlike the ceiling search, it doesn't start from lastIndex, so it finds a floor before an earlier ceiling. The
+     * minimum of a block of sorted values is its first value.
      */
-    private int binarySearchBlockMaxValues(long targetValue)
+    private int binarySearchBlockFirstValues(long targetValue)
     {
-        int min = binarySearchBlockMinValues(targetValue);
-        int highest = Math.toIntExact(blockBitsPerValue.length) - 1;
-        if (min < 0)
-            min = -min;
-        if (min > highest)
-            min--;
-        // Check if the target value is smaller than the first value in min block
-        if (targetValue < delta(min, 0))
-            return Math.max(min - 1, 0);
-        int max = min;
-        // Check for duplicates in the next blocks
-        while (min <= highest && delta(min, 0) <= targetValue)
+        int low = 0;
+        int high = blockBitsPerValue.length - 1;
+        while (low < high)
         {
-            max = min;
-            min++;
+            int mid = (low + high + 1) >>> 1;
+            if (delta(mid, 0) <= targetValue)
+                low = mid;
+            else
+                high = mid - 1;
         }
-        return max;
+        return low;
     }
 
     private long findBlockIndex(long targetValue, long blockIdx, boolean exactMatch)

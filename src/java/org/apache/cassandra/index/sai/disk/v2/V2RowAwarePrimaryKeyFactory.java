@@ -53,13 +53,18 @@ public class V2RowAwarePrimaryKeyFactory implements PrimaryKey.Factory
     @Override
     public PrimaryKey createDeferred(Token token, Supplier<PrimaryKey> primaryKeySupplier)
     {
-        return new RowAwarePrimaryKey(token, null, null, primaryKeySupplier);
+        return newPrimaryKey(token, null, null, primaryKeySupplier);
     }
 
     @Override
     public PrimaryKey create(DecoratedKey partitionKey, Clustering<?> clustering)
     {
-        return new RowAwarePrimaryKey(partitionKey.getToken(), partitionKey, clustering, null);
+        return newPrimaryKey(partitionKey.getToken(), partitionKey, clustering, null);
+    }
+
+    protected RowAwarePrimaryKey newPrimaryKey(Token token, DecoratedKey partitionKey, Clustering<?> clustering, Supplier<PrimaryKey> primaryKeySupplier)
+    {
+        return new RowAwarePrimaryKey(token, partitionKey, clustering, primaryKeySupplier);
     }
 
     public PrimaryKey createWithSource(PrimaryKeyMap primaryKeyMap, long sstableRowId, PrimaryKey sourceSstableMinKey, PrimaryKey sourceSstableMaxKey)
@@ -85,7 +90,7 @@ public class V2RowAwarePrimaryKeyFactory implements PrimaryKey.Factory
         @Override
         public RowAwarePrimaryKey forStaticRow()
         {
-            return new RowAwarePrimaryKey(token, partitionKey, Clustering.STATIC_CLUSTERING, primaryKeySupplier);
+            return newPrimaryKey(token, partitionKey, Clustering.STATIC_CLUSTERING, primaryKeySupplier);
         }
 
         @Override

@@ -30,6 +30,9 @@ import org.apache.cassandra.io.sstable.SSTableId;
 /**
  * A bidirectional map of {@link PrimaryKey} to row Id. Implementations of this interface
  * are not expected to be threadsafe.
+ * <p>
+ * The lookups of a key ({@link #exactRowIdOrInvertedCeiling}, {@link #ceiling}, {@link #ceilingOfToken},
+ * {@link #floor}) can only go forward: to look up a key before an earlier lookup's, use a new map.
  */
 @NotThreadSafe
 public interface PrimaryKeyMap extends Closeable
@@ -121,6 +124,27 @@ public interface PrimaryKeyMap extends Closeable
      * @return an sstable row id or a negative value if no row is found
      */
     long ceiling(PrimaryKey key);
+
+    /**
+     * Returns the row id a skip to the given key starts from: {@link #ceiling} of the key, or the first row of its token
+     * where telling the keys of a token apart requires reading them. {@link #isBefore} says which of the rows from
+     * there on are before the key.
+     *
+     * @param key the {@link PrimaryKey} to lookup
+     * @return a row id, negative only if no row is at or after the key
+     */
+    default long ceilingOfToken(PrimaryKey key)
+    {
+        return ceiling(key);
+    }
+
+    /**
+     * Whether a row at or after {@link #ceilingOfToken} of the given key is before that key.
+     */
+    default boolean isBefore(long sstableRowId, PrimaryKey key)
+    {
+        return false;
+    }
 
     /**
      * Returns the sstable row id associated with the greatest {@link PrimaryKey} less than or equal to the given
