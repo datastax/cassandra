@@ -16,11 +16,14 @@
 
 package org.apache.cassandra.net;
 
+import java.util.Map;
 import javax.annotation.Nullable;
 
 import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.exceptions.ConfigurationException;
+import org.apache.cassandra.gms.ApplicationState;
+import org.apache.cassandra.gms.VersionedValue;
 import org.apache.cassandra.utils.CassandraVersion;
 
 /**
@@ -77,6 +80,19 @@ public final class DseCompat
 
     private DseCompat()
     {
+    }
+
+    /**
+     * In the DSE 6 mode, adds the {@code DSE_GOSSIP_STATE} this node gossips, at the ordinal of {@code X_11_PADDING},
+     * unless the gossiped DSE version is {@link #NO_DSE_VERSION}.
+     */
+    public static void addDseState(Map<ApplicationState, VersionedValue> appStates, VersionedValue.VersionedValueFactory valueFactory)
+    {
+        if (!enabled())
+            return;
+        String dseVersion = gossipedDseVersion();
+        if (dseVersion != null)
+            appStates.put(ApplicationState.X_11_PADDING, valueFactory.dseState(dseVersion));
     }
 
     /**

@@ -19,7 +19,6 @@ package org.apache.cassandra.gms;
 import java.net.InetAddress;
 import java.util.Collections;
 import java.util.EnumMap;
-import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
@@ -31,12 +30,10 @@ import com.google.common.net.InetAddresses;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.net.DseDialectVersions;
 import org.apache.cassandra.net.MessagingService;
-import org.apache.cassandra.utils.JsonUtils;
 import org.apache.cassandra.utils.NoSpamLogger;
 
 /**
@@ -68,7 +65,7 @@ import org.apache.cassandra.utils.NoSpamLogger;
  * The endpoint-state serializer applies the two translations to every state written or read at a pre-4.0 messaging
  * version, which this software speaks only in DSE 6 compatibility mode, with DSE 6 peers. Besides them, a DSE node is
  * not sent all the states of this node when it asks for some of them ({@link #sendsAllOwnStates}), and this node
- * gossips a {@code DSE_GOSSIP_STATE} of its own ({@link #publishedDseState}).
+ * gossips a {@code DSE_GOSSIP_STATE} of its own ({@link VersionedValue.VersionedValueFactory#dseState}).
  */
 final class DseGossipStates
 {
@@ -177,48 +174,6 @@ final class DseGossipStates
     static boolean sendsAllOwnStates(InetAddressAndPort peer)
     {
         return !DseCompat.enabled() || !DseDialectVersions.isPre40(MessagingService.instance().versions, peer);
-    }
-
-    /**
-     * The JSON this node gossips in DSE 6 compatibility mode as DSE's {@code DSE_GOSSIP_STATE} (ordinal 9, this software's
-     * {@code X_11_PADDING}), with {@code dseVersion} ({@link DseCompat#gossipedDseVersion}), so that DSE nodes do not send
-     * it a read only DSE nodes understand.
-     * <p>
-     * DSE sends the range reads of a storage-attached index query as {@code READS.MULTI_RANGE_READ}, which it cannot
-     * write to a node speaking the pre-4.0 dialect ("Cannot write message READS.MULTI_RANGE_READ ... to legacy node",
-     * after which the connection is closed and the read times out), when every live node gossips a {@code dse_version}
-     * of 6.8.2 or later. DSE's code suggests that a node without one makes DSE fall back to {@code READS.RANGE_READ};
-     * for a node that ran DSE before, it does not. As observed with DSE 6.8.65, the DSE nodes kept the endpoint grouping on
-     * for an upgraded node that gossiped no {@code DSE_GOSSIP_STATE}, also after they restarted, and for one whose state
-     * had no {@code dse_version} or a null one, while their {@code system.peers} kept the {@code dse_version} of the
-     * node's DSE days: DSE apparently falls back to that value, which nothing clears (observed, not confirmed in DSE's
-     * code). With a {@code dse_version} below 6.8.2 DSE disables the endpoint grouping ("One or more nodes have not
-     * reached DSE >= 6.8.2. Endpoint grouping range read will be disabled."), stores that version in its
-     * {@code system.peers} and reads with {@code READS.RANGE_READ}. DSE fails on a version it cannot parse ("Invalid
-     * version value"), every second.
-     * <p>
-     * DSE then counts this node as a DSE node at that version, as it did with the stale value: the DSE features gated at
-     * that version or below stay on, among them NodeSync, whose {@code READS.NODESYNC} DSE cannot write to this node
-     * either, so NodeSync must stay disabled during the upgrade; the features DSE reserves to clusters at a later
-     * version are off, as with a DSE node at that version in the cluster. On a DSE 6.9 cluster DSE logs "Detected DSE
-     * version downgrade of a node" and, as its feature gates read,
-     * deactivates the features above that version it had active; not observed with DSE 6.9. The other entries say what
-     * this node is, as DSE writes them (with the types of the DSE 6.9.26 capture): the cluster name and partitioner,
-     * the {@code Cassandra} workload, no graph, and {@code active} as a DSE node that runs. DSE's server id and node
-     * health are left out: DSE keeps the server id of its {@code system.peers} (observed), and reads a missing health
-     * as 0.0, the lowest, as before this state existed, and such a node stays eligible for requests.
-     */
-    static String publishedDseState(String dseVersion)
-    {
-        Map<String, Object> state = new LinkedHashMap<>();
-        state.put("cluster_name", DatabaseDescriptor.getClusterName());
-        state.put("dse_version", dseVersion);
-        state.put("graph", false);
-        state.put("workload", DSE_WORKLOAD);
-        state.put("workloads", DSE_WORKLOAD);
-        state.put("active", "true");
-        state.put("partitioner_name", DatabaseDescriptor.getPartitionerName());
-        return JsonUtils.writeAsJsonString(state);
     }
 
     /** The states of an endpoint as a DSE node reads them: at DSE's ordinals, each at most once (see the class comment). */

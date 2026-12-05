@@ -180,7 +180,6 @@ import org.apache.cassandra.metrics.StorageMetrics;
 import org.apache.cassandra.net.AsyncOneResponse;
 import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.net.DseDialectVersions;
-import org.apache.cassandra.net.DsePeers;
 import org.apache.cassandra.net.Message;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.repair.RepairCoordinator;
@@ -1266,7 +1265,7 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
             appStates.put(ApplicationState.RPC_ADDRESS, valueFactory.rpcaddress(FBUtilities.getJustBroadcastNativeAddress()));
             appStates.put(ApplicationState.RELEASE_VERSION, valueFactory.releaseVersion());
             appStates.put(ApplicationState.SSTABLE_VERSIONS, valueFactory.sstableVersions(sstablesTracker.versionsInUse()));
-            addDseState(appStates, valueFactory);
+            DseCompat.addDseState(appStates, valueFactory);
 
             logger.debug("Starting up server gossip");
             Gossiper.instance.register(this);
@@ -1293,22 +1292,6 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
             BatchlogManager.instance.start();
             startSnapshotManager();
         }
-    }
-
-    /**
-     * DSE 6 compatibility mode: adds to the states this node starts gossiping with DSE's {@code DSE_GOSSIP_STATE}, at the
-     * ordinal of {@code X_11_PADDING}, which this software never uses, unless the gossiped DSE version is
-     * {@link DseCompat#NO_DSE_VERSION} (see {@link DseCompat#gossipedDseVersion}). Outside the mode nothing is added and
-     * the property is not read.
-     */
-    @VisibleForTesting
-    static void addDseState(Map<ApplicationState, VersionedValue> appStates, VersionedValue.VersionedValueFactory valueFactory)
-    {
-        if (!DseCompat.enabled())
-            return;
-        String dseVersion = DseCompat.gossipedDseVersion();
-        if (dseVersion != null)
-            appStates.put(ApplicationState.X_11_PADDING, valueFactory.dseState(dseVersion));
     }
 
     @VisibleForTesting
@@ -2976,56 +2959,19 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
 
     private void updateNetVersion(InetAddressAndPort endpoint, VersionedValue value)
     {
-        int version;
+        if (DseCompat.enabled())
+        {
+            DseDialectVersions.recordGossipedNetVersion(endpoint, value.value);
+            return;
+        }
         try
         {
-            version = Integer.parseInt(value.value);
+            MessagingService.instance().versions.set(endpoint, Integer.parseInt(value.value));
         }
         catch (NumberFormatException e)
         {
-            // DSE 6 compatibility mode: a value this software cannot parse must not break the gossip stage
-            if (DseCompat.enabled())
-            {
-                logger.warn("Ignoring the NET_VERSION {} gossiped by {}: not a number; the messaging version of the peer stays {}",
-                            value.value, endpoint, MessagingService.instance().versions.knows(endpoint) ? MessagingService.instance().versions.getRaw(endpoint) : "unknown");
-                return;
-            }
             throw new AssertionError("Got invalid value for NET_VERSION application state: " + value.value);
         }
-        if (DseCompat.enabled())
-        {
-            DsePeers.warnIfNotDse6(endpoint, version);
-            // A DSE 6 peer gossips its own messaging version (256 or more); we speak the pre-4.0 dialect with it.
-            int dialect = DseCompat.dialectFor(version);
-            if (dialect != version)
-            {
-                logger.debug("Peer {} gossips the DSE messaging version {}; recording the DSE 6 dialect {} for it", endpoint, version, dialect);
-                version = dialect;
-            }
-            boolean wasPre40;
-            // under the lock of the inbound handshakes' recording (DseDialectVersions.recordHandshakeVersion), which reads
-            // the gossip state this version was stored in
-            synchronized (MessagingService.instance().versions)
-            {
-                // A peer of this software in DSE_6 mode gossips 12 for DSE's sake: it must not lower the version a handshake
-                // with it negotiated, which schema pulls, read digests and hints rely on.
-                if (version == DseCompat.NET_VERSION_PUBLISHED && MessagingService.instance().versions.knows(endpoint))
-                {
-                    int negotiated = MessagingService.instance().versions.getRaw(endpoint);
-                    if (negotiated > version)
-                    {
-                        logger.debug("Peer {} gossips NET_VERSION {}; keeping the messaging version {} negotiated with it", endpoint, version, negotiated);
-                        return;
-                    }
-                }
-                wasPre40 = DseDialectVersions.isPre40(MessagingService.instance().versions, endpoint);
-                MessagingService.instance().versions.set(endpoint, version);
-            }
-            // a peer taken for a pre-4.0 node (a stale stored release, or it was upgraded meanwhile): reconnect to it
-            DseDialectVersions.versionRaised(endpoint, wasPre40, version);
-            return;
-        }
-        MessagingService.instance().versions.set(endpoint, version);
     }
 
     public void updateTopology(InetAddressAndPort endpoint)

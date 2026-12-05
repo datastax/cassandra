@@ -100,6 +100,35 @@ public final class DseDialectVersions
     }
 
     /**
+     * In the DSE 6 mode, records the {@code NET_VERSION} {@code value} that {@code peer} gossips: a DSE version as the
+     * dialect; 12, which a node of this software gossips for DSE's sake, never lowers a version a handshake negotiated
+     * (schema pulls, read digests and hints rely on it); a value that is not a number is ignored.
+     */
+    public static void recordGossipedNetVersion(InetAddressAndPort peer, String value)
+    {
+        int version = DsePeers.parseNetVersion(value);
+        if (version < 0)
+        {
+            logger.warn("Ignoring the NET_VERSION '{}' gossiped by {}: not a number", value, peer);
+            return;
+        }
+        DsePeers.warnIfNotDse6(peer, version);
+        version = DseCompat.dialectFor(version);
+        EndpointMessagingVersions versions = MessagingService.instance().versions;
+        boolean wasPre40;
+        // under the lock of recordHandshakeVersion, which reads the gossip state this version was stored in
+        synchronized (versions)
+        {
+            Integer negotiated = versions.getRawIfKnown(peer);
+            if (version == DseCompat.NET_VERSION_PUBLISHED && negotiated != null && negotiated > version)
+                return;
+            wasPre40 = isPre40(versions, peer);
+            versions.set(peer, version);
+        }
+        versionRaised(peer, wasPre40, version);
+    }
+
+    /**
      * Records the version an inbound handshake settled on, then calls {@link #versionRaised}, except for a pre-4.0
      * handshake from a peer gossiping that it runs this software: it had a stale version of this node. A first message
      * only DSE sends is recorded whatever gossip says: the peer was rolled back to DSE.
@@ -149,7 +178,7 @@ public final class DseDialectVersions
      * (keeping their queued messages) so that they reconnect with the 4.0-style handshake; one being made is handled by
      * {@link #supersededDialect}.
      */
-    public static void versionRaised(InetAddressAndPort peer, boolean wasPre40, int version)
+    static void versionRaised(InetAddressAndPort peer, boolean wasPre40, int version)
     {
         if (!wasPre40 || version < VERSION_40)
             return;
