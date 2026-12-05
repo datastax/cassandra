@@ -713,9 +713,7 @@ public class Instance extends IsolatedExecutor implements IInvokableInstance
 
                 Verb.HINT_REQ.unsafeSetSerializer(DTestSerializer::new);
 
-                // as CassandraDaemon.setup: the first pass of the DSE 6 access-control check, on this node's replica, before
-                // the node joins the ring; the cluster-wide pass follows once gossip has settled (with the GOSSIP feature; the
-                // instances of the HCD 1.2 harness run without it, and Dse6AccessControlMixedTest calls that pass explicitly)
+                // as CassandraDaemon.setup, before the node joins the ring
                 try
                 {
                     DseAccessControlCheck.verifyAtStartup();
@@ -755,17 +753,6 @@ public class Instance extends IsolatedExecutor implements IInvokableInstance
                     JVMStabilityInspector.removeShutdownHooks();
 
                     Gossiper.waitToSettle();
-
-                    // as CassandraDaemon.setup: the cluster-wide pass of the DSE 6 access-control check, after the node joined (here
-                    // before the auth setup of postStartup, which the daemon runs first: the pass reads system_auth without it)
-                    try
-                    {
-                        DseAccessControlCheck.verifyAfterJoin();
-                    }
-                    catch (StartupException e)
-                    {
-                        throw new RuntimeException(e.getMessage(), e);
-                    }
                 }
                 else
                 {
