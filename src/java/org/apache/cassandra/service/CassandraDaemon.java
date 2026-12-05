@@ -303,9 +303,7 @@ public class CassandraDaemon
             throw e;
         }
 
-        // DSE 6 compatibility: refuse to start on any trace of the DSE features this software does not support (Search,
-        // Graph, Analytics, DSEFS/CFS, Advanced Replication), on a custom index it cannot load and on a materialized
-        // view, once the schema is loaded and before the keyspaces of the schema are opened
+        // before the keyspaces are opened, so that no sstable of a DSE feature is read
         try
         {
             DseNonCoreTraces.verifyAtStartup();
