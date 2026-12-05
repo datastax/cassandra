@@ -82,9 +82,8 @@ public final class DseReadGuard
         if (feature != null)
         {
             DseCompatRefusals.refused("read with " + feature);
-            throw new InvalidRequestException("DSE 6 compatibility mode: " + feature + " is not available while the upgrade from DSE 6 is in progress; "
-                                              + "run the query once storage_compatibility_mode is UPGRADING (or a "
-                                              + "later mode) on every node");
+            throw new InvalidRequestException("DSE 6 compatibility mode: " + feature + " is not available until "
+                                              + "storage_compatibility_mode is UPGRADING or later on every node");
         }
     }
 
