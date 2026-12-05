@@ -130,7 +130,7 @@ import org.apache.cassandra.service.ClientState;
 import org.apache.cassandra.service.ClientWarn;
 import org.apache.cassandra.service.DefaultFSErrorHandler;
 import org.apache.cassandra.service.DseAccessControlCheck;
-import org.apache.cassandra.service.Dse6NonCoreTraces;
+import org.apache.cassandra.service.DseNonCoreTraces;
 import org.apache.cassandra.service.NodeToolServerExtensions;
 import org.apache.cassandra.service.PendingRangeCalculatorService;
 import org.apache.cassandra.service.QueryState;
@@ -683,7 +683,7 @@ public class Instance extends IsolatedExecutor implements IInvokableInstance
                 // as CassandraDaemon.setup: the DSE 6 check of the DSE features this software does not support
                 try
                 {
-                    Dse6NonCoreTraces.verifyAtStartup();
+                    DseNonCoreTraces.verifyAtStartup();
                 }
                 catch (StartupException e)
                 {

@@ -51,7 +51,7 @@ import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.locator.RangesAtEndpoint;
 import org.apache.cassandra.service.DseAccessControlCheck;
-import org.apache.cassandra.service.Dse6NonCoreTraces;
+import org.apache.cassandra.service.DseNonCoreTraces;
 import org.apache.cassandra.service.StorageProxy;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.streaming.StreamOperation;
@@ -519,7 +519,7 @@ public class Dse6GuardsTest extends TestBaseImpl
                                  "{'class_name': 'com.datastax.bdp.search.solr.Cql3SolrSecondaryIndex', 'target': 'solr_query'})", KEYSPACE);
             node.flush("system_schema");
             String solrData = node.callOnInstance(() -> {
-                File directory = new File(DatabaseDescriptor.getAllDataFileLocations()[0], Dse6NonCoreTraces.SOLR_DATA);
+                File directory = new File(DatabaseDescriptor.getAllDataFileLocations()[0], DseNonCoreTraces.SOLR_DATA);
                 directory.createDirectoriesIfNotExists();
                 return directory.toString();
             });
@@ -545,7 +545,7 @@ public class Dse6GuardsTest extends TestBaseImpl
     {
         try
         {
-            Dse6NonCoreTraces.verifyAtStartup();
+            DseNonCoreTraces.verifyAtStartup();
         }
         catch (StartupException e)
         {
@@ -574,7 +574,7 @@ public class Dse6GuardsTest extends TestBaseImpl
             // the traces of the DSE features this software does not support are not looked for: a node with the keyspace of
             // DSE Advanced Replication and a solr.data directory restarts
             cluster.schemaChange("CREATE KEYSPACE dse_advrep WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 1}");
-            cluster.get(1).runOnInstance(() -> new File(DatabaseDescriptor.getAllDataFileLocations()[0], Dse6NonCoreTraces.SOLR_DATA).createDirectoriesIfNotExists());
+            cluster.get(1).runOnInstance(() -> new File(DatabaseDescriptor.getAllDataFileLocations()[0], DseNonCoreTraces.SOLR_DATA).createDirectoriesIfNotExists());
             cluster.get(1).shutdown().get();
             cluster.get(1).startup();
             assertThat(cluster.get(1).nodetoolResult("compatstatus").getStdout())

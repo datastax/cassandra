@@ -113,9 +113,9 @@ import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_CO
  * refusals of the mode, the node has written its first files by then (the import of DSE's node metadata, its local
  * metadata, commit log segments), so a refused node goes back to DSE by a rollback, which the refusal names.
  */
-public final class Dse6NonCoreTraces
+public final class DseNonCoreTraces
 {
-    private static final Logger logger = LoggerFactory.getLogger(Dse6NonCoreTraces.class);
+    private static final Logger logger = LoggerFactory.getLogger(DseNonCoreTraces.class);
 
     /** The start of every refusal of the check, naming the storage mode. */
     static String refused()
@@ -264,7 +264,7 @@ public final class Dse6NonCoreTraces
     /** What the last check in this process found, for {@code nodetool compatstatus}; null before it, after a refusal and with {@code NONE}. */
     private static volatile String status;
 
-    private Dse6NonCoreTraces()
+    private DseNonCoreTraces()
     {
     }
 
