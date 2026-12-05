@@ -136,13 +136,9 @@ final class SchemaInspector
     private final List<UntypedResultSet.Row> droppedColumns = new ArrayList<>();
     private final Set<String> graphSchemaKeyspaces = new TreeSet<>();
     private final Map<String, TableMetadata> built = new HashMap<>();
-    /** the tables of {@code system_schema} that could not be read, or that are required and absent */
-    private final Set<String> schemaTablesNotRead = new TreeSet<>();
 
     /** whether the schema could be read; the summary depends on it */
     boolean schemaRead;
-    /** the names of the materialized views to drop before the upgrade: every view outside the system keyspaces */
-    final Set<String> viewsToDrop = new TreeSet<>();
     int keyspaceCount;
     int tableCount;
     int viewCount;
@@ -150,8 +146,6 @@ final class SchemaInspector
     int rolePermissionsRows;
     /** whether {@code system_auth.role_permissions} could be read */
     boolean rolePermissionsRead;
-    /** whether a directory of {@code system_auth.role_permissions} exists in the data directories */
-    boolean rolePermissionsFound;
 
     SchemaInspector(List<File> dataDirectories, @Nullable String dsefsKeyspace, IPartitioner partitioner, boolean systemInfoEncryption,
                     Map<String, Integer> nodesByDataCenter, int nodesWithoutDataCenter, boolean nodesFilesRead,
@@ -190,49 +184,6 @@ final class SchemaInspector
     List<String> keyspaceNames()
     {
         return new ArrayList<>(keyspaces.keySet());
-    }
-
-    /**
-     * What the checks of DSE Search and Graph in the schema could not read: the schema, or the tables of it they read
-     * that could not be read; empty when they read everything.
-     */
-    List<String> nonCoreInputsNotRead()
-    {
-        if (!schemaRead)
-            return List.of("the schema");
-        List<String> notRead = new ArrayList<>();
-        for (String table : schemaTablesNotRead)
-            if (table.equals(SchemaKeyspaceTables.INDEXES) || GRAPH_SCHEMA_TABLES.contains(table))
-                notRead.add(SCHEMA + '.' + table);
-        return notRead;
-    }
-
-    /**
-     * What the check of the materialized views could not read: the schema or {@code system_schema.views}; empty when
-     * it read everything.
-     */
-    List<String> viewInputsNotRead()
-    {
-        if (!schemaRead)
-            return List.of("the schema");
-        List<String> notRead = new ArrayList<>();
-        if (schemaTablesNotRead.contains(SchemaKeyspaceTables.VIEWS))
-            notRead.add(SCHEMA + '.' + SchemaKeyspaceTables.VIEWS);
-        return notRead;
-    }
-
-    /**
-     * What the checks of the DSE access controls in the schema and in {@code system_auth.role_permissions} could not
-     * read; empty when they read everything.
-     */
-    List<String> accessControlInputsNotRead()
-    {
-        List<String> notRead = new ArrayList<>();
-        if (!schemaRead)
-            notRead.add("the schema");
-        if (!rolePermissionsRead || !rolePermissionsFound)
-            notRead.add("system_auth." + AuthKeyspace.ROLE_PERMISSIONS);
-        return notRead;
     }
 
     // ---- reading ----
@@ -309,7 +260,6 @@ final class SchemaInspector
             if (required && !rows.found)
             {
                 missing.add(SCHEMA + '.' + table);
-                schemaTablesNotRead.add(table);
                 return null;
             }
             return rows;
@@ -317,7 +267,6 @@ final class SchemaInspector
         catch (Exception e)
         {
             unreadable.add(SCHEMA + '.' + table + " (" + e + ')');
-            schemaTablesNotRead.add(table);
             return null;
         }
     }
@@ -789,8 +738,6 @@ final class SchemaInspector
             for (Map.Entry<String, UntypedResultSet.Row> entry : keyspace.getValue().entrySet())
             {
                 String keyspaceName = safe(keyspace.getKey());
-                viewsToDrop.add(ColumnIdentifier.maybeQuote(keyspaceName) + '.' +
-                                ColumnIdentifier.maybeQuote(safe(entry.getKey())));
                 UntypedResultSet.Row row = entry.getValue();
                 String baseTable = row.has("base_table_name") ? safe(row.getString("base_table_name")) : null;
                 found.add(viewTrace(keyspaceName, safe(entry.getKey()), baseTable));
@@ -1022,7 +969,6 @@ final class SchemaInspector
         }
         rolePermissionsRows = rows.rows.size();
         rolePermissionsRead = true;
-        rolePermissionsFound = rows.found;
         if (!rows.found)
             findings.add(warning("NO_ROLE_PERMISSIONS",
                                  "no data directory holds system_auth." + AuthKeyspace.ROLE_PERMISSIONS + ", which DSE creates on every node: the DSE access " +
