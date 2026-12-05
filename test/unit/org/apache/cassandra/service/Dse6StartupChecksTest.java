@@ -28,6 +28,7 @@ import org.junit.AfterClass;
 import org.junit.Before;
 import org.junit.BeforeClass;
 import org.junit.Test;
+import org.junit.runner.RunWith;
 import org.slf4j.LoggerFactory;
 
 import ch.qos.logback.classic.Level;
@@ -43,8 +44,9 @@ import org.apache.cassandra.io.sstable.Descriptor;
 import org.apache.cassandra.io.sstable.ULIDBasedSSTableId;
 import org.apache.cassandra.io.sstable.format.bti.BtiFormat;
 import org.apache.cassandra.io.util.File;
-import org.apache.cassandra.service.DseStartupChecks.UpgradeMarkerWrite;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
+import org.jboss.byteman.contrib.bmunit.BMRule;
+import org.jboss.byteman.contrib.bmunit.BMUnitRunner;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS;
 import static org.apache.cassandra.config.CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION;
@@ -61,6 +63,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * {@code DSE_6} does on a real node, so that {@link StartupChecks#checkSSTablesFormat} rejects newer trie files the
  * way it does in production. Every test works in data, commit log and metadata directories of its own.
  */
+@RunWith(BMUnitRunner.class)
 public class Dse6StartupChecksTest
 {
     private static final StartupChecksOptions OPTIONS = new StartupChecksOptions();
@@ -502,60 +505,32 @@ public class Dse6StartupChecksTest
         }
     }
 
+    /** Only the existence of the marker matters: one without its content refuses NONE and is not written again. */
     @Test
-    public void aMarkerThatFailsAfterCreationIsKept() throws Exception
+    public void aMarkerWithoutItsContentIsKept() throws Exception
     {
-        IOException failure = new IOException("disk full");
-        assertThatThrownBy(() -> DseUpgradeMarker.writeIfAbsent(() -> "partial", (channel, bytes) -> {
-            channel.write(bytes);
-            throw failure;
-        })).isSameAs(failure);
-        // only its existence matters: the partial marker still refuses a start with NONE, and is not written again
-        assertThat(Files.readString(DseUpgradeMarker.path())).isEqualTo("partial");
-        assertThat(DseUpgradeMarker.writeIfAbsent()).isFalse();
         none();
-        assertThatThrownBy(() -> checkDsePeersWithoutFlag.execute(OPTIONS))
-        .isInstanceOf(StartupException.class)
-        .hasMessageContaining(DseUpgradeMarker.FILE_NAME + " exists");
+        for (String content : new String[]{ "", "partial" })
+        {
+            Files.writeString(DseUpgradeMarker.path(), content);
+            assertThat(DseUpgradeMarker.writeIfAbsent()).isFalse();
+            assertThat(Files.readString(DseUpgradeMarker.path())).isEqualTo(content);
+            assertThatThrownBy(() -> checkDsePeersWithoutFlag.execute(OPTIONS))
+            .isInstanceOf(StartupException.class)
+            .hasMessageContaining(DseUpgradeMarker.FILE_NAME + " exists");
+        }
     }
 
     @Test
-    public void aMarkerWhoseContentCannotBeBuiltIsKept() throws Exception
-    {
-        IllegalStateException failure = new IllegalStateException("no broadcast address");
-        assertThatThrownBy(() -> DseUpgradeMarker.writeIfAbsent(() -> { throw failure; }, (channel, bytes) -> channel.write(bytes)))
-        .isSameAs(failure);
-        assertThat(Files.size(DseUpgradeMarker.path())).isZero();
-        assertThat(DseUpgradeMarker.writeIfAbsent()).isFalse();
-        none();
-        assertThatThrownBy(() -> checkDsePeersWithoutFlag.execute(OPTIONS))
-        .isInstanceOf(StartupException.class)
-        .hasMessageContaining(DseUpgradeMarker.FILE_NAME + " exists");
-    }
-
-    @Test
+    @BMRule(name = "fail the sync of the marker",
+            targetClass = "DseUpgradeMarker",
+            targetMethod = "writeIfAbsent",
+            targetLocation = "AT INVOKE org.apache.cassandra.utils.SyncUtil.force",
+            action = "throw new java.io.IOException(\"disk full\")")
     public void aMarkerKeptAfterAFailedWriteIsAWarning() throws Exception
     {
-        // the content is written in part, then the write fails
-        UpgradeMarkerWrite failedWrite = () -> DseUpgradeMarker.writeIfAbsent(() -> "partial", (channel, bytes) -> {
-            channel.write(bytes);
-            throw new IOException("disk full");
-        });
-        assertOneWarningWithTheFailure(failedWrite, "disk full");
-        assertThat(Files.readString(DseUpgradeMarker.path())).isEqualTo("partial");
-
-        // the content cannot be built
-        assertThat(DseUpgradeMarker.delete()).isTrue();
-        UpgradeMarkerWrite failedContent = () -> DseUpgradeMarker.writeIfAbsent(() -> {
-            throw new IllegalStateException("no broadcast address");
-        }, (channel, bytes) -> channel.write(bytes));
-        assertOneWarningWithTheFailure(failedContent, "no broadcast address");
-        assertThat(Files.size(DseUpgradeMarker.path())).isZero();
-    }
-
-    private static void assertOneWarningWithTheFailure(UpgradeMarkerWrite write, String failure) throws Exception
-    {
-        List<ILoggingEvent> events = eventsOf(() -> DseStartupChecks.writeUpgradeMarker(write));
+        dse6();
+        List<ILoggingEvent> events = eventsOf(Dse6StartupChecksTest::verifyDse6Artefacts);
         assertThat(events).filteredOn(e -> e.getLevel() == Level.ERROR).isEmpty();
         List<ILoggingEvent> warnings = events.stream().filter(e -> e.getLevel() == Level.WARN).collect(Collectors.toList());
         assertThat(warnings).hasSize(1);
@@ -563,7 +538,7 @@ public class Dse6StartupChecksTest
         .isEqualTo("Unable to write the content of the DSE 6 upgrade marker " + DseUpgradeMarker.path() + "; the file exists, " +
                    "which is all that matters: a later start without storage_compatibility_mode DSE_6_8 or DSE_6_9 " +
                    "is refused while it does");
-        assertThat(warnings.get(0).getThrowableProxy().getMessage()).isEqualTo(failure);
+        assertThat(warnings.get(0).getThrowableProxy().getMessage()).isEqualTo("disk full");
         assertThat(DseUpgradeMarker.exists()).isTrue();
     }
 
@@ -583,7 +558,7 @@ public class Dse6StartupChecksTest
         }
 
         // once the marker is deleted (every node runs this software), NONE starts without the override
-        assertThat(DseUpgradeMarker.delete()).isTrue();
+        Files.delete(DseUpgradeMarker.path());
         assertThat(DseUpgradeMarker.exists()).isFalse();
         checkDsePeersWithoutFlag.execute(OPTIONS);
         // and the override set with nothing to ignore says nothing

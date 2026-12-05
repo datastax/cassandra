@@ -104,7 +104,7 @@ public class Dse6UpgradeNodesPersistence extends NodesPersistence
 
     /**
      * The completion scheduled by the last {@link #loadPeers()} that imported in the DSE 6 mode, until it is waited
-     * for successfully; see the class javadoc.
+     * for; see the class javadoc.
      */
     private static final AtomicReference<Future<?>> pendingCompletion = new AtomicReference<>();
 
@@ -283,8 +283,8 @@ public class Dse6UpgradeNodesPersistence extends NodesPersistence
     }
 
     /**
-     * Waits for the completion of the last import (flush, then marker) and rethrows its failure; after a success
-     * nothing is pending any more. Called by {@link #loadLocal()} and {@link #loadPeers()}, where it never blocks
+     * Waits for the completion of the last import (flush, then marker) and rethrows its failure; afterwards nothing is
+     * pending any more. Called by {@link #loadLocal()} and {@link #loadPeers()}, where it never blocks
      * while {@link Nodes} is being initialised: {@link Nodes} creates the only instance of this class of a process,
      * so its first load has no completion pending. At the {@code Nodes.reload()} of the start it can wait for the
      * flush, inside the update of the local node metadata that the reload is: other updates of the local node metadata
@@ -293,13 +293,12 @@ public class Dse6UpgradeNodesPersistence extends NodesPersistence
     @VisibleForTesting
     static void awaitPendingCompletion()
     {
-        Future<?> pending = pendingCompletion.get();
+        Future<?> pending = pendingCompletion.getAndSet(null);
         if (pending == null)
             return;
         if (!pending.isDone())
             logger.info("Waiting for the DSE node metadata import to be flushed and its marker written");
         FBUtilities.waitOnFuture(pending);
-        pendingCompletion.compareAndSet(pending, null);
     }
 
     /**
@@ -325,13 +324,6 @@ public class Dse6UpgradeNodesPersistence extends NodesPersistence
     public static List<DseNodeWorkloads> peerWorkloadsInNodesDirectory()
     {
         return CC4NodesFileReader.readPeerWorkloads();
-    }
-
-    /** Forgets a pending completion, failed or not, without waiting for it. */
-    @VisibleForTesting
-    static void resetPendingCompletion()
-    {
-        pendingCompletion.set(null);
     }
 
     /**
@@ -382,12 +374,7 @@ public class Dse6UpgradeNodesPersistence extends NodesPersistence
     }
 
     @VisibleForTesting
-    static ImportState importState()
-    {
-        return importState(false);
-    }
-
-    private static ImportState importState(boolean logStale)
+    static ImportState importState(boolean logStale)
     {
         Path nodes = markerDirectory();
         if (!Files.isDirectory(nodes) || !hasMarker(nodes))

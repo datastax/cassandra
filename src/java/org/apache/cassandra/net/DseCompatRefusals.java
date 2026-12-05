@@ -22,8 +22,6 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.LongAdder;
 
-import com.google.common.annotations.VisibleForTesting;
-
 import org.apache.cassandra.config.DatabaseDescriptor;
 
 /**
@@ -97,11 +95,5 @@ public final class DseCompatRefusals
         for (Map.Entry<String, LongAdder> e : COUNTERS.entrySet())
             result.put(e.getKey(), e.getValue().sum());
         return result;
-    }
-
-    @VisibleForTesting
-    public static void reset()
-    {
-        COUNTERS.clear();
     }
 }
