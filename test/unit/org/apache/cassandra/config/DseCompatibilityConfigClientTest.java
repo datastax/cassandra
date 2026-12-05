@@ -31,6 +31,7 @@ import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.CLIENT_STORAGE_COMPATIBILITY_MODE;
 import static org.apache.cassandra.config.CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION;
+import static org.apache.cassandra.config.DseCompatibilityConfig.DSE_6_TRIE_INDEX_FORMAT_VERSION;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
@@ -39,7 +40,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * trie version {@code bb}, numeric generations and the SAI version, with the DSE 6 mode itself left at {@code NONE}.
  * In a class of its own: {@code clientInitialization} and the trie version of {@code BtiFormat} happen once per JVM.
  */
-public class InternodeCompatibilityModeClientTest
+public class DseCompatibilityConfigClientTest
 {
     @Test
     public void clientsInheritTheOnDiskHalfOfDse6ThroughTheProperty()
@@ -47,17 +48,17 @@ public class InternodeCompatibilityModeClientTest
         try (WithProperties properties = new WithProperties().clear(TRIE_INDEX_FORMAT_VERSION)
                                                              .set(CLIENT_STORAGE_COMPATIBILITY_MODE, "DSE_6_8"))
         {
-            Logger ddLogger = (Logger) LoggerFactory.getLogger(DatabaseDescriptor.class);
+            Logger logger = (Logger) LoggerFactory.getLogger(DseCompatibilityConfig.class);
             ListAppender<ILoggingEvent> appender = new ListAppender<>();
             appender.start();
-            ddLogger.addAppender(appender);
+            logger.addAppender(appender);
             try
             {
                 DatabaseDescriptor.clientInitialization();
             }
             finally
             {
-                ddLogger.detachAppender(appender);
+                logger.detachAppender(appender);
             }
             // the mode is not announced for a client, and forcing the uuid setting it cannot change is not a warning
             assertThat(appender.list).noneMatch(e -> e.getFormattedMessage().startsWith("Running in"));
@@ -66,13 +67,15 @@ public class InternodeCompatibilityModeClientTest
             String uuidForced = "storage_compatibility_mode DSE_6_8 forces uuid_sstable_identifiers_enabled off";
             assertThat(appender.list).anyMatch(e -> e.getLevel() == Level.INFO &&
                                                     e.getFormattedMessage().startsWith(uuidForced));
+            String trieVersionSet = DseCompatibilityConfigTest.trieVersionSetMessage();
             assertThat(appender.list).anyMatch(e -> e.getLevel() == Level.INFO &&
-                                                    e.getFormattedMessage().equals(InternodeCompatibilityModeTest.trieVersionSetMessage()));
+                                                    e.getFormattedMessage().equals(trieVersionSet));
 
             assertThat(DseCompat.enabled()).isFalse();
-            assertThat(TRIE_INDEX_FORMAT_VERSION.getString()).isEqualTo(DseCompat.DSE_6_TRIE_INDEX_FORMAT_VERSION);
-            assertThat(BtiFormat.getInstance().getLatestVersion().version).isEqualTo(DseCompat.DSE_6_TRIE_INDEX_FORMAT_VERSION);
-            assertThat(DatabaseDescriptor.getSelectedSSTableFormat().getLatestVersion().version).isEqualTo(DseCompat.DSE_6_TRIE_INDEX_FORMAT_VERSION);
+            assertThat(TRIE_INDEX_FORMAT_VERSION.getString()).isEqualTo(DSE_6_TRIE_INDEX_FORMAT_VERSION);
+            assertThat(BtiFormat.getInstance().getLatestVersion().version).isEqualTo(DSE_6_TRIE_INDEX_FORMAT_VERSION);
+            assertThat(DatabaseDescriptor.getSelectedSSTableFormat().getLatestVersion().version)
+            .isEqualTo(DSE_6_TRIE_INDEX_FORMAT_VERSION);
             // the default of a client configuration is true
             assertThat(new Config().uuid_sstable_identifiers_enabled).isTrue();
             assertThat(DatabaseDescriptor.isUUIDSSTableIdentifiersEnabled()).isFalse();

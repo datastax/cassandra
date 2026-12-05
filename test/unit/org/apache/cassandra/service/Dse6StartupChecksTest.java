@@ -51,12 +51,12 @@ import org.apache.cassandra.locator.Ec2Snitches;
 import org.apache.cassandra.locator.IEndpointSnitch;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.locator.SimpleSnitch;
-import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS;
 import static org.apache.cassandra.config.CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION;
+import static org.apache.cassandra.config.DseCompatibilityConfig.DSE_6_TRIE_INDEX_FORMAT_VERSION;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -90,10 +90,10 @@ public class Dse6StartupChecksTest
     @BeforeClass
     public static void init()
     {
-        trieVersion = new WithProperties().set(TRIE_INDEX_FORMAT_VERSION, DseCompat.DSE_6_TRIE_INDEX_FORMAT_VERSION);
+        trieVersion = new WithProperties().set(TRIE_INDEX_FORMAT_VERSION, DSE_6_TRIE_INDEX_FORMAT_VERSION);
         DatabaseDescriptor.daemonInitialization();
         assertThat(DatabaseDescriptor.getSSTableFormats().get(BtiFormat.NAME).getLatestVersion().version)
-        .isEqualTo(DseCompat.DSE_6_TRIE_INDEX_FORMAT_VERSION);
+        .isEqualTo(DSE_6_TRIE_INDEX_FORMAT_VERSION);
     }
 
     @AfterClass
