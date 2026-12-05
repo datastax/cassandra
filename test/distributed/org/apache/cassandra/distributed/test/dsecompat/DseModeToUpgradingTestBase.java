@@ -117,7 +117,8 @@ public abstract class DseModeToUpgradingTestBase extends TestBaseImpl
      * Once the node has run outside the mode, the startup check of the mode {@code storage} refuses its files: run here
      * on the running node, with the modes set for the check only, as a refused start would end the JVM of the test.
      */
-    private static void assertReturnToTheModeRefused(IInvokableInstance instance, String storage, String systemLocalData)
+    private static void assertReturnToTheModeRefused(IInvokableInstance instance, String storage,
+                                                     String systemLocalData)
     {
         String refusal = instance.callOnInstance(() -> {
             StorageCompatibilityMode storageBefore = DatabaseDescriptor.getStorageCompatibilityMode();

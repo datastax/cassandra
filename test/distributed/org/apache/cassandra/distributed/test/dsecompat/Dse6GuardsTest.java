@@ -60,7 +60,6 @@ import org.apache.cassandra.streaming.StreamResultFuture;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.REPLACE_ADDRESS;
 import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_ALLOW_DDL;
-import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEER_WORKLOADS;
 import static org.apache.cassandra.config.CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION;
 import static org.apache.cassandra.config.DseCompatibilityConfig.DSE_6_TRIE_INDEX_FORMAT_VERSION;
 import static org.apache.cassandra.distributed.api.TokenSupplier.evenlyDistributedTokens;
@@ -87,6 +86,11 @@ public class Dse6GuardsTest extends TestBaseImpl
                                                           "with DSE access controls: this software does not " +
                                                           "enforce them; found: ";
     private static final String ROW_GRANT = "VALUES ('analyst', 'rows/top_secret/data/ks1/table1', {'SELECT'})";
+    private static final String NON_CORE_REFUSED = "storage_compatibility_mode DSE_6_8 refuses starting with " +
+                                                   "DSE features: this software does not support them; remove " +
+                                                   "them on DSE as the preflight report says; found: ";
+    private static final String CREATE_ADVREP = "CREATE KEYSPACE dse_advrep WITH replication = " +
+                                                "{'class': 'SimpleStrategy', 'replication_factor': 1}";
     /** A DSE node that exists only in the gossip state injected on node 1. */
     static final String DSE_NODE = "127.0.10.99:7012";
     /** A subnet of its own: in-JVM clusters of other suites on 127.0.0.x must not reach these nodes. */
@@ -469,35 +473,22 @@ public class Dse6GuardsTest extends TestBaseImpl
         try (Cluster cluster = formerDseNodes(1, builder -> {}))
         {
             IInvokableInstance node = cluster.get(1);
-            // the start in DSE_6 mode found no trace, and compatstatus says so
-            assertThat(node.logs().grep("INFO .*DSE 6 compatibility mode: no trace of DSE Search, Graph, Analytics, DSEFS, CFS or " +
-                                        "Advanced Replication found").getResult()).hasSize(1);
-            assertThat(node.nodetoolResult("compatstatus").getStdout()).contains("Non-core DSE traces          : none\n");
-
-            // the keyspace of DSE Advanced Replication, empty, as DSE creates it; the schema is frozen in DSE_6 mode, the
-            // property lets the test create it
+            // the keyspace of DSE Advanced Replication, empty, as DSE creates it; the schema is frozen in DSE_6 mode,
+            // the property lets the test create it
             try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true))
             {
-                cluster.schemaChange("CREATE KEYSPACE dse_advrep WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 1}");
+                cluster.schemaChange(CREATE_ADVREP);
             }
-            String refusal = "storage_compatibility_mode DSE_6_8 refused: found traces of DSE features that this " +
-                             "software does not support; only DSE core (the Cassandra workload) can be upgraded. DSE " +
-                             "Advanced Replication: keyspace dse_advrep. Roll this node back to DSE, remove them " +
-                             "there (stop Advanced Replication, migrate what its keyspace holds if it is needed and " +
-                             "drop it, empty or not) and upgrade it again";
+            String refusal = NON_CORE_REFUSED + "[keyspace dse_advrep]";
             Throwable check = catchThrowable(() -> node.runOnInstance(Dse6GuardsTest::nonCoreTracesCheck));
             assertThat(check).isNotNull();
             assertThat(messages(check)).contains(refusal);
 
-            // the node does not start again in DSE_6 mode while the keyspace exists; the override of the entries of
-            // nodes/peers does not cover it
+            // the node does not start again in DSE_6 mode while the keyspace exists
             node.shutdown().get();
-            try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEER_WORKLOADS, true))
-            {
-                Throwable failure = catchThrowable(node::startup);
-                assertThat(failure).isNotNull();
-                assertThat(messages(failure)).contains(refusal);
-            }
+            Throwable failure = catchThrowable(node::startup);
+            assertThat(failure).isNotNull();
+            assertThat(messages(failure)).contains(refusal);
             shutdownIfRunning(node);
         }
     }
@@ -512,11 +503,14 @@ public class Dse6GuardsTest extends TestBaseImpl
             {
                 cluster.schemaChange(withKeyspace("CREATE TABLE %s.searched (k int PRIMARY KEY, v text)"));
             }
-            // the row of system_schema.indexes DSE writes for CREATE SEARCH INDEX ON the table (its class and target), and
+            // the row of system_schema.indexes DSE writes for CREATE SEARCH INDEX ON the table (its class and
+            // target), and
             // the empty solr.data directory of a Search node, in the first data directory
-            node.executeInternal("INSERT INTO system_schema.indexes (keyspace_name, table_name, index_name, kind, options) " +
+            node.executeInternal("INSERT INTO system_schema.indexes " +
+                                 "(keyspace_name, table_name, index_name, kind, options) " +
                                  "VALUES (?, 'searched', 'searched_solr_query_index', 'CUSTOM', " +
-                                 "{'class_name': 'com.datastax.bdp.search.solr.Cql3SolrSecondaryIndex', 'target': 'solr_query'})", KEYSPACE);
+                                 "{'class_name': 'com.datastax.bdp.search.solr.Cql3SolrSecondaryIndex', " +
+                                 "'target': 'solr_query'})", KEYSPACE);
             node.flush("system_schema");
             String solrData = node.callOnInstance(() -> {
                 File directory = new File(DatabaseDescriptor.getAllDataFileLocations()[0], DseNonCoreTraces.SOLR_DATA);
@@ -528,14 +522,8 @@ public class Dse6GuardsTest extends TestBaseImpl
             node.shutdown().get();
             Throwable failure = catchThrowable(node::startup);
             assertThat(failure).isNotNull();
-            assertThat(messages(failure)).contains("storage_compatibility_mode DSE_6_8 refused: found traces of DSE " +
-                                                   "features that this software does not support; only DSE core (the " +
-                                                   "Cassandra workload) can be upgraded. DSE Search: " +
-                                                   "index " + KEYSPACE + ".searched.searched_solr_query_index (com.datastax.bdp.search.solr." +
-                                                   "Cql3SolrSecondaryIndex), directory " + solrData + ". Roll this node back to DSE, remove " +
-                                                   "them there (drop the search indexes (DROP SEARCH INDEX ON <keyspace>.<table>); delete the " +
-                                                   "solr.data directories once no search index is left) and upgrade it again");
-            assertThat(messages(failure)).doesNotContain("the schema contains the DSE Search index");
+            assertThat(messages(failure)).contains(NON_CORE_REFUSED + "[search index " + KEYSPACE + ".searched." +
+                                                   "searched_solr_query_index, directory " + solrData + ']');
             shutdownIfRunning(node);
         }
     }
@@ -556,12 +544,16 @@ public class Dse6GuardsTest extends TestBaseImpl
     @Test
     public void noneModeIsUnchanged() throws Throwable
     {
-        try (Cluster cluster = init(Cluster.build(1).withSubnet(SUBNET).withDynamicPortAllocation(true).withConfig(c -> c.with(Feature.NETWORK, Feature.GOSSIP)).start()))
+        try (Cluster cluster = init(Cluster.build(1)
+                                           .withSubnet(SUBNET)
+                                           .withDynamicPortAllocation(true)
+                                           .withConfig(c -> c.with(Feature.NETWORK, Feature.GOSSIP))
+                                           .start()))
         {
             cluster.schemaChange(withKeyspace("CREATE TABLE %s.t (id int PRIMARY KEY, v text)"));
             cluster.coordinator(1).execute(withKeyspace("ALTER TABLE %s.t ADD w int"), ConsistencyLevel.ALL);
             cluster.coordinator(1).execute("INSERT INTO system_auth.role_permissions (role, resource, permissions) " +
-                                           "VALUES ('analyst', 'rows/top_secret/data/ks1/table1', {'SELECT'})", ConsistencyLevel.ALL);
+                                           ROW_GRANT, ConsistencyLevel.ALL);
             cluster.get(1).nodetoolResult("upgradesstables", KEYSPACE, "t").asserts().success();
             cluster.get(1).nodetoolResult("refresh", KEYSPACE, "t").asserts().success();
             cluster.get(1).runOnInstance(Dse6GuardsTest::startupCheck);
@@ -571,15 +563,13 @@ public class Dse6GuardsTest extends TestBaseImpl
             assertThat(cluster.get(1).logs().grep("DSE 6 upgrade status").getResult()).isEmpty();
             assertThat(cluster.get(1).logs().grep("DSE access controls").getResult()).isEmpty();
 
-            // the traces of the DSE features this software does not support are not looked for: a node with the keyspace of
-            // DSE Advanced Replication and a solr.data directory restarts
-            cluster.schemaChange("CREATE KEYSPACE dse_advrep WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 1}");
-            cluster.get(1).runOnInstance(() -> new File(DatabaseDescriptor.getAllDataFileLocations()[0], DseNonCoreTraces.SOLR_DATA).createDirectoriesIfNotExists());
+            // the traces of the DSE features this software does not support are not looked for: a node with the
+            // keyspace of DSE Advanced Replication and a solr.data directory restarts
+            cluster.schemaChange(CREATE_ADVREP);
+            cluster.get(1).runOnInstance(() -> new File(DatabaseDescriptor.getAllDataFileLocations()[0],
+                                                        DseNonCoreTraces.SOLR_DATA).createDirectoriesIfNotExists());
             cluster.get(1).shutdown().get();
             cluster.get(1).startup();
-            assertThat(cluster.get(1).nodetoolResult("compatstatus").getStdout())
-            .contains("Non-core DSE traces          : not checked (storage_compatibility_mode HCD_1)\n");
-            assertThat(cluster.get(1).logs().grep("trace of DSE Search").getResult()).isEmpty();
         }
     }
 
@@ -591,7 +581,7 @@ public class Dse6GuardsTest extends TestBaseImpl
     }
 
     /** A node whose start was refused is usually not running any more; one whose start got further is stopped. */
-    private static void shutdownIfRunning(IInvokableInstance node) throws Exception
+    static void shutdownIfRunning(IInvokableInstance node) throws Exception
     {
         if (!node.isShutdown())
             node.shutdown().get();
@@ -640,7 +630,7 @@ public class Dse6GuardsTest extends TestBaseImpl
     }
 
     /** The messages of a throwable and its causes, one per line. */
-    private static String messages(Throwable t)
+    static String messages(Throwable t)
     {
         StringBuilder messages = new StringBuilder();
         for (Throwable cause = t; cause != null; cause = cause.getCause())

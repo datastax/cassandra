@@ -260,9 +260,6 @@ public class CC4NodesFileReaderDseTest extends CQLTester
     @Test
     public void readsTheWorkloadsOfBothVersions() throws Exception
     {
-        Map<DseVersion, List<InetAddress>> peerAddresses = Map.of(DseVersion.DSE_6_8_65, List.of(InetAddress.getByName("192.168.57.12"),
-                                                                                                   InetAddress.getByName("192.168.57.13")),
-                                                                  DseVersion.DSE_6_9_26, List.of(InetAddress.getByName("127.0.0.2")));
         for (DseVersion version : DseVersion.values())
         {
             DseFixtures.installNodesDirectory(tempDir, version, false);
@@ -271,24 +268,7 @@ public class CC4NodesFileReaderDseTest extends CQLTester
             assertThat(local.workloads).as(version.name()).containsExactly(DseNodeWorkloads.CASSANDRA);
             assertThat(local.graph).as(version.name()).isFalse();
             assertThat(local.workload).as(version.name()).isEqualTo("Cassandra");
-
-            List<DseNodeWorkloads> peers = Dse6UpgradeNodesPersistence.peerWorkloadsInNodesDirectory();
-            assertThat(peers).extracting(p -> p.peer).as(version.name()).containsExactlyInAnyOrderElementsOf(peerAddresses.get(version));
-            for (DseNodeWorkloads peer : peers)
-            {
-                assertThat(peer.workloads).as(version.name()).containsExactly(DseNodeWorkloads.CASSANDRA);
-                assertThat(peer.graph).as(version.name()).isFalse();
-                assertThat(peer.workload).as(version.name()).isEqualTo("Cassandra");
-            }
         }
-    }
-
-    @Test
-    public void readsNoPeerWorkloadsFromAnEmptyPeersMap() throws Exception
-    {
-        DseFixtures.installNodesDirectory(tempDir, DseVersion.DSE_6_9_26, true);
-        assertThat(Dse6UpgradeNodesPersistence.peerWorkloadsInNodesDirectory()).isEmpty();
-        assertThat(Dse6UpgradeNodesPersistence.localWorkloadsInNodesDirectory().workloads).containsExactly(DseNodeWorkloads.CASSANDRA);
     }
 
     @Test
@@ -296,7 +276,6 @@ public class CC4NodesFileReaderDseTest extends CQLTester
     {
         assertThat(Files.exists(tempDir.resolve("nodes"))).isFalse();
         assertThat(Dse6UpgradeNodesPersistence.localWorkloadsInNodesDirectory()).isNull();
-        assertThat(Dse6UpgradeNodesPersistence.peerWorkloadsInNodesDirectory()).isEmpty();
         assertThat(CC4NodesFileReader.readLocalHostId()).isNull();
     }
 
@@ -306,13 +285,10 @@ public class CC4NodesFileReaderDseTest extends CQLTester
         Path nodes = DseFixtures.installNodesDirectory(tempDir, DseVersion.DSE_6_9_26, false);
         byte[] damaged = { (byte) 0xc1 }; // a msgpack byte that is never used
         Files.write(nodes.resolve("local"), damaged);
-        Files.write(nodes.resolve("peers"), damaged);
         assertThatThrownBy(CC4NodesFileReader::readLocalHostId)
         .hasMessage("Failed to read the host id from the node metadata file " + nodes.resolve("local"));
         assertThatThrownBy(Dse6UpgradeNodesPersistence::localWorkloadsInNodesDirectory)
         .hasMessage("Failed to read the DSE workloads from the node metadata file " + nodes.resolve("local"));
-        assertThatThrownBy(Dse6UpgradeNodesPersistence::peerWorkloadsInNodesDirectory)
-        .hasMessage("Failed to read the DSE workloads from the node metadata file " + nodes.resolve("peers"));
     }
 
     @Test

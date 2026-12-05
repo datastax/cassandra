@@ -680,7 +680,7 @@ public class Instance extends IsolatedExecutor implements IInvokableInstance
                     throw e;
                 }
 
-                // as CassandraDaemon.setup: the DSE 6 check of the DSE features this software does not support
+                // as CassandraDaemon.setup
                 try
                 {
                     DseNonCoreTraces.verifyAtStartup();
