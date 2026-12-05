@@ -51,11 +51,8 @@ import static org.apache.cassandra.net.MessagingService.VERSION_40;
  * <p>
  * Rule: the {@code release_version} this node stores for the peer ({@code system.peers}, from gossip or imported from
  * DSE's {@code nodes/peers}) is a DSE 6 one, {@code 4.0.0.<build>} ({@link DseCompat#isDse6ReleaseVersion}).
- * Nothing else is used: at that time gossip has no state for any peer, and the record of pre-4.0 peers persisted for the
- * startup checks ({@code DsePeersRecord}) does not tell a DSE node from HCD 1.2 at the dialect. A peer this node knows a
- * version of already is left alone. The dialect is assumed, not seen ({@link EndpointMessagingVersions#assume}): it does
- * not enter that record, so that a stale stored release cannot make a later start with {@code NONE} refuse a peer
- * upgraded meanwhile.
+ * Nothing else is used: at that time gossip has no state for any peer. A peer this node knows a version of already is
+ * left alone ({@link EndpointMessagingVersions#assume}).
  * <p>
  * Failure mode: the stored release is stale, the peer was upgraded to this software while this node was down. It is then
  * connected to at 11 and, since this software answers any pre-4.0 first message with 11, the two nodes may speak the
@@ -115,7 +112,6 @@ public final class DseDialectVersions
             InetAddressAndPort address = peer.getPeerAddressAndPort();
             if (address == null || !DseCompat.isDse6ReleaseVersion(peer.getReleaseVersion()) || versions.knows(address))
                 return;
-            // assumed, not seen: the record of DSE peers the startup checks read is left alone
             if (versions.assume(address, DseCompat.DSE_DIALECT))
                 seeded.add(address);
         });
@@ -301,7 +297,6 @@ public final class DseDialectVersions
      */
     static void answeredInTheDialect(InetAddressAndPort peer, int version)
     {
-        // the node's own map records the version and the record of DSE peers under its lock (EndpointMessagingVersions.set)
         MessagingService.instance().versions.set(peer, version);
     }
 }

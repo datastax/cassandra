@@ -18,7 +18,6 @@ package org.apache.cassandra.service;
 
 import java.io.IOException;
 import java.net.InetAddress;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -49,7 +48,6 @@ import org.apache.cassandra.locator.DynamicEndpointSnitch;
 import org.apache.cassandra.locator.Ec2Snitch;
 import org.apache.cassandra.locator.Ec2Snitches;
 import org.apache.cassandra.locator.IEndpointSnitch;
-import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.locator.SimpleSnitch;
 import org.apache.cassandra.service.DseStartupChecks.UpgradeMarkerWrite;
 import org.apache.cassandra.utils.FBUtilities;
@@ -65,8 +63,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * The startup checks of the DSE 6 compatibility mode: what {@code DSE_6} refuses to find on disk, the upgrade marker
- * it writes once every check has passed, and the refusal of {@code NONE} while the marker or the record of DSE 6 peers
- * exists.
+ * it writes once every check has passed, and the refusal of {@code NONE} while the marker exists.
  * <p>
  * The JVM of this class (unit tests fork per class) initialises the trie format at version {@code bb}, as
  * {@code DSE_6} does on a real node, so that {@link StartupChecks#checkSSTablesFormat} rejects newer trie files the
@@ -198,10 +195,6 @@ public class Dse6StartupChecksTest
         // the check of DSE peers without the mode runs before the commit log starts, so it is not among these
         // (DseStartupChecks.beforeCommitLogStart)
         assertThat(checks).doesNotContain(checkDsePeersWithoutFlag);
-        // the record of DSE peers is loaded before any check that could connect or write
-        assertThat(checks.indexOf(DseStartupChecks.loadDsePeersRecord))
-        .isNotNegative()
-        .isLessThan(checks.indexOf(DseStartupChecks.checkDse6Artefacts));
     }
 
     @Test
@@ -490,10 +483,9 @@ public class Dse6StartupChecksTest
         assertThat(DseUpgradeMarker.writeIfAbsent()).isTrue();
         assertThatThrownBy(() -> checkDsePeersWithoutFlag.execute(OPTIONS))
         .isInstanceOf(StartupException.class)
-        .hasMessageContaining("storage_compatibility_mode is UPGRADING but the DSE 6 upgrade marker")
-        .hasMessageContaining(DseUpgradeMarker.FILE_NAME + " is present: DSE 6 peers may still be in the cluster")
-        .hasMessageContaining("once every node runs this software, delete the marker")
-        .hasMessageContaining(STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS.getKey() + "=true")
+        .hasMessage("storage_compatibility_mode is UPGRADING but the DSE 6 upgrade marker " + DseUpgradeMarker.path() +
+                    " exists or cannot be checked: check or delete it once every node runs this software, or set -D" +
+                    STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS.getKey() + "=true")
         .satisfies(e -> assertThat(((StartupException) e).returnCode).isEqualTo(StartupException.ERR_WRONG_CONFIG));
     }
 
@@ -507,21 +499,14 @@ public class Dse6StartupChecksTest
         assertThat(DseUpgradeMarker.exists()).isTrue();
         assertThatThrownBy(() -> checkDsePeersWithoutFlag.execute(OPTIONS))
         .isInstanceOf(StartupException.class)
-        .hasMessageContaining(DseUpgradeMarker.FILE_NAME + " may be present (its presence cannot be checked)")
-        .hasMessageContaining("make the metadata directory readable so that the marker can be checked")
-        .hasMessageNotContaining("delete the marker");
+        .hasMessageContaining(DseUpgradeMarker.FILE_NAME + " exists or cannot be checked");
 
-        // with the override the warning says the same (the record, under the same "directory", cannot be read either)
         try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS, true))
         {
-            List<String> warnings = logsOf(Level.WARN, () -> checkDsePeersWithoutFlag.execute(OPTIONS));
-            assertThat(warnings).hasSize(1);
-            assertThat(warnings.get(0)).startsWith("The DSE 6 upgrade marker " + DseUpgradeMarker.path() +
-                                                   " may be present (its presence cannot be checked) and the record " +
-                                                   "of DSE 6 peers " + DsePeersRecord.path() + " cannot be read (")
-                                       .endsWith(") but ignored " +
-                                                 "(cassandra.storage_compatibility_mode.ignore_dse_peers=true); " +
-                                                 "DSE 6 peers, if any, will be unreachable");
+            assertThat(logsOf(Level.WARN, () -> checkDsePeersWithoutFlag.execute(OPTIONS)))
+            .containsExactly("Ignoring the DSE 6 upgrade marker " + DseUpgradeMarker.path() + " (" +
+                             STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS.getKey() + "=true): DSE 6 peers, if any, are " +
+                             "unreachable");
         }
     }
 
@@ -539,7 +524,7 @@ public class Dse6StartupChecksTest
         none();
         assertThatThrownBy(() -> checkDsePeersWithoutFlag.execute(OPTIONS))
         .isInstanceOf(StartupException.class)
-        .hasMessageContaining(DseUpgradeMarker.FILE_NAME + " is present");
+        .hasMessageContaining(DseUpgradeMarker.FILE_NAME + " exists");
     }
 
     @Test
@@ -553,7 +538,7 @@ public class Dse6StartupChecksTest
         none();
         assertThatThrownBy(() -> checkDsePeersWithoutFlag.execute(OPTIONS))
         .isInstanceOf(StartupException.class)
-        .hasMessageContaining(DseUpgradeMarker.FILE_NAME + " is present");
+        .hasMessageContaining(DseUpgradeMarker.FILE_NAME + " exists");
     }
 
     @Test
@@ -599,11 +584,10 @@ public class Dse6StartupChecksTest
         assertThat(DseUpgradeMarker.writeIfAbsent()).isTrue();
         try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS, true))
         {
-            List<String> warnings = logsOf(Level.WARN, () -> checkDsePeersWithoutFlag.execute(OPTIONS));
-            assertThat(warnings).hasSize(1);
-            assertThat(warnings.get(0)).contains("The DSE 6 upgrade marker")
-                                       .contains(DseUpgradeMarker.path() + " is present but ignored")
-                                       .contains(STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS.getKey() + "=true");
+            assertThat(logsOf(Level.WARN, () -> checkDsePeersWithoutFlag.execute(OPTIONS)))
+            .containsExactly("Ignoring the DSE 6 upgrade marker " + DseUpgradeMarker.path() + " (" +
+                             STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS.getKey() + "=true): DSE 6 peers, if any, are " +
+                             "unreachable");
         }
 
         // once the marker is deleted (every node runs this software), NONE starts without the override
@@ -625,139 +609,6 @@ public class Dse6StartupChecksTest
         String content = Files.readString(DseUpgradeMarker.path());
         assertThat(logsOf(Level.WARN, () -> checkDsePeersWithoutFlag.execute(OPTIONS))).isEmpty();
         assertThat(Files.readString(DseUpgradeMarker.path())).isEqualTo(content);
-    }
-
-    private static void writePeersRecord(String... peers) throws IOException
-    {
-        Files.createDirectories(DsePeersRecord.path().getParent());
-        Files.write(DsePeersRecord.path(), String.join("\n", peers).getBytes(StandardCharsets.UTF_8));
-    }
-
-    @Test
-    public void entriesThatAreNotAddressesMustBeRemovedByHand() throws Exception
-    {
-        none();
-        writePeersRecord("10.0.0.2:7000", "10.0.0.3:not-a-port");
-        assertThatThrownBy(() -> checkDsePeersWithoutFlag.execute(OPTIONS))
-        .isInstanceOf(StartupException.class)
-        .hasMessageContaining("peers have left the cluster; the entries [10.0.0.3:not-a-port] are not addresses with port (<ip>:<port>) and must be removed from it by hand, " +
-                              "or start with -Dcassandra.storage_compatibility_mode.ignore_dse_peers=true");
-    }
-
-    @Test
-    public void noneIsRefusedWhileDsePeersAreOnRecord() throws Exception
-    {
-        none();
-        writePeersRecord("10.0.0.2:7000", "10.0.0.3:7000");
-        assertThatThrownBy(() -> checkDsePeersWithoutFlag.execute(OPTIONS))
-        .isInstanceOf(StartupException.class)
-        .hasMessage("storage_compatibility_mode is UPGRADING but the record of DSE 6 peers " + DsePeersRecord.path() +
-                    " listing " +
-                    "[10.0.0.2:7000, 10.0.0.3:7000] is present: DSE 6 peers may still be in the cluster. Set " +
-                    "storage_compatibility_mode: DSE_6_8 or DSE_6_9, or the record empties itself once " +
-                    "this node has seen every listed peer at messaging version 4.0 or later " +
-                    "(run once more with storage_compatibility_mode DSE_6_8 or DSE_6_9 after the last upgrade); " +
-                    "delete it by hand only after checking that the listed peers " +
-                    "have left the cluster, or start with " +
-                    "-Dcassandra.storage_compatibility_mode.ignore_dse_peers=true");
-
-        // both sources present: both named, both remedies given
-        DseUpgradeMarker.writeIfAbsent();
-        assertThatThrownBy(() -> checkDsePeersWithoutFlag.execute(OPTIONS))
-        .isInstanceOf(StartupException.class)
-        .hasMessageContaining("but the DSE 6 upgrade marker " + DseUpgradeMarker.path() + " is present and the record of DSE 6 peers")
-        .hasMessageContaining("] is present: DSE 6 peers may still be in the cluster")
-        .hasMessageContaining("once every node runs this software, delete the marker; the record empties itself");
-    }
-
-    @Test
-    public void noneIsAcceptedWithAnEmptyRecordOrWithTheOverride() throws Exception
-    {
-        none();
-        writePeersRecord("# nothing on record", "");
-        checkDsePeersWithoutFlag.execute(OPTIONS);
-
-        writePeersRecord("10.0.0.2:7000");
-        try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS, true))
-        {
-            List<String> warnings = logsOf(Level.WARN, () -> checkDsePeersWithoutFlag.execute(OPTIONS));
-            assertThat(warnings).containsExactly("The record of DSE 6 peers " + DsePeersRecord.path() +
-                                                 " listing [10.0.0.2:7000] is present but ignored " +
-                                                 "(cassandra.storage_compatibility_mode.ignore_dse_peers=true); " +
-                                                 "DSE 6 peers, if any, will be unreachable");
-        }
-    }
-
-    @Test
-    public void anUnreadableRecordRefusesTheStart() throws Exception
-    {
-        none();
-        // the record is a directory: it exists but cannot be read as a file; the NONE check fails closed
-        Files.createDirectories(DsePeersRecord.path());
-        assertThatThrownBy(() -> checkDsePeersWithoutFlag.execute(OPTIONS))
-        .isInstanceOf(StartupException.class)
-        .hasMessageStartingWith("storage_compatibility_mode is UPGRADING but the record of DSE 6 peers " +
-                                DsePeersRecord.path() + " cannot be read (")
-        .hasMessageContaining("): DSE 6 peers may still be in the cluster. Set storage_compatibility_mode: " +
-                              "DSE_6_8 or DSE_6_9, or make the record readable, or start with ")
-        .satisfies(e -> assertThat(((StartupException) e).returnCode).isEqualTo(StartupException.ERR_WRONG_CONFIG));
-    }
-
-    @Test
-    public void dse6IsNotRefusedByTheRecord() throws Exception
-    {
-        dse6();
-        writePeersRecord("10.0.0.2:7000");
-        assertThat(logsOf(Level.WARN, () -> checkDsePeersWithoutFlag.execute(OPTIONS))).isEmpty();
-        assertThat(DsePeersRecord.persistedPeers()).containsExactly("10.0.0.2:7000");
-    }
-
-    @Test
-    public void anUnreadableRecordRefusesADse6Start() throws Exception
-    {
-        try
-        {
-            DsePeersRecord.clear();
-            dse6();
-            // the record is a directory: it exists but cannot be read as a file
-            Files.createDirectories(DsePeersRecord.path());
-            assertThatThrownBy(() -> DseStartupChecks.loadDsePeersRecord.execute(OPTIONS))
-            .isInstanceOf(StartupException.class)
-            .hasMessage("Unable to read the record of DSE 6 peers " + DsePeersRecord.path() + "; make it readable (it lists the DSE 6 peers of the last run)")
-            .satisfies(e -> assertThat(((StartupException) e).returnCode).isEqualTo(StartupException.ERR_WRONG_DISK_STATE));
-
-            // once readable, the next attempt loads it
-            Files.delete(DsePeersRecord.path());
-            writePeersRecord("10.0.0.2:7000");
-            DseStartupChecks.loadDsePeersRecord.execute(OPTIONS);
-            assertThat(DsePeersRecord.peers()).containsExactly(InetAddressAndPort.getByName("10.0.0.2:7000"));
-        }
-        finally
-        {
-            Files.deleteIfExists(DsePeersRecord.path());
-            DsePeersRecord.clear();
-        }
-    }
-
-    @Test
-    public void theRecordIsLoadedAtADse6StartOnly() throws Exception
-    {
-        try
-        {
-            DsePeersRecord.clear();
-            none();
-            writePeersRecord("10.0.0.2:7000");
-            DseStartupChecks.loadDsePeersRecord.execute(OPTIONS);
-            assertThat(DsePeersRecord.peers()).isEmpty();
-
-            dse6();
-            DseStartupChecks.loadDsePeersRecord.execute(OPTIONS);
-            assertThat(DsePeersRecord.peers()).containsExactly(InetAddressAndPort.getByName("10.0.0.2:7000"));
-        }
-        finally
-        {
-            DsePeersRecord.clear();
-        }
     }
 
     /**

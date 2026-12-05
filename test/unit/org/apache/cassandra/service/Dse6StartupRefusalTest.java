@@ -132,13 +132,12 @@ public class Dse6StartupRefusalTest
         .isExactlyInstanceOf(RuntimeException.class)
         .hasNoCause()
         .hasMessageStartingWith("storage_compatibility_mode is NONE but the DSE 6 upgrade marker " +
-                                DseUpgradeMarker.path() + " is present");
+                                DseUpgradeMarker.path() + " exists");
 
         assertThat(content()).isEqualTo(before);
         assertThat(DatabaseDescriptor.getCommitLogLocation().toPath()).isEmptyDirectory();
 
-        // the same in the operator's terms: the remedy the refusal names, storage_compatibility_mode DSE_6_8, finds
-        // nothing to refuse
+        // a start in the DSE 6 mode finds nothing to refuse
         DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         DseStartupChecks.checkDse6Artefacts.execute(OPTIONS);
     }
