@@ -96,7 +96,7 @@ public class Dse6LostDseNodeTest extends TestBaseImpl
             String listed = "(?m)^  /?" + Pattern.quote(LOST_DSE_NODE) + " ";
             assertThat(node.nodetoolResult("compatstatus").getStdout()).containsPattern(listed);
 
-            assertRefused(node.nodetoolResult("removenode", hostId), "removenode is refused while the DSE 6 upgrade");
+            assertRefused(node.nodetoolResult("removenode", hostId), "storage_compatibility_mode DSE_6_8 refuses removenode: ");
             node.nodetoolResult("assassinate", LOST_DSE_NODE).asserts().success();
             await().atMost(1, TimeUnit.MINUTES).pollInterval(1, TimeUnit.SECONDS)
                    .until(() -> !node.nodetoolResult("status").getStdout().contains(address(LOST_DSE_NODE)));
@@ -133,8 +133,8 @@ public class Dse6LostDseNodeTest extends TestBaseImpl
             awaitStatus(node, "DN", address(LOST_DSE_NODE));
             // the upgrade is in progress on node 1, without the mode, because of the lost DSE 6 node
             assertRefused(node.nodetoolResult("move", "1"),
-                          "move is refused while the DSE 6 upgrade is in progress (storage_compatibility_mode: " +
-                          "UPGRADING, but DSE 6 peers are in the cluster: [/" + LOST_DSE_NODE + "])");
+                          "storage_compatibility_mode UPGRADING refuses move: it is not available while the " +
+                          "upgrade from DSE is in progress");
 
             IInstanceConfig replacement = cluster.newInstanceConfig();
             replacement.set("auto_bootstrap", true);
