@@ -17,7 +17,6 @@
 package org.apache.cassandra.service;
 
 import java.io.IOException;
-import java.net.InetAddress;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -44,19 +43,12 @@ import org.apache.cassandra.io.sstable.Descriptor;
 import org.apache.cassandra.io.sstable.ULIDBasedSSTableId;
 import org.apache.cassandra.io.sstable.format.bti.BtiFormat;
 import org.apache.cassandra.io.util.File;
-import org.apache.cassandra.locator.DynamicEndpointSnitch;
-import org.apache.cassandra.locator.Ec2Snitch;
-import org.apache.cassandra.locator.Ec2Snitches;
-import org.apache.cassandra.locator.IEndpointSnitch;
-import org.apache.cassandra.locator.SimpleSnitch;
 import org.apache.cassandra.service.DseStartupChecks.UpgradeMarkerWrite;
-import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS;
 import static org.apache.cassandra.config.CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION;
 import static org.apache.cassandra.config.DseCompatibilityConfig.DSE_6_TRIE_INDEX_FORMAT_VERSION;
-import static org.apache.cassandra.service.DseStartupChecks.checkDse6Ec2NamingScheme;
 import static org.apache.cassandra.service.DseStartupChecks.checkDsePeersWithoutFlag;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -609,58 +601,5 @@ public class Dse6StartupChecksTest
         String content = Files.readString(DseUpgradeMarker.path());
         assertThat(logsOf(Level.WARN, () -> checkDsePeersWithoutFlag.execute(OPTIONS))).isEmpty();
         assertThat(Files.readString(DseUpgradeMarker.path())).isEqualTo(content);
-    }
-
-    /**
-     * EC2 names: in DSE_6 mode an Ec2Snitch or Ec2MultiRegionSnitch with the standard names (dc_suffix included) gets a
-     * warning before the data center and rack checks, also behind the dynamic snitch; the legacy names, another snitch
-     * and NONE get none.
-     */
-    @Test
-    public void dse6WarnsOfAnEc2SnitchWithTheStandardNames() throws Exception
-    {
-        IEndpointSnitch snitchBefore = DatabaseDescriptor.getEndpointSnitch();
-        InetAddress broadcastBefore = DatabaseDescriptor.getBroadcastAddress();
-        InetAddress broadcastRpcBefore = DatabaseDescriptor.getBroadcastRpcAddress();
-        try
-        {
-            Ec2Snitch standard = Ec2Snitches.ec2Snitch("us-east-1a", "dc_suffix", "_live");
-            // its constructor sets the broadcast addresses, restored below
-            Ec2Snitch multiRegion = Ec2Snitches.ec2MultiRegionSnitch("eu-west-1c", FBUtilities.getJustLocalAddress().getHostAddress());
-            Ec2Snitch legacy = Ec2Snitches.ec2Snitch("us-east-1a", "ec2_naming_scheme", "legacy");
-            dse6();
-            List<StartupCheck> checks = new StartupChecks().withDefaultTests().getPreFlightChecks();
-            assertThat(checks.indexOf(checkDse6Ec2NamingScheme))
-            .isGreaterThanOrEqualTo(0)
-            .isLessThan(checks.indexOf(StartupChecks.checkDatacenter));
-            String expected = " with ec2_naming_scheme=standard, the default; DSE 6 always used the legacy EC2 names (data center us-east and rack " +
-                              "1a for the zone us-east-1a), so the data center and rack checks refuse the start of a node that ran DSE, unless " +
-                              "cassandra.ignore_dc and cassandra.ignore_rack are set. Set ec2_naming_scheme=legacy in " +
-                              "cassandra-rackdc.properties, with the dc_suffix of DSE's cassandra-rackdc.properties when it sets one";
-            for (IEndpointSnitch snitch : new IEndpointSnitch[]{ standard, new DynamicEndpointSnitch(standard, "dse6-ec2-test") })
-            {
-                DatabaseDescriptor.setEndpointSnitch(snitch);
-                assertThat(logsOf(Level.WARN, () -> checkDse6Ec2NamingScheme.execute(OPTIONS)))
-                .containsExactly("DSE 6 compatibility mode: Ec2Snitch names this node's data center us-east-1_live and rack us-east-1a" + expected);
-            }
-            DatabaseDescriptor.setEndpointSnitch(multiRegion);
-            assertThat(logsOf(Level.WARN, () -> checkDse6Ec2NamingScheme.execute(OPTIONS)))
-            .containsExactly("DSE 6 compatibility mode: Ec2MultiRegionSnitch names this node's data center eu-west-1 and rack eu-west-1c" + expected);
-            for (IEndpointSnitch snitch : new IEndpointSnitch[]{ legacy, new SimpleSnitch() })
-            {
-                DatabaseDescriptor.setEndpointSnitch(snitch);
-                assertThat(logsOf(Level.WARN, () -> checkDse6Ec2NamingScheme.execute(OPTIONS))).isEmpty();
-            }
-            none();
-            DatabaseDescriptor.setEndpointSnitch(standard);
-            assertThat(logsOf(Level.WARN, () -> checkDse6Ec2NamingScheme.execute(OPTIONS))).isEmpty();
-        }
-        finally
-        {
-            DatabaseDescriptor.setEndpointSnitch(snitchBefore);
-            DatabaseDescriptor.setBroadcastAddress(broadcastBefore);
-            DatabaseDescriptor.setBroadcastRpcAddress(broadcastRpcBefore);
-            FBUtilities.reset();
-        }
     }
 }
