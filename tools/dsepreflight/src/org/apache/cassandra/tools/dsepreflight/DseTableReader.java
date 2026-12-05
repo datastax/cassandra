@@ -94,12 +94,12 @@ final class DseTableReader
      * Reads every live row of {@code keyspace.table} from the data directories.
      *
      * @param partitionKey the names of the partition key columns
-     * @param clustering the names of the clustering columns; an sstable with more clustering columns names the others
-     *                   {@code clustering<n>}
+     * @param clustering the clustering columns; more in an sstable are named {@code clustering<n>}
      * @throws IOException when a directory or an sstable cannot be read, or an sstable is not in a trie format
      * @throws RuntimeException when an sstable cannot be decoded
      */
-    static TableRows read(List<File> dataDirectories, String keyspace, String table, List<String> partitionKey, List<String> clustering) throws IOException
+    static TableRows read(List<File> dataDirectories, String keyspace, String table, List<String> partitionKey,
+                          List<String> clustering) throws IOException
     {
         List<Descriptor> descriptors = new ArrayList<>();
         boolean found = descriptors(dataDirectories, keyspace, table, descriptors);
@@ -108,12 +108,11 @@ final class DseTableReader
             names.add(descriptor.baseFile().toString());
         if (descriptors.isEmpty())
             return new TableRows(List.of(), names, found);
-        // only the trie formats DSE 6 writes are opened: opening an sstable of the big format loads its summary, which
-        // deletes a Summary.db it cannot load and may rewrite TOC.txt (the scan of the data directories reports such
-        // sstables, which DSE must rewrite with upgradesstables)
+        // only trie sstables are opened: opening a big one may delete its Summary.db or rewrite its TOC.txt
         for (Descriptor descriptor : descriptors)
             if (!(descriptor.version.format instanceof BtiFormat))
-                throw new IOException(descriptor.baseFile() + " is in the " + descriptor.version.format.name() + " format, which this tool does not " +
+                throw new IOException(descriptor.baseFile() + " is in the " + descriptor.version.format.name() +
+                                      " format, which this tool does not " +
                                       "read: run nodetool upgradesstables on DSE first");
 
         TableMetadata metadata = metadataFromHeaders(keyspace, table, descriptors, partitionKey, clustering);
@@ -126,18 +125,23 @@ final class DseTableReader
     private static List<Descriptor> sstablesIn(File directory)
     {
         List<Descriptor> descriptors = new ArrayList<>();
-        // a transaction log that cannot be read fails the read: the schema must be exact, and the startup of HCD 2.0 would
-        // fail on the same log (the scan of the data directories, which is advisory, falls back instead)
+        // an unreadable transaction log fails the read: the schema must be exact, and HCD 2.0 would fail on it too
         List<File> dataFiles = LifecycleTransaction.getFiles(directory.toPath(),
-                                                             (file, type) -> type == Directories.FileType.FINAL && file.name().endsWith("-" + Components.DATA.name),
+                                                             DseTableReader::isFinalDataFile,
                                                              Directories.OnTxnErr.THROW);
         for (File dataFile : dataFiles)
             descriptors.add(Descriptor.fromFileWithComponent(dataFile, false).left);
         return descriptors;
     }
 
+    private static boolean isFinalDataFile(File file, Directories.FileType type)
+    {
+        return type == Directories.FileType.FINAL && file.name().endsWith("-" + Components.DATA.name);
+    }
+
     /** Passes the live rows of the sstables given, merged as a node merges them, to {@code consumer}. */
-    private static void rows(List<Descriptor> descriptors, TableMetadata metadata, Consumer<UntypedResultSet.Row> consumer) throws IOException
+    private static void rows(List<Descriptor> descriptors, TableMetadata metadata,
+                             Consumer<UntypedResultSet.Row> consumer) throws IOException
     {
         List<SSTableReader> readers = new ArrayList<>(descriptors.size());
         List<UnfilteredPartitionIterator> scanners = new ArrayList<>(descriptors.size());
@@ -145,17 +149,19 @@ final class DseTableReader
         {
             for (Descriptor descriptor : descriptors)
             {
-                // the components are given, so that opening the sstable never writes a TOC.txt for one that has none (as
-                // loading it without them would; the scan of the data directories reports such sstables), and it is opened
-                // offline without validation, which rebuilds nothing
-                Set<Component> components = descriptor.fileFor(Components.TOC).exists() ? TOCComponent.loadTOC(descriptor, false)
-                                                                                         : descriptor.discoverComponents();
-                readers.add(SSTableReader.open(null, descriptor, components, TableMetadataRef.forOfflineTools(metadata), false, true));
+                // components given, so no TOC.txt is written for an sstable without one; no validation, nothing rebuilt
+                Set<Component> components = descriptor.fileFor(Components.TOC).exists()
+                                            ? TOCComponent.loadTOC(descriptor, false)
+                                            : descriptor.discoverComponents();
+                readers.add(SSTableReader.open(null, descriptor, components, TableMetadataRef.forOfflineTools(metadata),
+                                               false, true));
             }
             for (SSTableReader reader : readers)
                 scanners.add(reader.getScanner());
+            UnfilteredPartitionIterators.MergeListener noop = UnfilteredPartitionIterators.MergeListener.NOOP;
             // from here the merge owns the scanners, and closes them
-            try (UnfilteredPartitionIterator merged = UnfilteredPartitionIterators.merge(new ArrayList<>(scanners), UnfilteredPartitionIterators.MergeListener.NOOP))
+            try (UnfilteredPartitionIterator merged =
+                 UnfilteredPartitionIterators.merge(new ArrayList<>(scanners), noop))
             {
                 scanners.clear();
                 PartitionIterator partitions = UnfilteredPartitionIterators.filter(merged, FBUtilities.nowInSeconds());
@@ -166,7 +172,8 @@ final class DseTableReader
                         while (partition.hasNext())
                         {
                             Row row = partition.next();
-                            consumer.accept(UntypedResultSet.Row.fromInternalRow(metadata, partition.partitionKey(), row));
+                            consumer.accept(UntypedResultSet.Row.fromInternalRow(metadata, partition.partitionKey(),
+                                                                                 row));
                         }
                     }
                 }
@@ -196,8 +203,9 @@ final class DseTableReader
         return metadataFromHeaders(keyspace, table, descriptors, partitionKey, clustering);
     }
 
-    /** Adds the descriptors of the committed sstables of {@code keyspace.table}; returns whether a table directory exists. */
-    private static boolean descriptors(List<File> dataDirectories, String keyspace, String table, List<Descriptor> descriptors)
+    /** Adds the descriptors of the committed sstables of {@code keyspace.table}; whether a table directory exists. */
+    private static boolean descriptors(List<File> dataDirectories, String keyspace, String table,
+                                       List<Descriptor> descriptors)
     {
         boolean found = false;
         for (File dataDirectory : dataDirectories)

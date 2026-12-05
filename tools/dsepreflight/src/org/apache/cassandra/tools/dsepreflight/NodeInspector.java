@@ -121,10 +121,7 @@ final class NodeInspector
     private List<NodesEntry> peers = List.of();
     /** whether nodes/peers could be read, a missing file read as no peer */
     private boolean peersRead;
-    /**
-     * whether nodes/peers is missing and read as no peer, as on a node that never had a peer, with nodes/local read and
-     * recording a data center (otherwise this node is not counted)
-     */
+    /** whether nodes/peers is missing, read as a single node with a data center */
     private boolean peersFileMissing;
     @Nullable
     private CassandraVersion localRelease;
@@ -189,7 +186,8 @@ final class NodeInspector
         guarded("nodes/local and nodes/peers", this::inspectNodesFiles);
         guarded("cassandra.yaml and dse.yaml", this::inspectConfiguration);
         SchemaInspector schema = new SchemaInspector(layout.dataDirectories, dsefsKeyspace(), partitioner(),
-                                                     isTrue(get(layout.dseConf, "system_info_encryption", "enabled")), nodesByDataCenter(),
+                                                     isTrue(get(layout.dseConf, "system_info_encryption", "enabled")),
+                                                             nodesByDataCenter(),
                                                      nodesWithoutDataCenter(), local != null && peersRead, findings);
         guarded("the schema and the access controls", schema::inspect);
         report.accessControls.rolePermissionsRows = schema.rolePermissionsRead ? schema.rolePermissionsRows : null;
@@ -209,9 +207,8 @@ final class NodeInspector
         guarded("the hints directory", this::inspectHints);
         guarded("the commit log directory", this::inspectCommitLog);
         findings.add(info("SSTABLES_ONLY",
-                          "system_schema and system_auth are read from their sstables, so changes a running DSE node has not flushed yet (a GRANT, a " +
-                          "RESTRICT, a schema change) are not seen: run nodetool flush system_schema && nodetool flush system_auth (two " +
-                          "commands, one keyspace each) right before the tool"));
+                          "system_schema and system_auth are read from their sstables, without what DSE has not " +
+                          "flushed"));
         guarded("the metadata directory", this::inspectMetadataDirectory);
 
         findings.sort(Comparator.comparing(f -> f.severity));
@@ -277,13 +274,11 @@ final class NodeInspector
         {
             peers = NodesEntry.readPeers(nodes);
             peersRead = true;
-            // a single DSE 6.9.26 node that never had a peer writes no nodes/peers; uncounted without a local data center
+            // a DSE 6.9.26 node that never had a peer writes no nodes/peers; uncounted without a local data center
             peersFileMissing = !Files.exists(nodes.resolve("peers")) && local != null && local.dataCenter != null;
             if (peersFileMissing)
                 findings.add(info("NO_PEERS_FILE",
-                                  "no nodes/peers in " + nodes + ": taken for a node that never had a peer (a single DSE 6.9.26 node writes " +
-                                  "none), so the replication checks count this node alone and no other node's release, workloads or upgrade " +
-                                  "state is checked; if nodetool status lists other nodes, the file is lost"));
+                                  "no nodes/peers in " + nodes + ": this node is counted as a single node"));
         }
         catch (RuntimeException e)
         {
@@ -452,7 +447,7 @@ final class NodeInspector
         return nodes;
     }
 
-    /** The nodes of {@code nodes/local} and {@code nodes/peers} that record no data center, which {@link #nodesByDataCenter} leaves out. */
+    /** The nodes of {@code nodes/local} and {@code nodes/peers} without a data center. */
     private int nodesWithoutDataCenter()
     {
         int nodes = local != null && local.dataCenter == null ? 1 : 0;
@@ -534,11 +529,7 @@ final class NodeInspector
                                                " (solr_data_dir in dse.yaml) exists"));
     }
 
-    /**
-     * The partitioner of the cluster, as DSE's {@code cassandra.yaml} names it (DSE's default, {@code Murmur3Partitioner},
-     * when it does not), for the table metadata the schema is checked with; {@code Murmur3Partitioner} when the one named
-     * is not in this software, which the configuration check reports.
-     */
+    /** DSE's partitioner, {@code Murmur3Partitioner} when unset or not in this build (reported by the config check). */
     private IPartitioner partitioner()
     {
         String name = getString(layout.cassandraConf, "partitioner");
@@ -552,11 +543,7 @@ final class NodeInspector
         }
     }
 
-    /**
-     * Whether DSE checks permissions on this node: {@code DseAuthorizer} with {@code authorization_options.enabled}, or
-     * any authorizer but {@code AllowAllAuthorizer}; null when it is not known: {@code cassandra.yaml} cannot be read, or
-     * the authorizer is {@code DseAuthorizer} and {@code dse.yaml} cannot be read.
-     */
+    /** Whether DSE checks permissions on this node; null when the yaml files that tell cannot be read. */
     @Nullable
     private Boolean authorizationEnabled()
     {
@@ -566,7 +553,9 @@ final class NodeInspector
         if (authorizer == null || authorizer.endsWith("AllowAllAuthorizer"))
             return false;
         if (authorizer.endsWith(".DseAuthorizer"))
-            return layout.unreadable.containsKey(NodeLayout.DSE_YAML) ? null : isTrue(get(layout.dseConf, "authorization_options", "enabled"));
+            return layout.unreadable.containsKey(NodeLayout.DSE_YAML) ? null : isTrue(get(layout.dseConf,
+                                                                                          "authorization_options",
+                                                                                                  "enabled"));
         return true;
     }
 
@@ -1255,12 +1244,13 @@ final class NodeInspector
             // without nodes/local and nodes/peers a host id may be of a peer or of this node: an info, not a warning
             if (local != null && peersRead)
                 findings.add(warning("PENDING_HINTS",
-                                     "DSE hints files for host ids neither in nodes/local nor in nodes/peers: " + list(items) +
-                                     (peersFileMissing ? "; with nodes/peers missing, hints for other nodes suggest that the file was lost: see " +
-                                                         "NO_PEERS_FILE" : "")));
+                                     "DSE hints files for host ids neither in nodes/local nor in nodes/peers: " +
+                                             list(items) +
+                                     (peersFileMissing ? "; nodes/peers is missing (NO_PEERS_FILE)" : "")));
             else
                 findings.add(info("PENDING_HINTS",
-                                  "DSE hints files for host ids not checked, nodes/local or nodes/peers not read: " + list(items)));
+                                  "DSE hints files for host ids not checked, nodes/local or nodes/peers not read: " +
+                                          list(items)));
         }
         if (!compressed.isEmpty())
             findings.add(blocking("HINTS_COMPRESSION", "DSE hints files compressed or encrypted: " + list(compressed)));

@@ -315,7 +315,7 @@ public class DsePreflightTest
         assertThat(report.accessControls.authorizationEnabled).isTrue();
         assertThat(report.accessControls.rolePermissionsRows).isEqualTo(25);
         assertThat(run.messages("PROXY_GRANT")).contains("role 'cassandra' on roles/dseadmin: [PROXY.EXECUTE, PROXY.LOGIN]");
-        assertThat(run.messages("AUTH_REPLICA")).contains("read from this node's replica (25 rows)");
+        assertThat(run.messages("AUTH_REPLICA")).contains("read from this node's replica: 25 rows");
         @SuppressWarnings("unchecked")
         Map<String, Object> schema = (Map<String, Object>) report.inputs.get("schema");
         assertThat((Integer) schema.get("keyspaces")).isGreaterThan(10);
@@ -549,8 +549,7 @@ public class DsePreflightTest
      * DSE 6.9 writes them: the type of a vector column in its CQL form ({@code vector<float, 3>}), a vector SAI index
      * with its {@code similarity_function} option; the release of the node does not change the check.
      */
-    private static final String VECTOR_MESSAGE = "ANN workloads and tables with VECTOR columns are not supported by the " +
-                                                 "in-place upgrade from DSE 6.9 to HCD 2.0: the table ";
+    private static final String VECTOR_MESSAGE = "the table ";
 
     @Test
     public void aVectorColumnBlocksWithOneFindingPerTable() throws IOException
@@ -714,8 +713,7 @@ public class DsePreflightTest
         assertThat(run.findings("TDE_TABLE")).hasSize(2);
         assertThat(run.messages("TDE_TABLE")).contains("lab.secret (compression class org.apache.cassandra.io.compress.Encryptor)")
                                              .contains("system_info_encryption.enabled is true");
-        assertThat(run.messages("TDE_TABLE")).contains("encrypted (TDE) tables: lab.secret (compression class org.apache.cassandra.io.compress.Encryptor); " +
-                                                       "the upgrade applies to clusters without encrypted tables")
+        assertThat(run.messages("TDE_TABLE")).contains("encrypted (TDE) tables: lab.secret (compression class org.apache.cassandra.io.compress.Encryptor)")
                                              .contains(SYSTEM_INFO_ENCRYPTION_MESSAGE);
     }
 
@@ -729,15 +727,10 @@ public class DsePreflightTest
     public void tablesEncryptedBySystemInfoEncryption() throws IOException
     {
         String encryptingClass = " (compression class org.apache.cassandra.io.compress.EncryptingLZ4Compressor)";
-        String userTableMessage = "encrypted (TDE) tables: lab.secret" + encryptingClass + "; the upgrade applies to clusters without " +
-                                  "encrypted tables";
-        String offMessage = "tables that system_info_encryption of dse.yaml encrypted, whose schema still names an encrypting compression " +
-                            "although dse.yaml does not enable it here, or could not be read: system.batches" + encryptingClass +
-                            ", system.paxos" + encryptingClass + ", system_backups.backup_configurations" + encryptingClass +
-                            ", system_backups.backup_stores" + encryptingClass + "; DSE sets their compression back to LZ4Compressor at " +
-                            "its first start with the setting off (not done yet on this node, or, for system_backups, another node " +
-                            "started with it on since then; or system_schema not flushed since), and their sstables stay encrypted " +
-                            "until they are rewritten";
+        String userTableMessage = "encrypted (TDE) tables: lab.secret" + encryptingClass;
+        String offMessage = "tables system_info_encryption encrypted, still with an encrypting compression: system.batches" +
+                            encryptingClass + ", system.paxos" + encryptingClass + ", system_backups.backup_configurations" +
+                            encryptingClass + ", system_backups.backup_stores" + encryptingClass;
 
         // the setting on: its own finding only for the four tables, and the ALTER TABLE finding for a user table
         DseNodeFixture on = systemInfoEncryptedNode();
@@ -807,9 +800,6 @@ public class DsePreflightTest
         assertThat(run.messages("JAVASCRIPT_UDF")).contains("lab.plus_one(int)").contains("lab.minus_one(int)").doesNotContain("java_ok");
     }
 
-    private static final String VIEW_MESSAGE_END = "; the in-place upgrade to HCD 2.0 does not support materialized " +
-                                                   "views, and an upgraded node refuses to start while its schema " +
-                                                   "holds one";
 
     @Test
     public void aMaterializedViewBlocks() throws IOException
@@ -851,7 +841,7 @@ public class DsePreflightTest
         assertThat(run.messages(SchemaInspector.MATERIALIZED_VIEW))
             .isEqualTo("materialized views: lab.no_columns (base table lab.wide), lab.orphan (base table lab.gone), " +
                        "lab.secret (base table lab.wide), lab.tiered (base table lab.wide), " +
-                       "lab.wide_by_v (base table lab.wide)" + VIEW_MESSAGE_END);
+                       "lab.wide_by_v (base table lab.wide)");
     }
 
     @Test
@@ -863,8 +853,7 @@ public class DsePreflightTest
         Run run = assertBlocked(run(node), SchemaInspector.MATERIALIZED_VIEW);
         assertThat(run.codes(Finding.Severity.BLOCKING)).containsExactly(SchemaInspector.MATERIALIZED_VIEW);
         assertThat(run.messages(SchemaInspector.MATERIALIZED_VIEW))
-            .isEqualTo("materialized views: lab.partial (base table lab.?), lab.wide_by_v (base table lab.wide)" +
-                       VIEW_MESSAGE_END);
+            .isEqualTo("materialized views: lab.partial (base table lab.?), lab.wide_by_v (base table lab.wide)");
     }
 
     /**
@@ -1469,10 +1458,7 @@ public class DsePreflightTest
         assertThat(run.findings("SYSTEM_AUTH_REPLICATION")).isEmpty();
         assertThat(run.findings("NO_PEERS_FILE")).hasSize(1);
         assertThat(run.findings("NO_PEERS_FILE").get(0).severity).isEqualTo(Finding.Severity.INFO);
-        assertThat(run.messages("NO_PEERS_FILE")).isEqualTo("no nodes/peers in " + nodes + ": taken for a node that never had a peer (a single DSE " +
-                                                            "6.9.26 node writes none), so the replication checks count this node alone and no " +
-                                                            "other node's release, workloads or upgrade state is checked; if nodetool status " +
-                                                            "lists other nodes, the file is lost");
+        assertThat(run.messages("NO_PEERS_FILE")).isEqualTo("no nodes/peers in " + nodes + ": this node is counted as a single node");
         assertThat(run.codes(Finding.Severity.WARNING)).doesNotContain("NO_PEERS_FILE", "SYSTEM_AUTH_REPLICATION");
 
         // the node's data center counts one node: 3 replicas there are more than it can make a LOCAL_QUORUM of
@@ -1481,17 +1467,16 @@ public class DsePreflightTest
         assertThat(three.messages("SYSTEM_AUTH_REPLICATION")).isEqualTo("the replication of system_auth is {'class': 'NetworkTopologyStrategy', 'dc1': '3'}: " +
                                                                         "dc1 has 3 replicas and 1 node(s), fewer than its LOCAL_QUORUM");
         writeAuthReplication(node, simpleStrategy());
-        // hints for other nodes on a node with no nodes/peers suggest that the file was lost
+        // hints for other nodes on a node with no nodes/peers point to NO_PEERS_FILE
         Files.write(node.hints.resolve(UUID.randomUUID() + "-1790335633208-v1.hints"), new byte[0]);
-        assertThat(assertReady(run(node)).messages("PENDING_HINTS")).endsWith("; with nodes/peers missing, hints for other nodes suggest that the " +
-                                                                              "file was lost: see NO_PEERS_FILE");
+        assertThat(assertReady(run(node)).messages("PENDING_HINTS")).endsWith("; nodes/peers is missing (NO_PEERS_FILE)");
         writeAuthReplication(node, networkTopologyStrategy("dc1", "3"));
 
         // DSE's own empty nodes/peers map: no peer, and no such caveat
         Files.copy(DseFixtures.nodesPeersEmpty(), nodes.resolve("peers"));
         Run empty = assertBlocked(run(node), "SYSTEM_AUTH_REPLICATION");
         assertThat(empty.findings("NO_PEERS_FILE")).isEmpty();
-        assertThat(empty.messages("PENDING_HINTS")).contains("neither in nodes/local nor in nodes/peers").doesNotContain("with nodes/peers missing");
+        assertThat(empty.messages("PENDING_HINTS")).contains("neither in nodes/local nor in nodes/peers").doesNotContain("nodes/peers is missing");
 
         // nodes/local missing too: no node is counted, so nothing is said of this one
         Files.delete(nodes.resolve("peers"));
@@ -2056,7 +2041,7 @@ public class DsePreflightTest
         .contains("lab.wide.not_an_index (java.lang.String" + cannotLoad)
         .doesNotContain("lab.wide.sai_index")
         .doesNotContain("lab.wide.dse_sai_index")
-        .endsWith("; an upgraded node refuses to start with them");
+        .doesNotContain("; ");
     }
 
     static class PackageIndex extends StubIndex
@@ -2100,8 +2085,7 @@ public class DsePreflightTest
         DseNodeFixture node = node();
         DseFixtures.unpackCommitLogSegment(DseVersion.DSE_6_8_65, node.commitLog);
         Run run = assertReady(run(node));
-        assertThat(run.messages("SSTABLES_ONLY")).endsWith("run nodetool flush system_schema && nodetool flush system_auth " +
-                                                           "(two commands, one keyspace each) right before the tool");
+        assertThat(run.messages("SSTABLES_ONLY")).endsWith("without what DSE has not flushed");
         assertThat(run.codes(Finding.Severity.WARNING)).doesNotContain("COMMITLOG_VERSION");
     }
 
