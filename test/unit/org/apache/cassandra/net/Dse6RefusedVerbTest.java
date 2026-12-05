@@ -26,6 +26,14 @@ import org.junit.AfterClass;
 import org.junit.Before;
 import org.junit.BeforeClass;
 import org.junit.Test;
+import org.slf4j.LoggerFactory;
+
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.filter.Filter;
+import ch.qos.logback.core.read.ListAppender;
+import ch.qos.logback.core.spi.FilterReply;
 
 import org.apache.cassandra.Util;
 import org.apache.cassandra.config.DatabaseDescriptor;
@@ -93,6 +101,59 @@ public class Dse6RefusedVerbTest
     {
         for (ConnectionType type : new ConnectionType[]{ SMALL_MESSAGES, LARGE_MESSAGES })
             refusedWhenSerialized(type);
+    }
+
+    /** The way a request takes from {@code sendWithCallback} to a peer known at 11: refused, its callback failed. */
+    @Test
+    public void refusedOnTheWayFromSendWithCallback() throws Throwable
+    {
+        InboundSockets inbound = new InboundSockets(new InboundConnectionSettings().withAcceptMessaging(null));
+        inbound.open().sync();
+        InetAddressAndPort endpoint = inbound.sockets().stream().map(s -> s.settings.bindAddress).findFirst().get();
+        MessagingService messaging = MessagingService.instance();
+        int minClusterVersionBefore = messaging.versions.minClusterVersion;
+        messaging.versions.set(endpoint, VERSION_3014);
+        ListAppender<ILoggingEvent> warnings = notSendingWarnings();
+        try
+        {
+            CompletableFuture<RequestFailureReason> failure = new CompletableFuture<>();
+            Message<PingRequest> ping = Message.out(Verb.PING_REQ, PingRequest.forSmall);
+            messaging.sendWithCallback(ping, endpoint, failureCallback(failure));
+            assertSame(RequestFailureReason.UNKNOWN, failure.get(30, TimeUnit.SECONDS));
+            assertNull(messaging.callbacks.get(ping.id(), endpoint));
+            assertEquals(1, DseCompatRefusals.count(PING_REFUSAL));
+            assertTrue("at most one WARN", warnings.list.size() <= 1);
+        }
+        finally
+        {
+            detach(warnings);
+            messaging.closeOutboundNow(endpoint);
+            inbound.close().get(30, TimeUnit.SECONDS);
+            forget(messaging, endpoint, minClusterVersionBefore);
+        }
+    }
+
+    /** The WARN lines of refused verbs, rate-limited by the connection's no-spam logger. */
+    private static ListAppender<ILoggingEvent> notSendingWarnings()
+    {
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.addFilter(new Filter<>()
+        {
+            @Override
+            public FilterReply decide(ILoggingEvent event)
+            {
+                return event.getLevel() == Level.WARN && event.getFormattedMessage().contains("not sending")
+                       ? FilterReply.NEUTRAL : FilterReply.DENY;
+            }
+        });
+        appender.start();
+        ((Logger) LoggerFactory.getLogger(OutboundConnection.class)).addAppender(appender);
+        return appender;
+    }
+
+    private static void detach(ListAppender<ILoggingEvent> appender)
+    {
+        ((Logger) LoggerFactory.getLogger(OutboundConnection.class)).detachAppender(appender);
     }
 
     /**
@@ -169,6 +230,7 @@ public class Dse6RefusedVerbTest
         ResourceLimits.EndpointAndGlobal reserve = new ResourceLimits.EndpointAndGlobal(new ResourceLimits.Concurrent(template.applicationSendQueueReserveEndpointCapacityInBytes),
                                                                                          template.applicationSendQueueReserveGlobalCapacityInBytes);
         OutboundConnection outbound = new OutboundConnection(type, template, reserve);
+        ListAppender<ILoggingEvent> warnings = notSendingWarnings();
         try
         {
             // the connection is established at 11 when the message is serialized
@@ -185,6 +247,9 @@ public class Dse6RefusedVerbTest
             Util.spinAssertEquals(0, outbound::pendingCount, 10);
             assertEquals(type + " connection at the dialect", VERSION_3014, outbound.messagingVersion());
             assertEquals(type + " refused message dropped once", 1, outbound.errorCount());
+            assertEquals(type + " error bytes: its canonical size", ping.serializedSize(MessagingService.current_version),
+                         outbound.errorBytes());
+            assertTrue(type + " at most one WARN", warnings.list.size() <= 1);
             assertEquals(type + " sent", 1, outbound.sentCount());
             assertEquals(type + " a single connection, no reconnect", 1, outbound.successfulConnections());
             assertTrue(outbound.isConnected());
@@ -193,6 +258,7 @@ public class Dse6RefusedVerbTest
         }
         finally
         {
+            detach(warnings);
             outbound.close(false).get(30, TimeUnit.SECONDS);
             inbound.close().get(30, TimeUnit.SECONDS);
             Verb.ECHO_REQ.unsafeSetHandler(echoHandler);
