@@ -476,7 +476,20 @@ public class ReplicaPlans
     {
         assert liveAndDown.replicationStrategy() == live.replicationStrategy()
                : "ReplicaLayout liveAndDown and live should be derived from the same replication strategy.";
+        return forWrite(keyspace, consistencyLevel, liveAndDown, live, selector, true);
+    }
 
+    /**
+     * A write plan for a view update to every replica of the layout, without an availability check, so a down view
+     * replica is hinted instead of failing the base write.
+     */
+    public static ReplicaPlan.ForWrite forViewWrite(Keyspace keyspace, ReplicaLayout.ForTokenWrite liveAndDown)
+    {
+        return forWrite(keyspace, ConsistencyLevel.ONE, liveAndDown, liveAndDown.filter(IFailureDetector.isReplicaAlive), writeAll, false);
+    }
+
+    private static ReplicaPlan.ForWrite forWrite(Keyspace keyspace, ConsistencyLevel consistencyLevel, ReplicaLayout.ForTokenWrite liveAndDown, ReplicaLayout.ForTokenWrite live, Selector selector, boolean checkAvailability) throws UnavailableException
+    {
         // used by CNDB to filter out write replicas
         IEndpointSnitch endpointSnitch = DatabaseDescriptor.getEndpointSnitch();
         Predicate<InetAddressAndPort> writeEndpointFilter = endpointSnitch.filterByAffinityForWrites(keyspace.getName());
@@ -484,7 +497,8 @@ public class ReplicaPlans
 
         AbstractReplicationStrategy replicationStrategy = liveAndDown.replicationStrategy();
         EndpointsForToken contacts = selector.select(consistencyLevel, liveAndDown, live);
-        assureSufficientLiveReplicasForWrite(replicationStrategy, consistencyLevel, live.all(), liveAndDown.pending());
+        if (checkAvailability)
+            assureSufficientLiveReplicasForWrite(replicationStrategy, consistencyLevel, live.all(), liveAndDown.pending());
         return new ReplicaPlan.ForWrite(keyspace, replicationStrategy, consistencyLevel, liveAndDown.pending(), liveAndDown.all(), live.all(), contacts);
     }
 

@@ -203,6 +203,9 @@ Upgrading
       replicas filter an IN restriction (on a regular column, on a partition key column when the partition key is not
       fully restricted, or on a clustering column that follows an unrestricted one): DSE 5.1 replicas fail it. An IN
       that selects partitions or rows by their key is served. Both are served again from UPGRADING.
+    - A base write no longer fails on its replica when that replica's paired view replica is down: the view update is
+      hinted, where hints are allowed, and kept in the local batchlog, which the write's own send removes only once the
+      paired view replica and every pending view replica have acknowledged it.
     - The offline tools that write sstables (sstableupgrade, sstablescrub, sstablesplit) and clients such as
       CQLSSTableWriter write what a node in their configured storage compatibility mode writes: the
       storage_compatibility_mode of the cassandra.yaml they read or, for a client, the system property
