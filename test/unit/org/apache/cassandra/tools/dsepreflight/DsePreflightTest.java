@@ -268,7 +268,8 @@ public class DsePreflightTest
         Pattern literal = Pattern.compile("\"(?:[^\"\\\\]|\\\\.)*\"");
         List<String> found = new ArrayList<>();
         int literals = 0;
-        try (Stream<Path> sources = Files.list(Path.of("src", "java", "org", "apache", "cassandra", "tools", "dsepreflight")))
+        Path tool = Path.of("tools", "dsepreflight", "src", "org", "apache", "cassandra", "tools", "dsepreflight");
+        try (Stream<Path> sources = Files.list(tool))
         {
             for (Path source : sources.filter(p -> p.toString().endsWith(".java")).sorted().collect(Collectors.toList()))
             {
