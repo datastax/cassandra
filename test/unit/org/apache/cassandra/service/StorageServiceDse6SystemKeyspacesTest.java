@@ -29,6 +29,7 @@ import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.db.marshal.Int32Type;
 import org.apache.cassandra.db.marshal.UTF8Type;
+import org.apache.cassandra.schema.DseSystemKeyspaces;
 import org.apache.cassandra.schema.KeyspaceMetadata;
 import org.apache.cassandra.schema.KeyspaceParams;
 import org.apache.cassandra.schema.Schema;
@@ -52,13 +53,11 @@ public class StorageServiceDse6SystemKeyspacesTest extends CQLTester
     private String keyspace;
 
     private StorageCompatibilityMode modeBefore;
-    private StorageCompatibilityMode storageModeBefore;
 
     @Before
     public void saveMode()
     {
         modeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
-        storageModeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
         keyspace = "dse6_replicated_ks_" + RUNS.incrementAndGet();
     }
 
@@ -68,20 +67,18 @@ public class StorageServiceDse6SystemKeyspacesTest extends CQLTester
         DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.NONE);
         schemaChange("DROP KEYSPACE IF EXISTS " + keyspace);
         DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
-        DatabaseDescriptor.setStorageCompatibilityMode(storageModeBefore);
     }
 
     @Test
     public void createdInDse6ModeThenKeptThenCompletedWithNone() throws Throwable
     {
         DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
-        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         StorageService.setUpSystemKeyspace(keyspaceOf(table("a").build()), 1);
         assertThat(tableNames()).containsExactly("a");
 
         // the definition of a later release: a new table and a new column
         KeyspaceMetadata later = keyspaceOf(table("a").addRegularColumn("extra", UTF8Type.instance).build(), table("b").build());
-        withLogAppender(StorageService.class, appender -> {
+        withLogAppender(DseSystemKeyspaces.class, appender -> {
             StorageService.setUpSystemKeyspace(later, 2);
             List<String> infos = appender.list.stream().map(ILoggingEvent::getFormattedMessage).collect(Collectors.toList());
             assertThat(infos).contains("storage_compatibility_mode DSE_6_8: " + keyspace + " keeps the definition it " +

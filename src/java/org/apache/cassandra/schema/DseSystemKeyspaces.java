@@ -18,6 +18,14 @@ package org.apache.cassandra.schema;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.net.DseCompat;
 
 /**
  * The replicated system keyspaces ({@code system_auth}, {@code system_distributed}, {@code system_traces}) in the DSE 6
@@ -61,8 +69,36 @@ public final class DseSystemKeyspaces
                                           "its own tables in them at the first start with storage_compatibility_mode " +
                                           "UPGRADING (or a later mode)";
 
+    private static final Logger logger = LoggerFactory.getLogger(DseSystemKeyspaces.class);
+    // the keyspaces whose deferred additions were logged
+    private static final Set<String> LOGGED = ConcurrentHashMap.newKeySet();
+
     private DseSystemKeyspaces()
     {
+    }
+
+    /**
+     * In the DSE 6 mode, true for a keyspace already loaded (DSE's definition on an upgraded node): it keeps that
+     * definition, and what this software would add is logged once per keyspace. A keyspace not loaded is created.
+     */
+    public static boolean keepsLoadedDefinition(KeyspaceMetadata keyspace)
+    {
+        if (!DseCompat.enabled())
+            return false;
+        KeyspaceMetadata loaded = Schema.instance.getKeyspaceMetadata(keyspace.name);
+        if (loaded == null)
+            return false;
+        if (LOGGED.add(keyspace.name))
+        {
+            List<String> deferred = deferredAdditions(keyspace, loaded);
+            logger.info("storage_compatibility_mode {}: {} keeps the definition it was loaded with (DSE's on " +
+                        "an upgraded node); this software's additions to it are made at the first start with " +
+                        "storage_compatibility_mode UPGRADING (or a later mode){}",
+                        DatabaseDescriptor.getStorageCompatibilityMode(), keyspace.name,
+                        deferred.isEmpty() ? " (no table or column is missing, table options aside)"
+                                           : ", among them: " + deferred);
+        }
+        return true;
     }
 
     /**

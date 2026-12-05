@@ -292,9 +292,6 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
 {
     private static final Logger logger = LoggerFactory.getLogger(StorageService.class);
 
-    /** The replicated system keyspaces whose deferred additions were logged in the DSE 6 compatibility mode. */
-    private static final Set<String> DSE6_DEFERRED_ADDITIONS_LOGGED = ConcurrentHashMap.newKeySet();
-
     public static final int INDEFINITE = -1;
     public static final int RING_DELAY_MILLIS = getRingDelay(); // delay after which we assume ring has stablized
     public static final int SCHEMA_DELAY_MILLIS = getSchemaDelay();
@@ -1528,40 +1525,12 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
         setUpSystemKeyspace(AuthKeyspace.metadata(), AuthKeyspace.GENERATION);
     }
 
-    /**
-     * Brings a replicated system keyspace to this software's definition, at the fixed timestamp of its generation.
-     * <p>
-     * In the DSE 6 compatibility mode a keyspace that exists keeps the definition it was loaded with, DSE's on an
-     * upgraded node: this software's additions would reach the DSE nodes, which pull and merge the schema of a peer
-     * whose schema version differs from theirs (see {@link DseSystemKeyspaces}). They are made at the first start with
-     * {@code NONE}, where this method runs as it always did. A keyspace that does not exist at all (a node that never ran
-     * DSE) is created as without the mode: there is no DSE definition to keep, and this node never sends its schema to a
-     * DSE peer, though the upgraded peers that pull it then hold this software's definition too. What is deferred is
-     * logged once per keyspace (the auth keyspace step runs again when a node started with {@code join_ring: false}
-     * joins).
-     */
+    /** Brings a replicated system keyspace to this software's definition, unless the DSE 6 mode keeps the loaded one. */
     @VisibleForTesting
     static void setUpSystemKeyspace(KeyspaceMetadata keyspace, long generation)
     {
-        if (DseCompat.enabled())
-        {
-            KeyspaceMetadata loaded = Schema.instance.getKeyspaceMetadata(keyspace.name);
-            if (loaded != null)
-            {
-                if (DSE6_DEFERRED_ADDITIONS_LOGGED.add(keyspace.name))
-                {
-                    List<String> deferred = DseSystemKeyspaces.deferredAdditions(keyspace, loaded);
-                    logger.info("storage_compatibility_mode {}: {} keeps the definition it was loaded with (DSE's on " +
-                                "an upgraded node); this software's additions to it are made at the first start with " +
-                                "storage_compatibility_mode UPGRADING (or a later mode){}",
-                                DatabaseDescriptor.getStorageCompatibilityMode(), keyspace.name,
-                                deferred.isEmpty() ? " (no table or column is missing, table options aside)"
-                                                   : ", among them: " + deferred);
-                }
-                return;
-            }
-        }
-        Schema.instance.transform(SchemaTransformations.updateSystemKeyspace(keyspace, generation));
+        if (!DseSystemKeyspaces.keepsLoadedDefinition(keyspace))
+            Schema.instance.transform(SchemaTransformations.updateSystemKeyspace(keyspace, generation));
     }
 
     public boolean isJoined()
