@@ -43,8 +43,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * Index classes in a schema that came from DataStax Enterprise: the 6.8 name of the storage-attached index
- * resolves to ours, and an index type this software does not have is refused in every mode, DSE's with a text of
- * its own.
+ * resolves to ours, and an index type this software does not have is refused in every mode, DSE's included.
  */
 public class Dse6IndexClassesTest extends CQLTester
 {
@@ -130,21 +129,16 @@ public class Dse6IndexClassesTest extends CQLTester
                                                                  Map.of(IndexTarget.CUSTOM_INDEX_OPTION_NAME, FOREIGN_INDEX,
                                                                         IndexTarget.TARGET_OPTION_NAME, "c"));
 
-        // a DSE index class is refused with a text of its own, any other missing class with the usual error
+        // a DSE index class is refused like any other missing class
         for (StorageCompatibilityMode mode : new StorageCompatibilityMode[]{ modeBefore, StorageCompatibilityMode.DSE_6_8 })
         {
             DatabaseDescriptor.setStorageCompatibilityMode(mode);
-            assertThatThrownBy(() -> cfs.indexManager.addIndex(solrLike, true))
-            .as(mode.toString())
-            .cause()
-            .hasMessage("Cannot load the DSE-only index " +
-                        KEYSPACE + '.' + currentTable() + ".dse_solr_index (com.datastax.bdp.search.solr.Cql3SolrSecondaryIndex). " +
-                        "DSE Search and the other DSE features outside DSE core are not supported by this software, and a cluster " +
-                        "using them cannot be upgraded: the index must be dropped on DSE before the upgrade");
-            assertThatThrownBy(() -> cfs.indexManager.addIndex(foreign, true))
-            .as(mode.toString())
-            .hasMessageContaining("Unable to find Index class")
-            .hasMessageNotContaining("DSE-only");
+            for (IndexMetadata index : new IndexMetadata[]{ solrLike, foreign })
+            {
+                assertThatThrownBy(() -> cfs.indexManager.addIndex(index, true))
+                .as(mode + " " + index.name)
+                .hasMessageContaining("Unable to find Index class");
+            }
             assertThat(cfs.indexManager.listIndexes()).isEmpty();
         }
     }
