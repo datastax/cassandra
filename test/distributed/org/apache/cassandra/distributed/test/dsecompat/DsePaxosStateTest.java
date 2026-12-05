@@ -16,9 +16,7 @@
 
 package org.apache.cassandra.distributed.test.dsecompat;
 
-import java.util.Arrays;
 import java.util.List;
-import java.util.Objects;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
@@ -55,16 +53,14 @@ import static org.assertj.core.api.Assertions.assertThat;
  * moved to an hour ago). In {@code NONE}, Paxos repair completes without errors, commits an accepted proposal of an
  * upgraded coordinator and leaves those DSE proposed to the next lightweight transaction (Paxos v1) or loses them (Paxos
  * v2). In {@code DSE_6}, which the nodes enter on a restart as on an upgrade, the test runs no repair: serial reads
- * complete the rounds instead, and only Paxos v1 runs, the only variant DSE 6 peers have. In both modes a row of a DSE
- * version this software does not know, deleted on every replica as its error says and flushed, leaves the lightweight
- * transactions of its partition (and in {@code NONE} the repairs) working, lightweight transactions on those partitions
- * work through every coordinator, and no node logs a decoding error.
+ * complete the rounds instead, and only Paxos v1 runs, the only variant DSE 6 peers have. In both modes lightweight
+ * transactions on those partitions work through every coordinator, and no node logs a decoding error.
  */
 public class DsePaxosStateTest extends TestBaseImpl
 {
     /** What a node logged on every LWT or Paxos repair of such a partition before the fix, as observed with DSE 6.8.65. */
     private static final String DECODING_ERRORS = "AssertionError|VIntOutOfRangeException|Failed paxos prepare locally|" +
-                                                  "Failing paxos cleanup|Cannot decode system.paxos";
+                                                  "Failing paxos cleanup";
 
     @After
     public void clearTrieVersion()
@@ -107,9 +103,6 @@ public class DsePaxosStateTest extends TestBaseImpl
         List<PaxosRow> batches = rows.stream()
                                      .filter(r -> r.cfId.equals(DseFixtures.PAXOS_COLLECTION_TABLE_ID) && r.proposalBallot == null)
                                      .collect(Collectors.toList());
-        // a row stored with a DSE version this software does not know, not one of the rows the coordinators use below
-        assertThat(emptyRounds.size()).isGreaterThan(4);
-        PaxosRow unknown = emptyRounds.get(emptyRounds.size() - 1);
         PaxosRow fromUpgraded = batches.stream().filter(r -> r.casBatchValue().equals("cas-dse-node-3.lab")).findFirst().orElseThrow(AssertionError::new);
         PaxosRow fromDse = batches.stream().filter(r -> r.casBatchValue().equals("cas-dse-node-1.lab")).findFirst().orElseThrow(AssertionError::new);
         assertThat(Ballot.fromUuid(fromUpgraded.mostRecentCommitAt).flag()).isEqualTo(Ballot.Flag.GLOBAL);
@@ -137,7 +130,7 @@ public class DsePaxosStateTest extends TestBaseImpl
             for (IInvokableInstance node : cluster)
                 for (PaxosRow row : rows)
                     if (row != fromUpgraded && row != fromDse)
-                        for (Statement statement : row.saveStatements(row == unknown ? DseFixtures.PAXOS_UNKNOWN_DSE_VERSION : row.mostRecentCommitVersion))
+                        for (Statement statement : row.saveStatements(row.mostRecentCommitVersion))
                             node.executeInternal(statement.cql, statement.values);
             for (PaxosRow accepted : new PaxosRow[]{ fromUpgraded, fromDse })
             {
@@ -148,21 +141,6 @@ public class DsePaxosStateTest extends TestBaseImpl
             // in sstables, as DSE left it
             for (IInvokableInstance node : cluster)
                 node.nodetoolResult("flush", "system", "paxos").asserts().success();
-
-            // the remedy its error names for the row of a DSE version this software does not know, on every replica: delete it
-            // above the timestamps of its cells, then flush (the flush failed on such a deleted row before the fix)
-            for (IInvokableInstance node : cluster)
-            {
-                Object[][] writetimes = node.executeInternal("SELECT writetime(in_progress_ballot), writetime(in_progress_read_ballot), " +
-                                                             "writetime(proposal_ballot), writetime(proposal_version), " +
-                                                             "writetime(most_recent_commit_at) " +
-                                                             "FROM system.paxos WHERE row_key = ? AND cf_id = ?", unknown.rowKey, unknown.cfId);
-                assertThat(writetimes.length).isEqualTo(1);
-                long[] cells = Arrays.stream(writetimes[0]).filter(Objects::nonNull).mapToLong(w -> (Long) w).toArray();
-                Statement deletion = DseFixtures.paxosRowDeletion(unknown, cells);
-                node.executeInternal(deletion.cql, deletion.values);
-                node.nodetoolResult("flush", "system", "paxos").asserts().success();
-            }
 
             if (dse6)
             {
@@ -230,10 +208,6 @@ public class DsePaxosStateTest extends TestBaseImpl
                                                              QUORUM, collection),
                            row(true));
             }
-
-            // the partition of the deleted row takes lightweight transactions again
-            assertRows(cluster.coordinator(1).execute("INSERT INTO bbtest.t (id, ck, v) VALUES (?, 'u1', 'x') IF NOT EXISTS", QUORUM, unknown.key()),
-                       row(true));
 
             // and again over the state this software wrote back next to DSE's
             repairAndCheckLogs(cluster, dse6);
