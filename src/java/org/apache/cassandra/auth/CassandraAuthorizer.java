@@ -110,8 +110,7 @@ public class CassandraAuthorizer implements IAuthorizer
     private static final Set<String> unknownResourcePrefixesLogged = ConcurrentHashMap.newKeySet();
     private static final Set<String> unparseableResourcesLogged = ConcurrentHashMap.newKeySet();
 
-    // DSE 6 writes UPDATE + TRUNCATE on a data resource for GRANT ALL and a creator's permissions: read together as
-    // MODIFY; one alone is dropped, since MODIFY would also grant the other
+    // DSE 6's GRANT ALL writes UPDATE + TRUNCATE on a data resource: read together as MODIFY, one alone dropped
     private static final String DSE_UPDATE = "UPDATE";
     private static final String DSE_TRUNCATE = "TRUNCATE";
     private static final List<String> DSE_MODIFY = ImmutableList.of(DSE_UPDATE, DSE_TRUNCATE);
@@ -124,8 +123,7 @@ public class CassandraAuthorizer implements IAuthorizer
     private static final AtomicBoolean dseModifyPairLogged = new AtomicBoolean();
     // (role, resource) of the DSE names granted alone that were logged
     private static final Set<Pair<String, String>> loneDseWriteGrantsLogged = ConcurrentHashMap.newKeySet();
-    // a column of role_permissions that only DSE defines (AUTHORIZE FOR delegations), which the update of system_auth
-    // to this software's definition keeps (SchemaTransformations#updateSystemKeyspace leaves the columns it lacks)
+    // DSE-only column of role_permissions (AUTHORIZE FOR), kept by the update of system_auth
     private static final ColumnIdentifier DSE_GRANTABLES = ColumnIdentifier.getInterned("grantables", true);
     private static final PageSize RESOURCE_INDEX_FILL_PAGE_SIZE = PageSize.inRows(1000);
     private static final NoSpamLogger noSpamLogger = NoSpamLogger.getLogger(logger, 1L, TimeUnit.MINUTES);
@@ -162,7 +160,7 @@ public class CassandraAuthorizer implements IAuthorizer
                !SystemKeyspace.isIndexBuilt(SchemaConstants.AUTH_KEYSPACE_NAME, AuthKeyspace.RESOURCE_ROLE_INDEX);
     }
 
-    /** Whether {@link #setup()} schedules {@link #fillResourceIndex()}: not in the DSE 6 mode (DSE lacks the table). */
+    /** Whether {@link #setup()} fills the reverse index: not in the DSE 6 mode, where DSE may lack the table. */
     @VisibleForTesting
     static boolean fillsResourceIndex()
     {
@@ -293,7 +291,7 @@ public class CassandraAuthorizer implements IAuthorizer
                                                            : Collections.emptySet();
         if (!unknownToDse.isEmpty() && !permissions.equals(resource.applicablePermissions()))
         {
-            String what = "GRANT " + joined(unknownToDse) + " on a table or keyspace";
+            String what = "GRANT " + joined(unknownToDse) + " on data resources";
             throw new InvalidRequestException(DseCompatRefusals.refuse(what, UPGRADE_IN_PROGRESS));
         }
 
@@ -316,7 +314,7 @@ public class CassandraAuthorizer implements IAuthorizer
         if (!notGranted.isEmpty())
         {
             String message = String.format("%s not granted to role '%s' on %s: storage_compatibility_mode %s writes " +
-                                           "only the permissions DSE 6 has; grant them once the mode is UPGRADING",
+                                           "only the permissions DSE 6 has",
                                            joined(notGranted), grantee.getRoleName(), resource.getName(),
                                            DatabaseDescriptor.getStorageCompatibilityMode());
             logger.info(message);
@@ -836,7 +834,7 @@ public class CassandraAuthorizer implements IAuthorizer
     }
 
     // the known permissions of a row, in every mode: unknown (DSE) names are skipped, UPDATE + TRUNCATE read as MODIFY;
-    // logDseWriteGrants is false for the reads of GRANT and REVOKE
+    // DSE's RESTRICT (column restricted) is not read, so the role's other grants apply in full
     private static Set<Permission> permissions(String role, String resource, Set<String> permissionNames,
                                                boolean logDseWriteGrants)
     {

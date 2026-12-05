@@ -43,6 +43,7 @@ import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.exceptions.UnavailableException;
 import org.apache.cassandra.metrics.ClientRequestsMetricsProvider;
 import org.apache.cassandra.metrics.LatencyMetrics;
+import org.apache.cassandra.net.DseCompatRefusals;
 import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.SchemaConstants;
 import org.apache.cassandra.schema.SchemaTestUtil;
@@ -73,6 +74,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  */
 public class CassandraAuthorizerDse6Test extends CQLTester
 {
+    private static final String REFUSED_UNMASK = "GRANT UNMASK on data resources";
+
     private static WithProperties properties;
 
     private StorageCompatibilityMode modeBefore;
@@ -111,7 +114,7 @@ public class CassandraAuthorizerDse6Test extends CQLTester
     }
 
     @Test
-    public void indexMaintainedWithNone() throws Throwable
+    public void indexMaintainedWithoutTheMode() throws Throwable
     {
         checkIndexMaintained(modeBefore, "none_indexed");
     }
@@ -304,7 +307,9 @@ public class CassandraAuthorizerDse6Test extends CQLTester
             executeNet(format("REVOKE ALL ON %s.%s FROM %s", KEYSPACE, table, role));
             assertThat(permissions(role, resource)).isEmpty();
             // and naming them is accepted
+            long refusedBefore = DseCompatRefusals.count(REFUSED_UNMASK);
             assertThat(executeNet(format("GRANT UNMASK, SELECT_MASKED ON %s.%s TO %s", KEYSPACE, table, role)).getExecutionInfo().getWarnings()).isEmpty();
+            assertThat(DseCompatRefusals.count(REFUSED_UNMASK)).isEqualTo(refusedBefore);
             assertThat(permissions(role, resource)).containsExactlyInAnyOrder("UNMASK", "SELECT_MASKED");
             executeNet(format("REVOKE ALL ON %s.%s FROM %s", KEYSPACE, table, role));
 
@@ -321,16 +326,22 @@ public class CassandraAuthorizerDse6Test extends CQLTester
             .containsExactly(notGranted);
             assertThat(permissions(role, resource)).containsExactlyInAnyOrder("ALTER", "DROP", "SELECT", "MODIFY", "AUTHORIZE");
 
-            // naming them is refused, and nothing is written
-            assertThatThrownBy(() -> executeNet(format("GRANT UNMASK ON %s.%s TO %s", KEYSPACE, table, role)))
-            .isInstanceOf(InvalidQueryException.class)
-            .hasMessage("storage_compatibility_mode DSE_6_8 refuses GRANT UNMASK on a table or keyspace: it is not " +
-                        "available while the upgrade from DSE is in progress");
+            // naming them is refused and counted, on a table, a keyspace or all keyspaces, and nothing is written
+            for (String on : new String[]{ format("%s.%s", KEYSPACE, table), "KEYSPACE " + KEYSPACE, "ALL KEYSPACES" })
+            {
+                assertThatThrownBy(() -> executeNet(format("GRANT UNMASK ON %s TO %s", on, role)))
+                .isInstanceOf(InvalidQueryException.class)
+                .hasMessage("storage_compatibility_mode DSE_6_8 refuses " + REFUSED_UNMASK + ": it is not available " +
+                            "while the upgrade from DSE is in progress");
+            }
+            assertThat(DseCompatRefusals.count(REFUSED_UNMASK)).isEqualTo(refusedBefore + 3);
+            assertThat(permissions(role, "data/" + KEYSPACE)).isEmpty();
+            assertThat(permissions(role, "data")).isEmpty();
             executeNet(format("REVOKE ALL ON %s.%s FROM %s", KEYSPACE, table, role));
             assertThatThrownBy(() -> executeNet(format("GRANT SELECT, SELECT_MASKED, UNMASK ON %s.%s TO %s", KEYSPACE, table, role)))
             .isInstanceOf(InvalidQueryException.class)
-            .hasMessageStartingWith("storage_compatibility_mode DSE_6_8 refuses GRANT UNMASK and SELECT_MASKED on a " +
-                                    "table or keyspace:");
+            .hasMessageStartingWith("storage_compatibility_mode DSE_6_8 refuses GRANT UNMASK and SELECT_MASKED on " +
+                                    "data resources:");
             assertThat(permissions(role, resource)).isEmpty();
 
             // a role that holds them already, granted before the mode, is told so as without the mode; REVOKE ALL removes them
@@ -387,8 +398,7 @@ public class CassandraAuthorizerDse6Test extends CQLTester
     private static String notGranted(String role, String resource)
     {
         return "UNMASK and SELECT_MASKED not granted to role '" + role + "' on " + resource + ": " +
-               "storage_compatibility_mode DSE_6_8 writes only the permissions DSE 6 has; grant them once the mode is " +
-               "UPGRADING";
+               "storage_compatibility_mode DSE_6_8 writes only the permissions DSE 6 has";
     }
 
     /** GRANT, REVOKE, the hook of a dropped resource and DROP ROLE keep the index up to date in the given mode. */

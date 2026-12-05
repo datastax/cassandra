@@ -137,7 +137,8 @@ public class Dse6IndexClassesTest extends CQLTester
             {
                 assertThatThrownBy(() -> cfs.indexManager.addIndex(index, true))
                 .as(mode + " " + index.name)
-                .hasMessageContaining("Unable to find Index class");
+                .hasMessageContaining("Unable to find Index class")
+                .hasMessageContaining(index.options.get(IndexTarget.CUSTOM_INDEX_OPTION_NAME));
             }
             assertThat(cfs.indexManager.listIndexes()).isEmpty();
         }
@@ -151,7 +152,7 @@ public class Dse6IndexClassesTest extends CQLTester
                                 "' is true so creating noop index foreign_index";
         String message = ignorePropertyMessage("foreign_index", "c");
         for (StorageCompatibilityMode mode : new StorageCompatibilityMode[]{ modeBefore,
-                                                                                 StorageCompatibilityMode.DSE_6_8 })
+                                                                               StorageCompatibilityMode.DSE_6_8 })
         {
             createTable("CREATE TABLE %s (a int, b int, c int, PRIMARY KEY (a, b))");
             ColumnFamilyStore cfs = getCurrentColumnFamilyStore();

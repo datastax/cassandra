@@ -227,7 +227,9 @@ public class CassandraAuthorizerDseRowsTest extends CQLTester
     @Test
     public void dseModifyPairReadsAsModifyInEveryMode() throws Throwable
     {
-        for (StorageCompatibilityMode mode : new StorageCompatibilityMode[]{ DatabaseDescriptor.getStorageCompatibilityMode(), StorageCompatibilityMode.DSE_6_8 })
+        StorageCompatibilityMode[] modes = { DatabaseDescriptor.getStorageCompatibilityMode(),
+                                             StorageCompatibilityMode.DSE_6_8 };
+        for (StorageCompatibilityMode mode : modes)
         {
             String role = "dse_writer_" + mode.name().toLowerCase();
             useSuperUser();
@@ -610,7 +612,7 @@ public class CassandraAuthorizerDseRowsTest extends CQLTester
         .containsExactly(format("DELETE FROM system_auth.resource_role_permissons_index WHERE resource = '%s' and role = '%s'", resource, role));
     }
 
-    /** Rows without DSE's names are written and read as upstream does without the mode, and nothing about DSE is logged. */
+    /** Rows without DSE's names are written and read as upstream does without the mode, with no INFO or WARN logged. */
     @Test
     public void plainRowsAreUnchangedWithoutTheMode() throws Throwable
     {
@@ -630,7 +632,7 @@ public class CassandraAuthorizerDseRowsTest extends CQLTester
             assertThat(revoked.getExecutionInfo().getWarnings()).isEmpty();
             assertThat(storedNames(role, table)).containsExactly("SELECT");
             assertOnlyPermissionOnTable(executeNet(format("LIST ALL PERMISSIONS OF %s", role)), role, table, "SELECT");
-            assertThat(appender.list).noneMatch(e -> e.getFormattedMessage().contains("DataStax Enterprise"));
+            assertThat(appender.list).noneMatch(e -> e.getLevel().isGreaterOrEqual(Level.INFO));
         });
     }
 
