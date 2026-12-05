@@ -36,7 +36,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
@@ -120,7 +119,7 @@ final class NodeInspector
     @Nullable
     private NodesEntry local;
     private List<NodesEntry> peers = List.of();
-    /** whether nodes/peers could be read and trusted, a missing file read as no peer ({@link #peersFileProblem}) */
+    /** whether nodes/peers could be read, a missing file read as no peer */
     private boolean peersRead;
     /**
      * whether nodes/peers is missing and read as no peer, as on a node that never had a peer, with nodes/local read and
@@ -234,125 +233,6 @@ final class NodeInspector
     }
 
     /**
-     * Whether {@code nodes/peers} exists, with its file key (the inode where the file system has one), size and
-     * modification time, as seen at one moment; {@code error} when its attributes could not be read.
-     */
-    @VisibleForTesting
-    static final class PeersFileState
-    {
-        final boolean exists;
-        @Nullable
-        final Object fileKey;
-        final long size;
-        final long lastModifiedMillis;
-        @Nullable
-        final String error;
-
-        @VisibleForTesting
-        PeersFileState(boolean exists, @Nullable Object fileKey, long size, long lastModifiedMillis, @Nullable String error)
-        {
-            this.exists = exists;
-            this.fileKey = fileKey;
-            this.size = size;
-            this.lastModifiedMillis = lastModifiedMillis;
-            this.error = error;
-        }
-
-        static PeersFileState of(Path file)
-        {
-            try
-            {
-                BasicFileAttributes attributes = Files.readAttributes(file, BasicFileAttributes.class);
-                return new PeersFileState(true, attributes.fileKey(), attributes.size(), attributes.lastModifiedTime().toMillis(), null);
-            }
-            catch (NoSuchFileException e)
-            {
-                return new PeersFileState(false, null, 0, 0, null);
-            }
-            catch (IOException e)
-            {
-                return new PeersFileState(true, null, 0, 0, e.toString());
-            }
-        }
-
-        /**
-         * Whether the two looks saw the same file: DSE rewrites nodes/peers by renaming a new file over it, which changes
-         * the file key (the inode) where the file system has one, and the size or the modification time otherwise, so
-         * no checksum of the content is needed.
-         */
-        boolean sameAs(PeersFileState other)
-        {
-            return exists == other.exists && Objects.equals(fileKey, other.fileKey) && size == other.size &&
-                   lastModifiedMillis == other.lastModifiedMillis;
-        }
-    }
-
-    /**
-     * What keeps the peers read from {@code nodes/peers} from being trusted, as a blocking {@code UNREADABLE_INPUT}
-     * (the releases and workloads of the peers, and the mixed phase, cannot be checked without them); null when they
-     * can be: the file read, or missing, as on a single DSE 6.9.26 node that never had a peer. Not trusted: its
-     * attributes cannot be read (any {@code IOException} but {@code NoSuchFileException}); the file changed between
-     * {@code before} and {@code after} the read (a running DSE rewrote it); a {@code nodes/peers.old} left, which DSE,
-     * and the import of HCD 2.0 at its start, put back in place of {@code nodes/peers} (DSE is rewriting it, or was
-     * interrupted while it did); the file missing with a {@code nodes/peers.txn} left (DSE is writing it for the first
-     * time, or was interrupted while it did, which DSE does not recover: it writes the file anew once it knows its
-     * peers).
-     */
-    @Nullable
-    @VisibleForTesting
-    static Finding peersFileProblem(PeersFileState before, PeersFileState after, boolean oldExists, boolean txnExists)
-    {
-        String cannotCheck = "; the releases and workloads of the peers cannot be checked";
-        String error = before.error != null ? before.error : after.error;
-        if (error != null)
-            return blocking("UNREADABLE_INPUT",
-                            cannotRead("nodes/peers") + "its attributes cannot be read (" + error + "), so the peers of this node are not known" +
-                            cannotCheck);
-        if (!before.sameAs(after))
-            return peersChanged();
-        if (oldExists)
-            return peersOldLeft();
-        if (!after.exists && txnExists)
-            return blocking("UNREADABLE_INPUT",
-                            cannotRead("nodes/peers") + "it is missing and a nodes/peers.txn is left (DSE is writing the file for the first " +
-                            "time, or was interrupted while it did), so the peers of this node are not known" + cannotCheck);
-        return null;
-    }
-
-    /** The blocking {@code UNREADABLE_INPUT} of a {@code nodes/peers.old} left beside or in place of {@code nodes/peers}. */
-    private static Finding peersOldLeft()
-    {
-        return blocking("UNREADABLE_INPUT",
-                        cannotRead("nodes/peers") + "a nodes/peers.old is left, which DSE puts back in place of nodes/peers at its next start (DSE " +
-                        "is rewriting the file, or was interrupted while it did), so the peers of this node are not known; the releases and " +
-                        "workloads of the peers cannot be checked");
-    }
-
-    /** The blocking {@code UNREADABLE_INPUT} of a {@code nodes/peers} that changed while it was read: DSE rewrote it. */
-    private static Finding peersChanged()
-    {
-        return blocking("UNREADABLE_INPUT",
-                        cannotRead("nodes/peers") + "it changed while it was read (DSE wrote or rewrote it), so the peers of this node are not known; the " +
-                        "releases and workloads of the peers cannot be checked");
-    }
-
-    /**
-     * The blocking {@code UNREADABLE_INPUT} of a read of {@code nodes/peers} that failed with {@code error}, as the file is
-     * seen {@code before} and {@code after} it: gone, or another file than the one seen before, DSE moved or rewrote it
-     * while it was read ({@link #peersChanged}); a {@code nodes/peers.old} left, DSE was rewriting it, or was
-     * interrupted while it did; otherwise the file cannot be read or is damaged.
-     */
-    @VisibleForTesting
-    static Finding peersReadFailure(String error, PeersFileState before, PeersFileState after, boolean oldExists)
-    {
-        if (!after.exists || !before.sameAs(after))
-            return peersChanged();
-        if (oldExists)
-            return peersOldLeft();
-        return blocking("UNREADABLE_INPUT", cannotRead("nodes/peers") + error + "; the releases and workloads of the peers cannot be checked");
-    }
-
-    /**
      * The start of the message of an {@code UNREADABLE_INPUT} finding for the input {@code what} ({@link NodeLayout}'s
      * names, such as {@link NodeLayout#CASSANDRA_YAML}).
      */
@@ -393,46 +273,21 @@ final class NodeInspector
         {
             findings.add(blocking("UNREADABLE_INPUT", cannotRead("nodes/local") + e.getMessage()));
         }
-        // a node without a peer has an empty nodes/peers map, or no file at all: seen on a single DSE 6.9.26 node that
-        // never had a peer; a missing file reads as no peer, as NodesEntry reads it, unless DSE is writing it or was
-        // interrupted while it did; the file is looked at before and after the read, as a running DSE can rewrite it in
-        // between
-        Path peersFile = nodes.resolve("peers");
-        PeersFileState before = PeersFileState.of(peersFile);
-        List<NodesEntry> read = null;
-        Finding problem = null;
         try
         {
-            read = NodesEntry.readPeers(nodes);
-            // peers.old and peers.txn are looked for before the second look at the file, so that DSE renaming peers.txn
-            // or peers.old to peers in between changes what the second look sees
-            boolean oldExists = Files.exists(nodes.resolve("peers.old"));
-            boolean txnExists = Files.exists(nodes.resolve("peers.txn"));
-            problem = peersFileProblem(before, PeersFileState.of(peersFile), oldExists, txnExists);
-        }
-        catch (RuntimeException e)
-        {
-            // as above, peers.old looked for before the second look at the file
-            boolean oldExists = Files.exists(nodes.resolve("peers.old"));
-            findings.add(peersReadFailure(e.getMessage(), before, PeersFileState.of(peersFile), oldExists));
-        }
-        // peers not trusted are not used: no check of their releases and workloads, no mixed phase, no count
-        if (read != null && problem == null)
-        {
-            peers = read;
+            peers = NodesEntry.readPeers(nodes);
             peersRead = true;
-            // with nodes/local missing or unreadable (NOT_A_DSE_NODE or UNREADABLE_INPUT blocks), or recording no
-            // data center, this node is not counted: nothing to say of it then
-            peersFileMissing = !before.exists && local != null && local.dataCenter != null;
+            // a single DSE 6.9.26 node that never had a peer writes no nodes/peers; uncounted without a local data center
+            peersFileMissing = !Files.exists(nodes.resolve("peers")) && local != null && local.dataCenter != null;
             if (peersFileMissing)
                 findings.add(info("NO_PEERS_FILE",
                                   "no nodes/peers in " + nodes + ": taken for a node that never had a peer (a single DSE 6.9.26 node writes " +
                                   "none), so the replication checks count this node alone and no other node's release, workloads or upgrade " +
                                   "state is checked; if nodetool status lists other nodes, the file is lost"));
         }
-        else if (problem != null)
+        catch (RuntimeException e)
         {
-            findings.add(problem);
+            findings.add(blocking("UNREADABLE_INPUT", cannotRead("nodes/peers") + e.getMessage()));
         }
 
         String installed = null;
@@ -1397,8 +1252,7 @@ final class NodeInspector
         {
             List<String> items = new ArrayList<>();
             notInRing.forEach((hostId, files) -> items.add(hostId + ": " + files + " file(s)"));
-            // with nodes/local or nodes/peers not read or not trusted, a host id may well be of a peer or of this node: said,
-            // not warned about
+            // without nodes/local and nodes/peers a host id may be of a peer or of this node: an info, not a warning
             if (local != null && peersRead)
                 findings.add(warning("PENDING_HINTS",
                                      "DSE hints files for host ids neither in nodes/local nor in nodes/peers: " + list(items) +
@@ -1406,9 +1260,7 @@ final class NodeInspector
                                                          "NO_PEERS_FILE" : "")));
             else
                 findings.add(info("PENDING_HINTS",
-                                  "DSE hints files for host ids not checked against nodes/local and nodes/peers, which could not both be read " +
-                                  "and trusted: " + list(items) + "; some may be pending for live DSE peers: this tool checks them once it reads " +
-                                  "both"));
+                                  "DSE hints files for host ids not checked, nodes/local or nodes/peers not read: " + list(items)));
         }
         if (!compressed.isEmpty())
             findings.add(blocking("HINTS_COMPRESSION", "DSE hints files compressed or encrypted: " + list(compressed)));

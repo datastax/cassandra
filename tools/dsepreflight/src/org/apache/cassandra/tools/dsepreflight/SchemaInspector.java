@@ -121,13 +121,7 @@ final class SchemaInspector
     private final Map<String, Integer> nodesByDataCenter;
     /** the nodes whose data center nodes/local and nodes/peers do not give, not counted in {@link #nodesByDataCenter} */
     private final int nodesWithoutDataCenter;
-    /**
-     * whether nodes/local and nodes/peers could both be read and trusted (a missing nodes/peers read as no peer; nodes/peers
-     * not trusted as {@code NodeInspector.peersFileProblem} says: its attributes unreadable, the file changed while it was
-     * read, a nodes/peers.old left, or a nodes/peers.txn left with the file missing; nor when its read failed,
-     * {@code NodeInspector.peersReadFailure}, or when it is missing while nodetool status lists other nodes), so that
-     * every node is either counted or without a data center
-     */
+    /** whether nodes/local and nodes/peers could both be read, so that every node is counted or without a data center */
     private final boolean nodesFilesRead;
     private final List<Finding> findings;
 

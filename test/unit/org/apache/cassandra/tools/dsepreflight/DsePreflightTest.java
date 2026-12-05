@@ -96,15 +96,6 @@ public class DsePreflightTest
     private static final List<String> RESOURCE_KEY = List.of("resource");
     private static final String SIMPLE_STRATEGY = "org.apache.cassandra.locator.SimpleStrategy";
     private static final String NETWORK_TOPOLOGY_STRATEGY = "org.apache.cassandra.locator.NetworkTopologyStrategy";
-    /** The UNREADABLE_INPUT of a nodes/peers.old left in the nodes directory. */
-    private static final String PEERS_OLD_LEFT = "cannot read nodes/peers: a nodes/peers.old is left, which DSE puts back in place of nodes/peers " +
-                                                 "at its next start (DSE is rewriting the file, or was interrupted while it did), so the peers of " +
-                                                 "this node are not known; the releases and workloads of the peers cannot be checked";
-    /** The start of the PENDING_HINTS info when nodes/local or nodes/peers could not be read or trusted. */
-    private static final String HINTS_NOT_CHECKED = "DSE hints files for host ids not checked against nodes/local and nodes/peers, which could " +
-                                                    "not both be read and trusted: ";
-    /** The end of the PENDING_HINTS info when nodes/local or nodes/peers could not be read or trusted. */
-    private static final String HINTS_NOT_CHECKED_END = "; some may be pending for live DSE peers: this tool checks them once it reads both";
     /** The message of TDE_TABLE for system_info_encryption enabled in dse.yaml. */
     private static final String SYSTEM_INFO_ENCRYPTION_MESSAGE = "system_info_encryption.enabled is true in dse.yaml";
     /**
@@ -1508,141 +1499,9 @@ public class DsePreflightTest
         writeAuthReplication(node, Map.of("class", SIMPLE_STRATEGY, "replication_factor", "0"));
         Run neither = assertBlocked(run(node), "NOT_A_DSE_NODE");
         assertThat(neither.findings("NO_PEERS_FILE")).isEmpty();
+        assertThat(neither.findings("PENDING_HINTS")).singleElement().extracting(f -> f.severity).isEqualTo(Finding.Severity.INFO);
+        assertThat(neither.messages("PENDING_HINTS")).startsWith("DSE hints files for host ids not checked, nodes/local or nodes/peers not read: ");
         assertThat(neither.codes(Finding.Severity.BLOCKING)).contains("SYSTEM_AUTH_REPLICATION");
-    }
-
-    @Test
-    public void nodesPeersBeingRewrittenByDseBlocks() throws IOException
-    {
-        // DSE rewriting nodes/peers, or interrupted while it did: peers.old holds the peers, which the tool does not take for none
-        DseNodeFixture node = node();
-        Path nodes = node.metadata.resolve("nodes");
-        Files.move(nodes.resolve("peers"), nodes.resolve("peers.old"));
-        writeAuthReplication(node, networkTopologyStrategy("dc1", "3"));
-        Run run = assertBlocked(run(node), "UNREADABLE_INPUT");
-        assertThat(run.messages("UNREADABLE_INPUT")).isEqualTo(PEERS_OLD_LEFT);
-        // not a single node: the nodes counted are a lower bound, so 3 replicas in dc1 are no problem
-        assertThat(run.codes(Finding.Severity.BLOCKING)).doesNotContain("SYSTEM_AUTH_REPLICATION", "NOT_A_DSE_NODE");
-        // the peers of peers.old are not used either
-        assertThat(run.report.peers).isEmpty();
-        writeAuthReplication(node, networkTopologyStrategy("dc1", "0"));
-        assertBlocked(run(node), "SYSTEM_AUTH_REPLICATION");
-        writeAuthReplication(node, networkTopologyStrategy("dc1", "3"));
-
-        // peers.txn alone: DSE writing the file for the first time, or interrupted while it did, which nothing recovers
-        Files.move(nodes.resolve("peers.old"), nodes.resolve("peers.txn"));
-        Run txn = assertBlocked(run(node), "UNREADABLE_INPUT");
-        assertThat(txn.messages("UNREADABLE_INPUT")).isEqualTo("cannot read nodes/peers: it is missing and a nodes/peers.txn is left (DSE is " +
-                                                               "writing the file for the first time, or was interrupted while it did), so the " +
-                                                               "peers of this node are not known; the releases and workloads of the peers cannot " +
-                                                               "be checked");
-        assertThat(txn.codes(Finding.Severity.BLOCKING)).doesNotContain("SYSTEM_AUTH_REPLICATION");
-
-        // nodes/peers there with a peers.txn left beside it: DSE puts nothing back, so the peers are read, and counted exactly
-        Files.copy(nodes.resolve("peers.txn"), nodes.resolve("peers"));
-        Run txnLeft = assertReady(run(node));
-        assertThat(txnLeft.findings("UNREADABLE_INPUT")).isEmpty();
-        assertThat(txnLeft.report.peers).hasSize(2);
-        assertThat(txnLeft.findings("SYSTEM_AUTH_REPLICATION")).isEmpty();
-
-        // nodes/peers there with a peers.old left beside it: DSE, and the import of HCD 2.0, put peers.old back at the next start
-        Files.copy(nodes.resolve("peers"), nodes.resolve("peers.old"));
-        Run oldLeft = assertBlocked(run(node), "UNREADABLE_INPUT");
-        assertThat(oldLeft.messages("UNREADABLE_INPUT")).isEqualTo(PEERS_OLD_LEFT);
-        // the peers of nodes/peers, which DSE replaces at its next start, are not used: no peer, no check of their releases
-        assertThat(oldLeft.report.peers).isEmpty();
-
-        // peers recorded as upgraded, or of another release, in a nodes/peers that peers.old will replace: no mixed phase, no
-        // mixed releases; and a DSE hints file for a host id of no known node is only said, the peers not being known
-        String hostId = UUID.randomUUID().toString();
-        Files.write(node.hints.resolve(hostId + "-1790335633208-v1.hints"), new byte[0]);
-        node.editPeers(peers -> {
-            peers.get(0).put("release_version", "5.0.7.0-SNAPSHOT");
-            peers.get(1).put("release_version", "4.0.0.6926");
-        });
-        Run stale = assertBlocked(run(node), "UNREADABLE_INPUT");
-        assertThat(stale.report.peers).isEmpty();
-        assertThat(stale.findings("UPGRADED_PEERS")).isEmpty();
-        assertThat(stale.findings("MIXED_RELEASES")).isEmpty();
-        assertThat(stale.findings("PENDING_HINTS")).hasSize(1);
-        assertThat(stale.findings("PENDING_HINTS").get(0).severity).isEqualTo(Finding.Severity.INFO);
-        assertThat(stale.messages("PENDING_HINTS")).isEqualTo(HINTS_NOT_CHECKED + hostId + ": 1 file(s)" + HINTS_NOT_CHECKED_END);
-        // the same nodes/peers, trusted once peers.old is gone, gives both
-        Files.delete(nodes.resolve("peers.old"));
-        Run trusted = run(node);
-        assertThat(trusted.report.peers).hasSize(2);
-        assertThat(trusted.findings("UPGRADED_PEERS")).isNotEmpty();
-        assertThat(trusted.findings("MIXED_RELEASES")).isNotEmpty();
-        assertThat(trusted.findings("PENDING_HINTS")).hasSize(1);
-        assertThat(trusted.findings("PENDING_HINTS").get(0).severity).isEqualTo(Finding.Severity.WARNING);
-        assertThat(trusted.messages("PENDING_HINTS")).startsWith("DSE hints files for host ids neither in nodes/local nor in nodes/peers: " +
-                                                                 hostId + ": 1 file(s)");
-    }
-
-    @Test
-    public void peersFileProblemAndPeersReadFailure() throws IOException
-    {
-        // as looked at on disk: a missing file, and a file looked at twice, unchanged
-        Path folder = temporaryFolder.newFolder().toPath();
-        NodeInspector.PeersFileState absent = NodeInspector.PeersFileState.of(folder.resolve("peers"));
-        assertThat(absent.exists).isFalse();
-        assertThat(absent.error).isNull();
-        Path file = Files.write(folder.resolve("peers"), new byte[]{ 1, 2, 3 });
-        NodeInspector.PeersFileState present = NodeInspector.PeersFileState.of(file);
-        assertThat(present.exists).isTrue();
-        assertThat(present.error).isNull();
-        assertThat(present.size).isEqualTo(3);
-        assertThat(present.sameAs(NodeInspector.PeersFileState.of(file))).isTrue();
-
-        NodeInspector.PeersFileState there = new NodeInspector.PeersFileState(true, 7L, 100, 1000, null);
-        NodeInspector.PeersFileState missing = new NodeInspector.PeersFileState(false, null, 0, 0, null);
-        String changed = "cannot read nodes/peers: it changed while it was read (DSE wrote or rewrote it), so the peers of this node are not known; the " +
-                         "releases and workloads of the peers cannot be checked";
-        // appeared, disappeared, or rewritten in place: another file (moved away and back between the two looks), another
-        // size, another modification time
-        List<NodeInspector.PeersFileState> others = List.of(new NodeInspector.PeersFileState(true, 8L, 100, 1000, null),
-                                                            new NodeInspector.PeersFileState(true, 7L, 120, 1000, null),
-                                                            new NodeInspector.PeersFileState(true, 7L, 100, 2000, null));
-        List<NodeInspector.PeersFileState[]> pairs = new ArrayList<>();
-        pairs.add(new NodeInspector.PeersFileState[]{ missing, there });
-        pairs.add(new NodeInspector.PeersFileState[]{ there, missing });
-        others.forEach(other -> pairs.add(new NodeInspector.PeersFileState[]{ there, other }));
-        for (NodeInspector.PeersFileState[] states : pairs)
-        {
-            Finding finding = NodeInspector.peersFileProblem(states[0], states[1], false, false);
-            assertThat(finding).isNotNull();
-            assertThat(finding.code).isEqualTo("UNREADABLE_INPUT");
-            assertThat(finding.severity).isEqualTo(Finding.Severity.BLOCKING);
-            assertThat(finding.message).isEqualTo(changed);
-        }
-        // attributes that cannot be read are no missing file
-        Finding error = NodeInspector.peersFileProblem(there, new NodeInspector.PeersFileState(true, null, 0, 0, "java.io.IOException: denied"),
-                                                       false, false);
-        assertThat(error.code).isEqualTo("UNREADABLE_INPUT");
-        assertThat(error.severity).isEqualTo(Finding.Severity.BLOCKING);
-        assertThat(error.message).isEqualTo("cannot read nodes/peers: its attributes cannot be read (java.io.IOException: denied), so the peers of " +
-                                            "this node are not known; the releases and workloads of the peers cannot be checked");
-        // the error of the first look wins
-        Finding first = NodeInspector.peersFileProblem(new NodeInspector.PeersFileState(true, null, 0, 0, "java.io.IOException: first"),
-                                                       new NodeInspector.PeersFileState(true, null, 0, 0, "java.io.IOException: second"), false, false);
-        assertThat(first.message).contains("(java.io.IOException: first)");
-        // unchanged: read (or missing, no peer), and trusted
-        assertThat(NodeInspector.peersFileProblem(there, new NodeInspector.PeersFileState(true, 7L, 100, 1000, null), false, false)).isNull();
-        assertThat(NodeInspector.peersFileProblem(missing, missing, false, false)).isNull();
-        assertThat(NodeInspector.peersFileProblem(there, there, false, true)).isNull();
-        assertThat(NodeInspector.peersFileProblem(there, there, true, false).message).isEqualTo(PEERS_OLD_LEFT);
-
-        // a read that failed: the file gone since (moved away by DSE), a peers.old left beside it, or a damaged file
-        assertThat(NodeInspector.peersReadFailure("boom", there, missing, true).message).isEqualTo(changed);
-        assertThat(NodeInspector.peersReadFailure("boom", there, there, true).message).isEqualTo(PEERS_OLD_LEFT);
-        NodeInspector.PeersFileState denied = new NodeInspector.PeersFileState(true, null, 0, 0, "java.io.IOException: denied");
-        assertThat(NodeInspector.peersReadFailure("boom", denied, denied, true).message).isEqualTo(PEERS_OLD_LEFT);
-        // a file replaced while it was read changed, damaged or not
-        assertThat(NodeInspector.peersReadFailure("boom", there, new NodeInspector.PeersFileState(true, 8L, 100, 1000, null), false).message)
-            .isEqualTo(changed);
-        Finding damaged = NodeInspector.peersReadFailure("boom", there, there, false);
-        assertThat(damaged.severity).isEqualTo(Finding.Severity.BLOCKING);
-        assertThat(damaged.message).isEqualTo("cannot read nodes/peers: boom; the releases and workloads of the peers cannot be checked");
     }
 
     @Test

@@ -194,7 +194,7 @@ public final class DsePreflight
                                                               : report.storageCompatibilityMode));
     }
 
-    /** The peers line of the summary: none without nodes/peers, not used when it cannot be trusted, else the count. */
+    /** The peers line of the summary: none without nodes/peers, not used when it cannot be read, else the count. */
     private static String peersSummary(NodeReport report)
     {
         String peersUnreadable = NodeInspector.cannotRead("nodes/peers");
