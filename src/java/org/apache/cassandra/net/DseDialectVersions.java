@@ -243,10 +243,9 @@ public final class DseDialectVersions
      *       first message only DSE sends, as DSE 6.9.26 does and DSE 6.8.65 does not), so that this correction cannot
      *       repeat for it;</li>
      *   <li>the copy does not have the dialect (it has 4.0 or later, or knows nothing, which reads as the current
-     *       version) while the node's versions have the dialect for a peer identified as a DSE node ({@link DsePeers}):
-     *       another connection type of the same peer made the 4.0-style handshake and DSE answered it; the other
-     *       connection types, whose copies were taken before, go straight to the pre-4.0 handshake instead of probing
-     *       DSE again.</li>
+     *       version) while the node's versions have the dialect: another connection type of the same peer made the
+     *       4.0-style handshake and the peer answered in the dialect; the other connection types, whose copies were
+     *       taken before, go straight to the pre-4.0 handshake instead of probing the peer again.</li>
      * </ul>
      */
     static int connectionVersion(InetAddressAndPort peer, int connectionVersion, EndpointMessagingVersions connectionVersions, EndpointMessagingVersions nodeVersions)
@@ -255,9 +254,9 @@ public final class DseDialectVersions
             return connectionVersion;
         if (connectionVersion >= VERSION_40)
         {
-            if (!isPre40(nodeVersions, peer) || !DsePeers.isDse(peer))
+            if (!isPre40(nodeVersions, peer))
                 return connectionVersion;
-            logger.debug("DSE 6 compatibility mode: {} is a DSE node at the pre-4.0 dialect; connecting to it with the pre-4.0 handshake", peer);
+            logger.debug("DSE 6 compatibility mode: {} is at the pre-4.0 dialect; connecting to it with the pre-4.0 handshake", peer);
             connectionVersions.set(peer, DseCompat.DSE_DIALECT);
             return DseCompat.DSE_DIALECT;
         }

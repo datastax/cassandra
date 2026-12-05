@@ -413,8 +413,6 @@ public class OutboundConnectionInitiator<SuccessType extends OutboundConnectionI
                         int answer = msg.pre40PeerVersion;
                         if (answer == requestMessagingVersion || (requestMessagingVersion == DseCompat.DSE_DIALECT && DseCompat.isDseHandshakeVersion(answer)))
                         {
-                            // a DSE version identifies a DSE node (DsePeers), which its plain first messages at 11 do not
-                            DsePeers.fromPre40Reply(settings.to, answer, true);
                             // pre-4.0 peers never CRC their frames: legacy encoders for CRC and UNPROTECTED alike
                             frameEncoder = settings.framing == OutboundConnectionSettings.Framing.LZ4 ? FrameEncoderLegacyLZ4.instance : FrameEncoderLegacy.instance;
                             result = (Result<SuccessType>) messagingSuccess(ctx.channel(), requestMessagingVersion, frameEncoder.allocator());
@@ -435,9 +433,7 @@ public class OutboundConnectionInitiator<SuccessType extends OutboundConnectionI
                     else
                     {
                         // our 4.0-style first message was answered by a pre-4.0 peer: reconnect with the pre-4.0 first
-                        // message in the only dialect we speak with such peers; a DSE version in the answer tells a DSE
-                        // node from HCD 1.2 at the dialect (DsePeers)
-                        DsePeers.fromPre40Reply(settings.to, msg.pre40PeerVersion, false);
+                        // message in the only dialect we speak with such peers
                         result = retry(DseCompat.DSE_DIALECT);
                     }
                 }
