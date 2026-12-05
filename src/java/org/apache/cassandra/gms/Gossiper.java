@@ -2098,7 +2098,7 @@ public class Gossiper implements IFailureDetectionEventListener, GossiperMBean, 
      * process also known as "empty", this is done for host replacement to be able to replace downed hosts that are
      * in the ring but have no state in gossip (see CASSANDRA-16213).
      *
-     * This method is different than {@link #examineGossiper(List, List, Map, InetAddressAndPort)} with respect to how "empty" states are
+     * This method is different than {@link #examineGossiper} with respect to how "empty" states are
      * dealt with; they are kept.
      */
     Map<InetAddressAndPort, EndpointState> examineShadowState()
@@ -2154,11 +2154,10 @@ public class Gossiper implements IFailureDetectionEventListener, GossiperMBean, 
      *
      * When a {@link EndpointState} is "empty" then it is filtered out and not added to the delta state (see CASSANDRA-16213).
      *
-     * @param from the peer that sent the digests; in DSE 6 compatibility mode a DSE node is sent only the states of this
-     *             node it asks for ({@link DseGossipStates#sendsAllOwnStates})
+     * @param from the peer that sent the digests ({@link DseGossipStates#sendsAllOwnStates})
      */
-    void examineGossiper(List<GossipDigest> gDigestList, List<GossipDigest> deltaGossipDigestList, Map<InetAddressAndPort, EndpointState> deltaEpStateMap,
-                         InetAddressAndPort from)
+    void examineGossiper(List<GossipDigest> gDigestList, List<GossipDigest> deltaGossipDigestList,
+                         Map<InetAddressAndPort, EndpointState> deltaEpStateMap, InetAddressAndPort from)
     {
         assert !gDigestList.isEmpty() : "examineGossiper called with empty digest list";
         boolean allOwnStates = DseGossipStates.sendsAllOwnStates(from);
@@ -2186,9 +2185,9 @@ public class Gossiper implements IFailureDetectionEventListener, GossiperMBean, 
                     /* we request everything from the gossiper */
                     requestAll(gDigest, deltaGossipDigestList, remoteGeneration);
                 }
-                // all of this node's states when the peer asks about it (CASSANDRA-19983); DSE 6 compatibility mode: not to a
-                // DSE node, see DseGossipStates.sendsAllOwnStates
-                else if (remoteGeneration < localGeneration || (allOwnStates && FBUtilities.getBroadcastAddressAndPort().equals(gDigest.getEndpoint())))
+                // all of this node's states when the peer asks about it (CASSANDRA-19983), unless !allOwnStates
+                else if (remoteGeneration < localGeneration
+                         || (allOwnStates && FBUtilities.getBroadcastAddressAndPort().equals(gDigest.getEndpoint())))
                 {
                     /* send all data with generation = localgeneration and version > -1 */
                     sendAll(gDigest, deltaEpStateMap, HeartBeatState.EMPTY_VERSION);

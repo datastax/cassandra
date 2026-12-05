@@ -111,11 +111,7 @@ public final class DseStartupChecks
         }
     };
 
-    /**
-     * In the DSE 6 compatibility mode, refuses to start when the DSE version this node is to gossip to
-     * DSE nodes ({@code cassandra.storage_compatibility_mode.dse_version}) is not one it may gossip, before the node
-     * contacts any peer, and warns when it gossips none (see {@link DseCompat#gossipedDseVersion}).
-     */
+    /** In the DSE 6 mode, refuses a DSE version this node may not gossip ({@link DseCompat#gossipedDseVersion}). */
     public static final StartupCheck checkDse6GossipedDseVersion = new StartupCheck()
     {
         @Override
@@ -135,7 +131,8 @@ public final class DseStartupChecks
             if (dseVersion == null)
                 logger.warn("This node gossips no DSE version ({}={}): the index range reads of DSE nodes to it fail " +
                             "unless they run with -Ddse.disable_endpoint_group_range_reads=true",
-                            CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_DSE_VERSION.getKey(), DseCompat.NO_DSE_VERSION);
+                            CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_DSE_VERSION.getKey(),
+                            DseCompat.NO_DSE_VERSION);
         }
     };
 

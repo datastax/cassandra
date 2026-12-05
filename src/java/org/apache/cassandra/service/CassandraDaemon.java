@@ -424,7 +424,7 @@ public class CassandraDaemon
 
         if (!FBUtilities.getBroadcastAddressAndPort().equals(InetAddressAndPort.getLoopbackAddress()))
             Gossiper.waitToSettle();
-        // DSE 6 compatibility mode: the cue that the mode is no longer needed (a no-op otherwise)
+        // DSE 6 mode: warns when no DSE peer is left (a no-op otherwise)
         DsePeers.warnIfNoneKnownAtStartup();
 
         StorageService.instance.doAuthSetup(false);

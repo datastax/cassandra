@@ -87,8 +87,8 @@ public final class DsePeers
     public static void warnIfNotDse6(InetAddressAndPort peer, int netVersion)
     {
         if (netVersion < MessagingService.VERSION_40 && WARNED_PRE40.add(peer))
-            logger.warn("Peer {} gossips NET_VERSION {}: it is not a DSE 6 node, the only kind of peer supported below " +
-                        "messaging version 4.0 in storage_compatibility_mode {}",
+            logger.warn("Peer {} gossips NET_VERSION {}: it is not a DSE 6 node, the only kind of peer " +
+                        "supported below messaging version 4.0 in storage_compatibility_mode {}",
                         peer, netVersion, DatabaseDescriptor.getStorageCompatibilityMode());
     }
 

@@ -37,35 +37,12 @@ import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.utils.NoSpamLogger;
 
 /**
- * The application states exchanged with DataStax Enterprise 6 nodes, which gossip at messaging version 11 with their
- * own {@code ApplicationState} ordinals (DSE 6.8 and 6.9 alike):
- * <pre>
- *  0 STATUS                7 INTERNAL_IP                 14 NATIVE_TRANSPORT_READY      21 DISK_USAGE
- *  1 LOAD                  8 NATIVE_TRANSPORT_ADDRESS    15 NATIVE_TRANSPORT_PORT       22-31 X1-X10 (padding)
- *  2 SCHEMA                9 DSE_GOSSIP_STATE            16 NATIVE_TRANSPORT_PORT_SSL
- *  3 DC                   10 SEVERITY                    17 STORAGE_PORT
- *  4 RACK                 11 NET_VERSION                 18 STORAGE_PORT_SSL
- *  5 RELEASE_VERSION      12 HOST_ID                     19 JMX_PORT
- *  6 REMOVAL_COORDINATOR  13 TOKENS                      20 SCHEMA_COMPATIBILITY_VERSION
- * </pre>
- * Ordinals 0 to 14 mean the same on both sides (DSE's {@code NATIVE_TRANSPORT_ADDRESS} is this software's
- * {@code RPC_ADDRESS}, {@code DSE_GOSSIP_STATE} lands in {@code X_11_PADDING}). From 15 on they differ, so:
- * <ul>
- *   <li>received DSE states 15 to 20, which have no counterpart here, are kept in padding slots this software never
- *       uses ({@link #DSE_ONLY_SLOTS}), so that this node relays them to other nodes unchanged and writes them back
- *       at their DSE ordinal to DSE nodes; DSE's 21 is {@code DISK_USAGE}; DSE's padding (22 to 31) is dropped;</li>
- *   <li>the gossiper combines a DSE address with its port into this software's {@code NATIVE_ADDRESS_AND_PORT} and
- *       {@code INTERNAL_ADDRESS_AND_PORT} ({@link #deriveAddressesAndPorts}), also when a gossip delta carries only
- *       one of the two;</li>
- *   <li>states written to a DSE node are cut to DSE's ordinals: an address and a port come from the legacy address
- *       state ({@code RPC_ADDRESS}, {@code INTERNAL_IP}) and the DSE port slot when the endpoint has them, from the
- *       address-and-port state otherwise; {@code STATUS_WITH_PORT} becomes {@code STATUS} when the endpoint has no
- *       {@code STATUS}; states DSE does not know are not sent; no ordinal is written twice.</li>
- * </ul>
- * The endpoint-state serializer applies the two translations to every state written or read at a pre-4.0 messaging
- * version, which this software speaks only in DSE 6 compatibility mode, with DSE 6 peers. Besides them, a DSE node is
- * not sent all the states of this node when it asks for some of them ({@link #sendsAllOwnStates}), and this node
- * gossips a {@code DSE_GOSSIP_STATE} of its own ({@link VersionedValue.VersionedValueFactory#dseState}).
+ * The application states exchanged with DSE 6 nodes, which gossip at messaging version 11 with their own ordinals.
+ * Ordinals 0 to 14 mean the same on both sides. DSE's 15 to 20 (native and storage ports, SSL ports, JMX port, schema
+ * compatibility version) are kept in this software's X2 to X7 ({@link #DSE_ONLY_SLOTS}) and relayed unchanged; DSE's
+ * 21 is {@code DISK_USAGE}; its padding (22 to 31) is dropped. A DSE address and its port are combined into this
+ * software's address-and-port states ({@link #deriveAddressesAndPorts}); states written to a DSE node are cut to DSE's
+ * ordinals ({@link #toDse}). The endpoint-state serializer applies both translations below messaging version 4.0.
  */
 final class DseGossipStates
 {
@@ -87,23 +64,19 @@ final class DseGossipStates
     /** The first of DSE's padding ordinals; DSE never gossips a state at or above it. */
     static final int DSE_FIRST_PADDING = 22;
 
-    /** The workload of a DSE node that runs neither search, analytics nor graph, as DSE writes it in its gossip state. */
+    /** The workload of a DSE node without search, analytics or graph, as DSE writes it in its gossip state. */
     static final String DSE_WORKLOAD = "Cassandra";
 
-    /**
-     * Where a received DSE state without a counterpart in this software is kept, by DSE ordinal: DSE's 15 to 20 in
-     * this software's padding states X2 to X7, in order (X1 is at ordinal 21, where DSE has DISK_USAGE, which is kept as
-     * this software's DISK_USAGE).
-     * {@code ApplicationState} marks these padding states as reserved while this mode exists.
-     */
-    static final Map<Integer, ApplicationState> DSE_ONLY_SLOTS = ImmutableMap.<Integer, ApplicationState>builder()
-                                                                             .put(DSE_NATIVE_TRANSPORT_PORT, ApplicationState.X2)
-                                                                             .put(DSE_NATIVE_TRANSPORT_PORT_SSL, ApplicationState.X3)
-                                                                             .put(DSE_STORAGE_PORT, ApplicationState.X4)
-                                                                             .put(DSE_STORAGE_PORT_SSL, ApplicationState.X5)
-                                                                             .put(DSE_JMX_PORT, ApplicationState.X6)
-                                                                             .put(DSE_SCHEMA_COMPATIBILITY_VERSION, ApplicationState.X7)
-                                                                             .build();
+    /** DSE's ordinals 15 to 20, kept in this software's padding states X2 to X7, reserved in ApplicationState. */
+    static final Map<Integer, ApplicationState> DSE_ONLY_SLOTS =
+        ImmutableMap.<Integer, ApplicationState>builder()
+                    .put(DSE_NATIVE_TRANSPORT_PORT, ApplicationState.X2)
+                    .put(DSE_NATIVE_TRANSPORT_PORT_SSL, ApplicationState.X3)
+                    .put(DSE_STORAGE_PORT, ApplicationState.X4)
+                    .put(DSE_STORAGE_PORT_SSL, ApplicationState.X5)
+                    .put(DSE_JMX_PORT, ApplicationState.X6)
+                    .put(DSE_SCHEMA_COMPATIBILITY_VERSION, ApplicationState.X7)
+                    .build();
     /** The reverse of {@link #DSE_ONLY_SLOTS}: the DSE ordinal a padding slot is written back at. */
     private static final Map<ApplicationState, Integer> SLOT_TO_DSE_ORDINAL = invert(DSE_ONLY_SLOTS);
 
@@ -114,7 +87,7 @@ final class DseGossipStates
         return Collections.unmodifiableMap(inverse);
     }
 
-    /** The slot of the DSE native transport port, combined with {@code RPC_ADDRESS} into {@code NATIVE_ADDRESS_AND_PORT}. */
+    /** The slot of the DSE native port, combined with {@code RPC_ADDRESS} into {@code NATIVE_ADDRESS_AND_PORT}. */
     static final ApplicationState NATIVE_TRANSPORT_PORT_SLOT = DSE_ONLY_SLOTS.get(DSE_NATIVE_TRANSPORT_PORT);
     /** The slot of the DSE storage port, combined with {@code INTERNAL_IP} into {@code INTERNAL_ADDRESS_AND_PORT}. */
     static final ApplicationState STORAGE_PORT_SLOT = DSE_ONLY_SLOTS.get(DSE_STORAGE_PORT);
@@ -148,7 +121,8 @@ final class DseGossipStates
             else if (dseOrdinal == DSE_DISK_USAGE)
                 states.put(ApplicationState.DISK_USAGE, value);
             else if (dseOrdinal >= DSE_FIRST_PADDING)
-                noSpamLogger.warn("Dropping the gossip state with DSE's padding ordinal {} (value '{}')", dseOrdinal, value.value);
+                noSpamLogger.warn("Dropping the gossip state with DSE's padding ordinal {} (value '{}')",
+                                  dseOrdinal, value.value);
             else
                 states.put(state.getKey(), value);
         }
@@ -156,27 +130,16 @@ final class DseGossipStates
     }
 
     /**
-     * Whether this node answers a gossip digest of {@code peer} about this node with all of its own states, whatever
-     * version the digest asks for, as this software does since CASSANDRA-19983: always, except in DSE 6 compatibility
-     * mode to a peer at a pre-4.0 messaging version, a DSE node, which is sent the states above the version its digest asks for, as before
-     * CASSANDRA-19983 (DSE 6.8.65 was observed answering the digests of the other DSE nodes that way).
-     * <p>
-     * DSE fires its state listeners for every state a gossip message carries, whether or not it already has it at that
-     * version, where this software skips the states it has ({@code Gossiper.applyNewStates}). As observed, every gossip
-     * round between a DSE 6.8.65 node and a node of this software carried all the states of the latter, so
-     * each DSE node handled its {@code STATUS} as a new one ("state jump to NORMAL"), updated its topology for its
-     * {@code DC} and {@code RACK}, asked for a schema pull and rewrote its peer row, about every 1.3 seconds. A DSE node
-     * does not need the whole state: its digest asks for all of it when it has none of it or an older generation, which
-     * is answered in full ({@code Gossiper.examineGossiper}). What it loses is the repair CASSANDRA-19983 brought, of a
-     * peer that holds this node's state at a version as high as this node's with states missing: DSE nodes do not have
-     * it with each other either.
+     * Whether a digest of {@code peer} about this node is answered with all of this node's states (CASSANDRA-19983):
+     * not to a peer at a pre-4.0 version in the DSE 6 mode. DSE fires its listeners for every state it receives, so it
+     * would handle this node's STATUS as new, update its topology and pull the schema every gossip round.
      */
     static boolean sendsAllOwnStates(InetAddressAndPort peer)
     {
         return !DseCompat.enabled() || !DseDialectVersions.isPre40(MessagingService.instance().versions, peer);
     }
 
-    /** The states of an endpoint as a DSE node reads them: at DSE's ordinals, each at most once (see the class comment). */
+    /** The states of an endpoint as a DSE node reads them: at DSE's ordinals, each at most once. */
     static Map<ApplicationState, VersionedValue> toDse(Set<Map.Entry<ApplicationState, VersionedValue>> states)
     {
         Map<ApplicationState, VersionedValue> byState = new EnumMap<>(ApplicationState.class);
@@ -196,9 +159,10 @@ final class DseGossipStates
             switch (state.getKey())
             {
                 case STATUS_WITH_PORT:
-                    // STATUS carries the value DSE expects at ordinal 0; only a node without it is described by this one
+                    // STATUS carries the value DSE expects at ordinal 0; this one only stands in when it is missing
                     if (!byState.containsKey(ApplicationState.STATUS))
-                        out.put(atDseOrdinal(DSE_STATUS), VersionedValue.unsafeMakeVersionedValue(withoutPorts(value.value), value.version));
+                        out.put(atDseOrdinal(DSE_STATUS),
+                                VersionedValue.unsafeMakeVersionedValue(withoutPorts(value.value), value.version));
                     break;
                 case INTERNAL_IP:
                     out.put(atDseOrdinal(DSE_INTERNAL_IP), value);
@@ -213,17 +177,20 @@ final class DseGossipStates
                     break;
                 case NATIVE_ADDRESS_AND_PORT:
                     putAddressAndPort(value,
-                                      byState.containsKey(ApplicationState.RPC_ADDRESS) ? -1 : DSE_NATIVE_TRANSPORT_ADDRESS,
-                                      byState.containsKey(NATIVE_TRANSPORT_PORT_SLOT) ? -1 : DSE_NATIVE_TRANSPORT_PORT, out);
+                                      byState.containsKey(ApplicationState.RPC_ADDRESS)
+                                      ? -1 : DSE_NATIVE_TRANSPORT_ADDRESS,
+                                      byState.containsKey(NATIVE_TRANSPORT_PORT_SLOT) ? -1 : DSE_NATIVE_TRANSPORT_PORT,
+                                      out);
                     break;
                 case DISK_USAGE:
                     out.put(atDseOrdinal(DSE_DISK_USAGE), value);
                     break;
                 case RELEASE_VERSION:
-                    out.put(ApplicationState.RELEASE_VERSION, EndpointStateSerializer.filterValue(ApplicationState.RELEASE_VERSION, value, DseCompat.DSE_DIALECT));
+                    out.put(ApplicationState.RELEASE_VERSION, EndpointStateSerializer.filterValue(state.getKey(), value,
+                                                                                                  DseCompat.DSE_DIALECT));
                     break;
                 default:
-                    // SSTABLE_VERSIONS, INDEX_STATUS and unused padding have no DSE counterpart; everything below 15 is shared
+                    // SSTABLE_VERSIONS, INDEX_STATUS and unused padding have no DSE counterpart; below 15 is shared
                     if (state.getKey().ordinal() < DSE_NATIVE_TRANSPORT_PORT)
                         out.put(state.getKey(), value);
             }
@@ -232,27 +199,34 @@ final class DseGossipStates
     }
 
     /**
-     * Writes an {@code address:port} value as DSE's address state when {@code dseAddressOrdinal >= 0} and as its port
-     * state when {@code dsePortOrdinal >= 0}: a piece the endpoint also has in a legacy state or a DSE port slot is
-     * written from there, with its own version.
+     * Writes an {@code address:port} value as DSE's address and port states (an ordinal below 0 skips that piece);
+     * a piece the endpoint also has in a legacy state or a DSE port slot is written from there, with its version.
      */
-    private static void putAddressAndPort(VersionedValue value, int dseAddressOrdinal, int dsePortOrdinal, Map<ApplicationState, VersionedValue> out)
+    private static void putAddressAndPort(VersionedValue value, int dseAddressOrdinal, int dsePortOrdinal,
+                                          Map<ApplicationState, VersionedValue> out)
     {
         if (dseAddressOrdinal < 0 && dsePortOrdinal < 0)
             return;
         InetAddressAndPort parsed = parseLiteral(value.value, null);
         if (parsed == null)
         {
-            noSpamLogger.warn("Not sending the address '{}' to DSE nodes: not an IP address with an optional port", value.value);
+            noSpamLogger.warn("Not sending the address '{}' to DSE nodes: not an IP address with an optional port",
+                              value.value);
             return;
         }
         if (dseAddressOrdinal >= 0)
-            out.put(atDseOrdinal(dseAddressOrdinal), VersionedValue.unsafeMakeVersionedValue(parsed.getAddress().getHostAddress(), value.version));
+        {
+            String address = parsed.getAddress().getHostAddress();
+            out.put(atDseOrdinal(dseAddressOrdinal), VersionedValue.unsafeMakeVersionedValue(address, value.version));
+        }
         if (dsePortOrdinal >= 0 && hasPort(value.value))
-            out.put(atDseOrdinal(dsePortOrdinal), VersionedValue.unsafeMakeVersionedValue(String.valueOf(parsed.getPort()), value.version));
+        {
+            String port = String.valueOf(parsed.getPort());
+            out.put(atDseOrdinal(dsePortOrdinal), VersionedValue.unsafeMakeVersionedValue(port, value.version));
+        }
     }
 
-    /** A status value with every {@code address:port} piece cut to the address, as a pre-4.0 {@code STATUS} carries it. */
+    /** A status value with every {@code address:port} piece cut to the address, as in a pre-4.0 {@code STATUS}. */
     static String withoutPorts(String status)
     {
         String[] pieces = status.split(VersionedValue.DELIMITER_STR, -1);
@@ -279,8 +253,8 @@ final class DseGossipStates
     }
 
     /**
-     * An IP address literal with an optional port ({@code 10.0.0.1}, {@code 10.0.0.1:7000}, {@code [2001:db8::7]:7000}),
-     * without any name resolution; {@code defaultPort} when the value has no port; null when the value is anything else.
+     * An IP address literal with an optional port ({@code 10.0.0.1}, {@code [2001:db8::7]:7000}), without any name
+     * resolution; {@code defaultPort} when the value has no port; null when the value is anything else.
      */
     @Nullable
     static InetAddressAndPort parseLiteral(String value, @Nullable Integer defaultPort)
@@ -291,7 +265,8 @@ final class DseGossipStates
             if (!InetAddresses.isInetAddress(hap.getHost()))
                 return null;
             InetAddress address = InetAddresses.forString(hap.getHost());
-            return InetAddressAndPort.getByAddressOverrideDefaults(address, hap.hasPort() ? Integer.valueOf(hap.getPort()) : defaultPort);
+            Integer port = hap.hasPort() ? Integer.valueOf(hap.getPort()) : defaultPort;
+            return InetAddressAndPort.getByAddressOverrideDefaults(address, port);
         }
         catch (IllegalArgumentException e)
         {
@@ -305,14 +280,18 @@ final class DseGossipStates
      * ({@code stored}, null for an endpoint seen for the first time). Called by the gossiper for every received
      * endpoint state in DSE 6 compatibility mode; a state without DSE port slots is left alone.
      */
-    static void deriveAddressesAndPorts(InetAddressAndPort endpoint, EndpointState received, @Nullable EndpointState stored)
+    static void deriveAddressesAndPorts(InetAddressAndPort endpoint, EndpointState received,
+                                        @Nullable EndpointState stored)
     {
-        derive(endpoint, received, stored, ApplicationState.RPC_ADDRESS, NATIVE_TRANSPORT_PORT_SLOT, ApplicationState.NATIVE_ADDRESS_AND_PORT);
-        derive(endpoint, received, stored, ApplicationState.INTERNAL_IP, STORAGE_PORT_SLOT, ApplicationState.INTERNAL_ADDRESS_AND_PORT);
+        derive(endpoint, received, stored, ApplicationState.RPC_ADDRESS, NATIVE_TRANSPORT_PORT_SLOT,
+               ApplicationState.NATIVE_ADDRESS_AND_PORT);
+        derive(endpoint, received, stored, ApplicationState.INTERNAL_IP, STORAGE_PORT_SLOT,
+               ApplicationState.INTERNAL_ADDRESS_AND_PORT);
     }
 
     private static void derive(InetAddressAndPort endpoint, EndpointState received, @Nullable EndpointState stored,
-                               ApplicationState addressState, ApplicationState portSlot, ApplicationState addressAndPortState)
+                               ApplicationState addressState, ApplicationState portSlot,
+                               ApplicationState addressAndPortState)
     {
         VersionedValue receivedAddress = received.getApplicationState(addressState);
         VersionedValue receivedPort = received.getApplicationState(portSlot);
@@ -336,7 +315,8 @@ final class DseGossipStates
                 addressValue = previous == null ? null : previous.getAddress().getHostAddress();
             }
         }
-        VersionedValue port = receivedPort != null ? receivedPort : stored == null ? null : stored.getApplicationState(portSlot);
+        VersionedValue port = receivedPort != null ? receivedPort
+                                                   : stored == null ? null : stored.getApplicationState(portSlot);
         if (addressValue == null || port == null)
             return; // the other piece has not arrived yet: the address alone stays in its legacy state
 
@@ -361,6 +341,7 @@ final class DseGossipStates
         VersionedValue already = received.getApplicationState(addressAndPortState);
         if (already != null && already.version >= version)
             return;
-        received.addApplicationState(addressAndPortState, VersionedValue.unsafeMakeVersionedValue(combined.getHostAddressAndPort(), version));
+        String value = combined.getHostAddressAndPort();
+        received.addApplicationState(addressAndPortState, VersionedValue.unsafeMakeVersionedValue(value, version));
     }
 }

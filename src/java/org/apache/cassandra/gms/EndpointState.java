@@ -488,7 +488,7 @@ class EndpointStateSerializer implements IVersionedSerializer<EndpointState>
 {
     private static final Logger logger = LoggerFactory.getLogger(EndpointStateSerializer.class);
 
-    /** True when states are written and read with DSE's ordinals: below 4.0, which only DSE 6 peers speak in the mode. */
+    /** True when states are written and read with DSE's ordinals: below 4.0, spoken only with DSE 6 peers. */
     static boolean dseOrdinals(int version)
     {
         return version < MessagingService.VERSION_40 && DseCompat.enabled();
