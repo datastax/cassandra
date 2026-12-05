@@ -19,6 +19,8 @@ package org.apache.cassandra.distributed.test.dsecompat;
 import java.net.InetSocketAddress;
 import java.net.UnknownHostException;
 import java.util.Collections;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
@@ -29,6 +31,7 @@ import org.junit.Before;
 import org.junit.Test;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.db.Keyspace;
 import org.apache.cassandra.dht.Range;
 import org.apache.cassandra.dht.Token;
 import org.apache.cassandra.distributed.Cluster;
@@ -40,6 +43,8 @@ import org.apache.cassandra.distributed.api.NodeToolResult;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.distributed.test.TestBaseImpl;
 import org.apache.cassandra.gms.Gossiper;
+import org.apache.cassandra.io.sstable.SequenceBasedSSTableId;
+import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.locator.RangesAtEndpoint;
 import org.apache.cassandra.service.StorageProxy;
@@ -61,8 +66,8 @@ import static org.assertj.core.api.Assertions.catchThrowable;
 /**
  * The operational guards of the DSE 6 upgrade on a cluster of this software in {@code DSE_6} mode: every refused
  * operation answers with its error, the schema freeze applies to both statement paths and is lifted by the property,
- * no node can bootstrap or replace, and {@code compatstatus} counts the refusals (the removal of a node lost for good is
- * {@link Dse6LostDseNodeTest}'s).
+ * no node can bootstrap or replace, and {@code compatstatus} counts the refusals (the assassination of a lost DSE node
+ * is {@link Dse6LostDseNodeTest}'s).
  * <p>
  * A node may only run in {@code DSE_6} mode once it has joined a ring (a former DSE node has), so the nodes
  * are started without the mode first, on the storage settings DSE reads (trie {@code bb}, numeric generations,
@@ -102,15 +107,20 @@ public class Dse6GuardsTest extends TestBaseImpl
               .set("uuid_sstable_identifiers_enabled", false);
     }
 
-    /** Starts the nodes without the mode on DSE-readable storage settings, creates the test keyspace, then restarts each node in DSE_6 mode. */
+    /**
+     * Starts the nodes without the mode on DSE-readable storage settings, creates the test keyspace, then restarts each
+     * node in DSE_6 mode.
+     */
     static Cluster formerDseNodes(int nodes, Consumer<Cluster.Builder> more) throws Throwable
     {
-        Cluster.Builder builder = Cluster.build(nodes).withSubnet(SUBNET).withDynamicPortAllocation(true).withConfig(Dse6GuardsTest::dseStorage);
+        Cluster.Builder builder = Cluster.build(nodes).withSubnet(SUBNET).withDynamicPortAllocation(true)
+                                         .withConfig(Dse6GuardsTest::dseStorage);
         more.accept(builder);
         Cluster cluster = builder.createWithoutStarting();
         try
         {
-            try (WithProperties properties = new WithProperties().set(TRIE_INDEX_FORMAT_VERSION, DSE_6_TRIE_INDEX_FORMAT_VERSION))
+            try (WithProperties properties = new WithProperties().set(TRIE_INDEX_FORMAT_VERSION,
+                                                                      DSE_6_TRIE_INDEX_FORMAT_VERSION))
             {
                 cluster.startup();
                 init(cluster);
@@ -142,20 +152,24 @@ public class Dse6GuardsTest extends TestBaseImpl
             try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true))
             {
                 cluster.schemaChange(withKeyspace("CREATE TABLE %s.t (id int PRIMARY KEY, v text)"));
-                cluster.coordinator(1).execute(withKeyspace("CREATE TABLE %s.t2 (id int PRIMARY KEY)"), ConsistencyLevel.ALL);
+                cluster.coordinator(1).execute(withKeyspace("CREATE TABLE %s.t2 (id int PRIMARY KEY)"),
+                                               ConsistencyLevel.ALL);
             }
             for (int i = 0; i < 10; i++)
-                cluster.coordinator(1).execute(withKeyspace("INSERT INTO %s.t (id, v) VALUES (?, ?)"), ConsistencyLevel.ALL, i, "v" + i);
+                cluster.coordinator(1).execute(withKeyspace("INSERT INTO %s.t (id, v) VALUES (?, ?)"),
+                                               ConsistencyLevel.ALL, i, "v" + i);
             cluster.get(1).flush(KEYSPACE);
 
             // the freeze, through the client path and the internal one
-            assertThatThrownBy(() -> cluster.coordinator(1).execute(withKeyspace("ALTER TABLE %s.t ADD w int"), ConsistencyLevel.ALL))
+            assertThatThrownBy(() -> cluster.coordinator(1).execute(withKeyspace("ALTER TABLE %s.t ADD w int"),
+                                                                    ConsistencyLevel.ALL))
             .hasMessageContaining(SCHEMA_FROZEN);
             Throwable internal = catchThrowable(() -> cluster.schemaChange(withKeyspace("DROP TABLE %s.t2")));
             assertThat(internal).isNotNull();
             assertThat(messages(internal)).contains(SCHEMA_FROZEN);
             // DML and reads are not frozen
-            Object[][] rows = cluster.coordinator(2).execute(withKeyspace("SELECT v FROM %s.t WHERE id = 7"), ConsistencyLevel.ALL);
+            Object[][] rows = cluster.coordinator(2).execute(withKeyspace("SELECT v FROM %s.t WHERE id = 7"),
+                                                             ConsistencyLevel.ALL);
             assertThat(rows).hasNumberOfRows(1);
             assertThat(rows[0][0]).isEqualTo("v7");
 
@@ -165,31 +179,36 @@ public class Dse6GuardsTest extends TestBaseImpl
             assertRefused(node.nodetoolResult("move", "0"), refused("move"));
             assertRefused(node.nodetoolResult("removenode", hostId2), refused("removenode"));
             assertRefused(node.nodetoolResult("removenode", UUID.randomUUID().toString()), refused("removenode"));
-            // removenode force streams nothing: allowed, with a WARN
+            // removenode force streams nothing: allowed (with nothing to force, no WARN)
             long forced = node.logs().mark();
             node.nodetoolResult("removenode", "force").asserts().success();
-            assertThat(node.logs().grep(forced, "removenode force of \\[\\] during the DSE upgrade").getResult()).hasSize(1);
+            assertThat(node.logs().grep(forced, "removenode force of .* during the DSE upgrade").getResult()).isEmpty();
             assertRefused(node.nodetoolResult("rebuild"), refused("rebuild"));
             // nodetool bootstrap resume is disabled in this build: the JMX operation behind it is called directly
-            Throwable resume = catchThrowable(() -> node.runOnInstance(() -> StorageService.instance.resumeBootstrap()));
+            Throwable resume = catchThrowable(() -> node.runOnInstance(
+                () -> StorageService.instance.resumeBootstrap()));
             assertThat(resume).isNotNull();
             assertThat(messages(resume)).contains(refused("bootstrap resume"));
-            // the rewrites write what compaction writes in the mode
+            // the rewrites write what compaction writes in the mode: trie bb with a numeric generation
+            node.flush(KEYSPACE);
             node.nodetoolResult("upgradesstables", "-a", KEYSPACE, "t").asserts().success();
             node.nodetoolResult("recompress_sstables", KEYSPACE, "t").asserts().success();
+            assertThat(node.callOnInstance(() -> sstableVersions(KEYSPACE, "t"))).containsExactly("bb numeric");
             assertRefused(node.nodetoolResult("import", KEYSPACE, "t", "/nonexistent/dse6-import"), refused("import"));
             assertRefused(node.nodetoolResult("refresh", KEYSPACE, "t"), refused("refresh"));
             assertRefused(node.nodetoolResult("repair", KEYSPACE), refused("repair"));
             assertRefused(node.nodetoolResult("resetlocalschema"), refused("resetlocalschema"));
             // paxos_variant through its JMX operation (no nodetool command sets it)
-            Throwable paxos = catchThrowable(() -> node.runOnInstance(() -> StorageProxy.instance.setPaxosVariant("v2")));
+            Throwable paxos = catchThrowable(() -> node.runOnInstance(
+                () -> StorageProxy.instance.setPaxosVariant("v2")));
             assertThat(paxos).isNotNull();
             assertThat(messages(paxos)).contains(refused("changing paxos_variant to v2"));
             // and to the v1 variant without linearizable reads: the mode accepts exactly v1
             String nonLinearizableV1 = "v1_without_linearizable_reads_or_rejected_writes";
-            Throwable nonLinearizable = catchThrowable(() -> node.runOnInstance(() -> StorageProxy.instance.setPaxosVariant(nonLinearizableV1)));
+            Throwable nonLinearizable = catchThrowable(() -> node.runOnInstance(
+                () -> StorageProxy.instance.setPaxosVariant(nonLinearizableV1)));
             assertThat(nonLinearizable).isNotNull();
-            assertThat(messages(nonLinearizable)).contains(refused("changing paxos_variant to " + nonLinearizableV1));
+            assertThat(messages(nonLinearizable)).contains("requires paxos_variant v1, found " + nonLinearizableV1);
             assertThat(node.callOnInstance(() -> StorageProxy.instance.getPaxosVariant())).isEqualTo("v1");
             // a stream session of sstableloader's operation (BULK_LOAD) opened by node 2 with node 1: node 1 refuses
             // it with a WARN, and node 2 sees the session failed
@@ -213,10 +232,9 @@ public class Dse6GuardsTest extends TestBaseImpl
             assertThat(out).contains("Storage compatibility mode   : DSE_6_8");
             // the peer of this software is not a DSE peer
             assertThat(out).contains("DSE peers                    : 0\n");
-            assertThat(out).contains("Requests refused (upgrade)   : 15\n");
+            assertThat(out).contains("Requests refused (upgrade)   : 14\n");
             assertThat(out).containsPattern("  bulk load +1\n");
             assertThat(out).containsPattern("  changing paxos_variant to v2 +1\n");
-            assertThat(out).containsPattern("  changing paxos_variant to v1_without_linearizable_reads_or_rejected_writes +1\n");
             assertThat(out).containsPattern("  bootstrap resume +1\n");
             assertThat(out).containsPattern("  decommission +1\n");
             assertThat(out).containsPattern("  import +1\n");
@@ -233,8 +251,7 @@ public class Dse6GuardsTest extends TestBaseImpl
     @Test
     public void noNodeCanBootstrapOrReplaceInDse6Mode() throws Throwable
     {
-        try (Cluster cluster = formerDseNodes(1, builder -> builder.withTokenSupplier(evenlyDistributedTokens(4, 1))
-                                                                   .withNodeIdTopology(singleDcNetworkTopology(4, "dc0", "rack0"))))
+        try (Cluster cluster = formerDseNodes(1, Dse6GuardsTest::fourNodeTopology))
         {
             // a new node that would stream (auto_bootstrap) and one that would just take tokens (a seed-like node with
             // auto_bootstrap: false): neither has completed a bootstrap, both are refused
@@ -253,7 +270,8 @@ public class Dse6GuardsTest extends TestBaseImpl
             IInstanceConfig replacement = cluster.newInstanceConfig();
             replacement.set("auto_bootstrap", true).set("storage_compatibility_mode", "DSE_6_8");
             IInvokableInstance replacing = cluster.bootstrap(replacement);
-            String replaced = cluster.get(1).broadcastAddress().getAddress().getHostAddress() + ':' + cluster.get(1).broadcastAddress().getPort();
+            InetSocketAddress first = cluster.get(1).broadcastAddress();
+            String replaced = first.getAddress().getHostAddress() + ':' + first.getPort();
             Throwable failure;
             try (WithProperties properties = new WithProperties().set(REPLACE_ADDRESS, replaced))
             {
@@ -270,14 +288,14 @@ public class Dse6GuardsTest extends TestBaseImpl
     @Test
     public void aNodeWithoutTheModeCannotJoinWhileDseNodesAreInGossip() throws Throwable
     {
-        try (Cluster cluster = formerDseNodes(1, builder -> builder.withTokenSupplier(evenlyDistributedTokens(4, 1))
-                                                                   .withNodeIdTopology(singleDcNetworkTopology(4, "dc0", "rack0"))))
+        try (Cluster cluster = formerDseNodes(1, Dse6GuardsTest::fourNodeTopology))
         {
             // node 1 gossips a DSE node, as an upgraded node does while DSE nodes remain (DSE's own NET_VERSION)
             cluster.get(1).runOnInstance(() -> Gossiper.runInGossipStageBlocking(() -> {
                 try
                 {
-                    Gossiper.instance.initializeNodeUnsafe(InetAddressAndPort.getByName(DSE_NODE), UUID.randomUUID(), 1536, 1);
+                    Gossiper.instance.initializeNodeUnsafe(InetAddressAndPort.getByName(DSE_NODE), UUID.randomUUID(),
+                                                           1536, 1);
                 }
                 catch (UnknownHostException e)
                 {
@@ -287,7 +305,8 @@ public class Dse6GuardsTest extends TestBaseImpl
 
             // node 1 (DSE_6 mode) lists the DSE node known only from its gossip state in compatstatus
             assertRefused(cluster.get(1).nodetoolResult("move", "0"), refused("move"));
-            assertThat(cluster.get(1).nodetoolResult("compatstatus").getStdout()).containsPattern("DSE peers +: 1\n  " + DSE_NODE.replace(".", "\\.") + " +release ");
+            assertThat(cluster.get(1).nodetoolResult("compatstatus").getStdout())
+            .containsPattern("DSE peers +: 1\n  " + DSE_NODE.replace(".", "\\.") + " +release ");
 
             // a new node without the mode, with and without auto_bootstrap: refused by the shadow round of its start
             for (boolean autoBootstrap : new boolean[]{ true, false })
@@ -305,7 +324,8 @@ public class Dse6GuardsTest extends TestBaseImpl
             IInstanceConfig replacement = cluster.newInstanceConfig();
             replacement.set("auto_bootstrap", true);
             IInvokableInstance replacing = cluster.bootstrap(replacement);
-            String replaced = cluster.get(1).broadcastAddress().getAddress().getHostAddress() + ':' + cluster.get(1).broadcastAddress().getPort();
+            InetSocketAddress first = cluster.get(1).broadcastAddress();
+            String replaced = first.getAddress().getHostAddress() + ':' + first.getPort();
             Throwable failure;
             try (WithProperties properties = new WithProperties().set(REPLACE_ADDRESS, replaced))
             {
@@ -350,6 +370,22 @@ public class Dse6GuardsTest extends TestBaseImpl
     {
         if (!node.isShutdown())
             node.shutdown().get();
+    }
+
+    private static void fourNodeTopology(Cluster.Builder builder)
+    {
+        builder.withTokenSupplier(evenlyDistributedTokens(4, 1))
+               .withNodeIdTopology(singleDcNetworkTopology(4, "dc0", "rack0"));
+    }
+
+    /** The distinct "version generation-kind" pairs of the live sstables of a table. */
+    private static Set<String> sstableVersions(String keyspace, String table)
+    {
+        Set<String> versions = new HashSet<>();
+        for (SSTableReader sstable : Keyspace.open(keyspace).getColumnFamilyStore(table).getLiveSSTables())
+            versions.add(sstable.descriptor.version.version + ' ' +
+                         (sstable.descriptor.id instanceof SequenceBasedSSTableId ? "numeric" : "other"));
+        return versions;
     }
 
     private static String refused(String what)

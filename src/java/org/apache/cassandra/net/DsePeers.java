@@ -34,8 +34,8 @@ import org.apache.cassandra.service.DseUpgradeMarker;
 import org.apache.cassandra.utils.FBUtilities;
 
 /**
- * Gossip helpers that tell DSE peers apart, in the DSE 6 mode, where a DSE peer is a peer the node knows at a pre-4.0
- * messaging version ({@link DseDialectVersions#isPre40}) or one gossiping a DSE {@code NET_VERSION}.
+ * Gossip helpers that tell DSE peers apart, where a DSE peer is a peer the node knows at a pre-4.0 messaging version
+ * ({@link DseDialectVersions#isPre40}) or one gossiping a DSE {@code NET_VERSION}.
  */
 public final class DsePeers
 {

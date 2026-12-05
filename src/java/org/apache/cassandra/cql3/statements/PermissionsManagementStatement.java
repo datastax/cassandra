@@ -21,12 +21,17 @@ import java.util.Set;
 
 import org.apache.cassandra.auth.*;
 import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.cql3.QueryOptions;
 import org.apache.cassandra.cql3.RoleName;
 import org.apache.cassandra.exceptions.InvalidRequestException;
+import org.apache.cassandra.exceptions.RequestExecutionException;
 import org.apache.cassandra.exceptions.RequestValidationException;
 import org.apache.cassandra.exceptions.UnauthorizedException;
 import org.apache.cassandra.service.ClientState;
 import org.apache.cassandra.service.DseUpgradeGuards;
+import org.apache.cassandra.service.QueryState;
+import org.apache.cassandra.transport.Dispatcher;
+import org.apache.cassandra.transport.messages.ResultMessage;
 
 import org.apache.commons.lang3.builder.ToStringBuilder;
 import org.apache.commons.lang3.builder.ToStringStyle;
@@ -47,7 +52,6 @@ public abstract class PermissionsManagementStatement extends AuthorizationStatem
     @Override
     public void validate(ClientState state) throws RequestValidationException
     {
-        DseUpgradeGuards.refuseRoleChange();
         // validate login here before authorize to avoid leaking user existence to anonymous users.
         state.ensureNotAnonymous();
 
@@ -60,6 +64,14 @@ public abstract class PermissionsManagementStatement extends AuthorizationStatem
 
         if (!resource.exists())
             throw new InvalidRequestException(String.format("Resource %s doesn't exist", resource));
+    }
+
+    @Override
+    public ResultMessage execute(QueryState state, QueryOptions options, Dispatcher.RequestTime requestTime)
+    throws RequestValidationException, RequestExecutionException
+    {
+        DseUpgradeGuards.refuseRoleChange();
+        return super.execute(state, options, requestTime);
     }
 
     public void authorize(ClientState state) throws UnauthorizedException

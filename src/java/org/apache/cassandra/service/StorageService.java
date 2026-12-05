@@ -873,8 +873,8 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
     }
 
     /**
-     * Also refuses a new node whose shadow round shows DSE 6 nodes (see {@code DseUpgradeGuards}); like the collision
-     * check itself, that check is skipped with {@code -Dcassandra.allow_unsafe_join=true}, which skips the shadow round.
+     * Also refuses a new node whose shadow round shows a node gossiping a pre-4.0 {@code NET_VERSION} (see
+     * {@code DseUpgradeGuards}); like the collision check, skipped with {@code -Dcassandra.allow_unsafe_join=true}.
      */
     public synchronized void checkForEndpointCollision(UUID localHostId, Set<InetAddressAndPort> peers) throws ConfigurationException
     {
@@ -1223,7 +1223,8 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
 
             // a former DSE node restarts on its own data, imported with its bootstrap state COMPLETED
             if (!SystemKeyspace.bootstrapComplete())
-                DseUpgradeGuards.refuseAtStartupWhileUpgrading(replacing ? "replacing a node" : "bootstrapping a new node");
+                DseUpgradeGuards.refuseAtStartupWhileUpgrading(replacing ? "replacing a node"
+                                                                         : "bootstrapping a new node");
 
             DatabaseDescriptor.getInternodeAuthenticator().setupInternode();
             MessagingService.instance().listen();
@@ -5931,10 +5932,9 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
      */
     public void forceRemoveCompletion()
     {
-        DseUpgradeGuards.warnIfUpgrading("removenode force", getTokenMetadata().getLeavingEndpoints());
-
         if (!replicatingNodes.isEmpty()  || getTokenMetadata().getSizeOfLeavingEndpoints() > 0)
         {
+            DseUpgradeGuards.warnIfUpgrading("removenode force", getTokenMetadata().getLeavingEndpoints());
             logger.warn("Removal not confirmed for for {}", StringUtils.join(this.replicatingNodes, ","));
             for (InetAddressAndPort endpoint : getTokenMetadata().getLeavingEndpoints())
             {

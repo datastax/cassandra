@@ -62,12 +62,19 @@ import static org.assertj.core.api.Assertions.catchThrowable;
 
 /**
  * The operational guards of the DSE 6 upgrade: every guarded operation is refused with its text and counted while
- * the mode is on, and nothing changes with {@code NONE}.
+ * the upgrade is in progress, and nothing changes without the mode and without DSE peers.
  */
 public class Dse6UpgradeGuardsTest
 {
     private static final String REASON = ": it is not available while the upgrade from DSE is in progress";
     private static final String REFUSED = "storage_compatibility_mode DSE_6_8 refuses ";
+    private static final Config.PaxosVariant NON_LINEARIZABLE_V1 =
+        Config.PaxosVariant.v1_without_linearizable_reads_or_rejected_writes;
+    private static final Config.PaxosVariant[] V2_VARIANTS = {
+        Config.PaxosVariant.v2,
+        Config.PaxosVariant.v2_without_linearizable_reads,
+        Config.PaxosVariant.v2_without_linearizable_reads_or_rejected_writes };
+    private static final String BOOTSTRAP = "bootstrapping a new node";
     private static InetAddressAndPort dsePeer;
     private StorageCompatibilityMode storageModeBefore;
     private Config.PaxosVariant paxosVariantBefore;
@@ -102,7 +109,7 @@ public class Dse6UpgradeGuardsTest
         DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
     }
 
-    private static void none()
+    private static void withoutTheMode()
     {
         DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.UPGRADING);
     }
@@ -110,7 +117,7 @@ public class Dse6UpgradeGuardsTest
     @Test
     public void upgradeIsInProgressWithTheModeOrADsePeer()
     {
-        none();
+        withoutTheMode();
         assertThat(DseUpgradeGuards.upgradeInProgress()).isFalse();
         assertThat(DsePeers.knownDsePeers()).isEmpty();
         // versions of this software do not count
@@ -163,7 +170,7 @@ public class Dse6UpgradeGuardsTest
         assertThat(DseCompatRefusals.count(DseUpgradeGuards.BULK_LOAD)).isEqualTo(1);
 
         // without the mode: refused only while a DSE peer is recorded
-        none();
+        withoutTheMode();
         assertThat(DseUpgradeGuards.refusalWhileUpgrading(DseUpgradeGuards.BULK_LOAD)).isNull();
         assertThat(DseCompatRefusals.count(DseUpgradeGuards.BULK_LOAD)).isEqualTo(1);
         MessagingService.instance().versions.set(dsePeer, 1536);
@@ -175,10 +182,15 @@ public class Dse6UpgradeGuardsTest
     @Test
     public void guardsAreInertInNoneMode()
     {
-        none();
-        DseUpgradeGuards.refuseWhileUpgrading("decommission");
-        DseUpgradeGuards.refuseAtStartupWhileUpgrading("bootstrapping a new node");
-        assertThat(DseUpgradeGuards.schemaChangesFrozen()).isFalse();
+        for (StorageCompatibilityMode mode : new StorageCompatibilityMode[]{ StorageCompatibilityMode.NONE,
+                                                                             StorageCompatibilityMode.UPGRADING })
+        {
+            DatabaseDescriptor.setStorageCompatibilityMode(mode);
+            DseUpgradeGuards.refuseWhileUpgrading("decommission");
+            DseUpgradeGuards.refuseAtStartupWhileUpgrading("bootstrapping a new node");
+            DseUpgradeGuards.refuseRoleChange();
+            assertThat(DseUpgradeGuards.schemaChangesFrozen()).as(mode.name()).isFalse();
+        }
         assertThat(DseCompatRefusals.total()).isZero();
     }
 
@@ -198,8 +210,7 @@ public class Dse6UpgradeGuardsTest
         assertRefused("join", ss::joinRing);
         assertRefused("refresh", () -> ColumnFamilyStore.loadNewSSTables("system", "local"));
         assertRefused("repair", () -> ss.repairAsync("system", Collections.emptyMap()));
-        assertRefused("import", () -> Keyspace.open("system").getColumnFamilyStore("local")
-                                              .importNewSSTables(Collections.singleton("/nonexistent/dse6"), false, false, false, false, false, false));
+        assertRefused("import", Dse6UpgradeGuardsTest::importNewSSTables);
         assertThat(DseCompatRefusals.count("rebuild")).isEqualTo(3);
         assertThat(DseCompatRefusals.count("join")).isEqualTo(1);
         assertThat(DseCompatRefusals.total()).isEqualTo(11);
@@ -208,9 +219,10 @@ public class Dse6UpgradeGuardsTest
     @Test
     public void storageServiceOperationsAreNotGuardedInNoneMode()
     {
-        none();
+        withoutTheMode();
         StorageService ss = StorageService.instance;
-        // these fail for their usual reasons on a node that never joined a ring, or do nothing; never with the guard's text
+        // these fail for their usual reasons on a node that never joined a ring, or do nothing; never with the
+        // guard's text
         assertNotGuarded(() -> ss.decommission(false));
         assertNotGuarded(() -> ss.move("0"));
         assertNotGuarded(() -> ss.removeNode(UUID.randomUUID().toString()));
@@ -219,8 +231,7 @@ public class Dse6UpgradeGuardsTest
         assertNotGuarded(ss::forceRemoveCompletion);
         assertNotGuarded(() -> ColumnFamilyStore.loadNewSSTables("system", "local"));
         assertNotGuarded(() -> ss.repairAsync("system", Collections.emptyMap()));
-        assertNotGuarded(() -> Keyspace.open("system").getColumnFamilyStore("local")
-                                       .importNewSSTables(Collections.singleton("/nonexistent/dse6"), false, false, false, false, false, false));
+        assertNotGuarded(Dse6UpgradeGuardsTest::importNewSSTables);
         assertThat(DseCompatRefusals.total()).isZero();
     }
 
@@ -232,44 +243,44 @@ public class Dse6UpgradeGuardsTest
         // DSE_6 accepts exactly v1 at startup, and so at run time: setting it again is not a change of the variant
         StorageProxy.instance.setPaxosVariant("v1");
         assertThat(Paxos.getPaxosVariant()).isEqualTo(Config.PaxosVariant.v1);
-        int refused = 0;
-        for (Config.PaxosVariant variant : Config.PaxosVariant.values())
+        for (Config.PaxosVariant variant : V2_VARIANTS)
         {
-            if (variant == Config.PaxosVariant.v1)
-                continue;
-            assertRefused("changing paxos_variant to " + variant, () -> StorageProxy.instance.setPaxosVariant(variant.name()));
+            assertRefused("changing paxos_variant to " + variant,
+                          () -> StorageProxy.instance.setPaxosVariant(variant.name()));
             assertThat(Paxos.getPaxosVariant()).isEqualTo(Config.PaxosVariant.v1);
             assertThat(DseCompatRefusals.count("changing paxos_variant to " + variant)).isEqualTo(1);
-            refused++;
         }
-        // v1_without_linearizable_reads_or_rejected_writes and the three v2 variants
-        assertThat(DseCompatRefusals.total()).isEqualTo(refused).isEqualTo(4);
+        // the other v1 variant is refused by the check of the mode itself, not counted
+        assertThatThrownBy(() -> StorageProxy.instance.setPaxosVariant(NON_LINEARIZABLE_V1.name()))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageStartingWith("storage_compatibility_mode DSE_6_8 requires paxos_variant v1, found " +
+                                NON_LINEARIZABLE_V1);
+        assertThat(Paxos.getPaxosVariant()).isEqualTo(Config.PaxosVariant.v1);
+        assertThat(DseCompatRefusals.total()).isEqualTo(3);
 
         // without the mode and without DSE peers, every variant is accepted
-        none();
+        withoutTheMode();
         for (Config.PaxosVariant variant : Config.PaxosVariant.values())
         {
             StorageProxy.instance.setPaxosVariant(variant.name());
             assertThat(Paxos.getPaxosVariant()).isEqualTo(variant);
         }
-        assertThat(DseCompatRefusals.total()).isEqualTo(4);
+        assertThat(DseCompatRefusals.total()).isEqualTo(3);
     }
 
     @Test
     public void paxosVariantChangeWithoutTheModeButWithADsePeerRefusesOnlyV2()
     {
-        none();
+        withoutTheMode();
         Paxos.setPaxosVariant(Config.PaxosVariant.v1);
         MessagingService.instance().versions.set(dsePeer, 1536);
         assertThat(DseUpgradeGuards.upgradeInProgress()).isTrue();
-        // as before the DSE_6 mode required exactly v1: both v1 variants are accepted
+        // without the mode both v1 variants are accepted
         StorageProxy.instance.setPaxosVariant("v1_without_linearizable_reads_or_rejected_writes");
-        assertThat(Paxos.getPaxosVariant()).isEqualTo(Config.PaxosVariant.v1_without_linearizable_reads_or_rejected_writes);
+        assertThat(Paxos.getPaxosVariant()).isEqualTo(NON_LINEARIZABLE_V1);
         StorageProxy.instance.setPaxosVariant("v1");
         assertThat(Paxos.getPaxosVariant()).isEqualTo(Config.PaxosVariant.v1);
-        for (Config.PaxosVariant variant : new Config.PaxosVariant[]{ Config.PaxosVariant.v2,
-                                                                      Config.PaxosVariant.v2_without_linearizable_reads,
-                                                                      Config.PaxosVariant.v2_without_linearizable_reads_or_rejected_writes })
+        for (Config.PaxosVariant variant : V2_VARIANTS)
         {
             assertThatThrownBy(() -> StorageProxy.instance.setPaxosVariant(variant.name()))
             .isInstanceOf(UnsupportedOperationException.class)
@@ -295,7 +306,7 @@ public class Dse6UpgradeGuardsTest
             assertThat(DseUpgradeGuards.schemaChangesFrozen()).isFalse();
         }
 
-        none();
+        withoutTheMode();
         assertThat(DseUpgradeGuards.schemaChangesFrozen()).isFalse();
         assertThat(DseCompatRefusals.count(DseUpgradeGuards.SCHEMA_CHANGE)).isEqualTo(1);
     }
@@ -303,7 +314,7 @@ public class Dse6UpgradeGuardsTest
     @Test
     public void aNewNodeIsRefusedWhenItsShadowRoundShowsDseNodes() throws Exception
     {
-        none();
+        withoutTheMode();
         InetAddressAndPort upgraded = InetAddressAndPort.getByName("127.0.0.49:7000");
         Map<InetAddressAndPort, EndpointState> states = new HashMap<>();
         states.put(upgraded, stateWithNetVersion(MessagingService.VERSION_DS_20));
@@ -313,13 +324,15 @@ public class Dse6UpgradeGuardsTest
         EndpointState left = stateWithNetVersion(1536);
         left.addApplicationState(ApplicationState.STATUS_WITH_PORT,
                                  new VersionedValue.VersionedValueFactory(DatabaseDescriptor.getPartitioner())
-                                 .left(Collections.singleton(DatabaseDescriptor.getPartitioner().getMinimumToken()), 0L));
+                                 .left(Collections.singleton(DatabaseDescriptor.getPartitioner().getMinimumToken()),
+                                       0L));
         states.put(InetAddressAndPort.getByName("127.0.0.52:7000"), left);
         DseUpgradeGuards.refuseJoinWithDsePeersInGossip(states, null, "bootstrapping a new node");
         // a NET_VERSION that is not a number is not interpreted
         Map<InetAddressAndPort, EndpointState> garbled = new HashMap<>();
         EndpointState notANumber = new EndpointState(new HeartBeatState(1, 1));
-        notANumber.addApplicationState(ApplicationState.NET_VERSION, VersionedValue.unsafeMakeVersionedValue("not-a-version", 1));
+        notANumber.addApplicationState(ApplicationState.NET_VERSION,
+                                       VersionedValue.unsafeMakeVersionedValue("not-a-version", 1));
         garbled.put(InetAddressAndPort.getByName("127.0.0.60:7000"), notANumber);
         DseUpgradeGuards.refuseJoinWithDsePeersInGossip(garbled, null, "bootstrapping a new node");
         // a DSE node as the upgraded peer gossips it, a 4.0 node, and one without NET_VERSION
@@ -335,11 +348,11 @@ public class Dse6UpgradeGuardsTest
         .hasMessage(REFUSED + "replacing a node" + REASON);
         // a node gossiping the dialect itself (HCD 1.2 at 11, the stand-in of the test harness) counts too: a new node
         // cannot speak it either, and unlike the listing of DSE peers the refusal does not tell it from a DSE node
-        none();
+        withoutTheMode();
         InetAddressAndPort atTheDialect = InetAddressAndPort.getByName("127.0.0.58:7000");
         Map<InetAddressAndPort, EndpointState> dialectOnly = new HashMap<>();
         dialectOnly.put(atTheDialect, stateWithNetVersion(MessagingService.VERSION_3014));
-        assertThatThrownBy(() -> DseUpgradeGuards.refuseJoinWithDsePeersInGossip(dialectOnly, null, "bootstrapping a new node"))
+        assertThatThrownBy(() -> DseUpgradeGuards.refuseJoinWithDsePeersInGossip(dialectOnly, null, BOOTSTRAP))
         .isInstanceOf(ConfigurationException.class)
         .hasMessageContaining("refuses bootstrapping a new node");
     }
@@ -347,53 +360,60 @@ public class Dse6UpgradeGuardsTest
     @Test
     public void onlyADseNodeThatLeftTheRingIsNoLongerAPeer() throws Exception
     {
-        VersionedValue.VersionedValueFactory factory = new VersionedValue.VersionedValueFactory(DatabaseDescriptor.getPartitioner());
+        VersionedValue.VersionedValueFactory factory =
+            new VersionedValue.VersionedValueFactory(DatabaseDescriptor.getPartitioner());
         InetAddressAndPort removed = InetAddressAndPort.getByName("127.0.0.53:7000");
         InetAddressAndPort removing = InetAddressAndPort.getByName("127.0.0.54:7000");
         InetAddressAndPort hibernating = InetAddressAndPort.getByName("127.0.0.55:7000");
         EndpointState removedState = stateWithNetVersion(1536);
-        removedState.addApplicationState(ApplicationState.STATUS_WITH_PORT, factory.removedNonlocal(UUID.randomUUID(), 0L));
+        removedState.addApplicationState(ApplicationState.STATUS_WITH_PORT,
+                                         factory.removedNonlocal(UUID.randomUUID(), 0L));
         EndpointState removingState = stateWithNetVersion(1536);
-        removingState.addApplicationState(ApplicationState.STATUS_WITH_PORT, factory.removingNonlocal(UUID.randomUUID()));
+        removingState.addApplicationState(ApplicationState.STATUS_WITH_PORT,
+                                          factory.removingNonlocal(UUID.randomUUID()));
         EndpointState hibernatingState = stateWithNetVersion(1536);
         hibernatingState.addApplicationState(ApplicationState.STATUS_WITH_PORT, factory.hibernate(true));
         try
         {
             // a new node: a removed DSE node does not hold it back, one whose removal is streaming or that is being
             // replaced (hibernating) does
-            none();
+            withoutTheMode();
             Map<InetAddressAndPort, EndpointState> states = new HashMap<>();
             states.put(removed, removedState);
-            DseUpgradeGuards.refuseJoinWithDsePeersInGossip(states, null, "bootstrapping a new node");
-            for (Map.Entry<InetAddressAndPort, EndpointState> counted : Map.of(removing, removingState,
-                                                                               hibernating, hibernatingState).entrySet())
+            DseUpgradeGuards.refuseJoinWithDsePeersInGossip(states, null, BOOTSTRAP);
+            Map<InetAddressAndPort, EndpointState> stillInTheRing = Map.of(removing, removingState,
+                                                                           hibernating, hibernatingState);
+            for (Map.Entry<InetAddressAndPort, EndpointState> counted : stillInTheRing.entrySet())
             {
                 Map<InetAddressAndPort, EndpointState> withIt = new HashMap<>(states);
                 withIt.put(counted.getKey(), counted.getValue());
-                assertThatThrownBy(() -> DseUpgradeGuards.refuseJoinWithDsePeersInGossip(withIt, null, "bootstrapping a new node"))
+                assertThatThrownBy(() -> DseUpgradeGuards.refuseJoinWithDsePeersInGossip(withIt, null, BOOTSTRAP))
                 .as(String.valueOf(counted.getKey()))
                 .isInstanceOf(ConfigurationException.class);
             }
 
-            // the DSE peers named in the DSE 6 mode: a DSE node that was removed is not named, as in nodetool compatstatus
+            // the DSE peers known, as nodetool compatstatus lists them: a removed DSE node is not one, also when its
+            // version is recorded at the dialect
             dse6();
             Gossiper.instance.endpointStateMap.put(removed, removedState);
             Gossiper.instance.endpointStateMap.put(hibernating, hibernatingState);
+            MessagingService.instance().versions.set(removed, MessagingService.VERSION_3014);
             assertThat(DsePeers.knownDsePeers()).containsExactly(hibernating);
             assertThat(MessagingService.instance().getDsePeers()).containsOnlyKeys(hibernating.getHostAddressAndPort());
         }
         finally
         {
+            MessagingService.instance().versions.reset(removed);
             Gossiper.instance.endpointStateMap.remove(removed);
             Gossiper.instance.endpointStateMap.remove(hibernating);
         }
     }
 
     @Test
-    public void aDseNodeKnownOnlyFromItsGossipStateIsNamed() throws Exception
+    public void aDseNodeKnownOnlyFromItsGossipStateIsKnown() throws Exception
     {
-        // a DSE node whose version the storage service does not record (not a ring member yet, or hibernating), not
-        // identified and not on record: named in DSE_6 mode, as nodetool compatstatus lists it
+        // a DSE node whose version the storage service does not record (not a ring member yet, or hibernating) is a
+        // DSE peer in every mode, and nodetool compatstatus lists it
         InetAddressAndPort inGossip = InetAddressAndPort.getByName("127.0.0.56:7000");
         InetAddressAndPort hcd = InetAddressAndPort.getByName("127.0.0.57:7000");
         InetAddressAndPort self = FBUtilities.getBroadcastAddressAndPort();
@@ -405,8 +425,9 @@ public class Dse6UpgradeGuardsTest
             Gossiper.instance.endpointStateMap.put(hcd, stateWithNetVersion(MessagingService.VERSION_3014));
             // this node's own state is never a peer, whatever it carries
             selfBefore = Gossiper.instance.endpointStateMap.put(self, stateWithNetVersion(1536));
-            none();
+            withoutTheMode();
             assertThat(DsePeers.knownDsePeers()).containsExactly(inGossip);
+            assertThat(MessagingService.instance().getDsePeers()).containsOnlyKeys(inGossip.getHostAddressAndPort());
             dse6();
             assertThat(DsePeers.knownDsePeers()).containsExactly(inGossip);
             assertThat(MessagingService.instance().getDsePeers()).containsOnlyKeys(inGossip.getHostAddressAndPort());
@@ -422,33 +443,38 @@ public class Dse6UpgradeGuardsTest
         }
     }
 
-    /** assassinate and removenode force stream nothing: allowed while upgrading, with a WARN. */
+    /** assassinate and removenode force stream nothing: allowed while upgrading, with a WARN, in every mode. */
     @Test
     public void assassinateAndForcedRemovalAreAllowedWithAWarning()
     {
-        none();
+        String warning = "assassinate of " + dsePeer + " during the DSE upgrade: nothing is streamed, so their " +
+                         "ranges keep fewer replicas until a repair after the upgrade";
+        withoutTheMode();
         assertThat(logged(() -> DseUpgradeGuards.warnIfUpgrading("assassinate", dsePeer), Level.WARN)).isEmpty();
+        MessagingService.instance().versions.set(dsePeer, 1536);
+        assertThat(loggedWarning(() -> DseUpgradeGuards.warnIfUpgrading("assassinate", dsePeer))).isEqualTo(warning);
+        MessagingService.instance().versions.reset(dsePeer);
         dse6();
-        assertThat(loggedWarning(() -> DseUpgradeGuards.warnIfUpgrading("assassinate", dsePeer)))
-        .isEqualTo("assassinate of " + dsePeer + " during the DSE upgrade: nothing is streamed, so their ranges keep " +
-                   "fewer replicas until a repair after the upgrade");
-        assertThat(loggedWarning(StorageService.instance::forceRemoveCompletion)).startsWith("removenode force of []");
+        assertThat(loggedWarning(() -> DseUpgradeGuards.warnIfUpgrading("assassinate", dsePeer))).isEqualTo(warning);
+        // nothing to force: no WARN
+        assertThat(logged(StorageService.instance::forceRemoveCompletion, Level.WARN)).isEmpty();
         assertThat(DseCompatRefusals.total()).isZero();
     }
 
-    /** A replacement without the mode: its shadow round does not count the node it replaces, only the other DSE 6 nodes. */
+    /** A replacement without the mode: its shadow round counts the other DSE 6 nodes, not the node it replaces. */
     @Test
     public void theShadowRoundOfAReplacementDoesNotCountTheReplacedNode() throws Exception
     {
-        none();
+        withoutTheMode();
         InetAddressAndPort replaced = InetAddressAndPort.getByName("127.0.0.66:7000");
         InetAddressAndPort other = InetAddressAndPort.getByName("127.0.0.67:7000");
         Map<InetAddressAndPort, EndpointState> states = new HashMap<>();
         states.put(replaced, stateWithNetVersion(1536));
-        states.put(InetAddressAndPort.getByName("127.0.0.68:7000"), stateWithNetVersion(MessagingService.VERSION_DS_20));
+        states.put(InetAddressAndPort.getByName("127.0.0.68:7000"),
+                   stateWithNetVersion(MessagingService.VERSION_DS_20));
         DseUpgradeGuards.refuseJoinWithDsePeersInGossip(states, replaced, "replacing a node");
         // the same states refuse a bootstrap
-        assertThatThrownBy(() -> DseUpgradeGuards.refuseJoinWithDsePeersInGossip(states, null, "bootstrapping a new node"))
+        assertThatThrownBy(() -> DseUpgradeGuards.refuseJoinWithDsePeersInGossip(states, null, BOOTSTRAP))
         .isInstanceOf(ConfigurationException.class);
         // and another DSE 6 node in gossip refuses the replacement
         states.put(other, stateWithNetVersion(1536));
@@ -457,10 +483,18 @@ public class Dse6UpgradeGuardsTest
         .hasMessage("storage_compatibility_mode UPGRADING refuses replacing a node" + REASON);
     }
 
+    private static void importNewSSTables()
+    {
+        Keyspace.open("system").getColumnFamilyStore("local")
+                .importNewSSTables(Collections.singleton("/nonexistent/dse6"),
+                                   false, false, false, false, false, false);
+    }
+
     private static EndpointState stateWithNetVersion(int version)
     {
         EndpointState state = new EndpointState(new HeartBeatState(1, 1));
-        state.addApplicationState(ApplicationState.NET_VERSION, new VersionedValue.VersionedValueFactory(null).networkVersion(version));
+        state.addApplicationState(ApplicationState.NET_VERSION,
+                                  new VersionedValue.VersionedValueFactory(null).networkVersion(version));
         return state;
     }
 
@@ -502,7 +536,7 @@ public class Dse6UpgradeGuardsTest
     }
 
     @Test
-    public void aDsePeerSeededFromItsStoredReleaseIsNamed() throws Exception
+    public void aDsePeerSeededFromItsStoredReleaseIsKnown() throws Exception
     {
         dse6();
         InetAddressAndPort down = InetAddressAndPort.getByName("127.0.0.48:7000");

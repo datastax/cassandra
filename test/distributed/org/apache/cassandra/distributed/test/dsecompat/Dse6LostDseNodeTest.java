@@ -63,7 +63,7 @@ import static org.awaitility.Awaitility.await;
  */
 public class Dse6LostDseNodeTest extends TestBaseImpl
 {
-    /** A DSE node lost for good: a ring member that exists only in the gossip state injected on node 1, convicted down. */
+    /** A DSE node lost for good: a ring member that exists only in the gossip state injected on node 1. */
     private static final String LOST_DSE_NODE = "127.0.10.98:7012";
     /** The NET_VERSION a DSE 6.8 node gossips. */
     private static final int DSE_NET_VERSION = 1536;
@@ -96,7 +96,8 @@ public class Dse6LostDseNodeTest extends TestBaseImpl
             String listed = "(?m)^  /?" + Pattern.quote(LOST_DSE_NODE) + " ";
             assertThat(node.nodetoolResult("compatstatus").getStdout()).containsPattern(listed);
 
-            assertRefused(node.nodetoolResult("removenode", hostId), "storage_compatibility_mode DSE_6_8 refuses removenode: ");
+            assertRefused(node.nodetoolResult("removenode", hostId),
+                          "storage_compatibility_mode DSE_6_8 refuses removenode: ");
             node.nodetoolResult("assassinate", LOST_DSE_NODE).asserts().success();
             await().atMost(1, TimeUnit.MINUTES).pollInterval(1, TimeUnit.SECONDS)
                    .until(() -> !node.nodetoolResult("status").getStdout().contains(address(LOST_DSE_NODE)));
@@ -113,7 +114,7 @@ public class Dse6LostDseNodeTest extends TestBaseImpl
      * Once every node runs without the mode, a node without the mode replaces a DSE 6 node lost for good (its gossip
      * state injected on node 1 as a ring member that is down, which keeps the upgrade in progress there): its shadow
      * round does not count the replaced node, and no other DSE 6 node is in gossip, so it takes over the tokens of the
-     * lost node and streams their data from node 1. The other guarded operations stay refused on node 1.
+     * lost node and streams their data from node 1.
      */
     @Test
     public void aNodeWithoutTheModeReplacesALostDseNode() throws Throwable
@@ -147,7 +148,8 @@ public class Dse6LostDseNodeTest extends TestBaseImpl
             awaitStatus(node, "UN", address);
             await().atMost(1, TimeUnit.MINUTES).pollInterval(1, TimeUnit.SECONDS)
                    .until(() -> !node.nodetoolResult("status").getStdout().contains(address(LOST_DSE_NODE)));
-            assertThat(replacing.callOnInstance(() -> StorageService.instance.getTokens().toString())).isEqualTo("[12345]");
+            assertThat(replacing.callOnInstance(() -> StorageService.instance.getTokens().toString()))
+            .isEqualTo("[12345]");
         }
     }
 
@@ -174,9 +176,11 @@ public class Dse6LostDseNodeTest extends TestBaseImpl
             states.put(ApplicationState.STATUS_WITH_PORT, values.normal(tokens));
             states.put(ApplicationState.STATUS, values.normal(tokens));
             EndpointState state = new EndpointState(new HeartBeatState(1, 1), states);
-            Gossiper.runInGossipStageBlocking(() -> Gossiper.instance.applyStateLocally(Collections.singletonMap(endpoint, state)));
+            Gossiper.runInGossipStageBlocking(
+                () -> Gossiper.instance.applyStateLocally(Collections.singletonMap(endpoint, state)));
             // its echo is never answered (?N in nodetool status): convicted as a node that stopped answering is
-            Gossiper.runInGossipStageBlocking(() -> Gossiper.instance.markDead(endpoint, Gossiper.instance.getEndpointStateForEndpoint(endpoint)));
+            Gossiper.runInGossipStageBlocking(
+                () -> Gossiper.instance.markDead(endpoint, Gossiper.instance.getEndpointStateForEndpoint(endpoint)));
         }
         catch (UnknownHostException e)
         {

@@ -221,8 +221,8 @@ public class Dse6IndexClassesTest extends CQLTester
             }
 
             // and dropping it works (the loop ends in the DSE 6 mode, whose schema freeze the property lifts)
-            try (WithProperties allowDdl = new WithProperties().set(CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_ALLOW_DDL,
-                                                                    true))
+            try (WithProperties allowDdl = new WithProperties()
+                                           .set(CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true))
             {
                 execute("DROP INDEX " + KEYSPACE + ".foreign_index");
                 assertThat(currentTableMetadata().indexes.isEmpty()).isTrue();

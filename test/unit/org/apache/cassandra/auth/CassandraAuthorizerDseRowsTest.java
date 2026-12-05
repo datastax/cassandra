@@ -81,8 +81,9 @@ public class CassandraAuthorizerDseRowsTest extends CQLTester
     public static void setupClass()
     {
         // GRANT and REVOKE run in the DSE 6 mode with allow_ddl only
-        properties = new WithProperties().set(CassandraRelevantProperties.ORG_APACHE_CASSANDRA_DISABLE_MBEAN_REGISTRATION, true)
-                                         .set(CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true);
+        properties = new WithProperties()
+                     .set(CassandraRelevantProperties.ORG_APACHE_CASSANDRA_DISABLE_MBEAN_REGISTRATION, true)
+                     .set(CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true);
         CQLTester.setUpClass();
         requireAuthentication();
         requireNetwork();

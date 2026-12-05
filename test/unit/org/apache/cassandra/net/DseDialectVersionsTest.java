@@ -280,14 +280,14 @@ public class DseDialectVersionsTest
             // a gossip endpoint at the dialect
             Gossiper.instance.initializeNodeUnsafe(dsePeer, UUID.randomUUID(), 1);
             versions.set(dsePeer, DSE_DIALECT);
-            assertThat(DsePeers.knownDsePeers()).isNotEmpty();
+            assertThat(DsePeers.knownDsePeers()).containsExactly(dsePeer);
             versions.reset(dsePeer);
             Gossiper.instance.unsafeAnnulEndpoint(dsePeer);
             assertThat(DsePeers.knownDsePeers()).isEmpty();
 
             // a gossiped DSE NET_VERSION
             Gossiper.instance.initializeNodeUnsafe(gossipingDse, UUID.randomUUID(), 1536, 1);
-            assertThat(DsePeers.knownDsePeers()).isNotEmpty();
+            assertThat(DsePeers.knownDsePeers()).containsExactly(gossipingDse);
 
             appender.list.clear();
             DsePeers.warnIfNoneKnownAtStartup();

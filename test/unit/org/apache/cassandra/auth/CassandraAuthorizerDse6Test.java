@@ -81,8 +81,9 @@ public class CassandraAuthorizerDse6Test extends CQLTester
     @BeforeClass
     public static void setupClass()
     {
-        properties = new WithProperties().set(CassandraRelevantProperties.ORG_APACHE_CASSANDRA_DISABLE_MBEAN_REGISTRATION, true)
-                                         .set(CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true);
+        properties = new WithProperties()
+                     .set(CassandraRelevantProperties.ORG_APACHE_CASSANDRA_DISABLE_MBEAN_REGISTRATION, true)
+                     .set(CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true);
         CQLTester.setUpClass();
         requireAuthentication();
         requireNetwork();
@@ -122,7 +123,7 @@ public class CassandraAuthorizerDse6Test extends CQLTester
     public void permissionsOnlyInDse6ModeWhenDseHasNoIndex() throws Throwable
     {
         useSuperUser();
-        // created before the mode is set: the mode freezes the schema
+        // created before the mode is set
         String table = createTable("CREATE TABLE %s (k int PRIMARY KEY, v int)");
         String resource = "data/" + KEYSPACE + '/' + table;
         String role = "dse6_unindexed";
@@ -199,7 +200,8 @@ public class CassandraAuthorizerDse6Test extends CQLTester
             // the trigger of the fill, DSE's grantables column, is kept by the update of system_auth
             assertThat(Schema.instance.getTableMetadata(SchemaConstants.AUTH_KEYSPACE_NAME,
                                                         AuthKeyspace.RESOURCE_ROLE_INDEX)).isNotNull();
-            assertThat(Schema.instance.getTableMetadata(SchemaConstants.AUTH_KEYSPACE_NAME, AuthKeyspace.ROLE_PERMISSIONS)
+            assertThat(Schema.instance.getTableMetadata(SchemaConstants.AUTH_KEYSPACE_NAME,
+                                                        AuthKeyspace.ROLE_PERMISSIONS)
                                       .getColumn(ColumnIdentifier.getInterned("grantables", true))).isNotNull();
             assertThat(CassandraAuthorizer.resourceIndexFillPending()).isTrue();
             assertThat(DatabaseDescriptor.getAuthorizer().revokeAllOn(DataResource.table(KEYSPACE, dropped))).containsExactly(RoleResource.role(role));
@@ -363,14 +365,18 @@ public class CassandraAuthorizerDse6Test extends CQLTester
 
             // the permissions granted to the creator of a keyspace and of a table
             String createdKeyspace = "data/created_ks_in_dse6";
-            assertThat(executeNet("CREATE KEYSPACE created_ks_in_dse6 WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 1}")
+            assertThat(executeNet("CREATE KEYSPACE created_ks_in_dse6 WITH replication = " +
+                                  "{'class': 'SimpleStrategy', 'replication_factor': 1}")
                        .getExecutionInfo().getWarnings())
             .containsExactly(notGranted("cassandra", createdKeyspace));
-            assertThat(permissions("cassandra", createdKeyspace)).containsExactlyInAnyOrder("CREATE", "ALTER", "DROP", "SELECT", "MODIFY", "AUTHORIZE");
+            assertThat(permissions("cassandra", createdKeyspace))
+            .containsExactlyInAnyOrder("CREATE", "ALTER", "DROP", "SELECT", "MODIFY", "AUTHORIZE");
             String createdTable = "data/created_ks_in_dse6/created_in_dse6";
-            assertThat(executeNet("CREATE TABLE created_ks_in_dse6.created_in_dse6 (k int PRIMARY KEY)").getExecutionInfo().getWarnings())
+            assertThat(executeNet("CREATE TABLE created_ks_in_dse6.created_in_dse6 (k int PRIMARY KEY)")
+                       .getExecutionInfo().getWarnings())
             .containsExactly(notGranted("cassandra", createdTable));
-            assertThat(permissions("cassandra", createdTable)).containsExactlyInAnyOrder("ALTER", "DROP", "SELECT", "MODIFY", "AUTHORIZE");
+            assertThat(permissions("cassandra", createdTable))
+            .containsExactlyInAnyOrder("ALTER", "DROP", "SELECT", "MODIFY", "AUTHORIZE");
             executeNet("DROP KEYSPACE created_ks_in_dse6");
             assertThat(permissions("cassandra", createdTable)).isEmpty();
             assertThat(permissions("cassandra", createdKeyspace)).isEmpty();
@@ -402,8 +408,10 @@ public class CassandraAuthorizerDse6Test extends CQLTester
                                 format("GRANT %s TO cassandra", role),
                                 format("REVOKE %s FROM cassandra", role),
                                 format("DROP ROLE %s", role),
-                                "CREATE USER dse6_frozen_user WITH PASSWORD 'secret'" };
-        try (WithProperties frozen = new WithProperties().set(CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, false))
+                                "CREATE USER dse6_frozen_user WITH PASSWORD 'secret'",
+                                "DROP ROLE IF EXISTS dse6_frozen_missing" };
+        try (WithProperties frozen = new WithProperties()
+                                     .set(CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, false))
         {
             DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
             for (String statement : statements)
@@ -414,9 +422,15 @@ public class CassandraAuthorizerDse6Test extends CQLTester
             assertThat(DseCompatRefusals.count(DseUpgradeGuards.ROLE_CHANGE)).isEqualTo(before + statements.length);
             executeNet(format("LIST ALL PERMISSIONS OF %s", role));
             executeNet("LIST ROLES");
+            executeNet("LIST USERS");
+            // refused when executed, not when prepared
+            sessionNet().prepare(statements[0]);
+            assertThat(DseCompatRefusals.count(DseUpgradeGuards.ROLE_CHANGE)).isEqualTo(before + statements.length);
 
             DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
             executeNet(format("GRANT SELECT ON %s.%s TO %s", KEYSPACE, table, role));
+            executeNet("DROP ROLE IF EXISTS dse6_frozen_missing");
+            assertThat(DseCompatRefusals.count(DseUpgradeGuards.ROLE_CHANGE)).isEqualTo(before + statements.length);
         }
         finally
         {

@@ -36,7 +36,7 @@ import static org.apache.cassandra.net.DseCompatRefusals.Reason.UPGRADE_IN_PROGR
 /**
  * The operational guards of the in-place upgrade from DSE. While it is in progress ({@link #upgradeInProgress}),
  * bootstrap, replace, bootstrap resume, join, decommission, removenode, move, rebuild, repair, refresh, import, an
- * incoming bulk load, resetlocalschema and a change of {@code paxos_variant} are refused and counted for
+ * incoming bulk load, resetlocalschema and a change to a Paxos v2 {@code paxos_variant} are refused and counted for
  * {@code nodetool compatstatus}; {@code assassinate} and {@code removenode force}, which stream nothing, are allowed
  * with a WARN. In the DSE 6 mode schema, role and permission changes are refused too, unless
  * {@code -Dcassandra.storage_compatibility_mode.allow_ddl=true}. A new node also refuses to join when its shadow round
@@ -58,7 +58,7 @@ public final class DseUpgradeGuards
     }
 
     /** True in the DSE 6 mode, or while a DSE peer is known ({@link DsePeers#knownDsePeers}). */
-    public static boolean upgradeInProgress()
+    static boolean upgradeInProgress()
     {
         return DseCompat.enabled() || !DsePeers.knownDsePeers().isEmpty();
     }
@@ -127,8 +127,8 @@ public final class DseUpgradeGuards
     }
 
     /**
-     * Refuses a statement that changes roles or permissions (GRANT, REVOKE, CREATE/ALTER/DROP ROLE or USER, ADD/DROP
-     * IDENTITY) while the schema is frozen: DSE nodes read the same {@code system_auth} rows.
+     * Refuses a role or permission statement (GRANT, REVOKE, CREATE/ALTER/DROP ROLE or USER, ADD/DROP IDENTITY) while
+     * the schema is frozen, also one that changes nothing ({@code IF [NOT] EXISTS}): DSE nodes read the same rows.
      */
     public static void refuseRoleChange() throws InvalidRequestException
     {
