@@ -499,7 +499,8 @@ public class OutboundConnection
         JVMStabilityInspector.inspectThrowable(t);
         releaseCapacity(1, canonicalSize(message));
         errorCount += 1;
-        errorBytes += pre40 ? pre40SizeOrCanonical(message, messagingVersion) : message.serializedSize(messagingVersion);
+        // a pre-4.0 sizing may be what failed: the canonical size was computed when the message was queued
+        errorBytes += pre40 ? canonicalSize(message) : message.serializedSize(messagingVersion);
         callbacks.onFailedSerialize(message, template.to, messagingVersion, bytesWrittenToNetwork, t);
     }
 
@@ -517,23 +518,6 @@ public class OutboundConnection
         errorBytes += canonicalSize(message);
         DseCompatRefusals.refused(DseCompat.refusedVerb(message.verb()));
         callbacks.onRefused(message, template.to);
-    }
-
-    /**
-     * The size at a pre-4.0 version of a message that failed to serialize, or its canonical size when it cannot even be
-     * sized at that version: this must not throw, or the message would never leave the queue.
-     */
-    private int pre40SizeOrCanonical(Message<?> message, int messagingVersion)
-    {
-        try
-        {
-            return message.serializedSize(messagingVersion);
-        }
-        catch (Throwable t)
-        {
-            JVMStabilityInspector.inspectThrowable(t);
-            return canonicalSize(message);
-        }
     }
 
     /**
