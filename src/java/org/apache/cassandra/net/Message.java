@@ -27,7 +27,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicLong;
 import javax.annotation.Nullable;
 
 import com.google.common.annotations.VisibleForTesting;
@@ -803,12 +802,6 @@ public class Message<T>
     {
         private static final int CREATION_TIME_SIZE = 4;
 
-        /**
-         * Payloads of pre-4.0 responses skipped because no callback was registered for them (DSE 6 compatibility
-         * mode).
-         */
-        private static final AtomicLong skippedPayloadsPre40 = new AtomicLong();
-
         private Serializer()
         {
         }
@@ -1237,32 +1230,14 @@ public class Message<T>
             {
                 // if there's no deserializer for the verb, skip the payload bytes to leave
                 // the stream in a clean state (for the next message)
-                if (payloadSize > 0)
-                    onSkippedPayloadPre40(header, payloadSize);
+                if (payloadSize > 0 && logger.isTraceEnabled())
+                    logger.trace("Skipping the {}-byte payload of {} {} from {}: no callback is registered for it",
+                                 payloadSize, header.verb, header.id, header.from);
                 in.skipBytesFully(payloadSize);
                 return null;
             }
 
             return serializer.deserialize(in, version);
-        }
-
-        /**
-         * A response from a pre-4.0 peer names no verb of its own: its payload can only be read while the callback of
-         * its request is registered. One that arrives after the callback expired (or was never registered, like the
-         * acknowledgement of a one-way message) is skipped, logged at TRACE; a test-visible counter records it.
-         */
-        private static void onSkippedPayloadPre40(Header header, int payloadSize)
-        {
-            skippedPayloadsPre40.incrementAndGet();
-            if (logger.isTraceEnabled())
-                logger.trace("Skipping the {}-byte payload of {} {} from {}: no callback is registered for it",
-                             payloadSize, header.verb, header.id, header.from);
-        }
-
-        @VisibleForTesting
-        static long skippedPayloadsPre40()
-        {
-            return skippedPayloadsPre40.get();
         }
 
         private <T> int serializedSizePre40(Message<T> message, int version)
@@ -1819,7 +1794,7 @@ public class Message<T>
     private Pre40Sizes pre40Sizes(int version)
     {
         if (!DseCompat.enabled())
-            throw new IllegalStateException("Unkown serialization version " + version);
+            throw new IllegalStateException("Unknown serialization version " + version);
         Pre40Sizes sizes = pre40Sizes;
         if (sizes == null)
             pre40Sizes = sizes = new Pre40Sizes();
