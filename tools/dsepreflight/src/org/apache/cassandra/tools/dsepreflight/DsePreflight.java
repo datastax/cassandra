@@ -43,7 +43,7 @@ import org.apache.cassandra.utils.logging.LoggingSupportFactory;
 /**
  * {@code dsepreflight}: the preflight inspection of a DataStax Enterprise 6.8/6.9 node before its in-place upgrade to
  * HCD 2.0. Run on every DSE node, DSE running or stopped, from the unpacked HCD 2.0 tarball; it reads the node's files
- * and never writes to them. It reports whether and how the node can be upgraded, and exits with {@value #EXIT_BLOCKED}
+ * and never writes to them. It reports whether the node can be upgraded, and exits with {@value #EXIT_BLOCKED}
  * when it finds a feature that forbids the upgrade.
  * <p>
  * Exit codes: {@value #EXIT_READY} ready (warnings allowed), {@value #EXIT_BLOCKED} blocking findings, {@value #EXIT_ERROR}
@@ -210,8 +210,6 @@ public final class DsePreflight
                     header = true;
                 }
                 out.println("  [" + finding.code + "] " + finding.message);
-                if (finding.remedy != null)
-                    out.println("      What to do: " + finding.remedy);
             }
         }
     }

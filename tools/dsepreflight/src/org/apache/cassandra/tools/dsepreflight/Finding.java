@@ -16,14 +16,12 @@
 
 package org.apache.cassandra.tools.dsepreflight;
 
-import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 
 /**
- * One finding of the preflight inspection: what was found, how serious it is, and what to do on DSE before the upgrade.
- * Serialized as is in the JSON report; the codes are stable, the texts are for people.
+ * One finding of the preflight inspection: a stable code, its severity and one line with the values found.
+ * Serialized as is in the JSON report.
  */
-@JsonInclude(JsonInclude.Include.NON_NULL)
 public final class Finding
 {
     public enum Severity
@@ -43,41 +41,37 @@ public final class Finding
     public String code;
     @JsonProperty("message")
     public String message;
-    /** what to do about it; null when nothing is to be done */
-    @JsonProperty("remedy")
-    public String remedy;
 
     /** For the JSON reader. */
     public Finding()
     {
     }
 
-    public Finding(Severity severity, String code, String message, String remedy)
+    public Finding(Severity severity, String code, String message)
     {
         this.severity = severity;
         this.code = code;
         this.message = message;
-        this.remedy = remedy;
     }
 
-    static Finding blocking(String code, String message, String remedy)
+    static Finding blocking(String code, String message)
     {
-        return new Finding(Severity.BLOCKING, code, message, remedy);
+        return new Finding(Severity.BLOCKING, code, message);
     }
 
-    static Finding warning(String code, String message, String remedy)
+    static Finding warning(String code, String message)
     {
-        return new Finding(Severity.WARNING, code, message, remedy);
+        return new Finding(Severity.WARNING, code, message);
     }
 
     static Finding info(String code, String message)
     {
-        return new Finding(Severity.INFO, code, message, null);
+        return new Finding(Severity.INFO, code, message);
     }
 
     @Override
     public String toString()
     {
-        return severity + " " + code + ": " + message + (remedy == null ? "" : " Remedy: " + remedy);
+        return severity + " " + code + ": " + message;
     }
 }
