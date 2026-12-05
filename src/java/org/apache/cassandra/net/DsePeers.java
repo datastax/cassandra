@@ -43,20 +43,22 @@ public final class DsePeers
         return VersionedValue.STATUS_LEFT.equals(status) || VersionedValue.REMOVED_TOKEN.equals(status);
     }
 
-    /**
-     * DSE's own messaging version (256 or more) that the gossip state of a node carries as its {@code NET_VERSION}, or -1
-     * when the state is null or carries none, a smaller value or one that is not a number. The test of "gossips a DSE
-     * version" used by {@code nodetool compatstatus}.
-     */
+    /** DSE's own messaging version (256 or more) a node gossips as its {@code NET_VERSION}, or -1. */
     public static int gossipedDseVersion(EndpointState state)
+    {
+        int version = gossipedNetVersion(state);
+        return version >= DseCompat.DSE_HANDSHAKE_MIN ? version : -1;
+    }
+
+    /** The {@code NET_VERSION} a node gossips, or -1 when the state is null or has none or one that is not a number. */
+    static int gossipedNetVersion(EndpointState state)
     {
         VersionedValue netVersion = state == null ? null : state.getApplicationState(ApplicationState.NET_VERSION);
         if (netVersion == null)
             return -1;
         try
         {
-            int version = Integer.parseInt(netVersion.value);
-            return version >= DseCompat.DSE_HANDSHAKE_MIN ? version : -1;
+            return Integer.parseInt(netVersion.value);
         }
         catch (NumberFormatException e)
         {
