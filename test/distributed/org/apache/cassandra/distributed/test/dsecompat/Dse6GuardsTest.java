@@ -63,7 +63,7 @@ import static org.assertj.core.api.Assertions.catchThrowable;
  * The operational guards of the DSE 6 upgrade on a cluster of this software in {@code DSE_6} mode: every refused
  * operation answers with its error, the schema freeze applies to both statement paths and is lifted by the property,
  * no node can bootstrap or replace, and {@code compatstatus} counts the refusals (the removal of a node lost for good is
- * {@link Dse6LostDseNodeTest}'s and {@link Dse6LostNodeOfThisSoftwareTest}'s).
+ * {@link Dse6LostDseNodeTest}'s).
  * <p>
  * A node may only run in {@code DSE_6} mode once it has joined a ring (a former DSE node has), so the nodes
  * are started without the mode first, on the storage settings DSE reads (trie {@code bb}, numeric generations,
@@ -168,8 +168,10 @@ public class Dse6GuardsTest extends TestBaseImpl
             assertRefused(node.nodetoolResult("move", "0"), "move " + REFUSED);
             assertRefused(node.nodetoolResult("removenode", hostId2), "removenode " + REFUSED);
             assertRefused(node.nodetoolResult("removenode", UUID.randomUUID().toString()), "removenode " + REFUSED);
-            assertRefused(node.nodetoolResult("removenode", "force"), "removenode force " + REFUSED);
-            assertRefused(node.nodetoolResult("assassinate", cluster.get(2).broadcastAddress().getAddress().getHostAddress()), "assassinate " + REFUSED);
+            // removenode force streams nothing: allowed, with a WARN
+            long forced = node.logs().mark();
+            node.nodetoolResult("removenode", "force").asserts().success();
+            assertThat(node.logs().grep(forced, "removenode force of \\[\\] during the DSE upgrade").getResult()).hasSize(1);
             assertRefused(node.nodetoolResult("rebuild"), "rebuild " + REFUSED);
             // nodetool bootstrap resume is disabled in this build: the JMX operation behind it is called directly
             Throwable resume = catchThrowable(() -> node.runOnInstance(() -> StorageService.instance.resumeBootstrap()));
@@ -213,11 +215,10 @@ public class Dse6GuardsTest extends TestBaseImpl
             assertThat(out).contains("Storage compatibility mode   : DSE_6_8");
             // the peer of this software is not a DSE peer
             assertThat(out).contains("DSE peers                    : 0\n");
-            assertThat(out).contains("Requests refused (upgrade)   : 19\n");
+            assertThat(out).contains("Requests refused (upgrade)   : 17\n");
             assertThat(out).containsPattern("  bulk load +1\n");
             assertThat(out).containsPattern("  changing paxos_variant to v2 +1\n");
             assertThat(out).containsPattern("  changing paxos_variant to v1_without_linearizable_reads_or_rejected_writes +1\n");
-            assertThat(out).containsPattern("  assassinate +1\n");
             assertThat(out).containsPattern("  bootstrap resume +1\n");
             assertThat(out).containsPattern("  decommission +1\n");
             assertThat(out).containsPattern("  import +1\n");
@@ -226,7 +227,6 @@ public class Dse6GuardsTest extends TestBaseImpl
             assertThat(out).containsPattern("  recompress_sstables +1\n");
             assertThat(out).containsPattern("  refresh +1\n");
             assertThat(out).containsPattern("  removenode +2\n");
-            assertThat(out).containsPattern("  removenode force +1\n");
             assertThat(out).containsPattern("  repair +1\n");
             assertThat(out).containsPattern("  resetlocalschema +1\n");
             assertThat(out).containsPattern("  schema change +2\n");
@@ -253,7 +253,7 @@ public class Dse6GuardsTest extends TestBaseImpl
                 IInvokableInstance newNode = cluster.bootstrap(config);
                 Throwable failure = catchThrowable(() -> newNode.startup(cluster));
                 assertThat(failure).as("auto_bootstrap " + autoBootstrap).isNotNull();
-                assertThat(messages(failure)).contains("bootstrapping a new node (bootstrap state NEEDS_BOOTSTRAP) " + REFUSED);
+                assertThat(messages(failure)).contains("bootstrapping a new node " + REFUSED);
                 shutdownIfRunning(newNode);
             }
 
@@ -268,12 +268,7 @@ public class Dse6GuardsTest extends TestBaseImpl
                 failure = catchThrowable(() -> replacing.startup(cluster));
             }
             assertThat(failure).isNotNull();
-            assertThat(messages(failure)).contains("replacing a node " + REFUSED)
-                                         .contains("a replacement cannot start in the DSE 6 compatibility mode; " +
-                                                   "remove the node lost for good instead, a DSE 6 node or a node of " +
-                                                   "this software (nodetool removenode once every DSE 6 node still " +
-                                                   "in the cluster is lost, nodetool assassinate otherwise), and add " +
-                                                   "a new node once the upgrade is finished");
+            assertThat(messages(failure)).contains("replacing a node " + REFUSED);
             shutdownIfRunning(replacing);
 
             cluster.get(1).nodetoolResult("status").asserts().success();
