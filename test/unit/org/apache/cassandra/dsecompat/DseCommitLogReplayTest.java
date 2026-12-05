@@ -85,7 +85,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * (see {@code test/data/dse-compat/README.md}; the 6.9.26 segment holds them twice, from two runs of the fixture
  * workload), the DSE node's own writes to system tables, and mutations of DSE-only tables and of the test cluster's
  * other keyspaces, which do not exist here and are skipped as unknown tables. The replay at the start keeps
- * such a segment, and replays it again at the next start (shown here with {@code NONE}), unless {@code DSE_6} mode
+ * such a segment, and replays it again at the next start (shown here with {@code NONE}), unless the DSE 6 mode
  * deletes it. What a real start adds (the startup checks letting version 680 through, a restart after the deletion)
  * is not exercised here, where the test drives the replay directly: the in-JVM {@code Dse6RollbackArtefactsTest}
  * covers it.

@@ -76,7 +76,7 @@ final class TwoDataCenters
     }
 
     /**
-     * As {@link #testCase}, with two racks in each data center, as observed on a DSE 6.9.26 cluster of two data centers:
+     * As {@link #testCase}, with two racks in each data center, as a DSE 6.9.26 cluster of two data centers places them:
      * {@value #RACK1} for the first two nodes of a data center (1 and 2, 4 and 5) and {@value #RACK2} for the third (3, 6).
      * The tokens are those of {@link #testCase}: one per node, evenly spaced in the order of the nodes, so the ring holds
      * the nodes of {@code datacenter1} (1, 2, 3) and then those of {@code datacenter2} (4, 5, 6).
