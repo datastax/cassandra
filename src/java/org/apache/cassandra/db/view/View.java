@@ -115,7 +115,7 @@ public class View
      * column if it has one, otherwise the column of the same name if it selects the base column, otherwise null.
      */
     @Nullable
-    static ColumnMetadata getPhysicalColumn(TableMetadata metadata, ColumnMetadata baseColumn)
+    public static ColumnMetadata getPhysicalColumn(TableMetadata metadata, ColumnMetadata baseColumn)
     {
         ColumnMetadata hidden = metadata.getColumn(ViewColumns.hiddenColumnName(baseColumn.name));
         if (hidden != null && hidden.isHidden())

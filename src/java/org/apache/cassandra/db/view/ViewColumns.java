@@ -60,7 +60,7 @@ public final class ViewColumns
         this.regularBaseColumnsInViewPrimaryKey = regularBaseColumnsInPrimaryKey(base, view);
 
         Set<ColumnIdentifier> filtered = new LinkedHashSet<>();
-        addFilteredColumns(view.whereClause.root(), filtered);
+        addFilteredColumns(view.whereClause.root(), filtered, false);
         for (ColumnMetadata viewColumn : view.metadata.primaryKeyColumns())
             filtered.remove(viewColumn.name);
         this.filteredNonPrimaryKeyColumns = Collections.unmodifiableSet(filtered);
@@ -84,11 +84,11 @@ public final class ViewColumns
     }
 
     // the relations of nested parentheses too
-    private static void addFilteredColumns(WhereClause.ExpressionElement element, Set<ColumnIdentifier> filtered)
+    private static void addFilteredColumns(WhereClause.ExpressionElement element, Set<ColumnIdentifier> filtered, boolean withIsNot)
     {
         for (Relation relation : element.relations())
         {
-            if (relation.operator() == Operator.IS_NOT)
+            if (!withIsNot && relation.operator() == Operator.IS_NOT)
                 continue;
             if (relation instanceof SingleColumnRelation)
                 filtered.add(((SingleColumnRelation) relation).getEntity());
@@ -96,7 +96,25 @@ public final class ViewColumns
                 filtered.addAll(((MultiColumnRelation) relation).getEntities());
         }
         for (WhereClause.ExpressionElement child : element.operations())
-            addFilteredColumns(child, filtered);
+            addFilteredColumns(child, filtered, withIsNot);
+    }
+
+    /**
+     * Whether the filter of {@code view} names {@code column}, also in an {@code IS NOT NULL}.
+     */
+    public static boolean isNamedInFilter(ViewMetadata view, ColumnIdentifier column)
+    {
+        return namedInFilter(view.whereClause).contains(column);
+    }
+
+    /**
+     * The columns a view's filter names, also in an {@code IS NOT NULL}.
+     */
+    public static Set<ColumnIdentifier> namedInFilter(WhereClause whereClause)
+    {
+        Set<ColumnIdentifier> named = new LinkedHashSet<>();
+        addFilteredColumns(whereClause.root(), named, true);
+        return named;
     }
 
     public static ViewColumns create(TableMetadata base, ViewMetadata view)

@@ -1052,6 +1052,13 @@ public final class SchemaKeyspace
         // old columns with updated attributes
         for (ByteBuffer name : columnDiff.entriesDiffering().keySet())
             addColumnToSchemaMutation(after.metadata, after.isDseFormat(), after.metadata.getColumn(name), builder);
+
+        // columns dropped with a base column, from a view in DSE's format
+        MapDifference<ByteBuffer, DroppedColumn> droppedColumnDiff = Maps.difference(before.metadata.droppedColumns, after.metadata.droppedColumns);
+        for (DroppedColumn column : droppedColumnDiff.entriesOnlyOnRight().values())
+            addDroppedColumnToSchemaMutation(after.metadata, column, builder);
+        for (ByteBuffer name : droppedColumnDiff.entriesDiffering().keySet())
+            addDroppedColumnToSchemaMutation(after.metadata, after.metadata.droppedColumns.get(name), builder);
     }
 
     private static void addIndexToSchemaMutation(TableMetadata table, IndexMetadata index, Mutation.SimpleBuilder builder)

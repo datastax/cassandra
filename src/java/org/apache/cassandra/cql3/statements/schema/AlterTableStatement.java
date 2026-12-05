@@ -31,6 +31,7 @@ import javax.annotation.Nullable;
 
 import com.google.common.base.Splitter;
 import com.google.common.collect.ImmutableSet;
+import com.google.common.collect.Iterables;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -50,6 +51,7 @@ import org.apache.cassandra.db.guardrails.Guardrails;
 import org.apache.cassandra.db.marshal.AbstractType;
 
 import org.apache.cassandra.db.marshal.UserType;
+import org.apache.cassandra.db.view.View;
 import org.apache.cassandra.db.view.ViewColumns;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.gms.ApplicationState;
@@ -456,11 +458,13 @@ public abstract class AlterTableStatement extends AlterSchemaStatement
         {
             Guardrails.alterTableEnabled.ensureEnabled("ALTER TABLE changing columns", state);
             TableMetadata.Builder builder = table.unbuild();
-            removedColumns.forEach(c -> dropColumn(keyspace, table, c, ifColumnExists, builder));
-            return keyspace.withSwapped(keyspace.tables.withSwapped(builder.build()));
+            Views.Builder viewsBuilder = keyspace.views.unbuild();
+            removedColumns.forEach(c -> dropColumn(keyspace, table, c, ifColumnExists, builder, viewsBuilder));
+            return keyspace.withSwapped(keyspace.tables.withSwapped(builder.build()))
+                           .withSwapped(viewsBuilder.build());
         }
 
-        private void dropColumn(KeyspaceMetadata keyspace, TableMetadata table, ColumnIdentifier column, boolean ifExists, TableMetadata.Builder builder)
+        private void dropColumn(KeyspaceMetadata keyspace, TableMetadata table, ColumnIdentifier column, boolean ifExists, TableMetadata.Builder builder, Views.Builder viewsBuilder)
         {
             ColumnMetadata currentColumn = table.getColumn(column);
             if (null == currentColumn) {
@@ -481,11 +485,32 @@ public abstract class AlterTableStatement extends AlterSchemaStatement
                           join(", ", transform(dependentIndexes, i -> i.name)));
             }
 
-            if (!isEmpty(keyspace.views.forTable(table.id)))
+            Iterable<ViewMetadata> views = keyspace.views.forTable(table.id);
+            if (!isEmpty(views) && !Iterables.all(views, ViewMetadata::isDseFormat))
                 throw ire("Cannot drop column %s on base table %s with materialized views", currentColumn, table.name);
 
+            // as DSE drops it from views in its format that don't need it for the liveness of their rows, at one time
+            long dropTime = getTimestamp();
+            for (ViewMetadata view : views)
+            {
+                ColumnMetadata viewColumn = View.getPhysicalColumn(view.metadata, currentColumn);
+                if (viewColumn != null && viewColumn.isRequiredForLiveness())
+                    throw ire("Cannot drop column %s from base table %s because it is required on materialized view %s.", currentColumn, table.name, view.name());
+                // the view's filter would no longer prepare
+                if (ViewColumns.isNamedInFilter(view, column))
+                    throw ire("Cannot drop column %s from base table %s because the filter of materialized view %s names it.", currentColumn, table.name, view.name());
+                if (viewColumn != null)
+                {
+                    ViewMetadata current = viewsBuilder.get(view.name());
+                    viewsBuilder.put(current.copy(current.metadata.unbuild()
+                                                                  .removeRegularOrStaticColumn(viewColumn.name)
+                                                                  .recordColumnDrop(viewColumn, dropTime)
+                                                                  .build()));
+                }
+            }
+
             builder.removeRegularOrStaticColumn(column);
-            builder.recordColumnDrop(currentColumn, getTimestamp());
+            builder.recordColumnDrop(currentColumn, dropTime);
         }
 
         /**
