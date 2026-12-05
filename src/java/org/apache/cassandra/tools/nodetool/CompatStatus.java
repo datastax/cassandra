@@ -116,7 +116,7 @@ public class CompatStatus extends NodeTool.NodeToolCmd
     /** DSE's own messaging version as it gossips it (256 or more): a DSE node known from gossip only. */
     private static boolean isDseGossipValue(int rawVersion)
     {
-        return DseCompat.messagingVersionFromGossip(rawVersion) != rawVersion;
+        return DseCompat.dialectFor(rawVersion) != rawVersion;
     }
 
     @VisibleForTesting

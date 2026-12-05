@@ -93,7 +93,7 @@ public final class DseCompat
 
     /**
      * The gossip {@code NET_VERSION} value for a node in the DSE 6 mode to publish: DSE parses it as Cassandra 4.0. A
-     * DSE peer's own value is read with {@link #messagingVersionFromGossip(int)}.
+     * DSE peer's own value is read with {@link #dialectFor(int)}.
      */
     public static final int NET_VERSION_PUBLISHED = MessagingService.VERSION_40;
 
@@ -167,10 +167,13 @@ public final class DseCompat
         return requestedVersion <= MessagingService.VERSION_40 && minVersion == 0 && maxVersion == 0;
     }
 
-    /** Maps the 4-byte second handshake message of a DSE peer to the dialect we will actually use with it. */
-    public static int dialectFor(int peerHandshakeVersion)
+    /**
+     * Maps a DSE messaging version (256 or more), from the second handshake message or the gossip {@code NET_VERSION}
+     * of a DSE peer, to the dialect; other values are returned as they are.
+     */
+    public static int dialectFor(int version)
     {
-        return peerHandshakeVersion >= DSE_HANDSHAKE_MIN ? DSE_DIALECT : peerHandshakeVersion;
+        return version >= DSE_HANDSHAKE_MIN ? DSE_DIALECT : version;
     }
 
     /**
@@ -182,15 +185,6 @@ public final class DseCompat
     static boolean isDseHandshakeVersion(int version)
     {
         return version >= DSE_HANDSHAKE_MIN && version <= 255 << 8 && (version & 0xFF) == 0;
-    }
-
-    /**
-     * Maps a gossip {@code NET_VERSION} value of a DSE peer (256 or more) to the dialect; other values are returned as they
-     * are.
-     */
-    public static int messagingVersionFromGossip(int netVersion)
-    {
-        return dialectFor(netVersion);
     }
 
     /**
@@ -229,8 +223,8 @@ public final class DseCompat
      * {@link MessagingService#VERSION_40} because this software decodes an update with the same layout at every version but
      * {@link MessagingService#VERSION_DSE_68}, and {@link MessagingService#VERSION_40} takes no mode-dependent pre-4.0 path.
      *
-     * @throws IllegalArgumentException for a version {@link #isUnknownStoredDseVersion}, which is never decoded as this
-     * software's own layout
+     * @throws IllegalArgumentException for a version of DSE's range (256 or more) that is none of DSE 6's, which is never
+     * decoded as this software's own layout
      */
     public static int storedDecodingVersion(int storedVersion)
     {
@@ -249,26 +243,6 @@ public final class DseCompat
                 return MessagingService.VERSION_DSE_68;
             default:
                 throw new IllegalArgumentException("Not a DSE 6 messaging version: " + storedVersion);
-        }
-    }
-
-    /**
-     * Whether a messaging version stored in a system table next to serialized bytes is in DSE's range (256 or more) but
-     * none of DSE 6's versions: {@link #storedDecodingVersion} refuses it.
-     */
-    public static boolean isUnknownStoredDseVersion(int storedVersion)
-    {
-        switch (storedVersion)
-        {
-            case DSE_60_VERSION:
-            case DSE_603_VERSION:
-            case DSE_68_VERSION:
-            case DSE_681_VERSION:
-            case DSE_69_VERSION:
-            case DSE_697_VERSION:
-                return false;
-            default:
-                return storedVersion >= DSE_60_VERSION;
         }
     }
 

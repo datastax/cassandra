@@ -147,7 +147,7 @@ public final class DseDialectVersions
     static boolean isPre40(EndpointMessagingVersions versions, InetAddressAndPort peer)
     {
         Integer raw = versions.getRawIfKnown(peer);
-        return raw != null && DseCompat.messagingVersionFromGossip(raw) < VERSION_40;
+        return raw != null && DseCompat.dialectFor(raw) < VERSION_40;
     }
 
     /**
@@ -158,7 +158,7 @@ public final class DseDialectVersions
     {
         Integer raw = versions.getRawIfKnown(peer);
         // a raw DSE version (256 or more) is the dialect, not a version above the current one
-        if (raw == null || DseCompat.messagingVersionFromGossip(raw) < VERSION_40)
+        if (raw == null || DseCompat.dialectFor(raw) < VERSION_40)
             return -1;
         return Math.min(raw, MessagingService.current_version);
     }
@@ -200,7 +200,7 @@ public final class DseDialectVersions
             {
                 // set returns the new version for a peer it did not know: below 4.0 versionRaised ignores it
                 int previousVersion = versions.set(peer, version);
-                wasPre40 = DseCompat.messagingVersionFromGossip(previousVersion) < VERSION_40;
+                wasPre40 = DseCompat.dialectFor(previousVersion) < VERSION_40;
             }
         }
         if (keep)
