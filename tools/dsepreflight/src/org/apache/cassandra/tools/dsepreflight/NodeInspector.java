@@ -300,7 +300,7 @@ final class NodeInspector
         }
     }
 
-    /** The DSE version {@code nodes/local} records, or its release when it records no DSE version. */
+    /** The places looked in for a DSE installation, for the finding that none was found. */
     private static String noInstallationPlaces()
     {
         StringBuilder places = new StringBuilder();
@@ -632,13 +632,7 @@ final class NodeInspector
      */
     @VisibleForTesting
     @Nullable
-    static Boolean requiresLegacySslStoragePort(@Nullable CassandraVersion release)
-    {
-        return requiresLegacySslStoragePort(DseCompat.dse6MinorAndPatch(release));
-    }
-
-    @Nullable
-    private static Boolean requiresLegacySslStoragePort(@Nullable int[] minorAndPatch)
+    static Boolean requiresLegacySslStoragePort(@Nullable int[] minorAndPatch)
     {
         if (minorAndPatch == null || (minorAndPatch[0] != 8 && minorAndPatch[0] != 9))
             return null;

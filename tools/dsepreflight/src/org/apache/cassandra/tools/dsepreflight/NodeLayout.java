@@ -51,7 +51,7 @@ final class NodeLayout
     /** Where a package installation of DSE keeps its configuration. */
     static final Path PACKAGE_CASSANDRA_CONF = Path.of("/etc/dse/cassandra");
     static final Path PACKAGE_DSE_YAML = Path.of("/etc/dse/dse.yaml");
-    /** The DSE installation directories looked for when neither {@code --dse-home} nor {@code DSE_HOME} is set. */
+    /** The DSE installation directories looked for when {@code --dse-home} is not given. */
     static final List<Path> DSE_HOMES = List.of(Path.of("/opt/dse"), Path.of("/usr/share/dse"));
     /** The directory DSE keeps its data in when {@code cassandra.yaml} does not say otherwise. */
     static final Path DSE_STORAGE_DIR = Path.of("/var/lib/cassandra");
@@ -71,8 +71,6 @@ final class NodeLayout
         Path metadataDirectory;
         Path commitLogDirectory;
         Path hintsDirectory;
-        /** the environment variable {@code DSE_HOME}, read by the caller */
-        String dseHomeFromEnvironment;
     }
 
     @Nullable
@@ -136,8 +134,6 @@ final class NodeLayout
     {
         if (options.dseHome != null)
             return options.dseHome;
-        if (options.dseHomeFromEnvironment != null && !options.dseHomeFromEnvironment.isEmpty())
-            return Path.of(options.dseHomeFromEnvironment);
         for (Path home : DSE_HOMES)
         {
             if (Files.isDirectory(home))

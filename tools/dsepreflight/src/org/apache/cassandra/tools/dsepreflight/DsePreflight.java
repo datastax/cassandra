@@ -35,7 +35,6 @@ import org.apache.commons.cli.Option;
 import org.apache.commons.cli.Options;
 import org.apache.commons.cli.ParseException;
 
-import org.apache.cassandra.config.CassandraRelevantEnv;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.utils.JsonUtils;
 import org.apache.cassandra.utils.logging.LoggingSupportFactory;
@@ -144,7 +143,6 @@ public final class DsePreflight
         layoutOptions.metadataDirectory = path(cmd, "metadata-dir");
         layoutOptions.commitLogDirectory = path(cmd, "commitlog-dir");
         layoutOptions.hintsDirectory = path(cmd, "hints-dir");
-        layoutOptions.dseHomeFromEnvironment = CassandraRelevantEnv.DSE_HOME.getString();
         return new NodeLayout(layoutOptions);
     }
 

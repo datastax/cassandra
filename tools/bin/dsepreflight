@@ -34,6 +34,11 @@ if [ "x$MAX_HEAP_SIZE" = "x" ]; then
     MAX_HEAP_SIZE="512M"
 fi
 
+# DSE_HOME is passed as an option; an explicit --dse-home comes first and wins.
+if [ -n "$DSE_HOME" ]; then
+    set -- "$@" --dse-home "$DSE_HOME"
+fi
+
 "$JAVA" $JAVA_AGENT -ea -cp "$CLASSPATH" $JVM_OPTS -Xmx$MAX_HEAP_SIZE \
         -Dcassandra.storagedir="$cassandra_storagedir" \
         -Dlogback.configurationFile=logback-tools.xml \

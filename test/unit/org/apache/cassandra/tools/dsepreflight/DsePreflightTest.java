@@ -44,7 +44,6 @@ import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
-import org.apache.cassandra.config.CassandraRelevantEnv;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.dsecompat.DseFixtures;
@@ -53,6 +52,7 @@ import org.apache.cassandra.hints.HintsDescriptorBytes;
 import org.apache.cassandra.io.sstable.SSTableTxnWriter;
 import org.apache.cassandra.io.sstable.UUIDBasedSSTableId;
 import org.apache.cassandra.io.sstable.format.bti.BtiFormat;
+import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.service.DseUpgradeMarker;
 import org.apache.cassandra.tools.ToolRunner;
 import org.apache.cassandra.utils.CassandraVersion;
@@ -555,7 +555,7 @@ public class DsePreflightTest
     @Test
     public void noDseInstallationWarns() throws IOException
     {
-        boolean installed = CassandraRelevantEnv.DSE_HOME.getString() != null;
+        boolean installed = false;
         for (Path home : NodeLayout.DSE_HOMES)
             installed |= Files.exists(home);
         Assume.assumeFalse("this machine has a DSE installation", installed);
@@ -1389,20 +1389,25 @@ public class DsePreflightTest
     @Test
     public void theReleasesThatRequireDsesLegacyTlsPort()
     {
-        assertThat(NodeInspector.requiresLegacySslStoragePort(new CassandraVersion("4.0.0.6926"))).isTrue();
-        assertThat(NodeInspector.requiresLegacySslStoragePort(new CassandraVersion("4.0.0.697"))).isTrue();
-        assertThat(NodeInspector.requiresLegacySslStoragePort(new CassandraVersion("4.0.0.6910"))).isTrue();
-        assertThat(NodeInspector.requiresLegacySslStoragePort(new CassandraVersion("4.0.0.696"))).isFalse();
-        assertThat(NodeInspector.requiresLegacySslStoragePort(new CassandraVersion("4.0.0.690"))).isFalse();
-        assertThat(NodeInspector.requiresLegacySslStoragePort(new CassandraVersion("4.0.0.6865"))).isFalse();
-        assertThat(NodeInspector.requiresLegacySslStoragePort(new CassandraVersion("4.0.0.680"))).isFalse();
+        assertThat(requiresLegacyPort(new CassandraVersion("4.0.0.6926"))).isTrue();
+        assertThat(requiresLegacyPort(new CassandraVersion("4.0.0.697"))).isTrue();
+        assertThat(requiresLegacyPort(new CassandraVersion("4.0.0.6910"))).isTrue();
+        assertThat(requiresLegacyPort(new CassandraVersion("4.0.0.696"))).isFalse();
+        assertThat(requiresLegacyPort(new CassandraVersion("4.0.0.690"))).isFalse();
+        assertThat(requiresLegacyPort(new CassandraVersion("4.0.0.6865"))).isFalse();
+        assertThat(requiresLegacyPort(new CassandraVersion("4.0.0.680"))).isFalse();
         // DSE 6.0 to 6.7 (ports not read), a build number of five digits, not a DSE 6 release, or none
-        assertThat(NodeInspector.requiresLegacySslStoragePort(new CassandraVersion("4.0.0.678"))).isNull();
-        assertThat(NodeInspector.requiresLegacySslStoragePort(new CassandraVersion("4.0.0.6012"))).isNull();
-        assertThat(NodeInspector.requiresLegacySslStoragePort(new CassandraVersion("4.0.0.69261"))).isNull();
-        assertThat(NodeInspector.requiresLegacySslStoragePort(new CassandraVersion("5.0.7.0"))).isNull();
-        assertThat(NodeInspector.requiresLegacySslStoragePort(new CassandraVersion("4.0.11.0"))).isNull();
-        assertThat(NodeInspector.requiresLegacySslStoragePort(null)).isNull();
+        assertThat(requiresLegacyPort(new CassandraVersion("4.0.0.678"))).isNull();
+        assertThat(requiresLegacyPort(new CassandraVersion("4.0.0.6012"))).isNull();
+        assertThat(requiresLegacyPort(new CassandraVersion("4.0.0.69261"))).isNull();
+        assertThat(requiresLegacyPort(new CassandraVersion("5.0.7.0"))).isNull();
+        assertThat(requiresLegacyPort(new CassandraVersion("4.0.11.0"))).isNull();
+        assertThat(requiresLegacyPort(null)).isNull();
+    }
+
+    private static Boolean requiresLegacyPort(@Nullable CassandraVersion release)
+    {
+        return NodeInspector.requiresLegacySslStoragePort(DseCompat.dse6MinorAndPatch(release));
     }
 
     /** DSE's reading of a boolean setting: YAML 1.1's true, yes and on in any case, as a Boolean or a string. */
