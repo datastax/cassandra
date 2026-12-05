@@ -16,8 +16,7 @@
 
 package org.apache.cassandra.net;
 
-import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 import javax.annotation.Nullable;
 
 import com.google.common.annotations.VisibleForTesting;
@@ -34,78 +33,29 @@ import org.apache.cassandra.gms.Gossiper;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.net.OutboundConnectionInitiator.SslFallbackConnectionType;
 import org.apache.cassandra.utils.CassandraVersion;
+import org.apache.cassandra.utils.NoSpamLogger;
+
+import static org.apache.cassandra.net.MessagingService.VERSION_40;
 
 /**
- * The internode TLS ports of the DSE 6 compatibility mode: where this node listens for DSE 6 nodes and which port it
- * dials them on, when internode encryption is on, and that a connection the configuration encrypts is not retried in
- * plain text towards them. Outside DSE 6 compatibility mode every public method answers what upstream
- * does: no extra socket, no pre-4.0 port choice, no change to the SSL fallback.
- * <p>
- * DSE has two port models, read in DSE's code:
- * <ul>
- *   <li>DSE 6.9.7 and later (messaging version {@link DseCompat#DSE_697_VERSION}, consistent with the Apache 4.0
- *       development code of CASSANDRA-10404) always listen on {@code storage_port}: plain with
- *       {@code internode_encryption: none}, TLS required with {@code internode_encryption: all} and
- *       {@code optional: false}, optional with {@code optional: true} or with {@code dc} and {@code rack};
- *       {@code ssl_storage_port} is opened too, always TLS only, only when {@code internode_encryption} is not
- *       {@code none} and DSE's own {@code enable_legacy_ssl_storage_port} is true. They choose the port of a peer by
- *       the messaging version stored for it, whatever that setting: {@code storage_port} for a version of 6.9.7 or
- *       later (or none stored), {@code ssl_storage_port} for any lower version. Every version this software gives DSE,
- *       by the handshake (the dialect, 11) or by gossip, is lower, so a DSE 6.9.7+ node dials an upgraded node's
- *       {@code ssl_storage_port} for the connections it encrypts once it has stored one for the node; with none
- *       stored, or with the {@code DSE_697} entry of the node's DSE life (kept when the node is marked dead), it dials
- *       {@code storage_port}.</li>
- *   <li>DSE 6.8 has the port rule of Apache Cassandra 3.11 and no {@code enable_legacy_ssl_storage_port} (checked on
- *       the DSE 6.8.65 binary; the code of no other 6.8 release names the setting either): it listens with TLS on
- *       {@code ssl_storage_port} whenever {@code internode_encryption} is not {@code none} (and in plain on
- *       {@code storage_port} unless it is {@code all}), and connects with TLS to {@code ssl_storage_port} only. DSE
- *       6.9.0 to 6.9.6 have the same model: they dial {@code ssl_storage_port} on every encrypted connection, whatever
- *       the peer's version, have neither the setting nor {@code DSE_697}, and under {@code all} listen on
- *       {@code ssl_storage_port} only; 6.9.7 is the first release with the choice by version.</li>
- * </ul>
- * Hence the rules of this class, all for DSE 6 compatibility mode only:
- * <ul>
- *   <li>{@link #listensOnSslStoragePortForDse}: with internode encryption on, this node also listens, TLS only, on
- *       {@code ssl_storage_port} when {@code legacy_ssl_storage_port_enabled} is false (with it true it does already,
- *       as upstream) and {@code ssl_storage_port} differs from {@code storage_port};</li>
- *   <li>{@link #withDsePort}: a DSE 6 peer is dialled the way DSE 6.9.7+ dials its own peers, by its DSE
- *       version: {@code ssl_storage_port} below 6.9.7, {@code storage_port} from 6.9.7 on; a peer whose DSE version is
- *       not known follows {@code legacy_ssl_storage_port_enabled}.</li>
- *   <li>{@link #sslFallback}: a connection the configuration encrypts to a peer that is not known at messaging version
- *       4.0 or later (a pre-4.0 version, or none known) is never retried without TLS. {@code internode_encryption: dc}
- *       and {@code rack} make the encryption options optional whatever {@code optional} says, and with optional
- *       encryption {@link OutboundConnection} (messaging) and the streaming connection factory retry a failed TLS
- *       connection with each SSL fallback strategy in turn, the last one ({@link SslFallbackConnectionType#NO_SSL})
- *       in plain text. Against the optional {@code storage_port} of a DSE 6.9.7+ node that could open an unencrypted
- *       connection to another data center (or rack); that strategy is replaced by the configured TLS one for
- *       messaging and not tried for streaming, so a peer that accepts only plain text is never reached, and the
- *       refusal is logged at WARN once per peer.</li>
- * </ul>
- * So no setting of either side has to change for internode TLS: neither DSE's {@code enable_legacy_ssl_storage_port}
- * nor this node's {@code legacy_ssl_storage_port_enabled}; {@code ssl_storage_port} and {@code internode_encryption}
- * must be DSE's values. Observed with DSE 6.9.26 nodes under {@code internode_encryption: all}: they connect to an
- * upgraded node on {@code ssl_storage_port}, and it dials them on {@code storage_port}.
+ * Internode TLS ports in the DSE 6 compatibility mode. Every DSE 6 node dials this node's {@code ssl_storage_port} for
+ * the connections it encrypts, so this node also listens there. DSE 6.8 and 6.9 before 6.9.7 accept TLS on
+ * {@code ssl_storage_port} only, DSE 6.9.7 and later on {@code storage_port}: each DSE peer is dialled on the port its
+ * release listens on. A connection the configuration encrypts is never retried in plain text towards a peer not known
+ * at messaging version 4.0 or later. Outside the mode every method answers what upstream does.
+ * See docs/dse-to-cc5/SECURITY.md, "4. Internode encryption: no plain-text retry towards DSE nodes".
  */
 public final class DseTlsPorts
 {
-    /** No messaging version is known for the peer. */
-    private static final int UNKNOWN = -1;
-
     private static final Logger logger = LoggerFactory.getLogger(DseTlsPorts.class);
-
-    /** The peers whose refused unencrypted fallback was logged: once each, for the life of the process. */
-    private static final Set<InetAddressAndPort> plainFallbackRefusalLogged = ConcurrentHashMap.newKeySet();
 
     private DseTlsPorts()
     {
     }
 
     /**
-     * Whether this node also listens, TLS only, on {@code ssl_storage_port} for DSE 6 nodes: in DSE 6 compatibility mode,
-     * with {@code internode_encryption} other than {@code none}, {@code legacy_ssl_storage_port_enabled} false (true
-     * opens that socket already, as upstream) and {@code ssl_storage_port} different from {@code storage_port} (when
-     * they are equal the socket on {@code storage_port} is the one DSE dials). False in every other case, so that
-     * mode {@code NONE} listens exactly as upstream.
+     * Whether this node also listens, TLS only, on {@code ssl_storage_port} for DSE 6 nodes: in the mode, with
+     * internode encryption on, {@code legacy_ssl_storage_port_enabled} false and the two ports different.
      */
     public static boolean listensOnSslStoragePortForDse(@Nullable ServerEncryptionOptions encryption)
     {
@@ -122,7 +72,7 @@ public final class DseTlsPorts
      */
     public static OutboundConnectionSettings withDsePort(OutboundConnectionSettings settings, int messagingVersion)
     {
-        if (!DseCompat.enabled() || messagingVersion >= MessagingService.VERSION_40 || !settings.withEncryption())
+        if (!DseCompat.enabled() || messagingVersion >= VERSION_40 || !settings.withEncryption())
             return settings;
         Boolean tlsOnStoragePort = listensTlsOnStoragePort(settings.to);
         if (tlsOnStoragePort == null ? !settings.encryption.legacy_ssl_storage_port_enabled : tlsOnStoragePort)
@@ -131,86 +81,42 @@ public final class DseTlsPorts
     }
 
     /**
-     * The SSL fallback strategy a connection attempt to {@code settings.to} uses instead of {@code strategy}, the one
-     * {@link OutboundConnection} (or the streaming connection factory) picked: {@code strategy} itself, but for
-     * {@link SslFallbackConnectionType#NO_SSL} when {@link #plainFallbackRefusal} refuses it, which is replaced by
-     * {@link SslFallbackConnectionType#SERVER_CONFIG}, the configured TLS connection (the encrypted strategies,
-     * {@code SERVER_CONFIG}, {@code MTLS} and {@code SSL}, are kept), with a WARN the first time for each peer.
-     * {@link OutboundConnection} connects with the strategy returned; the streaming connection factory stops when it
-     * differs from {@code strategy}, after the encrypted strategies, which come first. Always {@code strategy} outside
-     * DSE 6 compatibility mode, where nothing else is looked up.
-     *
-     * @param settings the settings of the attempt, with the port already chosen; their messaging versions are the
-     *                 connection's own
-     * @param messagingVersion the messaging version the attempt connects at
+     * {@code strategy}, except {@link SslFallbackConnectionType#SERVER_CONFIG} in place of {@code NO_SSL} when
+     * {@link #refusesPlainFallback} refuses it. The streaming connection factory stops when the result differs.
      */
-    public static SslFallbackConnectionType sslFallback(OutboundConnectionSettings settings, int messagingVersion, SslFallbackConnectionType strategy)
+    public static SslFallbackConnectionType sslFallback(OutboundConnectionSettings settings, int messagingVersion,
+                                                        SslFallbackConnectionType strategy)
     {
-        if (strategy != SslFallbackConnectionType.NO_SSL || !DseCompat.enabled() || !settings.withEncryption())
+        if (strategy != SslFallbackConnectionType.NO_SSL || !DseCompat.enabled()
+            || !refusesPlainFallback(settings, messagingVersion, settings.endpointToVersion(),
+                                     MessagingService.instance().versions))
             return strategy;
 
-        String refusal = plainFallbackRefusal(settings, messagingVersion, settings.endpointToVersion(), MessagingService.instance().versions);
-        if (refusal == null)
-            return strategy;
-
-        if (plainFallbackRefusalLogged.add(settings.to))
-            logger.warn("DSE 6 compatibility mode: refusing the unencrypted fallback of the internode connections to {}: internode_encryption ({}) " +
-                        "encrypts the connections to this peer and {}, so a failed TLS connection is not retried in plain text: the " +
-                        "connections to it keep failing while the peer does not accept TLS on port {}; check the peer's " +
-                        "internode_encryption and ssl_storage_port, and the certificates and truststores of both nodes",
-                        settings.to, settings.encryption.internode_encryption, refusal, settings.connectTo().getPort());
+        NoSpamLogger.log(logger, NoSpamLogger.Level.WARN, settings.to.toString(), 1, TimeUnit.MINUTES,
+                         "DSE 6 compatibility mode: not retrying the encrypted internode connections to {} " +
+                         "in plain text; check that it accepts TLS on port {}",
+                         settings.to, settings.connectTo().getPort());
         return SslFallbackConnectionType.SERVER_CONFIG;
     }
 
     /**
-     * Why a connection with these settings must not fall back to plain text, or null when it may: in DSE 6
-     * compatibility mode, when the configuration encrypts the connection ({@link OutboundConnectionSettings#withEncryption}:
-     * with {@code internode_encryption: all}, and with {@code dc} or {@code rack} for a peer in another data center or
-     * rack) and the peer is not known at messaging version 4.0 or later. It is known there only when the attempt
-     * connects at 4.0 or later, at least one of the connection's versions and the node's knows the peer, and neither
-     * knows it at a pre-4.0 version: a raw DSE version gossiped by a DSE node (256 or more) counts as the dialect, not
-     * as a version above the current one, and the node's versions count because the connection's are a copy taken when
-     * it was created, which a version learned since (from gossip or an inbound connection) does not reach until a
-     * handshake succeeds. A peer known at 4.0 or later, an unencrypted connection and mode {@code NONE} keep the
-     * upstream fallback.
+     * Whether an encrypted connection must not fall back to plain text: in the mode, unless the attempt is at 4.0 or
+     * later and the connection's or the node's versions know the peer at 4.0 or later, neither below. The node's
+     * versions count because the connection's are a copy taken when it was created.
      */
     @VisibleForTesting
-    @Nullable
-    static String plainFallbackRefusal(OutboundConnectionSettings settings, int messagingVersion,
-                                       EndpointMessagingVersions connectionVersions, EndpointMessagingVersions nodeVersions)
+    static boolean refusesPlainFallback(OutboundConnectionSettings settings, int messagingVersion,
+                                        EndpointMessagingVersions connectionVersions,
+                                        EndpointMessagingVersions nodeVersions)
     {
         if (!DseCompat.enabled() || !settings.withEncryption())
-            return null;
-
-        int connectionVersion = knownVersion(connectionVersions, settings.to);
-        int nodeVersion = knownVersion(nodeVersions, settings.to);
-        if (connectionVersion == UNKNOWN && nodeVersion == UNKNOWN)
-            return "its messaging version is not known yet (it may be a DSE 6 node)";
-
-        int below40 = messagingVersion < MessagingService.VERSION_40 ? messagingVersion
-                      : connectionVersion != UNKNOWN && connectionVersion < MessagingService.VERSION_40 ? connectionVersion
-                      : nodeVersion != UNKNOWN && nodeVersion < MessagingService.VERSION_40 ? nodeVersion
-                      : UNKNOWN;
-        if (below40 == UNKNOWN)
-            return null;
-        return "it is at messaging version " + below40 + ", below 4.0 (DSE 6 nodes are at " + DseCompat.DSE_DIALECT + ')';
-    }
-
-    /**
-     * The messaging version at which {@code versions} knows {@code peer}, a raw DSE version (256 or more) read as the
-     * dialect, or {@link #UNKNOWN}.
-     */
-    private static int knownVersion(EndpointMessagingVersions versions, InetAddressAndPort peer)
-    {
-        Integer raw = versions.getRawIfKnown(peer);
-        return raw == null ? UNKNOWN : DseCompat.dialectFor(raw);
-    }
-
-    /** Forgets the peers whose refused fallback was logged, so that a test sees the WARN again. */
-    @VisibleForTesting
-    static void resetPlainFallbackRefusalLog()
-    {
-        plainFallbackRefusalLogged.clear();
+            return false;
+        Integer connection = connectionVersions.getRawIfKnown(settings.to);
+        Integer node = nodeVersions.getRawIfKnown(settings.to);
+        // a raw DSE version (256 or more) is the dialect
+        return messagingVersion < VERSION_40 || (connection == null && node == null)
+               || (connection != null && DseCompat.dialectFor(connection) < VERSION_40)
+               || (node != null && DseCompat.dialectFor(node) < VERSION_40);
     }
 
     /**

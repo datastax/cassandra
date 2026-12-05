@@ -1282,7 +1282,6 @@ public class OutboundConnection
                 if (messagingVersion > settings.acceptVersions.max)
                     messagingVersion = settings.acceptVersions.max;
 
-                // DSE 6 compatibility mode: a DSE 6 peer may need ssl_storage_port (DseTlsPorts; a no-op otherwise)
                 settings = DseTlsPorts.withDsePort(settings, messagingVersion);
 
                 // In mixed mode operation, some nodes might be configured to use SSL for internode connections and
@@ -1295,12 +1294,11 @@ public class OutboundConnection
                 int index = sslFallbackEnabled && settings.withEncryption() && settings.encryption.getOptional() ?
                             (int) (connectionAttempts - 1) % fallBackSslFallbackConnectionTypes.length : 0;
                 SslFallbackConnectionType sslConnectionType = fallBackSslFallbackConnectionTypes[index];
-                // DSE 6 compatibility mode: no plain-text retry of an encrypted connection to a peer not known at 4.0 or
-                // later (DseTlsPorts; a no-op otherwise)
                 sslConnectionType = DseTlsPorts.sslFallback(settings, messagingVersion, sslConnectionType);
                 if (sslConnectionType != SslFallbackConnectionType.SERVER_CONFIG)
                 {
-                    logger.info("ConnectionId {} is falling back to {} reconnect strategy for retry", id(), sslConnectionType);
+                    logger.info("ConnectionId {} is falling back to {} reconnect strategy for retry",
+                                id(), sslConnectionType);
                 }
                 initiateMessaging(eventLoop, type, sslConnectionType, settings, messagingVersion, result)
                 .addListener(future -> {
