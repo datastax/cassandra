@@ -156,19 +156,6 @@ final class CC4NodesFileReader
     }
 
     /**
-     * Reads only the release version of {@code nodes/local}, without the transaction recovery of
-     * {@link #tryReadLocalInfo()}: in DSE 6 compatibility mode DSE's own files stay in place, and their release
-     * names the DSE version this node ran.
-     *
-     * @return the release version, or null if the nodes directory, the local file or its release version is absent
-     * @throws RuntimeException if the local file exists but cannot be read or parsed
-     */
-    static CassandraVersion readLocalReleaseVersion()
-    {
-        return readLocalWithoutRecovery("release version", CC4LocalInfo.class, cc4Local -> cc4Local.releaseVersion);
-    }
-
-    /**
      * Reads only the DSE workload fields of {@code nodes/local}, without the transaction recovery of
      * {@link #tryReadLocalInfo()}: in DSE 6 compatibility mode DSE's own files stay in place, and they name the DSE
      * workloads this node ran.
