@@ -58,7 +58,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 public class DsePaxosStateTest extends TestBaseImpl
 {
-    /** What a node logged on every LWT or Paxos repair of such a partition before the fix, as observed with DSE 6.8.65. */
+    /** What a node logs on an LWT or Paxos repair of such a partition when DSE's layout is not decoded. */
     private static final String DECODING_ERRORS = "AssertionError|VIntOutOfRangeException|Failed paxos prepare locally|" +
                                                   "Failing paxos cleanup";
 
@@ -154,9 +154,8 @@ public class DsePaxosStateTest extends TestBaseImpl
                 }
             }
 
-            // Paxos repair of every key, then the other repairs with their Paxos step, which flooded the logs with
-            // AssertionErrors before the fix (in DSE_6 the test runs no repair, and the rounds are completed by serial
-            // reads below)
+            // Paxos repair of every key, then the other repairs with their Paxos step (in DSE_6 the test runs no
+            // repair, and the rounds are completed by serial reads below)
             repairAndCheckLogs(cluster, dse6);
             Object[][] dseBatch = { row("u1", fromDse.casBatchValue()), row("u3", fromDse.casBatchValue()) };
             Object[][] upgradedBatch = { row("u1", fromUpgraded.casBatchValue()), row("u3", fromUpgraded.casBatchValue()) };

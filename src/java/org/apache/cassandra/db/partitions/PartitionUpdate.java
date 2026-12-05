@@ -520,20 +520,15 @@ public interface PartitionUpdate extends Partition
             }
         }
 
-        /**
-         * {@link #isEmpty(ByteBuffer, DeserializationHelper.Flag, DecoratedKey, int)} at the current version; no caller in
-         * this tree, kept for the projects built on it.
-         */
+        /** {@link #isEmpty(ByteBuffer, DeserializationHelper.Flag, DecoratedKey, int)} at the current version. */
         public static boolean isEmpty(ByteBuffer in, DeserializationHelper.Flag flag, DecoratedKey key) throws IOException
         {
             return isEmpty(in, flag, key, MessagingService.current_version);
         }
 
-        /**
-         * Whether the update serialized at {@code version} in {@code in} is empty, read from its flags without decoding it.
-         * At {@link MessagingService#VERSION_DSE_68} the table id is followed by DSE's maximum timestamp.
-         */
-        public static boolean isEmpty(ByteBuffer in, DeserializationHelper.Flag flag, DecoratedKey key, int version) throws IOException
+        /** At {@link MessagingService#VERSION_DSE_68} the table id is followed by DSE's maximum timestamp. */
+        public static boolean isEmpty(ByteBuffer in, DeserializationHelper.Flag flag, DecoratedKey key, int version)
+        throws IOException
         {
             int position = in.position();
             position += 16; // CFMetaData.serializer.deserialize(in, version);

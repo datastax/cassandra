@@ -181,8 +181,7 @@ public class DsePaxosRowsTest extends CQLTester
         withTimestamp.putLong(16, Ballot.fromUuid(emptyRound.mostRecentCommitAt).unixMicros()).flip();
         assertTrue(PartitionUpdate.PartitionUpdateSerializer.isEmpty(withTimestamp, local, emptyKey, dse68));
         assertTrue(PartitionUpdate.fromBytes(withTimestamp.duplicate(), dse68).isEmpty());
-        // read as this software's own layout, the empty DSE update looks non-empty: the failure observed with DSE 6.8.65
-        // before the fix
+        // read as this software's own layout, the empty DSE update looks non-empty
         assertFalse(PartitionUpdate.PartitionUpdateSerializer.isEmpty(emptyRound.proposal.duplicate(), local, emptyKey, MessagingService.current_version));
         // the table id and the maximum timestamp only
         ByteBuffer truncated = lwt.mostRecentCommit.duplicate().limit(24);
@@ -360,7 +359,7 @@ public class DsePaxosRowsTest extends CQLTester
                 assertEquals(Ballot.none(), state.committed.ballot);
                 assertNull(state.accepted);
             }
-            // the 100 rows of the test cluster's data set and the three keys of the capture
+            // the 100 rows of the test cluster's data set and three more keys
             List<Integer> expected = new ArrayList<>();
             for (int id = 0; id < DseFixtures.PAXOS_DSE_6_9_26_ROWS - 3; id++)
                 expected.add(id);
