@@ -222,6 +222,8 @@ Upgrading
     - Rows of materialized views of DSE 6.7's format (with hidden columns) are read and purged as DSE does in the DSE
       modes; from UPGRADING on, their purge keeps the deletions DSE's can lose.
     - Materialized views of DSE 6.7's format get their updates as DSE 6.7 and later generate them, in every mode.
+    - From UPGRADING on, a key column of a view of DSE 6.7's format set over a dead value gives the view row all its
+      cells.
     - The offline tools that write sstables (sstableupgrade, sstablescrub, sstablesplit) and clients such as
       CQLSSTableWriter write what a node in their configured storage compatibility mode writes: the
       storage_compatibility_mode of the cassandra.yaml they read or, for a client, the system property

@@ -385,6 +385,51 @@ public class DseFormatViewTest extends ViewAbstractTest
         }
     }
 
+    /**
+     * A view key column set to an empty value over its deleted or expired value, in a memtable or an sstable: outside
+     * the DSE modes the view row gets every cell of the base row, as with another value; in a DSE mode, as on DSE, only
+     * the changed ones.
+     */
+    @Test
+    public void testEmptyKeyValueOverDeadKeyCell() throws Throwable
+    {
+        StorageCompatibilityMode mode = DatabaseDescriptor.getStorageCompatibilityMode();
+        try
+        {
+            for (StorageCompatibilityMode writeMode : new StorageCompatibilityMode[]{ StorageCompatibilityMode.NONE, StorageCompatibilityMode.UPGRADING, StorageCompatibilityMode.DSE_6_8 })
+            {
+                DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.NONE);
+                createTable("CREATE TABLE %s (k int, c int, v text, b int, PRIMARY KEY (k, c))");
+                String view = createView("CREATE MATERIALIZED VIEW %s AS SELECT k, c, v, b FROM %s WHERE k IS NOT NULL AND c IS NOT NULL AND v IS NOT NULL PRIMARY KEY (v, k, c)");
+                DseFormatViews.toDseFormat(KEYSPACE, view);
+                execute("INSERT INTO %s (k, c, b) VALUES (2, 1, 10) USING TIMESTAMP 10");
+                execute("UPDATE %s USING TTL 1 AND TIMESTAMP 20 SET v = 'x' WHERE k = 2 AND c = 1");
+                execute("INSERT INTO %s (k, c, v, b) VALUES (3, 1, 'x', 10) USING TIMESTAMP 10");
+                execute("DELETE v FROM %s USING TIMESTAMP 20 WHERE k = 3 AND c = 1");
+                execute("INSERT INTO %s (k, c, v, b) VALUES (4, 1, 'x', 10) USING TIMESTAMP 10");
+                execute("DELETE v FROM %s USING TIMESTAMP 20 WHERE k = 4 AND c = 1");
+                flush();
+                execute("INSERT INTO %s (k, c, v, b) VALUES (1, 1, 'x', 10) USING TIMESTAMP 10");
+                execute("DELETE v FROM %s USING TIMESTAMP 20 WHERE k = 1 AND c = 1");
+                Thread.sleep(2000);
+
+                DatabaseDescriptor.setStorageCompatibilityMode(writeMode);
+                execute("UPDATE %s USING TIMESTAMP 30 SET v = '' WHERE k = 1 AND c = 1");
+                execute("UPDATE %s USING TIMESTAMP 30 SET v = '' WHERE k = 2 AND c = 1");
+                execute("UPDATE %s USING TIMESTAMP 30 SET v = 'y' WHERE k = 3 AND c = 1");
+                execute("UPDATE %s USING TIMESTAMP 30 SET v = '' WHERE k = 4 AND c = 1");
+                waitForViewMutations();
+                Integer b = writeMode == StorageCompatibilityMode.DSE_6_8 ? null : 10;
+                assertRowsIgnoringOrder(execute("SELECT v, k, c, b FROM " + KEYSPACE + '.' + view),
+                                        row("", 1, 1, b), row("", 2, 1, b), row("y", 3, 1, 10), row("", 4, 1, b));
+            }
+        }
+        finally
+        {
+            DatabaseDescriptor.setStorageCompatibilityMode(mode);
+        }
+    }
+
     // CQL doesn't create views with several regular base columns in their key
     private String createTwoKeyView(String first, String second) throws Throwable
     {

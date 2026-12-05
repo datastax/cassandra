@@ -35,6 +35,7 @@ import org.apache.cassandra.db.partitions.*;
 import org.apache.cassandra.db.marshal.AbstractType;
 import org.apache.cassandra.db.marshal.CompositeType;
 import org.apache.cassandra.db.filter.RowFilter;
+import org.apache.cassandra.net.DseCompat;
 
 /**
  * Creates the updates to apply to a view given the existing rows in the base
@@ -58,6 +59,9 @@ public class ViewUpdateGenerator
     private final RowPurger baseRowPurger;
     // whether the view is in DSE's format, which gets its updates as DSE 6.7 and later generate them
     private final boolean dseFormat;
+    // outside the DSE modes, a dead cell of a view key column counts as missing, as for views of this release's format;
+    // DSE compares its value, and a new empty value over it can then update the view row with only the changed cells
+    private final boolean outsideDseModes;
 
     // the view's filter, built once so that a bound such as current_timestamp() is the same for every row and cell
     private final RowFilter viewFilter;
@@ -106,6 +110,7 @@ public class ViewUpdateGenerator
         this.dseFormat = view.getDefinition().isDseFormat();
         this.viewFilter = view.getSelectStatement().rowFilterForInternalCalls();
         this.viewFilterExpressions = dseFormat ? viewFilter.expressions() : Collections.emptyList();
+        this.outsideDseModes = dseFormat && !DseCompat.enabled();
 
         this.currentViewEntryPartitionKey = new ByteBuffer[viewMetadata.partitionKeyColumns().size()];
         // the hidden columns sort before the others, unlike the base columns they come from
@@ -233,7 +238,8 @@ public class ViewUpdateGenerator
 
     /**
      * The update action of a view in DSE's format with regular base columns in its primary key, as DSE decides it: from
-     * these columns, in the view's order, the first that changes deciding.
+     * these columns, in the view's order, the first that changes deciding; outside the DSE modes, a dead cell of such a
+     * column counts as missing.
      */
     private UpdateAction dseFormatUpdateAction(Row existingBaseRow, Row mergedBaseRow)
     {
@@ -245,7 +251,7 @@ public class ViewUpdateGenerator
             Cell<?> after = mergedBaseRow.getCell(baseColumn);
             if (!isLive(after))
                 return isLive(before) ? UpdateAction.DELETE_OLD : UpdateAction.NONE;
-            if (before == null)
+            if (before == null || (outsideDseModes && !isLive(before)))
             {
                 existed = false;
                 continue;
@@ -440,14 +446,17 @@ public class ViewUpdateGenerator
     /**
      * Whether the base row has a cell for every regular base column in the primary key of the view whose value the
      * column's type can hold, without which it has no entry in a view in DSE's format. DSE, which takes the value of a
-     * dead cell as the key value, fails the updates that would create or delete the entry of such a row.
+     * dead cell as the key value, fails the updates that would create or delete the entry of such a row. Outside the
+     * DSE modes a dead cell counts as missing.
      */
     private boolean hasViewKeyCells(Row baseRow)
     {
         for (ColumnMetadata baseColumn : view.columns().regularBaseColumnsInViewPrimaryKey())
         {
             Cell<?> cell = baseRow.getCell(baseColumn);
-            if (cell == null || (!isLive(cell) && !cell.buffer().hasRemaining() && !baseColumn.type.allowsEmpty()))
+            if (isLive(cell))
+                continue;
+            if (cell == null || outsideDseModes || (!cell.buffer().hasRemaining() && !baseColumn.type.allowsEmpty()))
                 return false;
         }
         return true;
