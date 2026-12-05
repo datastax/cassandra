@@ -38,7 +38,6 @@ import org.apache.cassandra.gms.Gossiper;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.net.DseCompatRefusals;
-import org.apache.cassandra.net.DseDialectVersions;
 import org.apache.cassandra.net.DsePeers;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.utils.FBUtilities;
@@ -147,43 +146,10 @@ public final class DseUpgradeGuards
     {
     }
 
-    /**
-     * True while the upgrade is in progress from this node's point of view: the DSE 6 compatibility mode is on, or a
-     * peer is recorded at the pre-4.0 dialect (with {@code NONE}: a DSE node gossiped by an upgraded peer).
-     */
+    /** True in the DSE 6 mode, or while a DSE peer is known ({@link DsePeers#knownDsePeers}). */
     public static boolean upgradeInProgress()
     {
-        return DseCompat.enabled() || !pre40Peers().isEmpty();
-    }
-
-    /**
-     * The peers recorded at a pre-4.0 messaging version, sorted: the raw values of the messaging version map, with
-     * DSE's own gossip values (256 or more) mapped to the dialect.
-     */
-    public static Set<InetAddressAndPort> pre40Peers()
-    {
-        // a tool or a client has no peers, and reading would create the messaging service; a daemon-initialised
-        // process reads (and so creates) it
-        if (DatabaseDescriptor.isClientOrToolInitialized())
-            return new TreeSet<>();
-        return DseDialectVersions.pre40Peers(MessagingService.instance().versions);
-    }
-
-    /**
-     * The DSE 6 peers this node knows of: those at a pre-4.0 messaging version and, in the DSE 6 mode, those whose
-     * gossip state carries a DSE {@code NET_VERSION}, unless they left the ring. Sorted.
-     */
-    public static Set<InetAddressAndPort> knownDsePeers()
-    {
-        Set<InetAddressAndPort> peers = pre40Peers();
-        if (DseCompat.enabled())
-        {
-            InetAddressAndPort self = FBUtilities.getBroadcastAddressAndPort();
-            for (Map.Entry<InetAddressAndPort, EndpointState> e : Gossiper.instance.endpointStateMap.entrySet())
-                if (!e.getKey().equals(self) && !DsePeers.hasLeftTheRing(e.getValue()) && DsePeers.gossipedDseVersion(e.getValue()) >= 0)
-                    peers.add(e.getKey());
-        }
-        return peers;
+        return DseCompat.enabled() || !DsePeers.knownDsePeers().isEmpty();
     }
 
     /**
@@ -277,7 +243,7 @@ public final class DseUpgradeGuards
         EndpointState state = Gossiper.instance.getEndpointStateForEndpoint(endpoint);
         if (state == null || isAlive(endpoint))
             return null;
-        if (gossipsPre40Version(state) || pre40Peers().contains(endpoint))
+        if (gossipsPre40Version(state) || DsePeers.knownDsePeers().contains(endpoint))
             return LOST_DSE_NODE;
         int netVersion = DsePeers.gossipedNetVersion(state);
         return netVersion >= MessagingService.VERSION_40 && netVersion < DseCompat.DSE_HANDSHAKE_MIN
@@ -298,7 +264,7 @@ public final class DseUpgradeGuards
      */
     public static Set<InetAddressAndPort> liveDsePeers()
     {
-        Set<InetAddressAndPort> peers = knownDsePeers();
+        Set<InetAddressAndPort> peers = DsePeers.knownDsePeers();
         InetAddressAndPort self = FBUtilities.getBroadcastAddressAndPort();
         for (Map.Entry<InetAddressAndPort, EndpointState> e : Gossiper.instance.endpointStateMap.entrySet())
             if (!e.getKey().equals(self) && !DsePeers.hasLeftTheRing(e.getValue()) && gossipsPre40Version(e.getValue()))
@@ -473,7 +439,7 @@ public final class DseUpgradeGuards
 
     private static String refusalMessage(String operation, String remedy)
     {
-        Set<InetAddressAndPort> peers = knownDsePeers();
+        Set<InetAddressAndPort> peers = DsePeers.knownDsePeers();
         StringBuilder message = new StringBuilder(operation);
         message.append(" is refused while the DSE 6 upgrade is in progress (storage_compatibility_mode: ")
                .append(DatabaseDescriptor.getStorageCompatibilityMode());
@@ -536,7 +502,7 @@ public final class DseUpgradeGuards
      */
     public static String statusLine()
     {
-        Set<InetAddressAndPort> peers = knownDsePeers();
+        Set<InetAddressAndPort> peers = DsePeers.knownDsePeers();
         Map<String, Long> refusals = DseCompatRefusals.snapshot();
         long total = 0;
         for (long count : refusals.values())

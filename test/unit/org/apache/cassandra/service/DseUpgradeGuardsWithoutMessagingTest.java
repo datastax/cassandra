@@ -20,6 +20,7 @@ import org.junit.BeforeClass;
 import org.junit.Test;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.net.DsePeers;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.utils.MBeanWrapper;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
@@ -47,10 +48,9 @@ public class DseUpgradeGuardsWithoutMessagingTest
         {
             DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.NONE);
             assertThat(DseUpgradeGuards.upgradeInProgress()).isFalse();
-            assertThat(DseUpgradeGuards.knownDsePeers()).isEmpty();
             DseUpgradeGuards.refuseWhileUpgrading("decommission");
             DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
-            assertThat(DseUpgradeGuards.pre40Peers()).isEmpty();
+            assertThat(DsePeers.knownDsePeers()).isEmpty();
             assertThat(MBeanWrapper.instance.isRegistered(MBEAN_NAME)).isFalse();
 
             // the check above sees the messaging service once it exists

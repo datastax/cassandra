@@ -58,6 +58,7 @@ import org.apache.cassandra.io.util.DataOutputBuffer;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.net.DseCompatRefusals;
 import org.apache.cassandra.net.DseCompatRefusalsCounters;
+import org.apache.cassandra.net.DsePeers;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.repair.messages.PrepareMessage;
 import org.apache.cassandra.schema.TableId;
@@ -126,13 +127,13 @@ public class Dse6UpgradeGuardsTest
     {
         none();
         assertThat(DseUpgradeGuards.upgradeInProgress()).isFalse();
-        assertThat(DseUpgradeGuards.pre40Peers()).isEmpty();
+        assertThat(DsePeers.knownDsePeers()).isEmpty();
         // versions of this software do not count
         MessagingService.instance().versions.set(dsePeer, MessagingService.VERSION_DS_20);
         assertThat(DseUpgradeGuards.upgradeInProgress()).isFalse();
         // without the mode, a DSE node gossiped by an upgraded peer (DSE's own NET_VERSION): the upgrade is in progress
         MessagingService.instance().versions.set(dsePeer, 1536);
-        assertThat(DseUpgradeGuards.pre40Peers()).containsExactly(dsePeer);
+        assertThat(DsePeers.knownDsePeers()).containsExactly(dsePeer);
         assertThat(DseUpgradeGuards.upgradeInProgress()).isTrue();
         assertThatThrownBy(() -> DseUpgradeGuards.refuseWhileUpgrading("decommission"))
         .isInstanceOf(UnsupportedOperationException.class)
@@ -148,9 +149,9 @@ public class Dse6UpgradeGuardsTest
 
         dse6();
         assertThat(DseUpgradeGuards.upgradeInProgress()).isTrue();
-        assertThat(DseUpgradeGuards.pre40Peers()).containsExactly(dsePeer);
+        assertThat(DsePeers.knownDsePeers()).containsExactly(dsePeer);
         MessagingService.instance().versions.set(dsePeer, MessagingService.VERSION_40);
-        assertThat(DseUpgradeGuards.pre40Peers()).isEmpty();
+        assertThat(DsePeers.knownDsePeers()).isEmpty();
         assertThat(DseUpgradeGuards.upgradeInProgress()).isTrue();
     }
 
@@ -529,7 +530,7 @@ public class Dse6UpgradeGuardsTest
             dse6();
             Gossiper.instance.endpointStateMap.put(removed, removedState);
             Gossiper.instance.endpointStateMap.put(hibernating, hibernatingState);
-            assertThat(DseUpgradeGuards.knownDsePeers()).containsExactly(hibernating);
+            assertThat(DsePeers.knownDsePeers()).containsExactly(hibernating);
             assertThat(MessagingService.instance().getDsePeers()).containsOnlyKeys(hibernating.getHostAddressAndPort());
         }
         finally
@@ -553,13 +554,12 @@ public class Dse6UpgradeGuardsTest
             Gossiper.instance.endpointStateMap.put(inGossip, stateWithNetVersion(1536));
             // HCD 1.2 at the dialect gossips 11: not a DSE version
             Gossiper.instance.endpointStateMap.put(hcd, stateWithNetVersion(MessagingService.VERSION_3014));
-            none();
-            assertThat(DseUpgradeGuards.knownDsePeers()).isEmpty();
             // this node's own state is never a peer, whatever it carries
             selfBefore = Gossiper.instance.endpointStateMap.put(self, stateWithNetVersion(1536));
+            none();
+            assertThat(DsePeers.knownDsePeers()).containsExactly(inGossip);
             dse6();
-            assertThat(DseUpgradeGuards.pre40Peers()).isEmpty();
-            assertThat(DseUpgradeGuards.knownDsePeers()).containsExactly(inGossip);
+            assertThat(DsePeers.knownDsePeers()).containsExactly(inGossip);
             assertThat(MessagingService.instance().getDsePeers()).containsOnlyKeys(inGossip.getHostAddressAndPort());
         }
         finally
@@ -965,7 +965,7 @@ public class Dse6UpgradeGuardsTest
         MessagingService.instance().versions.assume(down, MessagingService.VERSION_3014);
         try
         {
-            assertThat(DseUpgradeGuards.knownDsePeers()).containsExactly(down);
+            assertThat(DsePeers.knownDsePeers()).containsExactly(down);
             assertThatThrownBy(() -> DseUpgradeGuards.refuseWhileUpgrading("move")).hasMessageContaining("DSE 6 peers: [" + down + "]");
         }
         finally

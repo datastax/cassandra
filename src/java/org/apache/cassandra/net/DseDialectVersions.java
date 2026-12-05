@@ -18,8 +18,6 @@ package org.apache.cassandra.net;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Set;
-import java.util.TreeSet;
 import java.util.concurrent.TimeUnit;
 
 import org.slf4j.Logger;
@@ -89,16 +87,6 @@ public final class DseDialectVersions
     {
         Integer raw = versions.getRawIfKnown(peer);
         return raw != null && DseCompat.dialectFor(raw) < VERSION_40;
-    }
-
-    /** The peers {@code versions} knows at the pre-4.0 dialect (or at a DSE version, which maps to it). */
-    public static Set<InetAddressAndPort> pre40Peers(EndpointMessagingVersions versions)
-    {
-        Set<InetAddressAndPort> peers = new TreeSet<>();
-        for (InetAddressAndPort peer : versions.endpoints())
-            if (isPre40(versions, peer))
-                peers.add(peer);
-        return peers;
     }
 
     /**
