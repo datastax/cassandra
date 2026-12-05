@@ -31,7 +31,6 @@ import org.apache.cassandra.gms.ApplicationState;
 import org.apache.cassandra.gms.EndpointState;
 import org.apache.cassandra.gms.Gossiper;
 import org.apache.cassandra.gms.VersionedValue;
-import org.apache.cassandra.io.sstable.format.SSTableFormat;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.metrics.InternodeOutboundMetrics;
 import org.apache.cassandra.metrics.MessagingMetrics;
@@ -304,22 +303,6 @@ public class MessagingServiceMBeanImpl implements MessagingServiceMBean
     public String getStorageCompatibilityMode()
     {
         return DatabaseDescriptor.getStorageCompatibilityMode().name();
-    }
-
-    @Override
-    public String getSSTableFormatVersion()
-    {
-        SSTableFormat<?, ?> format = DatabaseDescriptor.getSelectedSSTableFormat();
-        return format.name() + '-' + format.getLatestVersion().version;
-    }
-
-    @Override
-    public Map<String, Integer> getEndpointMessagingVersions()
-    {
-        Map<String, Integer> result = new HashMap<>();
-        for (Map.Entry<InetAddressAndPort, Integer> e : versions.snapshot().entrySet())
-            result.put(e.getKey().getHostAddressAndPort(), e.getValue());
-        return result;
     }
 
     /** The {@code dse_version} entry of the JSON DSE gossips as {@code DSE_GOSSIP_STATE}. */
