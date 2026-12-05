@@ -394,8 +394,8 @@ public class Verb
      * become the generic {@link #REQUEST_RSP} (or {@link #INTERNAL_RSP} for the urgent ones and for
      * {@link #FAILURE_RSP}, as DSE does for its own failure responses): a pre-4.0 peer routes a
      * response by message id, not by verb, and this is the mapping HCD 1.2 uses with DSE. A request that does not
-     * {@link #existsInPre40Dialect() exist in the dialect} must never reach such a peer: {@code MessagingService}
-     * refuses it before it is queued, and this throws, before anything is written, for one that gets this far.
+     * {@link #existsInPre40Dialect() exist in the dialect} must never reach such a peer: this throws when the message
+     * is sized, before anything is written, and the connection refuses it.
      *
      * @throws UnsupportedOperationException for a request the pre-4.0 dialect cannot carry
      */

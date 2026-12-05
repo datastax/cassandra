@@ -46,10 +46,9 @@ import static org.junit.Assert.assertTrue;
 
 /**
  * DSE 6 compatibility mode: a request whose verb does not exist in the pre-4.0 dialect (repair, Paxos v2, ping, custom
- * verbs...) never reaches a DSE 6 peer. {@code MessagingService} refuses it before it is queued, failing its callback at
- * once; one queued before the peer's version was known is refused when it is serialized, and dropped cleanly: the
- * connection stays up, its reserved capacity is released once, the messages behind it are delivered. Every refusal is
- * counted for {@code nodetool compatstatus}.
+ * verbs...) never reaches a DSE 6 peer. It is refused when it is serialized, and dropped cleanly: its callback fails at
+ * once, the connection stays up, its reserved capacity is released once, the messages behind it are delivered. Every
+ * refusal is counted for {@code nodetool compatstatus}.
  */
 public class Dse6RefusedVerbTest
 {
@@ -85,38 +84,9 @@ public class Dse6RefusedVerbTest
         DseCompatRefusalsCounters.clear();
     }
 
-    /** Refused before it is queued: no connection is even opened, and the callback fails at once instead of timing out. */
-    @Test
-    public void refusedBeforeItIsQueued() throws Throwable
-    {
-        InetAddressAndPort dsePeer = InetAddressAndPort.getByName("127.0.0.77:7012");
-        MessagingService messaging = MessagingService.instance();
-        int minClusterVersionBefore = messaging.versions.minClusterVersion;
-        messaging.versions.set(dsePeer, VERSION_3014);
-        try
-        {
-            CompletableFuture<RequestFailureReason> failure = new CompletableFuture<>();
-            Message<PingRequest> ping = Message.out(Verb.PING_REQ, PingRequest.forSmall);
-            messaging.sendWithCallback(ping, dsePeer, failureCallback(failure));
-            assertSame(RequestFailureReason.UNKNOWN, failure.get(10, TimeUnit.SECONDS));
-            assertNull(messaging.callbacks.get(ping.id(), dsePeer));
-            assertFalse("no connection is opened for the refused message", messaging.channelManagers.containsKey(dsePeer));
-            assertEquals(1, DseCompatRefusals.count(PING_REFUSAL));
-
-            // a one-way send of such a verb is refused too
-            messaging.send(Message.out(Verb.PING_REQ, PingRequest.forSmall), dsePeer);
-            assertEquals(2, DseCompatRefusals.count(PING_REFUSAL));
-            assertFalse(messaging.channelManagers.containsKey(dsePeer));
-        }
-        finally
-        {
-            forget(messaging, dsePeer, minClusterVersionBefore);
-        }
-    }
-
     /**
-     * A refused message already queued on a connection that turns out to speak the dialect: it fails to serialize, is
-     * dropped once with its capacity released, and the message behind it is delivered on the same connection.
+     * A refused message queued on a connection that speaks the dialect: it fails to serialize, is dropped once with its
+     * capacity released, and the message behind it is delivered on the same connection.
      */
     @Test
     public void refusedWhenSerializedOnAConnectionAtVersion11() throws Throwable
@@ -201,8 +171,7 @@ public class Dse6RefusedVerbTest
         OutboundConnection outbound = new OutboundConnection(type, template, reserve);
         try
         {
-            // queued straight on the connection, bypassing the check of MessagingService, as a message queued before
-            // the peer's version was known is: the connection is established at 11 when it is serialized
+            // the connection is established at 11 when the message is serialized
             CompletableFuture<RequestFailureReason> failure = new CompletableFuture<>();
             Message<PingRequest> ping = Message.out(Verb.PING_REQ, PingRequest.forSmall);
             MessagingService.instance().callbacks.addWithExpiration(failureCallback(failure), ping, endpoint);
@@ -210,7 +179,7 @@ public class Dse6RefusedVerbTest
             outbound.enqueue(Message.out(Verb.ECHO_REQ, noPayload));
 
             assertTrue(type + ": the message behind the refused one is delivered", delivered.await(30, TimeUnit.SECONDS));
-            // its callback fails at once, as for a message refused before it is queued
+            // its callback fails at once
             assertSame(type.toString(), RequestFailureReason.UNKNOWN, failure.get(10, TimeUnit.SECONDS));
             assertNull(MessagingService.instance().callbacks.get(ping.id(), endpoint));
             Util.spinAssertEquals(0, outbound::pendingCount, 10);
