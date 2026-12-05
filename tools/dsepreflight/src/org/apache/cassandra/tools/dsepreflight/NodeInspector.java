@@ -64,8 +64,6 @@ import org.apache.cassandra.io.sstable.format.bti.BtiFormat;
 import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.nodes.Dse6UpgradeNodesPersistence;
-import org.apache.cassandra.nodes.DseNodeRecord;
-import org.apache.cassandra.nodes.DseNodesFiles;
 import org.apache.cassandra.service.DseNonCoreTraces;
 import org.apache.cassandra.service.DseUpgradeMarker;
 import org.apache.cassandra.utils.CassandraVersion;
@@ -111,8 +109,8 @@ final class NodeInspector
     private final List<Finding> findings = report.findings;
 
     @Nullable
-    private DseNodeRecord local;
-    private List<DseNodeRecord> peers = List.of();
+    private NodesEntry local;
+    private List<NodesEntry> peers = List.of();
     @Nullable
     private CassandraVersion localRelease;
     private final Map<String, Long> liveBytesByDataDirectory = new LinkedHashMap<>();
@@ -206,7 +204,7 @@ final class NodeInspector
         Path nodes = layout.metadataDirectory.toPath().resolve("nodes");
         try
         {
-            local = DseNodesFiles.readLocal(nodes);
+            local = NodesEntry.readLocal(nodes);
             if (local == null && Files.exists(nodes.resolve("local.old")))
                 findings.add(blocking("NOT_A_DSE_NODE", "no nodes/local in " + nodes +
                                                         " but a nodes/local.old: an interrupted rewrite"));
@@ -219,7 +217,7 @@ final class NodeInspector
         }
         try
         {
-            peers = DseNodesFiles.readPeers(nodes);
+            peers = NodesEntry.readPeers(nodes);
         }
         catch (RuntimeException e)
         {
@@ -254,7 +252,7 @@ final class NodeInspector
             report.node.dseVersion = local.dseVersion;
             report.node.schemaVersion = string(local.schemaVersion);
             checkLocalRelease(installed);
-            List<String> nonCore = DseNonCoreTraces.nonCore(local.workloads);
+            List<String> nonCore = DseNonCoreTraces.nonCore(local.workloads());
             if (!nonCore.isEmpty())
                 findings.add(blocking("NON_CORE_WORKLOAD", "this node (nodes/local) records DSE workloads other than " +
                                                            "Cassandra: " + String.join(", ", nonCore)));
@@ -320,11 +318,12 @@ final class NodeInspector
         List<String> upgraded = new ArrayList<>();
         List<String> notDse6 = new ArrayList<>();
         List<String> unknown = new ArrayList<>();
-        for (DseNodeRecord peer : peers)
+        for (NodesEntry peer : peers)
         {
-            String address = peer.peer == null ? "(no address)" : peer.peer.getHostAddress();
+            InetAddress peerAddress = peer.address();
             NodeReport.Peer entry = new NodeReport.Peer();
-            entry.address = peer.peer == null ? null : peer.peer.getHostAddress();
+            entry.address = peerAddress == null ? null : peerAddress.getHostAddress();
+            String address = entry.address == null ? "(no address)" : entry.address;
             entry.hostId = string(peer.hostId);
             entry.dataCenter = peer.dataCenter;
             entry.rack = peer.rack;
@@ -351,7 +350,7 @@ final class NodeInspector
                 otherReleases.add(address + ' ' + peer.releaseVersion + (peer.dseVersion == null ? "" : " (DSE " + peer.dseVersion + ')'));
             }
             report.peers.add(entry);
-            List<String> nonCore = DseNonCoreTraces.nonCore(peer.workloads);
+            List<String> nonCore = DseNonCoreTraces.nonCore(peer.workloads());
             if (!nonCore.isEmpty())
                 findings.add(blocking("NON_CORE_WORKLOAD", "peer " + address + " (nodes/peers) records DSE workloads " +
                                                            "other than Cassandra: " + String.join(", ", nonCore)));
@@ -574,9 +573,10 @@ final class NodeInspector
             findings.add(warning("IDENTITY_MISMATCH", "DSE's cassandra.yaml says cluster_name " + clusterName +
                                                       " but nodes/local records " + local.clusterName));
         Object numTokens = yaml.get("num_tokens");
-        if (local != null && local.tokenCount != null && numTokens != null && !numTokens.toString().trim().equals(Integer.toString(local.tokenCount)))
+        Integer tokens = local == null ? null : local.tokenCount();
+        if (tokens != null && numTokens != null && !numTokens.toString().trim().equals(tokens.toString()))
             findings.add(warning("IDENTITY_MISMATCH", "DSE's cassandra.yaml says num_tokens " + numTokens +
-                                                      " but nodes/local records " + local.tokenCount + " tokens"));
+                                                      " but nodes/local records " + tokens + " tokens"));
     }
 
     /** {@code server_encryption_options.internode_encryption}, {@code none} when unset. */
@@ -915,10 +915,13 @@ final class NodeInspector
             return;
         }
         Map<String, String> targets = new LinkedHashMap<>();
-        for (DseNodeRecord peer : peers)
+        for (NodesEntry peer : peers)
+        {
+            InetAddress address = peer.address();
             if (peer.hostId != null)
-                targets.put(peer.hostId.toString(), (peer.peer == null ? "(no address)" : peer.peer.getHostAddress()) +
+                targets.put(peer.hostId.toString(), (address == null ? "(no address)" : address.getHostAddress()) +
                                                     (isUpgraded(peer) ? ", upgraded to HCD 2.0" : ", DSE"));
+        }
         if (local != null && local.hostId != null)
             targets.put(local.hostId.toString(), "this node");
         Map<String, Integer> pendingHintsByTarget = new TreeMap<>();
@@ -1022,7 +1025,7 @@ final class NodeInspector
         }
     }
 
-    private static boolean isUpgraded(DseNodeRecord peer)
+    private static boolean isUpgraded(NodesEntry peer)
     {
         CassandraVersion release = parse(peer.releaseVersion);
         return release != null && isUpgradedRelease(release);
