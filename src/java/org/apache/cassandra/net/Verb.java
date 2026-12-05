@@ -354,13 +354,7 @@ public class Verb
         return handler.get() == ResponseVerbHandler.instance;
     }
 
-    /**
-     * The request verb ids a DSE 6 peer accepts in the pre-4.0 dialect (messaging version 11): the Cassandra 3.0
-     * ordinals that DSE maps to one of its own verbs. Every other id maps to no DSE verb (7, 8, 10-13, 17, 21, 25, 26,
-     * 30, 36-41), is DSE's repair verb (32: DSE sends no repair message at version 11), or is unknown
-     * to DSE (42 and above closes the connection), so a message with such a verb must never be sent to such a peer,
-     * and one received from it is invalid.
-     */
+    /** The Cassandra 3.0 request ids a DSE 6 peer maps to a verb of its own at version 11; no other is sent or read. */
     private static final int[] PRE40_REQUEST_IDS = { 0, 1, 2, 3, 5, 6, 9, 14, 15, 16, 18, 19, 20, 22, 24, 27, 28, 29, 31, 33, 34, 35 };
 
     /**
@@ -388,16 +382,10 @@ public class Verb
     }
 
     /**
-     * The verb a peer speaking the pre-4.0 dialect (DSE 6 compatibility mode) sees for this verb.
-     * <p>
-     * Requests keep their id, which for every verb that existed in Cassandra 3.0 is the 3.0 ordinal. Responses
-     * become the generic {@link #REQUEST_RSP} (or {@link #INTERNAL_RSP} for the urgent ones and for
-     * {@link #FAILURE_RSP}, as DSE does for its own failure responses): a pre-4.0 peer routes a
-     * response by message id, not by verb, and this is the mapping HCD 1.2 uses with DSE. A request that does not
-     * {@link #existsInPre40Dialect() exist in the dialect} must never reach such a peer: this throws when the message
-     * is sized, before anything is written, and the connection refuses it.
+     * The verb a pre-4.0 peer (DSE 6 mode) sees: a request keeps its 3.0 id, a response becomes {@link #REQUEST_RSP},
+     * or {@link #INTERNAL_RSP} when urgent or a failure, as the peer routes responses by message id.
      *
-     * @throws UnsupportedOperationException for a request the pre-4.0 dialect cannot carry
+     * @throws UnsupportedOperationException for a request the dialect lacks, before anything is written
      */
     Verb toPre40Verb()
     {

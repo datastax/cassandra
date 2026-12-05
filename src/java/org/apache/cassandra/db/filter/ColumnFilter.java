@@ -884,11 +884,7 @@ public abstract class ColumnFilter
         // to return static data for empty partitions
         private static final int FETCH_ALL_STATICS_MASK = 0x08;
 
-        /**
-         * The bits the pre-4.0 layout defines (DSE 6 compatibility mode, messaging version 11): the 3.0.14 header
-         * has no FETCH_ALL_STATICS bit, and in that dialect FETCH_ALL already means all regular and all static
-         * columns.
-         */
+        /** The header bits of the pre-4.0 layout: no FETCH_ALL_STATICS, FETCH_ALL already covers the statics. */
         private static final int PRE40_HEADER_MASK = FETCH_ALL_REGULARS_MASK | HAS_QUERIED_MASK | HAS_SUB_SELECTIONS_MASK;
 
         private static int makeHeaderByte(ColumnFilter selection, boolean pre40)

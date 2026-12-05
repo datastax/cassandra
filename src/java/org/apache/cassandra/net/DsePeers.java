@@ -32,10 +32,8 @@ public final class DsePeers
     }
 
     /**
-     * True when the gossip state of a node says it left the ring: decommissioned ({@code LEFT}) or removed
-     * ({@code REMOVED_TOKEN}). Such a node stays in gossip for days, and a DSE node gone that way is no longer a DSE
-     * peer. A node that is only down, hibernating (being replaced) or whose removal is still streaming
-     * ({@code REMOVING_TOKEN}) still is one. Used by {@code nodetool compatstatus}; a null state has not left.
+     * True when a node's gossip state says it was decommissioned ({@code LEFT}) or removed ({@code REMOVED_TOKEN}):
+     * it stays in gossip for days but is not a DSE peer any more. False for a null state.
      */
     public static boolean hasLeftTheRing(EndpointState state)
     {

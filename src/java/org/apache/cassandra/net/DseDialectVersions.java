@@ -32,33 +32,13 @@ import org.apache.cassandra.utils.NoSpamLogger;
 import static org.apache.cassandra.net.MessagingService.VERSION_40;
 
 /**
- * The messaging version this node opens a connection to a peer with, in DSE 6 compatibility mode, where some peers speak
- * only the pre-4.0 dialect (messaging version 11). Every method is only called in that mode.
+ * DSE 6 compatibility mode: the messaging version a connection to a peer starts with. DSE logs an error when it gets
+ * the 4.0-style first message, so the saved peers stored with a DSE 6 release
+ * ({@link DseCompat#isDse6ReleaseVersion}) are assumed at the pre-4.0 dialect (11) before any connection.
  * <p>
- * A peer whose version this node does not know gets the 4.0-style first handshake message. DSE answers it with its own
- * version and then reads the rest of that 19-byte message as a third handshake message, which fails with an error and a
- * stack trace in DSE's log before this node reconnects at 11 (observed with DSE 6.8.65). So the peers this node can
- * tell are DSE 6 nodes before any connection are assumed at 11 when the messaging service starts listening, and the
- * first message they get is the 8-byte pre-4.0 one at 11, which DSE 6.9.26 echoes and DSE 6.8.65 answers with its own
- * version (1024), as observed with both.
- * <p>
- * Rule: the {@code release_version} this node stores for the peer ({@code system.peers}, from gossip or imported from
- * DSE's {@code nodes/peers}) is a DSE 6 one, {@code 4.0.0.<build>} ({@link DseCompat#isDse6ReleaseVersion}).
- * Nothing else is used: at that time gossip has no state for any peer. A peer this node knows a version of already is
- * left alone ({@link EndpointMessagingVersions#assume}).
- * <p>
- * Failure mode: the stored release is stale, the peer was upgraded to this software while this node was down. It is then
- * connected to at 11 and, since this software answers any pre-4.0 first message with 11, the two nodes may speak the
- * dialect for a moment. That never lasts: the upgraded peer gossips its own {@code NET_VERSION}, which replaces the 11
- * ({@code StorageService.updateNetVersion}), and connects to this node with the 4.0-style handshake; when such a
- * handshake raises this node's version of the peer from the dialect to 4.0 or later, its connections to the peer are
- * closed ({@link #versionRaised}); a connection that still has the dialect for a peer the node knows at 4.0 or later
- * makes the 4.0-style handshake ({@link #connectionVersion}), and one that completes at the dialect for such a peer is
- * dropped and made again ({@link #supersededDialect}). A pre-4.0 handshake from a peer whose gossip state shows it is a
- * node of this software does not lower the version this node has for it ({@link #recordHandshakeVersion}). Conversely,
- * a peer that answers the 4.0-style first message in the dialect (a node rolled back to DSE, whose stale gossip state
- * still shows 12 or more) is recorded at the dialect ({@link #answeredInTheDialect}), so that this node does not probe
- * it again.
+ * A stale release (a peer upgraded meanwhile) only lasts until the peer gossips or handshakes at 4.0 or later
+ * ({@link #versionRaised}, {@link #connectionVersion}, {@link #supersededDialect}); a node rolled back to DSE is
+ * recorded at the dialect when it answers in it ({@link #answeredInTheDialect}).
  */
 public final class DseDialectVersions
 {
@@ -120,18 +100,9 @@ public final class DseDialectVersions
     }
 
     /**
-     * Records the version an inbound handshake with {@code peer} settled on, in the node's messaging versions, as the
-     * handshake always has, except for a pre-4.0 handshake from a peer whose gossip state shows it is a node of this
-     * software: it only connected at the dialect because it had a stale version of this node, and recording the dialect
-     * here would make this node's own connections to it fall back too. A first message only DSE sends (DSE-flagged, or
-     * pre-4.0-shaped requesting 12) is recorded at the dialect whatever gossip says: the peer was rolled back to DSE.
-     * DSE 6.9.26 sends the third message on the same socket after such a first message, so a node rolled back to it
-     * can take this path (not checked in a rollback); DSE 6.8.65 sends none, it closes the socket and reconnects with a
-     * plain first message at 11. For a node rolled back to DSE 6.8.65 whose stale gossip state still shows 12 or more,
-     * the plain reconnect at 11 leaves this node's version of it unchanged, until the node's new gossip state, with its
-     * DSE version, replaces it ({@code StorageService.updateNetVersion}).
-     * Then calls {@link #versionRaised} as needed. The check of the gossip state and the update are made under the lock
-     * of the node's versions.
+     * Records the version an inbound handshake settled on, then calls {@link #versionRaised}, except for a pre-4.0
+     * handshake from a peer gossiping that it runs this software: it had a stale version of this node. A first message
+     * only DSE sends is recorded whatever gossip says: the peer was rolled back to DSE.
      *
      * @param requestedVersion the version the peer's first message requested
      */
@@ -174,13 +145,9 @@ public final class DseDialectVersions
     }
 
     /**
-     * Called after the node's messaging version of {@code peer} was recorded as {@code version}: when it was at the dialect
-     * before and is at 4.0 or later now, the peer was taken for a pre-4.0 node (a stale stored release, a stale version of
-     * a peer upgraded meanwhile) and its established connections are closed, so that they reconnect with the 4.0-style
-     * handshake ({@link #connectionVersion}); messages queued on them are not lost. Connections already at 4.0 or later
-     * reconnect too, at the same version: interrupting all of them is simpler than telling them apart, and happens once
-     * per wrong identification. A connection being made at that time is handled when it completes
-     * ({@link #supersededDialect}).
+     * When the node's version of {@code peer} rose from the dialect to 4.0 or later, closes its established connections
+     * (keeping their queued messages) so that they reconnect with the 4.0-style handshake; one being made is handled by
+     * {@link #supersededDialect}.
      */
     static void versionRaised(InetAddressAndPort peer, boolean wasPre40, int version)
     {
@@ -192,20 +159,10 @@ public final class DseDialectVersions
     }
 
     /**
-     * The version an outbound connection to {@code peer} requests: the one in the connection's own copy of the versions
-     * ({@code connectionVersions}, taken when the connection was created and updated by its handshakes), except in two
-     * cases, where the copy is corrected and the node's version returned:
-     * <ul>
-     *   <li>the copy has the dialect while the node's versions ({@code nodeVersions}) know the peer at 4.0 or later: the
-     *       peer was upgraded, or taken for a DSE node by mistake. A DSE peer is at the dialect in the node's versions once
-     *       it answered in it ({@link #answeredInTheDialect}) or gossiped its version (or completed a handshake after a
-     *       first message only DSE sends, as DSE 6.9.26 does and DSE 6.8.65 does not), so that this correction cannot
-     *       repeat for it;</li>
-     *   <li>the copy does not have the dialect (it has 4.0 or later, or knows nothing, which reads as the current
-     *       version) while the node's versions have the dialect: another connection type of the same peer made the
-     *       4.0-style handshake and the peer answered in the dialect; the other connection types, whose copies were
-     *       taken before, go straight to the pre-4.0 handshake instead of probing the peer again.</li>
-     * </ul>
+     * The version an outbound connection to {@code peer} requests: its own copy's ({@code connectionVersions}),
+     * corrected to the node's ({@code nodeVersions}) when only one of the two has the dialect, so that a peer upgraded
+     * meanwhile gets the 4.0-style handshake and a peer that answered another connection type in the dialect is not
+     * probed again.
      */
     static int connectionVersion(InetAddressAndPort peer, int connectionVersion, EndpointMessagingVersions connectionVersions, EndpointMessagingVersions nodeVersions)
     {
@@ -230,10 +187,8 @@ public final class DseDialectVersions
     }
 
     /**
-     * True when an outbound handshake with {@code peer} just completed at {@code negotiatedVersion}, the dialect, while the
-     * node's versions know the peer at 4.0 or later: the version rose while the connection was being made (the interrupt
-     * of {@link #versionRaised} reaches only established connections), and the connection must be made again, with the
-     * 4.0-style handshake.
+     * True when an outbound handshake with {@code peer} completed at the dialect while the node knows the peer at 4.0
+     * or later (the version rose meanwhile): the connection is made again with the 4.0-style handshake.
      */
     static boolean supersededDialect(InetAddressAndPort peer, int negotiatedVersion, EndpointMessagingVersions nodeVersions)
     {
@@ -248,11 +203,8 @@ public final class DseDialectVersions
     }
 
     /**
-     * Called when {@code peer} answered this node's 4.0-style first message in the dialect (a DSE version, or 11), which
-     * makes the connection retry at {@code version}: only a pre-4.0 node does that, this software answers with its own
-     * handshake. The node's versions record that version, so that no connection to the peer corrects itself back to the
-     * 4.0-style handshake ({@link #connectionVersion}) while a stale gossip state of a node rolled back to DSE still shows
-     * 12 or more, which would make DSE fail on the probe again at every attempt.
+     * Records {@code version} for a {@code peer} that answered the 4.0-style first message in the dialect, so that no
+     * connection probes it again while its stale gossip state shows 12 or more.
      */
     static void answeredInTheDialect(InetAddressAndPort peer, int version)
     {

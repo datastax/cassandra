@@ -505,9 +505,8 @@ public class OutboundConnection
     }
 
     /**
-     * DSE 6 compatibility mode: a request whose verb does not exist in the pre-4.0 dialect fails to be sized on a
-     * connection at that dialect, before any byte is written. It is dropped, counted as a refusal, its callback fails
-     * at once, and its canonical size counts in the connection's error bytes.
+     * DSE 6 mode: a verb the pre-4.0 dialect lacks fails when sized, before any byte is written; the message is
+     * dropped, counted as a refusal, and its callback fails at once.
      */
     private void onRefusedForPre40Peer(Message<?> message)
     {
@@ -1156,9 +1155,8 @@ public class OutboundConnection
                         assert !state.isClosed();
 
                         MessagingSuccess success = result.success();
-                        // DSE 6 compatibility mode: the peer's version rose to 4.0 or later while this connection was made
-                        // in the dialect; it is made again, with the 4.0-style handshake: at once the first time, then
-                        // with the delays of a failed attempt, so that a version going back and forth cannot spin
+                        // DSE 6 mode: made in the dialect for a peer now at 4.0 or later; remade at once the first
+                        // time, then with the delays of a failed attempt, so that a changing version cannot spin
                         if (DseCompat.enabled() && DseDialectVersions.supersededDialect(settings.to, success.messagingVersion, MessagingService.instance().versions))
                         {
                             success.channel.close();
