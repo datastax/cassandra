@@ -56,11 +56,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 public class Dse6InternodeTlsPortTest extends AbstractEncryptionOptionsImpl
 {
     private static final int SSL_STORAGE_PORT = 7013;
-    private static final String EXTRA_SOCKET_LOG = "DSE 6 compatibility mode: also listening for TLS-only internode connections on .*:" +
-                                                   SSL_STORAGE_PORT + " \\(ssl_storage_port\\) although legacy_ssl_storage_port_enabled is false, " +
-                                                   "because DSE 6 nodes connect to this node on ssl_storage_port for the connections " +
-                                                   "internode_encryption \\(all\\) encrypts: DSE 6\\.8 and 6\\.9 before 6\\.9\\.7 always, " +
-                                                   "DSE 6\\.9\\.7\\+ once it has stored a messaging version below DSE 6\\.9\\.7's for this node";
+    private static final String EXTRA_SOCKET_LOG = "DSE 6 compatibility mode: also listening with TLS only on .*:" +
+                                                   SSL_STORAGE_PORT + " \\(ssl_storage_port\\) for DSE 6 nodes";
 
     @Test
     public void aDse6NodeListensWithTlsOnSslStoragePort() throws Throwable

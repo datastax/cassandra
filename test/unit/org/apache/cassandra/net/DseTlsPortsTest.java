@@ -68,7 +68,7 @@ public class DseTlsPortsTest
     private static final int DSE_DIALECT = DseCompat.DSE_DIALECT;
     /** The values of {@code optional} the socket tests run with: unset, false and true. */
     private static final Boolean[] OPTIONAL = { null, false, true };
-    private static final String INFO_PREFIX = "DSE 6 compatibility mode: also listening for TLS-only internode connections on ";
+    private static final String INFO_PREFIX = "DSE 6 compatibility mode: also listening with TLS only on ";
 
     private StorageCompatibilityMode modeBefore;
 
@@ -233,11 +233,10 @@ public class DseTlsPortsTest
             List<ILoggingEvent> logged = appender.list.stream().filter(e -> e.getFormattedMessage().startsWith(INFO_PREFIX)).collect(Collectors.toList());
             assertThat(logged).hasSize(1);
             assertThat(logged.get(0).getLevel()).isEqualTo(Level.INFO);
+            int sslPort = DatabaseDescriptor.getSSLStoragePort();
+            InetAddressAndPort ssl = FBUtilities.getLocalAddressAndPort().withPort(sslPort);
             assertThat(logged.get(0).getFormattedMessage())
-            .isEqualTo(INFO_PREFIX + FBUtilities.getLocalAddressAndPort().withPort(DatabaseDescriptor.getSSLStoragePort()) + " (ssl_storage_port) although " +
-                       "legacy_ssl_storage_port_enabled is false, because DSE 6 nodes connect to this node on ssl_storage_port for the " +
-                       "connections internode_encryption (dc) encrypts: DSE 6.8 and 6.9 before 6.9.7 always, DSE 6.9.7+ once it has " +
-                       "stored a messaging version below DSE 6.9.7's for this node");
+            .isEqualTo(INFO_PREFIX + ssl + " (ssl_storage_port) for DSE 6 nodes");
         }
         finally
         {
