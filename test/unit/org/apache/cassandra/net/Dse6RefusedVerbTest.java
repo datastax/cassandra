@@ -75,14 +75,14 @@ public class Dse6RefusedVerbTest
     {
         modeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
         DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
-        DseCompatRefusals.reset();
+        DseCompatRefusalsCounters.clear();
     }
 
     @After
     public void restoreMode()
     {
         DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
-        DseCompatRefusals.reset();
+        DseCompatRefusalsCounters.clear();
     }
 
     /** Refused before it is queued: no connection is even opened, and the callback fails at once instead of timing out. */
@@ -228,7 +228,7 @@ public class Dse6RefusedVerbTest
             inbound.close().get(30, TimeUnit.SECONDS);
             Verb.ECHO_REQ.unsafeSetHandler(echoHandler);
             MessagingService.instance().versions.reset(endpoint);
-            DseCompatRefusals.reset();
+            DseCompatRefusalsCounters.clear();
         }
     }
 }

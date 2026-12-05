@@ -55,6 +55,7 @@ import org.apache.cassandra.io.util.DataOutputPlus;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.locator.TokenMetadata;
 import org.apache.cassandra.net.DseCompatRefusals;
+import org.apache.cassandra.net.DseCompatRefusalsCounters;
 import org.apache.cassandra.net.Message;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.net.NoPayload;
@@ -100,14 +101,14 @@ public class Dse6ReadGuardTest extends CQLTester
     public void saveMode()
     {
         modeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
-        DseCompatRefusals.reset();
+        DseCompatRefusalsCounters.clear();
     }
 
     @After
     public void restoreMode()
     {
         DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
-        DseCompatRefusals.reset();
+        DseCompatRefusalsCounters.clear();
     }
 
     @Test

@@ -104,7 +104,6 @@ public class CC4NodesFileReaderDseTest extends CQLTester
         }
         finally
         {
-            Dse6UpgradeNodesPersistence.resetPendingCompletion();
             DatabaseDescriptor.setMetadataDirectory(originalMetadataDir);
             DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
             new File(tempDir).deleteRecursive();
@@ -436,7 +435,7 @@ public class CC4NodesFileReaderDseTest extends CQLTester
         Path nodes = DseFixtures.installNodesDirectory(tempDir, DseVersion.DSE_6_9_26, false);
         Path marker = nodes.resolve(Dse6UpgradeNodesPersistence.IMPORT_MARKER_NAME);
         Files.createDirectory(marker);
-        assertThat(Dse6UpgradeNodesPersistence.importState()).isEqualTo(ImportState.NOT_IMPORTED);
+        assertThat(Dse6UpgradeNodesPersistence.importState(false)).isEqualTo(ImportState.NOT_IMPORTED);
         // a temporary file left by an earlier failed write: the failed write removes it too
         Files.write(nodes.resolve(".hcd-import-marker.tmp"), new byte[]{ 'x' });
         importBothWithoutWaiting();
@@ -446,7 +445,6 @@ public class CC4NodesFileReaderDseTest extends CQLTester
         .hasRootCauseMessage(marker + " is not a regular file, so it cannot be the import marker: remove it");
         assertThat(Files.isDirectory(marker)).isTrue();
         assertThat(Files.exists(nodes.resolve(".hcd-import-marker.tmp"))).isFalse();
-        Dse6UpgradeNodesPersistence.resetPendingCompletion();
     }
 
     @Test
@@ -457,10 +455,10 @@ public class CC4NodesFileReaderDseTest extends CQLTester
         importBoth();
         Path marker = nodes.resolve(Dse6UpgradeNodesPersistence.IMPORT_MARKER_NAME);
         Files.write(marker, new byte[]{ 'l', 'o', 'c', (byte) 0xff, '\n' });
-        assertThat(Dse6UpgradeNodesPersistence.importState()).isEqualTo(ImportState.STALE);
+        assertThat(Dse6UpgradeNodesPersistence.importState(false)).isEqualTo(ImportState.STALE);
         importBoth();
         assertThat(new String(Files.readAllBytes(marker), StandardCharsets.UTF_8)).contains("local=739:", "peers=483:");
-        assertThat(Dse6UpgradeNodesPersistence.importState()).isEqualTo(ImportState.DONE);
+        assertThat(Dse6UpgradeNodesPersistence.importState(false)).isEqualTo(ImportState.DONE);
     }
 
     @Test
@@ -528,7 +526,7 @@ public class CC4NodesFileReaderDseTest extends CQLTester
         Path marker = nodes.resolve(Dse6UpgradeNodesPersistence.IMPORT_MARKER_NAME);
         assertThat(Files.exists(marker)).isTrue();
         assertThat(new String(Files.readAllBytes(marker), StandardCharsets.UTF_8)).contains("local=739:", "peers=483:");
-        assertThat(Dse6UpgradeNodesPersistence.importState()).isEqualTo(ImportState.DONE);
+        assertThat(Dse6UpgradeNodesPersistence.importState(false)).isEqualTo(ImportState.DONE);
 
         // what this node learns afterwards lands in the system tables only
         persistence.saveLocal(local.setRack("rack-hcd"));
@@ -555,18 +553,18 @@ public class CC4NodesFileReaderDseTest extends CQLTester
         // rollback: DSE rewrote nodes/local with the same content (new modification time only)
         Path local = nodes.resolve("local");
         Files.setLastModifiedTime(local, FileTime.fromMillis(Files.getLastModifiedTime(local).toMillis() + 10_000));
-        assertThat(Dse6UpgradeNodesPersistence.importState()).isEqualTo(ImportState.STALE);
+        assertThat(Dse6UpgradeNodesPersistence.importState(false)).isEqualTo(ImportState.STALE);
         Dse6UpgradeNodesPersistence second = new Dse6UpgradeNodesPersistence();
         assertThat(second.loadLocal().getRack()).isEqualTo("rack1");
         // DSE's peers file is authoritative: the peer learnt after the import and absent from it is gone
         assertThat(second.loadPeers().map(PeerInfo::getPeerAddressAndPort)).containsExactly(address("127.0.0.2", 7000));
         assertThat(new NodesPersistence().loadPeers().map(PeerInfo::getPeerAddressAndPort)).containsExactly(address("127.0.0.2", 7000));
         Dse6UpgradeNodesPersistence.awaitPendingCompletion();
-        assertThat(Dse6UpgradeNodesPersistence.importState()).isEqualTo(ImportState.DONE);
+        assertThat(Dse6UpgradeNodesPersistence.importState(false)).isEqualTo(ImportState.DONE);
 
         // rollback again: DSE truncated a table meanwhile (a different nodes/local)
         Files.copy(DseFixtures.nodesLocalAfterTruncate(), local, StandardCopyOption.REPLACE_EXISTING);
-        assertThat(Dse6UpgradeNodesPersistence.importState()).isEqualTo(ImportState.STALE);
+        assertThat(Dse6UpgradeNodesPersistence.importState(false)).isEqualTo(ImportState.STALE);
         LocalInfo third = new Dse6UpgradeNodesPersistence().loadLocal();
         assertThat(third.getHostId()).isEqualTo(HOST_6926);
         assertThat(third.getTruncationRecords()).containsKey(UUID.fromString("467ee541-b828-11f1-9f9f-754297a7ef99"));
@@ -583,7 +581,7 @@ public class CC4NodesFileReaderDseTest extends CQLTester
         DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         DseFixtures.installNodesDirectory(tempDir, DseVersion.DSE_6_9_26, false);
         importBoth();
-        assertThat(Dse6UpgradeNodesPersistence.importState()).isEqualTo(ImportState.DONE);
+        assertThat(Dse6UpgradeNodesPersistence.importState(false)).isEqualTo(ImportState.DONE);
 
         // the system keyspace is lost while metadata_directory survives: no new identity, DSE's is imported again
         QueryProcessor.executeInternal("DELETE FROM system.local WHERE key = 'local'");
@@ -615,11 +613,11 @@ public class CC4NodesFileReaderDseTest extends CQLTester
         new NodesPersistence().savePeer(new PeerInfo().setPeerAddressAndPort(address("127.0.0.9", 7000)).setHostId(UUID.randomUUID()));
 
         Files.delete(nodes.resolve("peers"));
-        assertThat(Dse6UpgradeNodesPersistence.importState()).isEqualTo(ImportState.STALE);
+        assertThat(Dse6UpgradeNodesPersistence.importState(false)).isEqualTo(ImportState.STALE);
         importBoth();
         assertThat(new NodesPersistence().loadPeers().map(PeerInfo::getPeerAddressAndPort))
         .containsExactlyInAnyOrder(address("127.0.0.2", 7000), address("127.0.0.9", 7000));
-        assertThat(Dse6UpgradeNodesPersistence.importState()).isEqualTo(ImportState.DONE);
+        assertThat(Dse6UpgradeNodesPersistence.importState(false)).isEqualTo(ImportState.DONE);
     }
 
     @Test
@@ -648,7 +646,7 @@ public class CC4NodesFileReaderDseTest extends CQLTester
         // a record of DSE later than the one of the tables wins
         TruncationRecord earlierOnHcd = new TruncationRecord(new CommitLogPosition(1790200000000L, 1), 1790200000000L);
         tables.saveLocal(tables.loadLocal().setTruncationRecords(Collections.singletonMap(truncatedByDse, earlierOnHcd)));
-        assertThat(Dse6UpgradeNodesPersistence.importState()).isEqualTo(ImportState.STALE);
+        assertThat(Dse6UpgradeNodesPersistence.importState(false)).isEqualTo(ImportState.STALE);
         assertThat(new Dse6UpgradeNodesPersistence().loadLocal().getTruncationRecords().get(truncatedByDse))
         .isEqualTo(new TruncationRecord(new CommitLogPosition(1790256233261L, 253237), 1790262194516L));
     }
@@ -667,7 +665,7 @@ public class CC4NodesFileReaderDseTest extends CQLTester
         Path nodes = DseFixtures.installNodesDirectory(tempDir, DseVersion.DSE_6_8_65, false);
         Path marker = nodes.resolve(Dse6UpgradeNodesPersistence.IMPORT_MARKER_NAME);
         Files.write(marker, Dse6UpgradeNodesPersistence.fingerprint(nodes).getBytes(StandardCharsets.UTF_8));
-        assertThat(Dse6UpgradeNodesPersistence.importState()).isEqualTo(ImportState.DONE);
+        assertThat(Dse6UpgradeNodesPersistence.importState(false)).isEqualTo(ImportState.DONE);
 
         assertThat(importBoth().getHostId()).isEqualTo(HOST_6865);
         assertThat(new NodesPersistence().loadLocal().getHostId()).isEqualTo(HOST_6865);
@@ -675,7 +673,7 @@ public class CC4NodesFileReaderDseTest extends CQLTester
         assertThat(new NodesPersistence().loadPeers().map(PeerInfo::getPeerAddressAndPort))
         .containsExactlyInAnyOrder(address("192.168.57.12", 7000), address("192.168.57.13", 7000));
         assertThat(new String(Files.readAllBytes(marker), StandardCharsets.UTF_8)).contains("# DSE node metadata imported");
-        assertThat(Dse6UpgradeNodesPersistence.importState()).isEqualTo(ImportState.DONE);
+        assertThat(Dse6UpgradeNodesPersistence.importState(false)).isEqualTo(ImportState.DONE);
     }
 
     @Test
@@ -685,7 +683,7 @@ public class CC4NodesFileReaderDseTest extends CQLTester
         Path nodes = DseFixtures.installNodesDirectory(tempDir, DseVersion.DSE_6_9_26, false);
         // the first start dies after the local import, before the peers and the marker
         new Dse6UpgradeNodesPersistence().loadLocal();
-        assertThat(Dse6UpgradeNodesPersistence.importState()).isEqualTo(ImportState.NOT_IMPORTED);
+        assertThat(Dse6UpgradeNodesPersistence.importState(false)).isEqualTo(ImportState.NOT_IMPORTED);
         assertThat(new NodesPersistence().loadLocal().getHostId()).isEqualTo(HOST_6926);
 
         Dse6UpgradeNodesPersistence restart = new Dse6UpgradeNodesPersistence();
@@ -711,7 +709,7 @@ public class CC4NodesFileReaderDseTest extends CQLTester
 
             // the flush waits for the loads to return: until then no marker, and a crash here means an idempotent re-import
             assertThat(Files.exists(marker)).isFalse();
-            assertThat(Dse6UpgradeNodesPersistence.importState()).isEqualTo(ImportState.NOT_IMPORTED);
+            assertThat(Dse6UpgradeNodesPersistence.importState(false)).isEqualTo(ImportState.NOT_IMPORTED);
         }
         finally
         {
@@ -720,7 +718,7 @@ public class CC4NodesFileReaderDseTest extends CQLTester
         Dse6UpgradeNodesPersistence.awaitPendingCompletion();
         assertThat(persistence.flushes).containsExactly("local+peers flushed before the certification");
         assertThat(Files.exists(marker)).isTrue();
-        assertThat(Dse6UpgradeNodesPersistence.importState()).isEqualTo(ImportState.DONE);
+        assertThat(Dse6UpgradeNodesPersistence.importState(false)).isEqualTo(ImportState.DONE);
     }
 
     @Test
@@ -745,8 +743,7 @@ public class CC4NodesFileReaderDseTest extends CQLTester
                     nodes.resolve(Dse6UpgradeNodesPersistence.IMPORT_MARKER_NAME))
         .hasRootCauseMessage("flush refused by the test");
         assertThat(Files.exists(nodes.resolve(Dse6UpgradeNodesPersistence.IMPORT_MARKER_NAME))).isFalse();
-        assertThat(Dse6UpgradeNodesPersistence.importState()).isEqualTo(ImportState.NOT_IMPORTED);
-        Dse6UpgradeNodesPersistence.resetPendingCompletion();
+        assertThat(Dse6UpgradeNodesPersistence.importState(false)).isEqualTo(ImportState.NOT_IMPORTED);
     }
 
     @Test
@@ -765,8 +762,9 @@ public class CC4NodesFileReaderDseTest extends CQLTester
         .cause().hasMessage("Failed to write the import marker " + marker);
         assertThat(Files.exists(marker)).isFalse();
         assertThat(Files.exists(nodes.resolve(".hcd-import-marker.tmp"))).isFalse();
-        assertThat(Dse6UpgradeNodesPersistence.importState()).isEqualTo(ImportState.NOT_IMPORTED);
-        Dse6UpgradeNodesPersistence.resetPendingCompletion();
+        assertThat(Dse6UpgradeNodesPersistence.importState(false)).isEqualTo(ImportState.NOT_IMPORTED);
+        // the failure is rethrown once: the failed start is over, nothing is pending any more
+        Dse6UpgradeNodesPersistence.awaitPendingCompletion();
     }
 
     @Test
@@ -779,15 +777,15 @@ public class CC4NodesFileReaderDseTest extends CQLTester
         Path marker = nodes.resolve(Dse6UpgradeNodesPersistence.IMPORT_MARKER_NAME);
         assertThat(Files.exists(marker)).isTrue();
         assertThat(new String(Files.readAllBytes(marker), StandardCharsets.UTF_8)).contains("local=absent", "peers=483:");
-        assertThat(Dse6UpgradeNodesPersistence.importState()).isEqualTo(ImportState.DONE);
+        assertThat(Dse6UpgradeNodesPersistence.importState(false)).isEqualTo(ImportState.DONE);
 
         // a nodes/local that appears afterwards does not match the marker: it is imported
         Files.copy(DseFixtures.nodesLocal(DseVersion.DSE_6_9_26), nodes.resolve("local"));
-        assertThat(Dse6UpgradeNodesPersistence.importState()).isEqualTo(ImportState.STALE);
+        assertThat(Dse6UpgradeNodesPersistence.importState(false)).isEqualTo(ImportState.STALE);
         assertThat(importBoth().getHostId()).isEqualTo(HOST_6926);
         assertThat(new NodesPersistence().loadLocal().getHostId()).isEqualTo(HOST_6926);
         assertThat(new String(Files.readAllBytes(marker), StandardCharsets.UTF_8)).contains("local=739:", "peers=483:");
-        assertThat(Dse6UpgradeNodesPersistence.importState()).isEqualTo(ImportState.DONE);
+        assertThat(Dse6UpgradeNodesPersistence.importState(false)).isEqualTo(ImportState.DONE);
     }
 
     @Test
@@ -803,7 +801,7 @@ public class CC4NodesFileReaderDseTest extends CQLTester
         Dse6UpgradeNodesPersistence.awaitPendingCompletion();
         assertThat(Files.exists(nodes)).isFalse();
         assertThat(Files.isDirectory(tempDir.resolve("nodes.migrated"))).isTrue();
-        assertThat(Dse6UpgradeNodesPersistence.importState()).isEqualTo(ImportState.NOT_IMPORTED);
+        assertThat(Dse6UpgradeNodesPersistence.importState(false)).isEqualTo(ImportState.NOT_IMPORTED);
         try (Stream<Path> migrated = Files.list(tempDir.resolve("nodes.migrated")))
         {
             assertThat(migrated.map(p -> p.getFileName().toString())).containsExactlyInAnyOrder("local", "peers");
@@ -882,12 +880,12 @@ public class CC4NodesFileReaderDseTest extends CQLTester
         DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         Path nodes = DseFixtures.installNodesDirectory(tempDir, DseVersion.DSE_6_9_26, false);
         importBoth();
-        assertThat(Dse6UpgradeNodesPersistence.importState()).isEqualTo(ImportState.DONE);
+        assertThat(Dse6UpgradeNodesPersistence.importState(false)).isEqualTo(ImportState.DONE);
         new NodesPersistence().savePeer(new PeerInfo().setPeerAddressAndPort(address("127.0.0.9", 7000)).setHostId(UUID.randomUUID()));
 
         Files.copy(DseFixtures.nodesLocalAfterTruncate(), nodes.resolve("local.txn"));
         Files.move(nodes.resolve("local"), nodes.resolve("local.old"));
-        assertThat(Dse6UpgradeNodesPersistence.importState()).isEqualTo(ImportState.STALE);
+        assertThat(Dse6UpgradeNodesPersistence.importState(false)).isEqualTo(ImportState.STALE);
 
         DeferredSyncPersistence restart = new DeferredSyncPersistence(() -> false);
         try
@@ -908,7 +906,7 @@ public class CC4NodesFileReaderDseTest extends CQLTester
         assertThat(restart.flushes).containsExactly("local+peers flushed before the certification");
         // the peers are imported again too: the peer learnt after the import is gone
         assertThat(new NodesPersistence().loadPeers().map(PeerInfo::getPeerAddressAndPort)).containsExactly(address("127.0.0.2", 7000));
-        assertThat(Dse6UpgradeNodesPersistence.importState()).isEqualTo(ImportState.DONE);
+        assertThat(Dse6UpgradeNodesPersistence.importState(false)).isEqualTo(ImportState.DONE);
     }
 
     @Test
@@ -921,12 +919,12 @@ public class CC4NodesFileReaderDseTest extends CQLTester
 
         // rollback: DSE now lists no peer
         Files.copy(DseFixtures.nodesPeersEmpty(), nodes.resolve("peers"), StandardCopyOption.REPLACE_EXISTING);
-        assertThat(Dse6UpgradeNodesPersistence.importState()).isEqualTo(ImportState.STALE);
+        assertThat(Dse6UpgradeNodesPersistence.importState(false)).isEqualTo(ImportState.STALE);
         importBoth();
         assertThat(new NodesPersistence().loadPeers()).isEmpty();
         assertThat(new String(Files.readAllBytes(nodes.resolve(Dse6UpgradeNodesPersistence.IMPORT_MARKER_NAME)), StandardCharsets.UTF_8))
         .contains("peers=1:");
-        assertThat(Dse6UpgradeNodesPersistence.importState()).isEqualTo(ImportState.DONE);
+        assertThat(Dse6UpgradeNodesPersistence.importState(false)).isEqualTo(ImportState.DONE);
     }
 
     /**
@@ -943,12 +941,12 @@ public class CC4NodesFileReaderDseTest extends CQLTester
 
         Files.move(nodes.resolve("peers"), nodes.resolve("peers.old"));
         Files.copy(DseFixtures.nodesPeersEmpty(), nodes.resolve("peers"));
-        assertThat(Dse6UpgradeNodesPersistence.importState()).isEqualTo(ImportState.STALE);
+        assertThat(Dse6UpgradeNodesPersistence.importState(false)).isEqualTo(ImportState.STALE);
         importBoth();
         assertThat(Files.exists(nodes.resolve("peers.old"))).isFalse();
         // DSE's restored peers file is authoritative: the peer learnt after the import is gone
         assertThat(new NodesPersistence().loadPeers().map(PeerInfo::getPeerAddressAndPort)).containsExactly(address("127.0.0.2", 7000));
-        assertThat(Dse6UpgradeNodesPersistence.importState()).isEqualTo(ImportState.DONE);
+        assertThat(Dse6UpgradeNodesPersistence.importState(false)).isEqualTo(ImportState.DONE);
     }
 
     @Test
@@ -960,7 +958,7 @@ public class CC4NodesFileReaderDseTest extends CQLTester
 
         // no local.old to recover from: the marker no longer matches, and the import fails the start rather than guess
         Files.write(nodes.resolve("local"), new byte[]{ (byte) 0xc1 });
-        assertThat(Dse6UpgradeNodesPersistence.importState()).isEqualTo(ImportState.STALE);
+        assertThat(Dse6UpgradeNodesPersistence.importState(false)).isEqualTo(ImportState.STALE);
         assertThatThrownBy(() -> new Dse6UpgradeNodesPersistence().loadLocal())
         .hasMessage("Failed to read CC4 local metadata from " + nodes.resolve("local") +
                     "; aborting upgrade to prevent generating a new node identity");
@@ -972,7 +970,7 @@ public class CC4NodesFileReaderDseTest extends CQLTester
         DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         Path nodes = DseFixtures.installNodesDirectory(tempDir, DseVersion.DSE_6_9_26, false);
         importBoth();
-        assertThat(Dse6UpgradeNodesPersistence.importState()).isEqualTo(ImportState.DONE);
+        assertThat(Dse6UpgradeNodesPersistence.importState(false)).isEqualTo(ImportState.DONE);
 
         // one byte of nodes/peers changes, its size and modification time stay
         Path peers = nodes.resolve("peers");
@@ -981,7 +979,7 @@ public class CC4NodesFileReaderDseTest extends CQLTester
         content[content.length - 1] ^= 1;
         Files.write(peers, content);
         Files.setLastModifiedTime(peers, modified);
-        assertThat(Dse6UpgradeNodesPersistence.importState()).isEqualTo(ImportState.STALE);
+        assertThat(Dse6UpgradeNodesPersistence.importState(false)).isEqualTo(ImportState.STALE);
     }
 
     /**

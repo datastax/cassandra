@@ -196,24 +196,16 @@ public final class DseStartupChecks
         public void postAction(StartupChecksOptions options)
         {
             if (DseCompat.enabled())
-                writeUpgradeMarker(DseUpgradeMarker::writeIfAbsent);
+                writeUpgradeMarker();
         }
     };
 
-    /** Creates the upgrade marker if it is absent; returns true if this call created it. */
-    @VisibleForTesting
-    interface UpgradeMarkerWrite
-    {
-        boolean writeIfAbsent() throws IOException;
-    }
-
-    /** Writes the upgrade marker with {@code write} and logs the outcome; a failure is logged, not thrown. */
-    @VisibleForTesting
-    static void writeUpgradeMarker(UpgradeMarkerWrite write)
+    /** Writes the upgrade marker if it is absent and logs the outcome; a failure is logged, not thrown. */
+    private static void writeUpgradeMarker()
     {
         try
         {
-            if (write.writeIfAbsent())
+            if (DseUpgradeMarker.writeIfAbsent())
                 logger.info("Wrote the DSE 6 upgrade marker {}", DseUpgradeMarker.path());
         }
         catch (IOException | RuntimeException | FSError e)

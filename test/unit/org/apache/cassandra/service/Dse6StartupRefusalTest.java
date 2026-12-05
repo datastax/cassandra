@@ -69,7 +69,7 @@ public class Dse6StartupRefusalTest
     {
         DatabaseDescriptor.setStorageCompatibilityMode(storageModeBefore);
         // the test build does not empty the metadata directory after the tests
-        DseUpgradeMarker.delete();
+        Files.deleteIfExists(DseUpgradeMarker.path());
     }
 
     /** The node's directories: data, commit log, metadata, hints, saved caches and, when set, CDC. */

@@ -33,6 +33,7 @@ import org.apache.cassandra.gms.HeartBeatState;
 import org.apache.cassandra.gms.VersionedValue;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.net.DseCompatRefusals;
+import org.apache.cassandra.net.DseCompatRefusalsCounters;
 import org.apache.cassandra.net.DsePeers;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.service.StorageService;
@@ -61,6 +62,7 @@ public class CompatStatusTest extends CQLTester
     @Test
     public void printsTheModeTheDsePeersAndTheRefusals()
     {
+        DseCompatRefusalsCounters.clear();
         ToolRunner.ToolResult tool = ToolRunner.invokeNodetool("compatstatus");
         tool.assertOnCleanExit();
         // outside the DSE 6 mode no DSE peer is listed
@@ -73,7 +75,7 @@ public class CompatStatusTest extends CQLTester
     @Test
     public void printsTheRefusalsByReason()
     {
-        DseCompatRefusals.reset();
+        DseCompatRefusalsCounters.clear();
         try
         {
             ToolRunner.ToolResult none = ToolRunner.invokeNodetool("compatstatus");
@@ -92,7 +94,7 @@ public class CompatStatusTest extends CQLTester
         }
         finally
         {
-            DseCompatRefusals.reset();
+            DseCompatRefusalsCounters.clear();
         }
     }
 
@@ -101,7 +103,7 @@ public class CompatStatusTest extends CQLTester
     {
         StorageCompatibilityMode storageModeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
         DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
-        DseCompatRefusals.reset();
+        DseCompatRefusalsCounters.clear();
         try
         {
             DseCompatRefusals.refused("repair");
@@ -117,7 +119,7 @@ public class CompatStatusTest extends CQLTester
         }
         finally
         {
-            DseCompatRefusals.reset();
+            DseCompatRefusalsCounters.clear();
             DatabaseDescriptor.setStorageCompatibilityMode(storageModeBefore);
         }
     }
