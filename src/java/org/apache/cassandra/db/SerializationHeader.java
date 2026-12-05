@@ -33,7 +33,6 @@ import com.google.common.collect.Iterables;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.ColumnIdentifier;
 import org.apache.cassandra.db.filter.ColumnFilter;
 import org.apache.cassandra.db.marshal.AbstractType;
@@ -263,7 +262,7 @@ public class SerializationHeader
     /**
      * Writes {@code dt} as {@link #writeDeletionTime(DeletionTime, DataOutputPlus)} does, but for a LIVE deletion
      * time that DSE 6 may read: sent to a pre-4.0 peer (a DSE 6 node, in DSE 6 compatibility mode), or written in an
-     * sstable while sstables are written for DSE 6 ({@link DatabaseDescriptor#isDse6SSTableOutput()}), which reads
+     * sstable while sstables are written for DSE 6 ({@link DseCompat#writesForDse6()}), which reads
      * them after a rollback. DSE 6, like Cassandra 3.x, reads the local deletion time as a 32-bit delta from the
      * header's minimum and takes a deletion time for LIVE only when that time is {@code Integer.MAX_VALUE}: LIVE is
      * written with the delta that decodes to it, as Cassandra 3.x writes it. With the zero delta of the default
@@ -293,7 +292,7 @@ public class SerializationHeader
      */
     private boolean isFor32BitReader(int version)
     {
-        return isForSSTable ? DatabaseDescriptor.isDse6SSTableOutput() : DseCompat.isPre40Layout(version);
+        return isForSSTable ? DseCompat.writesForDse6() : DseCompat.isPre40Layout(version);
     }
 
     /**

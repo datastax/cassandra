@@ -27,7 +27,6 @@ import org.junit.BeforeClass;
 import org.junit.Test;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.exceptions.UnknownTableException;
 import org.apache.cassandra.io.util.DataInputBuffer;
 import org.apache.cassandra.io.util.DataOutputBuffer;
@@ -35,10 +34,12 @@ import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.schema.TableId;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.Hex;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 import org.apache.cassandra.utils.TimeUUID;
 
 import static org.apache.cassandra.net.MessagingService.VERSION_3014;
 import static org.apache.cassandra.utils.MonotonicClock.Global.approxTime;
+import static org.apache.cassandra.utils.StorageCompatibilityMode.DSE_6_8;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -105,7 +106,7 @@ public class DseForwardToCaptureTest
     /** The table of the captured mutations, the first thing in their payload. */
     private static final TableId CANARY_TABLE = TableId.fromString("c4834b13-c800-11f1-a253-61ddf55403e5");
 
-    private static InternodeCompatibilityMode modeBefore;
+    private static StorageCompatibilityMode modeBefore;
     private static InetAddressAndPort peer;
 
     @BeforeClass
@@ -113,14 +114,14 @@ public class DseForwardToCaptureTest
     {
         DatabaseDescriptor.daemonInitialization();
         peer = InetAddressAndPort.getByName("127.0.0.42");
-        modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        modeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
+        DatabaseDescriptor.setStorageCompatibilityMode(DSE_6_8);
     }
 
     @AfterClass
     public static void restoreMode()
     {
-        DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
+        DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
     }
 
     /** DSE's padded value read by the version-11 deserializer: two targets, an id each, then 106 zeros left unread. */
@@ -379,9 +380,9 @@ public class DseForwardToCaptureTest
                                             .build();
         try
         {
-            for (InternodeCompatibilityMode mode : new InternodeCompatibilityMode[]{ InternodeCompatibilityMode.NONE, InternodeCompatibilityMode.DSE_6 })
+            for (StorageCompatibilityMode mode : new StorageCompatibilityMode[]{ modeBefore, DSE_6_8 })
             {
-                DatabaseDescriptor.setInternodeCompatibilityMode(mode);
+                DatabaseDescriptor.setStorageCompatibilityMode(mode);
                 for (int version : new int[]{ MessagingService.VERSION_40, MessagingService.current_version })
                 {
                     try (DataOutputBuffer out = new DataOutputBuffer())
@@ -402,7 +403,7 @@ public class DseForwardToCaptureTest
         }
         finally
         {
-            DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+            DatabaseDescriptor.setStorageCompatibilityMode(DSE_6_8);
         }
     }
 

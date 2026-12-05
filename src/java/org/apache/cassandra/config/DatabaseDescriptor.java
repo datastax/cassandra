@@ -106,6 +106,7 @@ import org.apache.cassandra.locator.IEndpointSnitch;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.locator.Replica;
 import org.apache.cassandra.locator.SeedProvider;
+import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.security.AbstractCryptoProvider;
 import org.apache.cassandra.security.EncryptionContext;
 import org.apache.cassandra.security.JREProvider;
@@ -249,9 +250,6 @@ public class DatabaseDescriptor
     private static ImmutableMap<String, SSTableFormat<?, ?>> sstableFormats;
     private static volatile SSTableFormat<?, ?> selectedSSTableFormat;
     private static StorageCompatibilityMode storageCompatibilityMode = CassandraRelevantProperties.TEST_STORAGE_COMPATIBILITY_MODE.getEnum(true, StorageCompatibilityMode.class);
-    private static InternodeCompatibilityMode internodeCompatibilityMode = InternodeCompatibilityMode.NONE;
-    /** True with a DSE 6 storage mode, for the node, tools and clients alike: sstables are written as DSE 6 reads. */
-    private static boolean dse6SSTableOutput = false;
 
     private static Function<CommitLog, AbstractCommitLogSegmentManager> commitLogSegmentMgrProvider = c -> DatabaseDescriptor.isCDCEnabled()
                                                                                                            ? new CommitLogSegmentManagerCDC(c, DatabaseDescriptor.getCommitLogLocation())
@@ -1758,8 +1756,7 @@ public class DatabaseDescriptor
     }
 
     /**
-     * Derives the DSE 6 compatibility mode ({@link InternodeCompatibilityMode#DSE_6}) from
-     * {@code storage_compatibility_mode} {@code DSE_6_8} or {@code DSE_6_9} and checks (and for the sstable settings
+     * With {@code storage_compatibility_mode} {@code DSE_6_8} or {@code DSE_6_9}, checks (and for the sstable settings
      * forces) the settings DSE 6 needs to read, after a rollback, what this node writes: the {@code bti} sstable format
      * at trie version {@code bb}, numeric sstable generations, the default compression selector,
      * {@code flush_compression} {@code fast} or {@code table} and {@code paxos_variant: v1}; the storage mode also
@@ -1785,8 +1782,6 @@ public class DatabaseDescriptor
         {
             if (dse6)
                 applyDse6SSTableOutput(conf, storageMode);
-            internodeCompatibilityMode = InternodeCompatibilityMode.NONE;
-            dse6SSTableOutput = dse6;
             return;
         }
 
@@ -1797,13 +1792,10 @@ public class DatabaseDescriptor
                 throw new ConfigurationException(dse6PaxosVariantRefusal(storageMode, paxosVariant), false);
             applyDse6SSTableOutput(conf, storageMode);
         }
-
-        internodeCompatibilityMode = dse6 ? InternodeCompatibilityMode.DSE_6 : InternodeCompatibilityMode.NONE;
-        dse6SSTableOutput = dse6;
     }
 
     /**
-     * Whether {@code variant} is the Paxos variant the {@code DSE_6} mode accepts: exactly {@code v1}. DSE 6 has no
+     * Whether {@code variant} is the Paxos variant the DSE 6 mode accepts: exactly {@code v1}. DSE 6 has no
      * Paxos v2, and with {@code v1_without_linearizable_reads_or_rejected_writes} a SERIAL or LOCAL_SERIAL read
      * proposes nothing: it still completes the in-progress round its quorum sees, but does not fence a proposal
      * accepted only by replicas it did not hear from, which can reappear later, so the LWTs are not linearizable
@@ -1815,7 +1807,7 @@ public class DatabaseDescriptor
     }
 
     /**
-     * The refusal of a Paxos variant other than v1 in DSE_6 mode, at startup and at runtime alike, with the reason
+     * The refusal of a Paxos variant other than v1 in the DSE 6 mode, at startup and at runtime alike, with the reason
      * that applies to the variant.
      */
     private static String dse6PaxosVariantRefusal(StorageCompatibilityMode storageMode, Config.PaxosVariant variant)
@@ -1828,17 +1820,17 @@ public class DatabaseDescriptor
     }
 
     /**
-     * Refuses a runtime change of the Paxos variant to anything but v1 while in DSE_6 mode, with the text of the
+     * Refuses a runtime change of the Paxos variant to anything but v1 while in the DSE 6 mode, with the text of the
      * startup refusal.
      */
     public static void checkPaxosVariantAllowed(Config.PaxosVariant variant)
     {
-        if (isDse6CompatibilityMode() && !isDse6PaxosVariant(variant))
+        if (storageCompatibilityMode.isDse6() && !isDse6PaxosVariant(variant))
             throw new IllegalArgumentException(dse6PaxosVariantRefusal(storageCompatibilityMode, variant));
     }
 
     /**
-     * The on-disk half of DSE_6: the bti format at trie version bb, numeric sstable generations, and, for what is
+     * The on-disk half of the mode: the bti format at trie version bb, numeric sstable generations, and, for what is
      * flushed and compacted, compressors DSE 6 is known to read (the default compression selector, and
      * {@code flush_compression} {@code fast} or {@code table}: {@code adaptive} would flush with
      * {@code AdaptiveCompressor}, {@code none} with {@code NoopCompressor}). Tools and clients check the selector and
@@ -1887,7 +1879,7 @@ public class DatabaseDescriptor
         {
             // the expected case, with nothing for the operator to change: INFO for the node as well (on the node the
             // mode itself is announced with a WARN once the version is verified)
-            String trieVersion = InternodeCompatibilityMode.DSE_6_TRIE_INDEX_FORMAT_VERSION;
+            String trieVersion = DseCompat.DSE_6_TRIE_INDEX_FORMAT_VERSION;
             logger.info("storage_compatibility_mode {} sets {}={}, which was not set: " +
                         "DSE 6 cannot read newer trie indexes",
                         storageMode, CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION.getKey(), trieVersion);
@@ -1901,7 +1893,7 @@ public class DatabaseDescriptor
 
     private static void checkDse6TrieVersionProperty(StorageCompatibilityMode storageMode)
     {
-        String trieVersion = InternodeCompatibilityMode.DSE_6_TRIE_INDEX_FORMAT_VERSION;
+        String trieVersion = DseCompat.DSE_6_TRIE_INDEX_FORMAT_VERSION;
         String requested = CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION.getString(null);
         if (requested != null && !trieVersion.equals(requested))
         {
@@ -1917,12 +1909,11 @@ public class DatabaseDescriptor
      * The checks of a DSE storage mode on the JVM options of a tool or client (the compression selector and the trie
      * version property) and on the trie version its format was initialised with, made where it builds the writer of
      * a data file rather than at its initialization: {@code nodetool} and the tools that only read sstables initialise
-     * as tools too, with JVM options of their own. The node makes them at startup. ({@code Dse}: any DSE storage
-     * mode; {@code Dse6}: the trie version {@code bb} of the DSE 6 modes.)
+     * as tools too, with JVM options of their own. The node makes them at startup.
      */
     public static void checkDseToolSSTableOutput()
     {
-        if (isClientOrToolInitialized() && isDse6SSTableOutput())
+        if (isClientOrToolInitialized() && getConfiguredStorageCompatibilityMode().isDse6())
         {
             checkDseCompressionSelector(getConfiguredStorageCompatibilityMode());
             checkDse6TrieVersionProperty(getConfiguredStorageCompatibilityMode());
@@ -1959,20 +1950,19 @@ public class DatabaseDescriptor
     @VisibleForTesting
     static void verifyDse6SSTableFormat()
     {
-        if (!dse6SSTableOutput || isClientOrToolInitialized())
+        if (isClientOrToolInitialized() || !storageCompatibilityMode.isDse6())
             return;
         checkDse6TrieVersion();
         // logged once the version is known to be the one written
-        if (internodeCompatibilityMode.isDse6())
-            logger.warn("Running in storage_compatibility_mode {}: the node writes trie {} sstables with numeric " +
-                        "generations and requires paxos_variant v1; it speaks with DSE 6 peers the pre-4.0 internode " +
-                        "dialect DSE uses with non-DSE peers, until storage_compatibility_mode is changed",
-                        storageCompatibilityMode, InternodeCompatibilityMode.DSE_6_TRIE_INDEX_FORMAT_VERSION);
+        logger.warn("Running in storage_compatibility_mode {}: the node writes trie {} sstables with numeric " +
+                    "generations and requires paxos_variant v1; it speaks with DSE 6 peers the pre-4.0 internode " +
+                    "dialect DSE uses with non-DSE peers, until storage_compatibility_mode is changed",
+                    storageCompatibilityMode, DseCompat.DSE_6_TRIE_INDEX_FORMAT_VERSION);
     }
 
     private static void checkDse6TrieVersion()
     {
-        String trieVersion = InternodeCompatibilityMode.DSE_6_TRIE_INDEX_FORMAT_VERSION;
+        String trieVersion = DseCompat.DSE_6_TRIE_INDEX_FORMAT_VERSION;
         String effective = getSelectedSSTableFormat().getLatestVersion().version;
         if (!trieVersion.equals(effective))
         {
@@ -5784,42 +5774,6 @@ public class DatabaseDescriptor
         if (isClientOrToolInitialized() && conf != null && conf.storage_compatibility_mode != null)
             return conf.storage_compatibility_mode;
         return storageCompatibilityMode;
-    }
-
-    public static InternodeCompatibilityMode getInternodeCompatibilityMode()
-    {
-        return internodeCompatibilityMode;
-    }
-
-    /**
-     * True while the node runs in {@code storage_compatibility_mode} {@code DSE_6_8} or {@code DSE_6_9} (never for
-     * tools and clients); the gate of every DSE-specific code path: the on-disk format DSE reads and the pre-4.0
-     * internode dialect spoken with DSE 6 peers.
-     */
-    public static boolean isDse6CompatibilityMode()
-    {
-        return internodeCompatibilityMode.isDse6();
-    }
-
-    /**
-     * True with {@code storage_compatibility_mode} {@code DSE_6_8} or {@code DSE_6_9}, for the node and for tools and
-     * clients alike (unlike {@link #isDse6CompatibilityMode()}): the on-disk half of the mode, whose files must stay
-     * readable by DSE 6 after a rollback (see {@link #applyInternodeCompatibilityMode(Config)}).
-     */
-    public static boolean isDse6SSTableOutput()
-    {
-        return dse6SSTableOutput;
-    }
-
-    /**
-     * Sets the DSE 6 compatibility mode (and its on-disk half) directly, as an override that leaves the storage mode
-     * as it is.
-     */
-    @VisibleForTesting
-    public static void setInternodeCompatibilityMode(InternodeCompatibilityMode mode)
-    {
-        internodeCompatibilityMode = mode;
-        dse6SSTableOutput = mode.isDse6();
     }
 
     public static ParameterizedClass getDefaultCompaction()

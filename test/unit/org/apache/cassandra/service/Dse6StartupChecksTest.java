@@ -37,7 +37,6 @@ import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.config.StartupChecksOptions;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.dsecompat.DseFixtures;
@@ -52,6 +51,7 @@ import org.apache.cassandra.locator.Ec2Snitches;
 import org.apache.cassandra.locator.IEndpointSnitch;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.locator.SimpleSnitch;
+import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 
@@ -79,7 +79,6 @@ public class Dse6StartupChecksTest
     private File[] dataDirectoriesBefore;
     private File commitLogBefore;
     private File metadataBefore;
-    private InternodeCompatibilityMode modeBefore;
     private StorageCompatibilityMode storageModeBefore;
 
     private Path root;
@@ -91,10 +90,10 @@ public class Dse6StartupChecksTest
     @BeforeClass
     public static void init()
     {
-        trieVersion = new WithProperties().set(TRIE_INDEX_FORMAT_VERSION, InternodeCompatibilityMode.DSE_6_TRIE_INDEX_FORMAT_VERSION);
+        trieVersion = new WithProperties().set(TRIE_INDEX_FORMAT_VERSION, DseCompat.DSE_6_TRIE_INDEX_FORMAT_VERSION);
         DatabaseDescriptor.daemonInitialization();
         assertThat(DatabaseDescriptor.getSSTableFormats().get(BtiFormat.NAME).getLatestVersion().version)
-        .isEqualTo(InternodeCompatibilityMode.DSE_6_TRIE_INDEX_FORMAT_VERSION);
+        .isEqualTo(DseCompat.DSE_6_TRIE_INDEX_FORMAT_VERSION);
     }
 
     @AfterClass
@@ -106,7 +105,6 @@ public class Dse6StartupChecksTest
     @Before
     public void setUp() throws IOException
     {
-        modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
         storageModeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
         DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.UPGRADING);
         dataDirectoriesBefore = DatabaseDescriptor.getAllDataFileLocations();
@@ -126,7 +124,6 @@ public class Dse6StartupChecksTest
     @After
     public void tearDown()
     {
-        DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
         DatabaseDescriptor.setStorageCompatibilityMode(storageModeBefore);
         DatabaseDescriptor.setDataDirectories(dataDirectoriesBefore);
         DatabaseDescriptor.setCommitLogLocation(commitLogBefore);
@@ -143,13 +140,11 @@ public class Dse6StartupChecksTest
     private static void dse6()
     {
         DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
     }
 
     private static void none()
     {
         DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.UPGRADING);
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
     }
 
     private interface CheckedRunnable

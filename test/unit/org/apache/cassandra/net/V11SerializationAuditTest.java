@@ -35,7 +35,6 @@ import org.junit.Test;
 
 import org.apache.cassandra.batchlog.Batch;
 import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.cql3.ColumnIdentifier;
 import org.apache.cassandra.cql3.Operator;
@@ -110,6 +109,7 @@ import static org.apache.cassandra.locator.InetAddressAndPort.Serializer.inetAdd
 import static org.apache.cassandra.net.MessagingService.VERSION_3014;
 import static org.apache.cassandra.net.NoPayload.noPayload;
 import static org.apache.cassandra.utils.MonotonicClock.Global.approxTime;
+import static org.apache.cassandra.utils.StorageCompatibilityMode.DSE_6_8;
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -141,7 +141,7 @@ public class V11SerializationAuditTest extends CQLTester
     /** Where the address starts in a pre-4.0 message: after the magic, the id and the creation time. */
     private static final int ADDRESS_OFFSET = 12;
 
-    private InternodeCompatibilityMode modeBefore;
+    private StorageCompatibilityMode modeBefore;
     private WithProperties allowDdl;
 
     private static InetAddressAndPort peer(String address)
@@ -159,8 +159,8 @@ public class V11SerializationAuditTest extends CQLTester
     @Before
     public void dse6Mode()
     {
-        modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        modeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
+        DatabaseDescriptor.setStorageCompatibilityMode(DSE_6_8);
         allowDdl = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true);
     }
 
@@ -168,7 +168,7 @@ public class V11SerializationAuditTest extends CQLTester
     public void restoreMode()
     {
         allowDdl.close();
-        DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
+        DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
     }
 
     @Test
@@ -540,7 +540,7 @@ public class V11SerializationAuditTest extends CQLTester
         assertEquals(ACCEPTS_TRANSIENT_BIT, readCommandFlags(transientRead, MessagingService.VERSION_40));
 
         // With the mode off, version 10 keeps the migration layout's flags.
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
+        DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
         assertEquals(RECONCILIATION_BIT, readCommandFlags(read, MessagingService.VERSION_30));
         assertEquals(ACCEPTS_TRANSIENT_BIT, readCommandFlags(transientRead, MessagingService.VERSION_30));
     }
@@ -669,10 +669,9 @@ public class V11SerializationAuditTest extends CQLTester
                     assertEquals("version " + version, received.serializedSize(version), out.getLength());
                 }
             }
-            for (InternodeCompatibilityMode mode : new InternodeCompatibilityMode[]{ InternodeCompatibilityMode.NONE,
-                                                                                     InternodeCompatibilityMode.DSE_6 })
+            for (StorageCompatibilityMode mode : new StorageCompatibilityMode[]{ modeBefore, DSE_6_8 })
             {
-                DatabaseDescriptor.setInternodeCompatibilityMode(mode);
+                DatabaseDescriptor.setStorageCompatibilityMode(mode);
                 for (int version : new int[]{ MessagingService.VERSION_40, MessagingService.current_version })
                 {
                     try (DataOutputBuffer out = new DataOutputBuffer())
@@ -863,7 +862,7 @@ public class V11SerializationAuditTest extends CQLTester
         StorageCompatibilityMode previous = DatabaseDescriptor.getStorageCompatibilityMode();
         try
         {
-            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
+            DatabaseDescriptor.setStorageCompatibilityMode(DSE_6_8);
             assertEquals(CellData.MAX_DELETION_TIME_2038_LEGACY_CAP, CellData.getVersionedMaxDeletiontionTime());
         }
         finally
@@ -979,7 +978,7 @@ public class V11SerializationAuditTest extends CQLTester
         roundTrip(Message.out(Verb.MUTATION_REQ, within), Verb.MUTATION_REQ.id);
 
         // With the mode off, a deletion time past 2038 is not refused.
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
+        DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
         try (DataOutputBuffer out = new DataOutputBuffer())
         {
             Mutation.serializer.serialize(pastCap.get("cell tombstone"), out, VERSION_3014);
@@ -1141,7 +1140,7 @@ public class V11SerializationAuditTest extends CQLTester
         }
 
         // With the mode off, versions 10 and 11 keep the default encoding and refuse a read response.
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
+        DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
         UnfilteredPartitionIterator withoutMode = new SingletonUnfilteredPartitionIterator(update.unfilteredIterator());
         ReadResponse responseWithoutMode = ReadResponse.createDataResponse(withoutMode, command,
                                                                            RepairedDataInfo.NO_OP_REPAIRED_DATA_INFO);
@@ -1184,7 +1183,7 @@ public class V11SerializationAuditTest extends CQLTester
                                                                   PartitionRangeReadCommand.allDataRead(metadata, FBUtilities.nowInSeconds()));
         ForwardingInfo forwarding = new ForwardingInfo(Collections.singletonList(PEER), new long[]{ 1 });
 
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
+        DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
         for (int version : new int[]{ MessagingService.VERSION_30, VERSION_3014 })
         {
             try (DataOutputBuffer out = new DataOutputBuffer())

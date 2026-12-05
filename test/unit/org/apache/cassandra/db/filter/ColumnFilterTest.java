@@ -29,7 +29,6 @@ import org.junit.Test;
 
 import org.apache.cassandra.Util;
 import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.cql3.ColumnIdentifier;
 import org.apache.cassandra.db.Columns;
 import org.apache.cassandra.db.RegularAndStaticColumns;
@@ -43,12 +42,14 @@ import org.apache.cassandra.io.util.DataInputBuffer;
 import org.apache.cassandra.io.util.DataInputPlus;
 import org.apache.cassandra.io.util.DataOutputBuffer;
 import org.apache.cassandra.locator.SimpleSnitch;
+import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.CassandraVersion;
 import org.apache.cassandra.utils.Hex;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 import org.apache.cassandra.utils.Throwables;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -557,15 +558,15 @@ public class ColumnFilterTest
     @Test
     public void pre40Layouts() throws IOException
     {
-        InternodeCompatibilityMode before = DatabaseDescriptor.getInternodeCompatibilityMode();
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        StorageCompatibilityMode before = DatabaseDescriptor.getStorageCompatibilityMode();
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         try
         {
             checkPre40Layouts();
         }
         finally
         {
-            DatabaseDescriptor.setInternodeCompatibilityMode(before);
+            DatabaseDescriptor.setStorageCompatibilityMode(before);
         }
     }
 
@@ -587,13 +588,13 @@ public class ColumnFilterTest
     {
         setMinVersion("4.0.0.6865");
         RegularAndStaticColumns queried = RegularAndStaticColumns.builder().add(s1).build();
-        assertThat(DatabaseDescriptor.isDse6CompatibilityMode()).isFalse();
+        assertThat(DseCompat.enabled()).isFalse();
         ColumnFilter modeOff = ColumnFilter.selection(metadata, queried, false);
         assertThat(serialize(modeOff, MessagingService.VERSION_3014)).isEqualTo(serialize(modeOff, MessagingService.VERSION_40));
         assertThat(serialize(modeOff, MessagingService.VERSION_3014)[0]).isEqualTo((byte) 0x0b);
 
-        InternodeCompatibilityMode before = DatabaseDescriptor.getInternodeCompatibilityMode();
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        StorageCompatibilityMode before = DatabaseDescriptor.getStorageCompatibilityMode();
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         try
         {
             byte[] expected = Hex.hexToBytes("03" +                                 // FETCH_ALL_REGULARS (0x01) | HAS_QUERIED (0x02), no FETCH_ALL_STATICS (0x08)
@@ -615,7 +616,7 @@ public class ColumnFilterTest
         }
         finally
         {
-            DatabaseDescriptor.setInternodeCompatibilityMode(before);
+            DatabaseDescriptor.setStorageCompatibilityMode(before);
         }
     }
 
@@ -626,7 +627,7 @@ public class ColumnFilterTest
     @Test
     public void pre40LayoutsAreUnchangedWithTheModeOff() throws IOException
     {
-        assertThat(DatabaseDescriptor.isDse6CompatibilityMode()).isFalse();
+        assertThat(DseCompat.enabled()).isFalse();
         ColumnFilter wildcard = ColumnFilter.all(metadata);
         ColumnFilter allStatics = ColumnFilter.allRegularColumnsBuilder(metadata, true).add(v1).build();
         ColumnFilter queriedStatics = ColumnFilter.allRegularColumnsBuilder(metadata, false).add(v1).build();

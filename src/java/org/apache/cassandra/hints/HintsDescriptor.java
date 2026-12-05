@@ -53,6 +53,7 @@ import org.apache.cassandra.io.util.DataOutputPlus;
 import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.io.util.FileInputStreamPlus;
 import org.apache.cassandra.io.util.FileUtils;
+import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.schema.CompressionParams;
 import org.apache.cassandra.security.EncryptionContext;
@@ -385,7 +386,7 @@ final class HintsDescriptor
     /** A DSE 6 hints file name, recognised only in the DSE 6 compatibility mode. */
     private static boolean isDse6FileName(Path path)
     {
-        return DatabaseDescriptor.isDse6CompatibilityMode()
+        return DseCompat.enabled()
                && DSE_6_PATTERN.matcher(path.getFileName().toString()).matches();
     }
 
@@ -394,7 +395,7 @@ final class HintsDescriptor
         try (FileInputStreamPlus raf = new FileInputStreamPlus(path))
         {
             HintsDescriptor descriptor = deserialize(raf);
-            if (DatabaseDescriptor.isDse6CompatibilityMode() && !isDispatchable(descriptor, path))
+            if (DseCompat.enabled() && !isDispatchable(descriptor, path))
                 return skipDse6File(path, "version " + descriptor.version + ", parameters " + descriptor.parameters);
             descriptor.setDataSize(FileUtils.size(path));
             descriptor.loadStatsComponent(path.getParent());
