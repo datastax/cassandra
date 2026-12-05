@@ -58,7 +58,6 @@ import org.apache.cassandra.utils.Shared;
 
 import static net.bytebuddy.matcher.ElementMatchers.named;
 import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_ALLOW_DDL;
-import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY;
 import static org.apache.cassandra.config.CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION;
 import static org.apache.cassandra.config.DseCompatibilityConfig.DSE_6_TRIE_INDEX_FORMAT_VERSION;
 import static org.apache.cassandra.distributed.api.ConsistencyLevel.ALL;
@@ -186,14 +185,8 @@ public class Dse6ResourceIndexFillTest extends TestBaseImpl
             for (String table : new String[]{ "t1", "t2", "t3" })
                 cluster.schemaChange(withKeyspace("CREATE TABLE %s." + table + " (k int PRIMARY KEY)"));
 
-            // a restart in the mode, with this software's definition, keeps DSE's tables and columns. The nodes start
-            // one by one: the first ones, whose cluster-wide read of the DSE access controls cannot reach LOCAL_QUORUM,
-            // check their own replica
-            try (WithProperties localCheck = new WithProperties()
-                                             .set(STORAGE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY, true))
-            {
-                restartInTheMode(cluster);
-            }
+            // a restart in the mode, with this software's definition, keeps DSE's tables and columns
+            restartInTheMode(cluster);
             for (IInvokableInstance instance : cluster)
             {
                 assertThat(instance.callOnInstance(Dse6ResourceIndexFillTest::tablesDseLacks)).isEmpty();
