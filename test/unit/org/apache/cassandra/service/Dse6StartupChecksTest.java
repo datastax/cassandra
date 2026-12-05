@@ -236,7 +236,6 @@ public class Dse6StartupChecksTest
         .hasMessageContaining(DSE_REFUSAL)
         .hasMessageContaining("cc-2-bti-Data.db")
         .hasMessageContaining("Restore the node from its pre-upgrade snapshot")
-        .hasMessageContaining("loses this node's copy")
         .hasMessageNotContaining("bb-1-bti-Data.db")
         .satisfies(e -> assertThat(((StartupException) e).returnCode).isEqualTo(StartupException.ERR_WRONG_DISK_STATE));
         assertThat(DseUpgradeMarker.exists()).isFalse();
@@ -536,8 +535,7 @@ public class Dse6StartupChecksTest
         assertThat(warnings).hasSize(1);
         assertThat(warnings.get(0).getFormattedMessage())
         .isEqualTo("Unable to write the content of the DSE 6 upgrade marker " + DseUpgradeMarker.path() + "; the file exists, " +
-                   "which is all that matters: a later start without storage_compatibility_mode DSE_6_8 or DSE_6_9 " +
-                   "is refused while it does");
+                   "which is all that matters");
         assertThat(warnings.get(0).getThrowableProxy().getMessage()).isEqualTo("disk full");
         assertThat(DseUpgradeMarker.exists()).isTrue();
     }

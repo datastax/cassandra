@@ -175,11 +175,7 @@ public enum CassandraRelevantProperties
      * CompletableFuture fetched from the cache to complete. This is part of a migitation for DBPE-13261.
      */
     CHUNK_CACHE_REBUFFER_WAIT_TIMEOUT_MS("cassandra.chunk_cache_rebuffer_wait_timeout_ms", "30000"),
-    /**
-     * The {@code storage_compatibility_mode} whose on-disk output a client that reads no cassandra.yaml writes
-     * ({@code CQLSSTableWriter}, the bulk loader): {@code DSE_6_8} or {@code DSE_6_9} for what DSE 6 reads. Read by
-     * clients only; it wins over the storage mode of a {@code Config} supplied to the client initialisation.
-     */
+    /** The storage mode a client without cassandra.yaml writes for; wins over the mode of a supplied {@code Config}. */
     CLIENT_STORAGE_COMPATIBILITY_MODE("cassandra.client.storage_compatibility_mode"),
     CLOCK_GLOBAL("cassandra.clock"),
     CLOCK_MONOTONIC_APPROX("cassandra.monotonic_clock.approx"),
@@ -1097,10 +1093,7 @@ public enum CassandraRelevantProperties
     SSTABLE_UUID_IMPL("cassandra.sstable.id.uuid_impl", "uuid"),
     START_GOSSIP("cassandra.start_gossip", "true"),
     START_NATIVE_TRANSPORT("cassandra.start_native_transport"),
-    /**
-     * Reserved for schema changes in the DSE 6 compatibility mode ({@code storage_compatibility_mode} {@code DSE_6_8}
-     * or {@code DSE_6_9}): nothing reads it yet; the tests of the mode set it.
-     */
+    /** Reserved for schema changes in the DSE 6 mode: not read by production code; the tests of the mode set it. */
     STORAGE_COMPATIBILITY_MODE_ALLOW_DDL("cassandra.storage_compatibility_mode.allow_ddl", "false"),
     /** The {@code dse_version} a node in the DSE 6 mode gossips to DSE nodes: 6.8.1 (default) or none. */
     STORAGE_COMPATIBILITY_MODE_DSE_VERSION("cassandra.storage_compatibility_mode.dse_version", "6.8.1"),

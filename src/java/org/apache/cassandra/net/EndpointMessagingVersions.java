@@ -64,10 +64,8 @@ public class EndpointMessagingVersions
     }
 
     /**
-     * Sets the version this node assumes for {@code endpoint} before any evidence of it, unless a version is known for it
-     * already: in the DSE 6 compatibility mode, the dialect of a peer stored with a DSE 6 release
-     * ({@code DseDialectVersions}), before the node listens.
-     *
+     * Sets the version assumed for {@code endpoint} before any evidence of it, unless one is known already: in the
+     * DSE 6 mode, the dialect of a peer stored with a DSE 6 release ({@code DseDialectVersions}).
      * @return true when the version was set, false when one was known already
      */
     public boolean assume(InetAddressAndPort endpoint, int version)

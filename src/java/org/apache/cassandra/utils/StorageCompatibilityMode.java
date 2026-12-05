@@ -47,18 +47,10 @@ public enum StorageCompatibilityMode
      */
     HCD_1(4),
 
-    /**
-     * As {@link #HCD_1}, for a node upgraded in place from DSE 6.8: the DSE 6 compatibility mode
-     * ({@link #isDse6()}), with SAI indexes written in the on-disk
-     * version DSE 6.8 writes, {@code aa} (the default SAI version selector).
-     */
+    /** As {@link #HCD_1}, for a node upgraded in place from DSE 6.8: SAI indexes in DSE 6.8's version {@code aa}. */
     DSE_6_8(4),
 
-    /**
-     * As {@link #HCD_1}, for a node upgraded in place from DSE 6.9: the DSE 6 compatibility mode
-     * ({@link #isDse6()}), with SAI indexes written in the on-disk
-     * version DSE 6.9 writes, {@code ca} (the default SAI version selector).
-     */
+    /** As {@link #HCD_1}, for a node upgraded in place from DSE 6.9: SAI indexes in DSE 6.9's version {@code ca}. */
     DSE_6_9(4),
 
     /**

@@ -57,13 +57,9 @@ final class DseTransactionLogs
     }
 
     /**
-     * Whether a remove record whose time is not that of the sstable's files without the stats file is one written in
-     * this mode ({@link LogRecord#make(LogRecord.Type, org.apache.cassandra.io.sstable.SSTable)}): its time is the
-     * latest of the files with the stats file (temporary files left out, as when it was written); or it lies between
-     * the latest time of the other files and the stats file's, the stats file having been the newest file when the
-     * record was written, and written again since (a level or repairedAt change racing with a shutdown, the reason
-     * CASSANDRA-18119 left the stats file out of the records). Any other time is refused, as files restored after the
-     * record would give.
+     * Whether a remove record's time, which differs from that of the files without the stats file, is one this mode
+     * writes: the latest time of the files with the stats file, or between the other files' latest and the stats
+     * file's, the stats file having been rewritten since (CASSANDRA-18119). Other times, as restored files give, fail.
      */
     static boolean isDse6RemoveRecord(LogRecord record, List<File> existingFiles)
     {
