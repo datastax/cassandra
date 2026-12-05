@@ -23,7 +23,6 @@ import java.io.IOException;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
 import java.util.*;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.UnaryOperator;
@@ -55,7 +54,6 @@ import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.nodes.LocalInfo;
 import org.apache.cassandra.nodes.NodeInfo;
 import org.apache.cassandra.utils.CassandraVersion;
-import org.apache.cassandra.utils.NoSpamLogger;
 import org.apache.cassandra.utils.NullableSerializer;
 
 import static org.apache.cassandra.utils.Clock.Global.nanoTime;
@@ -75,7 +73,7 @@ public class EndpointState
 
     static volatile boolean LOOSE_DEF_OF_EMPTY_ENABLED = CassandraRelevantProperties.LOOSE_DEF_OF_EMPTY_ENABLED.getBoolean();
 
-    public final static IVersionedSerializer<EndpointState> serializer = EndpointStateSerializer.instance;
+    public final static IVersionedSerializer<EndpointState> serializer = new EndpointStateSerializer();
     public final static IVersionedSerializer<EndpointState> nullableSerializer = NullableSerializer.wrap(serializer);
 
     private static class View
@@ -489,31 +487,21 @@ public class EndpointState
 class EndpointStateSerializer implements IVersionedSerializer<EndpointState>
 {
     private static final Logger logger = LoggerFactory.getLogger(EndpointStateSerializer.class);
-    private static final NoSpamLogger noSpamLogger = NoSpamLogger.getLogger(logger, 1, TimeUnit.MINUTES);
 
-    static final EndpointStateSerializer instance = new EndpointStateSerializer();
-
-    private EndpointStateSerializer()
+    /** True when states are written and read with DSE's ordinals: below 4.0, which only DSE 6 peers speak in the mode. */
+    static boolean dseOrdinals(int version)
     {
+        return version < MessagingService.VERSION_40 && DseCompat.enabled();
     }
 
     public void serialize(EndpointState epState, DataOutputPlus out, int version) throws IOException
-    {
-        serialize(epState, out, version, false);
-    }
-
-    /**
-     * @param dseOrdinals whether the recipient is a peer identified as a DSE 6 node, whose ordinals the states are
-     *                    written with at a pre-4.0 version (see {@link DseGossipStates})
-     */
-    void serialize(EndpointState epState, DataOutputPlus out, int version, boolean dseOrdinals) throws IOException
     {
         /* serialize the HeartBeatState */
         HeartBeatState hbState = epState.getHeartBeatState();
         HeartBeatState.serializer.serialize(hbState, out, version);
 
         /* serialize the map of ApplicationState objects */
-        Set<Map.Entry<ApplicationState, VersionedValue>> states = filterOutgoingStates(epState.states(), version, dseOrdinals);
+        Set<Map.Entry<ApplicationState, VersionedValue>> states = filterOutgoingStates(epState.states(), version);
         out.writeInt(states.size());
         for (Map.Entry<ApplicationState, VersionedValue> state : states)
         {
@@ -522,11 +510,6 @@ class EndpointStateSerializer implements IVersionedSerializer<EndpointState>
         }
     }
 
-    /**
-     * The states as the sender wrote them: a state received at a pre-4.0 version from a DSE 6 node still has DSE's
-     * ordinals, which the gossip message that carried it translates once it knows its sender
-     * ({@link DseGossipStates#receivedFrom}).
-     */
     public EndpointState deserialize(DataInputPlus in, int version) throws IOException
     {
         HeartBeatState hbState = HeartBeatState.serializer.deserialize(in, version);
@@ -537,30 +520,19 @@ class EndpointStateSerializer implements IVersionedSerializer<EndpointState>
         {
             int key = in.readInt();
             VersionedValue value = VersionedValue.serializer.deserialize(in, version);
-            if ((key < 0 || key >= Gossiper.STATES.length) && DseCompat.enabled())
-            {
-                // DSE 6 compatibility mode: DSE 6 has one more padding state than this software (ordinal 31); an ordinal
-                // this software does not know is dropped, the rest of the endpoint state is kept.
-                noSpamLogger.warn("Dropping the gossip application state with the unknown ordinal {} (value '{}') received at messaging version {}",
-                                  key, value.value, version);
+            // an ordinal unknown here (DSE has one more padding state, 31) is dropped, not the whole message
+            if ((key < 0 || key >= Gossiper.STATES.length) && dseOrdinals(version))
                 continue;
-            }
             states.put(Gossiper.STATES[key], value);
         }
 
-        return new EndpointState(hbState, states);
+        return new EndpointState(hbState, dseOrdinals(version) ? DseGossipStates.fromDse(states) : states);
     }
 
     public long serializedSize(EndpointState epState, int version)
     {
-        return serializedSize(epState, version, false);
-    }
-
-    /** The size of what {@link #serialize(EndpointState, DataOutputPlus, int, boolean)} writes. */
-    long serializedSize(EndpointState epState, int version, boolean dseOrdinals)
-    {
         long size = HeartBeatState.serializer.serializedSize(epState.getHeartBeatState(), version);
-        Set<Map.Entry<ApplicationState, VersionedValue>> states = filterOutgoingStates(epState.states(), version, dseOrdinals);
+        Set<Map.Entry<ApplicationState, VersionedValue>> states = filterOutgoingStates(epState.states(), version);
         size += TypeSizes.sizeof(states.size());
         for (Map.Entry<ApplicationState, VersionedValue> state : states)
         {
@@ -579,24 +551,12 @@ class EndpointStateSerializer implements IVersionedSerializer<EndpointState>
                 : value;
     }
 
-    /**
-     * The states written to a peer at a pre-4.0 messaging version: at DSE's ordinals to a peer identified as a DSE 6
-     * node ({@link DseGossipStates#toDse}); with this software's ordinals to any other (HCD 1.2 at the dialect), only the
-     * release version cut as {@link #filterValue} does and the index status in the legacy format, as to HCD 1.2 at 4.0
-     * and later. At 4.0 and later, the states as they are, but the index status in the legacy format below
-     * {@link MessagingService#VERSION_DS_20} ({@link #withLegacyIndexStatus}).
-     */
     @VisibleForTesting
-    static Set<Map.Entry<ApplicationState, VersionedValue>> filterOutgoingStates(Set<Map.Entry<ApplicationState, VersionedValue>> states, int version, boolean dseOrdinals)
+    static Set<Map.Entry<ApplicationState, VersionedValue>> filterOutgoingStates(Set<Map.Entry<ApplicationState, VersionedValue>> states, int version)
     {
-        if (version >= MessagingService.VERSION_40)
-            return version < MessagingService.VERSION_DS_20 ? withLegacyIndexStatus(states) : states;
-        if (dseOrdinals)
+        if (dseOrdinals(version))
             return DseGossipStates.toDse(states).entrySet();
-        Map<ApplicationState, VersionedValue> filtered = new EnumMap<>(ApplicationState.class);
-        for (Map.Entry<ApplicationState, VersionedValue> state : states)
-            filtered.put(state.getKey(), filterValue(state.getKey(), state.getValue(), version));
-        return withLegacyIndexStatus(filtered.entrySet());
+        return version < MessagingService.VERSION_DS_20 ? withLegacyIndexStatus(states) : states;
     }
 
     /**
@@ -609,10 +569,6 @@ class EndpointStateSerializer implements IVersionedSerializer<EndpointState>
      * VERSION_41, which HCD 1.2 nodes use when their current messaging version is lowered with
      * {@code -Dds.current_messaging_version}. The legacy format is
      * understood by every version that knows INDEX_STATUS, so it is the safe choice when the peer is ambiguous.
-     * <p>
-     * Below 4.0 (DSE 6 compatibility mode only) it applies to a peer not identified as a DSE 6 node: HCD 1.2 at the
-     * dialect, started with {@code -Dds.current_messaging_version=11}, which then reads the states with its own
-     * ordinals, INDEX_STATUS at 20 on both sides.
      */
     private static Set<Map.Entry<ApplicationState, VersionedValue>> withLegacyIndexStatus(Set<Map.Entry<ApplicationState, VersionedValue>> states)
     {

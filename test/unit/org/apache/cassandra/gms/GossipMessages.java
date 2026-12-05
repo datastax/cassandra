@@ -16,15 +16,12 @@
 
 package org.apache.cassandra.gms;
 
-import java.io.IOException;
 import java.util.List;
 import java.util.Map;
 
-import org.apache.cassandra.io.util.DataInputBuffer;
-import org.apache.cassandra.io.util.DataOutputBuffer;
 import org.apache.cassandra.locator.InetAddressAndPort;
 
-/** Test access to the package-private gossip message constructors and readers, for the tests of other packages. */
+/** Test access to the package-private gossip message constructors, for the tests of other packages. */
 public final class GossipMessages
 {
     private GossipMessages()
@@ -44,22 +41,5 @@ public final class GossipMessages
     public static GossipDigestAck2 ack2(Map<InetAddressAndPort, EndpointState> states)
     {
         return new GossipDigestAck2(states);
-    }
-
-    /**
-     * The endpoint states of an ack2 carrying {@code states}, written and read at {@code version}, as its verb handler
-     * takes them from {@code sender} (at a pre-4.0 version in DSE 6 compatibility mode: after the sender is identified
-     * by its own state, if the ack2 carries it, and translated from DSE's ordinals when it is a DSE node).
-     */
-    public static Map<InetAddressAndPort, EndpointState> receivedAck2(InetAddressAndPort sender, Map<InetAddressAndPort, EndpointState> states, int version) throws IOException
-    {
-        try (DataOutputBuffer out = new DataOutputBuffer())
-        {
-            GossipDigestAck2.serializer.serialize(new GossipDigestAck2(states), out, version);
-            try (DataInputBuffer in = new DataInputBuffer(out.getData()))
-            {
-                return GossipDigestAck2.serializer.deserialize(in, version).getEndpointStateMap(sender);
-            }
-        }
     }
 }

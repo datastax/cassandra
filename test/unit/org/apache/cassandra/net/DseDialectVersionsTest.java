@@ -68,8 +68,8 @@ import static org.apache.cassandra.net.NoPayload.noPayload;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * DSE 6 compatibility mode: the saved peers stored with a DSE 6 release are recorded at the pre-4.0 dialect, and
- * presumed to be DSE nodes, before the first connection, so that they get the pre-4.0 first handshake message and never
+ * DSE 6 compatibility mode: the saved peers stored with a DSE 6 release are recorded at the pre-4.0 dialect before
+ * the first connection, so that they get the pre-4.0 first handshake message and never
  * the 4.0-style probe; a peer taken for a DSE node by mistake (a stale stored release) goes back to the 4.0-style
  * handshake as soon as its version of 4.0 or later is known, whichever way; a pre-4.0 handshake from a peer gossiping 4.0
  * or later does not lower its version, unless its first message is one only DSE sends. With the mode off nothing is
@@ -154,7 +154,6 @@ public class DseDialectVersionsTest
             EndpointMessagingVersions withModeOff = new EndpointMessagingVersions();
             DseDialectVersions.seedFromSavedPeers(withModeOff);
             assertThat(withModeOff.knows(dse)).isFalse();
-            assertThat(DsePeers.isPresumed(dse)).isFalse();
 
             dse6();
             EndpointMessagingVersions versions = new EndpointMessagingVersions();
@@ -237,10 +236,9 @@ public class DseDialectVersionsTest
     public static final List<String> LISTEN_EVENTS = new CopyOnWriteArrayList<>();
 
     /**
-     * At startup, after the wait for gossip to settle, a node in DSE_6 mode that knows no DSE 6 peer is told that the
-     * switch to UPGRADING can be made. Each source of a DSE 6 peer keeps it quiet: a gossip endpoint at the dialect, a
-     * presumed or identified DSE node, a gossiped DSE NET_VERSION; a node of this software and a DSE node that left the
-     * ring do not. Nothing is logged without the mode.
+     * At startup, after the wait for gossip to settle, a node in DSE_6 mode that knows no DSE 6 peer warns. A gossip
+     * endpoint at the dialect or one gossiping a DSE NET_VERSION keeps it quiet; a node of this software and a DSE node
+     * that left the ring do not. Nothing is logged without the mode.
      */
     @Test
     public void aNodeThatKnowsNoDsePeerAtStartupIsToldTheModeCanBeDropped() throws Exception
@@ -258,7 +256,6 @@ public class DseDialectVersionsTest
         {
             none();
             DsePeers.warnIfNoneKnownAtStartup();
-            assertThat(DsePeers.knownAtStartup()).isEmpty();
             assertThat(appender.list).isEmpty();
 
             dse6();
@@ -268,14 +265,14 @@ public class DseDialectVersionsTest
                 assertThat(e.getFormattedMessage()).isEqualTo("No DSE peers found, the switch to " +
                                                               "storage_compatibility_mode UPGRADING can be made " +
                                                               "(storage_compatibility_mode DSE_6_8: " +
-                                                              "no peer speaks the pre-4.0 dialect or gossips a DSE messaging version, and none is " +
-                                                              "known as a DSE 6 node): once every node runs this software, delete " +
+                                                              "no peer speaks the pre-4.0 dialect or gossips a DSE messaging version): " +
+                                                              "once every node runs this software, delete " +
                                                               "the DSE 6 upgrade marker " + DseUpgradeMarker.path() +
                                                               " and restart the node with " +
                                                               "storage_compatibility_mode UPGRADING");
             });
 
-            // a node of this software, and a DSE node identified before it left the ring, are not DSE peers
+            // a node of this software, and a DSE node that left the ring, are not DSE peers
             Gossiper.instance.initializeNodeUnsafe(upgraded, UUID.randomUUID(), VERSION_40, 1);
             versions.set(upgraded, current_version);
             Gossiper.instance.initializeNodeUnsafe(left, UUID.randomUUID(), 1536, 1);
@@ -283,27 +280,19 @@ public class DseDialectVersionsTest
                                               .addApplicationState(ApplicationState.STATUS_WITH_PORT,
                                                                    StorageService.instance.valueFactory.left(Collections.singleton(DatabaseDescriptor.getPartitioner().getRandomToken()),
                                                                                                              Long.MAX_VALUE));
-            DsePeers.identify(left, "DSE-flagged first handshake message");
-            assertThat(DsePeers.knownAtStartup()).isEmpty();
+            assertThat(DsePeers.knowsDsePeer()).isFalse();
 
             // a gossip endpoint at the dialect
             Gossiper.instance.initializeNodeUnsafe(dsePeer, UUID.randomUUID(), 1);
             versions.set(dsePeer, DSE_DIALECT);
-            assertThat(DsePeers.knownAtStartup()).containsExactly("127.0.0.230:7000");
+            assertThat(DsePeers.knowsDsePeer()).isTrue();
             versions.reset(dsePeer);
             Gossiper.instance.unsafeAnnulEndpoint(dsePeer);
-            assertThat(DsePeers.knownAtStartup()).isEmpty();
-
-            // presumed, then identified
-            DsePeers.presume(dsePeer, "stored release " + DSE_RELEASE);
-            assertThat(DsePeers.knownAtStartup()).containsExactly("127.0.0.230:7000");
-            DsePeers.identify(dsePeer, "DSE-flagged first handshake message");
-            assertThat(DsePeers.knownAtStartup()).containsExactly("127.0.0.230:7000");
-            DsePeers.reset();
+            assertThat(DsePeers.knowsDsePeer()).isFalse();
 
             // a gossiped DSE NET_VERSION
             Gossiper.instance.initializeNodeUnsafe(gossipingDse, UUID.randomUUID(), 1536, 1);
-            assertThat(DsePeers.knownAtStartup()).containsExactly("127.0.0.231:7000");
+            assertThat(DsePeers.knowsDsePeer()).isTrue();
 
             appender.list.clear();
             DsePeers.warnIfNoneKnownAtStartup();
@@ -317,7 +306,6 @@ public class DseDialectVersionsTest
             Gossiper.instance.unsafeAnnulEndpoint(gossipingDse);
             versions.reset(upgraded);
             versions.reset(dsePeer);
-            DsePeers.reset();
         }
     }
 
@@ -414,7 +402,7 @@ public class DseDialectVersionsTest
      * The gossiper calls onRestart with the state from before the restart, after storing the new one: in DSE_6 mode the
      * NET_VERSION recorded is the new one. A DSE node upgraded to this software keeps the version its new handshake
      * negotiated (the old 1536 must not lower it, nor the raise that would follow interrupt its connections); a node
-     * rolled back to DSE stays at the dialect and identified (the old 12 must neither raise it nor clear it).
+     * rolled back to DSE stays at the dialect (the old 12 must not raise it).
      */
     @Test
     public void aRestartRecordsTheNewNetVersionNotTheOldOne() throws Exception
@@ -430,23 +418,18 @@ public class DseDialectVersionsTest
             Gossiper.instance.initializeNodeUnsafe(upgraded, UUID.randomUUID(), VERSION_40, 2);
             StorageService.instance.onRestart(upgraded, stateWithNetVersion("1536"));
             assertThat(versions.getRaw(upgraded)).isEqualTo(current_version);
-            assertThat(DsePeers.isDse(upgraded)).isFalse();
 
             versions.set(rolledBack, DSE_DIALECT);
-            DsePeers.identify(rolledBack, "DSE-flagged first handshake message");
             Gossiper.instance.initializeNodeUnsafe(rolledBack, UUID.randomUUID(), 1536, 2);
             StorageService.instance.onRestart(rolledBack, stateWithNetVersion(String.valueOf(VERSION_40)));
             assertThat(versions.getRaw(rolledBack)).isEqualTo(DSE_DIALECT);
-            assertThat(DsePeers.isDse(rolledBack)).isTrue();
 
-            // a DSE node upgraded before any new handshake with it: its new 12 raises it out of the dialect and clears its
-            // identification (the old 1536 would have left both)
+            // a DSE node upgraded before any new handshake with it: its new 12 raises it out of the dialect (the old 1536
+            // would have left it there)
             versions.set(upgradedEarly, DSE_DIALECT);
-            DsePeers.identify(upgradedEarly, "handshake reply with the DSE messaging version 1536");
             Gossiper.instance.initializeNodeUnsafe(upgradedEarly, UUID.randomUUID(), VERSION_40, 2);
             StorageService.instance.onRestart(upgradedEarly, stateWithNetVersion("1536"));
             assertThat(versions.getRaw(upgradedEarly)).isEqualTo(VERSION_40);
-            assertThat(DsePeers.isDse(upgradedEarly)).isFalse();
         }
         finally
         {

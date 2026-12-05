@@ -47,7 +47,6 @@ import org.apache.cassandra.io.util.DataInputBuffer;
 import org.apache.cassandra.io.util.DataOutputBuffer;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.net.DseCompat;
-import org.apache.cassandra.net.DsePeers;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.nodes.PeerInfo;
 import org.apache.cassandra.service.StorageService;
@@ -112,8 +111,6 @@ public class DseGossipTest
     public void restoreMode()
     {
         DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
-        // updateNetVersion records the DSE peers it sees
-        DsePeers.reset();
     }
 
     private static void dse6()
@@ -288,12 +285,12 @@ public class DseGossipTest
         return states;
     }
 
-    /** Reads a state received at the dialect from a peer identified as a DSE node, as the gossip messages translate it. */
+    /** Reads a state received at the dialect (translated from DSE's ordinals in DSE_6 mode). */
     private static EndpointState read(byte[] bytes) throws IOException
     {
         try (DataInputBuffer in = new DataInputBuffer(bytes))
         {
-            return DseGossipStates.fromDse(EndpointState.serializer.deserialize(in, DSE_DIALECT));
+            return EndpointState.serializer.deserialize(in, DSE_DIALECT);
         }
     }
 
@@ -569,13 +566,13 @@ public class DseGossipTest
      * Endpoint state sent to a DSE node
      */
 
-    /** Reads what a DSE node receives from this node, which has identified it: the raw (DSE ordinal, value) pairs. */
+    /** Reads what a DSE node receives from this node at the dialect: the raw (DSE ordinal, value) pairs. */
     private static Map<Integer, VersionedValue> asDseReadsIt(EndpointState state) throws IOException
     {
         try (DataOutputBuffer out = new DataOutputBuffer())
         {
-            EndpointStateSerializer.instance.serialize(state, out, DSE_DIALECT, true);
-            assertThat(out.getLength()).isEqualTo(EndpointStateSerializer.instance.serializedSize(state, DSE_DIALECT, true));
+            EndpointState.serializer.serialize(state, out, DSE_DIALECT);
+            assertThat(out.getLength()).isEqualTo(EndpointState.serializer.serializedSize(state, DSE_DIALECT));
             try (DataInputBuffer in = new DataInputBuffer(out.toByteArray()))
             {
                 assertThat(in.readInt()).isEqualTo(state.getHeartBeatState().getGeneration());

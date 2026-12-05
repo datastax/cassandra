@@ -18,7 +18,6 @@
 
 package org.apache.cassandra.gms;
 
-import java.util.EnumMap;
 import java.util.Map;
 import java.util.Set;
 
@@ -26,13 +25,12 @@ import org.junit.BeforeClass;
 import org.junit.Test;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.net.MessagingService;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 
 /**
- * Address, port and status values written to a peer identified as a DSE 6 node at a pre-4.0 version
+ * Address, port and status values written to a DSE 6 node at a pre-4.0 version
  * ({@code DseGossipStates.toDse}, which replaced the HCD-241 translation) when they do not have
  * the expected shape. None of them may fail the serialization, and none may put a non-numeric value into a
  * DSE port state: DSE parses its port states with {@code Integer.parseInt} and drops the whole gossip message
@@ -55,13 +53,7 @@ public class EndpointStateDeserializationEdgeCasesTest
 
     private static Map<ApplicationState, VersionedValue> toPre40(ApplicationState state, String value)
     {
-        Set<Map.Entry<ApplicationState, VersionedValue>> filtered =
-            EndpointStateSerializer.filterOutgoingStates(Set.of(Map.entry(state, VersionedValue.unsafeMakeVersionedValue(value, 1))),
-                                                         MessagingService.VERSION_30, true);
-        Map<ApplicationState, VersionedValue> filteredMap = new EnumMap<>(ApplicationState.class);
-        for (Map.Entry<ApplicationState, VersionedValue> e : filtered)
-            filteredMap.put(e.getKey(), e.getValue());
-        return filteredMap;
+        return DseGossipStates.toDse(Set.of(Map.entry(state, VersionedValue.unsafeMakeVersionedValue(value, 1))));
     }
 
     /** An INTERNAL_ADDRESS_AND_PORT without a port becomes INTERNAL_IP alone, never a STORAGE_PORT holding the address. */

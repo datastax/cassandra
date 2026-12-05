@@ -75,7 +75,6 @@ import org.apache.cassandra.dht.Token;
 import org.apache.cassandra.exceptions.RequestFailureReason;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.net.DseCompat;
-import org.apache.cassandra.net.DsePeers;
 import org.apache.cassandra.net.Message;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.net.NoPayload;
@@ -769,8 +768,7 @@ public class Gossiper implements IFailureDetectionEventListener, GossiperMBean, 
      *
      * @param endpoint endpoint to be removed from the current membership.
      */
-    @VisibleForTesting
-    void evictFromMembership(InetAddressAndPort endpoint)
+    private void evictFromMembership(InetAddressAndPort endpoint)
     {
         checkProperThreadForStateMutation();
         unreachableEndpoints.remove(endpoint);
@@ -778,7 +776,6 @@ public class Gossiper implements IFailureDetectionEventListener, GossiperMBean, 
         Nodes.peers().remove(endpoint, true, true);
         expireTimeEndpointMap.remove(endpoint);
         IFailureDetector.instance.remove(endpoint);
-        DsePeers.forget(endpoint);
         quarantineEndpoint(endpoint);
         if (logger.isDebugEnabled())
             logger.debug("evicting {} from gossip", endpoint);
@@ -815,7 +812,6 @@ public class Gossiper implements IFailureDetectionEventListener, GossiperMBean, 
         liveEndpoints.remove(endpoint);
         unreachableEndpoints.remove(endpoint);
         MessagingService.instance().versions.reset(endpoint);
-        DsePeers.forget(endpoint);
         quarantineEndpoint(endpoint);
         MessagingService.instance().closeOutbound(endpoint);
         MessagingService.instance().removeInbound(endpoint);
@@ -2149,7 +2145,6 @@ public class Gossiper implements IFailureDetectionEventListener, GossiperMBean, 
                          InetAddressAndPort from)
     {
         assert !gDigestList.isEmpty() : "examineGossiper called with empty digest list";
-        // in DSE 6 compatibility mode this may identify the peer by the NET_VERSION stored for it, or end its presumption
         boolean allOwnStates = DseGossipStates.sendsAllOwnStates(from);
         for ( GossipDigest gDigest : gDigestList )
         {
@@ -2909,7 +2904,7 @@ public class Gossiper implements IFailureDetectionEventListener, GossiperMBean, 
         if (epState == null)
             throw new IllegalStateException();
 
-        GossipDigestAck2 digestAck2Message = new GossipDigestAck2(Collections.singletonMap(getBroadcastAddressAndPort(), epState), ep);
+        GossipDigestAck2 digestAck2Message = new GossipDigestAck2(Collections.singletonMap(getBroadcastAddressAndPort(), epState));
         Message<GossipDigestAck2> message = Message.out(Verb.GOSSIP_DIGEST_ACK2, digestAck2Message);
         MessagingService.instance().send(message, ep);
     }
