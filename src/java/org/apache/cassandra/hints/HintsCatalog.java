@@ -175,11 +175,6 @@ final class HintsCatalog
         }
     }
 
-    File getHintsDirectory()
-    {
-        return hintsDirectory;
-    }
-
     ImmutableMap<String, Object> getWriterParams()
     {
         return writerParams;

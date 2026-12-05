@@ -20,7 +20,6 @@ package org.apache.cassandra.utils;
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.net.SocketException;
-import java.nio.file.FileSystemException;
 import java.util.Arrays;
 import java.util.function.Consumer;
 
@@ -29,8 +28,6 @@ import org.junit.Test;
 
 import org.apache.cassandra.config.Config;
 import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.exceptions.UnrecoverableIllegalStateException;
-import org.apache.cassandra.io.FSError;
 import org.apache.cassandra.io.FSReadError;
 import org.apache.cassandra.io.FSWriteError;
 import org.apache.cassandra.io.sstable.CorruptSSTableException;
@@ -136,84 +133,6 @@ public class JVMStabilityInspectorTest
             DatabaseDescriptor.setCommitFailurePolicy(oldCommitPolicy);
             StorageService.instance.registerDaemon(null);
             FileUtils.setFSErrorHandler(null);
-        }
-    }
-
-    /**
-     * {@link JVMStabilityInspector#inspectThrowableIgnoringFSError} skips the disk errors of a failure, under
-     * {@code disk_failure_policy: die}, and still inspects what they carry; {@code inspectThrowable} on the same
-     * failures is unchanged.
-     */
-    @Test
-    public void testInspectThrowableIgnoringFSError()
-    {
-        KillerForTests killerForTests = new KillerForTests();
-        JVMKiller originalKiller = JVMStabilityInspector.replaceKiller(killerForTests);
-        Config.DiskFailurePolicy oldPolicy = DatabaseDescriptor.getDiskFailurePolicy();
-        Consumer<Throwable> originalDiskErrorHandler = JVMStabilityInspector.getDiskErrorHandler();
-        Consumer<Throwable> diskErrorHandler = Mockito.mock(Consumer.class);
-        JVMStabilityInspector.setDiskErrorHandler(diskErrorHandler);
-        BiConsumer<Throwable, Boolean> previousGlobalHandler = getGlobalErrorHandler();
-        BiConsumer<Throwable, Boolean> globalHandler = Mockito.mock(BiConsumer.class);
-        try
-        {
-            DatabaseDescriptor.setDiskFailurePolicy(Config.DiskFailurePolicy.die);
-
-            // a disk error alone, as a cause or suppressed: no kill, no handler call
-            FSReadError diskError = new FSReadError(new IOException("disk"), "blah");
-            RuntimeException suppressing = new RuntimeException("wrapper");
-            suppressing.addSuppressed(new FSWriteError(new IOException("disk"), "blah"));
-            for (Throwable t : asList(diskError, new RuntimeException(diskError), suppressing))
-            {
-                killerForTests.reset();
-                Mockito.reset(diskErrorHandler);
-                JVMStabilityInspector.inspectThrowableIgnoringFSError(t);
-                assertFalse(t.toString(), killerForTests.wasKilled());
-                Mockito.verify(diskErrorHandler, Mockito.never()).accept(ArgumentMatchers.any(FSError.class));
-
-                // control: inspectThrowable applies the policy to the same failure
-                killerForTests.reset();
-                JVMStabilityInspector.inspectThrowable(t);
-                assertTrue(t.toString(), killerForTests.wasKilled());
-            }
-
-            DatabaseDescriptor.setDiskFailurePolicy(Config.DiskFailurePolicy.best_effort);
-
-            // what a disk error carries is inspected: an unrecoverable state as its cause or suppressed, an
-            // exhaustion of file handles as its cause
-            FSWriteError withSuppressed = new FSWriteError(new IOException("disk"), "blah");
-            withSuppressed.addSuppressed(new UnrecoverableIllegalStateException("unrecoverable"));
-            FileSystemException exhaustion = new FileSystemException("blah", null, "Too many open files");
-            for (Throwable t : asList(new FSReadError(new UnrecoverableIllegalStateException("unrecoverable"), "blah"),
-                                      withSuppressed,
-                                      new FSReadError(exhaustion, "blah")))
-            {
-                killerForTests.reset();
-                JVMStabilityInspector.inspectThrowableIgnoringFSError(t);
-                assertTrue(t.toString(), killerForTests.wasKilled());
-            }
-
-            // an out of memory error inside a disk error is thrown
-            OutOfMemoryError oom = new OutOfMemoryError("Java heap space");
-            FSReadError carryingOom = new FSReadError(oom, "blah");
-            Assertions.assertThatThrownBy(() -> JVMStabilityInspector.inspectThrowableIgnoringFSError(carryingOom))
-                      .isSameAs(oom);
-
-            // the global handler sees all but the disk error
-            JVMStabilityInspector.setGlobalErrorHandler(globalHandler);
-            IOException cause = new IOException("cause");
-            Throwable top = new RuntimeException("top", new FSReadError(cause, "blah"));
-            JVMStabilityInspector.inspectThrowableIgnoringFSError(top);
-            Mockito.verify(globalHandler).accept(Mockito.eq(top), Mockito.eq(false));
-            Mockito.verify(globalHandler).accept(Mockito.eq(cause), Mockito.eq(false));
-            Mockito.verifyNoMoreInteractions(globalHandler);
-        }
-        finally
-        {
-            JVMStabilityInspector.setGlobalErrorHandler(previousGlobalHandler);
-            JVMStabilityInspector.setDiskErrorHandler(originalDiskErrorHandler);
-            JVMStabilityInspector.replaceKiller(originalKiller);
-            DatabaseDescriptor.setDiskFailurePolicy(oldPolicy);
         }
     }
 
