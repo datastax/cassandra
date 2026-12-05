@@ -283,11 +283,8 @@ public class CommitLog implements CommitLogMBean
                 boolean hasInvalidMutations = !dseSegmentToDelete && segmentsWithInvalidMutations.contains(f.name());
                 segmentManager.handleReplayedSegment(f, hasInvalidMutations, hasFailedMutations);
                 if (dseSegmentToDelete && !f.exists())
-                    logger.info("Commit log segment {} was written by DataStax Enterprise 6 and read at the " +
-                                "start (replayed, or skipped as empty); its mutations of tables unknown to this " +
-                                "software (DSE-only tables, listed by the \"Skipped ... mutations from unknown\" " +
-                                "lines above), if any, were skipped. Deleted (what it replayed is flushed) so that " +
-                                "it is not replayed again.", f);
+                    logger.info("Deleted DataStax Enterprise 6 commit log segment {}, read at the start; " +
+                                "any mutations of unknown tables were skipped", f);
             }
         }
 
