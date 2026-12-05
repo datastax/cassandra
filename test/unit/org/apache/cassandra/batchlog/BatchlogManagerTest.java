@@ -17,6 +17,7 @@
  */
 package org.apache.cassandra.batchlog;
 
+import java.nio.ByteBuffer;
 import java.util.*;
 import java.util.concurrent.ExecutionException;
 
@@ -30,8 +31,10 @@ import org.apache.cassandra.Util.PartitionerSwitcher;
 import org.apache.cassandra.db.partitions.Partition;
 import org.apache.cassandra.gms.IFailureDetector;
 import org.apache.cassandra.hints.HintsService;
+import org.apache.cassandra.io.util.DataOutputBuffer;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.metrics.StorageMetrics;
+import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.schema.Schema;
@@ -549,5 +552,46 @@ public class BatchlogManagerTest
                      StorageMetrics.hintedBatchlogReplays.getCount());
         assertEquals(initialBatchlogReplays,
                      StorageMetrics.batchlogReplays.getCount());
+    }
+
+    @Test
+    public void testUndecodableBatchIsKeptAndOthersReplayed() throws Exception
+    {
+        long initialAllBatches = BatchlogManager.instance.countAllBatches();
+        TableMetadata cfm = Keyspace.open(KEYSPACE1).getColumnFamilyStore(CF_STANDARD4).metadata();
+        long timestamp = currentTimeMillis() - BatchlogManager.getBatchlogTimeout();
+
+        // the batch in the middle of the scan has a messaging version this node does not know
+        TimeUUID undecodable = atUnixMillis(timestamp, 5);
+        for (int i = 0; i < 10; i++)
+        {
+            Mutation mutation = new RowUpdateBuilder(cfm, timestamp * 1000, ByteBufferUtil.bytes(i))
+                                .clustering("name")
+                                .add("val", "val" + i)
+                                .build();
+            if (i == 5)
+            {
+                ByteBuffer serialized;
+                try (DataOutputBuffer out = new DataOutputBuffer())
+                {
+                    Mutation.serializer.serialize(mutation, out, MessagingService.current_version);
+                    serialized = ByteBuffer.wrap(out.toByteArray());
+                }
+                executeInternal("INSERT INTO system.batches (id, mutations, version) VALUES (?, ?, ?)",
+                                undecodable, Collections.singletonList(serialized), Integer.MAX_VALUE);
+            }
+            else
+            {
+                BatchlogManager.store(Batch.createLocal(atUnixMillis(timestamp, i), timestamp * 1000,
+                                                        Collections.singletonList(mutation)));
+            }
+        }
+
+        BatchlogManager.instance.startBatchlogReplay().get();
+
+        assertEquals(1, BatchlogManager.instance.countAllBatches() - initialAllBatches);
+        assertFalse(executeInternal("SELECT id FROM system.batches WHERE id = ?", undecodable).isEmpty());
+        String count = String.format("SELECT count(*) FROM \"%s\".\"%s\"", KEYSPACE1, CF_STANDARD4);
+        assertEquals(9, executeInternal(count).one().getLong("count"));
     }
 }
