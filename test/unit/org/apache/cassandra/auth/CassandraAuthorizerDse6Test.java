@@ -297,7 +297,7 @@ public class CassandraAuthorizerDse6Test extends CQLTester
         String notGranted = notGranted(role, resource);
         try
         {
-            // without the mode, as before
+            // without the mode, upstream behaviour
             ResultSet none = executeNet(format("GRANT ALL ON %s.%s TO %s", KEYSPACE, table, role));
             assertThat(none.getExecutionInfo().getWarnings()).isEmpty();
             assertThat(permissions(role, resource)).containsExactlyInAnyOrder("ALTER", "DROP", "SELECT", "MODIFY", "AUTHORIZE", "UNMASK", "SELECT_MASKED");
@@ -324,16 +324,13 @@ public class CassandraAuthorizerDse6Test extends CQLTester
             // naming them is refused, and nothing is written
             assertThatThrownBy(() -> executeNet(format("GRANT UNMASK ON %s.%s TO %s", KEYSPACE, table, role)))
             .isInstanceOf(InvalidQueryException.class)
-            .hasMessage("UNMASK cannot be granted with storage_compatibility_mode DSE_6_8 or DSE_6_9: DataStax " +
-                        "Enterprise, which reads the same system_auth.role_permissions, does not have it. Grant it " +
-                        "once the upgrade is complete (storage_compatibility_mode UPGRADING, or a later mode, on " +
-                        "every node)");
+            .hasMessage("storage_compatibility_mode DSE_6_8 refuses GRANT UNMASK on a table or keyspace: it is not " +
+                        "available while the upgrade from DSE is in progress");
             executeNet(format("REVOKE ALL ON %s.%s FROM %s", KEYSPACE, table, role));
             assertThatThrownBy(() -> executeNet(format("GRANT SELECT, SELECT_MASKED, UNMASK ON %s.%s TO %s", KEYSPACE, table, role)))
             .isInstanceOf(InvalidQueryException.class)
-            .hasMessageStartingWith("UNMASK and SELECT_MASKED cannot be granted with storage_compatibility_mode " +
-                                    "DSE_6_8 or DSE_6_9: DataStax Enterprise, which reads the same " +
-                                    "system_auth.role_permissions, does not have them. Grant them once");
+            .hasMessageStartingWith("storage_compatibility_mode DSE_6_8 refuses GRANT UNMASK and SELECT_MASKED on a " +
+                                    "table or keyspace:");
             assertThat(permissions(role, resource)).isEmpty();
 
             // a role that holds them already, granted before the mode, is told so as without the mode; REVOKE ALL removes them
@@ -389,10 +386,9 @@ public class CassandraAuthorizerDse6Test extends CQLTester
     /** The warning of a grant in the mode that leaves out UNMASK and SELECT_MASKED. */
     private static String notGranted(String role, String resource)
     {
-        return "UNMASK and SELECT_MASKED not granted to role '" + role + "' on " + resource + ": with " +
-               "storage_compatibility_mode DSE_6_8 or DSE_6_9 only the permissions DataStax Enterprise also has are " +
-               "written. Grant them once the upgrade is complete (storage_compatibility_mode UPGRADING, or a later " +
-               "mode, on every node)";
+        return "UNMASK and SELECT_MASKED not granted to role '" + role + "' on " + resource + ": " +
+               "storage_compatibility_mode DSE_6_8 writes only the permissions DSE 6 has; grant them once the mode is " +
+               "UPGRADING";
     }
 
     /** GRANT, REVOKE, the hook of a dropped resource and DROP ROLE keep the index up to date in the given mode. */

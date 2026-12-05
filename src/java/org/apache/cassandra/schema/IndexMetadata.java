@@ -68,7 +68,7 @@ public final class IndexMetadata
     public static final Serializer serializer = new Serializer();
 
     static final String INDEX_POSTFIX = "_idx";
-    /** The class name of SAI indexes created on DataStax Enterprise 6.8, an alias of SAI for schemas loaded from DSE. */
+    /** The class name of SAI indexes created on DSE 6.8, an alias of SAI for schemas loaded from DSE. */
     public static final String DSE_STORAGE_ATTACHED_INDEX = "com.datastax.bdp.index.StorageAttachedIndex";
     /**
      * A mapping of user-friendly index names to their fully qualified index class names.
