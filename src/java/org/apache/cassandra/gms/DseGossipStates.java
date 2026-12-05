@@ -42,7 +42,8 @@ import org.apache.cassandra.utils.NoSpamLogger;
  * compatibility version) are kept in this software's X2 to X7 ({@link #DSE_ONLY_SLOTS}) and relayed unchanged; DSE's
  * 21 is {@code DISK_USAGE}; its padding (22 to 31) is dropped. A DSE address and its port are combined into this
  * software's address-and-port states ({@link #deriveAddressesAndPorts}); states written to a DSE node are cut to DSE's
- * ordinals ({@link #toDse}). The endpoint-state serializer applies both translations below messaging version 4.0.
+ * ordinals ({@link #toDse}). The endpoint-state serializer applies fromDse and toDse below 4.0 in the DSE 6 mode; the
+ * gossiper applies deriveAddressesAndPorts.
  */
 final class DseGossipStates
 {
@@ -186,8 +187,8 @@ final class DseGossipStates
                     out.put(atDseOrdinal(DSE_DISK_USAGE), value);
                     break;
                 case RELEASE_VERSION:
-                    out.put(ApplicationState.RELEASE_VERSION, EndpointStateSerializer.filterValue(state.getKey(), value,
-                                                                                                  DseCompat.DSE_DIALECT));
+                    out.put(ApplicationState.RELEASE_VERSION,
+                            EndpointStateSerializer.filterValue(state.getKey(), value, DseCompat.DSE_DIALECT));
                     break;
                 default:
                     // SSTABLE_VERSIONS, INDEX_STATUS and unused padding have no DSE counterpart; below 15 is shared
@@ -207,7 +208,7 @@ final class DseGossipStates
     {
         if (dseAddressOrdinal < 0 && dsePortOrdinal < 0)
             return;
-        InetAddressAndPort parsed = parseLiteral(value.value, null);
+        InetAddressAndPort parsed = parseLiteral(value.value);
         if (parsed == null)
         {
             noSpamLogger.warn("Not sending the address '{}' to DSE nodes: not an IP address with an optional port",
@@ -233,7 +234,7 @@ final class DseGossipStates
         for (int i = 1; i < pieces.length; i++)
         {
             // only an IP address with a port is cut; a token, a host id or a bare address is left as it is
-            InetAddressAndPort address = hasPort(pieces[i]) ? parseLiteral(pieces[i], null) : null;
+            InetAddressAndPort address = hasPort(pieces[i]) ? parseLiteral(pieces[i]) : null;
             if (address != null)
                 pieces[i] = address.getAddress().getHostAddress();
         }
@@ -254,10 +255,10 @@ final class DseGossipStates
 
     /**
      * An IP address literal with an optional port ({@code 10.0.0.1}, {@code [2001:db8::7]:7000}), without any name
-     * resolution; {@code defaultPort} when the value has no port; null when the value is anything else.
+     * resolution; null when the value is anything else.
      */
     @Nullable
-    static InetAddressAndPort parseLiteral(String value, @Nullable Integer defaultPort)
+    static InetAddressAndPort parseLiteral(String value)
     {
         try
         {
@@ -265,7 +266,7 @@ final class DseGossipStates
             if (!InetAddresses.isInetAddress(hap.getHost()))
                 return null;
             InetAddress address = InetAddresses.forString(hap.getHost());
-            Integer port = hap.hasPort() ? Integer.valueOf(hap.getPort()) : defaultPort;
+            Integer port = hap.hasPort() ? Integer.valueOf(hap.getPort()) : null;
             return InetAddressAndPort.getByAddressOverrideDefaults(address, port);
         }
         catch (IllegalArgumentException e)
@@ -311,7 +312,7 @@ final class DseGossipStates
             {
                 // the legacy address state is dropped once the combined one exists: take the address from that
                 address = stored.getApplicationState(addressAndPortState);
-                InetAddressAndPort previous = address == null ? null : parseLiteral(address.value, null);
+                InetAddressAndPort previous = address == null ? null : parseLiteral(address.value);
                 addressValue = previous == null ? null : previous.getAddress().getHostAddress();
             }
         }
@@ -320,7 +321,7 @@ final class DseGossipStates
         if (addressValue == null || port == null)
             return; // the other piece has not arrived yet: the address alone stays in its legacy state
 
-        InetAddressAndPort combined = parseLiteral(addressValue, null);
+        InetAddressAndPort combined = parseLiteral(addressValue);
         int portNumber;
         try
         {

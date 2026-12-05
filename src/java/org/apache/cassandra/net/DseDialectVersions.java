@@ -109,7 +109,7 @@ public final class DseDialectVersions
         int version = DsePeers.parseNetVersion(value);
         if (version < 0)
         {
-            logger.warn("Ignoring the NET_VERSION '{}' gossiped by {}: not a number", value, peer);
+            logger.warn("Ignoring the NET_VERSION '{}' gossiped by {}: not a messaging version", value, peer);
             return;
         }
         DsePeers.warnIfNotDse6(peer, version);

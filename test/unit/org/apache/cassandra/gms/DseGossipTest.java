@@ -48,6 +48,7 @@ import org.apache.cassandra.io.util.DataOutputBuffer;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.net.DseDialectVersions;
+import org.apache.cassandra.net.DsePeers;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.nodes.PeerInfo;
 import org.apache.cassandra.service.StorageService;
@@ -193,12 +194,45 @@ public class DseGossipTest
             }
             assertThat(appender.list).filteredOn(e -> e.getLevel() == Level.WARN)
                                      .extracting(ILoggingEvent::getFormattedMessage)
-                                     .containsExactly("Ignoring the NET_VERSION '6.9.26' gossiped by " + peer + ": not a number");
+                                     .containsExactly("Ignoring the NET_VERSION '6.9.26' gossiped by " + peer + ": not a messaging version");
         }
         finally
         {
             MessagingService.instance().versions.reset(peer);
         }
+    }
+
+    /** In DSE_6 mode a peer gossiping NET_VERSION 10 or 11 is not a DSE 6 node: one WARN per peer. */
+    @Test
+    public void aPeerGossipingAPre40NetVersionIsWarnedAboutOnce() throws Exception
+    {
+        InetAddressAndPort pre40 = InetAddressAndPort.getByName("127.0.0.210:7000");
+        InetAddressAndPort others = InetAddressAndPort.getByName("127.0.0.211:7000");
+        Logger peersLogger = (Logger) LoggerFactory.getLogger(DsePeers.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        peersLogger.addAppender(appender);
+        try
+        {
+            none();
+            recordedVersion(others, "11");
+            dse6();
+            recordedVersion(pre40, "11");
+            recordedVersion(pre40, "10");
+            recordedVersion(others, "12");
+            recordedVersion(others, "1536");
+        }
+        finally
+        {
+            peersLogger.detachAppender(appender);
+            MessagingService.instance().versions.reset(pre40);
+            MessagingService.instance().versions.reset(others);
+        }
+        assertThat(appender.list).filteredOn(e -> e.getLevel() == Level.WARN)
+                                 .extracting(ILoggingEvent::getFormattedMessage)
+                                 .containsExactly("Peer " + pre40 + " gossips NET_VERSION 11: it is not a DSE 6 node, the only " +
+                                                  "kind of peer supported below messaging version 4.0 in " +
+                                                  "storage_compatibility_mode DSE_6_8");
     }
 
     @Test

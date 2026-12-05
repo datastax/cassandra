@@ -169,20 +169,27 @@ public class DsePeerGossipTest
         return List.of(ackRead.getEndpointStateMap().get(subject), ack2Read.epStateMap.get(subject));
     }
 
-    /**
-     * {@code state} written and read at the dialect by the endpoint-state serializer, with the mode on or off on each
-     * side: with it off, the ordinals are those on the wire.
-     */
+    /** As {@link #below40(EndpointState, int, boolean, boolean)} at the dialect. */
     private EndpointState atTheDialect(EndpointState state, boolean writtenInTheMode, boolean readInTheMode)
+    throws IOException
+    {
+        return below40(state, DIALECT, writtenInTheMode, readInTheMode);
+    }
+
+    /**
+     * {@code state} written and read at {@code version} by the endpoint-state serializer, with the mode on or off on
+     * each side: with it off, the ordinals are those on the wire.
+     */
+    private EndpointState below40(EndpointState state, int version, boolean writtenInTheMode, boolean readInTheMode)
     throws IOException
     {
         StorageCompatibilityMode mode = DatabaseDescriptor.getStorageCompatibilityMode();
         try
         {
             DatabaseDescriptor.setStorageCompatibilityMode(writtenInTheMode ? mode : modeBefore);
-            byte[] bytes = write(EndpointState.serializer, state, DIALECT);
+            byte[] bytes = write(EndpointState.serializer, state, version);
             DatabaseDescriptor.setStorageCompatibilityMode(readInTheMode ? mode : modeBefore);
-            return read(EndpointState.serializer, bytes, DIALECT);
+            return read(EndpointState.serializer, bytes, version);
         }
         finally
         {
@@ -193,6 +200,9 @@ public class DsePeerGossipTest
     @Test
     public void statesAreWrittenWithDseOrdinalsBelow40Only() throws Exception
     {
+        // 10 as 11: every version below 4.0
+        assertThat(byOrdinal(below40(ourState(), MessagingService.VERSION_30, true, false)))
+        .isEqualTo(byOrdinal(atTheDialect(ourState(), true, false)));
         Map<Integer, String> sent = byOrdinal(atTheDialect(ourState(), true, false));
         assertThat(sent).containsEntry(ApplicationState.STATUS.ordinal(), "NORMAL," + TOKENS.get(0))
                         .containsEntry(ApplicationState.RPC_ADDRESS.ordinal(), "10.0.0.5")
