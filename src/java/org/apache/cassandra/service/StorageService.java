@@ -1303,7 +1303,6 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
             HintsService.instance.startDispatch();
             BatchlogManager.instance.start();
             startSnapshotManager();
-            DseUpgradeGuards.startStatusLog();
         }
     }
 
@@ -4280,7 +4279,6 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
                                int jobs,
                                String... tableNames) throws IOException, ExecutionException, InterruptedException
     {
-        refuseSSTableRewriteWhileUpgrading("upgradesstables");
         return rewriteSSTables(keyspaceName, skipIfCurrentVersion, skipIfNewerThanTimestamp, false, jobs, tableNames);
     }
 
@@ -4288,30 +4286,9 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
                                   int jobs,
                                   String... tableNames) throws IOException, ExecutionException, InterruptedException
     {
-        refuseSSTableRewriteWhileUpgrading("recompress_sstables");
         return rewriteSSTables(keyspaceName, false, Long.MAX_VALUE, true, jobs, tableNames);
     }
 
-    /**
-     * Refuses upgradesstables while the DSE 6 upgrade is in progress: it is the maintenance step of a finished upgrade,
-     * and nothing in the mixed cluster needs it; recompress_sstables is the same rewrite. The other rewrites (scrub,
-     * garbagecollect, relocatesstables, cleanup) repair or reclaim and stay allowed: like compaction they write trie
-     * {@code bb} sstables, with their storage-attached index components at the SAI on-disk version of the DSE release
-     * the storage mode names ({@code aa} or {@code ca}). The refusal is a checked
-     * exception: nodetool upgradesstables retries and then swallows a RuntimeException (CASSANDRA-18635), and the
-     * operator must see it.
-     */
-    private static void refuseSSTableRewriteWhileUpgrading(String operation) throws IOException
-    {
-        try
-        {
-            DseUpgradeGuards.refuseWhileUpgrading(operation);
-        }
-        catch (UnsupportedOperationException e)
-        {
-            throw new IOException(e.getMessage(), e);
-        }
-    }
 
     public int rewriteSSTables(String keyspaceName,
                                final boolean skipIfCurrentVersion,
@@ -6825,7 +6802,6 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
     @Deprecated(since = "4.0")
     public void loadNewSSTables(String ksName, String cfName)
     {
-        DseUpgradeGuards.refuseWhileUpgrading("refresh");
         if (!isInitialized())
             throw new RuntimeException("Not yet initialized, can't load new sstables");
         verifyKeyspaceIsValid(ksName);

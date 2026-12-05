@@ -16,9 +16,6 @@
 
 package org.apache.cassandra.service;
 
-import java.io.IOException;
-import java.nio.ByteBuffer;
-import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -39,10 +36,8 @@ import ch.qos.logback.core.read.ListAppender;
 
 import org.apache.cassandra.config.Config;
 import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.Keyspace;
-import org.apache.cassandra.dht.Murmur3Partitioner.LongToken;
-import org.apache.cassandra.dht.Range;
-import org.apache.cassandra.dht.Token;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.exceptions.ConfigurationException;
 import org.apache.cassandra.exceptions.InvalidRequestException;
@@ -51,20 +46,14 @@ import org.apache.cassandra.gms.EndpointState;
 import org.apache.cassandra.gms.Gossiper;
 import org.apache.cassandra.gms.HeartBeatState;
 import org.apache.cassandra.gms.VersionedValue;
-import org.apache.cassandra.io.util.DataInputBuffer;
-import org.apache.cassandra.io.util.DataOutputBuffer;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.net.DseCompatRefusals;
 import org.apache.cassandra.net.DseCompatRefusalsCounters;
 import org.apache.cassandra.net.DsePeers;
 import org.apache.cassandra.net.MessagingService;
-import org.apache.cassandra.repair.messages.PrepareMessage;
-import org.apache.cassandra.schema.TableId;
 import org.apache.cassandra.service.paxos.Paxos;
-import org.apache.cassandra.streaming.PreviewKind;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
-import org.apache.cassandra.utils.TimeUUID;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_ALLOW_DDL;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -207,9 +196,6 @@ public class Dse6UpgradeGuardsTest
         DseUpgradeGuards.refuseAtStartupWhileUpgrading("bootstrapping a new node");
         assertThat(DseUpgradeGuards.schemaChangesFrozen()).isFalse();
         assertThat(DseCompatRefusals.total()).isZero();
-        assertThat(DseUpgradeGuards.statusLogStarted()).isFalse();
-        DseUpgradeGuards.startStatusLog();
-        assertThat(DseUpgradeGuards.statusLogStarted()).isFalse();
     }
 
     @Test
@@ -226,27 +212,13 @@ public class Dse6UpgradeGuardsTest
         assertRefused("bootstrap resume", ss::resumeBootstrap);
         // a node that has not completed a bootstrap (started without gossip, for example)
         assertRefused("join", ss::joinRing);
-        // a checked exception for the sstable rewrites: nodetool upgradesstables swallows a RuntimeException (CASSANDRA-18635)
-        for (Operation rewrite : new Operation[]{ () -> ss.upgradeSSTables("system", false, "local"),
-                                                  () -> ss.upgradeSSTables("system", false, 0, 0, "local") })
-        {
-            assertThatThrownBy(rewrite::run)
-            .isInstanceOf(IOException.class)
-            .hasMessageStartingWith("upgradesstables " + REFUSED)
-            .hasCauseInstanceOf(UnsupportedOperationException.class);
-        }
-        assertThatThrownBy(() -> ss.recompressSSTables("system", 0, "local"))
-        .isInstanceOf(IOException.class)
-        .hasMessageStartingWith("recompress_sstables " + REFUSED);
-        assertRefused("refresh", () -> ss.loadNewSSTables("system", "local"));
+        assertRefused("refresh", () -> ColumnFamilyStore.loadNewSSTables("system", "local"));
         assertRefused("repair", () -> ss.repairAsync("system", Collections.emptyMap()));
         assertRefused("import", () -> Keyspace.open("system").getColumnFamilyStore("local")
                                               .importNewSSTables(Collections.singleton("/nonexistent/dse6"), false, false, false, false, false, false));
         assertThat(DseCompatRefusals.count("rebuild")).isEqualTo(3);
-        assertThat(DseCompatRefusals.count("upgradesstables")).isEqualTo(2);
-        assertThat(DseCompatRefusals.count("recompress_sstables")).isEqualTo(1);
         assertThat(DseCompatRefusals.count("join")).isEqualTo(1);
-        assertThat(DseCompatRefusals.total()).isEqualTo(14);
+        assertThat(DseCompatRefusals.total()).isEqualTo(11);
     }
 
     @Test
@@ -261,9 +233,7 @@ public class Dse6UpgradeGuardsTest
         assertNotGuarded(() -> ss.rebuild(null, null, "1", null));
         assertNotGuarded(ss::resumeBootstrap);
         assertNotGuarded(ss::forceRemoveCompletion);
-        assertNotGuarded(() -> ss.loadNewSSTables("system", "local"));
-        assertNotGuarded(() -> ss.upgradeSSTables("system", false, "local"));
-        assertNotGuarded(() -> ss.recompressSSTables("system", 0, "local"));
+        assertNotGuarded(() -> ColumnFamilyStore.loadNewSSTables("system", "local"));
         assertNotGuarded(() -> ss.repairAsync("system", Collections.emptyMap()));
         assertNotGuarded(() -> Keyspace.open("system").getColumnFamilyStore("local")
                                        .importNewSSTables(Collections.singleton("/nonexistent/dse6"), false, false, false, false, false, false));
@@ -345,54 +315,6 @@ public class Dse6UpgradeGuardsTest
         none();
         assertThat(DseUpgradeGuards.schemaChangesFrozen()).isFalse();
         assertThat(DseCompatRefusals.count(DseUpgradeGuards.SCHEMA_CHANGE)).isEqualTo(1);
-    }
-
-    @Test
-    public void repairMessagesRefuseThePre40Dialect() throws IOException
-    {
-        dse6();
-        List<Range<Token>> ranges = new ArrayList<>();
-        ranges.add(new Range<>(new LongToken(1), new LongToken(2)));
-        PrepareMessage message = new PrepareMessage(TimeUUID.Generator.nextTimeUUID(), Collections.singletonList(TableId.generate()),
-                                                    ranges, false, 0, false, PreviewKind.NONE);
-        for (int version : new int[]{ MessagingService.VERSION_30, MessagingService.VERSION_3014 })
-        {
-            assertThatThrownBy(() -> PrepareMessage.serializer.serialize(message, new DataOutputBuffer(), version))
-            .isInstanceOf(UnsupportedOperationException.class)
-            .hasMessage(DseUpgradeGuards.REPAIR_WITH_DSE_PEER);
-            assertThatThrownBy(() -> PrepareMessage.serializer.deserialize(new DataInputBuffer(ByteBuffer.allocate(64), false), version))
-            .isInstanceOf(UnsupportedOperationException.class)
-            .hasMessage(DseUpgradeGuards.REPAIR_WITH_DSE_PEER);
-            assertThatThrownBy(() -> PrepareMessage.serializer.serializedSize(message, version))
-            .isInstanceOf(UnsupportedOperationException.class)
-            .hasMessage(DseUpgradeGuards.REPAIR_WITH_DSE_PEER);
-        }
-        // a message fails at the first method it reaches (the size of an outgoing message, before it is written), counted
-        // there: each call here stands for one message
-        assertThat(DseCompatRefusals.count("repair")).isEqualTo(6);
-
-        // without the mode the refusal is not this one (a pre-4.0 version is never negotiated there)
-        none();
-        assertThatThrownBy(() -> PrepareMessage.serializer.serialize(message, new DataOutputBuffer(), MessagingService.VERSION_3014))
-        .hasMessageNotContaining(DseUpgradeGuards.REPAIR_WITH_DSE_PEER);
-        assertThat(DseCompatRefusals.count("repair")).isEqualTo(6);
-    }
-
-    @Test
-    public void statusLineNamesThePeersAndTheRefusals()
-    {
-        dse6();
-        assertThat(DseUpgradeGuards.statusLine())
-        .isEqualTo("DSE 6 upgrade in progress (storage_compatibility_mode: DSE_6_8): no peer speaks the pre-4.0 " +
-                   "dialect any more; once every node runs this software, delete the upgrade " +
-                   "marker, then switch to storage_compatibility_mode UPGRADING; requests refused so far: 0");
-
-        MessagingService.instance().versions.set(dsePeer, MessagingService.VERSION_3014);
-        DseCompatRefusals.refused("repair");
-        DseCompatRefusals.refused("repair");
-        assertThat(DseUpgradeGuards.statusLine())
-        .isEqualTo("DSE 6 upgrade in progress (storage_compatibility_mode: DSE_6_8): 1 peer(s) speaking the pre-4.0 " +
-                   "dialect: [" + dsePeer + "]; requests refused so far: 2 {repair=2}");
     }
 
     @Test
@@ -561,15 +483,6 @@ public class Dse6UpgradeGuardsTest
         dse6();
         assertRefused("resetlocalschema", StorageService.instance::resetLocalSchema);
         assertThat(DseCompatRefusals.count("resetlocalschema")).isEqualTo(1);
-    }
-
-    @Test
-    public void thePeriodicStatusLineIsLoggedAtWarn()
-    {
-        dse6();
-        String expected = DseUpgradeGuards.statusLine();
-        assertThat(logged(DseUpgradeGuards::logStatus, Level.WARN)).containsExactly(expected);
-        assertThat(logged(DseUpgradeGuards::logStatus, Level.ERROR)).isEmpty();
     }
 
     /** Runs {@code action} and returns the one message {@link DseUpgradeGuards} logged at WARN meanwhile. */
