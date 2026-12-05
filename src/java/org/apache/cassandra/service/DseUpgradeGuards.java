@@ -34,12 +34,14 @@ import org.apache.cassandra.net.DseCompatRefusals;
 import org.apache.cassandra.net.DsePeers;
 import org.apache.cassandra.net.MessagingService;
 
+import static org.apache.cassandra.net.DseCompatRefusals.Reason.UPGRADE_IN_PROGRESS;
+
 /**
  * The operational guards of the in-place upgrade from DSE. While it is in progress ({@link #upgradeInProgress}),
  * bootstrap, replace, bootstrap resume, join, decommission, removenode, move, rebuild, repair, refresh, import, an
  * incoming bulk load, resetlocalschema and a change of {@code paxos_variant} are refused and counted for
  * {@code nodetool compatstatus}; {@code assassinate} and {@code removenode force}, which stream nothing, are allowed
- * with a WARN. In the DSE 6 mode schema changes are refused too, unless
+ * with a WARN. In the DSE 6 mode schema, role and permission changes are refused too, unless
  * {@code -Dcassandra.storage_compatibility_mode.allow_ddl=true}. A new node also refuses to join when its shadow round
  * shows DSE nodes ({@link #refuseJoinWithDsePeersInGossip}).
  */
@@ -49,6 +51,8 @@ public final class DseUpgradeGuards
 
     /** The reason under which refused schema changes are counted. */
     public static final String SCHEMA_CHANGE = "schema change";
+    /** What refused role and permission statements are counted under. */
+    public static final String ROLE_CHANGE = "role or permission change";
 
     /**
      * The operation name of a refused incoming bulk load (sstableloader), also the reason it is counted under: once
@@ -207,6 +211,16 @@ public final class DseUpgradeGuards
     public static boolean schemaChangesFrozen()
     {
         return DseCompat.enabled() && !CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_ALLOW_DDL.getBoolean();
+    }
+
+    /**
+     * Refuses a statement that changes roles or permissions (GRANT, REVOKE, CREATE/ALTER/DROP ROLE or USER, ADD/DROP
+     * IDENTITY) while the schema is frozen: DSE nodes read the same {@code system_auth} rows.
+     */
+    public static void refuseRoleChange() throws InvalidRequestException
+    {
+        if (schemaChangesFrozen())
+            throw new InvalidRequestException(DseCompatRefusals.refuse(ROLE_CHANGE, UPGRADE_IN_PROGRESS));
     }
 
     /**
