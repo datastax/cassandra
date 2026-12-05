@@ -105,7 +105,7 @@ public final class DseCompatibilityConfig
     }
 
     /** Exactly v1: DSE 6 has no Paxos v2, and the v1 variant without linearizable reads breaks LWTs against DSE. */
-    private static boolean isDse6PaxosVariant(Config.PaxosVariant variant)
+    public static boolean isDse6PaxosVariant(Config.PaxosVariant variant)
     {
         return variant == Config.PaxosVariant.v1;
     }

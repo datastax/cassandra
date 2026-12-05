@@ -33,6 +33,7 @@ import org.apache.cassandra.concurrent.ScheduledExecutorPlus;
 import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.CQLTester;
+import org.apache.cassandra.cql3.ColumnIdentifier;
 import org.apache.cassandra.cql3.PageSize;
 import org.apache.cassandra.cql3.UntypedResultSet;
 import org.apache.cassandra.db.ConsistencyLevel;
@@ -122,7 +123,7 @@ public class CassandraAuthorizerDse6Test extends CQLTester
     public void permissionsOnlyInDse6ModeWhenDseHasNoIndex() throws Throwable
     {
         useSuperUser();
-        // created before the mode is set
+        // created before the mode is set: the mode freezes the schema
         String table = createTable("CREATE TABLE %s (k int PRIMARY KEY, v int)");
         String resource = "data/" + KEYSPACE + '/' + table;
         String role = "dse6_unindexed";
@@ -190,9 +191,17 @@ public class CassandraAuthorizerDse6Test extends CQLTester
 
             // nothing is filled in the mode, where system_auth keeps DSE's definition; the first start without it adds
             // the table, and until it is filled a dropped resource finds the role in the permissions
+            StorageService.instance.setUpDistributedSystemKeyspaces();
+            assertThat(Schema.instance.getTableMetadata(SchemaConstants.AUTH_KEYSPACE_NAME,
+                                                        AuthKeyspace.RESOURCE_ROLE_INDEX)).isNull();
             assertThat(CassandraAuthorizer.fillsResourceIndex()).isFalse();
             DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
             StorageService.instance.setUpDistributedSystemKeyspaces();
+            // the trigger of the fill, DSE's grantables column, is kept by the update of system_auth
+            assertThat(Schema.instance.getTableMetadata(SchemaConstants.AUTH_KEYSPACE_NAME,
+                                                        AuthKeyspace.RESOURCE_ROLE_INDEX)).isNotNull();
+            assertThat(Schema.instance.getTableMetadata(SchemaConstants.AUTH_KEYSPACE_NAME, AuthKeyspace.ROLE_PERMISSIONS)
+                                      .getColumn(ColumnIdentifier.getInterned("grantables", true))).isNotNull();
             assertThat(CassandraAuthorizer.resourceIndexFillPending()).isTrue();
             assertThat(DatabaseDescriptor.getAuthorizer().revokeAllOn(DataResource.table(KEYSPACE, dropped))).containsExactly(RoleResource.role(role));
 
@@ -365,8 +374,7 @@ public class CassandraAuthorizerDse6Test extends CQLTester
             assertThat(permissions(role, "data/" + KEYSPACE)).isEmpty();
             assertThat(permissions(role, "data")).isEmpty();
 
-            // the permissions granted to the creator of a keyspace and of a table (with the property reserved for schema
-            // changes in the mode set, as the tests of the mode do)
+            // the permissions granted to the creator of a keyspace and of a table, when DDL is allowed in the mode
             try (WithProperties allowDdl = new WithProperties().set(CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true))
             {
                 String createdKeyspace = "data/created_ks_in_dse6";

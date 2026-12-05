@@ -1093,7 +1093,7 @@ public enum CassandraRelevantProperties
     SSTABLE_UUID_IMPL("cassandra.sstable.id.uuid_impl", "uuid"),
     START_GOSSIP("cassandra.start_gossip", "true"),
     START_NATIVE_TRANSPORT("cassandra.start_native_transport"),
-    /** Reserved for schema changes in the DSE 6 mode: not read by production code; the tests of the mode set it. */
+    /** Lifts the schema freeze of the DSE 6 mode: schema changes run while the mode is on; default false. */
     STORAGE_COMPATIBILITY_MODE_ALLOW_DDL("cassandra.storage_compatibility_mode.allow_ddl", "false"),
     /** The {@code dse_version} a node in the DSE 6 mode gossips to DSE nodes: 6.8.1 (default) or none. */
     STORAGE_COMPATIBILITY_MODE_DSE_VERSION("cassandra.storage_compatibility_mode.dse_version", "6.8.1"),

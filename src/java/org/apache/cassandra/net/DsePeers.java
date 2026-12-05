@@ -64,7 +64,7 @@ public final class DsePeers
     }
 
     /** The {@code NET_VERSION} a node gossips, or -1 when the state is null or has none or one that is not a number. */
-    static int gossipedNetVersion(EndpointState state)
+    public static int gossipedNetVersion(EndpointState state)
     {
         VersionedValue netVersion = state == null ? null : state.getApplicationState(ApplicationState.NET_VERSION);
         return netVersion == null ? -1 : parseNetVersion(netVersion.value);
