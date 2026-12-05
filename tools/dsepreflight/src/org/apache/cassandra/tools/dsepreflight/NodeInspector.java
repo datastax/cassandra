@@ -149,30 +149,10 @@ final class NodeInspector
 
     @Nullable
     private DseNodeRecord local;
-    /**
-     * whether internode TLS on this node's DSE release needs DSE's legacy TLS port; set only by {@link #checkInternodeTls}
-     * with internode encryption on, null when the release is unknown or the check did not run
-     */
-    @Nullable
-    private Boolean legacyPortRequired;
-    /**
-     * whether DSE's cassandra.yaml sets {@code enable_legacy_ssl_storage_port} to a value DSE reads as true; set only by
-     * {@link #checkInternodeTls} with internode encryption on, false otherwise
-     */
-    private boolean legacyPortOn;
-    /** DSE's {@code enable_legacy_ssl_storage_port} as the loader gives it, with {@link #legacyPortOn} */
-    @Nullable
-    private Object legacyPortValue;
     private List<DseNodeRecord> peers = List.of();
     @Nullable
     private CassandraVersion localRelease;
     private final Map<String, Long> liveBytesByDataDirectory = new LinkedHashMap<>();
-    private final Map<String, Integer> pendingHintsByTarget = new TreeMap<>();
-    private boolean nodesyncDisabledInYaml;
-    /** the blocking kinds of sstable problem found in the data directories */
-    private final Set<String> formatProblems = new TreeSet<>();
-    /** whether every data directory was listed completely */
-    private boolean dataDirectoriesScanned;
     /** the table directories whose transaction logs could not be read */
     private final List<String> unreadableTransactionLogs = new ArrayList<>();
 
@@ -225,7 +205,6 @@ final class NodeInspector
         guarded("the hints directory", this::inspectHints);
         guarded("the commit log directory", this::inspectCommitLog);
         guarded("the metadata directory", this::inspectMetadataDirectory);
-        guarded("the upgrade path", this::buildUpgradePath);
 
         findings.sort(Comparator.comparing(f -> f.severity));
         report.result = report.resultOfFindings();
@@ -363,6 +342,7 @@ final class NodeInspector
     {
         localRelease = parse(local.releaseVersion);
         StorageCompatibilityMode storageMode = dse6StorageMode(localRelease);
+        report.storageCompatibilityMode = storageMode == null ? null : storageMode.name();
         if (!DseCompat.isDse6ReleaseVersion(localRelease))
             findings.add(blocking("DSE_RELEASE",
                                   "nodes/local records the release " + local.releaseVersion + ", not a DSE 6 release (4.0.0.<build>): this node does not run DSE 6",
@@ -471,8 +451,12 @@ final class NodeInspector
         Map<String, Object> yaml = layout.cassandraConf;
         Map<String, Object> dse = layout.dseConf;
 
+        report.node.storagePort = getString(yaml, "storage_port");
+        report.node.sslStoragePort = getString(yaml, "ssl_storage_port");
+        String encryption = getString(yaml, "server_encryption_options", "internode_encryption");
+        report.node.internodeEncryption = encryption == null ? null : encryption.trim();
         Object nodesync = get(yaml, "nodesync", "enabled");
-        nodesyncDisabledInYaml = nodesync != null && NodeLayout.isFalse(nodesync);
+        boolean nodesyncDisabledInYaml = nodesync != null && NodeLayout.isFalse(nodesync);
         if (!yaml.isEmpty() && !nodesyncDisabledInYaml)
             findings.add(warning("NODESYNC",
                                  "DSE's cassandra.yaml does not set enabled: false under nodesync: (" + (nodesync == null ? "absent, NodeSync starts at every DSE start" : "enabled: " + nodesync) +
@@ -803,12 +787,11 @@ final class NodeInspector
         String validated = "internode TLS between DSE and HCD 2.0 is validated on DSE 6.9.26 with all, rack and dc, in one data center " +
                            "and between two, and on DSE 6.8.65 with all in one data center only";
         boolean keyPresent = block.containsKey("enable_legacy_ssl_storage_port");
-        legacyPortOn = isDseTrue(legacy);
-        legacyPortValue = legacy;
+        boolean legacyPortOn = isDseTrue(legacy);
         String line = keyPresent ? "change its line under server_encryption_options in DSE's cassandra.yaml to true (do not add a second one)"
                                  : "add it under server_encryption_options in DSE's cassandra.yaml";
         int[] minorAndPatch = DseCompat.dse6MinorAndPatch(localRelease);
-        legacyPortRequired = requiresLegacySslStoragePort(minorAndPatch);
+        Boolean legacyPortRequired = requiresLegacySslStoragePort(minorAndPatch);
         if (legacyPortRequired == null)
         {
             String release = local == null ? "no nodes/local was read"
@@ -1031,14 +1014,12 @@ final class NodeInspector
     private void inspectDataDirectories()
     {
         Map<String, Map<String, List<String>>> formatProblemsFound = new TreeMap<>();
-        boolean complete = true;
         for (File dataDirectory : layout.dataDirectories)
         {
             if (!dataDirectory.isDirectory())
             {
                 findings.add(blocking("UNREADABLE_INPUT", "the data directory " + dataDirectory + " does not exist or is not a directory",
                                       "point the tool at the data directories of this DSE node (--data-dir)"));
-                complete = false;
                 continue;
             }
             File solrData = new File(dataDirectory, DseNonCoreTraces.SOLR_DATA);
@@ -1065,11 +1046,8 @@ final class NodeInspector
                         {
                             // a table DSE drops during the scan takes its directory away: nothing left to check
                             if (table.exists())
-                            {
                                 findings.add(blocking("UNREADABLE_INPUT", "cannot list the table directory " + table + " (" + rootCause(e) + ')',
                                                       "run the tool as the user DSE runs as (or as root)"));
-                                complete = false;
-                            }
                         }
                     }
                 }
@@ -1078,7 +1056,6 @@ final class NodeInspector
             {
                 findings.add(blocking("UNREADABLE_INPUT", "cannot list the data directory " + dataDirectory + " (" + e.getMessage() + ')',
                                       "run the tool as the user DSE runs as (or as root)"));
-                complete = false;
             }
             liveBytesByDataDirectory.put(dataDirectory.toString(), bytes);
         }
@@ -1091,20 +1068,12 @@ final class NodeInspector
             problem.getValue().forEach((table, files) -> items.add(table + ": " + files.size() + " (" + (named ? withoutTocNames(files)
                                                                                                              : files.get(0) + (files.size() > 1 ? ", ..." : "")) + ')'));
             if (problem.getKey().equals(OLDER_TRIE))
-            {
                 findings.add(info("OLDER_TRIE", problem.getKey() + ": " + list(items)));
-            }
             else if (problem.getKey().equals(WITHOUT_TOC))
-            {
                 findings.add(warning("SSTABLE_WITHOUT_TOC", problem.getKey() + ": " + list(items), withoutTocRemedy(problem.getValue())));
-            }
             else
-            {
-                formatProblems.add(problem.getKey());
                 findings.add(blocking("SSTABLE_FORMAT", problem.getKey() + ": " + list(items), formatRemedy(problem.getKey())));
-            }
         }
-        dataDirectoriesScanned = complete;
         if (!unreadableTransactionLogs.isEmpty())
             findings.add(warning("TXN_LOG_UNREADABLE",
                                  "transaction logs that cannot be read: " + list(unreadableTransactionLogs) + "; every sstable of these table directories " +
@@ -1359,6 +1328,7 @@ final class NodeInspector
                                                     (isUpgraded(peer) ? ", upgraded to HCD 2.0" : ", DSE"));
         if (local != null && local.hostId != null)
             targets.put(local.hostId.toString(), "this node");
+        Map<String, Integer> pendingHintsByTarget = new TreeMap<>();
         Map<String, Integer> notInRing = new TreeMap<>();
         List<String> notDse = new ArrayList<>();
         List<String> compressed = new ArrayList<>();
@@ -1598,206 +1568,6 @@ final class NodeInspector
         {
             throw new UncheckedIOException("cannot tell whether " + marker + " exists: " + e, e);
         }
-    }
-
-    // ---- upgrade path ----
-
-    private void buildUpgradePath()
-    {
-        NodeReport.UpgradePath path = report.upgradePath;
-        if (local != null)
-            path.dseRelease = "DSE " + local.dseVersion + " (release " + local.releaseVersion +
-                              (report.node.installedDseVersion == null ? "" : ", installation " + report.node.installedDseVersion) + ')';
-        StorageCompatibilityMode storageMode = dse6StorageMode(localRelease);
-        path.storageCompatibilityMode = storageMode == null ? null : storageMode.name();
-
-        Map<String, Object> yaml = layout.cassandraConf;
-        Map<String, String> settings = path.settings;
-        if (storageMode != null)
-            settings.put("storage_compatibility_mode", storageMode.name());
-        settings.put("paxos_variant", "v1");
-        settings.put("sstable.selected_format", BtiFormat.NAME);
-        settings.put("uuid_sstable_identifiers_enabled", "false");
-        carry(settings, yaml, "cluster_name");
-        Object numTokens = yaml.get("num_tokens");
-        Integer tokenCount = local == null ? null : local.tokenCount;
-        if (numTokens != null)
-            settings.put("num_tokens", numTokens.toString());
-        else if (tokenCount != null)
-            settings.put("num_tokens", tokenCount + " (DSE's cassandra.yaml sets none: the number of tokens of this node in nodes/local)");
-        carry(settings, yaml, "initial_token");
-        carry(settings, yaml, "allocate_tokens_for_local_replication_factor");
-        carry(settings, yaml, "partitioner");
-        String snitch = getString(yaml, "endpoint_snitch");
-        String target = targetSnitch();
-        settings.put("endpoint_snitch", target.equals(snitch) ? target : target + " (was " + (snitch == null ? "not set, DseSimpleSnitch" : snitch) + ')');
-        if (isEc2Snitch(dseSnitch()))
-        {
-            List<String> notes = new ArrayList<>();
-            String quoteNote = ec2DcSuffixQuoteNote();
-            if (!quoteNote.isEmpty())
-                notes.add(quoteNote);
-            if (local != null)
-                notes.add("DSE's names here: dc=" + local.dataCenter + ", rack=" + local.rack);
-            settings.put("cassandra-rackdc.properties", "ec2_naming_scheme=legacy" + ec2DcSuffixSetting() +
-                                                        (notes.isEmpty() ? "" : " (" + String.join("; ", notes) + ')'));
-        }
-        else if (local != null)
-            settings.put("cassandra-rackdc.properties", "dc=" + local.dataCenter + ", rack=" + local.rack);
-        Object seeds = get(yaml, "seed_provider");
-        if (seeds instanceof List && !((List<?>) seeds).isEmpty())
-            settings.put("seed_provider", seedsOf((List<?>) seeds));
-        carry(settings, yaml, "listen_address");
-        carry(settings, yaml, "listen_interface");
-        carry(settings, yaml, "broadcast_address");
-        if (get(yaml, "native_transport_address") != null)
-            settings.put("rpc_address", getString(yaml, "native_transport_address") + " (native_transport_address of DSE)");
-        carry(settings, yaml, "rpc_address");
-        if (get(yaml, "native_transport_broadcast_address") != null)
-            settings.put("broadcast_rpc_address", getString(yaml, "native_transport_broadcast_address") + " (native_transport_broadcast_address of DSE)");
-        carry(settings, yaml, "storage_port");
-        carry(settings, yaml, "ssl_storage_port");
-        carry(settings, yaml, "native_transport_port");
-        settings.put("data_file_directories", layout.dataDirectories.toString());
-        settings.put("commitlog_directory", layout.commitLogDirectory.toString());
-        settings.put("hints_directory", layout.hintsDirectory.toString());
-        settings.put("metadata_directory", layout.metadataDirectory.toString());
-        carry(settings, yaml, "saved_caches_directory");
-        carry(settings, yaml, "cdc_raw_directory");
-        carry(settings, yaml, "internode_compression");
-        if (get(yaml, "server_encryption_options", "internode_encryption") != null)
-            settings.put("server_encryption_options.internode_encryption", getString(yaml, "server_encryption_options", "internode_encryption"));
-        if (!yaml.isEmpty() && !internodeEncryption(yaml).equalsIgnoreCase("none"))
-        {
-            settings.putIfAbsent("ssl_storage_port", DEFAULT_SSL_STORAGE_PORT + " (DSE's cassandra.yaml sets none: the default of both products)");
-            settings.put("server_encryption_options.legacy_ssl_storage_port_enabled", "false (in the DSE 6 mode HCD " +
-                         "2.0 listens on ssl_storage_port for DSE without it)");
-        }
-        if (get(yaml, "client_encryption_options", "enabled") != null)
-            settings.put("client_encryption_options.enabled", getString(yaml, "client_encryption_options", "enabled"));
-        String authenticator = getString(yaml, "authenticator");
-        if (authenticator != null)
-            settings.put("authenticator", mapped(authenticator, "DseAuthenticator", isTrue(get(layout.dseConf, "authentication_options", "enabled")) ? "PasswordAuthenticator" : "AllowAllAuthenticator"));
-        String authorizer = getString(yaml, "authorizer");
-        if (authorizer != null)
-            settings.put("authorizer", mapped(authorizer, "DseAuthorizer", isTrue(get(layout.dseConf, "authorization_options", "enabled")) ? "CassandraAuthorizer" : "AllowAllAuthorizer"));
-        String roleManager = getString(yaml, "role_manager");
-        if (roleManager != null)
-            settings.put("role_manager", mapped(roleManager, "DseRoleManager", "CassandraRoleManager"));
-
-        List<String> steps = path.upgradeSteps;
-        steps.add("Preflight: run this tool on every DSE node");
-        if (isEc2Snitch(dseSnitch()))
-        {
-            String quoteNote = ec2DcSuffixQuoteNote();
-            steps.add("EC2 names: set ec2_naming_scheme=legacy" + ec2DcSuffixSetting() + " in the cassandra-rackdc.properties of HCD 2.0 " +
-                      "on every node (" + (quoteNote.isEmpty() ? "" : quoteNote + "; ") + "see EC2_NAMING)");
-        }
-        boolean internodeTls = !yaml.isEmpty() && !internodeEncryption(yaml).equalsIgnoreCase("none");
-        if (internodeTls && Boolean.TRUE.equals(legacyPortRequired))
-            steps.add("Internode TLS on DSE 6.9: " +
-                      (legacyPortOn
-                       ? "enable_legacy_ssl_storage_port: " + shownTrueValue(legacyPortValue) + " is set in this node's cassandra.yaml; " +
-                         "check that DSE was restarted since " +
-                         "(ss -tln lists ssl_storage_port); the report of every DSE node checks its own file, and every one of them " +
-                         "must pass"
-                       : "set enable_legacy_ssl_storage_port: true on every DSE node, then " + legacyPortRestart() + " (see INTERNODE_TLS)"));
-        boolean dseYamlRead = !layout.unreadable.containsKey(NodeLayout.DSE_YAML);
-        if (has("ROW_LEVEL_ACCESS", "SCHEME_PERMISSIONS"))
-            steps.add("Security: resolve the blocking access control findings above");
-        else
-            steps.add("Security: " + (dseYamlRead ? "no DSE access control setting this software ignores was found in dse.yaml"
-                                                  : "not checked (dse.yaml cannot be read)"));
-        List<String> notRead = new ArrayList<>();
-        if (local == null)
-            notRead.add("nodes/local");
-        if (!dseYamlRead)
-            notRead.add("dse.yaml");
-        if (!dataDirectoriesScanned)
-            notRead.add("every data directory");
-        if (has("NON_CORE_WORKLOAD", "SOLR_DATA", "ADVANCED_REPLICATION", "DSEFS"))
-            steps.add("DSE core only: remove the traces of DSE Search, Graph, Analytics, DSEFS and Advanced Replication listed above");
-        else if (notRead.isEmpty())
-            steps.add("DSE core only: no trace of DSE Search, Graph, Analytics, DSEFS or Advanced Replication was found in the workloads, " +
-                      "dse.yaml and the data directories");
-        else
-            steps.add("DSE core only: not checked completely (not read: " + String.join(", ", notRead) + ')');
-        steps.add("NodeSync: " + (nodesyncDisabledInYaml ? "enabled: false is set under nodesync: in DSE's cassandra.yaml; check nodetool nodesyncservice status"
-                                                         : "add enabled: false under nodesync: in DSE's cassandra.yaml and run nodetool nodesyncservice disable"));
-        steps.add("During the mixed phase: no topology or schema change, no repair and no upgradesstables");
-        String p5;
-        if (!dataDirectoriesScanned)
-            p5 = "not checked (the data directories could not be inspected completely)";
-        else if (formatProblems.isEmpty())
-            p5 = "every sstable is in DSE 6's trie format";
-        else if (formatProblems.equals(Set.of(BIG_FORMAT)))
-            p5 = "run nodetool upgradesstables on DSE first";
-        else if (formatProblems.contains(BIG_FORMAT))
-            p5 = "run nodetool upgradesstables on DSE first, and move the files DSE 6 did not write out of the data directories (see SSTABLE_FORMAT)";
-        else
-            p5 = "move the files DSE 6 did not write out of the data directories once their data is safe (see SSTABLE_FORMAT)";
-        steps.add("Sstable formats: " + p5);
-        steps.add("Drivers: every driver pins native protocol V4; DSE continuous paging leaves no trace on disk, so check the drivers' settings " +
-                  "(continuous paging is not available once a coordinator runs HCD 2.0)");
-        steps.add("Hints: " + (has("HINTS_COMPRESSION") ? "compressed or encrypted DSE hints files, or hints_compression set: see HINTS_COMPRESSION; " : "") +
-                  (pendingHintsByTarget.isEmpty() ? "no DSE hints file pending" : pendingHintsByTarget.size() + " target(s) with DSE hints files pending; see the warning above"));
-        steps.add("Snapshot: nodetool flush, then nodetool snapshot -t pre-hcd-<UTC timestamp>; copy cassandra.yaml, dse.yaml and cassandra-rackdc.properties aside");
-        steps.add("Install: install HCD 2.0 with the settings to carry listed here");
-        if (internodeTls)
-            steps.add("Internode TLS: carry the keys of server_encryption_options HCD 2.0 accepts and " +
-                      "ssl_storage_port, leave legacy_ssl_storage_port_enabled false (see INTERNODE_TLS)");
-    }
-
-    /** The {@code dc_suffix} entry of the settings to carry for an EC2 snitch. */
-    private String ec2DcSuffixSetting()
-    {
-        if (layout.unreadable.containsKey(NodeLayout.RACKDC))
-            return ", dc_suffix as in DSE's cassandra-rackdc.properties (not read)";
-        String suffix = layout.rackdcProperties.getProperty("dc_suffix");
-        if (suffix == null)
-            return "";
-        return ", dc_suffix=" + shownDcSuffix(suffix);
-    }
-
-    /** What the settings and the upgrade step add when DSE's {@code dc_suffix} is shown quoted; empty otherwise. */
-    private String ec2DcSuffixQuoteNote()
-    {
-        String suffix = layout.unreadable.containsKey(NodeLayout.RACKDC) ? null : layout.rackdcProperties.getProperty("dc_suffix");
-        return suffix != null && needsQuotes(suffix) ? "quoted: copy DSE's dc_suffix line as it is" : "";
-    }
-
-    private boolean has(String... codes)
-    {
-        Set<String> wanted = Set.of(codes);
-        return findings.stream().anyMatch(f -> f.severity == Finding.Severity.BLOCKING && wanted.contains(f.code));
-    }
-
-    private static String mapped(String className, String dseSimpleName, String replacement)
-    {
-        return className.endsWith('.' + dseSimpleName) ? replacement + " (was " + className + ')' : className;
-    }
-
-    private static void carry(Map<String, String> settings, Map<String, Object> yaml, String key)
-    {
-        Object value = yaml.get(key);
-        if (value != null)
-            settings.put(key, value.toString());
-    }
-
-    private static String seedsOf(List<?> seedProviders)
-    {
-        Object first = seedProviders.get(0);
-        if (first instanceof Map)
-        {
-            Object parameters = ((Map<?, ?>) first).get("parameters");
-            if (parameters instanceof List && !((List<?>) parameters).isEmpty() && ((List<?>) parameters).get(0) instanceof Map)
-            {
-                Object seeds = ((Map<?, ?>) ((List<?>) parameters).get(0)).get("seeds");
-                if (seeds != null)
-                    return ((Map<?, ?>) first).get("class_name") + " seeds: " + seeds;
-            }
-        }
-        return seedProviders.toString();
     }
 
     // ---- helpers ----

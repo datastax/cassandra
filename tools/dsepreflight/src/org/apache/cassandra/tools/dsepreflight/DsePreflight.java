@@ -179,21 +179,19 @@ public final class DsePreflight
         out.println("DSE 6 preflight inspection for the upgrade to HCD 2.0 (" + NodeReport.TOOL + ' ' + report.softwareVersion + ')');
         out.println("Node: " + (node.broadcastAddress != null ? node.broadcastAddress : report.hostname) + " (host " + report.hostname + ", host id " + node.hostId +
                     ", data center " + node.dataCenter + ", rack " + node.rack + ", cluster " + node.clusterName + ')');
-        out.println("DSE release: " + (report.upgradePath.dseRelease == null ? "unknown" : report.upgradePath.dseRelease));
+        String installation = node.installedDseVersion == null ? "" : ", installation " + node.installedDseVersion;
+        String dse = node.dseVersion == null ? "" : "DSE " + node.dseVersion + ' ';
+        out.println("DSE release: " + (node.releaseVersion == null ? "unknown"
+                                                                   : dse + "(release " + node.releaseVersion + installation + ')'));
         out.println("Peers in nodes/peers: " + report.peers.size() + (report.peers.stream().anyMatch(p -> p.upgraded) ? " (some already upgraded)" : ""));
         out.println();
         out.println("Result: " + report.result + " (" + report.count(Finding.Severity.BLOCKING) + " blocking, " + report.count(Finding.Severity.WARNING) +
                     " warnings, " + report.count(Finding.Severity.INFO) + " notes)");
         printFindings(report.findings, out);
         out.println();
-        out.println("Upgrade path:");
-        out.println("  storage_compatibility_mode to set: " + (report.upgradePath.storageCompatibilityMode == null
-                                                                ? "none (release not supported)"
-                                                                : report.upgradePath.storageCompatibilityMode));
-        out.println("  Settings to carry into HCD 2.0:");
-        report.upgradePath.settings.forEach((key, value) -> out.println("    " + key + ": " + value));
-        out.println("  Upgrade steps for this node:");
-        report.upgradePath.upgradeSteps.forEach(step -> out.println("    - " + step));
+        out.println("storage_compatibility_mode to set: " + (report.storageCompatibilityMode == null
+                                                              ? "none (release not supported)"
+                                                              : report.storageCompatibilityMode));
     }
 
     private static void printFindings(List<Finding> findings, PrintStream out)

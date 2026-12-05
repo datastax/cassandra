@@ -28,14 +28,14 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 
 /**
  * The report of the preflight inspection of one DSE node, written as JSON with {@code --json}. Plain fields; unknown
- * properties are ignored on reading, and {@link #FORMAT_VERSION} changes only when a field changes meaning.
+ * properties are ignored on reading, and {@link #FORMAT_VERSION} changes when a field is removed or changes meaning.
  */
 @JsonIgnoreProperties(ignoreUnknown = true)
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public final class NodeReport
 {
     public static final String TOOL = "dsepreflight";
-    public static final int FORMAT_VERSION = 1;
+    public static final int FORMAT_VERSION = 2;
     public static final String READY = "READY";
     public static final String BLOCKED = "BLOCKED";
     /** The {@link #kind} of a node report. */
@@ -65,13 +65,14 @@ public final class NodeReport
     public List<Peer> peers = new ArrayList<>();
     @JsonProperty("findings")
     public List<Finding> findings = new ArrayList<>();
-    @JsonProperty("upgrade_path")
-    public UpgradePath upgradePath = new UpgradePath();
+    /** {@code DSE_6_8} or {@code DSE_6_9}; null for another release */
+    @JsonProperty("storage_compatibility_mode")
+    public String storageCompatibilityMode;
     /** the files and directories read, by role, and what the inspection measured in them (sizes, free space, segment counts) */
     @JsonProperty("inputs")
     public Map<String, Object> inputs = new LinkedHashMap<>();
 
-    /** This node, from DSE's {@code nodes/local} and the {@code ds_version.txt} of its installation. */
+    /** This node, from DSE's {@code nodes/local}, {@code ds_version.txt} and {@code cassandra.yaml}. */
     @JsonIgnoreProperties(ignoreUnknown = true)
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public static final class Node
@@ -99,6 +100,15 @@ public final class NodeReport
         public String installedDseVersion;
         @JsonProperty("schema_version")
         public String schemaVersion;
+        /** {@code storage_port} of DSE's {@code cassandra.yaml}; null when it sets none */
+        @JsonProperty("storage_port")
+        public String storagePort;
+        /** {@code ssl_storage_port} of DSE's {@code cassandra.yaml}; null when it sets none */
+        @JsonProperty("ssl_storage_port")
+        public String sslStoragePort;
+        /** {@code server_encryption_options.internode_encryption} of DSE's {@code cassandra.yaml}; null when it sets none */
+        @JsonProperty("internode_encryption")
+        public String internodeEncryption;
     }
 
     /** A peer as DSE recorded it in {@code nodes/peers}. */
@@ -123,27 +133,6 @@ public final class NodeReport
         /** whether the recorded release has the major version of this build: the peer already runs this software */
         @JsonProperty("upgraded")
         public boolean upgraded;
-    }
-
-    /** How this node is upgraded. */
-    @JsonIgnoreProperties(ignoreUnknown = true)
-    @JsonInclude(JsonInclude.Include.NON_NULL)
-    public static final class UpgradePath
-    {
-        /** the DSE release, such as {@code DSE 6.8.65 (release 4.0.0.6865, installation 6.8.65-4a7b9eb)} */
-        @JsonProperty("dse_release")
-        public String dseRelease;
-        /**
-         * the storage compatibility mode to set, {@code DSE_6_8} or {@code DSE_6_9}; null for another release
-         */
-        @JsonProperty("storage_compatibility_mode")
-        public String storageCompatibilityMode;
-        /** the settings to carry into the configuration of HCD 2.0, by key */
-        @JsonProperty("settings")
-        public Map<String, String> settings = new LinkedHashMap<>();
-        /** the upgrade steps that apply to this node, with what this node needs */
-        @JsonProperty("upgrade_steps")
-        public List<String> upgradeSteps = new ArrayList<>();
     }
 
     @JsonIgnore

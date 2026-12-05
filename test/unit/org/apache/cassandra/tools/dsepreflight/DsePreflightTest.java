@@ -37,6 +37,7 @@ import java.util.stream.Stream;
 import java.util.zip.CRC32;
 import javax.annotation.Nullable;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import org.junit.Assume;
 import org.junit.BeforeClass;
 import org.junit.Rule;
@@ -281,8 +282,14 @@ public class DsePreflightTest
     {
         DseNodeFixture node = node();
         Map<String, String> before = node.fingerprint();
-        Run run = assertReady(run(node));
+        Path json = temporaryFolder.getRoot().toPath().resolve("fixture-report.json");
+        Run run = assertReady(run(json, node.args()));
         assertThat(node.fingerprint()).as("the tool wrote to the node's files").isEqualTo(before);
+        JsonNode tree = JsonUtils.JSON_OBJECT_MAPPER.readTree(Files.readAllBytes(json));
+        assertThat(tree.has("upgrade_path") || tree.has("live")).isFalse();
+        assertThat(tree.get("storage_compatibility_mode").asText()).isEqualTo("DSE_6_8");
+        assertThat(tree.get("node").has("storage_port") && tree.get("node").has("ssl_storage_port") &&
+                   tree.get("node").has("internode_encryption")).isTrue();
 
         NodeReport report = run.report;
         assertThat(report.tool).isEqualTo(NodeReport.TOOL);
@@ -294,25 +301,17 @@ public class DsePreflightTest
         assertThat(report.node.dataCenter).isEqualTo("dc1");
         assertThat(report.node.hostId).isNotNull();
         assertThat(report.peers).hasSize(2).allMatch(p -> !p.upgraded && DseVersion.DSE_6_8_65.releaseVersion.equals(p.releaseVersion));
-        assertThat(report.upgradePath.storageCompatibilityMode).isEqualTo("DSE_6_8");
-        assertThat(report.upgradePath.dseRelease).isEqualTo("DSE 6.8.65 (release 4.0.0.6865, installation 6.8.65-4a7b9eb)");
-        assertThat(report.upgradePath.settings).containsEntry("storage_compatibility_mode", "DSE_6_8")
-                                               // the only variant the DSE_6 mode accepts
-                                               .containsEntry("paxos_variant", "v1")
-                                               .containsEntry("cluster_name", "dse-lab")
-                                               .containsEntry("authenticator", "PasswordAuthenticator (was com.datastax.bdp.cassandra.auth.DseAuthenticator)")
-                                               .containsEntry("role_manager", "CassandraRoleManager (was com.datastax.bdp.cassandra.auth.DseRoleManager)")
-                                               .containsEntry("authorizer", "CassandraAuthorizer (was com.datastax.bdp.cassandra.auth.DseAuthorizer)")
-                                               .containsEntry("internode_compression", "all");
-        assertThat(report.upgradePath.upgradeSteps).noneMatch(s -> s.contains("cassandra.sai.latest.version"));
+        assertThat(report.storageCompatibilityMode).isEqualTo("DSE_6_8");
+        assertThat(report.node.storagePort).isEqualTo("7000");
+        assertThat(report.node.sslStoragePort).isEqualTo("7001");
+        assertThat(report.node.internodeEncryption).isEqualTo("none");
         // LOW_DISK_SPACE depends on the file system of the temporary directory, so it is not asserted either way
         assertThat(run.codes(Finding.Severity.WARNING)).contains("AUTH_CONFIG_CHANGE")
                                                        .doesNotContain("NODESYNC", "SNITCH", "IDENTITY_MISMATCH", "PENDING_HINTS", "SSTABLE_WITHOUT_TOC");
         assertThat(run.messages("DSE_RELEASE")).isEqualTo("DSE 6.8 (6.8.65) is accepted; the upgrade requires the latest DSE 6.8 or 6.9 patch " +
                                                           "release, which this tool does not check; DSE 6.9 is preferred");
-        assertThat(report.upgradePath.upgradeSteps).contains("Sstable formats: every sstable is in DSE 6's trie format");
         assertThat(run.out).contains("Result: READY").contains("storage_compatibility_mode to set: DSE_6_8")
-                           .contains("Upgrade steps for this node:");
+                           .contains("DSE release: DSE 6.8.65 (release 4.0.0.6865, installation 6.8.65-4a7b9eb)");
     }
 
     @Test
@@ -336,8 +335,7 @@ public class DsePreflightTest
         Files.write(node.dseHome.resolve("ds_version.txt"), "DSVersion=6.9.26-0c77b67\n".getBytes(StandardCharsets.UTF_8));
         Run run = assertReady(run(node));
         assertThat(run.report.node.releaseVersion).isEqualTo(DseVersion.DSE_6_9_26.releaseVersion);
-        assertThat(run.report.upgradePath.storageCompatibilityMode).isEqualTo("DSE_6_9");
-        assertThat(run.report.upgradePath.settings).containsEntry("storage_compatibility_mode", "DSE_6_9");
+        assertThat(run.report.storageCompatibilityMode).isEqualTo("DSE_6_9");
         assertThat(run.messages("DSE_RELEASE")).isEqualTo("DSE 6.9 (6.9.26) is accepted; the upgrade requires the latest DSE 6.9 patch release, " +
                                                           "which this tool does not check");
         // that node ran in another cluster, which the configuration of the 6.8.65 node does not describe
@@ -439,7 +437,6 @@ public class DsePreflightTest
         node.editYaml("dse.yaml", yaml -> section(yaml, "authorization_options").put("allow_row_level_security", true));
         Run run = assertBlocked(run(node), "ROW_LEVEL_ACCESS");
         assertThat(run.messages("ROW_LEVEL_ACCESS")).startsWith("authorization_options.allow_row_level_security is true in dse.yaml");
-        assertThat(run.report.upgradePath.upgradeSteps).contains("Security: resolve the blocking access control findings above");
     }
 
     @Test
@@ -474,8 +471,7 @@ public class DsePreflightTest
                                                           "to HCD 2.0 (6.9 preferred)");
         assertThat(run.findings("DSE_RELEASE").get(0).remedy).isEqualTo("upgrade every node to the latest DSE 6.9 (or 6.8) patch release first, " +
                                                                         "following DataStax's procedure");
-        assertThat(run.report.upgradePath.storageCompatibilityMode).isNull();
-        assertThat(run.report.upgradePath.settings).doesNotContainKey("storage_compatibility_mode");
+        assertThat(run.report.storageCompatibilityMode).isNull();
     }
 
     @Test
@@ -526,9 +522,6 @@ public class DsePreflightTest
                             .contains(NodeInspector.NON_NUMERIC_ID)
                             .contains(NodeInspector.UNKNOWN_NAME + ": lab.wide: 1 (lab-wide-ka-4-Data.db)")
                             .doesNotContain("bb-5-bti");
-        assertThat(run.report.upgradePath.upgradeSteps)
-            .anyMatch(s -> s.equals("Sstable formats: run nodetool upgradesstables on DSE first, and move the files DSE 6 did not write " +
-                                    "out of the data directories (see SSTABLE_FORMAT)"));
     }
 
     @Test
@@ -547,7 +540,6 @@ public class DsePreflightTest
         assertThat(run.codes(Finding.Severity.WARNING)).contains("NON_DSE_HINTS").doesNotContain("HINTS_UNREADABLE");
         assertThat(run.codes(Finding.Severity.BLOCKING)).doesNotContain("HINTS_COMPRESSION");
         assertThat(run.messages("COMMITLOG_VERSION")).contains("{7=1}");
-        assertThat(run.report.upgradePath.upgradeSteps).anyMatch(s -> s.startsWith("Hints: 1 target(s)"));
     }
 
     @Test
@@ -557,7 +549,6 @@ public class DsePreflightTest
         node.editYaml("cassandra.yaml", yaml -> yaml.remove("nodesync"));
         Run run = assertReady(run(node));
         assertThat(run.messages("NODESYNC")).contains("absent, NodeSync starts at every DSE start");
-        assertThat(run.report.upgradePath.upgradeSteps).anyMatch(s -> s.startsWith("NodeSync: add enabled: false"));
     }
 
     @Test
@@ -690,8 +681,6 @@ public class DsePreflightTest
         assertThat(NodeInspector.isSetValue(Map.of())).isFalse();
         assertThat(NodeInspector.isSetValue(" ")).isFalse();
         assertThat(NodeInspector.isSetValue(Map.of("class_name", "LZ4Compressor"))).isTrue();
-        assertThat(run.report.upgradePath.upgradeSteps).anyMatch(s -> s.startsWith("Hints: compressed or encrypted DSE hints files, or hints_compression set: " +
-                                                                                    "see HINTS_COMPRESSION; "));
     }
 
     /**
@@ -768,8 +757,6 @@ public class DsePreflightTest
                    "2.0 cannot convert such a file at its start: it keeps the file and does not deliver its hints");
         assertThat(encryptedRun.findings("HINTS_COMPRESSION").get(0).remedy).isEqualTo(run.findings("HINTS_COMPRESSION").get(0).remedy);
         assertThat(encryptedRun.codes(Finding.Severity.BLOCKING)).containsExactly("HINTS_COMPRESSION");
-        assertThat(encryptedRun.report.upgradePath.upgradeSteps).anyMatch(s -> s.startsWith("Hints: compressed or encrypted DSE hints files, or " +
-                                                                                            "hints_compression set: see HINTS_COMPRESSION; "));
         assertThat(encryptedRun.out).doesNotContain("EncryptingLZ4Compressor").doesNotContain("LocalFileSystemKeyProviderFactory")
                                      .doesNotContain("/etc/dse/conf/system").doesNotContain("k3y-s3cr3t");
         // the same file with system_info_encryption still on: the setting blocks too, as TDE_TABLE
@@ -853,7 +840,6 @@ public class DsePreflightTest
         assertThat(malformedRun.messages("UNREADABLE_INPUT")).contains("cannot read dse.yaml").contains("not valid YAML").contains("at line ");
         String malformedReport = new String(Files.readAllBytes(malformedJson), StandardCharsets.UTF_8);
         assertThat(malformedRun.out + malformedRun.err + malformedReport).doesNotContain("ldap-s3cr3t");
-        assertThat(malformedRun.report.upgradePath.upgradeSteps).contains("Security: not checked (dse.yaml cannot be read)");
     }
 
     /** The JSON report is written through a temporary file of its own, which does not stay; a report that cannot be written is an error. */
@@ -923,9 +909,6 @@ public class DsePreflightTest
         Path foreignTable = Files.createDirectories(foreign.data.resolve("lab").resolve("wide-a6472ef0b80b11f1acb39d12a1a4d70a"));
         Files.write(foreignTable.resolve("oa-1-big-Data.db"), new byte[0]);
         Run foreignRun = assertBlocked(run(foreign), "SSTABLE_FORMAT");
-        assertThat(foreignRun.report.upgradePath.upgradeSteps)
-            .anyMatch(s -> s.equals("Sstable formats: move the files DSE 6 did not write out of the data directories once their data is " +
-                                    "safe (see SSTABLE_FORMAT)"));
     }
 
     @Test
@@ -1160,7 +1143,6 @@ public class DsePreflightTest
         Files.write(table.resolve("mc-1-big-Data.db"), new byte[0]);
         Files.write(table.resolve("mc-1-big-TOC.txt"), new byte[0]);
         Run run = assertBlocked(run(node), "SSTABLE_FORMAT");
-        assertThat(run.report.upgradePath.upgradeSteps).contains("Sstable formats: run nodetool upgradesstables on DSE first");
         assertThat(run.codes(Finding.Severity.WARNING)).doesNotContain("SSTABLE_WITHOUT_TOC");
     }
 
@@ -1211,7 +1193,6 @@ public class DsePreflightTest
         Run run = assertBlocked(run(node), "SSTABLE_FORMAT");
         assertThat(run.messages("SSTABLE_FORMAT")).contains("lab.wide: 1 (mc-1-big-Data.db)");
         assertThat(run.messages("TXN_LOG_UNREADABLE")).contains(table.toString()).contains("dsenodesync");
-        assertThat(run.report.upgradePath.upgradeSteps).noneMatch(s -> s.contains("not checked"));
         assertThat(run.codes(Finding.Severity.BLOCKING)).doesNotContain("INSPECTION_ERROR", "UNREADABLE_INPUT");
 
         // a log of a known operation with a damaged record: its parts are ignored, the scan goes on
@@ -1225,7 +1206,6 @@ public class DsePreflightTest
         assertThat(damagedRun.findings("TXN_LOG_UNREADABLE")).isEmpty();
         assertThat(damagedRun.messages("SSTABLE_FORMAT")).contains("lab.wide: 1 (mc-1-big-Data.db)");
         assertThat(damagedRun.codes(Finding.Severity.BLOCKING)).doesNotContain("INSPECTION_ERROR", "UNREADABLE_INPUT");
-        assertThat(damagedRun.report.upgradePath.upgradeSteps).noneMatch(s -> s.contains("not checked"));
     }
 
     @Test
@@ -1233,8 +1213,6 @@ public class DsePreflightTest
     {
         DseNodeFixture node = node();
         Run run = assertBlocked(run(node, "--data-dir", node.root.resolve("no-such-directory").toString()), "UNREADABLE_INPUT");
-        assertThat(run.report.upgradePath.upgradeSteps)
-            .contains("Sstable formats: not checked (the data directories could not be inspected completely)");
     }
 
     @Test
@@ -1294,15 +1272,12 @@ public class DsePreflightTest
         absent.editYaml("cassandra.yaml", yaml -> yaml.remove("endpoint_snitch"));
         Run noSnitch = assertReady(run(absent));
         assertThat(noSnitch.messages("SNITCH")).contains("sets no endpoint_snitch");
-        assertThat(noSnitch.report.upgradePath.settings).containsEntry("endpoint_snitch", "GossipingPropertyFileSnitch (was not set, DseSimpleSnitch)");
 
         DseNodeFixture delegate = node();
         delegate.editYaml("cassandra.yaml", yaml -> yaml.put("endpoint_snitch", "com.datastax.bdp.snitch.DseDelegateSnitch"));
         delegate.editYaml("dse.yaml", yaml -> yaml.put("delegated_snitch", "org.apache.cassandra.locator.Ec2Snitch"));
         Run delegated = assertReady(run(delegate));
         assertThat(delegated.messages("SNITCH")).contains("it delegates to org.apache.cassandra.locator.Ec2Snitch");
-        assertThat(delegated.report.upgradePath.settings)
-            .containsEntry("endpoint_snitch", "org.apache.cassandra.locator.Ec2Snitch (was com.datastax.bdp.snitch.DseDelegateSnitch)");
         // Ec2Snitch does not read cassandra-rackdc.properties' dc and rack: no comparison with nodes/local
         assertThat(delegated.codes(Finding.Severity.WARNING)).doesNotContain("IDENTITY_MISMATCH");
     }
@@ -1329,12 +1304,6 @@ public class DsePreflightTest
             assertThat(directRun.findings("EC2_NAMING").get(0).remedy)
             .isEqualTo("set ec2_naming_scheme=legacy in the cassandra-rackdc.properties of HCD 2.0 on every node, and carry dc_suffix=_live " +
                        "(DSE's value)");
-            assertThat(directRun.report.upgradePath.settings.get("cassandra-rackdc.properties"))
-            .isEqualTo("ec2_naming_scheme=legacy, dc_suffix=_live (DSE's names here: dc=" + directRun.report.node.dataCenter + ", rack=" +
-                       directRun.report.node.rack + ')');
-            assertThat(directRun.report.upgradePath.upgradeSteps)
-            .contains("EC2 names: set ec2_naming_scheme=legacy, dc_suffix=_live in the cassandra-rackdc.properties of HCD 2.0 " +
-                      "on every node (see EC2_NAMING)");
 
             DseNodeFixture delegate = node();
             delegate.editYaml("cassandra.yaml", yaml -> yaml.put("endpoint_snitch", "com.datastax.bdp.snitch.DseDelegateSnitch"));
@@ -1345,7 +1314,6 @@ public class DsePreflightTest
             assertThat(delegated.findings("EC2_NAMING").get(0).remedy)
             .isEqualTo("set ec2_naming_scheme=legacy in the cassandra-rackdc.properties of HCD 2.0 on every node, and carry dc_suffix if DSE's " +
                        "cassandra-rackdc.properties sets one (it sets none here)");
-            assertThat(delegated.report.upgradePath.settings.get("cassandra-rackdc.properties")).startsWith("ec2_naming_scheme=legacy (DSE's names here: ");
 
             // a dc_suffix ending with a space: java.util.Properties keeps it, and so does the data center name, so it is shown quoted
             DseNodeFixture spaced = node();
@@ -1355,11 +1323,6 @@ public class DsePreflightTest
             assertThat(spacedRun.findings("EC2_NAMING").get(0).remedy)
             .contains("and carry dc_suffix='_live ' (DSE's value; quoted here because its spaces are part of the data center name: copy DSE's " +
                       "dc_suffix line as it is)");
-            assertThat(spacedRun.report.upgradePath.settings.get("cassandra-rackdc.properties"))
-            .startsWith("ec2_naming_scheme=legacy, dc_suffix='_live ' (quoted: copy DSE's dc_suffix line as it is; DSE's names here: ");
-            assertThat(spacedRun.report.upgradePath.upgradeSteps)
-            .contains("EC2 names: set ec2_naming_scheme=legacy, dc_suffix='_live ' in the cassandra-rackdc.properties of " +
-                      "HCD 2.0 on every node (quoted: copy DSE's dc_suffix line as it is; see EC2_NAMING)");
 
             // without the file, dc_suffix is not known: a warning, and the remedy says so
             DseNodeFixture unreadable = node();
@@ -1386,9 +1349,7 @@ public class DsePreflightTest
     {
         Run plain = assertReady(run(node()));
         assertThat(plain.findings("INTERNODE_TLS")).isEmpty();
-        assertThat(plain.report.upgradePath.settings).containsEntry("server_encryption_options.internode_encryption", "none")
-                                                     .doesNotContainKey("server_encryption_options.legacy_ssl_storage_port_enabled");
-        assertThat(plain.report.upgradePath.upgradeSteps).noneMatch(s -> s.contains("INTERNODE_TLS") || s.contains("internode TLS"));
+        assertThat(plain.report.node.internodeEncryption).isEqualTo("none");
 
         DseNodeFixture all = node();
         all.editYaml("cassandra.yaml", yaml -> {
@@ -1413,15 +1374,8 @@ public class DsePreflightTest
                    "enable_legacy_ssl_storage_port, the old name of that HCD 2.0 setting: in the DSE 6 mode HCD 2.0 " +
                    "listens with TLS on " +
                    "ssl_storage_port for the DSE nodes and dials each one on the port its release listens on");
-        assertThat(allRun.report.upgradePath.settings).containsEntry("ssl_storage_port", "7443")
-                                                      .containsEntry("server_encryption_options.internode_encryption", "all")
-                                                      .containsEntry("server_encryption_options.legacy_ssl_storage_port_enabled",
-                                                                     "false (in the DSE 6 mode HCD 2.0 listens on " +
-                                                                     "ssl_storage_port for DSE without it)");
-        assertThat(allRun.report.upgradePath.upgradeSteps)
-        .contains("Internode TLS: carry the keys of server_encryption_options HCD 2.0 accepts and " +
-                  "ssl_storage_port, leave legacy_ssl_storage_port_enabled false (see INTERNODE_TLS)")
-        .noneMatch(s -> s.startsWith("Internode TLS on DSE 6.9"));
+        assertThat(allRun.report.node.sslStoragePort).isEqualTo("7443");
+        assertThat(allRun.report.node.internodeEncryption).isEqualTo("all");
 
         // DSE's store types, absolute paths, and no ssl_storage_port in DSE's cassandra.yaml: the default of both
         DseNodeFixture dc = node();
@@ -1440,7 +1394,7 @@ public class DsePreflightTest
         .contains("algorithm); carry ssl_storage_port: 7001 (check DSE's JVM options for a " +
                   "-Dcassandra.ssl_storage_port, which must be absent or give that same ssl_storage_port")
         .doesNotContain("absolute path");
-        assertThat(dcRun.report.upgradePath.settings).containsEntry("ssl_storage_port", "7001 (DSE's cassandra.yaml sets none: the default of both products)");
+        assertThat(dcRun.report.node.sslStoragePort).isNull();
     }
 
     /**
@@ -1461,10 +1415,6 @@ public class DsePreflightTest
         .startsWith("keep enable_legacy_ssl_storage_port: true on every DSE node (required), and check that DSE was " +
                     "restarted since it was set: ss -tln lists ssl_storage_port as well as storage_port" + TLS_CARRY)
         .doesNotContain("change nothing on DSE");
-        assertThat(withPort.report.upgradePath.upgradeSteps)
-        .contains("Internode TLS on DSE 6.9: enable_legacy_ssl_storage_port: true is set in this node's cassandra.yaml; check that " +
-                  "DSE was restarted since (ss -tln lists ssl_storage_port); the report of every DSE node checks its own file, and every " +
-                  "one of them must pass");
 
         // DSE 6.9.26 with the setting false, DSE's shipped value: blocking
         Run falsePort = assertBlocked(run(nodeWithInternodeTls("6.9.26", "all", false)), "INTERNODE_TLS");
@@ -1484,9 +1434,6 @@ public class DsePreflightTest
                     "change its line under server_encryption_options in DSE's cassandra.yaml to true (do not add a second one), then " +
                     restart + ", and run this tool again" + TLS_CARRY)
         .contains("(internode_encryption: all, optional,").doesNotContain("change nothing on DSE");
-        assertThat(falsePort.report.upgradePath.upgradeSteps)
-        .contains("Internode TLS on DSE 6.9: set enable_legacy_ssl_storage_port: true on every DSE node, then " + restart +
-                  " (see INTERNODE_TLS)");
 
         // DSE 6.9.26 without the setting: blocking too, the line to add
         Run absentPort = assertBlocked(run(nodeWithInternodeTls("6.9.26", "dc", null)), "INTERNODE_TLS");
@@ -1517,9 +1464,6 @@ public class DsePreflightTest
         assertThat(mixedRun.codes(Finding.Severity.INFO)).contains("UPGRADED_PEERS");
         assertThat(mixedRun.findings("INTERNODE_TLS").get(0).remedy).contains(", then " + mixedRestart + ", and run this tool again;")
                                                                     .doesNotContain("before the first upgrade");
-        assertThat(mixedRun.report.upgradePath.upgradeSteps)
-        .contains("Internode TLS on DSE 6.9: set enable_legacy_ssl_storage_port: true on every DSE node, then " + mixedRestart +
-                  " (see INTERNODE_TLS)");
 
         // DSE 6.9.7, the first release with the setting
         Run first = assertReady(run(nodeWithInternodeTls("6.9.7", "all", true)));
@@ -1551,7 +1495,6 @@ public class DsePreflightTest
         {
             Run none = assertReady(run(nodeWithInternodeTls("6.9.26", "none", legacy)));
             assertThat(none.findings("INTERNODE_TLS")).as(String.valueOf(legacy)).isEmpty();
-            assertThat(none.report.upgradePath.upgradeSteps).noneMatch(s -> s.contains("internode TLS"));
         }
 
         // DSE 6.8.65 and 6.9.6 have no such setting: a warning only, whatever the file says, which asks to remove the key
@@ -1567,7 +1510,6 @@ public class DsePreflightTest
             assertThat(dse68.findings("INTERNODE_TLS").get(0).remedy)
             .startsWith("DSE 6.8.65 does not have enable_legacy_ssl_storage_port and always listens with TLS on ssl_storage_port, so DSE " +
                         "6.8 needs no TLS change for the upgrade" + remove68 + TLS_CARRY);
-            assertThat(dse68.report.upgradePath.upgradeSteps).noneMatch(s -> s.startsWith("Internode TLS on DSE 6.9"));
 
             Run dse696 = assertReady(run(nodeWithInternodeTls("6.9.6", "all", legacy)));
             assertThat(dse696.findings("INTERNODE_TLS")).hasSize(1).allMatch(f -> f.severity == Finding.Severity.WARNING);
@@ -1578,7 +1520,6 @@ public class DsePreflightTest
                         "release (the latest DSE 6.9 patch release): after DSE's own upgrade to it, set enable_legacy_ssl_storage_port: " +
                         "true on every DSE node before the first upgrade (required); until then DSE always listens with TLS on " +
                         "ssl_storage_port" + remove696 + TLS_CARRY);
-            assertThat(dse696.report.upgradePath.upgradeSteps).noneMatch(s -> s.startsWith("Internode TLS on DSE 6.9"));
         }
 
         // a release whose TLS ports the tool does not know (a build number it cannot read): a warning; DSE_RELEASE blocks
@@ -1600,7 +1541,6 @@ public class DsePreflightTest
                                                     "set: ss -tln lists ssl_storage_port as well as storage_port") +
                         (legacy == null ? "" : "; if it runs DSE 6.8 or 6.9.0 to 6.9.6, remove the enable_legacy_ssl_storage_port line " +
                                                "instead (DSE refuses a cassandra.yaml with a key it does not have)") + TLS_CARRY);
-            assertThat(unknown.report.upgradePath.upgradeSteps).noneMatch(s -> s.startsWith("Internode TLS on DSE 6.9"));
         }
 
         // a quoted value DSE reads as true, shown as written
@@ -1611,9 +1551,7 @@ public class DsePreflightTest
                     "runs DSE 6.9.7 or later");
         DseNodeFixture yesStep = nodeWithInternodeTls("6.9.26", "all", null);
         yesStep.editYaml("cassandra.yaml", yaml -> serverEncryptionOptions(yaml).put("enable_legacy_ssl_storage_port", "yes"));
-        assertThat(assertReady(run(yesStep)).report.upgradePath.upgradeSteps)
-        .anyMatch(s -> s.startsWith("Internode TLS on DSE 6.9: enable_legacy_ssl_storage_port: \"yes\" (true for DSE) is set in " +
-                                    "this node's cassandra.yaml; check that DSE was restarted since"));
+        assertThat(assertReady(run(yesStep)).findings("INTERNODE_TLS")).allMatch(f -> f.severity == Finding.Severity.WARNING);
 
         // no release recorded in nodes/local, and no nodes/local at all
         DseNodeFixture noRelease = nodeWithInternodeTls("6.9.26", "all", null);
@@ -1717,20 +1655,12 @@ public class DsePreflightTest
     }
 
     @Test
-    public void tokensAreCarried() throws IOException
+    public void aNumTokensOtherThanTheTokensOfTheNodeWarns() throws IOException
     {
         DseNodeFixture node = node();
-        node.editYaml("cassandra.yaml", yaml -> {
-            yaml.put("num_tokens", 16);
-            yaml.put("initial_token", "-9000,0,9000");
-        });
+        node.editYaml("cassandra.yaml", yaml -> yaml.put("num_tokens", 16));
         Run run = assertReady(run(node));
         assertThat(run.messages("IDENTITY_MISMATCH")).contains("num_tokens 16 but nodes/local records 8 tokens");
-        assertThat(run.report.upgradePath.settings).containsEntry("initial_token", "-9000,0,9000");
-
-        DseNodeFixture absent = node();
-        absent.editYaml("cassandra.yaml", yaml -> yaml.remove("num_tokens"));
-        assertThat(assertReady(run(absent)).report.upgradePath.settings).containsEntry("num_tokens", "8 (DSE's cassandra.yaml sets none: the number of tokens of this node in nodes/local)");
     }
 
     // ---- command line ----
