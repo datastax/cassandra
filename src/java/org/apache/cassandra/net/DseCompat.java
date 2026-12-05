@@ -86,7 +86,8 @@ public final class DseCompat
      * In the DSE 6 mode, adds the {@code DSE_GOSSIP_STATE} this node gossips, at the ordinal of {@code X_11_PADDING},
      * unless the gossiped DSE version is {@link #NO_DSE_VERSION}.
      */
-    public static void addDseState(Map<ApplicationState, VersionedValue> appStates, VersionedValue.VersionedValueFactory valueFactory)
+    public static void addDseState(Map<ApplicationState, VersionedValue> appStates,
+                                   VersionedValue.VersionedValueFactory valueFactory)
     {
         if (!enabled())
             return;

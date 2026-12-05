@@ -3854,9 +3854,8 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
         // Then, the node may have been upgraded and changed its messaging protocol version. If so, we
         // want to update that before we mark the node live again to avoid problems like CASSANDRA-11128.
         VersionedValue netVersion = state.getApplicationState(ApplicationState.NET_VERSION);
-        // DSE 6 compatibility mode: the state given is the one from before the restart, and a DSE node upgraded to this
-        // software (or one of its nodes rolled back to DSE) changed its NET_VERSION with it; the gossiper has stored the
-        // new state already, so its NET_VERSION is the one to record
+        // DSE 6 mode: the state given is from before the restart, which may have changed the NET_VERSION (an upgrade or
+        // a rollback); the gossiper stored the new state already
         if (DseCompat.enabled())
         {
             EndpointState current = Gossiper.instance.getEndpointStateForEndpoint(endpoint);

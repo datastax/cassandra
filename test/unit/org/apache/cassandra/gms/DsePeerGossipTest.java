@@ -55,7 +55,8 @@ import static org.assertj.core.api.Assertions.entry;
 public class DsePeerGossipTest
 {
     private static final int DIALECT = DseCompat.DSE_DIALECT;
-    private static final List<Token> TOKENS = Collections.singletonList(Murmur3Partitioner.instance.getToken(ByteBufferUtil.bytes("k")));
+    private static final List<Token> TOKENS =
+        Collections.singletonList(Murmur3Partitioner.instance.getToken(ByteBufferUtil.bytes("k")));
 
     // DSE's ordinals that differ from this software's
     private static final int DSE_NATIVE_TRANSPORT_PORT = 15;
@@ -76,7 +77,7 @@ public class DsePeerGossipTest
         dsePeer = InetAddressAndPort.getByName("127.0.0.211");
         peer = InetAddressAndPort.getByName("127.0.0.212");
         subject = InetAddressAndPort.getByName("127.0.0.214");
-        // the gossiper checks that state changes run on the gossip stage; the property is read when the class initialises
+        // the gossiper checks that state changes run on the gossip stage; the property is read at class initialisation
         try (WithProperties properties = new WithProperties().set(GOSSIP_DISABLE_THREAD_VALIDATION, true))
         {
             Gossiper.instance.getClass();
@@ -103,11 +104,14 @@ public class DsePeerGossipTest
     /** The state this node gossips about an endpoint of this software. */
     private static EndpointState ourState() throws Exception
     {
-        VersionedValue.VersionedValueFactory factory = new VersionedValue.VersionedValueFactory(Murmur3Partitioner.instance);
+        VersionedValue.VersionedValueFactory factory =
+            new VersionedValue.VersionedValueFactory(Murmur3Partitioner.instance);
         Map<ApplicationState, VersionedValue> states = new EnumMap<>(ApplicationState.class);
         states.put(ApplicationState.STATUS_WITH_PORT, factory.normal(TOKENS));
-        states.put(ApplicationState.NATIVE_ADDRESS_AND_PORT, factory.nativeaddressAndPort(InetAddressAndPort.getByName("10.0.0.5:9042")));
-        states.put(ApplicationState.INTERNAL_ADDRESS_AND_PORT, factory.internalAddressAndPort(InetAddressAndPort.getByName("10.0.0.5:7000")));
+        states.put(ApplicationState.NATIVE_ADDRESS_AND_PORT,
+                   factory.nativeaddressAndPort(InetAddressAndPort.getByName("10.0.0.5:9042")));
+        states.put(ApplicationState.INTERNAL_ADDRESS_AND_PORT,
+                   factory.internalAddressAndPort(InetAddressAndPort.getByName("10.0.0.5:7000")));
         states.put(ApplicationState.SSTABLE_VERSIONS, VersionedValue.unsafeMakeVersionedValue("bti-da", 4));
         states.put(ApplicationState.NET_VERSION, factory.networkVersion());
         states.put(ApplicationState.DC, factory.datacenter("dc1"));
@@ -115,12 +119,13 @@ public class DsePeerGossipTest
         return new EndpointState(new HeartBeatState(7, 8), states);
     }
 
-    /** A state keyed by ordinal: {@code ordinal, value} pairs keyed by the constants of this software with those ordinals. */
+    /** A state from {@code ordinal, value} pairs, keyed by the constants of this software with those ordinals. */
     private static EndpointState raw(Object... ordinalsAndValues)
     {
         Map<ApplicationState, VersionedValue> states = new EnumMap<>(ApplicationState.class);
         for (int i = 0; i < ordinalsAndValues.length; i += 2)
-            states.put(ApplicationState.values()[(Integer) ordinalsAndValues[i]], VersionedValue.unsafeMakeVersionedValue((String) ordinalsAndValues[i + 1], 1));
+            states.put(ApplicationState.values()[(Integer) ordinalsAndValues[i]],
+                       VersionedValue.unsafeMakeVersionedValue((String) ordinalsAndValues[i + 1], 1));
         return new EndpointState(new HeartBeatState(5, 6), states);
     }
 
@@ -137,7 +142,8 @@ public class DsePeerGossipTest
         try (DataOutputBuffer out = new DataOutputBuffer())
         {
             serializer.serialize(message, out, version);
-            assertThat((long) out.getLength()).as("serialized size").isEqualTo(serializer.serializedSize(message, version));
+            assertThat((long) out.getLength()).as("serialized size")
+                                              .isEqualTo(serializer.serializedSize(message, version));
             return out.toByteArray();
         }
     }
@@ -156,15 +162,19 @@ public class DsePeerGossipTest
         Map<InetAddressAndPort, EndpointState> states = Collections.singletonMap(subject, state);
         GossipDigestAck ack = new GossipDigestAck(Collections.emptyList(), states);
         GossipDigestAck2 ack2 = new GossipDigestAck2(states);
-        return List.of(read(GossipDigestAck.serializer, write(GossipDigestAck.serializer, ack, version), version).getEndpointStateMap().get(subject),
-                       read(GossipDigestAck2.serializer, write(GossipDigestAck2.serializer, ack2, version), version).epStateMap.get(subject));
+        byte[] ackBytes = write(GossipDigestAck.serializer, ack, version);
+        byte[] ack2Bytes = write(GossipDigestAck2.serializer, ack2, version);
+        GossipDigestAck ackRead = read(GossipDigestAck.serializer, ackBytes, version);
+        GossipDigestAck2 ack2Read = read(GossipDigestAck2.serializer, ack2Bytes, version);
+        return List.of(ackRead.getEndpointStateMap().get(subject), ack2Read.epStateMap.get(subject));
     }
 
     /**
      * {@code state} written and read at the dialect by the endpoint-state serializer, with the mode on or off on each
      * side: with it off, the ordinals are those on the wire.
      */
-    private EndpointState atTheDialect(EndpointState state, boolean writtenInTheMode, boolean readInTheMode) throws IOException
+    private EndpointState atTheDialect(EndpointState state, boolean writtenInTheMode, boolean readInTheMode)
+    throws IOException
     {
         StorageCompatibilityMode mode = DatabaseDescriptor.getStorageCompatibilityMode();
         try
@@ -210,7 +220,8 @@ public class DsePeerGossipTest
         .containsEntry(DseGossipStates.NATIVE_TRANSPORT_PORT_SLOT.ordinal(), "9042")
         .containsEntry(DseGossipStates.STORAGE_PORT_SLOT.ordinal(), "7000")
         .containsEntry(ApplicationState.RPC_ADDRESS.ordinal(), "10.0.0.8")
-        .doesNotContainKeys(ApplicationState.INTERNAL_ADDRESS_AND_PORT.ordinal(), ApplicationState.STATUS_WITH_PORT.ordinal());
+        .doesNotContainKeys(ApplicationState.INTERNAL_ADDRESS_AND_PORT.ordinal(),
+                            ApplicationState.STATUS_WITH_PORT.ordinal());
         // at 4.0 and later nothing is translated
         for (EndpointState received : exchanged(fromDse, MessagingService.current_version))
             assertThat(byOrdinal(received)).isEqualTo(byOrdinal(fromDse));
@@ -228,13 +239,16 @@ public class DsePeerGossipTest
         for (EndpointState received : exchanged(sent, DIALECT))
         {
             DseGossipStates.deriveAddressesAndPorts(subject, received, null);
-            for (ApplicationState state : new ApplicationState[]{ ApplicationState.INTERNAL_ADDRESS_AND_PORT, ApplicationState.NATIVE_ADDRESS_AND_PORT,
+            for (ApplicationState state : new ApplicationState[]{ ApplicationState.INTERNAL_ADDRESS_AND_PORT,
+                                                                  ApplicationState.NATIVE_ADDRESS_AND_PORT,
                                                                   ApplicationState.NET_VERSION, ApplicationState.DC })
             {
-                assertThat(received.getApplicationState(state).value).as(state.name()).isEqualTo(sent.getApplicationState(state).value);
-                assertThat(received.getApplicationState(state).version).as(state.name()).isEqualTo(sent.getApplicationState(state).version);
+                VersionedValue expected = sent.getApplicationState(state);
+                assertThat(received.getApplicationState(state).value).as(state.name()).isEqualTo(expected.value);
+                assertThat(received.getApplicationState(state).version).as(state.name()).isEqualTo(expected.version);
             }
-            assertThat(received.getApplicationState(ApplicationState.STATUS).value).isEqualTo("NORMAL," + TOKENS.get(0));
+            assertThat(received.getApplicationState(ApplicationState.STATUS).value)
+            .isEqualTo("NORMAL," + TOKENS.get(0));
             assertThat(received.getApplicationState(ApplicationState.RELEASE_VERSION).value).isEqualTo("5.0.7.0");
             assertThat(received.getApplicationState(ApplicationState.STATUS_WITH_PORT)).isNull();
             assertThat(received.getApplicationState(ApplicationState.SSTABLE_VERSIONS)).isNull();
@@ -242,9 +256,9 @@ public class DsePeerGossipTest
     }
 
     /**
-     * The states of this node sent in answer to a digest of {@code from} asking for those above {@code askedAbove}: by the
-     * answer to a syn ({@code Gossiper.examineGossiper}) and by the ack2 answering an ack ({@code requestedStates}), which
-     * must agree; null when neither sends any.
+     * The states of this node sent in answer to a digest of {@code from} asking for those above {@code askedAbove}:
+     * by the answer to a syn ({@code Gossiper.examineGossiper}) and by the ack2 answering an ack
+     * ({@code requestedStates}), which must agree; null when neither sends any.
      */
     private static EndpointState ownStatesSentTo(InetAddressAndPort from, int generation, int askedAbove)
     {
@@ -259,16 +273,17 @@ public class DsePeerGossipTest
             assertThat(answeringSyn).as("the answer to a syn sends nothing either").doesNotContainKey(self);
             return null;
         }
-        assertThat(byOrdinal(answeringSyn.get(self))).as("the answer to a syn and the ack2 send the same states").isEqualTo(byOrdinal(sent));
-        assertThat(answeringSyn.get(self).getHeartBeatState().getHeartBeatVersion()).isEqualTo(sent.getHeartBeatState().getHeartBeatVersion());
+        assertThat(byOrdinal(answeringSyn.get(self))).as("the answer to a syn and the ack2 send the same states")
+                                                     .isEqualTo(byOrdinal(sent));
+        assertThat(answeringSyn.get(self).getHeartBeatState().getHeartBeatVersion())
+        .isEqualTo(sent.getHeartBeatState().getHeartBeatVersion());
         return sent;
     }
 
     /**
-     * Since CASSANDRA-19983 a node answers a digest about itself with all of its states, whatever version the digest asks
-     * for. DSE fires its listeners for every state a message carries, so a DSE node would handle this node's STATUS as new,
-     * a "state jump to NORMAL" and a topology update, every gossip round: a peer at the pre-4.0 dialect is sent the
-     * states it asks for only.
+     * Since CASSANDRA-19983 a node answers a digest about itself with all of its states, whatever version the digest
+     * asks for. DSE fires its listeners for every state a message carries, so a DSE node would handle this node's
+     * STATUS as new every gossip round: a peer at the pre-4.0 dialect is sent the states it asks for only.
      */
     @Test
     public void aPeerAtTheDialectIsSentOnlyTheStatesOfThisNodeItAsksFor() throws Exception
@@ -281,7 +296,8 @@ public class DsePeerGossipTest
         states.put(ApplicationState.LOAD, VersionedValue.unsafeMakeVersionedValue("1.0", 9));
         int generation = 7;
         Map<Integer, String> all = byOrdinal(new EndpointState(new HeartBeatState(generation, 10), states));
-        EndpointState before = Gossiper.instance.endpointStateMap.put(self, new EndpointState(new HeartBeatState(generation, 10), states));
+        EndpointState own = new EndpointState(new HeartBeatState(generation, 10), states);
+        EndpointState before = Gossiper.instance.endpointStateMap.put(self, own);
         try
         {
             // the heartbeat moved since the peer's digest (8): a DSE node gets it and LOAD, the only state above 8
@@ -301,7 +317,8 @@ public class DsePeerGossipTest
 
             // a DSE node that holds an older generation of this node gets all the states in the answer to its syn
             Map<InetAddressAndPort, EndpointState> answeringSyn = new HashMap<>();
-            Gossiper.instance.examineGossiper(Collections.singletonList(new GossipDigest(self, generation - 1, 10)), new ArrayList<>(), answeringSyn, dsePeer);
+            List<GossipDigest> olderGeneration = Collections.singletonList(new GossipDigest(self, generation - 1, 10));
+            Gossiper.instance.examineGossiper(olderGeneration, new ArrayList<>(), answeringSyn, dsePeer);
             assertThat(byOrdinal(answeringSyn.get(self))).isEqualTo(all);
 
             // with the mode off a peer at the dialect gets all the states, as before
@@ -327,7 +344,7 @@ public class DsePeerGossipTest
     {
         String json = new VersionedValue.VersionedValueFactory(Murmur3Partitioner.instance).dseState("6.8.1").value;
         Map<String, Object> state = JsonUtils.fromJsonMap(json);
-        // the keys and types DSE gossips (test/data/dse-compat/gossip/dse-6.9.26/gossipinfo.txt): graph a boolean, active a string
+        // the keys and types DSE gossips (test/data/dse-compat/gossip/dse-6.9.26/gossipinfo.txt)
         assertThat(state).containsExactly(entry("cluster_name", DatabaseDescriptor.getClusterName()),
                                           entry("dse_version", "6.8.1"),
                                           entry("graph", false),
@@ -338,7 +355,8 @@ public class DsePeerGossipTest
 
         // written at the dialect at its own ordinal, that of DSE's DSE_GOSSIP_STATE, with its version
         EndpointState withDseState = ourState();
-        withDseState.addApplicationState(ApplicationState.X_11_PADDING, VersionedValue.unsafeMakeVersionedValue(json, 42));
+        withDseState.addApplicationState(ApplicationState.X_11_PADDING,
+                                         VersionedValue.unsafeMakeVersionedValue(json, 42));
         EndpointState sent = atTheDialect(withDseState, true, false);
         assertThat(byOrdinal(sent)).containsEntry(DSE_GOSSIP_STATE, json);
         assertThat(sent.getApplicationState(ApplicationState.values()[DSE_GOSSIP_STATE]).version).isEqualTo(42);
