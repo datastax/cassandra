@@ -47,6 +47,7 @@ import org.apache.cassandra.io.util.DataInputBuffer;
 import org.apache.cassandra.io.util.DataOutputBuffer;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.net.DseCompat;
+import org.apache.cassandra.net.DseDialectVersions;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.nodes.PeerInfo;
 import org.apache.cassandra.service.StorageService;
@@ -178,7 +179,7 @@ public class DseGossipTest
             assertThat(recordedVersion(peer, "12")).isEqualTo(12);
             assertThat(recordedVersion(peer, String.valueOf(MessagingService.current_version))).isEqualTo(MessagingService.current_version);
             // a value this software cannot parse is ignored with a warning, the recorded version stays
-            Logger storageLogger = (Logger) LoggerFactory.getLogger(StorageService.class);
+            Logger storageLogger = (Logger) LoggerFactory.getLogger(DseDialectVersions.class);
             ListAppender<ILoggingEvent> appender = new ListAppender<>();
             appender.start();
             storageLogger.addAppender(appender);
@@ -192,8 +193,7 @@ public class DseGossipTest
             }
             assertThat(appender.list).filteredOn(e -> e.getLevel() == Level.WARN)
                                      .extracting(ILoggingEvent::getFormattedMessage)
-                                     .containsExactly("Ignoring the NET_VERSION 6.9.26 gossiped by " + peer + ": not a number; the messaging version " +
-                                                      "of the peer stays " + MessagingService.current_version);
+                                     .containsExactly("Ignoring the NET_VERSION '6.9.26' gossiped by " + peer + ": not a number");
         }
         finally
         {

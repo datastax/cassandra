@@ -67,11 +67,15 @@ public final class DsePeers
     static int gossipedNetVersion(EndpointState state)
     {
         VersionedValue netVersion = state == null ? null : state.getApplicationState(ApplicationState.NET_VERSION);
-        if (netVersion == null)
-            return -1;
+        return netVersion == null ? -1 : parseNetVersion(netVersion.value);
+    }
+
+    /** A gossiped {@code NET_VERSION}, or -1 when it is not a number. */
+    static int parseNetVersion(String value)
+    {
         try
         {
-            return Integer.parseInt(netVersion.value);
+            return Integer.parseInt(value);
         }
         catch (NumberFormatException e)
         {

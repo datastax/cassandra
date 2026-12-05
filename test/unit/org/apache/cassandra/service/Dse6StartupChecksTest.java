@@ -626,7 +626,7 @@ public class Dse6StartupChecksTest
         {
             assertThat(logsOf(Level.WARN, () -> DseStartupChecks.checkDse6GossipedDseVersion.execute(OPTIONS))).isEmpty();
             Map<ApplicationState, VersionedValue> states = new EnumMap<>(ApplicationState.class);
-            StorageService.addDseState(states, new VersionedValue.VersionedValueFactory(DatabaseDescriptor.getPartitioner()));
+            DseCompat.addDseState(states, new VersionedValue.VersionedValueFactory(DatabaseDescriptor.getPartitioner()));
             assertThat(states).isEmpty();
         }
     }
@@ -638,7 +638,7 @@ public class Dse6StartupChecksTest
         dse6();
         VersionedValue.VersionedValueFactory factory = new VersionedValue.VersionedValueFactory(DatabaseDescriptor.getPartitioner());
         Map<ApplicationState, VersionedValue> states = new EnumMap<>(ApplicationState.class);
-        StorageService.addDseState(states, factory);
+        DseCompat.addDseState(states, factory);
         assertThat(states).containsOnlyKeys(ApplicationState.X_11_PADDING);
         assertThat(states.get(ApplicationState.X_11_PADDING).value).isEqualTo(factory.dseState("6.8.1").value)
                                                                     .contains("\"dse_version\":\"6.8.1\"");
@@ -646,7 +646,7 @@ public class Dse6StartupChecksTest
         states.clear();
         try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_DSE_VERSION, DseCompat.NO_DSE_VERSION))
         {
-            StorageService.addDseState(states, factory);
+            DseCompat.addDseState(states, factory);
             assertThat(states).isEmpty();
         }
     }
