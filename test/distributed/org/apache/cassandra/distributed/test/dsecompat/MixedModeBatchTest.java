@@ -32,7 +32,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * Logged and unlogged batches between HCD 1.2 nodes at messaging version 11 and nodes of this software in
- * {@code DSE_6} mode. Three nodes, node 1 upgraded first, then node 2; after each upgrade every node coordinates
+ * the DSE 6 mode. Three nodes, node 1 upgraded first, then node 2; after each upgrade every node coordinates
  * batches that span the ring, on a keyspace with RF 3 and one with RF 2, so that the batchlog, its removal and the
  * batched mutations cross the version boundary in both directions.
  */

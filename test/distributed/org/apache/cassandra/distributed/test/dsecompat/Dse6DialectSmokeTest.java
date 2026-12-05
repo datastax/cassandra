@@ -33,15 +33,15 @@ import static org.assertj.core.api.Assertions.catchThrowable;
 
 /**
  * The harness itself: an HCD 1.2 cluster at messaging version 11 writing trie {@code bb}, one node upgraded
- * in place to this software in {@code DSE_6} mode. The first test checks the upgraded node starts on the HCD 1.2
+ * in place to this software in the DSE 6 mode. The first test checks the upgraded node starts on the HCD 1.2
  * files, reports the mode and reads the data; the second that it exchanges messages with the peer at version 11; the
  * third that the read guard refuses a read with SAI optimizer options in the mixed cluster. A fourth, ignored, would
  * have an HCD 1.2 node join nodes of this software over gossip; the gossip between nodes of this software in
- * {@code DSE_6} mode is {@code Dse6GossipTest}'s.
+ * the DSE 6 mode is {@code Dse6GossipTest}'s.
  */
 public class Dse6DialectSmokeTest extends DseDialectTestBase
 {
-    /** The {@code NET_VERSION} a node of this software gossips in {@code DSE_6} mode, the version DSE parses. */
+    /** The {@code NET_VERSION} a node of this software gossips in the DSE 6 mode, the version DSE parses. */
     private static final String PUBLISHED_NET_VERSION = "12";
 
     @Test
@@ -62,8 +62,8 @@ public class Dse6DialectSmokeTest extends DseDialectTestBase
         .runAfterNodeUpgrade((cluster, node) -> {
             String status = compatStatus(cluster, node);
             assertThat(status).contains("Storage compatibility mode   : DSE_6_8");
-            // the HCD 1.2 peer is recorded at version 11, the dialect
-            assertThat(status).contains("(1 speaking the pre-4.0 dialect)");
+            // the HCD 1.2 peer is known at version 11, the dialect
+            assertThat(peersAtDialect(cluster, node)).isEqualTo(1);
             // the schema and the data written before the upgrade are on disk and readable
             Object[][] rows = cluster.get(node).executeInternal("SELECT k, v FROM " + KEYSPACE + ".t WHERE k = 7");
             assertThat(rows).hasNumberOfRows(1);
@@ -79,7 +79,7 @@ public class Dse6DialectSmokeTest extends DseDialectTestBase
         .nodesToUpgrade(1)
         .setup(cluster -> cluster.schemaChange("CREATE TABLE " + KEYSPACE + ".t (k int PRIMARY KEY, v text)"))
         .runAfterNodeUpgrade((cluster, node) -> {
-            assertThat(compatStatus(cluster, node)).contains("(1 speaking the pre-4.0 dialect)");
+            assertThat(peersAtDialect(cluster, node)).isEqualTo(1);
             // a write coordinated by the upgraded node reaches the HCD 1.2 replica at version 11 ...
             cluster.coordinator(node).execute("INSERT INTO " + KEYSPACE + ".t (k, v) VALUES (1, 'one')", ConsistencyLevel.ALL);
             assertThat(cluster.get(2).executeInternal("SELECT v FROM " + KEYSPACE + ".t WHERE k = 1")[0][0]).isEqualTo("one");
@@ -97,7 +97,7 @@ public class Dse6DialectSmokeTest extends DseDialectTestBase
      * peer at version 11. The in-JVM cluster delivers messages without opening connections, so the upgraded node has
      * no outbound connection pool, as with a DSE 6 peer it has never opened a connection to: the options' own check
      * ({@code OptimizerOptions.validate}, which looks at the connection pools) lets the read through, and the
-     * {@code DSE_6} read guard refuses it with its own message and counts it. With a pool at version 11, as in a real
+     * DSE 6 read guard refuses it with its own message and counts it. With a pool at version 11, as in a real
      * cluster once the peers talk, that check refuses the read first, in generic words and uncounted, as the unit test
      * {@code Dse6ReadGuardTest} shows. The clause on a read without a filtering restriction is dropped with its empty
      * row filter, so that read is served.
@@ -110,7 +110,7 @@ public class Dse6DialectSmokeTest extends DseDialectTestBase
         .setup(cluster -> cluster.schemaChange("CREATE TABLE " + KEYSPACE + ".t (k int PRIMARY KEY, v text)"))
         .runAfterNodeUpgrade((cluster, node) -> {
             cluster.coordinator(node).execute("INSERT INTO " + KEYSPACE + ".t (k, v) VALUES (1, 'one')", ConsistencyLevel.ALL);
-            assertThat(compatStatus(cluster, node)).contains("(1 speaking the pre-4.0 dialect)");
+            assertThat(peersAtDialect(cluster, node)).isEqualTo(1);
             IInvokableInstance upgraded = (IInvokableInstance) cluster.get(node);
             assertThat(upgraded.callOnInstance(() -> MessagingService.instance().channelManagers.isEmpty())).isTrue();
             assertThat(upgraded.callOnInstance(() -> MessagingService.instance()
@@ -120,8 +120,8 @@ public class Dse6DialectSmokeTest extends DseDialectTestBase
             String filtered = "SELECT k FROM " + KEYSPACE + ".t WHERE v = 'one' ALLOW FILTERING";
             String options = " WITH optimizer_options = {'query_optimization_level': '0'}";
             Throwable refused = catchThrowable(() -> cluster.coordinator(node).execute(filtered + options, ConsistencyLevel.ALL));
-            assertThat(refused).hasMessageContaining("DSE 6 compatibility mode: an SAI optimizer option is not available while the " +
-                                                     "upgrade from DSE 6 is in progress");
+            assertThat(refused).hasMessageContaining("DSE 6 compatibility mode: an SAI optimizer option is not available until " +
+                                                     "storage_compatibility_mode is UPGRADING or later on every node");
             String status = compatStatus(cluster, node);
             assertThat(status).contains("Requests refused (upgrade)   : 1\n");
             assertThat(status).containsPattern("  read with an SAI optimizer option +1\n");
@@ -136,17 +136,16 @@ public class Dse6DialectSmokeTest extends DseDialectTestBase
     }
 
     /**
-     * An HCD 1.2 node at version 11 joins the {@code DSE_6} nodes. HCD 1.2 started at version 11 exchanges its own 4.0
-     * application-state ordinals without translation; the upgraded nodes never identify it as a DSE node (its first
-     * handshake message is a plain one at 11, its answer to theirs is 11 and it gossips NET_VERSION 11), so they exchange
-     * this software's ordinals with it too (unit test {@code DsePeerGossipTest}).
+     * An HCD 1.2 node at version 11 joins the nodes in the DSE 6 mode. HCD 1.2 started at version 11 exchanges its own
+     * 4.0 application-state ordinals without translation, and the harness makes the upgraded nodes do the same with it
+     * ({@link DseDialectTestBase}).
      * <p>
      * It still cannot run: the cluster starts as three HCD 1.2 nodes at version 11, which gossip needs to connect over
      * real sockets, and HCD 1.2 forced to version 11 refuses an inbound pre-4.0 connection from a peer requesting 11 (its
      * inbound handshake asserts "cndb-6.8 peer with bad requestMessagingVersion: 11 == 10": with its messaging version
      * overridden it accepts only its minimum, 10), so the first node's shadow round fails with "Unable to gossip with any
      * peers". The other tests of the harness run without the network, with the in-JVM message delivery. Gossip with a
-     * real DSE node is covered by the unit tests against the captured DSE states.
+     * real DSE node is covered by the unit tests against the DSE states of {@code test/data/dse-compat}.
      */
     @Test
     @Ignore("HCD 1.2 at version 11 refuses inbound pre-4.0 connections requesting 11, so an HCD 1.2 cluster with gossip never forms (see javadoc)")
@@ -161,9 +160,9 @@ public class Dse6DialectSmokeTest extends DseDialectTestBase
             // the two upgraded nodes see each other at the current version and the HCD 1.2 node at the dialect
             for (int node = 1; node <= 2; node++)
             {
-                String status = compatStatus(cluster, node);
-                assertThat(status).contains("Peers with a known version   : 2 (1 speaking the pre-4.0 dialect)");
-                assertThat(status).contains("DSE peers                    : 0"); // HCD 1.2 gossips 11, not a DSE version
+                assertThat(peersAtDialect(cluster, node)).isEqualTo(1);
+                // HCD 1.2 gossips 11, not a DSE version
+                assertThat(compatStatus(cluster, node)).contains("DSE peers                    : 0");
             }
             // the HCD 1.2 node sees the upgraded nodes at 12, the version DSE parses, and still UN
             String gossip = cluster.get(3).nodetoolResult("gossipinfo").getStdout();

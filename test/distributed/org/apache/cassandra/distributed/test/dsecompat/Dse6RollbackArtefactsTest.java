@@ -49,7 +49,7 @@ import org.apache.cassandra.service.CacheService;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * What a node upgraded in place leaves on disk after running in {@code DSE_6} mode, and therefore what a
+ * What a node upgraded in place leaves on disk after running in the DSE 6 mode, and therefore what a
  * rollback to DSE has to do. The HCD 1.2 nodes write the same files as DSE nodes (trie {@code bb}, numeric
  * generations); node 2 is stopped while node 1 is down for its upgrade, which makes the upgraded node write
  * hints, and the commit log segment of the DSE 6.8.65 fixtures is put in the commit log directory before the
@@ -134,7 +134,7 @@ public class Dse6RollbackArtefactsTest extends DseDialectTestBase
             {
                 throw new RuntimeException(e);
             }
-            // the harness has already configured the node for the DSE_6 mode
+            // the harness has already configured the node for the DSE 6 mode
             IInstanceConfig config = cluster.get(node).config();
             Path nodes = Path.of(config.getString("metadata_directory")).resolve("nodes");
             for (String name : new String[]{ "local", "peers" })
@@ -155,7 +155,7 @@ public class Dse6RollbackArtefactsTest extends DseDialectTestBase
             .isEqualTo((long) DseFixtures.COLLECTION_TABLE_COUNT_STAR);
             assertThat(cluster.get(node).executeInternal("SELECT v FROM " + FIXTURE_KEYSPACE + ".t WHERE id = 25 AND ck = 'ck2'")[0][0]).isEqualTo("val50");
             // and deleted, with one line naming it
-            String deleted = fixtureSegment + " was written by DataStax Enterprise 6 and read at the start";
+            String deleted = "Deleted DataStax Enterprise 6 commit log segment .*" + fixtureSegment + ", read at the start";
             assertThat(cluster.get(node).logs().grep(deleted).getResult()).hasSize(1);
 
             String downPeer = cluster.get(2).config().hostId().toString();

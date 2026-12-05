@@ -16,7 +16,12 @@
 
 package org.apache.cassandra.distributed.test.dsecompat;
 
+import java.io.DataOutputStream;
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.lang.reflect.Field;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -24,6 +29,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
@@ -33,6 +39,13 @@ import com.google.common.collect.ImmutableSet;
 import org.junit.Assume;
 import org.junit.BeforeClass;
 
+import net.bytebuddy.ByteBuddy;
+import net.bytebuddy.description.type.TypeDescription;
+import net.bytebuddy.dynamic.ClassFileLocator;
+import net.bytebuddy.dynamic.loading.ClassLoadingStrategy;
+import net.bytebuddy.implementation.FixedValue;
+import net.bytebuddy.pool.TypePool;
+
 import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.config.DseCompatibilityConfig;
 import org.apache.cassandra.distributed.Constants;
@@ -40,6 +53,7 @@ import org.apache.cassandra.distributed.UpgradeableCluster;
 import org.apache.cassandra.distributed.api.ICluster;
 import org.apache.cassandra.distributed.api.IInstance;
 import org.apache.cassandra.distributed.api.IInstanceConfig;
+import org.apache.cassandra.distributed.api.IInvokableInstance;
 import org.apache.cassandra.distributed.api.NodeToolResult;
 import org.apache.cassandra.distributed.impl.AbstractCluster;
 import org.apache.cassandra.distributed.impl.InstanceConfig;
@@ -48,7 +62,13 @@ import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.distributed.upgrade.UpgradeTestBase;
 import org.apache.cassandra.dsecompat.DseFixtures;
 import org.apache.cassandra.dsecompat.DseFixtures.DseVersion;
+import org.apache.cassandra.locator.InetAddressAndPort;
+import org.apache.cassandra.net.DseDialectVersions;
 import org.apache.cassandra.net.MessagingService;
+
+import static net.bytebuddy.matcher.ElementMatchers.named;
+import static net.bytebuddy.matcher.ElementMatchers.takesArguments;
+import static org.apache.cassandra.utils.Clock.Global.currentTimeMillis;
 
 /**
  * In-JVM harness for the DSE 6 compatibility mode without any DSE binary.
@@ -60,7 +80,8 @@ import org.apache.cassandra.net.MessagingService;
  * nodes stands in for a DSE cluster for the handshake at version 11, the 3.0-layout messages and the on-disk
  * formats. It does not stand in for DSE's gossip: HCD 1.2 exchanges its own 4.0 application-state ordinals at
  * version 11 without translation (DSE's differ from ordinal 15 on), and it has none of DSE's handshake flags,
- * gossip JSON or schema-compatibility rules. Those are covered by unit tests against captured DSE bytes.
+ * gossip JSON or schema-compatibility rules. Those are covered by unit tests against the DSE bytes of
+ * {@code test/data/dse-compat}; the upgraded instances keep this software's ordinals with the stand-ins.
  * <p>
  * Tests extend this class directly, declared as {@code public class <name> extends DseDialectTestBase}: that is how
  * {@code .build/run-tests.sh} keeps them out of the plain jvm-dtest split. They build a {@link TestCase} with
@@ -88,9 +109,11 @@ public abstract class DseDialectTestBase extends UpgradeTestBase
     private static final String HCD12_TRIE_FORMAT = "org.apache.cassandra.io.sstable.format.trieindex.TrieIndexFormat";
     /** Present only in HCD 1.2, not in upstream 4.0: how the initializer recognises an HCD 1.2 instance. */
     private static final String HCD12_MARKER_FIELD = "SUPPORTED_DSE_VERSION";
-    /** Present only in this software, with the DSE_6 mode: how the initializer recognises an upgraded instance. */
+    /** Present only in this software, with the DSE 6 mode: how the initializer recognises an upgraded instance. */
     private static final String THIS_SOFTWARE_MARKER_CLASS = DseCompatibilityConfig.class.getName();
-    /** Present on the 5.0 line, not on the 4.0 one: how the initializer recognises a 5.0 jar without the DSE_6 mode. */
+    /** Decides, by messaging version, whether gossip states are written and read with DSE's ordinals. */
+    private static final String ENDPOINT_STATE_SERIALIZER = "org.apache.cassandra.gms.EndpointStateSerializer";
+    /** Present on the 5.0 line, not on the 4.0 one: how the initializer recognises a 5.0 jar without the DSE 6 mode. */
     private static final String V50_MARKER_FIELD = "VERSION_50";
 
     /** The version of the HCD 1.2 dtest jar; must match {@code dse.compat.hcd12.dtest.jar.version} in build.xml. */
@@ -137,7 +160,7 @@ public abstract class DseDialectTestBase extends UpgradeTestBase
     }
 
     /**
-     * A test case whose nodes start as HCD 1.2 at version 11 and are upgraded to this software in {@code DSE_6} mode.
+     * A test case whose nodes start as HCD 1.2 at version 11 and are upgraded to this software in the DSE 6 mode.
      * The configuration, builder and before-restart hooks a test adds run after the harness ones instead of replacing them.
      */
     protected static TestCase dse6TestCase(int nodes)
@@ -160,7 +183,7 @@ public abstract class DseDialectTestBase extends UpgradeTestBase
      * check on, the node exits with the "wrong configuration" code before logging anything). The check stays off after
      * the upgrade too, so a misspelt key in {@link #configureDse6} is not rejected at startup: only the compatstatus
      * assertions of the tests catch it. HCD 1.2 names sstables with UUIDs by default; DSE, and this software in
-     * {@code DSE_6} mode, use numeric generations. HCD 1.2 knows that setting only as
+     * the DSE 6 mode, use numeric generations. HCD 1.2 knows that setting only as
      * {@code enable_uuid_sstable_identifiers}, which this software reads as a deprecated alias of
      * {@code uuid_sstable_identifiers_enabled}; {@link #harnessBeforeNodeRestart} removes it before
      * {@link #configureDse6} sets the new name, since a configuration with both is refused whatever the check says.
@@ -262,8 +285,9 @@ public abstract class DseDialectTestBase extends UpgradeTestBase
     /**
      * Runs in every instance class loader before the instance starts. For an HCD 1.2 instance it pins the
      * messaging version to 11 and the trie sstable version to {@code bb} by initialising the two classes that
-     * read those properties while the properties are set (the same trick as {@code StreamingTest}); for an
-     * instance of this software it does nothing, the {@code DSE_6} mode sets the trie version itself. Any other
+     * read those properties while the properties are set (the same trick as {@code StreamingTest}); an instance of
+     * this software keeps its own gossip ordinals ({@link OwnGossipOrdinals}), the DSE 6 mode sets the trie version
+     * itself. Any other
      * instance is refused: a 5.0 jar without the mode is a stale dtest jar of this version (from another branch), a
      * 4.0 one comes from an upstream 4.0 dtest jar that outranks the HCD 1.2 one in {@code build/}.
      * <p>
@@ -279,7 +303,10 @@ public abstract class DseDialectTestBase extends UpgradeTestBase
         try
         {
             if (isLoadable(THIS_SOFTWARE_MARKER_CLASS, classLoader))
+            {
+                OwnGossipOrdinals.inject(classLoader);
                 return;
+            }
             Class<?> messagingService = Class.forName(MESSAGING_SERVICE, false, classLoader);
             if (hasDeclaredField(messagingService, V50_MARKER_FIELD))
                 throw new IllegalStateException("Instance " + node + " runs a 5.0 dtest jar without " + THIS_SOFTWARE_MARKER_CLASS +
@@ -316,6 +343,28 @@ public abstract class DseDialectTestBase extends UpgradeTestBase
         }
     }
 
+    /**
+     * In the DSE 6 mode this software gossips with DSE's application-state ordinals below messaging version 4.0, where
+     * only DSE peers are expected; the HCD 1.2 stand-ins use this software's ordinals at version 11, so an upgraded
+     * instance keeps them. A class apart: the instances, which lack ByteBuddy, load the harness for its lambdas.
+     */
+    private static final class OwnGossipOrdinals
+    {
+        static void inject(ClassLoader classLoader)
+        {
+            // the class of the instance's own jar, which must still have the method
+            ClassFileLocator locator = ClassFileLocator.ForClassLoader.of(classLoader);
+            TypeDescription serializer = TypePool.Default.of(locator).describe(ENDPOINT_STATE_SERIALIZER).resolve();
+            if (serializer.getDeclaredMethods().filter(named("dseOrdinals").and(takesArguments(int.class))).size() != 1)
+                throw new IllegalStateException(ENDPOINT_STATE_SERIALIZER + " has no dseOrdinals(int) to switch off");
+            new ByteBuddy().rebase(serializer, locator)
+                           .method(named("dseOrdinals"))
+                           .intercept(FixedValue.value(false))
+                           .make()
+                           .load(classLoader, ClassLoadingStrategy.Default.INJECTION);
+        }
+    }
+
     private static boolean isLoadable(String className, ClassLoader classLoader)
     {
         try
@@ -343,9 +392,27 @@ public abstract class DseDialectTestBase extends UpgradeTestBase
      */
     protected static void assertPeersAtDialect(UpgradeableCluster cluster, int node, int hcdPeers)
     {
-        String status = compatStatus(cluster, node);
-        if (!status.contains("(" + hcdPeers + " speaking the pre-4.0 dialect)"))
-            throw new AssertionError("node " + node + " should speak the pre-4.0 dialect with " + hcdPeers + " peers:\n" + status);
+        int atDialect = peersAtDialect(cluster, node);
+        if (atDialect != hcdPeers)
+            throw new AssertionError("node " + node + " should speak the pre-4.0 dialect with " + hcdPeers + " peers, not " + atDialect);
+    }
+
+    /** The number of other nodes of the cluster that a node of this software knows at the pre-4.0 dialect. */
+    protected static int peersAtDialect(ICluster<? extends IInstance> cluster, int node)
+    {
+        // the instances of this software are invokable, whichever cluster type they belong to
+        IInvokableInstance instance = (IInvokableInstance) cluster.get(node);
+        int count = 0;
+        for (int other = 1; other <= cluster.size(); other++)
+        {
+            if (other == node)
+                continue;
+            InetSocketAddress address = cluster.get(other).broadcastAddress();
+            if (instance.callOnInstance(() -> DseDialectVersions.isPre40(MessagingService.instance().versions,
+                                                                          InetAddressAndPort.getByAddress(address))))
+                count++;
+        }
+        return count;
     }
 
     /** Waits (bounded) until the local query returns the expected rows on every node: writes at ONE reach the others asynchronously. */
@@ -430,6 +497,32 @@ public abstract class DseDialectTestBase extends UpgradeTestBase
     }
 
     /**
+     * Writes the DSE 6.8.65 fixture hints for {@code hostId} into {@code directory}, created now, with placeholders for
+     * the two companions DSE writes when it closes a file. Returns the file, its {@code .crc32} and its statistics.
+     */
+    protected static List<Path> writeDseHintsFile(Path directory, UUID hostId)
+    {
+        long now = currentTimeMillis();
+        try
+        {
+            Path file = DseFixtures.writeDseHintsFile(DseVersion.DSE_6_8_65, directory, hostId, now, now);
+            String prefix = file.getFileName().toString().replace(".hints", "");
+            Path crc = file.resolveSibling(prefix + ".crc32");
+            Path statistics = file.resolveSibling(prefix + "-Statistics.hints");
+            Files.write(crc, "00000000".getBytes(StandardCharsets.UTF_8));
+            try (DataOutputStream out = new DataOutputStream(Files.newOutputStream(statistics)))
+            {
+                out.writeLong(DseFixtures.hintsRecords(file).size());
+            }
+            return List.of(file, crc, statistics);
+        }
+        catch (IOException e)
+        {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    /**
      * The schema of the DSE fixtures ({@link DseFixtures#fixtureSchema}) with the fixture keyspace replicated
      * {@code replicationFactor} times instead of once.
      */
@@ -442,7 +535,7 @@ public abstract class DseDialectTestBase extends UpgradeTestBase
             if (statement.startsWith("CREATE KEYSPACE "))
             {
                 if (!statement.contains(once))
-                    throw new IllegalStateException("the fixture keyspace is no longer created with " + once + ": " + statement);
+                    throw new IllegalStateException("the fixture keyspace is not created with " + once + ": " + statement);
                 statement = statement.replace(once, "'replication_factor': " + replicationFactor);
             }
             statements.add(statement);

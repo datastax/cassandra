@@ -25,7 +25,7 @@ import static org.apache.cassandra.distributed.shared.AssertUtils.assertRows;
 import static org.apache.cassandra.distributed.shared.AssertUtils.row;
 
 /**
- * TRUNCATE between HCD 1.2 nodes at messaging version 11 and nodes of this software in {@code DSE_6} mode. Three
+ * TRUNCATE between HCD 1.2 nodes at messaging version 11 and nodes of this software in the DSE 6 mode. Three
  * nodes, node 1 upgraded first, then node 2; after each upgrade a table with RF 3 and one with RF 1, with rows both
  * in sstables and in memtables, are truncated by a coordinator of each version, and every node is checked empty.
  */

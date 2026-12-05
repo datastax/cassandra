@@ -37,7 +37,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * A node upgraded in place finds a hints file DataStax Enterprise 6 wrote for a peer that is still DSE (the HCD 1.2
  * stand-in at messaging version 11; HCD 1.2 writes hints files in its own format, so the file is the 6.8.65 fixture
- * written for the peer's host id, with its hints created now so that they are live). In {@code DSE_6} mode the hints
+ * written for the peer's host id, with its hints created now so that they are live). In the DSE 6 mode the hints
  * dispatch start converts it into a hints file of this software and the hints reach the peer at 11, which applies
  * them: the data set of the fixtures README, which nothing else sends it. The DSE file and its companions are
  * deleted, and the converted file once delivered. The in-JVM nodes run without gossip, so the dispatch is started by

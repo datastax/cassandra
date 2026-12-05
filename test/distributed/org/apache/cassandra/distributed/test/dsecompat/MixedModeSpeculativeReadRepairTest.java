@@ -31,7 +31,7 @@ import static org.apache.cassandra.net.Verb.READ_REPAIR_REQ;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * The speculative write of a blocking read repair sent by a node of this software in {@code DSE_6} mode to an HCD 1.2
+ * The speculative write of a blocking read repair sent by a node of this software in the DSE 6 mode to an HCD 1.2
  * replica at messaging version 11, below the lowest version this software otherwise knows. Three nodes, RF 3, node 1
  * upgraded first, then node 2, node 3 staying on HCD 1.2. After each upgrade the upgraded node coordinates a QUORUM read
  * of a row only it holds, with the other contacted replica stale and the repair mutation to that replica lost: the

@@ -39,7 +39,7 @@ import org.apache.cassandra.net.Verb;
  * {@code datacenter1} with nodes 1 to 3 and {@code datacenter2} with nodes 4 to 6, one rack each (or, with
  * {@link #testCaseWithTwoRacks}, a rack of two nodes and a rack of one in each). Every node starts as
  * HCD 1.2 at messaging version 11 (standing in for DSE 6, see {@link DseDialectTestBase}); nodes 1, 4 and 5 are upgraded to
- * this software in {@code DSE_6} mode, in that order: one data center partly upgraded (one node of three), the other mostly
+ * this software in the DSE 6 mode, in that order: one data center partly upgraded (one node of three), the other mostly
  * (two of three), so that every coordinator, forwarder, leader and replica role is held by both versions somewhere. An
  * HCD 1.2 coordinator gives every forwarding target the forwarder's message id, where DSE gives each its own: the
  * forwarding with DSE's ids is built by hand in {@code MixedModeForwardingTest}.

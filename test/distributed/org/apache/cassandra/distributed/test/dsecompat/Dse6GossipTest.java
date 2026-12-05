@@ -17,8 +17,11 @@
 package org.apache.cassandra.distributed.test.dsecompat;
 
 import java.net.UnknownHostException;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import org.junit.Test;
@@ -48,12 +51,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 
 /**
- * Gossip between nodes of this software in {@code DSE_6} mode: they publish the {@code NET_VERSION} DSE can
+ * Gossip between nodes of this software in the DSE 6 mode: they publish the {@code NET_VERSION} DSE can
  * parse (12) and a {@code DSE_GOSSIP_STATE} with DSE version 6.8.1, and still negotiate their real messaging version
  * with each other, through a restart and a schema change. Gossip with a node speaking the DSE dialect is covered by
- * the unit test {@code DseGossipTest}, against gossip states captured from DSE. No HCD 1.2 node takes part: the class
+ * the unit test {@code DseGossipTest}, against the DSE gossip states of {@code test/data/dse-compat}. No HCD 1.2 node takes part: the class
  * is a plain in-JVM dtest, which needs no HCD 1.2 dtest jar and runs with the other in-JVM dtests; it uses the
- * {@code DSE_6} configuration and the {@code compatstatus} helper of {@link DseDialectTestBase}. The attempt to have an
+ * DSE 6 configuration and the {@code compatstatus} helper of {@link DseDialectTestBase}. The attempt to have an
  * HCD 1.2 node join such nodes is {@code Dse6DialectSmokeTest#hcd12PeerAtTheDialectJoinsDse6Nodes}.
  */
 public class Dse6GossipTest extends TestBaseImpl
@@ -64,7 +67,7 @@ public class Dse6GossipTest extends TestBaseImpl
     @Test
     public void dse6NodesGossipTheDseVersionAndNegotiateTheirOwn() throws Throwable
     {
-        // the DSE_6 mode sets the trie sstable version as a system property the in-JVM instances share: restored at the end
+        // the DSE 6 mode sets the trie sstable version as a system property the in-JVM instances share: restored at the end
         // a subnet of its own: in-JVM clusters of other suites on 127.0.0.x must not reach these nodes
         try (WithProperties trieVersion = new WithProperties().clear(TRIE_INDEX_FORMAT_VERSION);
              Cluster cluster = formerDseNodes(Cluster.build(3)
@@ -107,7 +110,7 @@ public class Dse6GossipTest extends TestBaseImpl
         }
     }
 
-    /** The settings of the {@code DSE_6} mode without the mode itself: the storage a DSE 6 node can read. */
+    /** The settings of the DSE 6 mode without the mode itself: the storage a DSE 6 node can read. */
     private static void formerDseNode(IInstanceConfig config)
     {
         DseDialectTestBase.configureDse6(config);
@@ -117,7 +120,7 @@ public class Dse6GossipTest extends TestBaseImpl
     /**
      * As on a real upgrade, the nodes enter the mode on a restart, on data they wrote before. The nodes of {@code builder},
      * configured with {@link #formerDseNode}, first start without the mode, with the trie sstable version DSE reads, and
-     * the test keyspace is created; then each node restarts in {@code DSE_6} mode.
+     * the test keyspace is created; then each node restarts in the DSE 6 mode.
      */
     private static Cluster formerDseNodes(Cluster.Builder builder) throws Throwable
     {
@@ -153,7 +156,7 @@ public class Dse6GossipTest extends TestBaseImpl
     @Test
     public void peersTakenForDseNodesByAStaleReleaseAreBackAtTheCurrentVersion() throws Throwable
     {
-        // the DSE_6 mode sets the trie sstable version as a system property the in-JVM instances share: restored at the end
+        // the DSE 6 mode sets the trie sstable version as a system property the in-JVM instances share: restored at the end
         // a subnet of its own: in-JVM clusters of other suites on 127.0.0.x must not reach these nodes
         try (WithProperties trieVersion = new WithProperties().clear(TRIE_INDEX_FORMAT_VERSION);
              Cluster cluster = formerDseNodes(Cluster.build(3)
@@ -176,7 +179,7 @@ public class Dse6GossipTest extends TestBaseImpl
             cluster.get(3).shutdown().get();
             cluster.get(3).startup();
             awaitNewGeneration(cluster, 3);
-            List<String> seeded = cluster.get(3).logs().grep(mark, "stored with a DSE 6 release \\(4\\.0\\.0\\.<build>\\); connecting to them with the pre-4.0 handshake at version 11").getResult();
+            List<String> seeded = cluster.get(3).logs().grep(mark, "connecting to the DSE 6 peers .* with the pre-4.0 handshake").getResult();
             assertThat(seeded).as("the stale rows took both peers for DSE nodes").hasSize(1);
             for (String peer : peers)
                 assertThat(seeded.get(0)).contains('/' + peer);
@@ -193,7 +196,7 @@ public class Dse6GossipTest extends TestBaseImpl
             .isEqualTo(new Object[][]{ { "one", 1 } });
 
             // the recovery ran for both peers: their version rose out of the dialect the stale rows had put them at
-            List<String> raised = cluster.get(3).logs().grep(mark, "is at messaging version \\d+, not at the pre-4.0 dialect; reconnecting to it with the 4.0-style handshake").getResult();
+            List<String> raised = cluster.get(3).logs().grep(mark, "is at messaging version \\d+; reconnecting with the 4.0-style handshake").getResult();
             for (String peer : peers)
                 assertThat(raised).as("version of " + peer + " raised").anyMatch(line -> line.contains('/' + peer + " is at messaging version"));
             // every connection the restarted node made to its peers ended at the current version: gossip (urgent) and
@@ -214,6 +217,10 @@ public class Dse6GossipTest extends TestBaseImpl
                     assertThat(last).as(type + " connection to " + peer).contains("successfully connected, version = " + current + ',');
                 }
             }
+            // while the restarted node had its peers at the dialect it sent them its states with DSE's ordinals: they see
+            // its own states again
+            for (int peer = 1; peer <= 2; peer++)
+                awaitOwnStatesSeenBy(cluster, 3, peer);
             // the peers gossip the release of this software again: the next start connects to them with the 4.0-style handshake
             for (String peer : peers)
             {
@@ -227,15 +234,13 @@ public class Dse6GossipTest extends TestBaseImpl
 
     /**
      * Two nodes of this software both restarted with a stale DSE 6 release stored for the other, as in an upgrade of the
-     * whole cluster at once: each presumes the other to be a DSE node and sends it no endpoint state at first. Each
-     * presumption ends, by the other's message without any state or by the other's NET_VERSION (in whichever order the
-     * shadow round and the first gossip messages go; the first way is covered by DsePeerGossipTest). Both are then up, at
-     * the current version, and the cluster works.
+     * whole cluster at once: each starts at the pre-4.0 dialect with the other. Both are then up, at the current version,
+     * see each other's own states, and the cluster works.
      */
     @Test
-    public void twoNodesPresumingEachOtherToBeDseNodesStillExchangeTheirStates() throws Throwable
+    public void twoNodesWithAStaleDseReleaseOfEachOtherStillExchangeTheirStates() throws Throwable
     {
-        // the DSE_6 mode sets the trie sstable version as a system property the in-JVM instances share: restored at the end
+        // the DSE 6 mode sets the trie sstable version as a system property the in-JVM instances share: restored at the end
         // a subnet of its own: in-JVM clusters of other suites on 127.0.0.x must not reach these nodes
         try (WithProperties trieVersion = new WithProperties().clear(TRIE_INDEX_FORMAT_VERSION);
              Cluster cluster = formerDseNodes(Cluster.build(2)
@@ -265,7 +270,7 @@ public class Dse6GossipTest extends TestBaseImpl
 
             for (int node = 1; node <= 2; node++)
             {
-                List<String> seeded = cluster.get(node).logs().grep(marks[node - 1], "stored with a DSE 6 release").getResult();
+                List<String> seeded = cluster.get(node).logs().grep(marks[node - 1], "connecting to the DSE 6 peers").getResult();
                 assertThat(seeded).as("node " + node + " seeded the other").hasSize(1);
                 assertThat(seeded.get(0)).contains('/' + addresses[2 - node]);
             }
@@ -277,8 +282,7 @@ public class Dse6GossipTest extends TestBaseImpl
                     String status = cluster.get(n).nodetoolResult("status").getStdout();
                     assertThat(Pattern.compile("^UN ", Pattern.MULTILINE).matcher(status).results().count()).as("node " + n + ":\n" + status).isEqualTo(2);
                 });
-                List<String> ended = cluster.get(node).logs().grep(marks[node - 1], "is not a DSE 6 node .*it was presumed one").getResult();
-                assertThat(ended).as("node " + node + " ended its presumption of the other").anyMatch(line -> line.contains('/' + addresses[2 - n] + " is not a DSE 6 node"));
+                awaitOwnStatesSeenBy(cluster, 3 - node, node);
             }
             cluster.coordinator(2).execute("INSERT INTO " + KEYSPACE + ".t (k, v) VALUES (1, 'one')", ConsistencyLevel.ALL);
             assertThat(cluster.coordinator(1).execute("SELECT v FROM " + KEYSPACE + ".t WHERE k = 1", ConsistencyLevel.ALL))
@@ -307,14 +311,10 @@ public class Dse6GossipTest extends TestBaseImpl
     /** Every node of the cluster is seen by {@code node} with {@code NET_VERSION} 12 in gossip. */
     private static void assertGossipsPublishedNetVersion(Cluster cluster, int node)
     {
-        String gossip = cluster.get(node).nodetoolResult("gossipinfo").getStdout();
         for (int peer = 1; peer <= cluster.size(); peer++)
         {
             String address = cluster.get(peer).broadcastAddress().getAddress().getHostAddress();
-            int start = gossip.indexOf('/' + address);
-            assertThat(start).as("state of " + address + " in gossipinfo of node " + node + ":\n" + gossip).isNotNegative();
-            int end = gossip.indexOf("\n/", start + 1);
-            String state = gossip.substring(start, end < 0 ? gossip.length() : end);
+            String state = gossipState(cluster, node, address);
             assertThat(state).as("NET_VERSION gossiped by " + address).containsPattern("NET_VERSION:\\d+:" + PUBLISHED_NET_VERSION + "\\b");
             // DSE's DSE_GOSSIP_STATE, with the DSE version below the one from which DSE groups the range reads of an index query
             assertThat(state).as("DSE_GOSSIP_STATE gossiped by " + address).containsPattern("X_11_PADDING:\\d+:\\{.*\"dse_version\":\"" + PUBLISHED_DSE_VERSION + "\"");
@@ -329,11 +329,7 @@ public class Dse6GossipTest extends TestBaseImpl
         await().atMost(1, TimeUnit.MINUTES).pollInterval(1, TimeUnit.SECONDS).untilAsserted(() -> {
             for (int node = 1; node <= cluster.size(); node++)
             {
-                String gossip = cluster.get(node).nodetoolResult("gossipinfo").getStdout();
-                int start = gossip.indexOf('/' + address);
-                assertThat(start).as("state of " + address + " in gossipinfo of node " + node).isNotNegative();
-                int end = gossip.indexOf("\n/", start + 1);
-                String state = gossip.substring(start, end < 0 ? gossip.length() : end);
+                String state = gossipState(cluster, node, address);
                 assertThat(state).as("generation of " + address + " seen by node " + node).contains("generation:" + generation + '\n');
             }
         });
@@ -344,16 +340,55 @@ public class Dse6GossipTest extends TestBaseImpl
     {
         int current = cluster.get(node).callOnInstance(() -> MessagingService.current_version);
         await().atMost(1, TimeUnit.MINUTES).pollInterval(1, TimeUnit.SECONDS).untilAsserted(() -> {
-            String status = DseDialectTestBase.compatStatus(cluster, node);
-            assertThat(status).contains("(0 speaking the pre-4.0 dialect)");
             for (int peer = 1; peer <= cluster.size(); peer++)
             {
                 if (peer == node)
                     continue;
-                IInvokableInstance instance = cluster.get(peer);
-                String address = instance.callOnInstance(() -> FBUtilities.getBroadcastAddressAndPort().getHostAddressAndPort());
-                assertThat(status).containsPattern(Pattern.quote(address) + "\\s+" + current + "\\b");
+                String address = hostAddressAndPort(cluster, peer);
+                int version = cluster.get(node).callOnInstance(() -> MessagingService.instance().versions.knows(address(address))
+                                                                     ? MessagingService.instance().versions.getRaw(address(address))
+                                                                     : -1);
+                assertThat(version).as("version of " + address + " on node " + node).isEqualTo(current);
             }
         });
+    }
+
+    /**
+     * Waits until {@code observer} holds the states gossiped by {@code node} under the names {@code node} gives them
+     * itself, among them {@code STATUS_WITH_PORT}, {@code SSTABLE_VERSIONS} and {@code INDEX_STATUS} when it has them.
+     */
+    private static void awaitOwnStatesSeenBy(Cluster cluster, int node, int observer)
+    {
+        String address = cluster.get(node).broadcastAddress().getAddress().getHostAddress();
+        Set<String> own = stateNames(gossipState(cluster, node, address));
+        assertThat(own).as("states of node " + node).contains("STATUS_WITH_PORT");
+        Set<String> expected = new HashSet<>();
+        for (String name : new String[]{ "STATUS_WITH_PORT", "SSTABLE_VERSIONS", "INDEX_STATUS" })
+            if (own.contains(name))
+                expected.add(name);
+        await().atMost(1, TimeUnit.MINUTES).pollInterval(1, TimeUnit.SECONDS).untilAsserted(() -> {
+            Set<String> seen = stateNames(gossipState(cluster, observer, address));
+            assertThat(seen).as("states of node " + node + " seen by node " + observer).containsAll(expected);
+        });
+    }
+
+    /** The block of {@code nodetool gossipinfo} of {@code node} about {@code address}. */
+    private static String gossipState(Cluster cluster, int node, String address)
+    {
+        String gossip = cluster.get(node).nodetoolResult("gossipinfo").getStdout();
+        int start = gossip.indexOf('/' + address);
+        assertThat(start).as("state of " + address + " in gossipinfo of node " + node + ":\n" + gossip).isNotNegative();
+        int end = gossip.indexOf("\n/", start + 1);
+        return gossip.substring(start, end < 0 ? gossip.length() : end);
+    }
+
+    /** The application state names of a gossipinfo block: its {@code NAME:version:value} lines. */
+    private static Set<String> stateNames(String state)
+    {
+        Set<String> names = new HashSet<>();
+        Matcher matcher = Pattern.compile("^\\s+([A-Z_0-9]+):\\d+:", Pattern.MULTILINE).matcher(state);
+        while (matcher.find())
+            names.add(matcher.group(1));
+        return names;
     }
 }

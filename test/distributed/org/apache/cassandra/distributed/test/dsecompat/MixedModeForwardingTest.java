@@ -48,7 +48,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * Writes forwarded across datacenters between HCD 1.2 nodes at messaging version 11 and nodes of this software in
- * {@code DSE_6} mode. Two datacenters of two nodes, one of each version in each (nodes 1 and 3 upgraded), and a keyspace
+ * the DSE 6 mode. Two datacenters of two nodes, one of each version in each (nodes 1 and 3 upgraded), and a keyspace
  * with two replicas in each datacenter: a write coordinated in one datacenter reaches the other through one of its nodes,
  * which the mutation names with the {@code FWD_TO} param; that node forwards it to its neighbour with the {@code FWD_FRM}
  * param, and the neighbour answers the coordinator directly. With writes at ALL coordinated by every node, the forwarder

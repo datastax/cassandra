@@ -33,7 +33,7 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 /**
- * Hinted handoff between HCD 1.2 nodes at messaging version 11 and a node of this software in {@code DSE_6} mode.
+ * Hinted handoff between HCD 1.2 nodes at messaging version 11 and a node of this software in the DSE 6 mode.
  * Three nodes, RF 3, node 1 upgraded. A replica is stopped, rows are written at ONE by a coordinator of the other
  * version, which stores hints for the stopped replica when the mutations time out, and the replica is restarted:
  * the hints must then reach it across the version boundary.
@@ -112,7 +112,7 @@ public class MixedModeHintsTest extends DseDialectTestBase
     }
 
     /**
-     * An HCD 1.2 node coordinates while the upgraded node is down; the upgraded node then restarts in {@code DSE_6}
+     * An HCD 1.2 node coordinates while the upgraded node is down; the upgraded node then restarts in the DSE 6
      * mode among HCD 1.2 peers.
      */
     @Ignore("HCD 1.2, like Cassandra 3.0 to 4.0 and DSE 6, dispatches hints only to a peer that gossips its own " +

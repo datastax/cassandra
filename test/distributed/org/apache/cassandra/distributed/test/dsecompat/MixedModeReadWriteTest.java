@@ -40,7 +40,7 @@ import static org.apache.cassandra.distributed.shared.AssertUtils.row;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * Reads and writes between HCD 1.2 nodes at messaging version 11 and nodes of this software in {@code DSE_6} mode:
+ * Reads and writes between HCD 1.2 nodes at messaging version 11 and nodes of this software in the DSE 6 mode:
  * a three-node cluster with RF 3 (and a keyspace with RF 1, so that requests go to a single owner), node 1
  * upgraded first, then node 2, node 3 staying on HCD 1.2. After each upgrade every scenario runs twice, once written
  * by the upgraded node and read by the HCD 1.2 node, once the other way round, at the consistency level pairs that
