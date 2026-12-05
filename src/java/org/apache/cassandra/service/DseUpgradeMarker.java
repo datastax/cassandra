@@ -39,9 +39,7 @@ import org.apache.cassandra.utils.SyncUtil;
  * <p>
  * The node writes it on its first start in the DSE 6 compatibility mode. While it exists, a start outside the mode
  * is refused, because DSE peers may still be in the cluster and a node without the mode cannot talk to them. The
- * operator deletes it once every node of the cluster runs this software, before dropping the mode. No
- * release-version heuristics are used to detect DSE peers at startup: the marker and the record of DSE 6 peers
- * ({@link DsePeersRecord}) are the only evidence the check of a start outside the mode uses.
+ * operator deletes it once every node of the cluster runs this software, before dropping the mode.
  */
 public final class DseUpgradeMarker
 {

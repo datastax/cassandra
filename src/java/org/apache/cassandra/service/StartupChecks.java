@@ -151,7 +151,6 @@ public class StartupChecks
                                                                       checkMaxMapCount,
                                                                       checkReadAheadKbSetting,
                                                                       checkDataDirs,
-                                                                      DseStartupChecks.loadDsePeersRecord,
                                                                       DseStartupChecks.checkDse6Artefacts,
                                                                       checkSSTablesFormat,
                                                                       checkSystemKeyspaceState,

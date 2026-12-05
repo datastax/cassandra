@@ -44,7 +44,6 @@ import org.apache.cassandra.net.DseCompatRefusals;
 import org.apache.cassandra.net.DsePeers;
 import org.apache.cassandra.net.EndpointMessagingVersions;
 import org.apache.cassandra.net.MessagingService;
-import org.apache.cassandra.service.DsePeersRecord;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.tools.NodeProbe;
 import org.apache.cassandra.tools.Output;
@@ -93,11 +92,10 @@ public class CompatStatusTest extends CQLTester
             assertThat(lines).contains(String.format("  %-45s %d", "127.0.0.42:7000", MessagingService.current_version));
             assertThat(lines).contains(String.format("  %-45s %d  (pre-4.0 dialect)", "127.0.0.43:7000", MessagingService.VERSION_3014));
             assertThat(out).contains("(1 speaking the pre-4.0 dialect)");
-            // outside the DSE 6 mode: the DSE peers and their record are not kept, and nothing was refused
+            // outside the DSE 6 mode: the DSE peers are not kept, and nothing was refused
             String notInTheMode = "(storage_compatibility_mode " + DatabaseDescriptor.getStorageCompatibilityMode() +
                                   ")\n";
             assertThat(out).contains("DSE peers                    : not tracked " + notInTheMode);
-            assertThat(out).contains("DSE 6 peers on record        : not maintained " + notInTheMode);
             assertThat(out).contains("Requests refused (upgrade)   : 0\n");
         }
         finally
@@ -126,12 +124,11 @@ public class CompatStatusTest extends CQLTester
             tool.assertOnCleanExit();
             List<String> lines = Arrays.asList(tool.getStdout().split("\\R"));
             assertThat(lines).contains("Requests refused (upgrade)   : 3");
-            // the peer versions, the DSE peers, the record of DSE peers, then the refusals
+            // the peer versions, the DSE peers, then the refusals
             String out = tool.getStdout();
             assertThat(out.indexOf("Peers with a known version")).isNotNegative()
                                                                   .isLessThan(out.indexOf("DSE peers                    :"));
-            assertThat(out.indexOf("DSE peers                    :")).isLessThan(out.indexOf("DSE 6 peers on record        :"));
-            assertThat(out.indexOf("DSE 6 peers on record        :")).isLessThan(out.indexOf("Requests refused (upgrade)"));
+            assertThat(out.indexOf("DSE peers                    :")).isLessThan(out.indexOf("Requests refused (upgrade)"));
             assertThat(lines).contains(String.format("  %-45s %d", "read with an index hint", 1));
             assertThat(lines).contains(String.format("  %-45s %d", "verb PING_REQ to a DSE 6 peer", 2));
         }
@@ -177,33 +174,6 @@ public class CompatStatusTest extends CQLTester
     }
 
     @Test
-    public void printsTheRecordInDse6Mode() throws Exception
-    {
-        InetAddressAndPort dsePeer = InetAddressAndPort.getByName("127.0.0.44:7000");
-        boolean localKnown = knowLocalEndpoint();
-        StorageCompatibilityMode storageModeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
-        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
-        DsePeersRecord.clear();
-        try
-        {
-            // in DSE_6 mode a peer seen at the dialect enters the record of DSE 6 peers
-            MessagingService.instance().versions.set(dsePeer, MessagingService.VERSION_3014);
-            DsePeersRecord.awaitPersisted();
-            ToolRunner.ToolResult tool = ToolRunner.invokeNodetool("compatstatus");
-            tool.assertOnCleanExit();
-            assertThat(tool.getStdout()).contains("DSE 6 peers on record        : 1 [127.0.0.44:7000]\n");
-        }
-        finally
-        {
-            MessagingService.instance().versions.reset(dsePeer);
-            forgetLocalEndpoint(localKnown);
-            DatabaseDescriptor.setStorageCompatibilityMode(storageModeBefore);
-            DsePeersRecord.clear();
-        }
-        assertThat(MessagingService.instance().versions.minClusterVersion).isEqualTo(MessagingService.current_version);
-    }
-
-    @Test
     public void aDseNodeKnownFromGossipOnlyWithoutTheMode() throws Exception
     {
         InetAddressAndPort dseNode = InetAddressAndPort.getByName("127.0.0.46:7000");
@@ -219,10 +189,7 @@ public class CompatStatusTest extends CQLTester
             assertThat(lines).anyMatch(line -> line.matches("Peers with a known version   : \\d+ \\(0 speaking the pre-4.0 dialect, 1 DSE 6 node\\(s\\) known from gossip only\\)"))
                              .contains(String.format("  %-45s %d  (DSE 6 node known from gossip only)", "127.0.0.46:7000", 1536))
                              .contains("DSE peers                    : not tracked (storage_compatibility_mode " +
-                                       DatabaseDescriptor.getStorageCompatibilityMode() + ")")
-                             .contains("DSE 6 peers on record        : not maintained (storage_compatibility_mode " +
                                        DatabaseDescriptor.getStorageCompatibilityMode() + ")");
-            assertThat(DsePeersRecord.peers()).isEmpty();
         }
         finally
         {
@@ -263,7 +230,6 @@ public class CompatStatusTest extends CQLTester
         Mockito.when(probe.getSSTableFormatVersion()).thenReturn("bti-da");
         Mockito.when(probe.getEndpointMessagingVersions()).thenReturn(Map.of("127.0.0.45:7000", MessagingService.VERSION_3014));
         Mockito.when(probe.getDsePeers()).thenReturn(Map.of("127.0.0.45:7000", "release 4.0.0.6865, NET_VERSION 1024"));
-        Mockito.when(probe.getDsePeersOnRecord()).thenThrow(new UndeclaredThrowableException(new AttributeNotFoundException("DsePeersOnRecord")));
         Mockito.when(probe.getDseCompatRefusals()).thenThrow(new UndeclaredThrowableException(new AttributeNotFoundException("DseCompatRefusals")));
 
         new CompatStatus().execute(probe);
@@ -275,12 +241,11 @@ public class CompatStatusTest extends CQLTester
                          String.format("  %-45s %d  (pre-4.0 dialect)", "127.0.0.45:7000", MessagingService.VERSION_3014),
                          "DSE peers                    : 1",
                          String.format("  %-45s %s", "127.0.0.45:7000", "release 4.0.0.6865, NET_VERSION 1024"),
-                         "DSE 6 peers on record        : unknown (this node does not report them)",
                          "Requests refused (upgrade)   : unknown (this node does not report them)");
 
         // any other failure is not hidden
         UndeclaredThrowableException other = new UndeclaredThrowableException(new IOException("connection lost"));
-        Mockito.doThrow(other).when(probe).getDsePeersOnRecord();
+        Mockito.doThrow(other).when(probe).getDseCompatRefusals();
         assertThatThrownBy(() -> new CompatStatus().execute(probe)).isSameAs(other);
     }
 
