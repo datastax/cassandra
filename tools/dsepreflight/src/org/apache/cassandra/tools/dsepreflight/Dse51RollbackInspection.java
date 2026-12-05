@@ -113,7 +113,7 @@ final class Dse51RollbackInspection
                                                         SystemKeyspace.REPAIRS, SystemKeyspace.TOP_PARTITIONS);
     /** This software's tables of {@code system_schema}, which DSE 5.1 does not have. */
     @VisibleForTesting
-    static final Set<String> OWN_SCHEMA_TABLES = Set.of(SchemaKeyspaceTables.COLUMN_MASKS);
+    static final Set<String> OWN_SCHEMA_TABLES = Set.of(SchemaKeyspaceTables.COLUMN_MASKS, SchemaKeyspaceTables.HIDDEN_COLUMNS);
     /** The keyspaces whose tables DSE 5.1 defines in its code, and writes the definitions of to system_schema. */
     private static final List<String> LOCAL_KEYSPACES = List.of(SchemaConstants.SYSTEM_KEYSPACE_NAME,
                                                                 SchemaConstants.SCHEMA_KEYSPACE_NAME);

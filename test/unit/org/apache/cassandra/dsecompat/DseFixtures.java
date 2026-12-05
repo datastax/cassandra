@@ -1174,6 +1174,38 @@ public final class DseFixtures
         }
     }
 
+    /**
+     * Single DSE nodes with materialized views in keyspace {@code v}, of cluster {@code dse_fixture}, DC {@code dc1},
+     * rack {@code rack1} and one token, whose files {@link #viewsNodeDirectory} holds: those of {@code views}, with
+     * views of both formats.
+     */
+    public enum DseViewsNode
+    {
+        DSE_6_8_66("views", "dse-6.8.66", "1340326297122284446"),
+        DSE_6_9_26("views", "dse-6.9.26", "1054942250772450058");
+
+        public final String fixture;
+        public final String dir;
+        public final String token;
+
+        DseViewsNode(String fixture, String dir, String token)
+        {
+            this.fixture = fixture;
+            this.dir = dir;
+            this.token = token;
+        }
+    }
+
+    /**
+     * What a single DSE node with views left after a drain: the data directories of its {@code system_schema} and of
+     * keyspace {@code v}, those of {@code system.built_views} and {@code system.view_builds_in_progress}, and
+     * {@code nodes/local} of its metadata directory.
+     */
+    public static Path viewsNodeDirectory(DseViewsNode node)
+    {
+        return existing(ROOT.resolve(node.fixture).resolve(node.dir));
+    }
+
     static Path existing(Path path)
     {
         assertTrue("missing fixture " + path.toAbsolutePath(), Files.exists(path));

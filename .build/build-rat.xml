@@ -78,6 +78,7 @@
                  <exclude name="test/data/jmxdump/cassandra-*-jmx.yaml"/>
                  <exclude name="test/data/dse-compat/conf/**"/>
                  <exclude name="test/data/dse-compat/**/*_txn_*.log"/>
+                 <exclude name="test/data/dse-compat/views*/*/nodes/**"/>
                  <exclude name=".github/**"/>
                  <!-- Documentation files -->
                  <exclude name=".github/pull_request_template.md"/>

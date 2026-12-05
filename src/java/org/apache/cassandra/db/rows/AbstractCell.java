@@ -214,7 +214,7 @@ public abstract class AbstractCell<V> extends Cell<V>
             return String.format("[%s[%s]=%s %s]",
                                  column().name,
                                  path() == null ? "?" : ct.nameComparator().getString(path().get(0)),
-                                 isTombstone() ? "<tombstone>" : ct.valueComparator().getString(value(), accessor()),
+                                 isTombstone() ? "<tombstone>" : Cells.valueString(this, ct.valueComparator()),
                                  livenessInfoString());
         }
         if (type instanceof UserType && type.isMultiCell())
@@ -243,7 +243,7 @@ public abstract class AbstractCell<V> extends Cell<V>
     {
         try
         {
-            return type.getString(value(), accessor());
+            return Cells.valueString(this, type);
         }
         catch (Exception e)
         {

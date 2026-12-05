@@ -215,6 +215,10 @@ Upgrading
       they gave before.
     - A materialized view's internal SELECT is prepared again when the view's definition changes: a view of every
       column built after its base table gets a column has that column's cells.
+    - system_schema has a new table, hidden_columns (the hidden columns of views of DSE's format), on every cluster. It
+      stays empty unless the cluster ran DSE, and leaves the schema version unchanged while empty.
+    - sstabledump prints an empty value its type can't read, as the hidden cells of a view of DSE's format have, as an
+      empty string; it failed on it.
     - The offline tools that write sstables (sstableupgrade, sstablescrub, sstablesplit) and clients such as
       CQLSSTableWriter write what a node in their configured storage compatibility mode writes: the
       storage_compatibility_mode of the cassandra.yaml they read or, for a client, the system property

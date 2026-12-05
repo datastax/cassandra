@@ -753,3 +753,34 @@ Not fixtures, recorded here: `java -version` printed `openjdk version "1.8.0_512
 `1.8.0_512-b09`); no installed file of DSE is a netty-tcnative library: the server's netty is
 `netty-all-4.0.54.1.dse.jar`, whose only native library is the epoll transport
 (`META-INF/native/libnetty_transport_native_epoll_x86_64.so`).
+
+## `views/`
+
+Single DSE nodes with materialized views in keyspace `v`, for the tests of views in `DSE_6_8` and `DSE_6_9`. Each node
+was the `docker.io/datastax/dse-server` image of its release, started with `CLUSTER_NAME=dse_fixture`, `NUM_TOKENS=1`,
+`DC=dc1` and `RACK=rack1` on 2026-12-05, given the CQL files of this directory with `cqlsh -f` (`writes.cql`: a
+`-- flush` line was `nodetool flush v`, a `-- sleep <seconds>` line a pause) and drained. Copied: the data directories
+of `system_schema` and `v` (snapshots left out, empty table directories not kept, and the `system_schema` tables
+`vertices`, `edges`, `triggers`, `functions`, `aggregates` and `indexes` left out, which held only partition
+deletions), those of `system.built_views` and `system.view_builds_in_progress`, and `nodes/local` of the metadata
+directory.
+
+| Directory | `RELEASE_VERSION` | Schema version | Host id | Token |
+|---|---|---|---|---|
+| `dse-6.8.66` | `4.0.0.6866` | `b2461fb3-d724-3d98-a7c8-15c87e4d7687` | `9ae52889-3d55-4f58-a712-aeae8a33d43e` | `1340326297122284446` |
+| `dse-6.9.26` | `4.0.0.6926` | `72d6cd33-3d0a-3de8-987c-bd8abaf8ec84` | `db38eda1-150c-4dd9-a50d-c857a115c72a` | `1054942250772450058` |
+
+Each node was started with `-Dcassandra.mv.create_legacy_schema=true` and given `schema-legacy.cql`, whose views have
+DSE's legacy format (`system_schema.views.version` 0), no hidden columns, and `required_for_liveness` false on every
+column; then restarted without the property and given `schema.cql` (and
+`schema-69.cql` on 6.9.26), `writes.cql`, the same with `v.lt`, `writes-other.cql` (and `writes-69.cql` on 6.9.26),
+`ddl-after.cql`, `writes-after.cql` and `schema-built.cql`, whose views DSE built from the written base tables. The
+views of `schema.cql` and `schema-built.cql` have DSE 6.7's format (version 1) with their hidden columns in
+`system_schema.hidden_columns`; `rt1`, `rlt` and their views, the twins of `t1`, `lt` and theirs, were left empty. DSE
+failed, with a `NullPointerException` in its view update generator, the five writes of `writes.cql` to `v.t1` that move
+or delete a row of `t1_two`, whose primary key has the regular base columns `v` and `a`, while `a` is null (`v.lt`, whose
+views are legacy, has them): `SET v = 2 WHERE k = 10`, `DELETE v ... WHERE k = 12`, `DELETE ... WHERE k = 14`,
+`DELETE ... WHERE k = 6` and `SET v = 7 WHERE k = 15`. It also refused `ALTER TABLE v.tadd ADD st int static` with an
+`AssertionError` ("Expect view v.tadd_all to be new but got legacy schema"), so `tadd` has no `st` and the update of
+`st` in `writes-after.cql` failed. Last, a keyspace `vb` got a view whose build was stopped with `nodetool stop
+VIEW_BUILD` (it had rows in `system.view_builds_in_progress` and none in `system.built_views`), and was dropped.
