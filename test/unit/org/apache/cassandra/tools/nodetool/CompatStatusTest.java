@@ -188,8 +188,10 @@ public class CompatStatusTest extends CQLTester
             .containsExactlyInAnyOrderEntriesOf(Map.of("127.0.0.48:7000", "release unknown, NET_VERSION 1536",
                                                        "127.0.0.52:7000", "release 4.0.0.6865, NET_VERSION unknown"));
 
-            DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
-            assertThat(MessagingService.instance().getDsePeers()).isEmpty();
+            // the same without the mode, where these peers keep the upgrade in progress too
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.NONE);
+            assertThat(MessagingService.instance().getDsePeers())
+            .containsOnlyKeys("127.0.0.48:7000", "127.0.0.52:7000");
         }
         finally
         {

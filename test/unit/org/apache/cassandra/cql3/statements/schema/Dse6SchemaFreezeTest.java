@@ -48,6 +48,8 @@ public class Dse6SchemaFreezeTest extends CQLTester
 {
     private static final String FROZEN = "storage_compatibility_mode DSE_6_8 refuses schema change: it is not " +
                                          "available while the upgrade from DSE is in progress";
+    private static final String CREATE_FUNCTION = "CREATE FUNCTION %s (s int, a int) CALLED ON NULL INPUT " +
+                                                  "RETURNS int LANGUAGE java AS 'return s;'";
     private StorageCompatibilityMode modeBefore;
 
     @BeforeClass
@@ -77,7 +79,7 @@ public class Dse6SchemaFreezeTest extends CQLTester
         execute("INSERT INTO %s (k, v) VALUES (1, 1)");
         String index = createIndex("CREATE INDEX ON %s (x)");
         String type = createType("CREATE TYPE %s (a int)");
-        String function = createFunction(KEYSPACE, "int, int", "CREATE FUNCTION %s (s int, a int) CALLED ON NULL INPUT RETURNS int LANGUAGE java AS 'return s;'");
+        String function = createFunction(KEYSPACE, "int, int", CREATE_FUNCTION);
         execute("CREATE TRIGGER dse6_existing_trigger ON %s USING '" + TriggersTest.TestTrigger.class.getName() + '\'');
 
         DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
@@ -91,12 +93,14 @@ public class Dse6SchemaFreezeTest extends CQLTester
             "CREATE INDEX dse6_frozen_idx ON %s (v)",
             "CREATE CUSTOM INDEX dse6_frozen_sai ON %s (v) USING 'StorageAttachedIndex'",
             "CREATE TYPE " + KEYSPACE + ".dse6_frozen_type (a int)",
-            "CREATE FUNCTION " + KEYSPACE + ".dse6_frozen_fn (a int) RETURNS NULL ON NULL INPUT RETURNS int LANGUAGE java AS 'return a;'",
+            "CREATE FUNCTION " + KEYSPACE + ".dse6_frozen_fn (a int) RETURNS NULL ON NULL INPUT RETURNS int " +
+            "LANGUAGE java AS 'return a;'",
             "CREATE TRIGGER dse6_frozen_trigger ON %s USING '" + TriggersTest.TestTrigger.class.getName() + '\'',
             "DROP INDEX " + KEYSPACE + '.' + index,
             "ALTER TYPE " + KEYSPACE + '.' + type + " ADD b int",
             "DROP TYPE " + KEYSPACE + '.' + type,
-            "CREATE AGGREGATE " + KEYSPACE + ".dse6_frozen_agg (int) SFUNC " + function.substring(function.indexOf('.') + 1) + " STYPE int",
+            "CREATE AGGREGATE " + KEYSPACE + ".dse6_frozen_agg (int) SFUNC " +
+            function.substring(function.indexOf('.') + 1) + " STYPE int",
             "DROP FUNCTION " + function,
             "DROP TRIGGER dse6_existing_trigger ON %s",
         };
@@ -124,29 +128,34 @@ public class Dse6SchemaFreezeTest extends CQLTester
         .isInstanceOf(InvalidQueryException.class)
         .hasMessage(FROZEN);
         assertThat(DseCompatRefusals.count(DseUpgradeGuards.SCHEMA_CHANGE)).isEqualTo(1);
-        assertThat(Schema.instance.getTableMetadata(KEYSPACE, currentTable()).getColumn(ColumnIdentifier.getInterned("w", false))).isNull();
+        assertThat(Schema.instance.getTableMetadata(KEYSPACE, currentTable())
+                                  .getColumn(ColumnIdentifier.getInterned("w", false))).isNull();
     }
 
     @Test
     public void statementsThatChangeNothingRun() throws Throwable
     {
         String table = createTable("CREATE TABLE %s (k int PRIMARY KEY, v int)");
-        String view = createView("CREATE MATERIALIZED VIEW %s AS SELECT k, v FROM %s WHERE k IS NOT NULL AND v IS NOT NULL PRIMARY KEY (v, k)");
+        String view = createView("CREATE MATERIALIZED VIEW %s AS SELECT k, v FROM %s " +
+                                 "WHERE k IS NOT NULL AND v IS NOT NULL PRIMARY KEY (v, k)");
         String index = createIndex("CREATE INDEX ON %s (v)");
         String type = createType("CREATE TYPE %s (a int)");
-        String function = createFunction(KEYSPACE, "int, int", "CREATE FUNCTION %s (s int, a int) CALLED ON NULL INPUT RETURNS int LANGUAGE java AS 'return s;'");
+        String function = createFunction(KEYSPACE, "int, int", CREATE_FUNCTION);
         String sfunc = function.substring(function.indexOf('.') + 1);
         String aggregate = createAggregate(KEYSPACE, "int", "CREATE AGGREGATE %s (int) SFUNC " + sfunc + " STYPE int");
         DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         // what applications issue at their start: an existing object created again, a missing one dropped
-        executeNet("CREATE KEYSPACE IF NOT EXISTS " + KEYSPACE + " WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 3}");
+        executeNet("CREATE KEYSPACE IF NOT EXISTS " + KEYSPACE +
+                   " WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 3}");
         executeNet("CREATE TABLE IF NOT EXISTS " + KEYSPACE + '.' + table + " (k int PRIMARY KEY, v int, w int)");
         execute("CREATE TABLE IF NOT EXISTS %s (k int PRIMARY KEY, v int)");
         executeNet("CREATE INDEX IF NOT EXISTS " + index + " ON " + KEYSPACE + '.' + table + " (v)");
         executeNet("CREATE TYPE IF NOT EXISTS " + KEYSPACE + '.' + type + " (a int)");
-        executeNet("CREATE FUNCTION IF NOT EXISTS " + function + " (s int, a int) CALLED ON NULL INPUT RETURNS int LANGUAGE java AS 'return s;'");
+        executeNet("CREATE FUNCTION IF NOT EXISTS " + function +
+                   " (s int, a int) CALLED ON NULL INPUT RETURNS int LANGUAGE java AS 'return s;'");
         executeNet("CREATE AGGREGATE IF NOT EXISTS " + aggregate + " (int) SFUNC " + sfunc + " STYPE int");
-        executeNet("CREATE MATERIALIZED VIEW IF NOT EXISTS " + KEYSPACE + '.' + view + " AS SELECT k, v FROM " + KEYSPACE + '.' + table +
+        executeNet("CREATE MATERIALIZED VIEW IF NOT EXISTS " + KEYSPACE + '.' + view + " AS SELECT k, v FROM " +
+                   KEYSPACE + '.' + table +
                    " WHERE k IS NOT NULL AND v IS NOT NULL PRIMARY KEY (v, k)");
         executeNet("ALTER TABLE IF EXISTS " + KEYSPACE + ".dse6_missing ADD w int");
         executeNet("DROP KEYSPACE IF EXISTS dse6_missing_ks");
@@ -159,7 +168,8 @@ public class Dse6SchemaFreezeTest extends CQLTester
         executeNet("DROP TRIGGER IF EXISTS dse6_missing_trigger ON " + KEYSPACE + '.' + table);
         assertThat(DseCompatRefusals.count(DseUpgradeGuards.SCHEMA_CHANGE)).isZero();
         // nothing changed: the existing table keeps its columns
-        assertThat(Schema.instance.getTableMetadata(KEYSPACE, table).getColumn(ColumnIdentifier.getInterned("w", false))).isNull();
+        assertThat(Schema.instance.getTableMetadata(KEYSPACE, table)
+                                  .getColumn(ColumnIdentifier.getInterned("w", false))).isNull();
 
         // the same statements are refused when they would change the schema
         assertThatThrownBy(() -> executeNet("CREATE TABLE IF NOT EXISTS " + KEYSPACE + ".dse6_new (k int PRIMARY KEY)"))
@@ -190,7 +200,8 @@ public class Dse6SchemaFreezeTest extends CQLTester
         DatabaseDescriptor.setMaterializedViewsEnabled(false);
         try
         {
-            assertThatThrownBy(() -> execute("CREATE MATERIALIZED VIEW " + KEYSPACE + ".dse6_disabled_view AS SELECT k, v FROM %s " +
+            assertThatThrownBy(() -> execute("CREATE MATERIALIZED VIEW " + KEYSPACE +
+                                             ".dse6_disabled_view AS SELECT k, v FROM %s " +
                                              "WHERE k IS NOT NULL AND v IS NOT NULL PRIMARY KEY (v, k)"))
             .isInstanceOf(InvalidRequestException.class)
             .hasMessageNotContaining(FROZEN)

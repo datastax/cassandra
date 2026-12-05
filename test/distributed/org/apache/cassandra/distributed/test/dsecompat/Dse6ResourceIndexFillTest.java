@@ -67,7 +67,8 @@ import static org.awaitility.Awaitility.await;
  * DSE's {@code grantables} column, grants without an index entry) is filled by each node after a start without the
  * mode, again until the fill succeeds; until a node has filled it, a dropped table finds its roles in the permissions.
  * <p>
- * The nodes are of this software only: a node in {@code DSE_6} mode needs no DSE peer to keep DSE's {@code system_auth}.
+ * The nodes are of this software only: a node in {@code DSE_6} mode needs no DSE peer to keep DSE's
+ * {@code system_auth}.
  */
 public class Dse6ResourceIndexFillTest extends TestBaseImpl
 {

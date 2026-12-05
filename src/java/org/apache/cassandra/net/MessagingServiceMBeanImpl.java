@@ -18,7 +18,6 @@
 package org.apache.cassandra.net;
 
 import java.net.UnknownHostException;
-import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -311,9 +310,6 @@ public class MessagingServiceMBeanImpl implements MessagingServiceMBean
     @Override
     public Map<String, String> getDsePeers()
     {
-        // outside DSE 6 compatibility mode no peer is a DSE node this node talks to
-        if (!DseCompat.enabled())
-            return Collections.emptyMap();
         Map<String, String> result = new HashMap<>();
         InetAddressAndPort self = FBUtilities.getBroadcastAddressAndPort();
         for (Map.Entry<InetAddressAndPort, EndpointState> e : Gossiper.instance.endpointStateMap.entrySet())

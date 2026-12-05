@@ -882,9 +882,10 @@ public class DseGossipTest
             .containsEntry("127.0.0.209:7000", "release unknown, NET_VERSION unknown")
             .hasSize(2);
 
-            // with the mode off no peer is a DSE node this node talks to
+            // the same without the mode
             none();
-            assertThat(MessagingService.instance().getDsePeers()).isEmpty();
+            assertThat(MessagingService.instance().getDsePeers())
+            .containsOnlyKeys("127.0.0.203:7000", "127.0.0.209:7000");
         }
         finally
         {
