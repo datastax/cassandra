@@ -19,7 +19,6 @@ package org.apache.cassandra.distributed.test.dsecompat;
 import java.net.InetSocketAddress;
 import java.net.UnknownHostException;
 import java.util.Collections;
-import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
@@ -177,8 +176,9 @@ public class Dse6GuardsTest extends TestBaseImpl
             Throwable resume = catchThrowable(() -> node.runOnInstance(() -> StorageService.instance.resumeBootstrap()));
             assertThat(resume).isNotNull();
             assertThat(messages(resume)).contains("bootstrap resume " + REFUSED);
-            assertRefused(node.nodetoolResult("upgradesstables", KEYSPACE, "t"), "upgradesstables " + REFUSED);
-            assertRefused(node.nodetoolResult("recompress_sstables", KEYSPACE, "t"), "recompress_sstables " + REFUSED);
+            // the rewrites write what compaction writes in the mode
+            node.nodetoolResult("upgradesstables", "-a", KEYSPACE, "t").asserts().success();
+            node.nodetoolResult("recompress_sstables", KEYSPACE, "t").asserts().success();
             assertRefused(node.nodetoolResult("import", KEYSPACE, "t", "/nonexistent/dse6-import"), "import " + REFUSED);
             assertRefused(node.nodetoolResult("refresh", KEYSPACE, "t"), "refresh " + REFUSED);
             assertRefused(node.nodetoolResult("repair", KEYSPACE), "repair " + REFUSED);
@@ -215,7 +215,7 @@ public class Dse6GuardsTest extends TestBaseImpl
             assertThat(out).contains("Storage compatibility mode   : DSE_6_8");
             // the peer of this software is not a DSE peer
             assertThat(out).contains("DSE peers                    : 0\n");
-            assertThat(out).contains("Requests refused (upgrade)   : 17\n");
+            assertThat(out).contains("Requests refused (upgrade)   : 15\n");
             assertThat(out).containsPattern("  bulk load +1\n");
             assertThat(out).containsPattern("  changing paxos_variant to v2 +1\n");
             assertThat(out).containsPattern("  changing paxos_variant to v1_without_linearizable_reads_or_rejected_writes +1\n");
@@ -224,17 +224,11 @@ public class Dse6GuardsTest extends TestBaseImpl
             assertThat(out).containsPattern("  import +1\n");
             assertThat(out).containsPattern("  move +1\n");
             assertThat(out).containsPattern("  rebuild +1\n");
-            assertThat(out).containsPattern("  recompress_sstables +1\n");
             assertThat(out).containsPattern("  refresh +1\n");
             assertThat(out).containsPattern("  removenode +2\n");
             assertThat(out).containsPattern("  repair +1\n");
             assertThat(out).containsPattern("  resetlocalschema +1\n");
             assertThat(out).containsPattern("  schema change +2\n");
-            assertThat(out).containsPattern("  upgradesstables +1\n");
-
-            // the periodic status line was scheduled at the DSE_6 start
-            List<String> scheduled = node.logs().grep("The DSE 6 upgrade status will be logged every 10 minutes").getResult();
-            assertThat(scheduled).isNotEmpty();
         }
     }
 

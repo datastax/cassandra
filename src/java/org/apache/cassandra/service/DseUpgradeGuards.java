@@ -19,56 +19,33 @@ package org.apache.cassandra.service;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 
-import com.google.common.annotations.VisibleForTesting;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import org.apache.cassandra.concurrent.ScheduledExecutors;
 import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.exceptions.ConfigurationException;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.gms.EndpointState;
-import org.apache.cassandra.gms.Gossiper;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.net.DseCompatRefusals;
 import org.apache.cassandra.net.DsePeers;
 import org.apache.cassandra.net.MessagingService;
-import org.apache.cassandra.utils.FBUtilities;
 
 /**
- * The operational guards of the in-place upgrade from DataStax Enterprise 6.
- * <p>
- * While the upgrade is in progress, the cluster topology and the on-disk formats must not change: bootstrap (and
- * bootstrap resume), replace, a join of the ring by a node that has not completed a bootstrap, decommission,
- * removenode, move, rebuild, repair, upgradesstables, recompress_sstables, refresh, sstable
- * import, an incoming bulk load (sstableloader) and resetlocalschema are refused, and so is a change of
- * {@code paxos_variant} to anything but {@code v1} in {@code DSE_6} mode (to a v2 variant in {@code NONE} mode). The
- * schema is frozen too: DDL is refused in {@code DSE_6} mode unless
- * {@code -Dcassandra.storage_compatibility_mode.allow_ddl=true} (a schema change made on a DSE node never reaches
- * this software, and one made here would not be understood by DSE); a statement that would change nothing runs. The
- * refusals of operations requested through JMX or nodetool, of bulk loads, of schema changes and of repair messages
- * (under {@code repair}) are counted in {@link DseCompatRefusals} and shown by {@code nodetool compatstatus}; those of
- * the node's own start are not (the node exits). In {@code DSE_6} mode a status line with the DSE peers, the entries of
- * the record that are not addresses and the counters is logged every {@link #STATUS_LOG_INTERVAL_MINUTES} minutes.
- * <p>
- * The upgrade is in progress in {@code DSE_6} mode, or while any peer is recorded at a pre-4.0 messaging version: with
- * {@code NONE}, a node that gossips with upgraded nodes learns DSE's own {@code NET_VERSION} (256 or more) of the DSE
- * nodes still in the cluster, which counts the same way. A cluster that never ran DSE never holds such a
- * value, so there every guard is inert. A new node is also checked against the gossip states of its shadow round
- * ({@link #refuseJoinWithDsePeersInGossip}), before any version is recorded.
- * <p>
- * {@code assassinate} and {@code removenode force} stream nothing: they stay allowed, with a WARN.
+ * The operational guards of the in-place upgrade from DSE. While it is in progress ({@link #upgradeInProgress}),
+ * bootstrap, replace, bootstrap resume, join, decommission, removenode, move, rebuild, repair, refresh, import, an
+ * incoming bulk load, resetlocalschema and a change of {@code paxos_variant} are refused and counted for
+ * {@code nodetool compatstatus}; {@code assassinate} and {@code removenode force}, which stream nothing, are allowed
+ * with a WARN. In the DSE 6 mode schema changes are refused too, unless
+ * {@code -Dcassandra.storage_compatibility_mode.allow_ddl=true}. A new node also refuses to join when its shadow round
+ * shows DSE nodes ({@link #refuseJoinWithDsePeersInGossip}).
  */
 public final class DseUpgradeGuards
 {
     private static final Logger logger = LoggerFactory.getLogger(DseUpgradeGuards.class);
-
-    public static final long STATUS_LOG_INTERVAL_MINUTES = 10;
 
     /** The reason under which refused schema changes are counted. */
     public static final String SCHEMA_CHANGE = "schema change";
@@ -89,16 +66,9 @@ public final class DseUpgradeGuards
                                                                   "after the switch to storage_compatibility_mode " +
                                                                   "UPGRADING";
 
-    /** The error text of a repair message to or from a peer speaking the pre-4.0 dialect. */
-    public static final String REPAIR_WITH_DSE_PEER = "repair is refused during the DSE 6 upgrade: repair messages cannot be exchanged " +
-                                                      "with a peer speaking the pre-4.0 dialect (DSE 6); run repair " +
-                                                      "after the switch to storage_compatibility_mode UPGRADING";
-
     private static final String DSE6_REMEDY = "finish the upgrade of every node and switch to " +
                                               "storage_compatibility_mode UPGRADING first";
     private static final String NONE_REMEDY = "finish upgrading (or remove) the DSE 6 nodes first";
-    private static final AtomicBoolean STATUS_LOG_STARTED = new AtomicBoolean();
-
     private DseUpgradeGuards()
     {
     }
@@ -268,61 +238,5 @@ public final class DseUpgradeGuards
         throw new InvalidRequestException("storage_compatibility_mode " +
                                           DatabaseDescriptor.getStorageCompatibilityMode() +
                                           " refused: CREATE MATERIALIZED VIEW: " + MATERIALIZED_VIEWS_NOT_SUPPORTED);
-    }
-
-    /**
-     * The status line logged periodically: the DSE peers known (live or on record), the entries of the record that are
-     * not addresses, which keep a start with {@code NONE} refused as well, and the refusals so far, from one snapshot of
-     * the counters.
-     */
-    public static String statusLine()
-    {
-        Set<InetAddressAndPort> peers = DsePeers.knownDsePeers();
-        Map<String, Long> refusals = DseCompatRefusals.snapshot();
-        long total = 0;
-        for (long count : refusals.values())
-            total += count;
-        StringBuilder line = new StringBuilder("DSE 6 upgrade in progress (storage_compatibility_mode: ")
-                             .append(DatabaseDescriptor.getStorageCompatibilityMode()).append("): ");
-        if (peers.isEmpty())
-            line.append("no peer speaks the pre-4.0 dialect any more; once every node runs " +
-                        "this software, delete the upgrade marker, then switch to storage_compatibility_mode " +
-                        "UPGRADING");
-        else
-            line.append(peers.size()).append(" peer(s) speaking the pre-4.0 dialect: ").append(peers);
-        line.append("; requests refused so far: ").append(total);
-        if (total > 0)
-            line.append(' ').append(refusals);
-        return line.toString();
-    }
-
-    /** Starts the periodic status line, once at server start in {@code DSE_6} mode (a no-op otherwise). */
-    public static void startStatusLog()
-    {
-        if (!DseCompat.enabled() || !STATUS_LOG_STARTED.compareAndSet(false, true))
-            return;
-        ScheduledExecutors.scheduledTasks.scheduleWithFixedDelay(DseUpgradeGuards::logStatus,
-                                                                 STATUS_LOG_INTERVAL_MINUTES, STATUS_LOG_INTERVAL_MINUTES, TimeUnit.MINUTES);
-        logger.info("The DSE 6 upgrade status will be logged every {} minutes", STATUS_LOG_INTERVAL_MINUTES);
-    }
-
-    /** One status line; a failure is logged and never cancels the next runs. */
-    @VisibleForTesting
-    static void logStatus()
-    {
-        try
-        {
-            logger.warn(statusLine());
-        }
-        catch (RuntimeException e)
-        {
-            logger.error("Unable to compute the DSE 6 upgrade status", e);
-        }
-    }
-
-    @VisibleForTesting
-    static boolean statusLogStarted()
-    {
-        return STATUS_LOG_STARTED.get();
     }
 }
