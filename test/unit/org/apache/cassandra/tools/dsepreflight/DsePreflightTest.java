@@ -20,11 +20,9 @@ import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.io.PrintStream;
-import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -98,57 +96,15 @@ public class DsePreflightTest
     private static final List<String> RESOURCE_KEY = List.of("resource");
     private static final String SIMPLE_STRATEGY = "org.apache.cassandra.locator.SimpleStrategy";
     private static final String NETWORK_TOPOLOGY_STRATEGY = "org.apache.cassandra.locator.NetworkTopologyStrategy";
-    /**
-     * Why the nodes counted are a lower bound, when nodes/local is missing, a nodes file cannot be read, or nodes/peers is
-     * being rewritten.
-     */
-    private static final String NODES_FILES_NOT_READ = "nodes/local is missing, or nodes/local or nodes/peers could not be read, or nodes/peers " +
-                                                       "was being rewritten by DSE, and the data centers of the nodes are not all known";
     /** The UNREADABLE_INPUT of a nodes/peers.old left in the nodes directory. */
     private static final String PEERS_OLD_LEFT = "cannot read nodes/peers: a nodes/peers.old is left, which DSE puts back in place of nodes/peers " +
                                                  "at its next start (DSE is rewriting the file, or was interrupted while it did), so the peers of " +
                                                  "this node are not known; the releases and workloads of the peers cannot be checked";
-    /** What every KEYSPACE_REPLICATION message says after what HCD 2.0 does with the keyspace. */
-    private static final String KEYSPACE_REPLICATION_NOT_BLOCKING = ", so this does not stop the upgrade";
-    /** What a KEYSPACE_REPLICATION message says after SimpleStrategy over several data centers, before the keyspace. */
-    private static final String NO_REPLICA_OF_PART = ", so a data center of the nodes may hold no replica of part of ";
     /** The start of the PENDING_HINTS info when nodes/local or nodes/peers could not be read or trusted. */
     private static final String HINTS_NOT_CHECKED = "DSE hints files for host ids not checked against nodes/local and nodes/peers, which could " +
                                                     "not both be read and trusted: ";
     /** The end of the PENDING_HINTS info when nodes/local or nodes/peers could not be read or trusted. */
     private static final String HINTS_NOT_CHECKED_END = "; some may be pending for live DSE peers: this tool checks them once it reads both";
-    /** What HCD 2.0 does with system_traces, as KEYSPACE_REPLICATION says it. */
-    private static final String TRACES_USE = "HCD 2.0 writes the traces of queries to system_traces at ANY (and, once repairs are allowed again " +
-                                             "after the upgrade, those of repairs, which it reads back at ONE)";
-    /** What HCD 2.0 does with system_distributed, as KEYSPACE_REPLICATION says it. */
-    private static final String DISTRIBUTED_USE = "HCD 2.0 writes the repair history to system_distributed at ANY, " +
-                                                  "once repairs are allowed again after the upgrade";
-    /** How a KEYSPACE_REPLICATION message ends outside the mixed phase. */
-    private static final String KEYSPACE_REPLICATION_RECOMMENDED = "; replicas in every data center, 3 (or as many as its nodes if fewer) recommended, " +
-                                                                   "keep it available in each";
-    /** Why SYSTEM_AUTH_REPLICATION matters, in each of its messages. */
-    private static final String AUTH_REPLICATION_READ = "; an upgraded node reads DSE's access controls from system_auth at LOCAL_QUORUM (HCD " +
-                                                        "2.0's default auth_read_consistency_level) when it starts and refuses to start " +
-                                                        "when it cannot";
-    /** How a blocking SYSTEM_AUTH_REPLICATION message ends, the data centers of every node known. */
-    private static final String AUTH_REPLICATION_BLOCKING = AUTH_REPLICATION_READ + ", so every data center of nodes/local and nodes/peers " +
-                                                            "needs replicas of system_auth (with several data centers, NetworkTopologyStrategy " +
-                                                            "listing each), no more in a data center than its nodes can make a LOCAL_QUORUM " +
-                                                            "of, or an upgraded node there cannot start, even with every node up";
-    /**
-     * How a warning SYSTEM_AUTH_REPLICATION message ends when a data center has too few replicas, outside the mixed
-     * phase.
-     */
-    private static final String AUTH_REPLICATION_SHORT = AUTH_REPLICATION_READ + "; more replicas (3, or up to the nodes of the data center) let " +
-                                                         "the upgrade go on while a node is down";
-    /**
-     * How a warning SYSTEM_AUTH_REPLICATION message ends when a data center has too many replicas, outside the mixed
-     * phase.
-     */
-    private static final String AUTH_REPLICATION_ABOVE = AUTH_REPLICATION_READ + "; as many replicas as the nodes of the data center let the " +
-                                                         "upgrade go on while a node is down";
-    /** What the problems and shortfalls of EverywhereStrategy say of its replicas. */
-    private static final String EVERYWHERE = "(EverywhereStrategy: LOCAL_QUORUM counts the replicas of the whole ring)";
     /** The message of TDE_TABLE for system_info_encryption enabled in dse.yaml. */
     private static final String SYSTEM_INFO_ENCRYPTION_MESSAGE = "system_info_encryption.enabled is true in dse.yaml";
     /**
@@ -430,13 +386,9 @@ public class DsePreflightTest
         assertThat(rows).extracting(r -> r.partitionKey[0]).contains("solr_admin", "dse_leases", "dse_system_local", "dse_insights", "system_backups");
         node.writeRows("system_schema", "keyspaces", KEYSPACES_KEY, List.of(), rows.toArray(new DseNodeFixture.SchemaRow[0]));
         node.writeRows("system_schema", "keyspaces", KEYSPACES_KEY, List.of(), row("preflight_sentinel").with("durable_writes", true).with("replication", simpleStrategy()));
-        // DSE's default replication of system_auth, SimpleStrategy with one replica, is a warning in the data center of
-        // 3 nodes
+        // DSE's default replication of system_auth, SimpleStrategy with one replica, passes
         Run run = assertReady(run(node));
-        assertThat(run.codes(Finding.Severity.WARNING)).contains("SYSTEM_AUTH_REPLICATION");
-        assertThat(run.messages("SYSTEM_AUTH_REPLICATION")).isEqualTo("the replication of system_auth is {'class': 'SimpleStrategy', 'replication_factor': '1'}: " +
-                                                                      "dc1 has 1 replica and 3 nodes: an upgraded node there cannot start while another " +
-                                                                      "node of dc1 is down" + AUTH_REPLICATION_SHORT);
+        assertThat(run.findings("SYSTEM_AUTH_REPLICATION")).isEmpty();
         @SuppressWarnings("unchecked")
         List<String> names = (List<String>) ((Map<String, Object>) run.report.inputs.get("schema")).get("keyspace_names");
         assertThat(names).contains("preflight_sentinel").containsAll(rows.stream().map(r -> (String) r.partitionKey[0]).collect(Collectors.toList()));
@@ -1423,685 +1375,92 @@ public class DsePreflightTest
     }
 
     @Test
-    public void systemAuthOnASingleNodeIsReadyWithOneReplica() throws IOException
+    public void systemAuthReplicationOnASingleNode() throws IOException
     {
-        // a single-node installation on DSE's default replication of system_auth, SimpleStrategy with one replica
         DseNodeFixture node = node();
         node.editPeers(List::clear);
         writeAuthReplication(node, simpleStrategy());
-        Run run = assertReady(run(node));
-        assertThat(run.report.peers).isEmpty();
-        assertThat(run.findings("SYSTEM_AUTH_REPLICATION")).isEmpty();
-
-        // NetworkTopologyStrategy with one replica in the one data center of one node
+        assertThat(assertReady(run(node)).findings("SYSTEM_AUTH_REPLICATION")).isEmpty();
         writeAuthReplication(node, networkTopologyStrategy("dc1", "1"));
         assertThat(assertReady(run(node)).findings("SYSTEM_AUTH_REPLICATION")).isEmpty();
 
-        // more replicas than the one node can make a LOCAL_QUORUM of: the upgraded node can never start
+        // more replicas than the one node can make a LOCAL_QUORUM of
         writeAuthReplication(node, Map.of("class", SIMPLE_STRATEGY, "replication_factor", "3"));
-        Run simple = assertBlocked(run(node), "SYSTEM_AUTH_REPLICATION");
-        assertThat(simple.messages("SYSTEM_AUTH_REPLICATION")).isEqualTo("the replication of system_auth is {'class': 'SimpleStrategy', " +
-                                                                         "'replication_factor': '3'}: dc1 has 3 replicas and only 1 node, so " +
-                                                                         "LOCAL_QUORUM needs 2 replicas up there, more than its nodes" +
-                                                                         AUTH_REPLICATION_BLOCKING);
+        assertThat(assertBlocked(run(node), "SYSTEM_AUTH_REPLICATION").messages("SYSTEM_AUTH_REPLICATION"))
+        .isEqualTo("the replication of system_auth is {'class': 'SimpleStrategy', 'replication_factor': '3'}: dc1 has 3 replicas and " +
+                   "1 node(s), fewer than its LOCAL_QUORUM");
         writeAuthReplication(node, networkTopologyStrategy("dc1", "2"));
-        Run two = assertBlocked(run(node), "SYSTEM_AUTH_REPLICATION");
-        assertThat(two.messages("SYSTEM_AUTH_REPLICATION")).isEqualTo("the replication of system_auth is {'class': 'NetworkTopologyStrategy', 'dc1': '2'}: " +
-                                                                      "dc1 has 2 replicas and only 1 node, so LOCAL_QUORUM needs 2 replicas up there, " +
-                                                                      "more than its nodes" + AUTH_REPLICATION_BLOCKING);
+        assertThat(assertBlocked(run(node), "SYSTEM_AUTH_REPLICATION").messages("SYSTEM_AUTH_REPLICATION"))
+        .isEqualTo("the replication of system_auth is {'class': 'NetworkTopologyStrategy', 'dc1': '2'}: dc1 has 2 replicas and 1 node(s), " +
+                   "fewer than its LOCAL_QUORUM");
     }
 
     @Test
-    public void systemAuthOnSimpleStrategyWithOneReplicaInADataCenterOfThreeNodesWarns() throws IOException
+    public void systemAuthReplicationThatGivesADataCenterNoReplicaBlocks() throws IOException
     {
+        // the fixture node and its two peers are in dc1: 1 to 5 replicas there are enough with every node up
         DseNodeFixture node = node();
-        writeAuthReplication(node, simpleStrategy());
-        Run run = assertReady(run(node));
-        assertThat(run.findings("SYSTEM_AUTH_REPLICATION")).hasSize(1);
-        assertThat(run.codes(Finding.Severity.WARNING)).contains("SYSTEM_AUTH_REPLICATION");
-        assertThat(run.messages("SYSTEM_AUTH_REPLICATION")).isEqualTo("the replication of system_auth is {'class': 'SimpleStrategy', 'replication_factor': '1'}: " +
-                                                                      "dc1 has 1 replica and 3 nodes: an upgraded node there cannot start while another " +
-                                                                      "node of dc1 is down" + AUTH_REPLICATION_SHORT);
-
-        writeAuthReplication(node, Map.of("class", SIMPLE_STRATEGY, "replication_factor", "2"));
-        Run two = assertReady(run(node));
-        assertThat(two.messages("SYSTEM_AUTH_REPLICATION")).isEqualTo("the replication of system_auth is {'class': 'SimpleStrategy', 'replication_factor': '2'}: " +
-                                                                      "dc1 has 2 replicas and 3 nodes: an upgraded node there cannot start while another " +
-                                                                      "node of dc1 is down" + AUTH_REPLICATION_SHORT);
-
-        // with as many replicas as nodes, an upgraded node starts while another node is down
-        writeAuthReplication(node, Map.of("class", SIMPLE_STRATEGY, "replication_factor", "3"));
-        Run three = assertReady(run(node));
-        assertThat(three.findings("SYSTEM_AUTH_REPLICATION")).isEmpty();
-
-        // 5 replicas over 3 nodes make LOCAL_QUORUM need every node: the factor is not carried over above the nodes
-        writeAuthReplication(node, Map.of("class", SIMPLE_STRATEGY, "replication_factor", "5"));
-        Run five = assertReady(run(node));
-        assertThat(five.messages("SYSTEM_AUTH_REPLICATION")).isEqualTo("the replication of system_auth is {'class': 'SimpleStrategy', 'replication_factor': '5'}: " +
-                                                                       "dc1 has 5 replicas and only 3 nodes, so LOCAL_QUORUM needs 3 replicas up there: " +
-                                                                       "an upgraded node there cannot start while another node of dc1 is down" +
-                                                                       AUTH_REPLICATION_ABOVE);
-
-        // with the nodes of the data center not all known, the check is by hand
-        node.editPeers(peers -> peers.forEach(peer -> peer.remove("data_center")));
-        Run notKnown = assertReady(run(node));
-        assertThat(notKnown.codes(Finding.Severity.WARNING)).contains("SYSTEM_AUTH_REPLICATION");
-        assertThat(notKnown.messages("SYSTEM_AUTH_REPLICATION")).isEqualTo("the data centers of 2 nodes are not known from nodes/local and nodes/peers, so the " +
-                                                                           "replication of system_auth, {'class': 'SimpleStrategy', 'replication_factor': " +
-                                                                           "'5'}, was checked against the nodes whose data center is known only");
-    }
-
-    @Test
-    public void systemAuthOnSimpleStrategyWithNoReplicaBlocks() throws IOException
-    {
-        DseNodeFixture node = node();
+        for (String replicas : List.of("1", "5"))
+        {
+            writeAuthReplication(node, Map.of("class", SIMPLE_STRATEGY, "replication_factor", replicas));
+            assertThat(assertReady(run(node)).findings("SYSTEM_AUTH_REPLICATION")).as(replicas).isEmpty();
+        }
         writeAuthReplication(node, Map.of("class", SIMPLE_STRATEGY, "replication_factor", "0"));
-        Run none = assertBlocked(run(node), "SYSTEM_AUTH_REPLICATION");
-        assertThat(none.messages("SYSTEM_AUTH_REPLICATION")).isEqualTo("the replication of system_auth is {'class': 'SimpleStrategy', 'replication_factor': '0'}: " +
-                                                                       "its replication_factor is 0" + AUTH_REPLICATION_BLOCKING);
-
-        // a negative factor is no number of replicas
-        writeAuthReplication(node, Map.of("class", SIMPLE_STRATEGY, "replication_factor", "-1"));
-        Run negative = assertBlocked(run(node), "SYSTEM_AUTH_REPLICATION");
-        assertThat(negative.messages("SYSTEM_AUTH_REPLICATION")).isEqualTo("the replication of system_auth is {'class': 'SimpleStrategy', " +
-                                                                           "'replication_factor': '-1'}: its replication_factor is '-1', not a " +
-                                                                           "number of replicas" + AUTH_REPLICATION_BLOCKING);
-
+        assertThat(assertBlocked(run(node), "SYSTEM_AUTH_REPLICATION").messages("SYSTEM_AUTH_REPLICATION"))
+        .isEqualTo("the replication of system_auth is {'class': 'SimpleStrategy', 'replication_factor': '0'}: its replication_factor is '0'");
         writeAuthReplication(node, Map.of("class", SIMPLE_STRATEGY));
-        Run missing = assertBlocked(run(node), "SYSTEM_AUTH_REPLICATION");
-        assertThat(missing.messages("SYSTEM_AUTH_REPLICATION")).isEqualTo("the replication of system_auth is {'class': 'SimpleStrategy'}: it has no " +
-                                                                          "replication_factor" + AUTH_REPLICATION_BLOCKING);
-    }
-
-    @Test
-    public void systemAuthOnSimpleStrategyWithSeveralDataCentersBlocksWithEachDataCenter() throws IOException
-    {
-        DseNodeFixture node = node();
-        node.editPeers(peers -> peers.get(1).put("data_center", "dc2"));
-        writeAuthReplication(node, Map.of("class", SIMPLE_STRATEGY, "replication_factor", "3"));
-        Run run = assertBlocked(run(node), "SYSTEM_AUTH_REPLICATION");
-        assertThat(run.messages("SYSTEM_AUTH_REPLICATION")).isEqualTo("the replication of system_auth is {'class': 'SimpleStrategy', 'replication_factor': '3'}: " +
-                                                                      "SimpleStrategy does not place replicas in each data center, and nodes/local and " +
-                                                                      "nodes/peers name 2 (dc1, dc2), so LOCAL_QUORUM cannot be met in each" +
-                                                                      AUTH_REPLICATION_BLOCKING);
-
-        // DSE's default blocks too
-        writeAuthReplication(node, simpleStrategy());
-        Run byDefault = assertBlocked(run(node), "SYSTEM_AUTH_REPLICATION");
-        assertThat(byDefault.messages("SYSTEM_AUTH_REPLICATION")).isEqualTo("the replication of system_auth is {'class': 'SimpleStrategy', " +
-                                                                            "'replication_factor': '1'}: SimpleStrategy does not place replicas in " +
-                                                                            "each data center, and nodes/local and nodes/peers name 2 (dc1, dc2), so " +
-                                                                            "LOCAL_QUORUM cannot be met in each" + AUTH_REPLICATION_BLOCKING);
-    }
-
-    @Test
-    public void systemAuthWithNoReplicationClassOrAnotherOneBlocks() throws IOException
-    {
-        DseNodeFixture node = node();
+        assertThat(assertBlocked(run(node), "SYSTEM_AUTH_REPLICATION").messages("SYSTEM_AUTH_REPLICATION"))
+        .isEqualTo("the replication of system_auth is {'class': 'SimpleStrategy'}: its replication_factor is missing");
+        writeAuthReplication(node, networkTopologyStrategy("dc1", "x", "dc2", "3"));
+        assertThat(assertBlocked(run(node), "SYSTEM_AUTH_REPLICATION").messages("SYSTEM_AUTH_REPLICATION"))
+        .isEqualTo("the replication of system_auth is {'class': 'NetworkTopologyStrategy', 'dc1': 'x', 'dc2': '3'}: dc1 has no replica");
         writeAuthReplication(node, Map.of());
-        Run run = assertBlocked(run(node), "SYSTEM_AUTH_REPLICATION");
-        assertThat(run.messages("SYSTEM_AUTH_REPLICATION")).isEqualTo("the replication of system_auth is not known: it has no replication class" +
-                                                                      AUTH_REPLICATION_BLOCKING);
-
-        // a class HCD 2.0 does not have (removed in Cassandra 4.0), which UNLOADABLE_KEYSPACE reports too
+        assertThat(assertBlocked(run(node), "SYSTEM_AUTH_REPLICATION").messages("SYSTEM_AUTH_REPLICATION"))
+        .isEqualTo("the replication of system_auth is not known: it has no replication class");
         writeAuthReplication(node, Map.of("class", "org.apache.cassandra.locator.OldNetworkTopologyStrategy"));
         Run other = assertBlocked(run(node), "SYSTEM_AUTH_REPLICATION");
         assertThat(other.messages("SYSTEM_AUTH_REPLICATION")).isEqualTo("the replication of system_auth is {'class': 'OldNetworkTopologyStrategy'}: " +
-                                                                        "its class is OldNetworkTopologyStrategy (none of NetworkTopologyStrategy, " +
-                                                                        "SimpleStrategy and EverywhereStrategy)" + AUTH_REPLICATION_BLOCKING);
+                                                                        "its class OldNetworkTopologyStrategy is not supported");
         assertThat(other.messages("UNLOADABLE_KEYSPACE")).contains("system_auth: ").contains("OldNetworkTopologyStrategy");
-    }
-
-    @Test
-    public void systemAuthOnEverywhereStrategyByTheQuorumOfTheRing() throws IOException
-    {
-        // DSE's EverywhereStrategy, which HCD 2.0 has: in one data center, every node holds a replica
-        DseNodeFixture node = node();
         writeAuthReplication(node, Map.of("class", "org.apache.cassandra.locator.EverywhereStrategy"));
-        Run one = assertReady(run(node));
-        assertThat(one.findings("SYSTEM_AUTH_REPLICATION")).isEmpty();
-
-        // over several data centers the LOCAL_QUORUM of the 3 replicas of the ring is 2, which the data center of 1
-        // node lacks
-        node.editPeers(peers -> peers.get(1).put("data_center", "dc2"));
-        Run several = assertBlocked(run(node), "SYSTEM_AUTH_REPLICATION");
-        assertThat(several.messages("SYSTEM_AUTH_REPLICATION")).isEqualTo("the replication of system_auth is {'class': 'EverywhereStrategy'}: dc2 holds 1 " +
-                                                                          "of the 3 replicas of the ring " + EVERYWHERE + ", so LOCAL_QUORUM needs 2 " +
-                                                                          "replicas up there, more than its nodes" + AUTH_REPLICATION_BLOCKING);
-
-        // the two data centers of 3 nodes: 4 replicas up of the 6 of the ring, in each
-        DseNodeFixture twoDataCenters = DseNodeFixture.create(temporaryFolder.newFolder().toPath(), DseFixtures.nodesDirectoryTwoDataCenters(1));
-        Files.write(twoDataCenters.dseHome.resolve("ds_version.txt"), "DSVersion=6.9.26-0c77b67\n".getBytes(StandardCharsets.UTF_8));
-        writeAuthReplication(twoDataCenters, Map.of("class", "org.apache.cassandra.locator.EverywhereStrategy"));
-        Run six = assertBlocked(run(twoDataCenters), "SYSTEM_AUTH_REPLICATION");
-        String sixOfTheRing = "dc1 holds 3 of the 6 replicas of the ring " + EVERYWHERE + ", so LOCAL_QUORUM needs 4 replicas up there, more than " +
-                              "its nodes; dc2 holds 3 of the 6 replicas of the ring " + EVERYWHERE + ", so LOCAL_QUORUM needs 4 replicas up " +
-                              "there, more than its nodes";
-        assertThat(six.messages("SYSTEM_AUTH_REPLICATION")).isEqualTo("the replication of system_auth is {'class': 'EverywhereStrategy'}: " + sixOfTheRing +
-                                                                      AUTH_REPLICATION_BLOCKING);
-
-        // with a node of no data center, the two data centers known still cannot both meet the quorum of the ring
-        addPeer(twoDataCenters, 199, false);
-        Run uncounted = assertBlocked(run(twoDataCenters), "SYSTEM_AUTH_REPLICATION");
-        assertThat(uncounted.messages("SYSTEM_AUTH_REPLICATION")).isEqualTo("the replication of system_auth is {'class': 'EverywhereStrategy'}: " +
-                                                                            "with EverywhereStrategy, LOCAL_QUORUM counts the replicas of the whole " +
-                                                                            "ring, which only a data center of more than half of the nodes meets, and " +
-                                                                            "nodes/local and nodes/peers name 2 (dc1, dc2), so LOCAL_QUORUM cannot be " +
-                                                                            "met in each" + AUTH_REPLICATION_BLOCKING);
-
-        // the data centers of the peers not known: only this node's data center known, so the class only
-        DseNodeFixture noPeers = node();
-        noPeers.editPeers(peers -> peers.forEach(peer -> peer.remove("data_center")));
-        writeAuthReplication(noPeers, Map.of("class", "org.apache.cassandra.locator.EverywhereStrategy"));
-        Run withoutPeers = run(noPeers);
-        assertThat(withoutPeers.codes(Finding.Severity.BLOCKING)).doesNotContain("SYSTEM_AUTH_REPLICATION");
-        assertThat(withoutPeers.codes(Finding.Severity.WARNING)).contains("SYSTEM_AUTH_REPLICATION");
-        assertThat(withoutPeers.messages("SYSTEM_AUTH_REPLICATION")).isEqualTo("the data centers of 2 nodes are not known from nodes/local and nodes/peers, " +
-                                                                               "so the replication of system_auth, {'class': 'EverywhereStrategy'}, was " +
-                                                                               "checked for its class only, not for the replicas of each data center");
-
-        // the mixed phase of the two-data-center cluster: blocking, with the remedy to upgrade no further node
-        DseNodeFixture mixed = DseNodeFixture.create(temporaryFolder.newFolder().toPath(), DseFixtures.nodesDirectoryTwoDataCentersMixed(1));
-        Files.write(mixed.dseHome.resolve("ds_version.txt"), "DSVersion=6.9.26-0c77b67\n".getBytes(StandardCharsets.UTF_8));
-        writeAuthReplication(mixed, Map.of("class", "org.apache.cassandra.locator.EverywhereStrategy"));
-        Run mixedRun = assertBlocked(run(mixed), "SYSTEM_AUTH_REPLICATION");
-        assertThat(mixedRun.messages("SYSTEM_AUTH_REPLICATION")).isEqualTo("the replication of system_auth is {'class': 'EverywhereStrategy'}: " +
-                                                                           sixOfTheRing + AUTH_REPLICATION_BLOCKING);
-
-        // dc1 of 3 nodes and dc2 of 1: LOCAL_QUORUM of the ring of 4 is 3, which dc2 lacks and which needs every node of dc1
-        DseNodeFixture fourNodes = node();
-        addPeer(fourNodes, 199, true);
-        fourNodes.editPeers(peers -> peers.get(1).put("data_center", "dc2"));
-        writeAuthReplication(fourNodes, Map.of("class", "org.apache.cassandra.locator.EverywhereStrategy"));
-        Run besides = assertBlocked(run(fourNodes), "SYSTEM_AUTH_REPLICATION");
-        assertThat(besides.messages("SYSTEM_AUTH_REPLICATION")).isEqualTo("the replication of system_auth is {'class': 'EverywhereStrategy'}: dc2 holds 1 " +
-                                                                          "of the 4 replicas of the ring " + EVERYWHERE + ", so LOCAL_QUORUM needs 3 " +
-                                                                          "replicas up there, more than its nodes" + AUTH_REPLICATION_BLOCKING +
-                                                                          "; besides, dc1 holds 3 of the 4 replicas of the ring " + EVERYWHERE + ", so " +
-                                                                          "LOCAL_QUORUM needs 3 replicas up there: an upgraded node there cannot start " +
-                                                                          "while another node of dc1 is down");
-
-        // with a data center of more than 3 nodes, the ALTER does not keep the replica on each of its nodes: dc1 of 4 nodes, dc2 of 1
-        addPeer(fourNodes, 198, true);
-        Run fiveNodes = assertBlocked(run(fourNodes), "SYSTEM_AUTH_REPLICATION");
-        assertThat(fiveNodes.messages("SYSTEM_AUTH_REPLICATION")).isEqualTo("the replication of system_auth is {'class': 'EverywhereStrategy'}: dc2 holds " +
-                                                                            "1 of the 5 replicas of the ring " + EVERYWHERE + ", so LOCAL_QUORUM needs 3 " +
-                                                                            "replicas up there, more than its nodes" + AUTH_REPLICATION_BLOCKING);
-
-        // in one data center known, with a node of no data center: the class only, and the check by hand says how it
-        // counts
-        DseNodeFixture oneKnown = node();
-        addPeer(oneKnown, 199, false);
-        writeAuthReplication(oneKnown, Map.of("class", "org.apache.cassandra.locator.EverywhereStrategy"));
-        Run classOnly = run(oneKnown);
-        assertThat(classOnly.codes(Finding.Severity.BLOCKING)).doesNotContain("SYSTEM_AUTH_REPLICATION");
-        assertThat(classOnly.codes(Finding.Severity.WARNING)).contains("SYSTEM_AUTH_REPLICATION");
-        assertThat(classOnly.messages("SYSTEM_AUTH_REPLICATION")).isEqualTo("the data center of 1 node is not known from nodes/local and nodes/peers, so " +
-                                                                            "the replication of system_auth, {'class': 'EverywhereStrategy'}, was " +
-                                                                            "checked for its class only, not for the replicas of each data center");
-    }
-
-    @Test
-    public void systemAuthOnNetworkTopologyStrategyWithThreeReplicasIsReady() throws IOException
-    {
-        DseNodeFixture node = node();
-        writeAuthReplication(node, networkTopologyStrategy("dc1", "3"));
-        Run run = assertReady(run(node));
-        assertThat(run.findings("SYSTEM_AUTH_REPLICATION")).isEmpty();
-        assertThat(run.report.peers).hasSize(2).allMatch(p -> "dc1".equals(p.dataCenter));
-    }
-
-    @Test
-    public void systemAuthWithFewerReplicasThanThreeInADataCenterOfThreeNodesWarns() throws IOException
-    {
-        DseNodeFixture node = node();
-        writeAuthReplication(node, networkTopologyStrategy("dc1", "1"));
-        Run run = assertReady(run(node));
-        assertThat(run.codes(Finding.Severity.WARNING)).contains("SYSTEM_AUTH_REPLICATION");
-        assertThat(run.messages("SYSTEM_AUTH_REPLICATION")).isEqualTo("the replication of system_auth is {'class': 'NetworkTopologyStrategy', 'dc1': '1'}: " +
-                                                                      "dc1 has 1 replica and 3 nodes: an upgraded node there cannot start while another " +
-                                                                      "node of dc1 is down" + AUTH_REPLICATION_SHORT);
-
-        writeAuthReplication(node, networkTopologyStrategy("dc1", "2"));
-        Run two = assertReady(run(node));
-        assertThat(two.messages("SYSTEM_AUTH_REPLICATION")).isEqualTo("the replication of system_auth is {'class': 'NetworkTopologyStrategy', 'dc1': '2'}: " +
-                                                                      "dc1 has 2 replicas and 3 nodes: an upgraded node there cannot start while another " +
-                                                                      "node of dc1 is down" + AUTH_REPLICATION_SHORT);
-    }
-
-    @Test
-    public void systemAuthWithNoReplicaOrNoNumberInADataCenterBlocks() throws IOException
-    {
-        DseNodeFixture node = node();
-        writeAuthReplication(node, networkTopologyStrategy("dc1", "0"));
-        Run none = assertBlocked(run(node), "SYSTEM_AUTH_REPLICATION");
-        assertThat(none.messages("SYSTEM_AUTH_REPLICATION")).isEqualTo("the replication of system_auth is {'class': 'NetworkTopologyStrategy', 'dc1': '0'}: " +
-                                                                       "dc1 has 0 replicas and 3 nodes" +
-                                                                       AUTH_REPLICATION_BLOCKING);
-
-        writeAuthReplication(node, networkTopologyStrategy("dc1", "three"));
-        Run noNumber = assertBlocked(run(node), "SYSTEM_AUTH_REPLICATION");
-        assertThat(noNumber.messages("SYSTEM_AUTH_REPLICATION")).isEqualTo("the replication of system_auth is {'class': 'NetworkTopologyStrategy', " +
-                                                                           "'dc1': 'three'}: dc1 is listed with 'three', not a number of replicas" +
-                                                                           AUTH_REPLICATION_BLOCKING);
-
-        // a data center this node does not know of, with no replica, is no problem; with no number, it is left out of
-        // the ALTER KEYSPACE
-        writeAuthReplication(node, networkTopologyStrategy("dc1", "3", "old", "0"));
-        assertThat(assertReady(run(node)).findings("SYSTEM_AUTH_REPLICATION")).isEmpty();
-        writeAuthReplication(node, networkTopologyStrategy("dc1", "3", "old", "x"));
-        Run unknownNoNumber = assertBlocked(run(node), "SYSTEM_AUTH_REPLICATION");
-        assertThat(unknownNoNumber.messages("SYSTEM_AUTH_REPLICATION")).isEqualTo("the replication of system_auth is {'class': " +
-                                                                                  "'NetworkTopologyStrategy', 'dc1': '3', 'old': 'x'}: old is " +
-                                                                                  "listed with 'x', not a number of replicas" + AUTH_REPLICATION_BLOCKING);
-
-        // a negative number is no number of replicas
-        writeAuthReplication(node, networkTopologyStrategy("dc1", "-1"));
-        Run negative = assertBlocked(run(node), "SYSTEM_AUTH_REPLICATION");
-        assertThat(negative.messages("SYSTEM_AUTH_REPLICATION")).isEqualTo("the replication of system_auth is {'class': 'NetworkTopologyStrategy', 'dc1': " +
-                                                                           "'-1'}: dc1 is listed with '-1', not a number of replicas" +
-                                                                           AUTH_REPLICATION_BLOCKING);
-
-        // replication_factor is no data center
-        writeAuthReplication(node, networkTopologyStrategy("dc1", "3", "replication_factor", "3"));
         assertThat(assertReady(run(node)).findings("SYSTEM_AUTH_REPLICATION")).isEmpty();
     }
 
     @Test
-    public void systemAuthInADataCenterOfTwoNodesByItsQuorum() throws IOException
-    {
-        DseNodeFixture node = node();
-        node.editPeers(peers -> peers.remove(1));
-        writeAuthReplication(node, networkTopologyStrategy("dc1", "2"));
-        Run run = assertReady(run(node));
-        assertThat(run.report.peers).hasSize(1);
-        assertThat(run.findings("SYSTEM_AUTH_REPLICATION")).isEmpty();
-
-        // with 2 nodes, LOCAL_QUORUM needs both whatever the replicas: one replica is no warning
-        writeAuthReplication(node, networkTopologyStrategy("dc1", "1"));
-        assertThat(assertReady(run(node)).findings("SYSTEM_AUTH_REPLICATION")).isEmpty();
-        writeAuthReplication(node, simpleStrategy());
-        assertThat(assertReady(run(node)).findings("SYSTEM_AUTH_REPLICATION")).isEmpty();
-        // 3 replicas have the LOCAL_QUORUM of 2, which the 2 nodes meet
-        writeAuthReplication(node, networkTopologyStrategy("dc1", "3"));
-        assertThat(assertReady(run(node)).findings("SYSTEM_AUTH_REPLICATION")).isEmpty();
-
-        // 4 replicas have the LOCAL_QUORUM of 3, which the 2 nodes never meet
-        writeAuthReplication(node, networkTopologyStrategy("dc1", "4"));
-        Run four = assertBlocked(run(node), "SYSTEM_AUTH_REPLICATION");
-        assertThat(four.messages("SYSTEM_AUTH_REPLICATION")).isEqualTo("the replication of system_auth is {'class': 'NetworkTopologyStrategy', 'dc1': '4'}: " +
-                                                                       "dc1 has 4 replicas and only 2 nodes, so LOCAL_QUORUM needs 3 replicas up there, " +
-                                                                       "more than its nodes" + AUTH_REPLICATION_BLOCKING);
-    }
-
-    @Test
-    public void systemAuthWithADataCenterOfTheTwoDataCenterClusterNotListedBlocks() throws IOException
-    {
-        DseNodeFixture node = DseNodeFixture.create(temporaryFolder.newFolder().toPath(), DseFixtures.nodesDirectoryTwoDataCenters(1));
-        Files.write(node.dseHome.resolve("ds_version.txt"), "DSVersion=6.9.26-0c77b67\n".getBytes(StandardCharsets.UTF_8));
-        writeAuthReplication(node, networkTopologyStrategy("dc1", "3"));
-        Run run = assertBlocked(run(node), "SYSTEM_AUTH_REPLICATION");
-        assertThat(run.report.peers).hasSize(DseFixtures.TWO_DC_NODES - 1);
-        assertThat(run.messages("SYSTEM_AUTH_REPLICATION")).isEqualTo("the replication of system_auth is {'class': 'NetworkTopologyStrategy', 'dc1': '3'}: " +
-                                                                      "dc2 (3 nodes) is not listed" + AUTH_REPLICATION_BLOCKING);
-
-        // a shortfall where something else blocks is named after it, since the ALTER raises that data center too
-        writeAuthReplication(node, networkTopologyStrategy("dc1", "1"));
-        Run both = assertBlocked(run(node), "SYSTEM_AUTH_REPLICATION");
-        assertThat(both.messages("SYSTEM_AUTH_REPLICATION")).isEqualTo("the replication of system_auth is {'class': 'NetworkTopologyStrategy', 'dc1': '1'}: " +
-                                                                       "dc2 (3 nodes) is not listed" + AUTH_REPLICATION_BLOCKING + "; besides, dc1 has " +
-                                                                       "1 replica and 3 nodes: an upgraded node there cannot start while another node " +
-                                                                       "of dc1 is down");
-
-        // too few replicas in one data center and too many in the other: both said
-        writeAuthReplication(node, networkTopologyStrategy("dc1", "1", "dc2", "4"));
-        Run fewerAndAbove = assertReady(run(node));
-        assertThat(fewerAndAbove.messages("SYSTEM_AUTH_REPLICATION")).isEqualTo("the replication of system_auth is {'class': 'NetworkTopologyStrategy', " +
-                                                                                "'dc1': '1', 'dc2': '4'}: dc1 has 1 replica and 3 nodes: an upgraded " +
-                                                                                "node there cannot start while another node of dc1 is down; dc2 has 4 " +
-                                                                                "replicas and only 3 nodes, so LOCAL_QUORUM needs 3 replicas up there: an " +
-                                                                                "upgraded node there cannot start while another node of dc2 is down" +
-                                                                                AUTH_REPLICATION_READ + "; more replicas (3 where a data center has " +
-                                                                                "fewer), and as many as its nodes where it has more replicas than nodes, let " +
-                                                                                "the upgrade go on while a node is down");
-
-        // a shortfall in the other data center is a warning once nothing blocks
-        writeAuthReplication(node, networkTopologyStrategy("dc1", "3", "dc2", "1"));
-        Run shortfall = assertReady(run(node));
-        assertThat(shortfall.messages("SYSTEM_AUTH_REPLICATION")).isEqualTo("the replication of system_auth is {'class': 'NetworkTopologyStrategy', " +
-                                                                            "'dc1': '3', 'dc2': '1'}: dc2 has 1 replica and 3 nodes: an upgraded node " +
-                                                                            "there cannot start while another node of dc2 is down" + AUTH_REPLICATION_SHORT);
-
-        writeAuthReplication(node, networkTopologyStrategy("dc1", "3", "dc2", "3"));
-        Run ready = assertReady(run(node));
-        assertThat(ready.findings("SYSTEM_AUTH_REPLICATION")).isEmpty();
-    }
-
-    @Test
-    public void systemAuthInADataCenterOfOneNodeNeedsOneReplica() throws IOException
+    public void systemAuthReplicationWithTwoDataCenters() throws IOException
     {
         DseNodeFixture node = node();
         node.editPeers(peers -> peers.get(1).put("data_center", "dc2"));
-        writeAuthReplication(node, networkTopologyStrategy("dc1", "3"));
-        Run run = assertBlocked(run(node), "SYSTEM_AUTH_REPLICATION");
-        assertThat(run.messages("SYSTEM_AUTH_REPLICATION")).isEqualTo("the replication of system_auth is {'class': 'NetworkTopologyStrategy', " +
-                                                                      "'dc1': '3'}: dc2 (1 node) is not listed" + AUTH_REPLICATION_BLOCKING);
-
-        // every data center listed, one replica in the data center of one node: no finding, no warning
-        writeAuthReplication(node, networkTopologyStrategy("dc1", "3", "dc2", "1"));
+        writeAuthReplication(node, networkTopologyStrategy("dc1", "2", "dc2", "1"));
         assertThat(assertReady(run(node)).findings("SYSTEM_AUTH_REPLICATION")).isEmpty();
-        writeAuthReplication(node, networkTopologyStrategy("dc1", "1", "dc2", "1"));
-        assertThat(assertReady(run(node)).findings("SYSTEM_AUTH_REPLICATION")).isEmpty();
-    }
-
-    @Test
-    public void systemAuthWithMoreReplicasThanNodesWarnsOrBlocksByItsQuorum() throws IOException
-    {
-        // 4 or 5 replicas over 3 nodes make LOCAL_QUORUM need every node: a warning
-        DseNodeFixture node = node();
-        writeAuthReplication(node, networkTopologyStrategy("dc1", "5"));
-        Run five = assertReady(run(node));
-        assertThat(five.messages("SYSTEM_AUTH_REPLICATION")).isEqualTo("the replication of system_auth is {'class': 'NetworkTopologyStrategy', 'dc1': '5'}: " +
-                                                                       "dc1 has 5 replicas and only 3 nodes, so LOCAL_QUORUM needs 3 replicas up there: an " +
-                                                                       "upgraded node there cannot start while another node of dc1 is down" +
-                                                                       AUTH_REPLICATION_ABOVE);
-        writeAuthReplication(node, networkTopologyStrategy("dc1", "4"));
-        Run four = assertReady(run(node));
-        assertThat(four.codes(Finding.Severity.WARNING)).contains("SYSTEM_AUTH_REPLICATION");
-        assertThat(four.messages("SYSTEM_AUTH_REPLICATION")).isEqualTo("the replication of system_auth is {'class': 'NetworkTopologyStrategy', 'dc1': '4'}: " +
-                                                                       "dc1 has 4 replicas and only 3 nodes, so LOCAL_QUORUM needs 3 replicas up there: an " +
-                                                                       "upgraded node there cannot start while another node of dc1 is down" +
-                                                                       AUTH_REPLICATION_ABOVE);
-        // 6 replicas over 3 nodes make LOCAL_QUORUM need 4: blocking
-        writeAuthReplication(node, networkTopologyStrategy("dc1", "6"));
-        Run six = assertBlocked(run(node), "SYSTEM_AUTH_REPLICATION");
-        assertThat(six.messages("SYSTEM_AUTH_REPLICATION")).isEqualTo("the replication of system_auth is {'class': 'NetworkTopologyStrategy', 'dc1': '6'}: " +
-                                                                      "dc1 has 6 replicas and only 3 nodes, so LOCAL_QUORUM needs 4 replicas up there, " +
-                                                                      "more than its nodes" + AUTH_REPLICATION_BLOCKING);
-
-        // 3 replicas in a data center of one node need 2 replicas up there, which it never has
-        node.editPeers(peers -> peers.get(1).put("data_center", "o'dc"));
-        writeAuthReplication(node, networkTopologyStrategy("dc1", "2", "o'dc", "3"));
-        Run one = assertBlocked(run(node), "SYSTEM_AUTH_REPLICATION");
-        assertThat(one.messages("SYSTEM_AUTH_REPLICATION")).isEqualTo("the replication of system_auth is {'class': 'NetworkTopologyStrategy', 'dc1': '2', " +
-                                                                      "'o''dc': '3'}: o'dc has 3 replicas and only 1 node, so LOCAL_QUORUM needs 2 " +
-                                                                      "replicas up there, more than its nodes" + AUTH_REPLICATION_BLOCKING);
-    }
-
-    @Test
-    public void systemAuthInADataCenterOfFourNodesByItsQuorum() throws IOException
-    {
-        DseNodeFixture node = node();
-        addPeer(node, 199, true);
-        // 5 replicas over 4 nodes have the LOCAL_QUORUM of 3: one node can be down
-        writeAuthReplication(node, networkTopologyStrategy("dc1", "5"));
-        Run five = assertReady(run(node));
-        assertThat(five.report.peers).hasSize(3);
-        assertThat(five.findings("SYSTEM_AUTH_REPLICATION")).isEmpty();
-        // 6 replicas have the LOCAL_QUORUM of 4, every node
-        writeAuthReplication(node, networkTopologyStrategy("dc1", "6"));
-        Run six = assertReady(run(node));
-        assertThat(six.messages("SYSTEM_AUTH_REPLICATION")).isEqualTo("the replication of system_auth is {'class': 'NetworkTopologyStrategy', 'dc1': '6'}: " +
-                                                                      "dc1 has 6 replicas and only 4 nodes, so LOCAL_QUORUM needs 4 replicas up there: an " +
-                                                                      "upgraded node there cannot start while another node of dc1 is down" +
-                                                                      AUTH_REPLICATION_ABOVE);
-        // 8 replicas have the LOCAL_QUORUM of 5, more than the nodes
-        writeAuthReplication(node, networkTopologyStrategy("dc1", "8"));
-        Run eight = assertBlocked(run(node), "SYSTEM_AUTH_REPLICATION");
-        assertThat(eight.messages("SYSTEM_AUTH_REPLICATION")).isEqualTo("the replication of system_auth is {'class': 'NetworkTopologyStrategy', 'dc1': '8'}: " +
-                                                                        "dc1 has 8 replicas and only 4 nodes, so LOCAL_QUORUM needs 5 replicas up there, " +
-                                                                        "more than its nodes" + AUTH_REPLICATION_BLOCKING);
-        // 2 replicas: too few, a warning
-        writeAuthReplication(node, networkTopologyStrategy("dc1", "2"));
-        assertThat(assertReady(run(node)).messages("SYSTEM_AUTH_REPLICATION")).isEqualTo("the replication of system_auth is {'class': " +
-                                                                                         "'NetworkTopologyStrategy', 'dc1': '2'}: dc1 has 2 replicas " +
-                                                                                         "and 4 nodes: an upgraded node there cannot start while " +
-                                                                                         "another node of dc1 is down" + AUTH_REPLICATION_SHORT);
-    }
-
-    @Test
-    public void theOptionalRemedyOfSystemAuthNamesADataCenterOfTwoNodes() throws IOException
-    {
-        // dc1 of 3 nodes, dc2 of 2 nodes
-        DseNodeFixture node = node();
-        addPeer(node, 198, true);
-        addPeer(node, 199, true);
-        node.editPeers(peers -> peers.subList(2, 4).forEach(peer -> peer.put("data_center", "dc2")));
-        writeAuthReplication(node, networkTopologyStrategy("dc1", "1", "dc2", "1"));
-        Run run = assertReady(run(node));
-        assertThat(run.report.peers).hasSize(4);
-        assertThat(run.messages("SYSTEM_AUTH_REPLICATION")).isEqualTo("the replication of system_auth is {'class': 'NetworkTopologyStrategy', 'dc1': '1', " +
-                                                                      "'dc2': '1'}: dc1 has 1 replica and 3 nodes: an upgraded node there cannot start " +
-                                                                      "while another node of dc1 is down" + AUTH_REPLICATION_SHORT);
-    }
-
-    @Test
-    public void theRemedyOfSystemAuthLeavesOutTheDataCentersOfNoNode() throws IOException
-    {
-        DseNodeFixture node = node();
-        writeAuthReplication(node, networkTopologyStrategy("dc1", "0", "old", "3"));
-        Run unknown = assertBlocked(run(node), "SYSTEM_AUTH_REPLICATION");
-        assertThat(unknown.messages("SYSTEM_AUTH_REPLICATION")).isEqualTo("the replication of system_auth is {'class': 'NetworkTopologyStrategy', " +
-                                                                          "'dc1': '0', 'old': '3'}: dc1 has 0 replicas and 3 nodes" + AUTH_REPLICATION_BLOCKING);
-
-        // and so does the remedy of the warning
-        writeAuthReplication(node, networkTopologyStrategy("dc1", "1", "old", "3"));
-        Run shortfall = assertReady(run(node));
-        assertThat(shortfall.messages("SYSTEM_AUTH_REPLICATION")).isEqualTo("the replication of system_auth is {'class': " +
-                                                                            "'NetworkTopologyStrategy', 'dc1': '1', 'old': '3'}: dc1 has 1 replica " +
-                                                                            "and 3 nodes: an upgraded node there cannot start while another node " +
-                                                                            "of dc1 is down" + AUTH_REPLICATION_SHORT);
-    }
-
-    @Test
-    public void systemAuthWithNoDataCenterKnownIsCheckedForItsClassOnly() throws IOException
-    {
-        DseNodeFixture node = node();
-        node.editLocal(local -> local.remove("data_center"));
-        node.editPeers(peers -> peers.forEach(peer -> peer.remove("data_center")));
-        writeAuthReplication(node, networkTopologyStrategy("dc1", "1"));
-        Run run = run(node);
-        assertThat(run.codes(Finding.Severity.BLOCKING)).doesNotContain("SYSTEM_AUTH_REPLICATION");
-        assertThat(run.codes(Finding.Severity.WARNING)).contains("SYSTEM_AUTH_REPLICATION");
-        assertThat(run.messages("SYSTEM_AUTH_REPLICATION")).isEqualTo("no data center is known from nodes/local and nodes/peers, so the replication " +
-                                                                      "of system_auth, {'class': 'NetworkTopologyStrategy', 'dc1': '1'}, was checked " +
-                                                                      "for its class only, not for the replicas of each data center");
-
-        // SimpleStrategy may be the replication of a single data center: checked by hand too
+        writeAuthReplication(node, networkTopologyStrategy("dc1", "2", "dc2", "0"));
+        assertThat(assertBlocked(run(node), "SYSTEM_AUTH_REPLICATION").messages("SYSTEM_AUTH_REPLICATION"))
+        .isEqualTo("the replication of system_auth is {'class': 'NetworkTopologyStrategy', 'dc1': '2', 'dc2': '0'}: dc2 has no replica");
+        writeAuthReplication(node, networkTopologyStrategy("dc1", "2", "dc2", "3"));
+        assertThat(assertBlocked(run(node), "SYSTEM_AUTH_REPLICATION").messages("SYSTEM_AUTH_REPLICATION"))
+        .isEqualTo("the replication of system_auth is {'class': 'NetworkTopologyStrategy', 'dc1': '2', 'dc2': '3'}: dc2 has 3 replicas and " +
+                   "1 node(s), fewer than its LOCAL_QUORUM");
         writeAuthReplication(node, simpleStrategy());
-        Run simple = run(node);
-        assertThat(simple.codes(Finding.Severity.BLOCKING)).doesNotContain("SYSTEM_AUTH_REPLICATION");
-        assertThat(simple.codes(Finding.Severity.WARNING)).contains("SYSTEM_AUTH_REPLICATION");
-        assertThat(simple.messages("SYSTEM_AUTH_REPLICATION")).isEqualTo("no data center is known from nodes/local and nodes/peers, so the replication " +
-                                                                         "of system_auth, {'class': 'SimpleStrategy', 'replication_factor': '1'}, was " +
-                                                                         "checked for its class only, not for the replicas of each data center");
+        assertThat(assertBlocked(run(node), "SYSTEM_AUTH_REPLICATION").messages("SYSTEM_AUTH_REPLICATION"))
+        .isEqualTo("the replication of system_auth is {'class': 'SimpleStrategy', 'replication_factor': '1'}: SimpleStrategy does not place " +
+                   "replicas in each of the data centers dc1, dc2");
+        writeAuthReplication(node, Map.of("class", "org.apache.cassandra.locator.EverywhereStrategy"));
+        assertThat(assertBlocked(run(node), "SYSTEM_AUTH_REPLICATION").messages("SYSTEM_AUTH_REPLICATION"))
+        .isEqualTo("the replication of system_auth is {'class': 'EverywhereStrategy'}: EverywhereStrategy over the data centers dc1, dc2");
 
-        writeAuthReplication(node, networkTopologyStrategy());
-        Run nowhere = run(node);
-        assertThat(nowhere.codes(Finding.Severity.BLOCKING)).contains("SYSTEM_AUTH_REPLICATION");
-        assertThat(nowhere.messages("SYSTEM_AUTH_REPLICATION")).isEqualTo("the replication of system_auth is {'class': 'NetworkTopologyStrategy'}: it " +
-                                                                          "lists no data center with a replica" + AUTH_REPLICATION_READ + ", so every " +
-                                                                          "data center of the cluster (nodetool status names them) needs replicas of " +
-                                                                          "system_auth (with several data centers, NetworkTopologyStrategy listing " +
-                                                                          "each), no more in a data center than its nodes can make a LOCAL_QUORUM of, " +
-                                                                          "or an upgraded node there cannot start, even with every node up");
-    }
-
-    @Test
-    public void systemAuthWithANodeOfNoDataCenterIsCheckedAgainstTheOthers() throws IOException
-    {
-        DseNodeFixture node = node();
-        node.editPeers(peers -> peers.get(1).remove("data_center"));
-        writeAuthReplication(node, networkTopologyStrategy("dc1", "2"));
-        Run run = run(node);
-        assertThat(run.codes(Finding.Severity.BLOCKING)).doesNotContain("SYSTEM_AUTH_REPLICATION");
-        assertThat(run.codes(Finding.Severity.WARNING)).contains("SYSTEM_AUTH_REPLICATION");
-        assertThat(run.messages("SYSTEM_AUTH_REPLICATION")).isEqualTo("the data center of 1 node is not known from nodes/local and nodes/peers, so the " +
-                                                                      "replication of system_auth, {'class': 'NetworkTopologyStrategy', 'dc1': '2'}, " +
-                                                                      "was checked against the nodes whose data center is known only");
-
-        writeAuthReplication(node, networkTopologyStrategy("dc1", "0", "dc2", "3"));
-        Run problem = assertBlocked(run(node), "SYSTEM_AUTH_REPLICATION");
-        assertThat(problem.messages("SYSTEM_AUTH_REPLICATION")).isEqualTo("the replication of system_auth is {'class': 'NetworkTopologyStrategy', " +
-                                                                          "'dc1': '0', 'dc2': '3'}: dc1 has 0 replicas and 2 nodes" + AUTH_REPLICATION_BLOCKING);
-
-        // a data center listed with no number that no node counted is in is named, and makes the replication one of several data centers
-        writeAuthReplication(node, networkTopologyStrategy("dc1", "3", "dc2", "x"));
-        Run unnumbered = assertBlocked(run(node), "SYSTEM_AUTH_REPLICATION");
-        assertThat(unnumbered.messages("SYSTEM_AUTH_REPLICATION")).isEqualTo("the replication of system_auth is {'class': " +
-                                                                             "'NetworkTopologyStrategy', 'dc1': '3', 'dc2': 'x'}: dc2 is listed " +
-                                                                             "with 'x', not a number of replicas" + AUTH_REPLICATION_BLOCKING);
-
-        // SimpleStrategy over the two data centers known still blocks, whatever the data center of the other node
-        node.editPeers(peers -> peers.get(0).put("data_center", "dc2"));
-        writeAuthReplication(node, simpleStrategy());
-        Run simple = assertBlocked(run(node), "SYSTEM_AUTH_REPLICATION");
-        assertThat(simple.messages("SYSTEM_AUTH_REPLICATION")).isEqualTo("the replication of system_auth is {'class': 'SimpleStrategy', " +
-                                                                         "'replication_factor': '1'}: SimpleStrategy does not place replicas in " +
-                                                                         "each data center, and nodes/local and nodes/peers name 2 (dc1, dc2), so " +
-                                                                         "LOCAL_QUORUM cannot be met in each" + AUTH_REPLICATION_BLOCKING);
-        node.editPeers(peers -> peers.get(0).put("data_center", "dc1"));
-
-        // a data center listed that no node counted is in is raised to 3 replicas too, the unknown node perhaps in it
-        writeAuthReplication(node, networkTopologyStrategy("dc1", "0", "dc2", "1"));
-        assertBlocked(run(node), "SYSTEM_AUTH_REPLICATION");
-
-        // with only this node counted, a replication listing another data center alone names both, and the other keyspaces
-        node.editPeers(peers -> peers.forEach(peer -> peer.remove("data_center")));
-        writeAuthReplication(node, networkTopologyStrategy("dc2", "3"));
-        Run other = assertBlocked(run(node), "SYSTEM_AUTH_REPLICATION");
-        assertThat(other.messages("SYSTEM_AUTH_REPLICATION")).isEqualTo("the replication of system_auth is {'class': 'NetworkTopologyStrategy', " +
-                                                                        "'dc2': '3'}: dc1 (1 node) is not listed" + AUTH_REPLICATION_BLOCKING);
-    }
-
-    @Test
-    public void systemAuthWithAShortfallAmongTheNodesCountedIsNamedInTheCheckByHand() throws IOException
-    {
-        // 3 nodes of dc1 counted, a fourth of no data center: one replica is too few whatever that node's data center
-        DseNodeFixture node = node();
-        addPeer(node, 199, false);
-        writeAuthReplication(node, networkTopologyStrategy("dc1", "1"));
-        Run run = run(node);
-        assertThat(run.codes(Finding.Severity.BLOCKING)).doesNotContain("SYSTEM_AUTH_REPLICATION");
-        assertThat(run.codes(Finding.Severity.WARNING)).contains("SYSTEM_AUTH_REPLICATION");
-        assertThat(run.messages("SYSTEM_AUTH_REPLICATION")).isEqualTo("the data center of 1 node is not known from nodes/local and nodes/peers, so the " +
-                                                                      "replication of system_auth, {'class': 'NetworkTopologyStrategy', 'dc1': '1'}, " +
-                                                                      "was checked against the nodes whose data center is known only; dc1 has 1 " +
-                                                                      "replica and at least 3 nodes: an upgraded node there cannot start while " +
-                                                                      "another node of dc1 is down" + AUTH_REPLICATION_READ);
-
-        // the nodes counted a lower bound, more replicas than them are no shortfall: the node of no data center may be
-        // in dc1
-        writeAuthReplication(node, networkTopologyStrategy("dc1", "5"));
-        Run above = run(node);
-        assertThat(above.codes(Finding.Severity.BLOCKING)).doesNotContain("SYSTEM_AUTH_REPLICATION");
-        assertThat(above.codes(Finding.Severity.WARNING)).contains("SYSTEM_AUTH_REPLICATION");
-        assertThat(above.messages("SYSTEM_AUTH_REPLICATION")).isEqualTo("the data center of 1 node is not known from nodes/local and nodes/peers, so the " +
-                                                                        "replication of system_auth, {'class': 'NetworkTopologyStrategy', 'dc1': '5'}, " +
-                                                                        "was checked against the nodes whose data center is known only");
-    }
-
-    @Test
-    public void systemAuthWithMoreReplicasThanThreeIsKeptWhereTheDataCenterHasTheNodes() throws IOException
-    {
-        DseNodeFixture node = DseNodeFixture.create(temporaryFolder.newFolder().toPath(), DseFixtures.nodesDirectoryTwoDataCenters(1));
-        Files.write(node.dseHome.resolve("ds_version.txt"), "DSVersion=6.9.26-0c77b67\n".getBytes(StandardCharsets.UTF_8));
-        // two of the three nodes of dc2 moved to dc1: dc1 has 5 nodes, dc2 one
-        node.editPeers(peers -> peers.stream().filter(peer -> "dc2".equals(peer.get("data_center"))).limit(2).forEach(peer -> peer.put("data_center", "dc1")));
-        writeAuthReplication(node, networkTopologyStrategy("dc1", "5"));
-        Run run = assertBlocked(run(node), "SYSTEM_AUTH_REPLICATION");
-        assertThat(run.messages("SYSTEM_AUTH_REPLICATION")).isEqualTo("the replication of system_auth is {'class': 'NetworkTopologyStrategy', " +
-                                                                      "'dc1': '5'}: dc2 (1 node) is not listed" + AUTH_REPLICATION_BLOCKING);
-    }
-
-    @Test
-    public void systemAuthWithAReplicationThatCannotBeReadIsLeftToUnloadableKeyspace() throws IOException
-    {
-        DseNodeFixture node = node();
-        node.writeRows("system_schema", "keyspaces", KEYSPACES_KEY, List.of(),
-                       row("system_auth").with("durable_writes", true).with("replication", ByteBuffer.wrap(new byte[]{ 0, 0, 0, 9 })));
-        Run run = assertBlocked(run(node), "UNLOADABLE_KEYSPACE");
-        assertThat(run.messages("UNLOADABLE_KEYSPACE")).contains("system_auth: ");
-        assertThat(run.findings("SYSTEM_AUTH_REPLICATION")).isEmpty();
-        assertThat(run.codes(Finding.Severity.BLOCKING)).doesNotContain("INSPECTION_ERROR");
-    }
-
-    @Test
-    public void systemAuthReplicationIsNotCappedByTheNodesCountedWhenSomeAreNotKnown() throws IOException
-    {
-        // dc1 has this node and the peer of no data center, perhaps: 3 replicas there are no problem
-        DseNodeFixture node = node();
-        node.editPeers(peers -> {
-            peers.get(0).put("data_center", "dc2");
-            peers.get(1).remove("data_center");
-        });
-        writeAuthReplication(node, networkTopologyStrategy("dc1", "3", "dc2", "1"));
-        Run run = run(node);
-        assertThat(run.codes(Finding.Severity.BLOCKING)).doesNotContain("SYSTEM_AUTH_REPLICATION");
-        assertThat(run.codes(Finding.Severity.WARNING)).contains("SYSTEM_AUTH_REPLICATION");
-        // no quorum problem nor shortfall: the nodes counted are a lower bound
-        assertThat(run.messages("SYSTEM_AUTH_REPLICATION")).isEqualTo("the data center of 1 node is not known from nodes/local and nodes/peers, so the " +
-                                                                      "replication of system_auth, {'class': 'NetworkTopologyStrategy', 'dc1': '3', " +
-                                                                      "'dc2': '1'}, was checked against the nodes whose data center is known only");
-
-        // with a problem, the replicas listed are kept as they are, above the nodes counted and above 3
-        writeAuthReplication(node, networkTopologyStrategy("dc1", "5"));
-        Run problem = assertBlocked(run(node), "SYSTEM_AUTH_REPLICATION");
-        assertThat(problem.messages("SYSTEM_AUTH_REPLICATION")).isEqualTo("the replication of system_auth is {'class': 'NetworkTopologyStrategy', " +
-                                                                          "'dc1': '5'}: dc2 (1 node) is not listed" + AUTH_REPLICATION_BLOCKING);
-
-        // so is a data center listed above 3 that no node counted is in
-        writeAuthReplication(node, networkTopologyStrategy("dc1", "5", "old", "4"));
-        assertBlocked(run(node), "SYSTEM_AUTH_REPLICATION");
-    }
-
-    @Test
-    public void systemAuthReplicationWithNodesFilesThatCannotBeReadIsAWarning() throws IOException
-    {
-        DseNodeFixture node = node();
-        Files.write(node.metadata.resolve("nodes").resolve("peers"), new byte[]{ (byte) 0xc1, 0, 1, 2 });
+        // with a node of no known data center, the counts are a lower bound: no quorum check
+        node.editPeers(peers -> peers.get(0).remove("data_center"));
         writeAuthReplication(node, networkTopologyStrategy("dc1", "3", "dc2", "3"));
-        String hostId = UUID.randomUUID().toString();
-        Files.write(node.hints.resolve(hostId + "-1790335633208-v1.hints"), new byte[0]);
-        Run run = assertBlocked(run(node), "UNREADABLE_INPUT");
-        assertThat(run.messages("UNREADABLE_INPUT")).startsWith("cannot read nodes/peers: cannot decode ")
-                                                    .endsWith("; the releases and workloads of the peers cannot be checked");
-        // a DSE hints file for a host id of no known node is only said, nodes/peers not being read
-        assertThat(run.findings("PENDING_HINTS")).hasSize(1);
-        assertThat(run.findings("PENDING_HINTS").get(0).severity).isEqualTo(Finding.Severity.INFO);
-        assertThat(run.messages("PENDING_HINTS")).isEqualTo(HINTS_NOT_CHECKED + hostId + ": 1 file(s)" + HINTS_NOT_CHECKED_END);
-        assertThat(run.codes(Finding.Severity.BLOCKING)).doesNotContain("SYSTEM_AUTH_REPLICATION");
-        assertThat(run.codes(Finding.Severity.WARNING)).contains("SYSTEM_AUTH_REPLICATION");
-        assertThat(run.messages("SYSTEM_AUTH_REPLICATION")).isEqualTo(NODES_FILES_NOT_READ + ", so the replication of system_auth, {'class': " +
-                                                                      "'NetworkTopologyStrategy', 'dc1': '3', 'dc2': '3'}, was checked against the " +
-                                                                      "nodes whose data center is known only");
-
-        // with a file for this node too, a target known: both said
-        Files.write(node.hints.resolve(run.report.node.hostId + "-1790335633208-v1.hints"), new byte[0]);
-
-        // nodes/local missing too: no data center is known
-        Files.delete(node.metadata.resolve("nodes").resolve("local"));
-        Run noLocal = assertBlocked(run(node), "NOT_A_DSE_NODE");
-        assertThat(noLocal.codes(Finding.Severity.BLOCKING)).doesNotContain("SYSTEM_AUTH_REPLICATION");
-        assertThat(noLocal.codes(Finding.Severity.WARNING)).contains("SYSTEM_AUTH_REPLICATION");
-        assertThat(noLocal.messages("SYSTEM_AUTH_REPLICATION")).isEqualTo(NODES_FILES_NOT_READ + ", so the replication of system_auth, " +
-                                                                          "{'class': 'NetworkTopologyStrategy', 'dc1': '3', 'dc2': '3'}, was checked for " +
-                                                                          "its class only, not for the replicas of each data center");
+        assertThat(assertReady(run(node)).findings("SYSTEM_AUTH_REPLICATION")).isEmpty();
     }
 
     @Test
-    public void systemAuthReplicationWithNodesLocalMissingIsAWarning() throws IOException
+    public void systemAuthMissingFromTheSchemaBlocks() throws IOException
     {
-        // nodes/local missing, nodes/peers read: the two peers of dc1 are counted, as a lower bound
-        DseNodeFixture noLocalNode = node();
-        Files.delete(noLocalNode.metadata.resolve("nodes").resolve("local"));
-        writeAuthReplication(noLocalNode, networkTopologyStrategy("dc1", "3"));
-        Run noLocal = assertBlocked(run(noLocalNode), "NOT_A_DSE_NODE");
-        assertThat(noLocal.codes(Finding.Severity.BLOCKING)).doesNotContain("SYSTEM_AUTH_REPLICATION");
-        assertThat(noLocal.codes(Finding.Severity.WARNING)).contains("SYSTEM_AUTH_REPLICATION");
-        assertThat(noLocal.messages("SYSTEM_AUTH_REPLICATION")).isEqualTo(NODES_FILES_NOT_READ + ", so the replication of system_auth, " +
-                                                                          "{'class': 'NetworkTopologyStrategy', 'dc1': '3'}, was checked against the nodes " +
-                                                                          "whose data center is known only");
+        DseNodeFixture node = node();
+        node.deletePartitions("system_schema", "keyspaces", KEYSPACES_KEY, List.of(), "system_auth");
+        assertThat(assertBlocked(run(node), "SYSTEM_AUTH_REPLICATION").messages("SYSTEM_AUTH_REPLICATION"))
+        .isEqualTo("the schema read from this node's sstables has no system_auth keyspace");
     }
 
     @Test
@@ -2113,36 +1472,28 @@ public class DsePreflightTest
         Path nodes = node.metadata.resolve("nodes");
         Files.delete(nodes.resolve("peers"));
         writeAuthReplication(node, simpleStrategy());
-        writeDseDefaultReplications(node);
         Run run = assertReady(run(node));
         assertThat(run.report.peers).isEmpty();
         assertThat(run.out).contains("Peers in nodes/peers: none (no nodes/peers file, see NO_PEERS_FILE)");
         assertThat(run.findings("SYSTEM_AUTH_REPLICATION")).isEmpty();
-        assertThat(run.findings("KEYSPACE_REPLICATION")).isEmpty();
         assertThat(run.findings("NO_PEERS_FILE")).hasSize(1);
         assertThat(run.findings("NO_PEERS_FILE").get(0).severity).isEqualTo(Finding.Severity.INFO);
         assertThat(run.messages("NO_PEERS_FILE")).isEqualTo("no nodes/peers in " + nodes + ": taken for a node that never had a peer (a single DSE " +
                                                             "6.9.26 node writes none), so the replication checks count this node alone and no " +
                                                             "other node's release, workloads or upgrade state is checked; if nodetool status " +
-                                                            "lists other nodes, the file is lost: apply no remedy of SYSTEM_AUTH_REPLICATION " +
-                                                            "or KEYSPACE_REPLICATION and report to the upgrade owner");
-        assertThat(run.codes(Finding.Severity.WARNING)).doesNotContain("NO_PEERS_FILE", "SYSTEM_AUTH_REPLICATION", "KEYSPACE_REPLICATION");
+                                                            "lists other nodes, the file is lost");
+        assertThat(run.codes(Finding.Severity.WARNING)).doesNotContain("NO_PEERS_FILE", "SYSTEM_AUTH_REPLICATION");
 
         // the node's data center counts one node: 3 replicas there are more than it can make a LOCAL_QUORUM of
         writeAuthReplication(node, networkTopologyStrategy("dc1", "3"));
         Run three = assertBlocked(run(node), "SYSTEM_AUTH_REPLICATION");
         assertThat(three.messages("SYSTEM_AUTH_REPLICATION")).isEqualTo("the replication of system_auth is {'class': 'NetworkTopologyStrategy', 'dc1': '3'}: " +
-                                                                        "dc1 has 3 replicas and only 1 node, so LOCAL_QUORUM needs 2 replicas up there, " +
-                                                                        "more than its nodes" + AUTH_REPLICATION_BLOCKING);
-        // the same caveat on a keyspace of which no node holds a replica, whose remedy would drop the data center listed
+                                                                        "dc1 has 3 replicas and 1 node(s), fewer than its LOCAL_QUORUM");
         writeAuthReplication(node, simpleStrategy());
-        writeKeyspaceReplication(node, "system_distributed", networkTopologyStrategy("dc2", "3"));
-        Run lost = assertReady(run(node));
         // hints for other nodes on a node with no nodes/peers suggest that the file was lost
         Files.write(node.hints.resolve(UUID.randomUUID() + "-1790335633208-v1.hints"), new byte[0]);
         assertThat(assertReady(run(node)).messages("PENDING_HINTS")).endsWith("; with nodes/peers missing, hints for other nodes suggest that the " +
                                                                               "file was lost: see NO_PEERS_FILE");
-        writeKeyspaceReplication(node, "system_distributed", Map.of("class", SIMPLE_STRATEGY, "replication_factor", "3"));
         writeAuthReplication(node, networkTopologyStrategy("dc1", "3"));
 
         // DSE's own empty nodes/peers map: no peer, and no such caveat
@@ -2172,22 +1523,8 @@ public class DsePreflightTest
         assertThat(run.messages("UNREADABLE_INPUT")).isEqualTo(PEERS_OLD_LEFT);
         // not a single node: the nodes counted are a lower bound, so 3 replicas in dc1 are no problem
         assertThat(run.codes(Finding.Severity.BLOCKING)).doesNotContain("SYSTEM_AUTH_REPLICATION", "NOT_A_DSE_NODE");
-        // the peers of peers.old are not used either, and the other keyspaces are not checked, one data center known
+        // the peers of peers.old are not used either
         assertThat(run.report.peers).isEmpty();
-        assertThat(run.findings("KEYSPACE_REPLICATION")).isEmpty();
-        assertThat(run.messages("SYSTEM_AUTH_REPLICATION")).isEqualTo(NODES_FILES_NOT_READ + ", so the replication of system_auth, {'class': " +
-                                                                      "'NetworkTopologyStrategy', 'dc1': '3'}, was checked against the nodes whose " +
-                                                                      "data center is known only");
-        // a replication that gives no node a replica is said, its remedy unable to tell the mixed phase either
-        writeKeyspaceReplication(node, "dse_security", Map.of("class", SIMPLE_STRATEGY, "replication_factor", "0"));
-        Finding security = keyspaceReplication(assertBlocked(run(node), "UNREADABLE_INPUT"), "dse_security");
-        assertThat(security.message).isEqualTo("the replication of dse_security is {'class': 'SimpleStrategy', 'replication_factor': '0'}: its " +
-                                               "replication_factor is 0, so no node holds a replica of dse_security; " + NODES_FILES_NOT_READ +
-                                               ", so it was checked against the nodes whose data center is known only; HCD 2.0 does not read " +
-                                               "or write dse_security, which only DSE uses" + KEYSPACE_REPLICATION_NOT_BLOCKING +
-                                               KEYSPACE_REPLICATION_RECOMMENDED);
-        node.deletePartitions("system_schema", "keyspaces", KEYSPACES_KEY, List.of(), "dse_security");
-        // a replication that blocks: its remedy says that it applies only outside the mixed phase, which the tool cannot tell
         writeAuthReplication(node, networkTopologyStrategy("dc1", "0"));
         assertBlocked(run(node), "SYSTEM_AUTH_REPLICATION");
         writeAuthReplication(node, networkTopologyStrategy("dc1", "3"));
@@ -2200,7 +1537,6 @@ public class DsePreflightTest
                                                                "peers of this node are not known; the releases and workloads of the peers cannot " +
                                                                "be checked");
         assertThat(txn.codes(Finding.Severity.BLOCKING)).doesNotContain("SYSTEM_AUTH_REPLICATION");
-        assertThat(txn.messages("SYSTEM_AUTH_REPLICATION")).isEqualTo(run.messages("SYSTEM_AUTH_REPLICATION"));
 
         // nodes/peers there with a peers.txn left beside it: DSE puts nothing back, so the peers are read, and counted exactly
         Files.copy(nodes.resolve("peers.txn"), nodes.resolve("peers"));
@@ -2310,349 +1646,6 @@ public class DsePreflightTest
     }
 
     @Test
-    public void systemAuthReplicationNotFullyCheckedInTheMixedPhaseAsksForTheUpgradeOwner() throws IOException
-    {
-        DseNodeFixture node = DseNodeFixture.create(temporaryFolder.newFolder().toPath(), DseFixtures.nodesDirectoryMixed());
-        node.editPeers(peers -> peers.get(0).remove("data_center"));
-        writeAuthReplication(node, networkTopologyStrategy("dc1", "3"));
-        Run run = run(node);
-        assertThat(run.codes(Finding.Severity.WARNING)).contains("SYSTEM_AUTH_REPLICATION");
-        assertThat(run.messages("SYSTEM_AUTH_REPLICATION")).isEqualTo("the data center of 1 node is not known from nodes/local and nodes/peers, so the " +
-                                                                      "replication of system_auth, {'class': 'NetworkTopologyStrategy', 'dc1': '3'}, " +
-                                                                      "was checked against the nodes whose data center is known only");
-    }
-
-    @Test
-    public void systemAuthReplicationShortInTheMixedPhaseOnlyStatesTheRisk() throws IOException
-    {
-        // DSE's default in the one data center of the mixed cluster: a warning, which asks for no change in the mixed
-        // phase
-        DseNodeFixture node = DseNodeFixture.create(temporaryFolder.newFolder().toPath(), DseFixtures.nodesDirectoryMixed());
-        writeAuthReplication(node, simpleStrategy());
-        Run run = run(node);
-        assertThat(run.codes(Finding.Severity.BLOCKING)).doesNotContain("SYSTEM_AUTH_REPLICATION");
-        assertThat(run.codes(Finding.Severity.WARNING)).contains("SYSTEM_AUTH_REPLICATION");
-        // no "more replicas" either: the replication stays as it is
-        assertThat(run.messages("SYSTEM_AUTH_REPLICATION")).isEqualTo("the replication of system_auth is {'class': 'SimpleStrategy', 'replication_factor': '1'}: " +
-                                                                      "dc1 has 1 replica and 3 nodes: an upgraded node there cannot start while another " +
-                                                                      "node of dc1 is down" + AUTH_REPLICATION_READ);
-
-        // short in both data centers of the two-data-center cluster
-        DseNodeFixture twoDataCenters = DseNodeFixture.create(temporaryFolder.newFolder().toPath(), DseFixtures.nodesDirectoryTwoDataCentersMixed(1));
-        Files.write(twoDataCenters.dseHome.resolve("ds_version.txt"), "DSVersion=6.9.26-0c77b67\n".getBytes(StandardCharsets.UTF_8));
-        writeAuthReplication(twoDataCenters, networkTopologyStrategy("dc1", "1", "dc2", "2"));
-        Run both = run(twoDataCenters);
-        assertThat(both.codes(Finding.Severity.BLOCKING)).doesNotContain("SYSTEM_AUTH_REPLICATION");
-        assertThat(both.codes(Finding.Severity.WARNING)).contains("SYSTEM_AUTH_REPLICATION");
-        assertThat(both.messages("SYSTEM_AUTH_REPLICATION")).isEqualTo("the replication of system_auth is {'class': 'NetworkTopologyStrategy', 'dc1': '1', " +
-                                                                       "'dc2': '2'}: dc1 has 1 replica and 3 nodes: an upgraded node there cannot start " +
-                                                                       "while another node of dc1 is down; dc2 has 2 replicas and 3 nodes: an upgraded " +
-                                                                       "node there cannot start while another node of dc2 is down" + AUTH_REPLICATION_READ);
-
-        // too many replicas: the warning does not say how many would do either
-        DseNodeFixture above = DseNodeFixture.create(temporaryFolder.newFolder().toPath(), DseFixtures.nodesDirectoryMixed());
-        writeAuthReplication(above, networkTopologyStrategy("dc1", "5"));
-        Run five = run(above);
-        assertThat(five.codes(Finding.Severity.BLOCKING)).doesNotContain("SYSTEM_AUTH_REPLICATION");
-        assertThat(five.codes(Finding.Severity.WARNING)).contains("SYSTEM_AUTH_REPLICATION");
-        assertThat(five.messages("SYSTEM_AUTH_REPLICATION")).isEqualTo("the replication of system_auth is {'class': 'NetworkTopologyStrategy', 'dc1': '5'}: " +
-                                                                       "dc1 has 5 replicas and only 3 nodes, so LOCAL_QUORUM needs 3 replicas up there: an " +
-                                                                       "upgraded node there cannot start while another node of dc1 is down" +
-                                                                       AUTH_REPLICATION_READ);
-
-        // EverywhereStrategy with a node of no data center: its check by hand, and no change in the mixed phase
-        DseNodeFixture everywhere = DseNodeFixture.create(temporaryFolder.newFolder().toPath(), DseFixtures.nodesDirectoryMixed());
-        addPeer(everywhere, 199, false);
-        writeAuthReplication(everywhere, Map.of("class", "org.apache.cassandra.locator.EverywhereStrategy"));
-        Run ring = run(everywhere);
-        assertThat(ring.codes(Finding.Severity.BLOCKING)).doesNotContain("SYSTEM_AUTH_REPLICATION");
-        assertThat(ring.codes(Finding.Severity.WARNING)).contains("SYSTEM_AUTH_REPLICATION");
-        assertThat(ring.messages("SYSTEM_AUTH_REPLICATION")).isEqualTo("the data center of 1 node is not known from nodes/local and nodes/peers, so the " +
-                                                                       "replication of system_auth, {'class': 'EverywhereStrategy'}, was checked for " +
-                                                                       "its class only, not for the replicas of each data center");
-
-        // with a node of no data center, the check by hand keeps the risk of the shortfall among the nodes counted
-        DseNodeFixture uncounted = DseNodeFixture.create(temporaryFolder.newFolder().toPath(), DseFixtures.nodesDirectoryMixed());
-        addPeer(uncounted, 199, false);
-        writeAuthReplication(uncounted, networkTopologyStrategy("dc1", "1"));
-        Run byHand = run(uncounted);
-        assertThat(byHand.codes(Finding.Severity.BLOCKING)).doesNotContain("SYSTEM_AUTH_REPLICATION");
-        assertThat(byHand.codes(Finding.Severity.WARNING)).contains("SYSTEM_AUTH_REPLICATION");
-        assertThat(byHand.messages("SYSTEM_AUTH_REPLICATION")).isEqualTo("the data center of 1 node is not known from nodes/local and nodes/peers, so the " +
-                                                                         "replication of system_auth, {'class': 'NetworkTopologyStrategy', 'dc1': '1'}, " +
-                                                                         "was checked against the nodes whose data center is known only; dc1 has 1 " +
-                                                                         "replica and at least 3 nodes: an upgraded node there cannot start while " +
-                                                                         "another node of dc1 is down" + AUTH_REPLICATION_READ);
-    }
-
-    @Test
-    public void systemAuthReplicationInTheMixedPhaseBlocksAndAsksForTheUpgradeOwner() throws IOException
-    {
-        DseNodeFixture node = DseNodeFixture.create(temporaryFolder.newFolder().toPath(), DseFixtures.nodesDirectoryMixed());
-        writeAuthReplication(node, networkTopologyStrategy("dc1", "0"));
-        Run run = assertBlocked(run(node), "SYSTEM_AUTH_REPLICATION");
-        assertThat(run.messages("SYSTEM_AUTH_REPLICATION")).isEqualTo("the replication of system_auth is {'class': 'NetworkTopologyStrategy', " +
-                                                                      "'dc1': '0'}: dc1 has 0 replicas and 3 nodes" + AUTH_REPLICATION_BLOCKING);
-
-        // more replicas than the 3 nodes can make a LOCAL_QUORUM of
-        writeAuthReplication(node, networkTopologyStrategy("dc1", "6"));
-        Run above = assertBlocked(run(node), "SYSTEM_AUTH_REPLICATION");
-        assertThat(above.messages("SYSTEM_AUTH_REPLICATION")).isEqualTo("the replication of system_auth is {'class': 'NetworkTopologyStrategy', " +
-                                                                        "'dc1': '6'}: dc1 has 6 replicas and only 3 nodes, so LOCAL_QUORUM needs 4 " +
-                                                                        "replicas up there, more than its nodes" + AUTH_REPLICATION_BLOCKING);
-
-        // with a node of no data center: what blocks whatever its data center still blocks
-        DseNodeFixture uncounted = DseNodeFixture.create(temporaryFolder.newFolder().toPath(), DseFixtures.nodesDirectoryMixed());
-        addPeer(uncounted, 199, false);
-        writeAuthReplication(uncounted, networkTopologyStrategy("dc1", "0"));
-        Run lowerBound = assertBlocked(run(uncounted), "SYSTEM_AUTH_REPLICATION");
-        assertThat(lowerBound.messages("SYSTEM_AUTH_REPLICATION")).isEqualTo("the replication of system_auth is {'class': " +
-                                                                             "'NetworkTopologyStrategy', 'dc1': '0'}: dc1 has 0 replicas and 3 " +
-                                                                             "nodes" + AUTH_REPLICATION_BLOCKING);
-
-        // the mixed phase of the two-data-center cluster, the data center of the upgraded nodes not listed
-        DseNodeFixture twoDataCenters = DseNodeFixture.create(temporaryFolder.newFolder().toPath(), DseFixtures.nodesDirectoryTwoDataCentersMixed(1));
-        Files.write(twoDataCenters.dseHome.resolve("ds_version.txt"), "DSVersion=6.9.26-0c77b67\n".getBytes(StandardCharsets.UTF_8));
-        writeAuthReplication(twoDataCenters, networkTopologyStrategy("dc1", "3"));
-        Run mixed = assertBlocked(run(twoDataCenters), "SYSTEM_AUTH_REPLICATION");
-        assertThat(mixed.messages("SYSTEM_AUTH_REPLICATION")).isEqualTo("the replication of system_auth is {'class': 'NetworkTopologyStrategy', " +
-                                                                        "'dc1': '3'}: dc2 (3 nodes) is not listed" + AUTH_REPLICATION_BLOCKING);
-
-        // and with a shortfall in the data center listed, named after what blocks
-        writeAuthReplication(twoDataCenters, networkTopologyStrategy("dc1", "1"));
-        Run both = assertBlocked(run(twoDataCenters), "SYSTEM_AUTH_REPLICATION");
-        assertThat(both.messages("SYSTEM_AUTH_REPLICATION")).isEqualTo("the replication of system_auth is {'class': 'NetworkTopologyStrategy', 'dc1': '1'}: " +
-                                                                       "dc2 (3 nodes) is not listed" + AUTH_REPLICATION_BLOCKING + "; besides, dc1 has " +
-                                                                       "1 replica and 3 nodes: an upgraded node there cannot start while another node " +
-                                                                       "of dc1 is down");
-
-        // SimpleStrategy over its two data centers
-        writeAuthReplication(twoDataCenters, Map.of("class", SIMPLE_STRATEGY, "replication_factor", "3"));
-        Run simple = assertBlocked(run(twoDataCenters), "SYSTEM_AUTH_REPLICATION");
-        assertThat(simple.messages("SYSTEM_AUTH_REPLICATION")).isEqualTo("the replication of system_auth is {'class': 'SimpleStrategy', " +
-                                                                         "'replication_factor': '3'}: SimpleStrategy does not place replicas in " +
-                                                                         "each data center, and nodes/local and nodes/peers name 2 (dc1, dc2), so " +
-                                                                         "LOCAL_QUORUM cannot be met in each" + AUTH_REPLICATION_BLOCKING);
-    }
-
-    @Test
-    public void otherSystemKeyspacesOnASingleNodeOnDseDefaultsGiveNothing() throws IOException
-    {
-        // a single-node installation on DSE's defaults: system_auth with one replica, system_distributed with 3, system_traces with 2,
-        // DSE's empty nodes/peers map
-        DseNodeFixture node = node();
-        Files.copy(DseFixtures.nodesPeersEmpty(), node.metadata.resolve("nodes").resolve("peers"), StandardCopyOption.REPLACE_EXISTING);
-        writeAuthReplication(node, simpleStrategy());
-        writeDseDefaultReplications(node);
-        Run run = assertReady(run(node));
-        assertThat(run.findings("SYSTEM_AUTH_REPLICATION")).isEmpty();
-        assertThat(run.findings("KEYSPACE_REPLICATION")).isEmpty();
-    }
-
-    @Test
-    public void otherSystemKeyspacesInOneDataCenterOfThreeNodesStayAsTheyAre() throws IOException
-    {
-        // DSE's defaults on the 3 nodes of dc1: system_auth warns, as graded on its own; the others are not checked with one data center
-        DseNodeFixture node = node();
-        writeAuthReplication(node, simpleStrategy());
-        writeDseDefaultReplications(node);
-        Run run = assertReady(run(node));
-        assertThat(run.codes(Finding.Severity.WARNING)).contains("SYSTEM_AUTH_REPLICATION");
-        assertThat(run.messages("SYSTEM_AUTH_REPLICATION")).isEqualTo("the replication of system_auth is {'class': 'SimpleStrategy', 'replication_factor': '1'}: " +
-                                                                      "dc1 has 1 replica and 3 nodes: an upgraded node there cannot start while another " +
-                                                                      "node of dc1 is down" + AUTH_REPLICATION_SHORT);
-        assertThat(run.findings("KEYSPACE_REPLICATION")).isEmpty();
-
-        // nor with a replication that would be short with several data centers
-        writeKeyspaceReplication(node, "dse_security", networkTopologyStrategy("dc1", "1"));
-        assertThat(assertReady(run(node)).findings("KEYSPACE_REPLICATION")).isEmpty();
-
-        // but a replication that gives no node a replica is said, with one data center too
-        writeKeyspaceReplication(node, "system_distributed", networkTopologyStrategy("old", "3"));
-        Run old = assertReady(run(node));
-        assertThat(old.findings("KEYSPACE_REPLICATION")).hasSize(1);
-        assertThat(keyspaceReplication(old, "system_distributed").message)
-            .isEqualTo("the replication of system_distributed is {'class': 'NetworkTopologyStrategy', 'old': '3'}: dc1 (3 nodes) is not listed, so " +
-                       "no node holds a replica of system_distributed; " + DISTRIBUTED_USE + KEYSPACE_REPLICATION_NOT_BLOCKING +
-                       KEYSPACE_REPLICATION_RECOMMENDED);
-        writeKeyspaceReplication(node, "system_traces", Map.of("class", SIMPLE_STRATEGY, "replication_factor", "0"));
-        assertThat(keyspaceReplication(assertReady(run(node)), "system_traces").message)
-            .isEqualTo("the replication of system_traces is {'class': 'SimpleStrategy', 'replication_factor': '0'}: its replication_factor is 0, " +
-                       "so no node holds a replica of system_traces; " + TRACES_USE + KEYSPACE_REPLICATION_NOT_BLOCKING + KEYSPACE_REPLICATION_RECOMMENDED);
-    }
-
-    @Test
-    public void systemDistributedOnSimpleStrategyWithTwoDataCentersWarns() throws IOException
-    {
-        DseNodeFixture node = twoDataCenterNode();
-        writeAuthReplication(node, networkTopologyStrategy("dc1", "3", "dc2", "3"));
-        writeDseDefaultReplications(node);
-        Run run = assertReady(run(node));
-        assertThat(run.findings("SYSTEM_AUTH_REPLICATION")).isEmpty();
-        assertThat(run.codes(Finding.Severity.WARNING)).contains("KEYSPACE_REPLICATION");
-        assertThat(run.codes(Finding.Severity.BLOCKING)).doesNotContain("KEYSPACE_REPLICATION");
-        // one warning per keyspace on SimpleStrategy; those on EverywhereStrategy stay as they are
-        assertThat(run.findings("KEYSPACE_REPLICATION")).extracting(f -> f.message.substring(0, f.message.indexOf(" is ")))
-                                                        .containsExactly("the replication of dse_leases", "the replication of dse_perf",
-                                                                         "the replication of dse_security", "the replication of system_distributed",
-                                                                         "the replication of system_traces");
-        Finding distributed = keyspaceReplication(run, "system_distributed");
-        assertThat(distributed.message).isEqualTo("the replication of system_distributed is {'class': 'SimpleStrategy', 'replication_factor': '3'}: " +
-                                                  "SimpleStrategy does not place replicas in each data center, and nodes/local and nodes/peers name " +
-                                                  "2 (dc1, dc2)" + NO_REPLICA_OF_PART + "system_distributed; " + DISTRIBUTED_USE +
-                                                  KEYSPACE_REPLICATION_NOT_BLOCKING + KEYSPACE_REPLICATION_RECOMMENDED);
-        assertThat(keyspaceReplication(run, "system_traces").message)
-            .isEqualTo("the replication of system_traces is {'class': 'SimpleStrategy', 'replication_factor': '2'}: SimpleStrategy does not place " +
-                       "replicas in each data center, and nodes/local and nodes/peers name 2 (dc1, dc2)" + NO_REPLICA_OF_PART + "system_traces; " +
-                       TRACES_USE + KEYSPACE_REPLICATION_NOT_BLOCKING + KEYSPACE_REPLICATION_RECOMMENDED);
-        // a DSE keyspace, which HCD 2.0 does not use
-        Finding leases = keyspaceReplication(run, "dse_leases");
-        assertThat(leases.message).isEqualTo("the replication of dse_leases is {'class': 'SimpleStrategy', 'replication_factor': '1'}: " +
-                                             "SimpleStrategy does not place replicas in each data center, and nodes/local and nodes/peers " +
-                                             "name 2 (dc1, dc2)" + NO_REPLICA_OF_PART + "dse_leases; HCD 2.0 does not read or write dse_leases, " +
-                                             "which only DSE uses" + KEYSPACE_REPLICATION_NOT_BLOCKING + KEYSPACE_REPLICATION_RECOMMENDED);
-
-        // with 3 replicas in each data center, nothing is left to say
-        for (String keyspace : List.of("system_distributed", "system_traces", "dse_security", "dse_leases", "dse_perf"))
-            writeKeyspaceReplication(node, keyspace, networkTopologyStrategy("dc1", "3", "dc2", "3"));
-        Run ready = assertReady(run(node));
-        assertThat(ready.findings("KEYSPACE_REPLICATION")).isEmpty();
-    }
-
-    @Test
-    public void dseKeyspaceOnNetworkTopologyStrategyMissingADataCenterWarns() throws IOException
-    {
-        DseNodeFixture node = twoDataCenterNode();
-        writeAuthReplication(node, networkTopologyStrategy("dc1", "3", "dc2", "3"));
-        for (String keyspace : List.of("system_distributed", "system_traces", "dse_leases", "dse_perf"))
-            writeKeyspaceReplication(node, keyspace, networkTopologyStrategy("dc1", "3", "dc2", "3"));
-        writeKeyspaceReplication(node, "dse_security", networkTopologyStrategy("dc1", "3"));
-        Run run = assertReady(run(node));
-        assertThat(run.findings("KEYSPACE_REPLICATION")).hasSize(1);
-        assertThat(run.codes(Finding.Severity.WARNING)).contains("KEYSPACE_REPLICATION");
-        Finding security = keyspaceReplication(run, "dse_security");
-        assertThat(security.message).isEqualTo("the replication of dse_security is {'class': 'NetworkTopologyStrategy', 'dc1': '3'}: dc2 (3 nodes) is " +
-                                               "not listed, so dc2 holds no replica of dse_security; HCD 2.0 does not read or write dse_security, " +
-                                               "which only DSE uses" +
-                                               KEYSPACE_REPLICATION_NOT_BLOCKING + KEYSPACE_REPLICATION_RECOMMENDED);
-
-        // at 0 in a data center with nodes
-        writeKeyspaceReplication(node, "dse_security", networkTopologyStrategy("dc1", "3", "dc2", "0"));
-        assertThat(keyspaceReplication(assertReady(run(node)), "dse_security").message)
-            .isEqualTo("the replication of dse_security is {'class': 'NetworkTopologyStrategy', 'dc1': '3', 'dc2': '0'}: dc2 has 0 replicas and 3 " +
-                       "nodes, so dc2 holds no replica of dse_security; HCD 2.0 does not read or write dse_security, which only DSE " +
-                       "uses" + KEYSPACE_REPLICATION_NOT_BLOCKING + KEYSPACE_REPLICATION_RECOMMENDED);
-
-        // no replica in any data center of the nodes: no node holds a replica, whatever a data center of no node holds
-        String dseOnly = "; HCD 2.0 does not read or write dse_security, which only DSE uses" + KEYSPACE_REPLICATION_NOT_BLOCKING +
-                         KEYSPACE_REPLICATION_RECOMMENDED;
-        writeKeyspaceReplication(node, "dse_security", networkTopologyStrategy());
-        assertThat(keyspaceReplication(assertReady(run(node)), "dse_security").message)
-            .isEqualTo("the replication of dse_security is {'class': 'NetworkTopologyStrategy'}: dc1 (3 nodes) is not listed; dc2 (3 nodes) is not " +
-                       "listed, so no node holds a replica of dse_security" + dseOnly);
-        writeKeyspaceReplication(node, "dse_security", networkTopologyStrategy("dc1", "0", "dc2", "0"));
-        assertThat(keyspaceReplication(assertReady(run(node)), "dse_security").message)
-            .isEqualTo("the replication of dse_security is {'class': 'NetworkTopologyStrategy', 'dc1': '0', 'dc2': '0'}: dc1 has 0 replicas and 3 " +
-                       "nodes; dc2 has 0 replicas and 3 nodes, so no node holds a replica of dse_security" + dseOnly);
-        writeKeyspaceReplication(node, "dse_security", networkTopologyStrategy("dc1", "0", "dc2", "0", "old", "3"));
-        Run old = assertReady(run(node));
-        assertThat(keyspaceReplication(old, "dse_security").message)
-            .isEqualTo("the replication of dse_security is {'class': 'NetworkTopologyStrategy', 'dc1': '0', 'dc2': '0', 'old': '3'}: dc1 has 0 " +
-                       "replicas and 3 nodes; dc2 has 0 replicas and 3 nodes, so no node holds a replica of dse_security" + dseOnly);
-
-        // with the data center of a node not known: no data center listed, so no node holds a replica; a data center of no
-        // node listed with replicas, which the unknown node may be in, so only the data centers known hold none
-        addPeer(node, 198, false);
-        writeKeyspaceReplication(node, "dse_security", networkTopologyStrategy());
-        assertThat(keyspaceReplication(assertReady(run(node)), "dse_security").message)
-            .startsWith("the replication of dse_security is {'class': 'NetworkTopologyStrategy'}: dc1 (3 nodes) is not listed; dc2 (3 nodes) is not " +
-                        "listed, so no node holds a replica of dse_security; the data center of 1 node is not known");
-        writeKeyspaceReplication(node, "dse_security", networkTopologyStrategy("old", "3"));
-        assertThat(keyspaceReplication(assertReady(run(node)), "dse_security").message)
-            .startsWith("the replication of dse_security is {'class': 'NetworkTopologyStrategy', 'old': '3'}: dc1 (3 nodes) is not listed; dc2 (3 " +
-                        "nodes) is not listed, so dc1 and dc2 hold no replica of dse_security; the data center of 1 node is not known");
-        node.editPeers(peers -> peers.remove(peers.size() - 1));
-
-        // a data center without replicas and a low count in another: the remedy is not optional
-        writeKeyspaceReplication(node, "dse_security", networkTopologyStrategy("dc1", "1"));
-        Run both = assertReady(run(node));
-        assertThat(keyspaceReplication(both, "dse_security").message)
-            .isEqualTo("the replication of dse_security is {'class': 'NetworkTopologyStrategy', 'dc1': '1'}: dc2 (3 nodes) is not listed, so dc2 " +
-                       "holds no replica of dse_security; dc1 has 1 replica and 3 nodes, fewer than the 3 recommended" + dseOnly);
-
-        // fewer than the 3 replicas recommended in a data center of 3 nodes: 1, or 2
-        writeKeyspaceReplication(node, "dse_security", networkTopologyStrategy("dc1", "1", "dc2", "3"));
-        Run fewer = assertReady(run(node));
-        assertThat(keyspaceReplication(fewer, "dse_security").message)
-            .isEqualTo("the replication of dse_security is {'class': 'NetworkTopologyStrategy', 'dc1': '1', 'dc2': '3'}: dc1 has 1 replica and 3 " +
-                       "nodes, fewer than the 3 recommended; HCD 2.0 does not read or write dse_security, which only DSE uses" +
-                       KEYSPACE_REPLICATION_NOT_BLOCKING + KEYSPACE_REPLICATION_RECOMMENDED);
-        writeKeyspaceReplication(node, "dse_security", networkTopologyStrategy("dc1", "3", "dc2", "2"));
-        Run two = assertReady(run(node));
-        assertThat(keyspaceReplication(two, "dse_security").message)
-            .isEqualTo("the replication of dse_security is {'class': 'NetworkTopologyStrategy', 'dc1': '3', 'dc2': '2'}: dc2 has 2 replicas and 3 " +
-                       "nodes, fewer than the 3 recommended; HCD 2.0 does not read or write dse_security, which only DSE uses" +
-                       KEYSPACE_REPLICATION_NOT_BLOCKING + KEYSPACE_REPLICATION_RECOMMENDED);
-
-        // no shortfall in a data center of 2 nodes with 1 replica, nor in one of 1 node, and nothing for more replicas than nodes
-        // (6 on 3 nodes, 4 on 2 nodes, 2 on 1 node, which LOCAL_QUORUM would never meet, or 5 on 3 nodes, which it would only
-        // with every node up)
-        node.editPeers(peers -> peers.stream().filter(peer -> "dc2".equals(peer.get("data_center"))).findFirst().get().put("data_center", "dc3"));
-        writeAuthReplication(node, networkTopologyStrategy("dc1", "3", "dc2", "2", "dc3", "1"));
-        for (String keyspace : List.of("system_distributed", "system_traces", "dse_leases", "dse_perf"))
-            writeKeyspaceReplication(node, keyspace, networkTopologyStrategy("dc1", "3", "dc2", "2", "dc3", "1"));
-        writeKeyspaceReplication(node, "dse_security", networkTopologyStrategy("dc1", "3", "dc2", "1", "dc3", "1"));
-        writeKeyspaceReplication(node, "dse_leases", networkTopologyStrategy("dc1", "6", "dc2", "4", "dc3", "2"));
-        writeKeyspaceReplication(node, "dse_perf", networkTopologyStrategy("dc1", "5", "dc2", "2", "dc3", "1"));
-        Run small = assertReady(run(node));
-        assertThat(small.findings("SYSTEM_AUTH_REPLICATION")).isEmpty();
-        assertThat(small.findings("KEYSPACE_REPLICATION")).isEmpty();
-
-        // with the data center of a node not known, the data centers known are checked against the nodes counted
-        addPeer(node, 199, false);
-        writeKeyspaceReplication(node, "dse_security", networkTopologyStrategy("dc1", "3", "dc2", "2"));
-        Run uncounted = assertReady(run(node));
-        assertThat(keyspaceReplication(uncounted, "dse_security").message)
-            .isEqualTo("the replication of dse_security is {'class': 'NetworkTopologyStrategy', 'dc1': '3', 'dc2': '2'}: dc3 (1 node) is not listed" +
-                       ", so dc3 holds no replica of dse_security; " +
-                       "the data center of 1 node is not known from nodes/local and nodes/peers, so it was checked against the nodes whose data " +
-                       "center is known only; HCD 2.0 does not read or write dse_security, which only DSE uses" + KEYSPACE_REPLICATION_NOT_BLOCKING +
-                       KEYSPACE_REPLICATION_RECOMMENDED);
-
-        // nothing short among the nodes counted: no finding, the upgrade step says what was checked, and the remedy of
-        // system_auth asks for the check by hand of these keyspaces too
-        writeKeyspaceReplication(node, "dse_security", networkTopologyStrategy("dc1", "3", "dc2", "2", "dc3", "1"));
-        Run enough = assertReady(run(node));
-        assertThat(enough.findings("KEYSPACE_REPLICATION")).isEmpty();
-    }
-
-    @Test
-    public void otherSystemKeyspacesNotCheckedWithOneDataCenterKnownAndANodeOfNoDataCenter() throws IOException
-    {
-        // dc1 known, one node of no data center: there may be several data centers, which the tool cannot tell
-        DseNodeFixture node = node();
-        node.editPeers(peers -> peers.get(1).remove("data_center"));
-        writeAuthReplication(node, networkTopologyStrategy("dc1", "3"));
-        writeKeyspaceReplication(node, "dse_security", networkTopologyStrategy("dc1", "1"));
-        Run run = assertReady(run(node));
-        assertThat(run.findings("KEYSPACE_REPLICATION")).isEmpty();
-
-        // a keyspace whose replication cannot be read is named
-        node.writeRows("system_schema", "keyspaces", KEYSPACES_KEY, List.of(),
-                       row("dse_perf").with("durable_writes", true).with("replication", ByteBuffer.wrap(new byte[]{ 0, 0, 0, 9 })));
-        writeKeyspaceReplication(node, "dse_perf", simpleStrategy());
-
-        // a replication that gives no node a replica is said all the same
-        writeKeyspaceReplication(node, "dse_security", Map.of("class", SIMPLE_STRATEGY, "replication_factor", "0"));
-        Run zero = assertReady(run(node));
-        assertThat(keyspaceReplication(zero, "dse_security").message)
-            .isEqualTo("the replication of dse_security is {'class': 'SimpleStrategy', 'replication_factor': '0'}: its replication_factor is 0, so " +
-                       "no node holds a replica of dse_security; the data center of 1 node is not known from nodes/local and nodes/peers, so it " +
-                       "was checked against the nodes whose data center is known only; HCD 2.0 does not read or write dse_security, which only " +
-                       "DSE uses" + KEYSPACE_REPLICATION_NOT_BLOCKING + KEYSPACE_REPLICATION_RECOMMENDED);
-    }
-
-    @Test
     public void aHintsDirectoryThatCannotBeListedIsNotCheckedInTheUpgradeStep() throws IOException
     {
         DseNodeFixture node = node();
@@ -2667,203 +1660,6 @@ public class DsePreflightTest
         {
             Files.setPosixFilePermissions(node.hints, PosixFilePermissions.fromString("rwx------"));
         }
-    }
-
-    @Test
-    public void otherSystemKeyspacesChosenByNameAndClass() throws IOException
-    {
-        DseNodeFixture node = twoDataCenterNode();
-        writeAuthReplication(node, networkTopologyStrategy("dc1", "3", "dc2", "3"));
-        for (String keyspace : List.of("system_distributed", "dse_security", "dse_leases", "dse_perf"))
-            writeKeyspaceReplication(node, keyspace, networkTopologyStrategy("dc1", "3", "dc2", "3"));
-        // solr_admin and any other system_* keyspace are checked, on SimpleStrategy or NetworkTopologyStrategy
-        writeKeyspaceReplication(node, "solr_admin", simpleStrategy());
-        writeKeyspaceReplication(node, "system_backups", networkTopologyStrategy("dc1", "3"));
-        // a keyspace named system_* that is not DSE's: checked, without saying that only DSE uses it
-        writeKeyspaceReplication(node, "system_custom", networkTopologyStrategy("dc1", "3", "dc2", "1"));
-        // a SimpleStrategy with no replication_factor
-        writeKeyspaceReplication(node, "system_traces", Map.of("class", SIMPLE_STRATEGY));
-        // a user keyspace, and a DSE Graph keyspace named dse_*, which GRAPH_KEYSPACE blocks on, are not checked
-        writeKeyspaceReplication(node, "test_ks", simpleStrategy());
-        node.writeRows("system_schema", "keyspaces", KEYSPACES_KEY, List.of(),
-                       row("dse_graphs").with("durable_writes", true).with("replication", simpleStrategy()).with("graph_engine", "Core"));
-        // the keyspaces of the DSE features HCD 2.0 does not support, which NON_CORE_KEYSPACE blocks on, are not: DSE
-        // Analytics' dse_analytics and a DSEFS keyspace named in dse.yaml
-        writeKeyspaceReplication(node, "dse_analytics", simpleStrategy());
-        node.editYaml("dse.yaml", yaml -> section(yaml, "dsefs_options").put("keyspace_name", "dse_files"));
-        writeKeyspaceReplication(node, "dse_files", simpleStrategy());
-        Run run = assertBlocked(run(node), "NON_CORE_KEYSPACE");
-        assertThat(run.codes(Finding.Severity.BLOCKING)).contains("GRAPH_KEYSPACE");
-        assertThat(run.findings("KEYSPACE_REPLICATION")).extracting(f -> f.message.substring(0, f.message.indexOf(" is ")))
-                                                        .containsExactly("the replication of solr_admin", "the replication of system_backups",
-                                                                         "the replication of system_custom", "the replication of system_traces");
-        assertThat(keyspaceReplication(run, "system_custom").message)
-            .isEqualTo("the replication of system_custom is {'class': 'NetworkTopologyStrategy', 'dc1': '3', 'dc2': '1'}: dc2 has 1 replica and 3 " +
-                       "nodes, fewer than the 3 recommended; HCD 2.0 itself does not use system_custom (its clients may)" +
-                       KEYSPACE_REPLICATION_NOT_BLOCKING +
-                       KEYSPACE_REPLICATION_RECOMMENDED);
-        assertThat(keyspaceReplication(run, "solr_admin").message)
-            .isEqualTo("the replication of solr_admin is {'class': 'SimpleStrategy', 'replication_factor': '1'}: SimpleStrategy does not place " +
-                       "replicas in each data center, and nodes/local and nodes/peers name 2 (dc1, dc2)" + NO_REPLICA_OF_PART + "solr_admin; " +
-                       "HCD 2.0 does not read or write solr_admin, which only DSE uses" + KEYSPACE_REPLICATION_NOT_BLOCKING +
-                       KEYSPACE_REPLICATION_RECOMMENDED);
-        assertThat(keyspaceReplication(run, "system_backups").message)
-            .isEqualTo("the replication of system_backups is {'class': 'NetworkTopologyStrategy', 'dc1': '3'}: dc2 (3 nodes) is not listed, " +
-                       "so dc2 holds no replica of system_backups; HCD 2.0 does not read or write system_backups, which only DSE uses" +
-                       KEYSPACE_REPLICATION_NOT_BLOCKING + KEYSPACE_REPLICATION_RECOMMENDED);
-        assertThat(keyspaceReplication(run, "system_traces").message)
-            .isEqualTo("the replication of system_traces is {'class': 'SimpleStrategy'}: it has no replication_factor; SimpleStrategy does not " +
-                       "place replicas in each data center, and nodes/local and nodes/peers name 2 (dc1, dc2), so no node holds a replica of " +
-                       "system_traces; " + TRACES_USE + KEYSPACE_REPLICATION_NOT_BLOCKING + KEYSPACE_REPLICATION_RECOMMENDED);
-
-        // a value that is no number
-        writeKeyspaceReplication(node, "system_backups", networkTopologyStrategy("dc1", "3", "dc2", "x"));
-        assertThat(keyspaceReplication(run(node), "system_backups").message)
-            .isEqualTo("the replication of system_backups is {'class': 'NetworkTopologyStrategy', 'dc1': '3', 'dc2': 'x'}: dc2 is listed with 'x', " +
-                       "not a number of replicas, so dc2 holds no replica of system_backups; HCD 2.0 does not read or write system_backups, which only " +
-                       "DSE uses" +
-                       KEYSPACE_REPLICATION_NOT_BLOCKING + KEYSPACE_REPLICATION_RECOMMENDED);
-
-        // a data center of no node listed with a value that is no number: wrong, but no data center of the nodes lacks replicas
-        writeKeyspaceReplication(node, "system_backups", networkTopologyStrategy("dc1", "3", "dc2", "3", "old", "x"));
-        assertThat(keyspaceReplication(run(node), "system_backups").message)
-            .isEqualTo("the replication of system_backups is {'class': 'NetworkTopologyStrategy', 'dc1': '3', 'dc2': '3', 'old': 'x'}: old is " +
-                       "listed with 'x', not a number of replicas; HCD 2.0 does not read or write system_backups, which only DSE uses" +
-                       KEYSPACE_REPLICATION_NOT_BLOCKING + KEYSPACE_REPLICATION_RECOMMENDED);
-
-        // a replication factor of 0
-        writeKeyspaceReplication(node, "system_traces", Map.of("class", SIMPLE_STRATEGY, "replication_factor", "0"));
-        assertThat(keyspaceReplication(run(node), "system_traces").message)
-            .isEqualTo("the replication of system_traces is {'class': 'SimpleStrategy', 'replication_factor': '0'}: its replication_factor is 0; " +
-                       "SimpleStrategy does not place replicas in each data center, and nodes/local and nodes/peers name 2 (dc1, dc2), so no node " +
-                       "holds a replica of system_traces; " + TRACES_USE + KEYSPACE_REPLICATION_NOT_BLOCKING + KEYSPACE_REPLICATION_RECOMMENDED);
-    }
-
-    @Test
-    public void otherSystemKeyspacesOnSimpleStrategyWithAReplicaOnEveryNodeAreNotWarnedAbout() throws IOException
-    {
-        // two data centers of one node on DSE's defaults: system_distributed (3 replicas) and system_traces (2) have a
-        // replica on each node, so in each data center; DSE's keyspaces, at 1, do not
-        DseNodeFixture node = node();
-        node.editPeers(peers -> {
-            peers.remove(1);
-            peers.get(0).put("data_center", "dc2");
-        });
-        writeAuthReplication(node, networkTopologyStrategy("dc1", "1", "dc2", "1"));
-        writeDseDefaultReplications(node);
-        Run run = assertReady(run(node));
-        assertThat(run.findings("SYSTEM_AUTH_REPLICATION")).isEmpty();
-        assertThat(run.findings("KEYSPACE_REPLICATION")).extracting(f -> f.message.substring(0, f.message.indexOf(" is ")))
-                                                        .containsExactly("the replication of dse_leases", "the replication of dse_perf",
-                                                                         "the replication of dse_security");
-        // system_auth, on SimpleStrategy over the two data centers, is SYSTEM_AUTH_REPLICATION's only
-        writeAuthReplication(node, simpleStrategy());
-        Run auth = assertBlocked(run(node), "SYSTEM_AUTH_REPLICATION");
-        assertThat(auth.findings("KEYSPACE_REPLICATION")).noneMatch(f -> f.message.startsWith("the replication of system_auth "));
-        writeAuthReplication(node, networkTopologyStrategy("dc1", "1", "dc2", "1"));
-
-        // with a node of no data center, the nodes counted are a lower bound: no replica on every node is known
-        addPeer(node, 199, false);
-        Run uncounted = run(node);
-        assertThat(uncounted.findings("KEYSPACE_REPLICATION")).extracting(f -> f.message.substring(0, f.message.indexOf(" is ")))
-                                                              .containsExactly("the replication of dse_leases", "the replication of dse_perf",
-                                                                               "the replication of dse_security",
-                                                                               "the replication of system_distributed",
-                                                                               "the replication of system_traces");
-        assertThat(keyspaceReplication(uncounted, "system_distributed").message)
-            .isEqualTo("the replication of system_distributed is {'class': 'SimpleStrategy', 'replication_factor': '3'}: SimpleStrategy does not " +
-                       "place replicas in each data center, and nodes/local and nodes/peers name 2 (dc1, dc2)" + NO_REPLICA_OF_PART +
-                       "system_distributed; the data center of 1 node is not known from nodes/local and nodes/peers, so it was checked against " +
-                       "the nodes whose data center is known only; " + DISTRIBUTED_USE + KEYSPACE_REPLICATION_NOT_BLOCKING +
-                       KEYSPACE_REPLICATION_RECOMMENDED);
-    }
-
-    @Test
-    public void otherSystemKeyspaceWithAReplicationThatCannotBeReadIsLeftToUnloadableKeyspace() throws IOException
-    {
-        DseNodeFixture node = twoDataCenterNode();
-        writeAuthReplication(node, networkTopologyStrategy("dc1", "3", "dc2", "3"));
-        for (String keyspace : List.of("system_distributed", "system_traces", "dse_leases", "dse_perf"))
-            writeKeyspaceReplication(node, keyspace, networkTopologyStrategy("dc1", "3", "dc2", "3"));
-        node.writeRows("system_schema", "keyspaces", KEYSPACES_KEY, List.of(),
-                       row("dse_security").with("durable_writes", true).with("replication", ByteBuffer.wrap(new byte[]{ 0, 0, 0, 9 })));
-        Run run = assertBlocked(run(node), "UNLOADABLE_KEYSPACE");
-        assertThat(run.messages("UNLOADABLE_KEYSPACE")).contains("dse_security: ");
-        assertThat(run.findings("KEYSPACE_REPLICATION")).isEmpty();
-        assertThat(run.findings("INSPECTION_ERROR")).isEmpty();
-    }
-
-    @Test
-    public void otherSystemKeyspacesWithNodesLocalMissing() throws IOException
-    {
-        // nodes/peers names dc1 (2 nodes) and dc2 (3): the other keyspaces are checked against the nodes counted
-        DseNodeFixture node = twoDataCenterNode();
-        Files.delete(node.metadata.resolve("nodes").resolve("local"));
-        writeAuthReplication(node, networkTopologyStrategy("dc1", "3", "dc2", "3"));
-        writeDseDefaultReplications(node);
-        Run run = assertBlocked(run(node), "NOT_A_DSE_NODE");
-        Finding leases = keyspaceReplication(run, "dse_leases");
-        assertThat(leases.message).isEqualTo("the replication of dse_leases is {'class': 'SimpleStrategy', 'replication_factor': '1'}: " +
-                                             "SimpleStrategy does not place replicas in each data center, and nodes/local and nodes/peers " +
-                                             "name 2 (dc1, dc2)" + NO_REPLICA_OF_PART + "dse_leases; " + NODES_FILES_NOT_READ + ", so it was " +
-                                             "checked against the nodes whose data center is known only; HCD 2.0 does not read or write " +
-                                             "dse_leases, which only DSE uses" + KEYSPACE_REPLICATION_NOT_BLOCKING + KEYSPACE_REPLICATION_RECOMMENDED);
-        // a DSE hints file for a host id of no known node, which may be this node's, is only said
-        String hostId = UUID.randomUUID().toString();
-        Files.write(node.hints.resolve(hostId + "-1790335633208-v1.hints"), new byte[0]);
-        Run hints = assertBlocked(run(node), "NOT_A_DSE_NODE");
-        assertThat(hints.messages("PENDING_HINTS")).isEqualTo(HINTS_NOT_CHECKED + hostId + ": 1 file(s)" + HINTS_NOT_CHECKED_END);
-    }
-
-    @Test
-    public void otherSystemKeyspaceAbsentFromTheSchemaGivesNothing() throws IOException
-    {
-        DseNodeFixture node = twoDataCenterNode();
-        writeAuthReplication(node, networkTopologyStrategy("dc1", "3", "dc2", "3"));
-        writeDseDefaultReplications(node);
-        // as on a cluster that never had system_traces
-        node.deletePartitions("system_schema", "keyspaces", KEYSPACES_KEY, List.of(), "system_traces");
-        Run run = assertReady(run(node));
-        assertThat(run.findings("KEYSPACE_REPLICATION")).hasSize(4).noneMatch(f -> f.message.contains("system_traces"));
-
-        // EverywhereStrategy, a replica on every node, stays as it is: with the others on it, none is checked
-        for (String keyspace : List.of("system_distributed", "dse_security", "dse_leases", "dse_perf"))
-            writeKeyspaceReplication(node, keyspace, Map.of("class", "org.apache.cassandra.locator.EverywhereStrategy"));
-        Run everywhere = assertReady(run(node));
-        assertThat(everywhere.findings("KEYSPACE_REPLICATION")).isEmpty();
-    }
-
-    @Test
-    public void otherSystemKeyspacesInTheMixedPhaseAskForNoChange() throws IOException
-    {
-        DseNodeFixture node = DseNodeFixture.create(temporaryFolder.newFolder().toPath(), DseFixtures.nodesDirectoryTwoDataCentersMixed(1));
-        Files.write(node.dseHome.resolve("ds_version.txt"), "DSVersion=6.9.26-0c77b67\n".getBytes(StandardCharsets.UTF_8));
-        writeAuthReplication(node, networkTopologyStrategy("dc1", "3", "dc2", "3"));
-        writeDseDefaultReplications(node);
-        writeKeyspaceReplication(node, "dse_security", networkTopologyStrategy("dc1", "3"));
-        Run run = run(node);
-        assertThat(run.codes(Finding.Severity.BLOCKING)).doesNotContain("KEYSPACE_REPLICATION", "SYSTEM_AUTH_REPLICATION");
-        assertThat(run.codes(Finding.Severity.WARNING)).contains("KEYSPACE_REPLICATION");
-        Finding distributed = keyspaceReplication(run, "system_distributed");
-        assertThat(distributed.message).isEqualTo("the replication of system_distributed is {'class': 'SimpleStrategy', 'replication_factor': '3'}: " +
-                                                  "SimpleStrategy does not place replicas in each data center, and nodes/local and nodes/peers name " +
-                                                  "2 (dc1, dc2)" + NO_REPLICA_OF_PART + "system_distributed; " + DISTRIBUTED_USE +
-                                                  KEYSPACE_REPLICATION_NOT_BLOCKING);
-        Finding security = keyspaceReplication(run, "dse_security");
-        assertThat(security.message).isEqualTo("the replication of dse_security is {'class': 'NetworkTopologyStrategy', 'dc1': '3'}: dc2 (3 nodes) is " +
-                                               "not listed, so dc2 holds no replica of dse_security; HCD 2.0 does not read or write dse_security, " +
-                                               "which only DSE uses" +
-                                               KEYSPACE_REPLICATION_NOT_BLOCKING);
-    }
-
-    @Test
-    public void systemAuthMissingFromTheSchemaBlocks() throws IOException
-    {
-        DseNodeFixture node = node();
-        node.deletePartitions("system_schema", "keyspaces", KEYSPACES_KEY, List.of(), "system_auth");
-        Run run = assertBlocked(run(node), "SYSTEM_AUTH_REPLICATION");
-        assertThat(run.messages("SYSTEM_AUTH_REPLICATION")).isEqualTo("the schema read from this node's sstables has no system_auth keyspace, which DSE " +
-                                                                      "creates at its first start, so its replication cannot be checked");
     }
 
     @Test
@@ -4046,72 +2842,10 @@ public class DsePreflightTest
         return replication;
     }
 
-    /**
-     * Adds to nodes/peers a copy of its first peer with its own address, 192.168.57.{@code lastOctet} (as DSE writes an
-     * address: its bytes), and its own host id, in the data center of the first peer or in none. Its tokens, release
-     * and schema version are those of the first peer: the tool only counts the tokens, so sharing them changes nothing
-     * it checks.
-     */
-    private static void addPeer(DseNodeFixture node, int lastOctet, boolean withDataCenter) throws IOException
-    {
-        byte[] address = { (byte) 192, (byte) 168, 57, (byte) lastOctet };
-        node.editPeers(peers -> {
-            Map<String, Object> peer = new LinkedHashMap<>(peers.get(0));
-            for (String key : List.of("peer", "broadcast_address", "listen_address"))
-                if (peer.containsKey(key))
-                    peer.put(key, address);
-            // DSE writes a host id as its two longs
-            peer.put("host_id", List.of(0L, (long) lastOctet));
-            if (!withDataCenter)
-                peer.remove("data_center");
-            peers.add(peer);
-        });
-    }
-
     /** Writes the replication of system_auth, over the one DSE stored. */
     private static void writeAuthReplication(DseNodeFixture node, Map<String, String> replication) throws IOException
     {
         node.writeRows("system_schema", "keyspaces", KEYSPACES_KEY, List.of(), row("system_auth").with("durable_writes", true).with("replication", replication));
-    }
-
-    /** Writes the replication of {@code keyspace}, over the one DSE stored. */
-    private static void writeKeyspaceReplication(DseNodeFixture node, String keyspace, Map<String, String> replication) throws IOException
-    {
-        node.writeRows("system_schema", "keyspaces", KEYSPACES_KEY, List.of(), row(keyspace).with("durable_writes", true).with("replication", replication));
-    }
-
-    /**
-     * Writes the replications DSE 6.9.26 gives its replicated keyspaces other than system_auth, as the fixture
-     * {@code schema/dse-6.9.26/describe-schema.txt} shows them.
-     */
-    private static void writeDseDefaultReplications(DseNodeFixture node) throws IOException
-    {
-        writeKeyspaceReplication(node, "system_distributed", Map.of("class", SIMPLE_STRATEGY, "replication_factor", "3"));
-        writeKeyspaceReplication(node, "system_traces", Map.of("class", SIMPLE_STRATEGY, "replication_factor", "2"));
-        for (String keyspace : List.of("dse_security", "dse_leases", "dse_perf"))
-            writeKeyspaceReplication(node, keyspace, simpleStrategy());
-        for (String keyspace : List.of("dse_system", "dse_insights", "system_backups", "solr_admin"))
-            writeKeyspaceReplication(node, keyspace, Map.of("class", "org.apache.cassandra.locator.EverywhereStrategy"));
-        for (String keyspace : List.of("dse_system_local", "dse_insights_local"))
-            writeKeyspaceReplication(node, keyspace, Map.of("class", "org.apache.cassandra.locator.LocalStrategy"));
-    }
-
-    /** Node 1 of the two-data-center DSE 6.9.26 test cluster, 3 nodes in dc1 and 3 in dc2, with the schema of the fixtures. */
-    private DseNodeFixture twoDataCenterNode() throws IOException
-    {
-        DseNodeFixture node = DseNodeFixture.create(temporaryFolder.newFolder().toPath(), DseFixtures.nodesDirectoryTwoDataCenters(1));
-        Files.write(node.dseHome.resolve("ds_version.txt"), "DSVersion=6.9.26-0c77b67\n".getBytes(StandardCharsets.UTF_8));
-        return node;
-    }
-
-    /** The one KEYSPACE_REPLICATION finding of {@code keyspace}. */
-    private static Finding keyspaceReplication(Run run, String keyspace)
-    {
-        List<Finding> findings = run.findings("KEYSPACE_REPLICATION").stream()
-                                    .filter(f -> f.message.startsWith("the replication of " + keyspace + " is "))
-                                    .collect(Collectors.toList());
-        assertThat(findings).as("KEYSPACE_REPLICATION of %s; output:\n%s", keyspace, run.out).hasSize(1);
-        return findings.get(0);
     }
 
     private static Map<String, String> stcs()

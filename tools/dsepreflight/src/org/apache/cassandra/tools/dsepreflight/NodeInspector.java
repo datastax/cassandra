@@ -191,7 +191,7 @@ final class NodeInspector
         guarded("cassandra.yaml and dse.yaml", this::inspectConfiguration);
         SchemaInspector schema = new SchemaInspector(layout.dataDirectories, dsefsKeyspace(), partitioner(),
                                                      isTrue(get(layout.dseConf, "system_info_encryption", "enabled")), nodesByDataCenter(),
-                                                     nodesWithoutDataCenter(), local != null && peersRead, peersRead, peersFileMissing, mixedPhase(), findings);
+                                                     nodesWithoutDataCenter(), local != null && peersRead, findings);
         guarded("the schema and the access controls", schema::inspect);
         report.accessControls.rolePermissionsRows = schema.rolePermissionsRead ? schema.rolePermissionsRows : null;
         report.accessControls.authorizationEnabled = authorizationEnabled();
@@ -428,8 +428,7 @@ final class NodeInspector
                 findings.add(info("NO_PEERS_FILE",
                                   "no nodes/peers in " + nodes + ": taken for a node that never had a peer (a single DSE 6.9.26 node writes " +
                                   "none), so the replication checks count this node alone and no other node's release, workloads or upgrade " +
-                                  "state is checked; if nodetool status lists other nodes, the file is lost: apply no remedy of " +
-                                  "SYSTEM_AUTH_REPLICATION or KEYSPACE_REPLICATION and report to the upgrade owner"));
+                                  "state is checked; if nodetool status lists other nodes, the file is lost"));
         }
         else if (problem != null)
         {
@@ -606,15 +605,6 @@ final class NodeInspector
             if (peer.dataCenter == null)
                 nodes++;
         return nodes;
-    }
-
-    /** Whether a peer already runs HCD 2.0 ({@code UPGRADED_PEERS}): the upgrade has started, the cluster is in the mixed phase. */
-    private boolean mixedPhase()
-    {
-        for (NodeReport.Peer peer : report.peers)
-            if (peer.upgraded)
-                return true;
-        return false;
     }
 
     // ---- cassandra.yaml and dse.yaml ----
@@ -1590,13 +1580,6 @@ final class NodeInspector
             return String.join(", ", items);
         List<String> shown = new ArrayList<>(items).subList(0, LISTED);
         return String.join(", ", shown) + " and " + (items.size() - LISTED) + " more";
-    }
-
-    /** One or more names as a sentence names them: "a", "a and b", "a, b and c". */
-    static String namesWithAnd(List<String> names)
-    {
-        int last = names.size() - 1;
-        return last == 0 ? names.get(0) : String.join(", ", names.subList(0, last)) + " and " + names.get(last);
     }
 
     /** The message of the innermost cause of an error, which names what went wrong rather than what failed with it. */
