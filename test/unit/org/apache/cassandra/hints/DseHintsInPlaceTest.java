@@ -71,9 +71,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * DSE 6 hints files dispatched in place in {@code DSE_6}: the catalog loads a {@code <host>-<ts>-v1.hints} file
  * (descriptor version -1), the dispatcher decodes its hints at {@link MessagingService#VERSION_DSE_68} and sends them
- * at the target's version (here {@link MessagingService#VERSION_40}, a peer of this software). Hints of tables or
- * columns unknown here are skipped with one WARN per file; the file and its companions are deleted once delivered,
- * and left as DSE wrote them when not.
+ * at the target's version capped by the storage mode's ({@link MessagingService#VERSION_3014} for a DSE 6 peer,
+ * {@link MessagingService#VERSION_40} for a peer of this software). Hints of tables or columns unknown here are skipped
+ * with one WARN per file; the file and its companions are deleted once delivered, and left as DSE wrote them when not.
  */
 public class DseHintsInPlaceTest extends CQLTester
 {
@@ -128,6 +128,18 @@ public class DseHintsInPlaceTest extends CQLTester
     }
 
     @Test
+    public void dse6865HintsAreDeliveredToADse6Peer() throws Throwable
+    {
+        assertDelivered(DseVersion.DSE_6_8_65, MessagingService.VERSION_3014);
+    }
+
+    @Test
+    public void dse6926HintsAreDeliveredToADse6Peer() throws Throwable
+    {
+        assertDelivered(DseVersion.DSE_6_9_26, MessagingService.VERSION_3014);
+    }
+
+    @Test
     public void dse6865HintsAreDeliveredToAnUpgradedPeer() throws Throwable
     {
         assertDelivered(DseVersion.DSE_6_8_65, MessagingService.VERSION_40);
@@ -157,6 +169,25 @@ public class DseHintsInPlaceTest extends CQLTester
         assertThat(store.hasFiles()).isTrue();
         assertThat(Files.readAllBytes(dseFile)).isEqualTo(before);
         assertCompanionsKept(dseFile);
+    }
+
+    /** Not acknowledged by a DSE 6 peer: dispatched at version 11, so the WARN for DSE 6 nodes is logged. */
+    @Test
+    public void undeliveredHintsToADse6PeerAreReported() throws Throwable
+    {
+        createFixtureSchema(DseVersion.DSE_6_8_65);
+        writeDseFile(DseVersion.DSE_6_8_65);
+        MessagingService.instance().versions.set(peer, MessagingService.VERSION_3014);
+        DatabaseDescriptor.getRawConfig().hints_request_timeout = new DurationSpec.LongMillisecondsBound("200ms");
+        HintsStore store = startService();
+        MockMessagingSpy spy = MockMessagingService.when(verb(HINT_REQ)).dontReply();
+
+        HintsService.instance.dispatcherExecutor().dispatch(store).get(60, TimeUnit.SECONDS);
+
+        assertThat(spy.messagesIntercepted()).isPositive();
+        assertThat(store.hasFiles()).isTrue();
+        assertThat(warnings()).filteredOn(w -> w.startsWith("Hints not acknowledged by DSE 6 node " + peer + ": "))
+                              .hasSize(1);
     }
 
     /** A hint naming a column unknown here is skipped and counted; the other hints are delivered. */
