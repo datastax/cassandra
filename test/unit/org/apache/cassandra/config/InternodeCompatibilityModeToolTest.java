@@ -37,6 +37,7 @@ import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.io.util.FileUtils;
 import org.apache.cassandra.io.util.SequentialWriter;
 import org.apache.cassandra.io.util.SequentialWriterOption;
+import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 
@@ -87,16 +88,15 @@ public class InternodeCompatibilityModeToolTest
             assertThat(appender.list).anyMatch(e -> e.getLevel() == Level.INFO &&
                                                     e.getFormattedMessage().equals(InternodeCompatibilityModeTest.trieVersionSetMessage()));
 
-            assertThat(DatabaseDescriptor.getInternodeCompatibilityMode()).isEqualTo(InternodeCompatibilityMode.NONE);
-            assertThat(DatabaseDescriptor.isDse6CompatibilityMode()).isFalse();
+            assertThat(DseCompat.enabled()).isFalse();
             // the gate of the on-disk half, which names and writes the transaction logs as DSE 6 completes them
             // (DseTransactionLogsTest covers what follows from it)
-            assertThat(DatabaseDescriptor.isDse6SSTableOutput()).isTrue();
+            assertThat(DseCompat.writesForDse6()).isTrue();
             // so the sstables a tool writes carry DSE 6's cell count histogram (MetadataCollectorDse6Test covers the rest)
             assertThat(MetadataCollector.defaultStatsMetadata().estimatedCellPerPartitionCount.getBucketOffsets()).hasSize(114);
-            assertThat(TRIE_INDEX_FORMAT_VERSION.getString()).isEqualTo(InternodeCompatibilityMode.DSE_6_TRIE_INDEX_FORMAT_VERSION);
-            assertThat(BtiFormat.getInstance().getLatestVersion().version).isEqualTo(InternodeCompatibilityMode.DSE_6_TRIE_INDEX_FORMAT_VERSION);
-            assertThat(DatabaseDescriptor.getSelectedSSTableFormat().getLatestVersion().version).isEqualTo(InternodeCompatibilityMode.DSE_6_TRIE_INDEX_FORMAT_VERSION);
+            assertThat(TRIE_INDEX_FORMAT_VERSION.getString()).isEqualTo(DseCompat.DSE_6_TRIE_INDEX_FORMAT_VERSION);
+            assertThat(BtiFormat.getInstance().getLatestVersion().version).isEqualTo(DseCompat.DSE_6_TRIE_INDEX_FORMAT_VERSION);
+            assertThat(DatabaseDescriptor.getSelectedSSTableFormat().getLatestVersion().version).isEqualTo(DseCompat.DSE_6_TRIE_INDEX_FORMAT_VERSION);
             assertThat(DatabaseDescriptor.isUUIDSSTableIdentifiersEnabled()).isFalse();
             assertThat(DatabaseDescriptor.getPaxosVariant()).isEqualTo(Config.PaxosVariant.v2);
             // a tool runs with the storage mode NONE, but writes SAI indexes in the version of its configured mode
@@ -113,22 +113,13 @@ public class InternodeCompatibilityModeToolTest
                         continue;
                     toolConfig.storage_compatibility_mode = other;
                     assertThat(Version.current("ks")).isEqualTo(Version.Selector.DEFAULT_VERSION);
+                    // a tool with another storage mode does not write for DSE 6
+                    assertThat(DseCompat.writesForDse6()).isFalse();
                 }
             }
             finally
             {
                 toolConfig.storage_compatibility_mode = StorageCompatibilityMode.DSE_6_8;
-            }
-
-            // a tool with another storage mode does not write for DSE 6
-            for (StorageCompatibilityMode other : StorageCompatibilityMode.values())
-            {
-                if (other.name().startsWith("DSE_"))
-                    continue;
-                Config config = new Config();
-                config.storage_compatibility_mode = other;
-                DatabaseDescriptor.applyInternodeCompatibilityMode(config);
-                assertThat(DatabaseDescriptor.isDse6SSTableOutput()).isFalse();
             }
 
             // the compressor checks are part of the on-disk half: a tool refuses what the daemon refuses
@@ -179,7 +170,7 @@ public class InternodeCompatibilityModeToolTest
             // an unset option is not checked, only the version the format was initialised with, bb: the writer is built
             try (WithProperties cleared = new WithProperties().clear(TRIE_INDEX_FORMAT_VERSION))
             {
-                assertThat(DatabaseDescriptor.isDse6SSTableOutput()).isTrue();
+                assertThat(DseCompat.writesForDse6()).isTrue();
                 File dir = new File(FileUtils.getTempDir(), "ks/tbl-" + System.nanoTime());
                 dir.tryCreateDirectories();
                 Descriptor written = new Descriptor(dir, "ks", "tbl", new SequenceBasedSSTableId(1),

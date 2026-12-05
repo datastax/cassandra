@@ -41,7 +41,6 @@ import org.slf4j.LoggerFactory;
 import org.apache.cassandra.auth.AuthKeyspace;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.DurationSpec;
-import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.dsecompat.DseFixtures;
 import org.apache.cassandra.dsecompat.DseFixtures.DseVersion;
@@ -60,6 +59,7 @@ import org.apache.cassandra.schema.TableId;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.utils.Clock;
 import org.apache.cassandra.utils.NoSpamLogger;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.apache.cassandra.net.MockMessagingService.verb;
 import static org.apache.cassandra.net.Verb.HINT_REQ;
@@ -87,7 +87,7 @@ public class DseHintsInPlaceTest extends CQLTester
      */
     private static final AtomicLong noSpamClockShift = new AtomicLong();
 
-    private InternodeCompatibilityMode modeBefore;
+    private StorageCompatibilityMode modeBefore;
     private DurationSpec.LongMillisecondsBound timeoutBefore;
     private InetAddressAndPort peer;
     private UUID hostId;
@@ -103,9 +103,9 @@ public class DseHintsInPlaceTest extends CQLTester
     @Before
     public void setUp() throws Exception
     {
-        modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
+        modeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
         timeoutBefore = DatabaseDescriptor.getRawConfig().hints_request_timeout;
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         hostId = UUID.randomUUID();
         peer = InetAddressAndPort.getByName("127.0.0.85");
         StorageService.instance.getTokenMetadata().updateHostId(hostId, peer);
@@ -131,7 +131,7 @@ public class DseHintsInPlaceTest extends CQLTester
         StorageService.instance.getTokenMetadata().removeEndpoint(peer);
         MessagingService.instance().versions.reset(peer);
         DatabaseDescriptor.getRawConfig().hints_request_timeout = timeoutBefore;
-        DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
+        DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
         execute("DROP KEYSPACE IF EXISTS " + DseFixtures.FIXTURE_KEYSPACE);
     }
 

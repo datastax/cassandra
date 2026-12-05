@@ -286,9 +286,15 @@ public class Schema implements SchemaProvider
         // finds its metadata; while a keyspace is dropped, the filtered list may name it a moment longer, as any
         // snapshot of the keyspace names taken before the drop does
         distributedKeyspaces = keyspaces;
-        nonLocalStrategyKeyspaces = keyspaces.stream().anyMatch(ksm -> ksm.params.replication.klass == LocalStrategy.class)
-                                    ? keyspaces.filter(ksm -> ksm.params.replication.klass != LocalStrategy.class)
-                                    : keyspaces;
+        nonLocalStrategyKeyspaces = keyspaces;
+        for (KeyspaceMetadata ksm : keyspaces)
+        {
+            if (ksm.params.replication.klass == LocalStrategy.class)
+            {
+                nonLocalStrategyKeyspaces = keyspaces.filter(k -> k.params.replication.klass != LocalStrategy.class);
+                break;
+            }
+        }
     }
 
     /**

@@ -25,6 +25,7 @@ import org.apache.cassandra.db.DeletionPurger;
 import org.apache.cassandra.db.IDataSize;
 import org.apache.cassandra.db.TypeSizes;
 import org.apache.cassandra.db.marshal.ValueAccessor;
+import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.utils.CassandraUInt;
@@ -58,7 +59,7 @@ public interface CellData<V, C extends CellData<?, ?>> extends IDataSize
     {
         // bti bb stores signed 32-bit deletion times: capped in the DSE 6 modes, also for the tools and clients in
         // them, which run with the storage mode NONE
-        if (DatabaseDescriptor.getStorageCompatibilityMode().isBefore(5) || DatabaseDescriptor.isDse6SSTableOutput())
+        if (DatabaseDescriptor.getStorageCompatibilityMode().isBefore(5) || DseCompat.writesForDse6())
             return MAX_DELETION_TIME_2038_LEGACY_CAP;
 
         if (DatabaseDescriptor.getStorageCompatibilityMode().disabled())

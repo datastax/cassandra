@@ -57,7 +57,6 @@ import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.config.Config;
 import org.apache.cassandra.config.DataStorageSpec;
 import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.config.StartupChecksOptions;
 import org.apache.cassandra.cql3.QueryProcessor;
 import org.apache.cassandra.cql3.UntypedResultSet;
@@ -90,6 +89,7 @@ import org.apache.cassandra.locator.Ec2Snitch;
 import org.apache.cassandra.locator.IEndpointSnitch;
 import org.apache.cassandra.locator.SimpleSnitch;
 import org.apache.cassandra.locator.SnitchProperties;
+import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.schema.IndexMetadata;
 import org.apache.cassandra.schema.KeyspaceMetadata;
 import org.apache.cassandra.schema.Schema;
@@ -759,7 +759,7 @@ public class StartupChecks
      * {@link DseUpgradeMarker}), so that a later start without the mode is refused by {@link #checkDsePeersWithoutFlag}.
      * <p>
      * The check is a {@code non_configurable_check} on purpose, like {@link #checkDsePeersWithoutFlag}: it only
-     * fires in {@code DSE_6} mode, and an operator must not be able to switch the rollback guarantee off from the
+     * fires in the DSE 6 mode, and an operator must not be able to switch the rollback guarantee off from the
      * yaml in the middle of the upgrade.
      */
     public static final StartupCheck checkDse6Artefacts = new StartupCheck()
@@ -767,7 +767,7 @@ public class StartupChecks
         @Override
         public void execute(StartupChecksOptions options) throws StartupException
         {
-            if (!DatabaseDescriptor.isDse6CompatibilityMode())
+            if (!DseCompat.enabled())
                 return;
 
             List<String> unreadableByDse = new ArrayList<>();
@@ -805,7 +805,7 @@ public class StartupChecks
         @Override
         public void postAction(StartupChecksOptions options)
         {
-            if (DatabaseDescriptor.isDse6CompatibilityMode())
+            if (DseCompat.enabled())
                 writeUpgradeMarker(DseUpgradeMarker::writeIfAbsent);
         }
     };
@@ -872,7 +872,7 @@ public class StartupChecks
 
         String format = tokens.get(2);
         if (BtiFormat.NAME.equals(format))
-            return version.compareTo(InternodeCompatibilityMode.DSE_6_TRIE_INDEX_FORMAT_VERSION) > 0;
+            return version.compareTo(DseCompat.DSE_6_TRIE_INDEX_FORMAT_VERSION) > 0;
         if (BigFormat.NAME.equals(format))
             return version.compareTo(DSE_6_MAX_BIG_VERSION) > 0;
         return true;
@@ -917,7 +917,7 @@ public class StartupChecks
         @Override
         public void execute(StartupChecksOptions options) throws StartupException
         {
-            if (DatabaseDescriptor.isDse6CompatibilityMode())
+            if (DseCompat.enabled())
                 return;
             boolean marker = DseUpgradeMarker.exists();
             List<String> dsePeers = Collections.emptyList();
@@ -988,7 +988,7 @@ public class StartupChecks
     };
 
     /**
-     * In {@code DSE_6} mode, loads the record of DSE 6 peers persisted by the previous run ({@link DsePeersRecord})
+     * In the DSE 6 mode, loads the record of DSE 6 peers persisted by the previous run ({@link DsePeersRecord})
      * before any connection is made, so that a DSE peer that stays down during this run is not forgotten.
      */
     public static final StartupCheck loadDsePeersRecord = new StartupCheck()
@@ -1035,7 +1035,7 @@ public class StartupChecks
     };
 
     /**
-     * In {@code DSE_6} mode, warns when the snitch is {@link Ec2Snitch} (or {@code Ec2MultiRegionSnitch}) with the standard
+     * In the DSE 6 mode, warns when the snitch is {@link Ec2Snitch} (or {@code Ec2MultiRegionSnitch}) with the standard
      * EC2 names ({@code ec2_naming_scheme=standard}, the default): DSE 6 has no such setting and always used the legacy
      * names ({@code us-east} and {@code 1a} for the zone {@code us-east-1a}), so a node that
      * ran DSE gets another data center and rack, and {@link #checkDatacenter} and {@link #checkRack}, which run next,
@@ -1048,7 +1048,7 @@ public class StartupChecks
         @Override
         public void execute(StartupChecksOptions options)
         {
-            if (!DatabaseDescriptor.isDse6CompatibilityMode())
+            if (!DseCompat.enabled())
                 return;
             IEndpointSnitch snitch = DatabaseDescriptor.getEndpointSnitch();
             if (snitch instanceof DynamicEndpointSnitch)

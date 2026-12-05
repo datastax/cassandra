@@ -66,7 +66,7 @@ import org.apache.cassandra.utils.SyncUtil;
  * state arrives, as in any cluster where both sides gossip. The dialect the node's map assumes for a peer stored with a
  * DSE 6 release before any connection ({@code DseDialectVersions.seed}, {@code EndpointMessagingVersions.assume}) is
  * not a sighting and is not recorded. A peer leaves the record only when it is seen at 4.0 or later (it was upgraded)
- * or its version is forgotten (it left the ring). At a {@code DSE_6} start the persisted record is loaded first
+ * or its version is forgotten (it left the ring). At a start in the DSE 6 mode the persisted record is loaded first
  * ({@code StartupChecks.loadDsePeersRecord}), so a DSE peer that stays down during a whole run of this node is not
  * forgotten, and a peer upgraded while this node was down leaves the record when it is seen.
  * <p>
@@ -98,7 +98,7 @@ public final class DsePeersRecord
     }
 
     /**
-     * Loads the persisted record into memory, once per process; called at a {@code DSE_6} start before any
+     * Loads the persisted record into memory, once per process; called at a start in the DSE 6 mode before any
      * connection. A no-op with {@code NONE}. A load that fails can be made again.
      */
     public static void loadAtStartup() throws IOException

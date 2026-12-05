@@ -93,8 +93,8 @@ public final class DseCompat
     public static final int OLDEST_PRE40_VERSION = MessagingService.VERSION_30;
 
     /**
-     * The gossip {@code NET_VERSION} value for a node in DSE_6 mode to publish: DSE parses it as Cassandra 4.0. A DSE peer's
-     * own value is read with {@link #messagingVersionFromGossip(int)}.
+     * The gossip {@code NET_VERSION} value for a node in the DSE 6 mode to publish: DSE parses it as Cassandra 4.0. A
+     * DSE peer's own value is read with {@link #messagingVersionFromGossip(int)}.
      */
     public static final int NET_VERSION_PUBLISHED = MessagingService.VERSION_40;
 
@@ -103,6 +103,13 @@ public final class DseCompat
      * no {@code DSE_GOSSIP_STATE} for DSE nodes.
      */
     public static final String NO_DSE_VERSION = "none";
+
+    /**
+     * The trie index format version written in the DSE 6 modes: DSE's own current version.
+     * DSE decodes every trie index with its own byte-comparable encoding, so a file written in a
+     * newer version would be unreadable after a rollback, however compatible its metadata is.
+     */
+    public static final String DSE_6_TRIE_INDEX_FORMAT_VERSION = "bb";
 
     /**
      * The DSE versions a node may gossip: 6.8.0 and 6.8.1. DSE 6.8.2 and later group the range reads of an index query
@@ -138,10 +145,25 @@ public final class DseCompat
         return configured;
     }
 
-    /** True while the node accepts DSE 6 peers: the guard of every pre-4.0 code path. */
+    /**
+     * True while the node runs in {@code storage_compatibility_mode} {@code DSE_6_8} or {@code DSE_6_9}, and so
+     * accepts DSE 6 peers: the guard of every DSE-specific code path. Never for tools and clients, which run with the
+     * storage mode {@code NONE}; for what they write see {@link #writesForDse6()}.
+     */
     public static boolean enabled()
     {
-        return DatabaseDescriptor.isDse6CompatibilityMode();
+        return DatabaseDescriptor.getStorageCompatibilityMode().isDse6();
+    }
+
+    /**
+     * True when the files written must stay readable by DSE 6 after a rollback: {@code storage_compatibility_mode}
+     * {@code DSE_6_8} or {@code DSE_6_9}, for the node and for tools and clients, which run with the storage mode
+     * {@code NONE} but write what the node writes
+     * ({@link DatabaseDescriptor#getConfiguredStorageCompatibilityMode()}).
+     */
+    public static boolean writesForDse6()
+    {
+        return DatabaseDescriptor.getConfiguredStorageCompatibilityMode().isDse6();
     }
 
     /** True for the first handshake message DSE sends to a peer whose version it does not know yet. */

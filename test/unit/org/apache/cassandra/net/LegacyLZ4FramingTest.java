@@ -53,7 +53,6 @@ import net.jpountz.lz4.LZ4Exception;
 import net.jpountz.lz4.LZ4Factory;
 import net.jpountz.xxhash.XXHashFactory;
 import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.io.IVersionedAsymmetricSerializer;
 import org.apache.cassandra.io.IVersionedSerializer;
 import org.apache.cassandra.io.compress.BufferType;
@@ -63,12 +62,14 @@ import org.apache.cassandra.io.util.DataOutputBuffer;
 import org.apache.cassandra.io.util.DataOutputPlus;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.utils.FBUtilities;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 import org.apache.cassandra.utils.memory.BufferPools;
 import org.apache.cassandra.utils.vint.VIntCoding;
 
 import static org.apache.cassandra.net.MessagingService.VERSION_3014;
 import static org.apache.cassandra.net.MessagingService.VERSION_40;
 import static org.apache.cassandra.net.OutboundConnections.LARGE_MESSAGE_THRESHOLD;
+import static org.apache.cassandra.utils.StorageCompatibilityMode.DSE_6_8;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -101,7 +102,7 @@ public class LegacyLZ4FramingTest
     static final Verb LEGACY_VERB = Verb.ECHO_REQ;
     private static Supplier<? extends IVersionedAsymmetricSerializer<?, ?>> legacyVerbSerializer;
 
-    private InternodeCompatibilityMode modeBefore;
+    private StorageCompatibilityMode modeBefore;
 
     @BeforeClass
     public static void begin() throws NoSuchFieldException, IllegalAccessException
@@ -119,15 +120,15 @@ public class LegacyLZ4FramingTest
     @Before
     public void dse6()
     {
-        modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
+        modeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
         // the legacy pipeline exists only in DSE 6 compatibility mode
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        DatabaseDescriptor.setStorageCompatibilityMode(DSE_6_8);
     }
 
     @After
     public void restoreMode()
     {
-        DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
+        DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
     }
 
     /** Makes {@link #LEGACY_VERB} carry a length-prefixed byte array; returns its serializer, to restore it. */
@@ -662,9 +663,9 @@ public class LegacyLZ4FramingTest
     @Test
     public void otherFrameDecodersStillRefuseShareableBytes()
     {
-        for (InternodeCompatibilityMode mode : InternodeCompatibilityMode.values())
+        for (StorageCompatibilityMode mode : new StorageCompatibilityMode[]{ modeBefore, DSE_6_8 })
         {
-            DatabaseDescriptor.setInternodeCompatibilityMode(mode);
+            DatabaseDescriptor.setStorageCompatibilityMode(mode);
             BufferPoolAllocator allocator = GlobalBufferPoolAllocator.instance;
             for (FrameDecoder decoder : new FrameDecoder[]{ FrameDecoderCrc.create(allocator), FrameDecoderLZ4.fast(allocator),
                                                             new FrameDecoderUnprotected(allocator), new FrameDecoderLegacy(allocator, VERSION_40) })

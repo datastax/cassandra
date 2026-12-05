@@ -24,7 +24,6 @@ import org.junit.Test;
 
 import org.apache.cassandra.Util;
 import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.db.partitions.PartitionUpdate;
 import org.apache.cassandra.db.partitions.UnfilteredPartitionIterator;
@@ -48,20 +47,17 @@ public class Dse6PartitionDigestTest extends CQLTester
     private static final String EMPTY = "d41d8cd98f00b204e9800998ecf8427e";
 
     private StorageCompatibilityMode storageMode;
-    private InternodeCompatibilityMode internodeMode;
 
     @Before
     public void saveModes()
     {
         storageMode = DatabaseDescriptor.getStorageCompatibilityMode();
-        internodeMode = DatabaseDescriptor.getInternodeCompatibilityMode();
     }
 
     @After
     public void restoreModes()
     {
         DatabaseDescriptor.setStorageCompatibilityMode(storageMode);
-        DatabaseDescriptor.setInternodeCompatibilityMode(internodeMode);
     }
 
     @Test
@@ -89,7 +85,6 @@ public class Dse6PartitionDigestTest extends CQLTester
                                  { "SELECT v FROM %s WHERE k = 3098",
                                    "001a00010400000c1a00fffffadfb5522583e8f01513bbd800000100",
                                    "334934cd32051ad618e0edad7b215965" } };
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
         for (StorageCompatibilityMode mode : StorageCompatibilityMode.values())
         {
             DatabaseDescriptor.setStorageCompatibilityMode(mode);
@@ -166,11 +161,18 @@ public class Dse6PartitionDigestTest extends CQLTester
         }
     }
 
+    /** The DSE response as a node in a DSE 6 mode, the only ones that read version 11, receives it. */
     private static ReadResponse dseDataResponse(String response) throws Throwable
     {
+        StorageCompatibilityMode mode = DatabaseDescriptor.getStorageCompatibilityMode();
+        DatabaseDescriptor.setStorageCompatibilityMode(DSE_6_8);
         try (DataInputBuffer in = new DataInputBuffer(Hex.hexToBytes(response)))
         {
             return ReadResponse.serializer.deserialize(in, MessagingService.VERSION_3014);
+        }
+        finally
+        {
+            DatabaseDescriptor.setStorageCompatibilityMode(mode);
         }
     }
 }

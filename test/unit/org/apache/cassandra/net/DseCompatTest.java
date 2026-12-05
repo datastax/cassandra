@@ -22,11 +22,11 @@ import org.junit.BeforeClass;
 import org.junit.Test;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.dsecompat.DseFixtures.DseVersion;
 import org.apache.cassandra.exceptions.ConfigurationException;
 import org.apache.cassandra.utils.CassandraVersion;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_DSE_VERSION;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -38,7 +38,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  */
 public class DseCompatTest
 {
-    private InternodeCompatibilityMode modeBefore;
+    private StorageCompatibilityMode modeBefore;
 
     @BeforeClass
     public static void setUpClass()
@@ -49,13 +49,13 @@ public class DseCompatTest
     @Before
     public void saveMode()
     {
-        modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
+        modeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
     }
 
     @After
     public void restoreMode()
     {
-        DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
+        DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
     }
 
     /** A DSE messaging version in a handshake is {@code relative << 8}, relative 1 to 255; nothing else is one. */
@@ -168,13 +168,13 @@ public class DseCompatTest
     @Test
     public void thePre40LayoutOnlyInDse6Mode()
     {
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
+        DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
         assertThat(DseCompat.enabled()).isFalse();
         assertThat(DseCompat.isPre40Layout(MessagingService.VERSION_3014)).isFalse();
         assertThatThrownBy(() -> DseCompat.checkPre40Layout(MessagingService.VERSION_3014)).isInstanceOf(AssertionError.class)
                                                                                          .hasMessage("pre-4.0 serialization version 11");
 
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         assertThat(DseCompat.enabled()).isTrue();
         assertThat(DseCompat.isPre40Layout(MessagingService.VERSION_3014)).isTrue();
         assertThat(DseCompat.isPre40Layout(MessagingService.VERSION_40)).isFalse();

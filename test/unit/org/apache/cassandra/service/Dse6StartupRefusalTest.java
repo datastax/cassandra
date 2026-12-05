@@ -30,7 +30,6 @@ import org.junit.BeforeClass;
 import org.junit.Test;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.config.StartupChecksOptions;
 import org.apache.cassandra.db.commitlog.CommitLogDescriptor;
 import org.apache.cassandra.exceptions.StartupException;
@@ -56,21 +55,18 @@ public class Dse6StartupRefusalTest
 {
     private static final StartupChecksOptions OPTIONS = new StartupChecksOptions();
 
-    private static InternodeCompatibilityMode modeBefore;
     private static StorageCompatibilityMode storageModeBefore;
 
     @BeforeClass
     public static void init()
     {
         DatabaseDescriptor.daemonInitialization();
-        modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
         storageModeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
     }
 
     @After
     public void tearDown() throws IOException
     {
-        DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
         DatabaseDescriptor.setStorageCompatibilityMode(storageModeBefore);
         // the test build does not empty the metadata directory after the tests
         DseUpgradeMarker.delete();
@@ -118,7 +114,6 @@ public class Dse6StartupRefusalTest
             directory.createDirectoriesIfNotExists();
         }
 
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
         // a storage mode whose commit log segments the start in DSE_6 refuses: had the commit log started before the
         // refusal, its first segment would have been one of them
         DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.NONE);
@@ -144,7 +139,6 @@ public class Dse6StartupRefusalTest
 
         // the same in the operator's terms: the remedy the refusal names, storage_compatibility_mode DSE_6_8, finds
         // nothing to refuse
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
         DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         StartupChecks.checkDse6Artefacts.execute(OPTIONS);
     }

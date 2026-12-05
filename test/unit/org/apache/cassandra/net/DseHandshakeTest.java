@@ -61,7 +61,6 @@ import io.netty.util.concurrent.Future; // checkstyle: permit this import
 import org.apache.cassandra.Util;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.EncryptionOptions.ServerEncryptionOptions;
-import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.dsecompat.DseFixtures;
 import org.apache.cassandra.dsecompat.DseFixtures.DseVersion;
 import org.apache.cassandra.dsecompat.DseFixtures.Handshake;
@@ -76,6 +75,7 @@ import org.apache.cassandra.net.OutboundConnectionInitiator.Result.MessagingSucc
 import org.apache.cassandra.net.OutboundConnectionInitiator.SslFallbackConnectionType;
 import org.apache.cassandra.net.OutboundConnectionSettings.Framing;
 import org.apache.cassandra.utils.FBUtilities;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 import org.apache.cassandra.utils.concurrent.AsyncPromise;
 
 import static org.apache.cassandra.locator.InetAddressAndPort.Serializer.inetAddressAndPortSerializer;
@@ -85,6 +85,7 @@ import static org.apache.cassandra.net.MessagingService.VERSION_40;
 import static org.apache.cassandra.net.MessagingService.current_version;
 import static org.apache.cassandra.net.NoPayload.noPayload;
 import static org.apache.cassandra.net.OutboundConnectionInitiator.initiateMessaging;
+import static org.apache.cassandra.utils.StorageCompatibilityMode.DSE_6_8;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.InstanceOfAssertFactories.STRING;
@@ -107,7 +108,7 @@ public class DseHandshakeTest
     /** DSE's first message for a streaming connection. */
     private static final byte[] DSE_FLAGGED_STREAMING = { (byte) 0xCA, 0x55, 0x2D, (byte) 0xFA, 3, 0, (byte) 0xFF, 8 };
 
-    private InternodeCompatibilityMode modeBefore;
+    private static StorageCompatibilityMode modeBefore;
     private int minClusterVersionBefore;
 
     @BeforeClass
@@ -125,7 +126,7 @@ public class DseHandshakeTest
     @Before
     public void saveMode()
     {
-        modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
+        modeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
         // resetting a version does not recompute the minimum when the map becomes empty: restored after each test
         minClusterVersionBefore = MessagingService.instance().versions.minClusterVersion;
     }
@@ -133,19 +134,19 @@ public class DseHandshakeTest
     @After
     public void restoreMode()
     {
-        DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
+        DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
         DsePeers.reset();
         MessagingService.instance().versions.minClusterVersion = minClusterVersionBefore;
     }
 
     private static void dse6()
     {
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        DatabaseDescriptor.setStorageCompatibilityMode(DSE_6_8);
     }
 
     private static void none()
     {
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
+        DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
     }
 
     private static byte[] bytes(ByteBuf buf)
@@ -497,9 +498,9 @@ public class DseHandshakeTest
         {
             byte[] encoded = bytes(new Accept(VERSION_40, peerMax).encode(Unpooled.buffer(12).alloc()));
             assertThat(encoded).hasSize(12);
-            for (InternodeCompatibilityMode mode : InternodeCompatibilityMode.values())
+            for (StorageCompatibilityMode mode : new StorageCompatibilityMode[]{ modeBefore, DSE_6_8 })
             {
-                DatabaseDescriptor.setInternodeCompatibilityMode(mode);
+                DatabaseDescriptor.setStorageCompatibilityMode(mode);
                 // only 4 bytes so far: a 4.0 reply is not complete yet in either mode
                 assertThat(Accept.maybeDecode(Unpooled.wrappedBuffer(encoded, 0, 4), current_version)).as(mode + " " + peerMax).isNull();
                 ByteBuf buf = Unpooled.wrappedBuffer(encoded);
