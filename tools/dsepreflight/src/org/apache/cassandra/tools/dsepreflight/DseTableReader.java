@@ -86,10 +86,7 @@ final class DseTableReader
         return metadataFromHeaders(keyspace, table, descriptors, partitionKey, clustering);
     }
 
-    /**
-     * Adds the descriptors of the sstables of committed transactions of {@code keyspace.table} in the data directories to
-     * {@code descriptors}.
-     */
+    /** Adds the descriptors of the committed sstables of {@code keyspace.table} to {@code descriptors}. */
     private static void descriptors(List<File> dataDirectories, String keyspace, String table, List<Descriptor> descriptors)
     {
         for (File dataDirectory : dataDirectories)
@@ -111,11 +108,7 @@ final class DseTableReader
         return name.length() == table.length() + 33 && name.startsWith(table + '-') && TABLE_ID.matcher(name.substring(table.length() + 1)).matches();
     }
 
-    /**
-     * The table as the serialization headers of its sstables describe it: the key and clustering types of the first,
-     * and the static and regular columns of all of them (the first type met for a name), with the partitioner the
-     * first was written with.
-     */
+    /** Key, clustering types and partitioner from the first sstable; static and regular columns from all of them. */
     private static TableMetadata metadataFromHeaders(String keyspace, String table, List<Descriptor> descriptors, List<String> partitionKey, List<String> clustering) throws IOException
     {
         Map<ByteBuffer, AbstractType<?>> statics = new LinkedHashMap<>();

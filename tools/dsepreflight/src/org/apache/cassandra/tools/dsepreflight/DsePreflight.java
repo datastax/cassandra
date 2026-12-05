@@ -68,21 +68,12 @@ public final class DsePreflight
         System.exit(exitCode);
     }
 
-    /**
-     * Quiets the loggers whose messages are noise in the output of the tool, where anything that matters to the
-     * inspection is a finding: a transaction log the scan cannot read (finding TXN_LOG_UNREADABLE) is also logged with the
-     * whole listing of its directory.
-     */
+    /** An unreadable transaction log is a finding; its log message would print the whole directory listing. */
     private static void quietLibraryWarnings()
-    {
-        quiet("org.apache.cassandra.db.lifecycle", "OFF");
-    }
-
-    private static void quiet(String logger, String level)
     {
         try
         {
-            LoggingSupportFactory.getLoggingSupport().setLoggingLevel(logger, level);
+            LoggingSupportFactory.getLoggingSupport().setLoggingLevel("org.apache.cassandra.db.lifecycle", "OFF");
         }
         catch (Exception e)
         {
@@ -181,9 +172,13 @@ public final class DsePreflight
                     ", data center " + node.dataCenter + ", rack " + node.rack + ", cluster " + node.clusterName + ')');
         String installation = node.installedDseVersion == null ? "" : ", installation " + node.installedDseVersion;
         String dse = node.dseVersion == null ? "" : "DSE " + node.dseVersion + ' ';
-        out.println("DSE release: " + (node.releaseVersion == null ? "unknown"
-                                                                   : dse + "(release " + node.releaseVersion + installation + ')'));
-        out.println("Peers in nodes/peers: " + report.peers.size() + (report.peers.stream().anyMatch(p -> p.upgraded) ? " (some already upgraded)" : ""));
+        String release = node.releaseVersion == null ? "unknown"
+                                                     : dse + "(release " + node.releaseVersion + installation + ')';
+        out.println("DSE release: " + release);
+        boolean upgraded = false;
+        for (NodeReport.Peer peer : report.peers)
+            upgraded |= peer.upgraded;
+        out.println("Peers in nodes/peers: " + report.peers.size() + (upgraded ? " (some already upgraded)" : ""));
         out.println();
         out.println("Result: " + report.result + " (" + report.count(Finding.Severity.BLOCKING) + " blocking, " + report.count(Finding.Severity.WARNING) +
                     " warnings, " + report.count(Finding.Severity.INFO) + " notes)");
@@ -214,11 +209,7 @@ public final class DsePreflight
         }
     }
 
-    /**
-     * Writes a report to a new temporary file next to {@code target}, then renames it, so that a report is never left half
-     * written. The temporary file is created with a name of its own, readable by its owner only, so that no existing file,
-     * or link, of that directory is written through.
-     */
+    /** Writes to a new owner-only temporary file, then renames it: never half written, never through a link. */
     private static void writeAtomically(Path target, byte[] content) throws IOException
     {
         Path absolute = target.toAbsolutePath();

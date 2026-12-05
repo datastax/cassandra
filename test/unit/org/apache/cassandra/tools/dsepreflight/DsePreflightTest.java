@@ -1149,7 +1149,8 @@ public class DsePreflightTest
         DseNodeFixture node = node();
         Path missing = node.root.resolve("no-such-directory");
         Run run = assertBlocked(run(node, "--data-dir", missing.toString()), "UNREADABLE_INPUT");
-        assertThat(run.messages("UNREADABLE_INPUT")).isEqualTo("the data directory " + missing + " does not exist or is not a directory");
+        assertThat(run.messages("UNREADABLE_INPUT"))
+        .isEqualTo("the data directory " + missing + " does not exist or is not a directory");
     }
 
     @Test
@@ -1162,7 +1163,7 @@ public class DsePreflightTest
         Run noYaml = run(unreadableYaml, "--data-dir", unreadableYaml.data.toString(), "--metadata-dir", unreadableYaml.metadata.toString(),
                          "--commitlog-dir", unreadableYaml.commitLog.toString(), "--hints-dir", unreadableYaml.hints.toString());
         assertThat(noYaml.findings("UNREADABLE_INPUT")).anyMatch(f -> f.severity == Finding.Severity.INFO &&
-                                                                      f.message.endsWith(" DSE runs with is not known"));
+                                                                      f.message.endsWith(" is not known"));
 
         DseNodeFixture noDelegate = node();
         noDelegate.editYaml("cassandra.yaml", yaml -> yaml.put("endpoint_snitch", "com.datastax.bdp.snitch.DseDelegateSnitch"));
@@ -1335,7 +1336,7 @@ public class DsePreflightTest
         assertReady(run(nodeWithInternodeTls("6.9.7", "all", true)));
         assertBlocked(run(nodeWithInternodeTls("6.9.7", "all", null)), "INTERNODE_TLS");
 
-        // values DSE reads as true (YAML 1.1's true, yes and on, any case, even quoted), and ones it does not, as written
+        // values DSE reads as true (YAML 1.1's true, yes, on, any case, even quoted), and ones it does not, as written
         for (String value : new String[]{ "TRUE", "yes", "On" })
         {
             DseNodeFixture node = nodeWithInternodeTls("6.9.26", "all", null);

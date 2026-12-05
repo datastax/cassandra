@@ -21,6 +21,7 @@ import java.io.DataInputStream;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.net.InetAddress;
+import java.nio.file.DirectoryStream;
 import java.nio.file.FileStore;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
@@ -41,7 +42,6 @@ import java.util.TreeSet;
 import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import java.util.stream.Stream;
 import java.util.zip.CRC32;
 import javax.annotation.Nullable;
 
@@ -99,7 +99,7 @@ final class NodeInspector
     static final String GOSSIPING_PROPERTY_FILE_SNITCH = "GossipingPropertyFileSnitch";
     static final String DSE_SIMPLE_SNITCH = "DseSimpleSnitch";
     static final String DSE_DELEGATE_SNITCH = "DseDelegateSnitch";
-    /** The EC2 snitches: DSE has no {@code ec2_naming_scheme} and derives their data center and rack with the legacy names. */
+    /** The EC2 snitches: DSE has no {@code ec2_naming_scheme} and always uses the legacy names. */
     static final Set<String> EC2_SNITCHES = Set.of("Ec2Snitch", "Ec2MultiRegionSnitch");
     static final String LOCATOR_PACKAGE = "org.apache.cassandra.locator.";
     /** The major version of HCD 2.0's releases, for a build whose release is not known (no version.properties). */
@@ -163,11 +163,7 @@ final class NodeInspector
         return report;
     }
 
-    /**
-     * Runs one part of the inspection; an unexpected error (a file DSE wrote in a form the tool does not expect, for
-     * instance) is a blocking finding rather than the end of the run, so that the other parts are still reported and the
-     * node is never declared ready unchecked.
-     */
+    /** An unexpected error is a blocking finding: the other parts still run and the node is never ready unchecked. */
     private void guarded(String what, Runnable part)
     {
         try
@@ -260,8 +256,8 @@ final class NodeInspector
             checkLocalRelease(installed);
             List<String> nonCore = DseNonCoreTraces.nonCore(local.workloads);
             if (!nonCore.isEmpty())
-                findings.add(blocking("NON_CORE_WORKLOAD", "this node (nodes/local) records DSE workloads other than Cassandra: " +
-                                                           String.join(", ", nonCore)));
+                findings.add(blocking("NON_CORE_WORKLOAD", "this node (nodes/local) records DSE workloads other than " +
+                                                           "Cassandra: " + String.join(", ", nonCore)));
         }
         checkPeers();
     }
@@ -357,8 +353,8 @@ final class NodeInspector
             report.peers.add(entry);
             List<String> nonCore = DseNonCoreTraces.nonCore(peer.workloads);
             if (!nonCore.isEmpty())
-                findings.add(blocking("NON_CORE_WORKLOAD", "peer " + address + " (nodes/peers) records DSE workloads other than " +
-                                                           "Cassandra: " + String.join(", ", nonCore)));
+                findings.add(blocking("NON_CORE_WORKLOAD", "peer " + address + " (nodes/peers) records DSE workloads " +
+                                                           "other than Cassandra: " + String.join(", ", nonCore)));
         }
         if (!otherReleases.isEmpty())
             findings.add(blocking("MIXED_RELEASES", "this node runs " + local.releaseVersion +
@@ -388,7 +384,8 @@ final class NodeInspector
         boolean nodesyncDisabledInYaml = nodesync != null && NodeLayout.isFalse(nodesync);
         if (!yaml.isEmpty() && !nodesyncDisabledInYaml)
             findings.add(warning("NODESYNC", nodesync == null ? "DSE's cassandra.yaml does not set nodesync.enabled"
-                                                              : "DSE's cassandra.yaml sets nodesync.enabled: " + nodesync));
+                                                              : "DSE's cassandra.yaml sets nodesync.enabled: " +
+                                                                nodesync));
 
         if (!yaml.isEmpty())
             checkAuthentication(yaml, dse);
@@ -519,10 +516,7 @@ final class NodeInspector
             findings.add(warning("AUTH_CONFIG_CHANGE", "DSE security classes HCD 2.0 does not have: " + list(changes)));
     }
 
-    /**
-     * The snitch DSE runs with: {@code endpoint_snitch} of its {@code cassandra.yaml}, or, for {@code DseDelegateSnitch},
-     * the {@code delegated_snitch} of {@code dse.yaml}; null when {@code cassandra.yaml} sets none.
-     */
+    /** {@code endpoint_snitch}, or dse.yaml's {@code delegated_snitch} for {@code DseDelegateSnitch}; null if unset. */
     @Nullable
     private String dseSnitch()
     {
@@ -532,11 +526,7 @@ final class NodeInspector
         return snitch;
     }
 
-    /**
-     * The snitch HCD 2.0 is to run with on this node: the one DSE runs with when HCD 2.0 has it, else
-     * {@code GossipingPropertyFileSnitch} with the data center and rack of {@code nodes/local} (DSE's own snitches, and no
-     * snitch at all, which leaves DSE on its {@code DseSimpleSnitch}).
-     */
+    /** The snitch DSE runs with, or {@code GossipingPropertyFileSnitch} for DSE's own snitches and for none. */
     private String targetSnitch()
     {
         String snitch = dseSnitch();
@@ -567,8 +557,9 @@ final class NodeInspector
             String dc = layout.rackdcProperties.getProperty("dc");
             String rack = layout.rackdcProperties.getProperty("rack");
             if ((dc != null && !dc.trim().equals(local.dataCenter)) || (rack != null && !rack.trim().equals(local.rack)))
-                findings.add(warning("IDENTITY_MISMATCH", "cassandra-rackdc.properties says dc=" + dc + ", rack=" + rack +
-                                                          " but nodes/local records " + local.dataCenter + '/' + local.rack));
+                findings.add(warning("IDENTITY_MISMATCH", "cassandra-rackdc.properties says dc=" + dc + ", rack=" +
+                                                          rack + " but nodes/local records " + local.dataCenter + '/' +
+                                                          local.rack));
         }
         if (isEc2Snitch(snitch))
         {
@@ -588,10 +579,7 @@ final class NodeInspector
                                                       " but nodes/local records " + local.tokenCount + " tokens"));
     }
 
-    /**
-     * DSE's internode encryption ({@code server_encryption_options.internode_encryption} of its {@code cassandra.yaml}),
-     * {@code none} when it sets none.
-     */
+    /** {@code server_encryption_options.internode_encryption}, {@code none} when unset. */
     private static String internodeEncryption(Map<String, Object> yaml)
     {
         String value = getString(yaml, "server_encryption_options", "internode_encryption");
@@ -612,29 +600,22 @@ final class NodeInspector
         String release = minorAndPatch != null ? "DSE 6." + minorAndPatch[0] + '.' + minorAndPatch[1]
                        : local == null || local.releaseVersion == null ? "an unknown release"
                        : "release " + local.releaseVersion;
-        String message = "internode_encryption: " + encryption + " on " + release + ", enable_legacy_ssl_storage_port " +
-                         (!keyPresent ? "absent" : legacy == null ? "set to no value" : shownYamlValue(legacy));
+        String value = !keyPresent ? "absent" : legacy == null ? "set to no value" : shownYamlValue(legacy);
+        String message = "internode_encryption: " + encryption + " on " + release +
+                         ", enable_legacy_ssl_storage_port " + value;
         if (Boolean.TRUE.equals(requiresLegacySslStoragePort(minorAndPatch)) && !isDseTrue(legacy))
             findings.add(blocking("INTERNODE_TLS", message + "; DSE 6.9.7 and later need it true"));
         else
             findings.add(warning("INTERNODE_TLS", message));
     }
 
-    /**
-     * A value of DSE's YAML as the operator wrote it: a string in double quotes, exactly (spaces included), since DSE does
-     * not read a string the way the file's loader here reads an unquoted value; anything else as the loader gives it.
-     */
+    /** A YAML value as written: a string in double quotes, spaces kept, as DSE reads it differently. */
     private static String shownYamlValue(Object value)
     {
         return value instanceof String ? '"' + (String) value + '"' : String.valueOf(value);
     }
 
-    /**
-     * Whether DSE reads a boolean setting as true: {@code true}, {@code yes} or {@code on} in any case, as SnakeYAML's
-     * YAML 1.1 boolean reading ({@code ConstructYamlBool}), which a loader of Java bean properties such as DSE's applies to
-     * a boolean property even when the value is quoted; the file's loader here gives the unquoted ones as a
-     * {@link Boolean}.
-     */
+    /** YAML 1.1 true/yes/on in any case, untrimmed, as DSE reads a boolean even when quoted. */
     @VisibleForTesting
     static boolean isDseTrue(@Nullable Object value)
     {
@@ -646,11 +627,8 @@ final class NodeInspector
     }
 
     /**
-     * Whether internode TLS on a DSE release needs DSE's {@code enable_legacy_ssl_storage_port: true}:
-     * true from DSE 6.9.7, the first release with that setting and with the port rule of {@code DseTlsPorts}; false for
-     * DSE 6.8 and 6.9.0 to 6.9.6, which always listen with TLS on {@code ssl_storage_port}; null for any other release
-     * (not a DSE 6 release, DSE 6.0 to 6.7, whose ports were not read, or a build number
-     * {@link DseCompat#dse6MinorAndPatch}, which reads the release, cannot read).
+     * Whether internode TLS needs DSE's {@code enable_legacy_ssl_storage_port: true}: true from DSE 6.9.7, false for
+     * DSE 6.8 and 6.9.0 to 6.9.6 (always TLS on {@code ssl_storage_port}), null for other or unreadable releases.
      */
     @VisibleForTesting
     @Nullable
@@ -680,10 +658,7 @@ final class NodeInspector
         return !value.toString().trim().isEmpty();
     }
 
-    /**
-     * The compressor of a {@code hints_compression} setting, a list of one {@code class_name} with its {@code parameters}
-     * in a {@code cassandra.yaml}: its {@code class_name}, or the value as written when it holds none.
-     */
+    /** The {@code class_name} of a {@code hints_compression} setting, or the value as written when it has none. */
     private static String compressorOf(Object hintsCompression)
     {
         if (hintsCompression instanceof List && !((List<?>) hintsCompression).isEmpty() && ((List<?>) hintsCompression).get(0) instanceof Map)
@@ -780,8 +755,9 @@ final class NodeInspector
         for (Map.Entry<String, Map<String, List<String>>> problem : formatProblemsFound.entrySet())
         {
             List<String> items = new ArrayList<>();
-            problem.getValue().forEach((table, files) -> items.add(table + ": " + files.size() + " (" +
-                                                                   Collections.min(files) + (files.size() > 1 ? ", ..." : "") + ')'));
+            for (Map.Entry<String, List<String>> table : problem.getValue().entrySet())
+                items.add(table.getKey() + ": " + table.getValue().size() + " (" + Collections.min(table.getValue()) +
+                          (table.getValue().size() > 1 ? ", ..." : "") + ')');
             String message = problem.getKey() + ": " + list(items);
             if (problem.getKey().equals(OLDER_TRIE))
                 findings.add(info("OLDER_TRIE", message));
@@ -821,12 +797,8 @@ final class NodeInspector
             }
             bytes += file.length();
         }
-        // only the sstables of committed transactions: a running DSE writes the TOC.txt of an sstable last, and a flush
-        // or a compaction in progress is no finding. This scan is advisory, so a transaction log it cannot read (a DSE
-        // operation this build does not know, a race with a commit) falls back to every Data.db file of the directory:
-        // files in progress (DSE 6 writes bb sstables with numeric generations) can then only add TOC warnings, but an
-        // sstable an operation already replaced and not yet deleted is checked too, which the TXN_LOG_UNREADABLE warning
-        // says.
+        // committed sstables only, so a flush or compaction in progress is no finding; an unreadable transaction log
+        // falls back to every Data.db file, which may include replaced sstables (TXN_LOG_UNREADABLE)
         List<File> committed;
         try
         {
@@ -1008,7 +980,8 @@ final class NodeInspector
             List<String> items = new ArrayList<>();
             notInRing.forEach((hostId, files) -> items.add(hostId + ": " + files + " file(s)"));
             findings.add(warning("PENDING_HINTS",
-                                 "DSE hints files for host ids neither in nodes/local nor in nodes/peers: " + list(items)));
+                                 "DSE hints files for host ids neither in nodes/local nor in nodes/peers: " +
+                                 list(items)));
         }
         if (!compressed.isEmpty())
             findings.add(blocking("HINTS_COMPRESSION", "DSE hints files compressed or encrypted: " + list(compressed)));
@@ -1020,13 +993,9 @@ final class NodeInspector
     }
 
     /**
-     * The parameters of the descriptor at the start of a DSE hints file, where DSE records its compression or encryption
-     * (none for a file it neither compresses nor encrypts), read as {@code HintsDescriptor} lays it out: the version, the
-     * timestamp, the host id, the length of the parameters and the CRC32 so far, the parameters as JSON and the CRC32 of
-     * the whole; empty for an empty file (one DSE created and never wrote). Read here rather than through
-     * {@code HintsDescriptor.deserialize}, which is not public: the tool leaves the server's hints code as it is.
-     *
-     * @throws IOException when the descriptor cannot be read whole or does not match its checksums
+     * The parameters (compression or encryption) of a DSE hints file's descriptor, read as {@code HintsDescriptor}
+     * lays it out, whose reader is not public; empty for an empty file.
+     * @throws IOException when the descriptor is cut short or fails a checksum
      */
     @VisibleForTesting
     static Map<String, Object> hintsFileParameters(Path file) throws IOException
@@ -1143,12 +1112,7 @@ final class NodeInspector
                                               " holds files of an earlier run of HCD 2.0"));
     }
 
-    /**
-     * Whether {@code marker} is the import marker of the node metadata: a regular file, as HCD 2.0 reads it (an entry
-     * of that name that is not a regular file is no marker).
-     *
-     * @throws UncheckedIOException if whether it exists cannot be told (a nodes directory this process may not search)
-     */
+    /** Whether {@code marker} is a regular file, as HCD 2.0 reads the import marker. */
     private static boolean isImportMarker(Path marker)
     {
         try
@@ -1200,9 +1164,9 @@ final class NodeInspector
 
     private static boolean nonEmptyDirectory(Path path)
     {
-        try (Stream<Path> entries = Files.list(path))
+        try (DirectoryStream<Path> entries = Files.newDirectoryStream(path))
         {
-            return entries.findAny().isPresent();
+            return entries.iterator().hasNext();
         }
         catch (IOException | RuntimeException e)
         {

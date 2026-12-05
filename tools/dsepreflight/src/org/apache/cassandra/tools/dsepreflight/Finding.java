@@ -47,7 +47,7 @@ public final class Finding
     {
     }
 
-    public Finding(Severity severity, String code, String message)
+    private Finding(Severity severity, String code, String message)
     {
         this.severity = severity;
         this.code = code;

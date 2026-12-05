@@ -17,9 +17,8 @@
 # The preflight inspection of a DataStax Enterprise 6.8/6.9 node before its in-place upgrade to HCD 2.0.
 # Read-only; runs from the unpacked HCD 2.0 tarball, DSE running or stopped. See --help.
 
-# The environment of a DSE node may name DSE's own installation (CASSANDRA_HOME, CASSANDRA_CONF, CASSANDRA_INCLUDE) and
-# DSE's JVM options (JVM_OPTS, JAVA_AGENT): the tool always runs with the jars and the configuration directory of the
-# installation it comes with, and with none of those options. Run it from that installation, not through a link to it.
+# A DSE node's environment (CASSANDRA_HOME, CASSANDRA_CONF, CASSANDRA_INCLUDE, JVM_OPTS, JAVA_AGENT) is ignored: the
+# tool runs with the jars and configuration of the installation it is called from (not through a link).
 CASSANDRA_HOME="`dirname "$0"`/../.."
 CASSANDRA_CONF="$CASSANDRA_HOME/conf"
 JVM_OPTS=""

@@ -210,7 +210,7 @@ final class NodeLayout
         return String.valueOf(e.getMessage());
     }
 
-    /** The {@code ds_version.txt} of the DSE installation, such as {@code DSVersion=6.8.65-4a7b9eb}, as its value; null when absent. */
+    /** The {@code DSVersion=} value of the installation's {@code ds_version.txt}; null when absent. */
     @Nullable
     String installedDseVersion() throws IOException
     {

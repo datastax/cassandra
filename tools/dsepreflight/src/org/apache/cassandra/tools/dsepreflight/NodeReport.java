@@ -68,7 +68,7 @@ public final class NodeReport
     /** {@code DSE_6_8} or {@code DSE_6_9}; null for another release */
     @JsonProperty("storage_compatibility_mode")
     public String storageCompatibilityMode;
-    /** the files and directories read, by role, and what the inspection measured in them (sizes, free space, segment counts) */
+    /** the files and directories read, by role, and what the inspection measured in them */
     @JsonProperty("inputs")
     public Map<String, Object> inputs = new LinkedHashMap<>();
 
@@ -106,7 +106,7 @@ public final class NodeReport
         /** {@code ssl_storage_port} of DSE's {@code cassandra.yaml}; null when it sets none */
         @JsonProperty("ssl_storage_port")
         public String sslStoragePort;
-        /** {@code server_encryption_options.internode_encryption} of DSE's {@code cassandra.yaml}; null when it sets none */
+        /** {@code server_encryption_options.internode_encryption} of DSE's {@code cassandra.yaml}; null when unset */
         @JsonProperty("internode_encryption")
         public String internodeEncryption;
     }
@@ -138,7 +138,11 @@ public final class NodeReport
     @JsonIgnore
     public long count(Finding.Severity severity)
     {
-        return findings.stream().filter(f -> f.severity == severity).count();
+        long count = 0;
+        for (Finding finding : findings)
+            if (finding.severity == severity)
+                count++;
+        return count;
     }
 
     @JsonIgnore
