@@ -38,7 +38,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
-import java.util.stream.Stream;
 
 import org.junit.After;
 import org.junit.AfterClass;
@@ -1337,8 +1336,7 @@ public class DseHandshakeTest
             try (FakeDse dse = new FakeDse(1, fixedAnswer))
             {
                 InetAddressAndPort endpoint = dse.endpoint();
-                assertThat(DseDialectVersions.seed(Stream.of(DseDialectVersionsTest.peer(endpoint, version.releaseVersion)), MessagingService.instance().versions))
-                .containsExactly(endpoint);
+                assertThat(MessagingService.instance().versions.assume(endpoint, DseCompat.DSE_DIALECT)).isTrue();
                 OutboundConnection outbound = outbound(endpoint);
                 try
                 {
@@ -1427,9 +1425,7 @@ public class DseHandshakeTest
         try (FakeDse dse = new FakeDse(3))
         {
             InetAddressAndPort endpoint = dse.endpoint();
-            assertThat(DseDialectVersions.seed(Stream.of(DseDialectVersionsTest.peer(endpoint, DseVersion.DSE_6_9_26.releaseVersion)),
-                                               MessagingService.instance().versions))
-            .containsExactly(endpoint);
+            assertThat(MessagingService.instance().versions.assume(endpoint, DseCompat.DSE_DIALECT)).isTrue();
             // the version rises (gossip, or a 4.0-style handshake) while the first connection is being made
             dse.beforeFirstAnswer = () -> MessagingService.instance().versions.set(endpoint, current_version);
             OutboundConnection outbound = outbound(endpoint);
@@ -1470,9 +1466,7 @@ public class DseHandshakeTest
         try (FakeDse dse = new FakeDse(3))
         {
             InetAddressAndPort endpoint = dse.endpoint();
-            assertThat(DseDialectVersions.seed(Stream.of(DseDialectVersionsTest.peer(endpoint, DseVersion.DSE_6_9_26.releaseVersion)),
-                                               MessagingService.instance().versions))
-            .containsExactly(endpoint);
+            assertThat(MessagingService.instance().versions.assume(endpoint, DseCompat.DSE_DIALECT)).isTrue();
             dse.beforeEachAnswer = () -> MessagingService.instance().versions.set(endpoint, current_version);
             // the delay of a first failed attempt is half the minimum RPC timeout: 100 ms instead of 10 s here
             long readRpcTimeoutBefore = DatabaseDescriptor.getReadRpcTimeout(TimeUnit.MILLISECONDS);
@@ -1505,7 +1499,7 @@ public class DseHandshakeTest
         }
     }
 
-    /** A peer stored with the release of this software is not seeded: the connection makes the 4.0-style handshake, at the current version. */
+    /** A peer not known at the dialect is connected to with the 4.0-style handshake, at the current version. */
     @Test
     public void upgradedPeerIsConnectedToWithThe40StyleHandshake() throws Exception
     {
@@ -1516,7 +1510,6 @@ public class DseHandshakeTest
         {
             // the inbound handshakes of other tests record this node's own address, which the inbound sockets bind to
             MessagingService.instance().versions.reset(endpoint);
-            assertThat(DseDialectVersions.seed(Stream.of(DseDialectVersionsTest.peer(endpoint, "5.0.7.0")), MessagingService.instance().versions)).isEmpty();
             assertThat(MessagingService.instance().versions.knows(endpoint)).isFalse();
             OutboundConnection outbound = outbound(endpoint);
             try
