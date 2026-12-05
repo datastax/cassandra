@@ -247,15 +247,15 @@ public class DseDialectVersionsTest
     }
 
     @Test
-    public void nodesOfThisSoftwareAreTheOnesGossipingVersion40OrLaterButNoDseVersion()
+    public void gossipedVersions()
     {
-        assertThat(DseDialectVersions.gossipedVersion40OrLater(stateWithNetVersion("12"))).isEqualTo(12);
-        assertThat(DseDialectVersions.gossipedVersion40OrLater(stateWithNetVersion(String.valueOf(current_version)))).isEqualTo(current_version);
-        assertThat(DseDialectVersions.gossipedVersion40OrLater(stateWithNetVersion("11"))).as("HCD 1.2 at the dialect").isEqualTo(-1);
-        assertThat(DseDialectVersions.gossipedVersion40OrLater(stateWithNetVersion("1536"))).as("DSE 6.9.7+").isEqualTo(-1);
-        assertThat(DseDialectVersions.gossipedVersion40OrLater(stateWithNetVersion("6.9.26"))).isEqualTo(-1);
-        assertThat(DseDialectVersions.gossipedVersion40OrLater(new EndpointState(new HeartBeatState(1, 1)))).isEqualTo(-1);
-        assertThat(DseDialectVersions.gossipedVersion40OrLater(null)).isEqualTo(-1);
+        assertThat(DsePeers.gossipedNetVersion(stateWithNetVersion("12"))).isEqualTo(12);
+        assertThat(DsePeers.gossipedNetVersion(stateWithNetVersion("11"))).isEqualTo(11);
+        assertThat(DsePeers.gossipedNetVersion(stateWithNetVersion("6.9.26"))).isEqualTo(-1);
+        assertThat(DsePeers.gossipedNetVersion(new EndpointState(new HeartBeatState(1, 1)))).isEqualTo(-1);
+        assertThat(DsePeers.gossipedNetVersion(null)).isEqualTo(-1);
+        assertThat(DsePeers.gossipedDseVersion(stateWithNetVersion("1536"))).isEqualTo(1536);
+        assertThat(DsePeers.gossipedDseVersion(stateWithNetVersion(String.valueOf(current_version)))).isEqualTo(-1);
     }
 
     @Test

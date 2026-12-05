@@ -27,10 +27,7 @@ import com.google.common.annotations.VisibleForTesting;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import org.apache.cassandra.gms.ApplicationState;
-import org.apache.cassandra.gms.EndpointState;
 import org.apache.cassandra.gms.Gossiper;
-import org.apache.cassandra.gms.VersionedValue;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.nodes.IPeerInfo;
 import org.apache.cassandra.nodes.Nodes;
@@ -121,28 +118,6 @@ public final class DseDialectVersions
         return seeded;
     }
 
-    /**
-     * The {@code NET_VERSION} of a gossip state showing a node of this software (or of the 4.0 line outside the dialect):
-     * 12 or more but not a DSE version (256 or more); -1 for any other state, value or none. HCD 1.2 at the dialect
-     * gossips 11.
-     */
-    @VisibleForTesting
-    static int gossipedVersion40OrLater(EndpointState state)
-    {
-        VersionedValue netVersion = state == null ? null : state.getApplicationState(ApplicationState.NET_VERSION);
-        if (netVersion == null)
-            return -1;
-        try
-        {
-            int version = Integer.parseInt(netVersion.value);
-            return version >= VERSION_40 && version < DseCompat.DSE_HANDSHAKE_MIN ? version : -1;
-        }
-        catch (NumberFormatException e)
-        {
-            return -1;
-        }
-    }
-
     /** True when {@code versions} knows {@code peer} at the pre-4.0 dialect (or at a DSE version, which maps to it). */
     static boolean isPre40(EndpointMessagingVersions versions, InetAddressAndPort peer)
     {
@@ -191,7 +166,9 @@ public final class DseDialectVersions
             // mode): only a pre-4.0 handshake, at the dialect, can be one only DSE sends
             boolean onlyDseSendsIt = version < VERSION_40
                                      && (requestedVersion == DseCompat.DSE_VERSION_BYTE || requestedVersion == DseCompat.NET_VERSION_PUBLISHED);
-            keep = version < VERSION_40 && !onlyDseSendsIt && gossipedVersion40OrLater(Gossiper.instance.getEndpointStateForEndpoint(peer)) > 0;
+            // a NET_VERSION of 12 or more but not a DSE one (256 or more) shows a node of this software
+            int gossiped = DsePeers.gossipedNetVersion(Gossiper.instance.getEndpointStateForEndpoint(peer));
+            keep = version < VERSION_40 && !onlyDseSendsIt && gossiped >= VERSION_40 && gossiped < DseCompat.DSE_HANDSHAKE_MIN;
             if (keep)
             {
                 kept = versions.getRawIfKnown(peer);
