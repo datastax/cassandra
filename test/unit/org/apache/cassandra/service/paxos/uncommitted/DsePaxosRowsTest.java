@@ -465,21 +465,13 @@ public class DsePaxosRowsTest extends CQLTester
         assertEquals(9, emptyProposals);
     }
 
+    /**
+     * A row of a DSE version none of DSE 6 has fails to decode; once a superuser deletes it, the row has no state to
+     * track and the lightweight transactions of its partition work again.
+     */
     @Test
-    public void unknownDseVersionIsRefusedInNone() throws Throwable
+    public void unknownDseVersionIsRefused() throws Throwable
     {
-        unknownDseVersionIsRefused(StorageCompatibilityMode.NONE);
-    }
-
-    @Test
-    public void unknownDseVersionIsRefusedInDse6() throws Throwable
-    {
-        unknownDseVersionIsRefused(StorageCompatibilityMode.DSE_6_8);
-    }
-
-    private void unknownDseVersionIsRefused(StorageCompatibilityMode mode) throws Throwable
-    {
-        DatabaseDescriptor.setStorageCompatibilityMode(mode);
         PaxosRow lwt = firstRecentRow(r -> r.cfId.equals(DseFixtures.PAXOS_LWT_TABLE_ID));
         PaxosRow emptyRound = firstRecentRow(r -> r.proposalBallot != null);
         for (PaxosRow row : new PaxosRow[]{ lwt, emptyRound })
@@ -491,43 +483,25 @@ public class DsePaxosRowsTest extends CQLTester
                 SystemKeyspace.loadPaxosState(decorate(row), metadata, FBUtilities.nowInSeconds());
                 fail("decoded a Paxos row of messaging version " + DseFixtures.PAXOS_UNKNOWN_DSE_VERSION);
             }
-            catch (IllegalStateException e)
+            catch (IllegalArgumentException e)
             {
-                // the proposal is decoded first, when there is one
-                String column = row.proposalBallot == null ? "most_recent_commit" : "proposal";
-                assertEquals("Cannot decode system.paxos." + column + " of table " + row.cfId + ", row_key 0x" +
-                             ByteBufferUtil.bytesToHex(row.rowKey) + ": it was stored with messaging version " +
-                             DseFixtures.PAXOS_UNKNOWN_DSE_VERSION + ", which is not a " +
-                             "DSE 6 version (256, 512, 768, 1024, 1280 or 1536). The lightweight transactions of that partition, " +
-                             "and its Paxos repair for a round with a serial consistency, fail until the row expires, with the TTL " +
-                             "DSE gave it from the table's gc_grace_seconds, or a superuser deletes it from system.paxos on each replica",
-                             e.getMessage());
+                assertEquals("Not a DSE 6 messaging version: " + DseFixtures.PAXOS_UNKNOWN_DSE_VERSION, e.getMessage());
             }
         }
-        // the form without the partition key, for the projects built on it, refuses the proposal the same way
-        DecoratedKey emptyRoundKey = decorate(emptyRound);
+
+        // the uncommitted state of a proposal is read the same way
+        DecoratedKey key = decorate(emptyRound);
         try
         {
-            PaxosRows.getAccepted(paxosRow(emptyRoundKey, emptyRound.cfId), 0, 0);
-            fail("decoded a Paxos proposal of messaging version " + DseFixtures.PAXOS_UNKNOWN_DSE_VERSION);
+            PaxosRows.getCommitState(key, paxosRow(key, emptyRound.cfId), null);
+            fail("read the state of a Paxos proposal of messaging version " + DseFixtures.PAXOS_UNKNOWN_DSE_VERSION);
         }
-        catch (IllegalStateException e)
+        catch (IllegalArgumentException e)
         {
-            assertTrue(e.getMessage(), e.getMessage().startsWith("Cannot decode system.paxos.proposal of table " + emptyRound.cfId +
-                                                                 ", row_key (not known here): it was stored with messaging version " +
-                                                                 DseFixtures.PAXOS_UNKNOWN_DSE_VERSION + ", "));
+            assertEquals("Not a DSE 6 messaging version: " + DseFixtures.PAXOS_UNKNOWN_DSE_VERSION, e.getMessage());
         }
-        // a proposal of an unknown version counts as in progress, so that it is repaired, and refused there
-        DecoratedKey key = decorate(emptyRound);
-        PaxosKeyState keyState = PaxosRows.getCommitState(key, paxosRow(key, emptyRound.cfId), null);
-        assertNotNull(keyState);
-        assertFalse(keyState.committed);
-        assertEquals(Ballot.fromUuid(emptyRound.proposalBallot), keyState.ballot);
 
-        // the remedy of the error text, on rows already flushed as DSE left them: an operator deletes each row above the
-        // timestamps of its cells; the deleted row has no state to track (the flush of system.paxos that used to fail on it
-        // is covered by DsePaxosStateTest: this test does not start the uncommitted tracker), and lightweight transactions
-        // work again
+        // on rows already flushed as DSE left them (the uncommitted tracker is not started here)
         ColumnFamilyStore paxos = Keyspace.open(SchemaConstants.SYSTEM_KEYSPACE_NAME).getColumnFamilyStore(SystemKeyspace.PAXOS);
         paxos.forceBlockingFlush(ColumnFamilyStore.FlushReason.UNIT_TESTS);
         for (PaxosRow row : new PaxosRow[]{ lwt, emptyRound })
@@ -647,7 +621,7 @@ public class DsePaxosRowsTest extends CQLTester
         assertEquals(values(committed).size(), execute("SELECT * FROM bbtest.t WHERE id = ?", committed.key()).size());
     }
 
-    /** The write timestamps of the cells of a row of system.paxos, as the remedy reads them first. */
+    /** The write timestamps of the cells of a row of system.paxos. */
     private long[] writetimes(PaxosRow row) throws Throwable
     {
         UntypedResultSet.Row stored = execute("SELECT writetime(in_progress_ballot) AS a, writetime(in_progress_read_ballot) AS b, " +
