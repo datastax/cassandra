@@ -33,7 +33,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiConsumer;
 import java.util.function.Supplier;
-import java.util.stream.Collectors;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.HashBasedTable;
@@ -41,6 +40,7 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Iterables;
 import com.google.common.collect.Lists;
+import com.google.common.collect.Maps;
 import com.google.common.collect.Sets;
 import com.google.common.collect.Table;
 import org.apache.commons.lang3.StringUtils;
@@ -101,8 +101,8 @@ public class CassandraAuthorizer implements IAuthorizer
     private static final Logger logger = LoggerFactory.getLogger(CassandraAuthorizer.class);
 
     // Permission.valueOf without the exception (and its stack trace) for every unknown name on the authorization path
-    private static final Map<String, Permission> PERMISSIONS_BY_NAME = Arrays.stream(Permission.values())
-                                                                             .collect(Collectors.toMap(Enum::name, p -> p));
+    private static final Map<String, Permission> PERMISSIONS_BY_NAME = Maps.uniqueIndex(EnumSet.allOf(Permission.class),
+                                                                                       Permission::name);
     // names found in role_permissions that this software does not know, logged once each (see permissions/knownResource)
     private static final Set<String> unknownPermissionsLogged = ConcurrentHashMap.newKeySet();
     private static final Set<String> unknownResourcePrefixesLogged = ConcurrentHashMap.newKeySet();
@@ -410,7 +410,7 @@ public class CassandraAuthorizer implements IAuthorizer
     // the names of the permissions, in their order, joined by "and": "UNMASK and SELECT_MASKED"
     private static String joined(Set<Permission> permissions)
     {
-        return permissions.stream().sorted().map(Permission::name).collect(Collectors.joining(" and "));
+        return StringUtils.join(EnumSet.copyOf(permissions), " and ");
     }
 
     // whether DSE nodes read the permissions of the resource, so that only the permissions DSE has are written, GRANT
