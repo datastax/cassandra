@@ -303,13 +303,13 @@ public class MessagePayloadTest extends CQLTester
 
                     QueryMessage queryMessage = new QueryMessage("SELECT * FROM system.local", QueryOptions.DEFAULT);
                     queryMessage.setCustomPayload(Collections.singletonMap("foo", bytes(42)));
-                    queryMessage.setStreamId(7);
+                    queryMessage.setSource(new Envelope(Envelope.Header.dummy(7, queryMessage.type), null));
                     // a null key can't be encoded
                     responsePayload = Collections.singletonMap(null, bytes(42));
                     Message.Response response = client.execute(queryMessage, false);
                     Assert.assertTrue(response instanceof ErrorMessage);
                     Assert.assertEquals(ExceptionCode.SERVER_ERROR, ((ErrorMessage) response).error.code());
-                    Assert.assertEquals(7, response.getStreamId());
+                    Assert.assertEquals(7, response.getSource().header.streamId);
                     assertNoBytesInFlight();
 
                     queryMessage.setCustomPayload(null);
