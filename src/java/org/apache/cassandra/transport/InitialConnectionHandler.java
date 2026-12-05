@@ -173,6 +173,7 @@ public class InitialConnectionHandler extends ByteToMessageDecoder
                             message.setStreamId(startup.getStreamId());
                             Envelope encoded = message.encode(version);
                             ctx.writeAndFlush(encoded);
+                            ExceptionHandlers.logClientNetworkingExceptions(ErrorMessage.wrap(error, startup.getStreamId()));
                         }
                     });
                     break;

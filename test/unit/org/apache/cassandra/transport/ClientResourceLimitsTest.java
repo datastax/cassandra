@@ -28,6 +28,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
+import com.codahale.metrics.Meter;
 import com.google.common.collect.ImmutableList;
 import com.google.common.primitives.Ints;
 import org.apache.cassandra.service.StorageService;
@@ -41,6 +42,7 @@ import org.apache.cassandra.db.marshal.Int32Type;
 import org.apache.cassandra.db.marshal.UTF8Type;
 import org.apache.cassandra.db.virtual.*;
 import org.apache.cassandra.exceptions.OverloadedException;
+import org.apache.cassandra.metrics.CassandraMetricsRegistry;
 import org.apache.cassandra.net.ResourceLimits;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.transport.messages.ErrorMessage;
@@ -442,6 +444,8 @@ public class ClientResourceLimitsTest extends NativeProtocolLimitsTestBase
 
     private void testRefusedStartup(ProtocolVersion version) throws IOException
     {
+        Meter protocolExceptions = CassandraMetricsRegistry.Metrics.getMeters().get("org.apache.cassandra.metrics.Client.ProtocolException");
+        long protocolExceptionsBefore = protocolExceptions.getCount();
         try (SimpleClient client = SimpleClient.builder(nativeAddr.getHostAddress(), nativePort)
                                                .protocolVersion(version)
                                                .useBeta()
@@ -454,6 +458,9 @@ public class ClientResourceLimitsTest extends NativeProtocolLimitsTestBase
             assertEquals(Message.Type.ERROR, error.type);
             assertEquals(1, error.getStreamId());
             assertTrue(((ErrorMessage) error).error instanceof ProtocolException);
+            Awaitility.await()
+                      .atMost(10, TimeUnit.SECONDS)
+                      .untilAsserted(() -> assertEquals(protocolExceptionsBefore + 1, protocolExceptions.getCount()));
 
             // the connection stays open for another STARTUP
             Message.Response ready = client.execute(new StartupMessage(Collections.singletonMap(StartupMessage.CQL_VERSION, QueryProcessor.CQL_VERSION.toString())));
