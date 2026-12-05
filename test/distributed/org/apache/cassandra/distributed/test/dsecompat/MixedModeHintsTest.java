@@ -93,8 +93,8 @@ public class MixedModeHintsTest extends DseDialectTestBase
                 // HCD 1.2 is at version 11: the upgraded node takes it for a DSE 6 node and warns
                 awaitAsserted(() -> assertFalse("the upgraded node logs the DSE 6 WARN",
                                                 upgraded(cluster).logs()
-                                                                 .grep("DSE 6 compatibility mode: hints not acknowledged by DSE 6 " +
-                                                                       "node .*: \\d+ in file .*\\.hints; the file stays")
+                                                                 .grep("Hints not acknowledged by DSE 6 node .*: \\d+ in file " +
+                                                                       ".*\\.hints; see RUNBOOK-REFERENCE.md")
                                                                  .getResult()
                                                                  .isEmpty()));
             }

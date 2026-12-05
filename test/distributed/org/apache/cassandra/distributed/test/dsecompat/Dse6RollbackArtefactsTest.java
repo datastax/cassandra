@@ -52,8 +52,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  * What a node upgraded in place leaves on disk after running in the DSE 6 mode, and therefore what a
  * rollback to DSE has to do. The HCD 1.2 nodes write the same files as DSE nodes (trie {@code bb}, numeric
  * generations); node 2 is stopped while node 1 is down for its upgrade, which makes the upgraded node write
- * hints, and the commit log segment of the DSE 6.8.65 fixtures is put in the commit log directory before the
- * restart, as a node that was not drained leaves it. After writes, a flush and a stop of the node (the harness stop
+ * hints, and the commit log segment and a hints file for node 2 of the DSE 6.8.65 fixtures are put in place before
+ * the restart, as a node that was not drained leaves them. After writes, a flush and a stop of the node (the harness stop
  * flushes every table and fsyncs hints and commit log, the state a drain followed by a stop leaves), every configured
  * directory is compared with an allowlist:
  * <ul>
@@ -72,11 +72,10 @@ import static org.assertj.core.api.Assertions.assertThat;
  *     (version 2 of {@code HCD_1}), which DSE does not read: delete. While this software runs it delivers them to
  *     a DSE peer that is up (at 11, each hint counted as delivered once DSE acknowledges it); the writes of the hints
  *     still pending at the rollback reach the peer only by a repair once every node runs the same product again.
- *     They include the hints converted from DSE's own hints files at the first start of this software
- *     ({@code DseHintsConverter}), whose DSE files are gone by then: drain the hints before a rollback. Here they
- *     stay pending: the peer stays down, and the in-JVM instances never start the hints dispatch (no gossip, see
- *     {@link #startHintsDispatch});</li>
- * <li>metadata: {@code nodes/local} and {@code nodes/peers} byte-for-byte as before the upgrade: keep; the import
+ *     DSE's own {@code <host id>-<ts>-v1.hints} files and their companions are delivered in place and stay byte for
+ *     byte as DSE wrote them until delivered: keep. Here every hint stays pending: the peer stays down, and the
+ *     in-JVM instances never start the hints dispatch (no gossip, see {@link #startHintsDispatch});</li>
+ * <li>metadata: {@code nodes/local} and {@code nodes/peers} byte-for-byte unchanged by the upgrade: keep; the import
  *     marker {@code nodes/.imported-by-hcd}: delete. A later upgrade of the node already imports again when DSE
  *     rewrote {@code nodes/local} or {@code nodes/peers} after the rollback (the marker records their size,
  *     modification time and CRC32); deleting it makes that upgrade a first import whatever DSE did, without relying
@@ -107,6 +106,7 @@ public class Dse6RollbackArtefactsTest extends DseDialectTestBase
     {
         AtomicInteger highestGenerationBeforeUpgrade = new AtomicInteger(-1);
         Map<String, byte[]> nodeFilesBeforeUpgrade = new HashMap<>();
+        Map<String, byte[]> dseHintsBeforeUpgrade = new HashMap<>();
         String fixtureSegment = DseFixtures.commitLogSegmentGz(DseVersion.DSE_6_8_65).getFileName().toString().replace(".gz", "");
 
         dse6TestCase(2)
@@ -142,6 +142,8 @@ public class Dse6RollbackArtefactsTest extends DseDialectTestBase
             try
             {
                 DseFixtures.unpackCommitLogSegment(DseVersion.DSE_6_8_65, Path.of(config.getString("commitlog_directory")));
+                for (Path file : writeDseHintsFile(Path.of(config.getString("hints_directory")), cluster.get(2).config().hostId()))
+                    dseHintsBeforeUpgrade.put(file.getFileName().toString(), read(file));
             }
             catch (IOException e)
             {
@@ -208,8 +210,12 @@ public class Dse6RollbackArtefactsTest extends DseDialectTestBase
                                            "commit log version 7 only: " + commitLog);
 
             List<String> hints = walk(config.getString("hints_directory"));
-            assertThat(hints).anyMatch(n -> n.startsWith(downPeer) && n.endsWith(".hints"));
-            assertThat(hints).allMatch(n -> HINTS_FILE_V2.matcher(n).matches(), "hints version 2: " + hints);
+            assertThat(hints).anyMatch(n -> n.startsWith(downPeer) && n.endsWith("-2.hints"));
+            assertThat(hints).allMatch(n -> HINTS_FILE_V2.matcher(n).matches() || dseHintsBeforeUpgrade.containsKey(n),
+                                       "hints version 2 and the DSE file: " + hints);
+            Path hintsDir = Path.of(config.getString("hints_directory"));
+            for (Map.Entry<String, byte[]> file : dseHintsBeforeUpgrade.entrySet())
+                assertThat(read(hintsDir.resolve(file.getKey()))).as(file.getKey() + " untouched").isEqualTo(file.getValue());
 
             Path metadataDir = Path.of(config.getString("metadata_directory"));
             assertThat(walk(metadataDir.toString())).containsExactlyInAnyOrder("dse-upgrade-in-progress",
