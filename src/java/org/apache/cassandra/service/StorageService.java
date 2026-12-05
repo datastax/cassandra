@@ -1221,17 +1221,9 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
             if (DatabaseDescriptor.getReplaceTokens().size() > 0 || DatabaseDescriptor.getReplaceNode() != null)
                 throw new RuntimeException("Replace method removed; use " + REPLACE_ADDRESS.getKey() + " system property instead.");
 
-            // a former DSE 6 node restarts on its own data (its bootstrap state is COMPLETED, imported from the DSE node
-            // files); a new node, whether it would stream (auto_bootstrap) or not (a seed, auto_bootstrap: false), and a
-            // replacement node cannot join a cluster that still has DSE 6 peers. The shadow rounds below check the gossip
-            // states too, for a node that does not run the mode.
-            if (DseUpgradeGuards.upgradeInProgress())
-            {
-                if (replacing)
-                    DseUpgradeGuards.refuseReplacementWhileUpgrading();
-                else if (!SystemKeyspace.bootstrapComplete())
-                    DseUpgradeGuards.refuseAtStartupWhileUpgrading("bootstrapping a new node (bootstrap state " + SystemKeyspace.getBootstrapState() + ')');
-            }
+            // a former DSE node restarts on its own data, imported with its bootstrap state COMPLETED
+            if (!SystemKeyspace.bootstrapComplete())
+                DseUpgradeGuards.refuseAtStartupWhileUpgrading(replacing ? "replacing a node" : "bootstrapping a new node");
 
             DatabaseDescriptor.getInternodeAuthenticator().setupInternode();
             MessagingService.instance().listen();
@@ -5963,7 +5955,7 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
      */
     public void forceRemoveCompletion()
     {
-        DseUpgradeGuards.refuseForcedRemovalWhileUpgrading(getTokenMetadata().getLeavingEndpoints());
+        DseUpgradeGuards.warnIfUpgrading("removenode force", getTokenMetadata().getLeavingEndpoints());
 
         if (!replicatingNodes.isEmpty()  || getTokenMetadata().getSizeOfLeavingEndpoints() > 0)
         {
@@ -5998,7 +5990,7 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
         UUID localHostId = getTokenMetadata().getHostId(myAddress);
         UUID hostId = UUID.fromString(hostIdString);
         InetAddressAndPort endpoint = getTokenMetadata().getEndpointForHostId(hostId);
-        DseUpgradeGuards.refuseRemoveNodeWhileUpgrading(endpoint);
+        DseUpgradeGuards.refuseWhileUpgrading("removenode");
 
         if (endpoint == null)
             throw new UnsupportedOperationException("Host ID not found.");

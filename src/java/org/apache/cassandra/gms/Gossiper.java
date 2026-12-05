@@ -993,7 +993,7 @@ public class Gossiper implements IFailureDetectionEventListener, GossiperMBean, 
     public void assassinateEndpoint(String address) throws UnknownHostException
     {
         InetAddressAndPort endpoint = InetAddressAndPort.getByName(address);
-        DseUpgradeGuards.refuseAssassinateWhileUpgrading(endpoint);
+        DseUpgradeGuards.warnIfUpgrading("assassinate", endpoint);
         runInGossipStageBlocking(() -> {
             EndpointState epState = endpointStateMap.get(endpoint);
             logger.warn("Assassinating {} via gossip", endpoint);

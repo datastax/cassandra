@@ -19,12 +19,10 @@ package org.apache.cassandra.service;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
@@ -201,62 +199,6 @@ public class Dse6UpgradeGuardsTest
         assertThat(DseCompatRefusals.count(DseUpgradeGuards.BULK_LOAD)).isEqualTo(2);
     }
 
-    /**
-     * Without the mode, while a DSE 6 peer is recorded, removenode, assassinate and removenode force are refused
-     * whatever the node removed, a DSE 6 node or a node of this software, down or not: such a node never completes an
-     * echo with a DSE 6 node, so it cannot tell one that is down from one that is up.
-     */
-    @Test
-    public void removalsAreRefusedWithoutTheModeWhileUpgrading() throws Exception
-    {
-        InetAddressAndPort lostHcd = InetAddressAndPort.getByName("127.0.0.75:7000");
-        try
-        {
-            none();
-            Gossiper.instance.endpointStateMap.put(dsePeer, stateWithNetVersion(1536));
-            markDown(dsePeer);
-            MessagingService.instance().versions.set(dsePeer, 1536);
-            Gossiper.instance.endpointStateMap.put(lostHcd, stateWithNetVersion(MessagingService.VERSION_DS_20));
-            markDown(lostHcd);
-
-            String inProgress = REFUSED + " (storage_compatibility_mode: UPGRADING, but DSE 6 peers are in the " +
-                                "cluster: [" + dsePeer + "]); ";
-            String remedy = "a node without the mode cannot tell a DSE 6 node that is down from one that is up: " +
-                            "run the removal from a node in the DSE 6 compatibility mode";
-            for (InetAddressAndPort target : new InetAddressAndPort[]{ dsePeer, lostHcd })
-            {
-                String as = String.valueOf(target);
-                assertThatThrownBy(() -> DseUpgradeGuards.refuseRemoveNodeWhileUpgrading(target)).as(as)
-                .isInstanceOf(UnsupportedOperationException.class)
-                .hasMessage("removenode " + inProgress + remedy);
-                assertThatThrownBy(() -> DseUpgradeGuards.refuseAssassinateWhileUpgrading(target)).as(as)
-                .isInstanceOf(UnsupportedOperationException.class)
-                .hasMessage("assassinate " + inProgress + remedy);
-                Set<InetAddressAndPort> leaving = Collections.singleton(target);
-                assertThatThrownBy(() -> DseUpgradeGuards.refuseForcedRemovalWhileUpgrading(leaving)).as(as)
-                .isInstanceOf(UnsupportedOperationException.class)
-                .hasMessage("removenode force " + inProgress + remedy);
-            }
-            assertThat(DseCompatRefusals.count("removenode")).isEqualTo(2);
-            assertThat(DseCompatRefusals.count("assassinate")).isEqualTo(2);
-            assertThat(DseCompatRefusals.count("removenode force")).isEqualTo(2);
-
-            // no DSE 6 peer recorded: the upgrade is not in progress, and nothing is refused by the guards
-            MessagingService.instance().versions.reset(dsePeer);
-            Gossiper.runInGossipStageBlocking(() -> Gossiper.instance.unsafeAnnulEndpoint(dsePeer));
-            assertThat(DseUpgradeGuards.upgradeInProgress()).isFalse();
-            DseUpgradeGuards.refuseRemoveNodeWhileUpgrading(lostHcd);
-            DseUpgradeGuards.refuseAssassinateWhileUpgrading(lostHcd);
-            DseUpgradeGuards.refuseForcedRemovalWhileUpgrading(Collections.singleton(lostHcd));
-            assertThat(DseCompatRefusals.total()).isEqualTo(6);
-        }
-        finally
-        {
-            for (InetAddressAndPort peer : new InetAddressAndPort[]{ dsePeer, lostHcd })
-                Gossiper.runInGossipStageBlocking(() -> Gossiper.instance.unsafeAnnulEndpoint(peer));
-        }
-    }
-
     @Test
     public void guardsAreInertInNoneMode()
     {
@@ -278,8 +220,6 @@ public class Dse6UpgradeGuardsTest
         assertRefused("decommission", () -> ss.decommission(false));
         assertRefused("move", () -> ss.move("0"));
         assertRefused("removenode", () -> ss.removeNode(UUID.randomUUID().toString()));
-        assertRefused("removenode force", ss::forceRemoveCompletion);
-        assertRefused("assassinate", () -> Gossiper.instance.assassinateEndpoint("127.0.0.47:7000"));
         assertRefused("rebuild", () -> ss.rebuild(null));
         assertRefused("rebuild", () -> ss.rebuild(null, null, null, null));
         assertRefused("rebuild", () -> ss.rebuild(null, null, null, null, false));
@@ -306,7 +246,7 @@ public class Dse6UpgradeGuardsTest
         assertThat(DseCompatRefusals.count("upgradesstables")).isEqualTo(2);
         assertThat(DseCompatRefusals.count("recompress_sstables")).isEqualTo(1);
         assertThat(DseCompatRefusals.count("join")).isEqualTo(1);
-        assertThat(DseCompatRefusals.total()).isEqualTo(16);
+        assertThat(DseCompatRefusals.total()).isEqualTo(14);
     }
 
     @Test
@@ -573,197 +513,25 @@ public class Dse6UpgradeGuardsTest
         }
     }
 
-    /**
-     * A DSE 6 node lost for good (down, as its gossip state says) can be removed in DSE_6 mode: assassinate and a
-     * forced removal of lost nodes only, which stream nothing, whatever DSE 6 nodes are alive; removenode, which
-     * streams, once none is alive.
-     */
+    /** assassinate and removenode force stream nothing: allowed while upgrading, with a WARN. */
     @Test
-    public void aDseNodeLostForGoodCanBeRemovedInDse6Mode() throws Exception
+    public void assassinateAndForcedRemovalAreAllowedWithAWarning()
     {
-        InetAddressAndPort lost = InetAddressAndPort.getByName("127.0.0.61:7000");
-        InetAddressAndPort live = InetAddressAndPort.getByName("127.0.0.62:7000");
-        InetAddressAndPort hcd = InetAddressAndPort.getByName("127.0.0.63:7000");
-        try
-        {
-            dse6();
-            DseCompatRefusalsCounters.clear();
-            EndpointState lostState = stateWithNetVersion(1536);
-            Gossiper.instance.endpointStateMap.put(lost, lostState);
-            markDown(lost);
-            MessagingService.instance().versions.set(lost, 1536);
-            // a node of this software that is alive is not lost
-            EndpointState hcdState = stateWithNetVersion(MessagingService.VERSION_DS_20);
-            hcdState.markAlive();
-            Gossiper.instance.endpointStateMap.put(hcd, hcdState);
-
-            assertThat(DseUpgradeGuards.isLostDsePeer(lost)).isTrue();
-            assertThat(DseUpgradeGuards.isLostNode(lost)).isTrue();
-            assertThat(DseUpgradeGuards.isLostDsePeer(hcd)).isFalse();
-            assertThat(DseUpgradeGuards.isLostNode(hcd)).isFalse();
-            assertThat(DseUpgradeGuards.liveDsePeers()).isEmpty();
-            // no DSE 6 node alive: all three are allowed, and not counted
-            DseUpgradeGuards.refuseRemoveNodeWhileUpgrading(lost);
-            DseUpgradeGuards.refuseAssassinateWhileUpgrading(lost);
-            DseUpgradeGuards.refuseForcedRemovalWhileUpgrading(Collections.singleton(lost));
-            assertThat(DseCompatRefusals.total()).isZero();
-            // any other node is refused as before; so is a forced removal with nothing being removed
-            assertThatThrownBy(() -> DseUpgradeGuards.refuseRemoveNodeWhileUpgrading(hcd))
-            .hasMessageStartingWith("removenode " + REFUSED).hasMessageEndingWith(DROP_MODE_FIRST);
-            assertThatThrownBy(() -> DseUpgradeGuards.refuseRemoveNodeWhileUpgrading(null))
-            .hasMessageStartingWith("removenode " + REFUSED);
-            assertThatThrownBy(() -> DseUpgradeGuards.refuseAssassinateWhileUpgrading(hcd))
-            .hasMessageStartingWith("assassinate " + REFUSED);
-            assertThatThrownBy(() -> DseUpgradeGuards.refuseForcedRemovalWhileUpgrading(Collections.emptySet()))
-            .hasMessageStartingWith("removenode force " + REFUSED);
-            assertThatThrownBy(() -> DseUpgradeGuards.refuseForcedRemovalWhileUpgrading(Arrays.asList(lost, hcd)))
-            .hasMessageStartingWith("removenode force " + REFUSED);
-
-            // another DSE 6 node is alive: removenode streams with it, refused; assassinate and the forced removal
-            // are not
-            Gossiper.instance.endpointStateMap.put(live, stateWithNetVersion(1536));
-            MessagingService.instance().versions.set(live, 1536);
-            assertThat(DseUpgradeGuards.isLostDsePeer(live)).isFalse();
-            assertThat(DseUpgradeGuards.liveDsePeers()).containsExactly(live);
-            assertThatThrownBy(() -> DseUpgradeGuards.refuseRemoveNodeWhileUpgrading(lost))
-            .isInstanceOf(UnsupportedOperationException.class)
-            .hasMessage("removenode of the DSE 6 node " + lost + " lost for good is refused while DSE 6 nodes not " +
-                        "known to be lost are in the cluster ([" + live + "]): it streams data with the other " +
-                        "replicas, which DSE 6 nodes cannot do with this software; upgrade those DSE 6 nodes first, " +
-                        "or remove the lost node with nodetool assassinate 127.0.0.61:7000 (no streaming: the data " +
-                        "of its ranges is then held by fewer replicas until a full repair, which runs once the " +
-                        "upgrade is finished)");
-            DseUpgradeGuards.refuseAssassinateWhileUpgrading(lost);
-            DseUpgradeGuards.refuseForcedRemovalWhileUpgrading(Collections.singleton(lost));
-            // the live DSE 6 node itself is not lost
-            assertThatThrownBy(() -> DseUpgradeGuards.refuseAssassinateWhileUpgrading(live))
-            .hasMessageStartingWith("assassinate " + REFUSED);
-            assertThatThrownBy(() -> DseUpgradeGuards.refuseForcedRemovalWhileUpgrading(Arrays.asList(lost, live)))
-            .hasMessageStartingWith("removenode force " + REFUSED);
-            assertThat(DseCompatRefusals.count("removenode")).isEqualTo(3);
-            assertThat(DseCompatRefusals.count("assassinate")).isEqualTo(2);
-            assertThat(DseCompatRefusals.count("removenode force")).isEqualTo(3);
-
-            // a DSE 6 node that came back is no longer lost
-            lostState.markAlive();
-            assertThat(DseUpgradeGuards.isLostDsePeer(lost)).isFalse();
-            assertThatThrownBy(() -> DseUpgradeGuards.refuseAssassinateWhileUpgrading(lost))
-            .hasMessageStartingWith("assassinate " + REFUSED);
-        }
-        finally
-        {
-            for (InetAddressAndPort peer : new InetAddressAndPort[]{ lost, live, hcd })
-            {
-                Gossiper.runInGossipStageBlocking(() -> Gossiper.instance.unsafeAnnulEndpoint(peer));
-                dse6();
-                MessagingService.instance().versions.reset(peer);
-            }
-        }
-    }
-
-    /** A DSE 6 peer of which this node has no gossip state (seeded from its stored release) is not lost, and counts as alive. */
-    @Test
-    public void aDsePeerWithoutAGossipStateIsNotLost() throws Exception
-    {
-        dse6();
-        InetAddressAndPort onRecord = InetAddressAndPort.getByName("127.0.0.64:7000");
-        InetAddressAndPort lost = InetAddressAndPort.getByName("127.0.0.65:7000");
-        MessagingService.instance().versions.assume(onRecord, MessagingService.VERSION_3014);
-        try
-        {
-            Gossiper.instance.endpointStateMap.put(lost, stateWithNetVersion(1536));
-            markDown(lost);
-            assertThat(DseUpgradeGuards.isLostDsePeer(onRecord)).isFalse();
-            assertThat(DseUpgradeGuards.isLostDsePeer(lost)).isTrue();
-            assertThat(DseUpgradeGuards.liveDsePeers()).containsExactly(onRecord);
-            assertThatThrownBy(() -> DseUpgradeGuards.refuseRemoveNodeWhileUpgrading(lost))
-            .hasMessageStartingWith("removenode of the DSE 6 node " + lost + " lost for good is refused while DSE 6 nodes not known to be lost are " +
-                                    "in the cluster ([" + onRecord + "]; known without a gossip state: [" + onRecord + "])");
-            assertThatThrownBy(() -> DseUpgradeGuards.refuseAssassinateWhileUpgrading(onRecord)).hasMessageStartingWith("assassinate " + REFUSED);
-        }
-        finally
-        {
-            Gossiper.runInGossipStageBlocking(() -> Gossiper.instance.unsafeAnnulEndpoint(lost));
-            MessagingService.instance().versions.reset(onRecord);
-        }
-    }
-
-    /**
-     * In DSE_6 mode a DSE 6 node that is down is lost at once, also when its heartbeat still advances, relayed by
-     * another node, or when it restarts and its echo is pending: the guard cannot tell, the operator confirms it is
-     * gone.
-     */
-    @Test
-    public void aDseNodeThatIsDownIsLost() throws Exception
-    {
-        InetAddressAndPort lost = InetAddressAndPort.getByName("127.0.0.69:7000");
-        try
-        {
-            dse6();
-            Gossiper.instance.endpointStateMap.put(lost, stateWithNetVersion(1536, 1, 1));
-            markDown(lost);
-            MessagingService.instance().versions.set(lost, 1536);
-            assertThat(DseUpgradeGuards.isLostDsePeer(lost)).as("just marked down").isTrue();
-
-            // a newer heartbeat, as another node relays it
-            apply(lost, stateWithNetVersion(1536, 1, 1_000_000_000));
-            assertThat(DseUpgradeGuards.isLostDsePeer(lost)).as("heartbeat relayed").isTrue();
-
-            // a restart: a new generation, whose echo is not answered yet
-            apply(lost, stateWithNetVersion(1536, 2, 1));
-            assertThat(Gossiper.instance.isAlive(lost)).isFalse();
-            assertThat(DseUpgradeGuards.isLostDsePeer(lost)).as("restarting").isTrue();
-
-            // alive again: not lost
-            Gossiper.instance.getEndpointStateForEndpoint(lost).markAlive();
-            assertThat(DseUpgradeGuards.isLostDsePeer(lost)).as("alive").isFalse();
-            assertThatThrownBy(() -> DseUpgradeGuards.refuseRemoveNodeWhileUpgrading(lost))
-            .hasMessageStartingWith("removenode " + REFUSED);
-        }
-        finally
-        {
-            Gossiper.runInGossipStageBlocking(() -> Gossiper.instance.unsafeAnnulEndpoint(lost));
-            dse6();
-            MessagingService.instance().versions.reset(lost);
-        }
-    }
-
-    /** Receives {@code state} of {@code peer} as the gossip verb handlers do: reported to the failure detector, then applied. */
-    private static void apply(InetAddressAndPort peer, EndpointState state)
-    {
-        Map<InetAddressAndPort, EndpointState> states = Collections.singletonMap(peer, state);
-        Gossiper.runInGossipStageBlocking(() -> {
-            Gossiper.instance.notifyFailureDetector(states);
-            Gossiper.instance.applyStateLocally(states);
-        });
-    }
-
-    /** Marks {@code peer} down as the failure detector does when it convicts it: unreachable. */
-    private static void markDown(InetAddressAndPort peer)
-    {
-        Gossiper.runInGossipStageBlocking(() -> Gossiper.instance.markDead(peer, Gossiper.instance.getEndpointStateForEndpoint(peer)));
-    }
-
-    /**
-     * A replacement: in DSE_6 mode it is refused with the ways to remove a node lost for good; without
-     * the mode, its shadow round does not count the node it replaces, only the other DSE 6 nodes.
-     */
-    @Test
-    public void aDseNodeLostForGoodCanBeReplacedByANodeWithoutTheMode() throws Exception
-    {
-        dse6();
-        assertThatThrownBy(DseUpgradeGuards::refuseReplacementWhileUpgrading)
-        .isInstanceOf(ConfigurationException.class)
-        .hasMessage("replacing a node is refused while the DSE 6 upgrade is in progress (storage_compatibility_mode: " +
-                    "DSE_6_8); a replacement cannot start in the DSE 6 compatibility mode; remove the node lost for " +
-                    "good instead, a DSE 6 node or a node of this software (nodetool removenode once every DSE 6 " +
-                    "node still in the cluster is lost, nodetool assassinate otherwise), and add a new node once the " +
-                    "upgrade is finished");
-        // not counted: the node exits
-        assertThat(DseCompatRefusals.total()).isZero();
-
         none();
-        DseUpgradeGuards.refuseReplacementWhileUpgrading();
+        assertThat(logged(() -> DseUpgradeGuards.warnIfUpgrading("assassinate", dsePeer), Level.WARN)).isEmpty();
+        dse6();
+        assertThat(loggedWarning(() -> DseUpgradeGuards.warnIfUpgrading("assassinate", dsePeer)))
+        .isEqualTo("assassinate of " + dsePeer + " during the DSE upgrade: nothing is streamed, so their ranges keep " +
+                   "fewer replicas until a repair after the upgrade");
+        assertThat(loggedWarning(StorageService.instance::forceRemoveCompletion)).startsWith("removenode force of []");
+        assertThat(DseCompatRefusals.total()).isZero();
+    }
+
+    /** A replacement without the mode: its shadow round does not count the node it replaces, only the other DSE 6 nodes. */
+    @Test
+    public void theShadowRoundOfAReplacementDoesNotCountTheReplacedNode() throws Exception
+    {
+        none();
         InetAddressAndPort replaced = InetAddressAndPort.getByName("127.0.0.66:7000");
         InetAddressAndPort other = InetAddressAndPort.getByName("127.0.0.67:7000");
         Map<InetAddressAndPort, EndpointState> states = new HashMap<>();
@@ -780,133 +548,9 @@ public class Dse6UpgradeGuardsTest
         .hasMessage("replacing a node is refused while the DSE 6 upgrade is in progress (DSE 6 nodes in gossip: [" + other + "]); " + NONE_REMEDY);
     }
 
-    /**
-     * A node of this software lost for good during the upgrade (down, gossiping 4.0 in DSE_6 mode or its own
-     * version without the mode) can be removed in DSE_6 mode as a lost DSE 6 node can: assassinate and a forced removal
-     * of lost nodes only, which stream nothing, whatever DSE 6 nodes are alive; removenode, which streams, once every
-     * DSE 6 node still in the cluster is lost. Each allowed removal logs its WARN naming the node as one of this
-     * software. A node of this software that is alive is not lost, nor is a peer whose gossip state carries no version,
-     * unless it is recorded at a pre-4.0 version (then it is a lost DSE 6 node).
-     */
-    @Test
-    public void aNodeOfThisSoftwareLostForGoodCanBeRemovedInDse6Mode() throws Exception
-    {
-        InetAddressAndPort lostHcd = InetAddressAndPort.getByName("127.0.0.71:7000");
-        InetAddressAndPort dse = InetAddressAndPort.getByName("127.0.0.72:7000");
-        InetAddressAndPort liveHcd = InetAddressAndPort.getByName("127.0.0.73:7000");
-        InetAddressAndPort noVersion = InetAddressAndPort.getByName("127.0.0.74:7000");
-        try
-        {
-            dse6();
-            DseCompatRefusalsCounters.clear();
-            // in DSE_6 mode a node of this software gossips 4.0 for DSE's sake
-            EndpointState lostHcdState = stateWithNetVersion(MessagingService.VERSION_40);
-            Gossiper.instance.endpointStateMap.put(lostHcd, lostHcdState);
-            markDown(lostHcd);
-            // a DSE 6 node that is alive
-            EndpointState dseState = stateWithNetVersion(1536);
-            dseState.markAlive();
-            Gossiper.instance.endpointStateMap.put(dse, dseState);
-            MessagingService.instance().versions.set(dse, 1536);
-            EndpointState liveHcdState = stateWithNetVersion(MessagingService.VERSION_DS_20);
-            liveHcdState.markAlive();
-            Gossiper.instance.endpointStateMap.put(liveHcd, liveHcdState);
-            Gossiper.instance.endpointStateMap.put(noVersion, new EndpointState(new HeartBeatState(1, 1)));
-            markDown(noVersion);
-
-            assertThat(DseUpgradeGuards.upgradeInProgress()).isTrue();
-            assertThat(DseUpgradeGuards.isLostNode(lostHcd)).isTrue();
-            assertThat(DseUpgradeGuards.isLostDsePeer(lostHcd)).isFalse();
-            assertThat(DseUpgradeGuards.isLostNode(liveHcd)).isFalse();
-            assertThat(DseUpgradeGuards.isLostNode(noVersion)).isFalse();
-            assertThat(DseUpgradeGuards.isLostNode(FBUtilities.getBroadcastAddressAndPort())).isFalse();
-            assertThat(DseUpgradeGuards.liveDsePeers()).containsExactly(dse);
-
-            // a DSE 6 node is alive: assassinate and the forced removal, which stream nothing, are allowed and logged;
-            // removenode, which streams, is refused with the way out
-            String subject = "the node " + lostHcd + " of this software";
-            assertThat(logged(() -> DseUpgradeGuards.refuseAssassinateWhileUpgrading(lostHcd), Level.WARN))
-            .containsExactly("Allowing the assassination of " + subject + ", " +
-                             "which is down, during the DSE 6 upgrade: nothing is streamed, so the data of its " +
-                             "ranges is held by fewer replicas until a full repair, which runs once the upgrade is " +
-                             "finished; the guard cannot tell a node lost for good from one that is down for a while " +
-                             "(restarting, being upgraded or rolled back): make sure first that it will not come " +
-                             "back; after a rollback to DSE the node is back in DSE's ring, down (DSE keeps its own " +
-                             "record of its peers): remove it again there with DSE's nodetool removenode");
-            Set<InetAddressAndPort> lostHcdOnly = Collections.singleton(lostHcd);
-            assertThat(loggedWarning(() -> DseUpgradeGuards.refuseForcedRemovalWhileUpgrading(lostHcdOnly)))
-            .startsWith("Allowing the forced removal of the lost nodes [" + lostHcd + "], each down, during the " +
-                        "DSE 6 upgrade: ");
-            assertThatThrownBy(() -> DseUpgradeGuards.refuseRemoveNodeWhileUpgrading(lostHcd))
-            .isInstanceOf(UnsupportedOperationException.class)
-            .hasMessage("removenode of " + subject + " lost for good is refused while DSE 6 nodes not known to be " +
-                        "lost are in the cluster ([" + dse + "]): it streams data with the other replicas, which " +
-                        "DSE 6 nodes cannot do with this software; upgrade those DSE 6 nodes first, or remove the " +
-                        "lost node with nodetool assassinate 127.0.0.71:7000 (no streaming: the data of its ranges " +
-                        "is then held by fewer replicas until a full repair, which runs once the upgrade is " +
-                        "finished)");
-            // the nodes that are not lost stay refused, and so does a forced removal that includes one
-            for (InetAddressAndPort notLost : new InetAddressAndPort[]{ liveHcd, noVersion, dse })
-            {
-                String as = String.valueOf(notLost);
-                assertThatThrownBy(() -> DseUpgradeGuards.refuseAssassinateWhileUpgrading(notLost)).as(as)
-                .hasMessageStartingWith("assassinate " + REFUSED).hasMessageEndingWith(DROP_MODE_FIRST);
-                assertThatThrownBy(() -> DseUpgradeGuards.refuseRemoveNodeWhileUpgrading(notLost)).as(as)
-                .hasMessageStartingWith("removenode " + REFUSED).hasMessageEndingWith(DROP_MODE_FIRST);
-                List<InetAddressAndPort> leaving = Arrays.asList(lostHcd, notLost);
-                assertThatThrownBy(() -> DseUpgradeGuards.refuseForcedRemovalWhileUpgrading(leaving)).as(as)
-                .hasMessageStartingWith("removenode force " + REFUSED);
-            }
-            assertThat(DseCompatRefusals.count("removenode")).isEqualTo(4);
-            assertThat(DseCompatRefusals.count("assassinate")).isEqualTo(3);
-            assertThat(DseCompatRefusals.count("removenode force")).isEqualTo(3);
-
-            // the DSE 6 node is lost too: no DSE 6 node is alive, so removenode streams between nodes of this software
-            // only
-            markDown(dse);
-            assertThat(DseUpgradeGuards.isLostDsePeer(dse)).isTrue();
-            assertThat(DseUpgradeGuards.liveDsePeers()).isEmpty();
-            assertThat(loggedWarning(() -> DseUpgradeGuards.refuseRemoveNodeWhileUpgrading(lostHcd)))
-            .startsWith("Allowing the removal of " + subject + ", " +
-                        "which is down, during the DSE 6 upgrade: its data is streamed from its other replicas, " +
-                        "all of this software (a DSE 6 node that comes back meanwhile takes over ranges without " +
-                        "their data until a full repair, which runs once the upgrade is finished); the guard " +
-                        "cannot tell");
-            assertThat(loggedWarning(() -> DseUpgradeGuards.refuseRemoveNodeWhileUpgrading(dse)))
-            .startsWith("Allowing the removal of the DSE 6 node " + dse + ", which is down");
-            DseUpgradeGuards.refuseForcedRemovalWhileUpgrading(Arrays.asList(lostHcd, dse));
-            assertThat(DseCompatRefusals.total()).isEqualTo(10);
-
-            // a node of this software that came back is no longer lost
-            lostHcdState.markAlive();
-            assertThat(DseUpgradeGuards.isLostNode(lostHcd)).isFalse();
-            assertThatThrownBy(() -> DseUpgradeGuards.refuseAssassinateWhileUpgrading(lostHcd))
-            .hasMessageStartingWith("assassinate " + REFUSED);
-
-            // a peer whose gossip state carries no version but that is recorded at a pre-4.0 version is a lost DSE 6
-            // node
-            MessagingService.instance().versions.set(noVersion, 1536);
-            assertThat(DseUpgradeGuards.isLostDsePeer(noVersion)).isTrue();
-        }
-        finally
-        {
-            for (InetAddressAndPort peer : new InetAddressAndPort[]{ lostHcd, dse, liveHcd, noVersion })
-            {
-                Gossiper.runInGossipStageBlocking(() -> Gossiper.instance.unsafeAnnulEndpoint(peer));
-                dse6();
-                MessagingService.instance().versions.reset(peer);
-            }
-        }
-    }
-
     private static EndpointState stateWithNetVersion(int version)
     {
-        return stateWithNetVersion(version, 1, 1);
-    }
-
-    private static EndpointState stateWithNetVersion(int version, int generation, int heartbeat)
-    {
-        EndpointState state = new EndpointState(new HeartBeatState(generation, heartbeat));
+        EndpointState state = new EndpointState(new HeartBeatState(1, 1));
         state.addApplicationState(ApplicationState.NET_VERSION, new VersionedValue.VersionedValueFactory(null).networkVersion(version));
         return state;
     }

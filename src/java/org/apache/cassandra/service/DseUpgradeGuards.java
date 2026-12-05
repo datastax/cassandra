@@ -16,7 +16,6 @@
 
 package org.apache.cassandra.service;
 
-import java.util.Collection;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
@@ -33,7 +32,6 @@ import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.exceptions.ConfigurationException;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.gms.EndpointState;
-import org.apache.cassandra.gms.FailureDetector;
 import org.apache.cassandra.gms.Gossiper;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.net.DseCompat;
@@ -47,7 +45,7 @@ import org.apache.cassandra.utils.FBUtilities;
  * <p>
  * While the upgrade is in progress, the cluster topology and the on-disk formats must not change: bootstrap (and
  * bootstrap resume), replace, a join of the ring by a node that has not completed a bootstrap, decommission,
- * removenode (also forced), assassinate, move, rebuild, repair, upgradesstables, recompress_sstables, refresh, sstable
+ * removenode, move, rebuild, repair, upgradesstables, recompress_sstables, refresh, sstable
  * import, an incoming bulk load (sstableloader) and resetlocalschema are refused, and so is a change of
  * {@code paxos_variant} to anything but {@code v1} in {@code DSE_6} mode (to a v2 variant in {@code NONE} mode). The
  * schema is frozen too: DDL is refused in {@code DSE_6} mode unless
@@ -64,21 +62,7 @@ import org.apache.cassandra.utils.FBUtilities;
  * value, so there every guard is inert. A new node is also checked against the gossip states of its shadow round
  * ({@link #refuseJoinWithDsePeersInGossip}), before any version is recorded.
  * <p>
- * A node lost for good during the upgrade, a DSE 6 node or a node of this software (down: see {@link #isLostNode}), can
- * be removed from a node in {@code DSE_6} mode without finishing the upgrade first: {@code assassinate} of it, and
- * {@code removenode force} of a removal of lost nodes only, are allowed, since they stream nothing;
- * {@code removenode} of it is allowed once every DSE 6 node still in the cluster is lost too, since it streams data
- * between the other replicas and the nodes that take over its ranges, which DSE 6 nodes cannot do with this software
- * (nodes of this software stream with each other within either mode). A node without the mode refuses the three
- * removals while the upgrade is in progress: it never completes an echo with a DSE 6 node, so it cannot tell one that
- * is down from one that is up. Once removed, the node has left the ring, and the record of DSE 6 peers of every node
- * that sees its removal, so it no longer keeps the upgrade from finishing. A replacement in {@code DSE_6} mode stays
- * refused, its message naming the removal, and a node without the mode cannot join nodes in the mode anyway (their
- * schema is of another major version to it). The code lets a node without the mode replace a lost node once every
- * node runs without the mode and no other DSE 6 node is in gossip ({@link #refuseJoinWithDsePeersInGossip} does not
- * count the replaced node), but a lost DSE 6 node stays on the record of DSE 6 peers of the nodes that saw it until it
- * is removed, and their start without the mode is refused until then (unless
- * {@code -Dcassandra.storage_compatibility_mode.ignore_dse_peers=true}): the removal is the way out.
+ * {@code assassinate} and {@code removenode force} stream nothing: they stay allowed, with a WARN.
  */
 public final class DseUpgradeGuards
 {
@@ -113,33 +97,6 @@ public final class DseUpgradeGuards
     private static final String DSE6_REMEDY = "finish the upgrade of every node and switch to " +
                                               "storage_compatibility_mode UPGRADING first";
     private static final String NONE_REMEDY = "finish upgrading (or remove) the DSE 6 nodes first";
-    /** The remedy of a refused replacement in {@code DSE_6} mode: the removal, which needs no node to change its mode first. */
-    private static final String REPLACE_REMEDY = "a replacement cannot start in the DSE 6 compatibility mode; remove " +
-                                                 "the node lost for good instead, a DSE 6 node or a node of this " +
-                                                 "software (nodetool removenode once every DSE 6 node still in the " +
-                                                 "cluster is lost, nodetool assassinate otherwise), and add a new " +
-                                                 "node once the upgrade is finished";
-
-    /** What the removal of a lost node leaves to the operator, logged when it is allowed. */
-    private static final String LOST_NODE_CAVEAT = "the guard cannot tell a node lost for good from one that is " +
-                                                   "down for a while (restarting, being upgraded or rolled back): " +
-                                                   "make sure first that it will not come back; after a rollback " +
-                                                   "to DSE the node is back in DSE's ring, down (DSE keeps its own " +
-                                                   "record of its peers): remove it again there with DSE's " +
-                                                   "nodetool removenode";
-
-    /**
-     * The remedy of a removal refused on a node without the mode, which never completes an echo with a DSE 6 node and
-     * so cannot tell one that is down from one that is up.
-     */
-    private static final String REMOVAL_WITHOUT_MODE_REMEDY = "a node without the mode cannot tell a DSE 6 node that " +
-                                                              "is down from one that is up: run the removal from a " +
-                                                              "node in the DSE 6 compatibility mode";
-
-    /** The kinds of lost node ({@link #lostNodeKind}). */
-    private static final String LOST_DSE_NODE = "DSE 6 node";
-    private static final String LOST_NODE_OF_THIS_SOFTWARE = "node of this software";
-
     private static final AtomicBoolean STATUS_LOG_STARTED = new AtomicBoolean();
 
     private DseUpgradeGuards()
@@ -194,196 +151,14 @@ public final class DseUpgradeGuards
     }
 
     /**
-     * Refuses the start of a replacement node while the upgrade is in progress (in {@code DSE_6} mode, in practice: a
-     * node without the mode is checked by its shadow round), naming the removal of a node lost for good, which the
-     * operator can run without finishing the upgrade first. Not counted: the node exits.
-     *
-     * @throws ConfigurationException while the upgrade is in progress; the daemon reports it and exits
+     * Logs a WARN for {@code assassinate} or {@code removenode force} while the upgrade is in progress: they stream
+     * nothing, so they stay allowed.
      */
-    public static void refuseReplacementWhileUpgrading() throws ConfigurationException
+    public static void warnIfUpgrading(String operation, Object nodes)
     {
-        if (!upgradeInProgress())
-            return;
-        throw new ConfigurationException(refusalMessage("replacing a node", DseCompat.enabled() ? REPLACE_REMEDY : NONE_REMEDY), false);
-    }
-
-    /**
-     * True when {@code endpoint} is a node lost to this node during the upgrade: a peer whose gossip state this node
-     * holds, that is not alive to this node, and that is either a DSE 6 node (it gossips a pre-4.0
-     * {@code NET_VERSION} or is recorded at a pre-4.0 messaging version; a peer that is only on the record of DSE 6
-     * peers or presumed is not enough) or a node of this software (it gossips a {@code NET_VERSION} of 4.0 or later: a
-     * node in {@code DSE_6} mode gossips 4.0, one without the mode its own version; in a cluster upgraded from DSE 6 no
-     * other node gossips such a value). This node itself is not lost, and neither is a peer without a gossip state, nor
-     * a peer whose gossip state carries no {@code NET_VERSION} this check can read and that is not recorded at a
-     * pre-4.0 version, since nothing says it is down or what it runs. The guard cannot tell a node lost for good from
-     * one that is down for a while: the operator confirms it is gone. Used in {@code DSE_6} mode only: a node without
-     * the mode never completes an echo with a DSE 6 node, and refuses every removal
-     * ({@link #refuseRemovalWithoutTheMode}).
-     */
-    public static boolean isLostNode(InetAddressAndPort endpoint)
-    {
-        return lostNodeKind(endpoint) != null;
-    }
-
-    /** True when {@code endpoint} is a DSE 6 node lost to this node ({@link #isLostNode}). */
-    @VisibleForTesting
-    static boolean isLostDsePeer(InetAddressAndPort endpoint)
-    {
-        return LOST_DSE_NODE.equals(lostNodeKind(endpoint));
-    }
-
-    /**
-     * The kind of lost node {@code endpoint} is ({@link #isLostNode}), {@link #LOST_DSE_NODE} or
-     * {@link #LOST_NODE_OF_THIS_SOFTWARE}; null when it is not lost.
-     */
-    private static String lostNodeKind(InetAddressAndPort endpoint)
-    {
-        if (endpoint.equals(FBUtilities.getBroadcastAddressAndPort()))
-            return null;
-        EndpointState state = Gossiper.instance.getEndpointStateForEndpoint(endpoint);
-        if (state == null || isAlive(endpoint))
-            return null;
-        if (gossipsPre40Version(state) || DsePeers.knownDsePeers().contains(endpoint))
-            return LOST_DSE_NODE;
-        int netVersion = DsePeers.gossipedNetVersion(state);
-        return netVersion >= MessagingService.VERSION_40 && netVersion < DseCompat.DSE_HANDSHAKE_MIN
-               ? LOST_NODE_OF_THIS_SOFTWARE : null;
-    }
-
-    /** How a lost node of {@code kind} ({@link #lostNodeKind}) is named in the log lines and the refusals. */
-    private static String describe(String kind, InetAddressAndPort endpoint)
-    {
-        return LOST_DSE_NODE.equals(kind) ? "the DSE 6 node " + endpoint : "the node " + endpoint + " of this software";
-    }
-
-    /**
-     * The DSE 6 nodes not known to be lost: the known DSE 6 peers and the endpoints whose gossip state carries a
-     * pre-4.0 {@code NET_VERSION} (unless they left the ring), alive or of no known state (on the record of DSE 6
-     * peers only, or presumed), less the lost nodes ({@link #isLostNode}; a peer on the record that
-     * gossips 4.0 or later was upgraded meanwhile). Those a stream could involve. Sorted.
-     */
-    public static Set<InetAddressAndPort> liveDsePeers()
-    {
-        Set<InetAddressAndPort> peers = DsePeers.knownDsePeers();
-        InetAddressAndPort self = FBUtilities.getBroadcastAddressAndPort();
-        for (Map.Entry<InetAddressAndPort, EndpointState> e : Gossiper.instance.endpointStateMap.entrySet())
-            if (!e.getKey().equals(self) && !DsePeers.hasLeftTheRing(e.getValue()) && gossipsPre40Version(e.getValue()))
-                peers.add(e.getKey());
-        peers.removeIf(DseUpgradeGuards::isLostNode);
-        return peers;
-    }
-
-    private static boolean isAlive(InetAddressAndPort endpoint)
-    {
-        return FailureDetector.instance.isAlive(endpoint) || Gossiper.instance.getLiveMembers().contains(endpoint);
-    }
-
-    /**
-     * Refuses a removal ({@code removenode}, {@code assassinate}, {@code removenode force}) on a node without the mode
-     * while the upgrade is in progress, whatever the node removed: this node cannot tell a DSE 6 node that is down from
-     * one that is up. Counted under {@code operation}.
-     *
-     * @throws UnsupportedOperationException on a node without the mode
-     */
-    private static void refuseRemovalWithoutTheMode(String operation)
-    {
-        if (DseCompat.enabled())
-            return;
-        DseCompatRefusals.refused(operation);
-        throw new UnsupportedOperationException(refusalMessage(operation, REMOVAL_WITHOUT_MODE_REMEDY));
-    }
-
-    /**
-     * The guard of {@code nodetool removenode}: refuses it while the upgrade is in progress, always on a node without
-     * the mode ({@link #refuseRemovalWithoutTheMode}), and in {@code DSE_6} mode unless {@code endpoint} is a node lost
-     * for good ({@link #isLostNode}), a DSE 6 node or a node of this software, and every DSE 6 node still in the
-     * cluster is lost too ({@link #liveDsePeers}): the removal streams the data of the lost node from its other
-     * replicas to the nodes that take over its ranges, which a DSE 6 node cannot do with this software, so it then
-     * involves nodes of this software only. A DSE 6 node that comes back during the removal takes over its ranges
-     * without their data, which a full repair restores once the upgrade is finished: the WARN says so.
-     *
-     * @param endpoint the node to remove, or null when its host id is unknown
-     * @throws UnsupportedOperationException when refused
-     */
-    public static void refuseRemoveNodeWhileUpgrading(InetAddressAndPort endpoint)
-    {
-        if (!upgradeInProgress())
-            return;
-        refuseRemovalWithoutTheMode("removenode");
-        String kind = endpoint == null ? null : lostNodeKind(endpoint);
-        if (kind == null)
-        {
-            refuseWhileUpgrading("removenode");
-            return;
-        }
-        Set<InetAddressAndPort> live = liveDsePeers();
-        if (live.isEmpty())
-        {
-            logger.warn("Allowing the removal of {}, which is down, during the DSE 6 upgrade: its data is streamed " +
-                        "from its other replicas, all of this software (a DSE 6 node that comes back meanwhile takes " +
-                        "over ranges without their data until a full repair, which runs once the upgrade is " +
-                        "finished); " + LOST_NODE_CAVEAT, describe(kind, endpoint));
-            return;
-        }
-        Set<InetAddressAndPort> withoutState = new TreeSet<>();
-        for (InetAddressAndPort peer : live)
-            if (Gossiper.instance.getEndpointStateForEndpoint(peer) == null)
-                withoutState.add(peer);
-        DseCompatRefusals.refused("removenode");
-        throw new UnsupportedOperationException("removenode of " + describe(kind, endpoint) + " lost for good is refused while DSE 6 nodes not " +
-                                                "known to be lost are in the cluster (" + live +
-                                                (withoutState.isEmpty() ? "" : "; known without a gossip state: " + withoutState) +
-                                                "): it streams data with the other replicas, which DSE 6 nodes cannot do with this software; " +
-                                                "upgrade those DSE 6 nodes first, or remove the lost node with nodetool assassinate " +
-                                                endpoint.getHostAddressAndPort() + " (no streaming: the data of its ranges is then held by fewer " +
-                                                "replicas until a full repair, which runs once the upgrade is finished)");
-    }
-
-    /**
-     * The guard of {@code nodetool assassinate}: refuses it while the upgrade is in progress, always on a node without
-     * the mode ({@link #refuseRemovalWithoutTheMode}), and in {@code DSE_6} mode unless {@code endpoint} is a node lost
-     * for good ({@link #isLostNode}), a DSE 6 node or a node of this software, which it then removes without streaming,
-     * whatever DSE 6 nodes are alive.
-     *
-     * @throws UnsupportedOperationException when refused
-     */
-    public static void refuseAssassinateWhileUpgrading(InetAddressAndPort endpoint)
-    {
-        if (!upgradeInProgress())
-            return;
-        refuseRemovalWithoutTheMode("assassinate");
-        String kind = lostNodeKind(endpoint);
-        if (kind == null)
-        {
-            refuseWhileUpgrading("assassinate");
-            return;
-        }
-        logger.warn("Allowing the assassination of {}, which is down, during the DSE 6 upgrade: nothing is streamed, " +
-                    "so the data of its ranges is held by fewer replicas until a full repair, which runs once the " +
-                    "upgrade is finished; " + LOST_NODE_CAVEAT, describe(kind, endpoint));
-    }
-
-    /**
-     * The guard of {@code nodetool removenode force}: refuses it while the upgrade is in progress, always on a node
-     * without the mode ({@link #refuseRemovalWithoutTheMode}), and in {@code DSE_6} mode unless every node being
-     * removed ({@code leaving}) is a node lost for good ({@link #isLostNode}), a DSE 6 node or a node of this software;
-     * forcing the removal streams nothing.
-     *
-     * @throws UnsupportedOperationException when refused
-     */
-    public static void refuseForcedRemovalWhileUpgrading(Collection<InetAddressAndPort> leaving)
-    {
-        if (!upgradeInProgress())
-            return;
-        refuseRemovalWithoutTheMode("removenode force");
-        if (leaving.isEmpty() || !leaving.stream().allMatch(DseUpgradeGuards::isLostNode))
-        {
-            refuseWhileUpgrading("removenode force");
-            return;
-        }
-        logger.warn("Allowing the forced removal of the lost nodes {}, each down, during the DSE 6 upgrade: the data " +
-                    "not yet streamed is held by fewer replicas until a full repair, which runs once the upgrade is " +
-                    "finished; " + LOST_NODE_CAVEAT, leaving);
+        if (upgradeInProgress())
+            logger.warn("{} of {} during the DSE upgrade: nothing is streamed, so their ranges keep fewer replicas " +
+                        "until a repair after the upgrade", operation, nodes);
     }
 
     /**
