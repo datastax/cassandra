@@ -129,15 +129,6 @@ public final class JVMStabilityInspector
         inspectThrowable(t, diskHandler, false);
     }
 
-    /**
-     * Inspects a retryable operation's failure without applying the disk failure policy to its {@link FSError}s: an
-     * FSError reaches neither error handler, while its causes and suppressed exceptions are inspected as usual.
-     */
-    public static void inspectThrowableIgnoringFSError(Throwable t)
-    {
-        inspectThrowable(t, diskHandler, false, true);
-    }
-
     public static void inspectCommitLogThrowable(String message, Throwable t)
     {
         inspectThrowable(t, commitLogHandler.apply(message), false);
@@ -153,26 +144,17 @@ public final class JVMStabilityInspector
 
     public static void inspectThrowable(Throwable t, Consumer<Throwable> fn, boolean isUncaughtException) throws OutOfMemoryError
     {
-        inspectThrowable(t, fn, isUncaughtException, false);
-    }
-
-    private static void inspectThrowable(Throwable t, Consumer<Throwable> fn, boolean isUncaughtException,
-                                         boolean ignoreFSError)
-    {
         if (t == null)
             return;
-        if (!ignoreFSError || !(t instanceof FSError))
-        {
-            globalHandler.accept(t, isUncaughtException);
-            fn.accept(t);
-        }
+        globalHandler.accept(t, isUncaughtException);
+        fn.accept(t);
 
         if (t.getSuppressed() != null)
             for (Throwable suppressed : t.getSuppressed())
-                inspectThrowable(suppressed, fn, isUncaughtException, ignoreFSError);
+                inspectThrowable(suppressed, fn, isUncaughtException);
 
         if (t.getCause() != null)
-            inspectThrowable(t.getCause(), fn, isUncaughtException, ignoreFSError);
+            inspectThrowable(t.getCause(), fn, isUncaughtException);
     }
 
     private static void defaultGlobalErrorHandler(Throwable t, boolean isUncaughtException)

@@ -17,6 +17,7 @@
  */
 package org.apache.cassandra.hints;
 
+import java.io.IOError;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.*;
@@ -71,6 +72,11 @@ final class HintsDispatcher implements AutoCloseable
 
     private InputPosition currentPagePosition;
 
+    // hints of a DSE 6 file skipped by this dispatch: tables and columns unknown here, and the last such column
+    private int dse6UnknownTables;
+    private int dse6UnknownColumns;
+    private String dse6LastUnknownColumn = "none";
+
     private HintsDispatcher(HintsReader reader, UUID hostId, InetAddressAndPort address, int messagingVersion, BooleanSupplier abortRequested)
     {
         currentPagePosition = null;
@@ -97,6 +103,13 @@ final class HintsDispatcher implements AutoCloseable
     public void close()
     {
         HintDiagnostics.dispatcherClosed(this);
+        if (dse6UnknownTables + dse6UnknownColumns > 0)
+            NoSpamLogger.log(logger, NoSpamLogger.Level.WARN, "dse6-skipped-hints-" + reader.descriptor().fileName(),
+                             1, TimeUnit.MINUTES,
+                             "Skipped {} hints of unknown tables and {} of unknown columns in DSE 6 hints file {}; " +
+                             "last: {}",
+                             dse6UnknownTables, dse6UnknownColumns, reader.descriptor().fileName(),
+                             dse6LastUnknownColumn);
         reader.close();
     }
 
@@ -211,6 +224,7 @@ final class HintsDispatcher implements AutoCloseable
         List<Hint> hintsToSend = new ArrayList<>();
         int fileVersion = reader.descriptor().messagingVersion();
         boolean sameVersion = fileVersion == messagingVersion;
+        boolean dse6File = reader.descriptor().version == HintsDescriptor.VERSION_DSE_6;
 
         while (encodedHints.hasNext())
         {
@@ -241,6 +255,11 @@ final class HintsDispatcher implements AutoCloseable
                 }
                 catch (UnknownTableException e)
                 {
+                    if (dse6File)
+                    {
+                        dse6UnknownTables++;
+                        continue;
+                    }
                     logger.warn("Failed to read a hint for {}: {} - table with id {} is unknown in file {}",
                                 HintsEndpointProvider.instance.endpointForHost(reader.descriptor().hostId),
                                 reader.descriptor().hostId,
@@ -252,6 +271,17 @@ final class HintsDispatcher implements AutoCloseable
                 catch (IOException e)
                 {
                     throw new FSReadError(e, reader.descriptor().fileName());
+                }
+                catch (RuntimeException | IOError e)
+                {
+                    if (!dse6File)
+                        throw e;
+                    // a DSE 6 file is set aside as corrupt by the executor, never sent to the disk failure policy
+                    if (!isUnknownColumn(e))
+                        throw new FSReadError(e, reader.descriptor().fileName());
+                    dse6UnknownColumns++;
+                    dse6LastUnknownColumn = e.getMessage();
+                    continue;
                 }
 
                 if (!isWritable(hint.mutation().getKeyspaceName()))
@@ -275,6 +305,13 @@ final class HintsDispatcher implements AutoCloseable
                           : sendHint(hintsToSend.get(i)));
         }
         return Action.CONTINUE;
+    }
+
+    /** How {@link org.apache.cassandra.db.Columns.Serializer} reports a column neither known nor dropped. */
+    private static boolean isUnknownColumn(Throwable e)
+    {
+        return e.getClass() == RuntimeException.class && e.getMessage() != null
+               && e.getMessage().startsWith("Unknown column ");
     }
 
     private boolean isWritable(String keyspace)
