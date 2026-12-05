@@ -122,7 +122,8 @@ public final class AuthConfig
 
         DatabaseDescriptor.setCIDRAuthorizer(cidrAuthorizer);
 
-        checkDse6CompatibilityMode(authenticator, networkAuthorizer, cidrAuthorizer);
+        if (DseCompat.enabled())
+            validateAgainstDseSystemAuth(authenticator, networkAuthorizer, cidrAuthorizer);
 
         // Validate at last to have authenticator, authorizer, role-manager and internode-auth setup
         // in case these rely on each other.
@@ -133,17 +134,6 @@ public final class AuthConfig
         networkAuthorizer.validateConfiguration();
         cidrAuthorizer.validateConfiguration();
         DatabaseDescriptor.getInternodeAuthenticator().validateConfiguration();
-    }
-
-    /**
-     * In the DSE 6 compatibility mode, refuses the implementations that read tables of {@code system_auth} that DSE 6
-     * does not have (see {@link #validateAgainstDseSystemAuth}); a no-op without the mode.
-     */
-    @VisibleForTesting
-    static void checkDse6CompatibilityMode(IAuthenticator authenticator, INetworkAuthorizer networkAuthorizer, ICIDRAuthorizer cidrAuthorizer)
-    {
-        if (DseCompat.enabled())
-            validateAgainstDseSystemAuth(authenticator, networkAuthorizer, cidrAuthorizer);
     }
 
     /**

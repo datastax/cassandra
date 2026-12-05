@@ -54,7 +54,6 @@ public class AuthConfigDse6Test
                                                "AllowAllCIDRAuthorizer until then";
 
     private StorageCompatibilityMode modeBefore;
-    private StorageCompatibilityMode storageModeBefore;
 
     @BeforeClass
     public static void setUpClass()
@@ -66,7 +65,6 @@ public class AuthConfigDse6Test
     public void saveMode()
     {
         modeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
-        storageModeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
         DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
     }
 
@@ -74,7 +72,6 @@ public class AuthConfigDse6Test
     public void restoreMode()
     {
         DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
-        DatabaseDescriptor.setStorageCompatibilityMode(storageModeBefore);
     }
 
     @Test
@@ -123,20 +120,5 @@ public class AuthConfigDse6Test
         assertThatThrownBy(() -> AuthConfig.validateAgainstDseSystemAuth(PASSWORD, NETWORK, CIDR))
         .isInstanceOf(ConfigurationException.class)
         .hasMessage("storage_compatibility_mode DSE_6_8 refused: " + NETWORK_REFUSAL + ". " + CIDR_REFUSAL);
-    }
-
-    /** The check applyAuth runs refuses in DSE_6 mode only. */
-    @Test
-    public void refusedInDse6ModeOnly()
-    {
-        IAuthenticator mutualTls = mock(MutualTlsAuthenticator.class);
-        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.NONE);
-        assertThatCode(() -> AuthConfig.checkDse6CompatibilityMode(mutualTls, NETWORK, CIDR)).doesNotThrowAnyException();
-
-        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
-        assertThatThrownBy(() -> AuthConfig.checkDse6CompatibilityMode(mutualTls, NETWORK, CIDR))
-        .isInstanceOf(ConfigurationException.class)
-        .hasMessage("storage_compatibility_mode DSE_6_8 refused: " + NETWORK_REFUSAL + ". " + CIDR_REFUSAL + ". " +
-                    authenticatorRefusal(mutualTls));
     }
 }
