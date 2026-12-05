@@ -20,7 +20,6 @@ package org.apache.cassandra.db.view;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
-import java.util.stream.Collectors;
 import javax.annotation.Nullable;
 
 import com.google.common.collect.Iterables;
@@ -217,13 +216,13 @@ public class View
 
     private static List<RawSelector> selectClause(ViewMetadata definition)
     {
-        return definition.metadata
-                         .columns()
-                         .stream()
-                         .map(c -> c.name.toString())
-                         .map(Selectable.RawIdentifier::forQuoted)
-                         .map(c -> new RawSelector(c, null))
-                         .collect(Collectors.toList());
+        List<RawSelector> selectors = new ArrayList<>(definition.metadata.columns().size());
+        for (ColumnMetadata column : definition.metadata.columns())
+        {
+            if (!column.isHidden())
+                selectors.add(new RawSelector(Selectable.RawIdentifier.forQuoted(column.name.toString()), null));
+        }
+        return selectors;
     }
 
     public synchronized void build()
