@@ -16,7 +16,6 @@
 
 package org.apache.cassandra.net;
 
-import java.util.regex.Pattern;
 import javax.annotation.Nullable;
 
 import org.apache.cassandra.config.CassandraRelevantProperties;
@@ -104,13 +103,8 @@ public final class DseCompat
      */
     public static final String NO_DSE_VERSION = "none";
 
-    /**
-     * The DSE versions a node may gossip: 6.8.0 and 6.8.1. DSE 6.8.2 and later group the range reads of an index query
-     * by endpoint when every node gossips such a version, with a verb DSE cannot write to this software; below 6.8 other
-     * DSE features change, which nothing here has looked at. Nothing else either: DSE fails on a version it cannot parse,
-     * every second (observed with DSE 6.8.65), and only 6.8.1 has been tested against DSE nodes.
-     */
-    private static final Pattern GOSSIPED_DSE_VERSION = Pattern.compile("6\\.8\\.[01]");
+    /** The DSE version a node may gossip: below 6.8.2, which sends index range reads with a verb only DSE knows. */
+    private static final String GOSSIPED_DSE_VERSION = "6.8.1";
 
     private DseCompat()
     {
@@ -130,11 +124,9 @@ public final class DseCompat
         if (NO_DSE_VERSION.equals(configured))
             return null;
         String key = CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_DSE_VERSION.getKey();
-        if (!GOSSIPED_DSE_VERSION.matcher(configured).matches())
-            throw new ConfigurationException(String.format("%s is '%s': it must be '%s' or the DSE version 6.8.0 or 6.8.1, so that " +
-                                                           "DSE nodes do not send this node the range reads of a storage-attached index " +
-                                                           "query with a verb only DSE nodes understand",
-                                                           key, configured, NO_DSE_VERSION));
+        if (!GOSSIPED_DSE_VERSION.equals(configured))
+            throw new ConfigurationException(String.format("%s is '%s': it must be '%s' or '%s'",
+                                                           key, configured, GOSSIPED_DSE_VERSION, NO_DSE_VERSION));
         return configured;
     }
 
