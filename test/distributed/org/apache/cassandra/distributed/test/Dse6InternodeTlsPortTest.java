@@ -50,7 +50,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * <p>
  * Only the inbound side is tested here. No DSE node takes part, and no in-JVM node chooses its port the way DSE does:
  * the two nodes of this software talk at a 4.0 or later version, so the port this node dials a DSE node on
- * ({@code DseTlsPorts.dialsSslStoragePort}) is covered by {@code DseTlsPortsTest}. The node enters the mode on a
+ * ({@code DseTlsPorts.withDsePort}) is covered by {@code DseTlsPortsTest}. The node enters the mode on a
  * restart, as an upgraded DSE node does, after a first start without it on the storage settings DSE reads.
  */
 public class Dse6InternodeTlsPortTest extends AbstractEncryptionOptionsImpl
