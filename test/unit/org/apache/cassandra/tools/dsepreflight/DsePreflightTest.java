@@ -26,7 +26,6 @@ import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -38,7 +37,6 @@ import java.util.stream.Stream;
 import java.util.zip.CRC32;
 import javax.annotation.Nullable;
 
-import com.google.common.base.Throwables;
 import org.junit.Assume;
 import org.junit.BeforeClass;
 import org.junit.Rule;
@@ -46,8 +44,6 @@ import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.config.EncryptionOptions;
-import org.apache.cassandra.config.YamlConfigurationLoader;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.dsecompat.DseFixtures;
 import org.apache.cassandra.dsecompat.DseFixtures.DseVersion;
@@ -66,7 +62,6 @@ import static org.apache.cassandra.config.CassandraRelevantProperties.TRIE_INDEX
 import static org.apache.cassandra.tools.dsepreflight.DseNodeFixture.row;
 import static org.apache.cassandra.tools.dsepreflight.DseNodeFixture.section;
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * The preflight inspection run through its command line ({@link DsePreflight#run}) on a DSE 6.8.65 node laid out from
@@ -1442,8 +1437,7 @@ public class DsePreflightTest
         Run dcRun = assertReady(run(dc));
         assertThat(dcRun.messages("INTERNODE_TLS")).startsWith("DSE's cassandra.yaml sets internode_encryption: dc (server_encryption_options)");
         assertThat(dcRun.findings("INTERNODE_TLS").get(0).remedy)
-        .contains("; leave out keystore_type, truststore_type, which HCD 2.0 does not have and refuses to start on (HCD 2.0 has one " +
-                  "store_type for both stores: set store_type: JKS); carry ssl_storage_port: 7001 (check DSE's JVM options for a " +
+        .contains("algorithm); carry ssl_storage_port: 7001 (check DSE's JVM options for a " +
                   "-Dcassandra.ssl_storage_port, which must be absent or give that same ssl_storage_port")
         .doesNotContain("absolute path");
         assertThat(dcRun.report.upgradePath.settings).containsEntry("ssl_storage_port", "7001 (DSE's cassandra.yaml sets none: the default of both products)");
@@ -1704,180 +1698,6 @@ public class DsePreflightTest
     private static Map<String, Object> serverEncryptionOptions(Map<String, Object> yaml)
     {
         return (Map<String, Object>) yaml.get("server_encryption_options");
-    }
-
-    /** The keys of DSE's server_encryption_options HCD 2.0 refuses: only those it does not have, whatever the values. */
-    @Test
-    public void serverEncryptionKeysHcd20DoesNotHave()
-    {
-        Map<Object, Object> block = new LinkedHashMap<>();
-        block.put("internode_encryption", "all");
-        block.put("keystore", "/etc/dse/keystore");
-        block.put("keystore_password", "secret");
-        block.put("truststore", "/etc/dse/truststore");
-        block.put("truststore_password", "secret");
-        block.put("outbound_keystore", "/etc/dse/outbound");
-        block.put("store_type", "JKS");
-        block.put("require_client_auth", true);
-        block.put("require_endpoint_verification", false);
-        block.put("cipher_suites", List.of("TLS_AES_128_GCM_SHA256"));
-        block.put("protocol", "TLS");
-        // a name from a camel case setter, and one HCD 2.0 loads in server_encryption_options but ignores there
-        block.put("accepted_protocols", List.of("TLSv1.2"));
-        block.put("enabled", true);
-        // the old name of legacy_ssl_storage_port_enabled: HCD 2.0 accepts it
-        block.put("enable_legacy_ssl_storage_port", true);
-        // a dotted name of a nested property HCD 2.0 has
-        block.put("ssl_context_factory.class_name", "org.apache.cassandra.security.DefaultSslContextFactory");
-        block.put("truststore_type", "JKS");
-        block.put("keystore_type", "PKCS12");
-        // the values are not looked at: a known key with a value HCD 2.0 cannot read, or none, is not listed; an unknown one is
-        block.put("optional", "not a boolean");
-        block.put("algorithm", null);
-        block.put("require_dse_magic", null);
-        block.put("dse_only.nested", "x");
-        // a nested name HCD 2.0 does not resolve to the end, and a name of dots only
-        block.put("ssl_context_factory.bogus", "x");
-        block.put(".", "x");
-        // keys YAML 1.1 reads as a boolean or as null: named as written
-        block.put(Boolean.TRUE, "x");
-        block.put(null, "x");
-        assertThat(NodeInspector.keysHcd20DoesNotHave(block))
-        .containsExactly(".", "dse_only.nested", "keystore_type", "null (written ~, null, Null, NULL or nothing in DSE's file)", "require_dse_magic",
-                         "ssl_context_factory.bogus", "true (written on, yes or true, in lower case, capitalised or upper case, in DSE's file)",
-                         "truststore_type");
-        assertThat(NodeInspector.keysHcd20DoesNotHave(Map.of())).isEmpty();
-    }
-
-    /**
-     * The keys DSE's file sets to no value that HCD 2.0 refuses: not @Nullable, with a default, or one that cannot be read
-     * before the options are applied (optional, enabled); not the others.
-     */
-    @Test
-    public void emptyServerEncryptionKeysHcd20Refuses()
-    {
-        Map<Object, Object> block = new LinkedHashMap<>();
-        for (String key : new String[]{ "keystore", "truststore", "store_type", "require_client_auth", "internode_encryption",
-                                        "enable_legacy_ssl_storage_port", "algorithm", "protocol", "accepted_protocols", "cipher_suites",
-                                        "keystore_password", "truststore_password", "optional", "keystore_type" })
-            block.put(key, null);
-        block.put("truststore_type", "JKS");
-        assertThat(NodeInspector.emptyKeysHcd20Refuses(block))
-        .containsExactly("enable_legacy_ssl_storage_port", "internode_encryption", "keystore", "optional", "require_client_auth", "store_type",
-                         "truststore");
-        // for every name HCD 2.0 takes, the tool names it empty exactly when HCD 2.0's loader refuses it with no value, for
-        // one of these reasons: an object-typed setting with a default (the loader's null check: "are not valid"), a default
-        // that cannot be read before the options are applied (optional, enabled), or a primitive boolean under any name,
-        // which cannot hold no value, so that the loader fails while setting it, before its null check reports
-        for (String key : NodeInspector.hcd20ServerEncryptionKeys())
-        {
-            Map<Object, Object> empty = new LinkedHashMap<>();
-            empty.put(key, null);
-            boolean named = !NodeInspector.emptyKeysHcd20Refuses(empty).isEmpty();
-            Map<String, Object> single = new LinkedHashMap<>();
-            single.put(key, null);
-            Throwable refusal = null;
-            try
-            {
-                YamlConfigurationLoader.fromMap(single, true, EncryptionOptions.ServerEncryptionOptions.class);
-            }
-            catch (RuntimeException e)
-            {
-                refusal = e;
-            }
-            assertThat(named).as(key).isEqualTo(refusal != null);
-            if (refusal != null)
-            {
-                String messages = String.valueOf(refusal.getMessage()) + ' ' + String.valueOf(Throwables.getRootCause(refusal).getMessage());
-                assertThat(messages).as(key).doesNotContain("Please remove properties");
-                assertThat(messages.contains("Those properties [" + key + "] are not valid") || messages.contains("applyConfig must be called first")
-                           || messages.contains("to null value"))
-                .as(key + ": " + messages).isTrue();
-            }
-        }
-    }
-
-    /** Every name the tool takes as known is one HCD 2.0's configuration loader accepts in server_encryption_options. */
-    @Test
-    public void theKnownServerEncryptionKeysAreTheOnesHcd20Loads()
-    {
-        Set<String> known = NodeInspector.hcd20ServerEncryptionKeys();
-        assertThat(known).contains("internode_encryption", "keystore", "store_type", "optional", "protocol", "accepted_protocols",
-                                   "legacy_ssl_storage_port_enabled", "enable_legacy_ssl_storage_port");
-        for (String name : known)
-        {
-            Map<String, Object> single = new LinkedHashMap<>();
-            single.put(name, null);
-            try
-            {
-                YamlConfigurationLoader.fromMap(single, true, EncryptionOptions.ServerEncryptionOptions.class);
-            }
-            catch (RuntimeException e)
-            {
-                // a refused value is fine here; a refused name is not
-                assertThat(String.valueOf(e.getMessage())).as(name).doesNotContain("Please remove properties");
-            }
-        }
-        Map<String, Object> unknown = new LinkedHashMap<>();
-        unknown.put("keystore_type", "JKS");
-        assertThatThrownBy(() -> YamlConfigurationLoader.fromMap(unknown, true, EncryptionOptions.ServerEncryptionOptions.class))
-        .hasMessageContaining("Please remove properties [keystore_type]");
-    }
-
-    /** INTERNODE_TLS says what to do with DSE's two store types: the value when there is one, a conversion when they differ. */
-    @Test
-    @SuppressWarnings("unchecked")
-    public void internodeTlsTellsWhatToDoWithDsesStoreTypes() throws IOException
-    {
-        DseNodeFixture differing = node();
-        differing.editYaml("cassandra.yaml", yaml -> {
-            Map<String, Object> encryption = (Map<String, Object>) yaml.get("server_encryption_options");
-            encryption.put("internode_encryption", "all");
-            encryption.put("keystore_type", "PKCS12");
-            encryption.put("truststore_type", "JKS");
-        });
-        assertThat(assertReady(run(differing)).findings("INTERNODE_TLS").get(0).remedy)
-        .contains("; leave out keystore_type, truststore_type, which HCD 2.0 does not have and refuses to start on (HCD 2.0 has one store_type " +
-                  "for both stores, and DSE's keystore_type PKCS12 and truststore_type JKS differ: convert one store to the type of the other " +
-                  "and set store_type to it);");
-
-        // one store type only, or two that differ in case only
-        for (String[] types : new String[][]{ { "PKCS12", null }, { null, "JKS" }, { "jks", "JKS" } })
-        {
-            DseNodeFixture node = node();
-            node.editYaml("cassandra.yaml", yaml -> {
-                Map<String, Object> encryption = (Map<String, Object>) yaml.get("server_encryption_options");
-                encryption.put("internode_encryption", "all");
-                if (types[0] != null)
-                    encryption.put("keystore_type", types[0]);
-                if (types[1] != null)
-                    encryption.put("truststore_type", types[1]);
-            });
-            String remedy = assertReady(run(node)).findings("INTERNODE_TLS").get(0).remedy;
-            if (types[0] == null)
-                assertThat(remedy).contains("(HCD 2.0 has one store_type for both stores: set store_type: JKS if DSE's keystore is of that type too, " +
-                                            "else convert the keystore to it; DSE's truststore_type names only its truststore)");
-            else if (types[1] == null)
-                assertThat(remedy).contains("(HCD 2.0 has one store_type for both stores: set store_type: PKCS12 if DSE's truststore is of that type " +
-                                            "too, else convert the truststore to it; DSE's keystore_type names only its keystore)");
-            else
-                assertThat(remedy).contains("(HCD 2.0 has one store_type for both stores: set store_type: jks)").doesNotContain("differ");
-        }
-
-        // an unknown key that is no store type, and a key DSE's file sets to no value
-        DseNodeFixture other = node();
-        other.editYaml("cassandra.yaml", yaml -> {
-            Map<String, Object> encryption = (Map<String, Object>) yaml.get("server_encryption_options");
-            encryption.put("internode_encryption", "all");
-            encryption.put("require_dse_magic", true);
-            encryption.put("algorithm", null);
-            encryption.put("keystore", null);
-        });
-        assertThat(assertReady(run(other)).findings("INTERNODE_TLS").get(0).remedy)
-        .contains("; leave out require_dse_magic, which HCD 2.0 does not have and refuses to start on; leave out keystore, which DSE's file " +
-                  "sets to no value: HCD 2.0 refuses no value for these settings;")
-        .doesNotContain("store_type for both")
-        .doesNotContain("leave out algorithm");
     }
 
     @Test

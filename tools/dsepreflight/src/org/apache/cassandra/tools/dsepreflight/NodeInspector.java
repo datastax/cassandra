@@ -47,14 +47,9 @@ import javax.annotation.Nullable;
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Splitter;
 import com.google.common.base.Throwables;
-import org.yaml.snakeyaml.introspector.Property;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.DseCompatibilityConfig;
-import org.apache.cassandra.config.EncryptionOptions;
-import org.apache.cassandra.config.Properties;
-import org.apache.cassandra.config.Replacement;
-import org.apache.cassandra.config.Replacements;
 import org.apache.cassandra.db.Directories;
 import org.apache.cassandra.db.commitlog.CommitLogDescriptor;
 import org.apache.cassandra.db.lifecycle.LifecycleTransaction;
@@ -785,8 +780,6 @@ final class NodeInspector
         Object legacy = get(yaml, "server_encryption_options", "enable_legacy_ssl_storage_port");
         Object options = yaml.get("server_encryption_options");
         Map<?, ?> block = options instanceof Map ? (Map<?, ?>) options : Map.of();
-        List<String> unknown = keysHcd20DoesNotHave(block);
-        List<String> empty = emptyKeysHcd20Refuses(block);
         List<String> relative = new ArrayList<>();
         for (String store : List.of("keystore", "truststore"))
         {
@@ -798,10 +791,6 @@ final class NodeInspector
                        "(internode_encryption: " + encryption + ", optional, require_client_auth, require_endpoint_verification, keystore, " +
                        "keystore_password, truststore, truststore_password, store_type, protocol, accepted_protocols, cipher_suites, " +
                        "algorithm)" +
-                       (unknown.isEmpty() ? "" : "; leave out " + String.join(", ", unknown) + ", which HCD 2.0 does not have and refuses " +
-                                                 "to start on" + storeTypeNote(block)) +
-                       (empty.isEmpty() ? "" : "; leave out " + String.join(", ", empty) + ", which DSE's file sets to no value: HCD " +
-                                               "2.0 refuses no value for these settings") +
                        (relative.isEmpty() ? "" : "; give " + String.join(" and ", relative) + (relative.size() == 1 ? " an absolute path" : " absolute paths") +
                                                   " (a relative path is resolved from the directory the process starts in, which need not " +
                                                   "be the same for DSE and HCD 2.0)") +
@@ -943,138 +932,6 @@ final class NodeInspector
         if (minorAndPatch == null || (minorAndPatch[0] != 8 && minorAndPatch[0] != 9))
             return null;
         return minorAndPatch[0] == 9 && minorAndPatch[1] >= 7;
-    }
-
-    /**
-     * What the remedy of {@code INTERNODE_TLS} says of DSE's {@code keystore_type} and {@code truststore_type}, which
-     * HCD 2.0 replaces with one {@code store_type}: the value to set, or what to do when they differ; empty when DSE sets
-     * neither.
-     */
-    private static String storeTypeNote(Map<?, ?> block)
-    {
-        Object keystoreType = block.get("keystore_type");
-        Object truststoreType = block.get("truststore_type");
-        if (keystoreType == null && truststoreType == null)
-            return "";
-        if (keystoreType != null && truststoreType != null && !keystoreType.toString().trim().equalsIgnoreCase(truststoreType.toString().trim()))
-            return " (HCD 2.0 has one store_type for both stores, and DSE's keystore_type " + keystoreType.toString().trim() + " and truststore_type " +
-                   truststoreType.toString().trim() + " differ: convert one store to the type of the other and set store_type to it)";
-        if (keystoreType != null && truststoreType != null)
-            return " (HCD 2.0 has one store_type for both stores: set store_type: " + keystoreType.toString().trim() + ')';
-        // DSE's default type of the store it does not name is not recorded: the operator checks it
-        String set = keystoreType != null ? "keystore" : "truststore";
-        String other = keystoreType != null ? "truststore" : "keystore";
-        Object type = keystoreType != null ? keystoreType : truststoreType;
-        return " (HCD 2.0 has one store_type for both stores: set store_type: " + type.toString().trim() + " if DSE's " + other + " is of that " +
-               "type too, else convert the " + other + " to it; DSE's " + set + "_type names only its " + set + ')';
-    }
-
-    /**
-     * The keys of DSE's {@code server_encryption_options} that HCD 2.0's {@code cassandra.yaml} does not have, such as
-     * DSE's {@code keystore_type} and {@code truststore_type}: HCD 2.0 refuses to start on them.
-     * A key is known when it is one of {@link #hcd20ServerEncryptionKeys}, or a dotted name of nested properties whose
-     * every part HCD 2.0's loader resolves, as it does; the values are not looked at.
-     */
-    @VisibleForTesting
-    static List<String> keysHcd20DoesNotHave(Map<?, ?> serverEncryptionOptions)
-    {
-        Set<String> known = hcd20ServerEncryptionKeys();
-        Set<String> unknown = new TreeSet<>();
-        for (Object key : serverEncryptionOptions.keySet())
-        {
-            boolean isKnown = key instanceof String && (((String) key).contains(".") ? isNestedProperty((String) key) : known.contains(key));
-            if (!isKnown)
-                unknown.add(describeKey(key));
-        }
-        return new ArrayList<>(unknown);
-    }
-
-    /** Whether HCD 2.0's loader resolves every part of a dotted name from {@code ServerEncryptionOptions}, as it does. */
-    private static boolean isNestedProperty(String name)
-    {
-        Class<?> type = EncryptionOptions.ServerEncryptionOptions.class;
-        String[] parts = name.split("\\.");
-        // a name of dots only has no part, and the loader refuses it
-        if (parts.length == 0)
-            return false;
-        for (String part : parts)
-        {
-            Property property = Properties.defaultLoader().getProperties(type).get(part);
-            if (property == null)
-                return false;
-            type = property.getType();
-        }
-        return true;
-    }
-
-    /**
-     * The keys of DSE's {@code server_encryption_options} that are set to no value and that HCD 2.0's loader refuses so:
-     * a property it has (under that name or as an old name), not marked {@code @Nullable}, whose default is not null
-     * ({@code keystore}, {@code truststore}, {@code store_type}, the booleans, {@code internode_encryption}), or whose
-     * default cannot even be read before the options are applied ({@code optional}, {@code enabled}): the same rule as
-     * its loader, which fails the same way on those. An empty key HCD 2.0 accepts (a password, {@code algorithm}) is the
-     * same as no key. Dotted names of nested properties are not examined (DSE writes none).
-     */
-    @VisibleForTesting
-    static List<String> emptyKeysHcd20Refuses(Map<?, ?> serverEncryptionOptions)
-    {
-        Map<String, Property> properties = Properties.defaultLoader().getProperties(EncryptionOptions.ServerEncryptionOptions.class);
-        Map<String, Replacement> oldNames = Replacements.getNameReplacements(EncryptionOptions.ServerEncryptionOptions.class)
-                                                        .getOrDefault(EncryptionOptions.ServerEncryptionOptions.class, Map.of());
-        EncryptionOptions.ServerEncryptionOptions defaults = new EncryptionOptions.ServerEncryptionOptions();
-        Set<String> refused = new TreeSet<>();
-        serverEncryptionOptions.forEach((key, value) -> {
-            if (value != null || !(key instanceof String))
-                return;
-            String name = oldNames.containsKey(key) ? oldNames.get(key).newName : (String) key;
-            Property property = properties.get(name);
-            if (property == null || property.getAnnotation(Nullable.class) != null)
-                return;
-            Object defaultValue;
-            try
-            {
-                defaultValue = property.get(defaults);
-            }
-            catch (RuntimeException e)
-            {
-                // the loader reads the default the same way before it sets no value, and fails the same way
-                refused.add((String) key);
-                return;
-            }
-            if (defaultValue != null)
-                refused.add((String) key);
-        });
-        return new ArrayList<>(refused);
-    }
-
-    /**
-     * The names HCD 2.0's configuration loader takes in {@code server_encryption_options}: the properties of
-     * {@code ServerEncryptionOptions} its loader has (public fields and setters), and the old names it still reads
-     * ({@code @Replaces}, such as {@code enable_legacy_ssl_storage_port}). The same sources as
-     * {@code YamlConfigurationLoader}'s check, which refuses any other name.
-     */
-    @VisibleForTesting
-    static Set<String> hcd20ServerEncryptionKeys()
-    {
-        Set<String> known = new TreeSet<>(Properties.defaultLoader().getProperties(EncryptionOptions.ServerEncryptionOptions.class).keySet());
-        known.addAll(Replacements.getNameReplacements(EncryptionOptions.ServerEncryptionOptions.class)
-                                 .getOrDefault(EncryptionOptions.ServerEncryptionOptions.class, Map.of()).keySet());
-        return known;
-    }
-
-    /**
-     * A key of DSE's YAML as the report names it: the YAML reader the tool uses (SnakeYAML's YAML 1.1 rules) reads some
-     * unquoted keys as a boolean or as null, which HCD 2.0's loader takes as the text written (so it refuses {@code on},
-     * not {@code true}): those are named with the ways they can be written. Any other key is named as the reader read it.
-     */
-    private static String describeKey(@Nullable Object key)
-    {
-        if (key == null)
-            return "null (written ~, null, Null, NULL or nothing in DSE's file)";
-        if (key instanceof Boolean)
-            return key + ((Boolean) key ? " (written on, yes or true, in lower case, capitalised or upper case, in DSE's file)"
-                                        : " (written off, no or false, in lower case, capitalised or upper case, in DSE's file)");
-        return String.valueOf(key);
     }
 
     /** Whether a YAML value is set to something: neither absent, nor written with no value, nor an empty list, map or string. */
