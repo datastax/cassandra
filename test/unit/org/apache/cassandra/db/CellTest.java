@@ -38,6 +38,7 @@ import org.apache.cassandra.db.marshal.MapType;
 import org.apache.cassandra.db.marshal.ShortType;
 import org.apache.cassandra.db.marshal.UTF8Type;
 import org.apache.cassandra.db.marshal.UserType;
+import org.apache.cassandra.db.rows.ArrayCell;
 import org.apache.cassandra.db.rows.BufferCell;
 import org.apache.cassandra.db.rows.Cell;
 import org.apache.cassandra.db.rows.CellPath;
@@ -229,6 +230,51 @@ public class CellTest
 
         // Invalid cell path (int values should be 0 or 2 bytes)
         assertInvalid(BufferCell.live(c, 0, bb(1), CellPath.create(ByteBufferUtil.bytes((long)4))));
+    }
+
+    /** A cell of a non-frozen UDT holds one field, rendered with the field's type. */
+    @Test
+    public void testToStringNonFrozenUDT()
+    {
+        UserType udt = new UserType("ks",
+                                    bb("myType"),
+                                    asList(field("f1"), field("f2")),
+                                    asList(Int32Type.instance, UTF8Type.instance),
+                                    true);
+        ColumnMetadata c = fakeColumn("c", udt);
+
+        assertEquals("[c.f1=1 ts=0]", BufferCell.live(c, 0, bb(1), CellPath.create(bbs(0))).toString());
+        assertEquals("[c.f2=Avenue25 ts=0]", BufferCell.live(c, 0, bb("Avenue25"), CellPath.create(bbs(1))).toString());
+        assertEquals("[c.f2=<tombstone> ts=0 ldt=4]",
+                     BufferCell.tombstone(c, 0, 4, CellPath.create(bbs(1))).toString());
+        assertEquals("[c.f1=1 ts=0 ttl=4 ldt=8]",
+                     BufferCell.expiring(c, 0, 4, 4, bb(1), CellPath.create(bbs(0))).toString());
+        // an array cell: rendered with the UDT type, the length read from "Aven" made its slice allocate about 1.1 GB
+        assertEquals("[c.f2=Avenue25 ts=0]",
+                     new ArrayCell(c, 0, Cell.NO_TTL, Cell.NO_DELETION_TIME, ByteBufferUtil.getArray(bb("Avenue25")),
+                                   CellPath.create(bbs(1))).toString());
+        // a field this type does not have, a negative position, a path that is not a short
+        assertEquals("[c.?=0x00000001 ts=0]", BufferCell.live(c, 0, bb(1), CellPath.create(bbs(2))).toString());
+        assertEquals("[c.?=0x00000001 ts=0]", BufferCell.live(c, 0, bb(1), CellPath.create(bbs(-1))).toString());
+        assertEquals("[c.?=0x00000001 ts=0]", BufferCell.live(c, 0, bb(1), CellPath.create(bb(1))).toString());
+    }
+
+    /** A frozen UDT value whose field length exceeds the value is rendered in hex, as an array cell too. */
+    @Test
+    public void testToStringMalformedFrozenUDT()
+    {
+        UserType udt = new UserType("ks",
+                                    bb("myType"),
+                                    asList(field("f1"), field("f2")),
+                                    asList(Int32Type.instance, UTF8Type.instance),
+                                    false);
+        ColumnMetadata c = fakeColumn("c", udt);
+        ByteBuffer malformed = bb("Avenue25");
+
+        assertEquals("[c=0x4176656e75653235 ts=0]", BufferCell.live(c, 0, malformed).toString());
+        assertEquals("[c=0x4176656e75653235 ts=0]",
+                     new ArrayCell(c, 0, Cell.NO_TTL, Cell.NO_DELETION_TIME, ByteBufferUtil.getArray(malformed), null)
+                     .toString());
     }
 
     @Test
