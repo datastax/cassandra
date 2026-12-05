@@ -26,6 +26,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
@@ -60,7 +61,13 @@ public final class DsePreflight
 
     static final String USAGE = "dsepreflight [options]   inspect this DSE node\n" +
                                 "       dsepreflight --aggregate <directory> [--json <file>]   " +
-                                "check the reports of a cluster";
+                                "check the reports of a cluster\n" +
+                                "       dsepreflight --paxos-rollback [options]   " +
+                                "list the open Paxos rounds of a node to roll back to DSE";
+    /** The options of the Paxos rollback mode only. */
+    static final List<String> PAXOS_ROLLBACK_ONLY = List.of("snapshot", "dc", "serial-consistency", "cql");
+    /** The options the Paxos rollback mode does not take. */
+    static final List<String> PAXOS_ROLLBACK_EXCLUDED = List.of("aggregate", "commitlog-dir", "hints-dir");
     /** The options the aggregate mode takes; it refuses every other, so that none is silently ignored. */
     static final Set<String> AGGREGATE_OPTIONS = Set.of("aggregate", "json");
 
@@ -145,12 +152,15 @@ public final class DsePreflight
         {
             if (cmd.hasOption("aggregate"))
                 return aggregate(cmd, out, err);
+            if (cmd.hasOption("paxos-rollback"))
+                return paxosRollback(cmd, out, err);
             return inspect(cmd, out);
         }
         catch (Throwable e)
         {
             // an error too, so that the exit code is never that of blocking findings
-            err.println((cmd.hasOption("aggregate") ? "the aggregate failed: " : "the inspection failed: ") + e);
+            err.println((cmd.hasOption("paxos-rollback") ? "the listing of the open Paxos rounds failed: "
+                         : cmd.hasOption("aggregate") ? "the aggregate failed: " : "the inspection failed: ") + e);
             return EXIT_ERROR;
         }
     }
@@ -191,11 +201,91 @@ public final class DsePreflight
     /** Why the options given do not go together; null when they do. */
     private static String misuse(Options options, CommandLine cmd)
     {
+        if (cmd.hasOption("paxos-rollback"))
+        {
+            for (String option : PAXOS_ROLLBACK_EXCLUDED)
+                if (cmd.hasOption(option))
+                    return "--" + option + " does not apply to --paxos-rollback";
+            return null;
+        }
         if (cmd.hasOption("aggregate"))
             for (Option option : options.getOptions())
                 if (!AGGREGATE_OPTIONS.contains(option.getLongOpt()) && cmd.hasOption(option.getLongOpt()))
                     return "--" + option.getLongOpt() + " does not apply to --aggregate";
+        for (String option : PAXOS_ROLLBACK_ONLY)
+            if (cmd.hasOption(option))
+                return "--" + option + " applies only to --paxos-rollback";
         return null;
+    }
+
+    /** The Paxos rollback mode: the open Paxos rounds of a node to roll back to DSE, and their serial reads. */
+    private static int paxosRollback(CommandLine cmd, PrintStream out, PrintStream err) throws IOException
+    {
+        NodeLayout layout = layout(cmd);
+        PaxosRollback.Options options = new PaxosRollback.Options();
+        options.dataDirectories.addAll(layout.dataDirectories);
+        options.metadataDirectory = layout.metadataDirectory;
+        options.defaultsAssumed.addAll(layout.defaultsAssumed);
+        options.cassandraYamlUnreadable = layout.unreadable.get(NodeLayout.CASSANDRA_YAML);
+        options.rackdcUnreadable = layout.unreadable.get(NodeLayout.RACKDC);
+        String rackdcDataCenter = layout.rackdcProperties.getProperty("dc");
+        options.rackdcDataCenter = rackdcDataCenter == null || rackdcDataCenter.trim().isEmpty()
+                                   ? null : rackdcDataCenter.trim();
+        options.snapshot = cmd.getOptionValue("snapshot");
+        options.dataCenter = cmd.getOptionValue("dc");
+        if (cmd.hasOption("serial-consistency"))
+        {
+            for (String value : cmd.getOptionValues("serial-consistency"))
+            {
+                int equals = value.indexOf('=');
+                String keyspace = equals < 0 ? "" : value.substring(0, equals).trim();
+                String level = equals < 0 ? "" : value.substring(equals + 1).trim().toUpperCase(Locale.ROOT);
+                boolean serial = PaxosRollback.SERIAL.equals(level) || PaxosRollback.LOCAL_SERIAL.equals(level);
+                if (keyspace.isEmpty() || !serial)
+                {
+                    err.println("--serial-consistency needs <keyspace>=SERIAL or <keyspace>=LOCAL_SERIAL: " + value);
+                    return EXIT_ERROR;
+                }
+                if (options.serialConsistencies.put(keyspace, level) != null)
+                {
+                    err.println("--serial-consistency names keyspace " + keyspace + " more than once");
+                    return EXIT_ERROR;
+                }
+            }
+        }
+        options.hostname = hostname();
+        options.softwareVersion = FBUtilities.getReleaseVersionString();
+        options.generatedAt = FBUtilities.now().toString();
+
+        PaxosRollbackReport report;
+        try
+        {
+            report = new PaxosRollback(options).run();
+        }
+        catch (PaxosRollback.UsageException e)
+        {
+            err.println(e.getMessage());
+            return EXIT_ERROR;
+        }
+        String serial = PaxosRollback.cql(report, PaxosRollback.SERIAL);
+        String localSerial = PaxosRollback.cql(report, PaxosRollback.LOCAL_SERIAL);
+        if (cmd.hasOption("cql"))
+        {
+            // both files of an earlier run go first, so that neither is taken for this run's
+            Path file = Path.of(cmd.getOptionValue("cql")).toAbsolutePath();
+            Path localFile = PaxosRollback.localSerialFile(file);
+            report.cqlFile = file.toString();
+            report.cqlLocalSerialFile = localFile.toString();
+            Files.deleteIfExists(file);
+            Files.deleteIfExists(localFile);
+            writeAtomically(file, serial.getBytes(StandardCharsets.UTF_8));
+            writeAtomically(localFile, localSerial.getBytes(StandardCharsets.UTF_8));
+        }
+        if (cmd.hasOption("json"))
+            writeAtomically(Path.of(cmd.getOptionValue("json")),
+                            JsonUtils.JSON_OBJECT_PRETTY_WRITER.writeValueAsBytes(report));
+        PaxosRollback.print(report, serial, localSerial, out);
+        return PaxosRollbackReport.NEEDS_ATTENTION.equals(report.result) ? EXIT_BLOCKED : EXIT_READY;
     }
 
     private static int aggregate(CommandLine cmd, PrintStream out, PrintStream err) throws IOException
@@ -363,6 +453,23 @@ public final class DsePreflight
         options.addOption(Option.builder().longOpt("aggregate").hasArg().argName("directory")
                                 .desc("check the JSON reports (*.json) of the nodes of a cluster in this directory, " +
                                       "instead of inspecting this node").build());
+        options.addOption(Option.builder().longOpt("paxos-rollback")
+                                .desc("instead of inspecting a DSE node: on a node to roll back to DSE, after the " +
+                                      "drain of HCD 2.0 and before the restore of system, list the partitions with " +
+                                      "an open Paxos round and write the serial reads that complete them").build());
+        options.addOption(Option.builder().longOpt("snapshot").hasArg().argName("tag")
+                                .desc("with --paxos-rollback: the snapshot the rollback restores; default the only " +
+                                      "pre-hcd-* snapshot of the node").build());
+        options.addOption(Option.builder().longOpt("dc").hasArg().argName("name")
+                                .desc("with --paxos-rollback: this node's data center; default from nodes/local, " +
+                                      "else cassandra-rackdc.properties").build());
+        options.addOption(Option.builder().longOpt("serial-consistency").hasArg().argName("keyspace=level")
+                                .desc("with --paxos-rollback: the serial consistency (SERIAL or LOCAL_SERIAL) the " +
+                                      "tables of a keyspace are written at, needed where the two are different " +
+                                      "quorums; keyspace * for every keyspace not named (repeat for each)").build());
+        options.addOption(Option.builder().longOpt("cql").hasArg().argName("file")
+                                .desc("with --paxos-rollback: write the SERIAL reads to this file and the " +
+                                      "LOCAL_SERIAL reads to <file>-local-serial.cql, for cqlsh -f").build());
         options.addOption(Option.builder("h").longOpt("help").desc("print this help").build());
         return options;
     }
@@ -373,10 +480,13 @@ public final class DsePreflight
         new HelpFormatter().printHelp(writer, 120, USAGE,
                                       "\nInspects a DSE 6.8/6.9 node, read-only, before its upgrade to HCD 2.0. " +
                                       "With --aggregate, checks the JSON reports of the nodes of a cluster " +
-                                      "together.\n\n",
+                                      "together. With --paxos-rollback, lists the open Paxos rounds of a node to " +
+                                      "roll back to DSE and writes their serial reads.\n\n",
                                       options, 2, 2,
                                       "\nExit codes: 0 ready (warnings allowed), " +
                                       "1 blocking findings or cluster not ready, " +
+                                      "2 usage or inspection error. With --paxos-rollback: 0 every open round is " +
+                                      "covered by the reads listed or needs none, 1 the report needs attention, " +
                                       "2 usage or inspection error.");
         writer.flush();
     }

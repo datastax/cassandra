@@ -107,6 +107,8 @@ public class DsePreflightTest
      * letter) or a local run (L and two digits).
      */
     private static final Pattern PLAN_DECISION_ID = Pattern.compile("(?i:\\bdecisions? [0-9]+[a-z]*\\b)|\\b(A[0-9]{2,3}(\\.[0-9]+)?|Q[0-9]{2,3}|R[0-9]+|R-[a-z]|L[0-9]{2})\\b");
+    /** A reference to a document of the project, which no text of the tool may hold. */
+    private static final Pattern DOCUMENT_REFERENCE = Pattern.compile("(?i)\\brunbook|\\bappendix|SECURITY\\.md|\\bsections? [0-9]");
     /** An absolute path, as the texts quote the node's directories and files: a slash at the start of a word. */
     private static final Pattern MACHINE_PATH = Pattern.compile("(?<=^|[\\s(\"'=:])(/[^/\\s\"',;:()\\[\\]]+)+/?");
     /** This machine's host name as the tool records it, as a whole name; null when the tool records none or "unknown". */
@@ -238,7 +240,7 @@ public class DsePreflightTest
             String own = MACHINE_PATH.matcher(text).replaceAll("<path>");
             if (HOST_NAME != null)
                 own = HOST_NAME.matcher(own).replaceAll("<host>");
-            assertThat(own).doesNotContainPattern(PLAN_DECISION_ID);
+            assertThat(own).doesNotContainPattern(PLAN_DECISION_ID).doesNotContainPattern(DOCUMENT_REFERENCE);
         }
     }
 
@@ -266,7 +268,8 @@ public class DsePreflightTest
                     while (matcher.find())
                     {
                         literals++;
-                        if (PLAN_DECISION_ID.matcher(matcher.group()).find())
+                        if (PLAN_DECISION_ID.matcher(matcher.group()).find() ||
+                            DOCUMENT_REFERENCE.matcher(matcher.group()).find())
                             found.add(source.getFileName() + ":" + (i + 1) + ": " + matcher.group());
                     }
                 }
@@ -274,6 +277,8 @@ public class DsePreflightTest
         }
         assertThat(literals).isGreaterThan(500);
         assertThat(found).isEmpty();
+        assertThat(DOCUMENT_REFERENCE.matcher("see section 4 of the runbook").find()).isTrue();
+        assertThat(DOCUMENT_REFERENCE.matcher("the table's sections").find()).isFalse();
     }
 
     // ---- the nodes as DSE left them ----
@@ -2062,7 +2067,9 @@ public class DsePreflightTest
             refused.add(name);
             Run misuse = run(json, "--aggregate", temporaryFolder.getRoot().toString(), option.hasArg() ? "--" + name + "=x" : "--" + name);
             assertThat(misuse.exitCode).as(name).isEqualTo(DsePreflight.EXIT_ERROR);
-            assertThat(misuse.err).as(name).startsWith("--" + name + " does not apply to --aggregate");
+            // the Paxos rollback mode refuses --aggregate first
+            assertThat(misuse.err).as(name).startsWith(name.equals("paxos-rollback") ? "--aggregate does not apply to --paxos-rollback"
+                                                                                     : "--" + name + " does not apply to --aggregate");
         }
         assertThat(refused).contains("dse-home", "data-dir");
         Run help = run(json, "--help");
@@ -2070,6 +2077,7 @@ public class DsePreflightTest
         assertThat(help.out).contains("--aggregate").contains("With --aggregate, checks the JSON reports of the");
         assertThat(help.out.replaceAll("\\s+", " "))
             .contains("Exit codes: 0 ready (warnings allowed), 1 blocking findings or cluster not ready, 2 usage or inspection error.");
+        assertThat(help.out.lines()).anyMatch(l -> l.matches("^ +--paxos-rollback .*"));
         assertThat(json).doesNotExist();
     }
 
