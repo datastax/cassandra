@@ -37,6 +37,7 @@ import org.apache.cassandra.dht.Token;
 import org.apache.cassandra.io.util.DataInputBuffer;
 import org.apache.cassandra.io.util.DataOutputBuffer;
 import org.apache.cassandra.net.MessagingService;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
@@ -193,10 +194,20 @@ public class EndpointStateTest
         EndpointState deserializedCurrent = EndpointState.serializer.deserialize(input, MessagingService.VERSION_40);
         assertEquals(versionString, deserializedCurrent.getApplicationState(ApplicationState.RELEASE_VERSION).value);
 
-        buffer = new DataOutputBuffer();
-        EndpointState.serializer.serialize(state, buffer, MessagingService.VERSION_3014);
-        input = new DataInputBuffer(buffer.buffer(), false);
-        EndpointState deserializedOld = EndpointState.serializer.deserialize(input, MessagingService.VERSION_3014);
-        assertEquals(c3safeVersionString, deserializedOld.getApplicationState(ApplicationState.RELEASE_VERSION).value);
+        // pre-4.0 versions are spoken only in the DSE 6 mode
+        StorageCompatibilityMode mode = DatabaseDescriptor.getStorageCompatibilityMode();
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
+        try
+        {
+            buffer = new DataOutputBuffer();
+            EndpointState.serializer.serialize(state, buffer, MessagingService.VERSION_3014);
+            input = new DataInputBuffer(buffer.buffer(), false);
+            EndpointState deserializedOld = EndpointState.serializer.deserialize(input, MessagingService.VERSION_3014);
+            assertEquals(c3safeVersionString, deserializedOld.getApplicationState(ApplicationState.RELEASE_VERSION).value);
+        }
+        finally
+        {
+            DatabaseDescriptor.setStorageCompatibilityMode(mode);
+        }
     }
 }

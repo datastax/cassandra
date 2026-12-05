@@ -51,8 +51,8 @@ public final class DseDialectVersions
 
     /**
      * In the DSE 6 mode, assumes the dialect for every saved peer whose stored release is a DSE 6 one, unless
-     * {@code versions} knows it already, and presumes it to be a DSE node; called when the node is about to listen,
-     * before any connection to a peer. A failure to read the saved peers is logged: the peers not seeded get the 4.0-style probe.
+     * {@code versions} knows it already; called when the node is about to listen, before any connection to a peer.
+     * A failure to read the saved peers is logged: the peers not seeded get the 4.0-style probe.
      */
     public static void seedFromSavedPeers(EndpointMessagingVersions versions)
     {
@@ -66,10 +66,7 @@ public final class DseDialectVersions
                 InetAddressAndPort address = peer.getPeerAddressAndPort();
                 if (address != null && DseCompat.isDse6ReleaseVersion(peer.getReleaseVersion())
                     && versions.assume(address, DseCompat.DSE_DIALECT))
-                {
-                    DsePeers.presume(address, "stored release " + peer.getReleaseVersion());
                     seeded.add(address);
-                }
             }
         }
         catch (RuntimeException e)

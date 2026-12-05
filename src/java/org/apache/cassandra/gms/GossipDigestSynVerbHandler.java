@@ -102,7 +102,7 @@ public class GossipDigestSynVerbHandler extends GossipVerbHandler<GossipDigestSy
         }
 
         Message<GossipDigestAck> gDigestAckMessage = gDigestList.isEmpty() ?
-                                                     createShadowReply(from) :
+                                                     createShadowReply() :
                                                      createNormalReply(gDigestList, from);
 
         if (logger.isTraceEnabled())
@@ -119,13 +119,13 @@ public class GossipDigestSynVerbHandler extends GossipVerbHandler<GossipDigestSy
         Gossiper.instance.examineGossiper(gDigestList, deltaGossipDigestList, deltaEpStateMap, to);
         logger.trace("sending {} digests and {} deltas", deltaGossipDigestList.size(), deltaEpStateMap.size());
 
-        return Message.out(GOSSIP_DIGEST_ACK, new GossipDigestAck(deltaGossipDigestList, deltaEpStateMap, to));
+        return Message.out(GOSSIP_DIGEST_ACK, new GossipDigestAck(deltaGossipDigestList, deltaEpStateMap));
     }
 
-    private static Message<GossipDigestAck> createShadowReply(InetAddressAndPort to)
+    private static Message<GossipDigestAck> createShadowReply()
     {
         Map<InetAddressAndPort, EndpointState> stateMap = Gossiper.instance.examineShadowState();
         logger.trace("sending 0 digests and {} deltas", stateMap.size());
-        return Message.out(GOSSIP_DIGEST_ACK, GossipDigestAck.shadowRoundAnswer(stateMap, to));
+        return Message.out(GOSSIP_DIGEST_ACK, new GossipDigestAck(Collections.emptyList(), stateMap));
     }
 }

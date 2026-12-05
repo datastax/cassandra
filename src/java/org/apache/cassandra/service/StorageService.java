@@ -2994,13 +2994,11 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
         }
         if (DseCompat.enabled())
         {
-            // whether the peer is a DSE 6 node, which decides the ordinals of the gossip states exchanged with it
-            DsePeers.fromGossipedNetVersion(endpoint, version);
+            DsePeers.warnIfNotDse6(endpoint, version);
             // A DSE 6 peer gossips its own messaging version (256 or more); we speak the pre-4.0 dialect with it.
             int dialect = DseCompat.dialectFor(version);
             if (dialect != version)
             {
-                // DsePeers logged the peer as a DSE node at INFO the first time
                 logger.debug("Peer {} gossips the DSE messaging version {}; recording the DSE 6 dialect {} for it", endpoint, version, dialect);
                 version = dialect;
             }
