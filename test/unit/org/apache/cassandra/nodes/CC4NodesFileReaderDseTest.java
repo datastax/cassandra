@@ -266,7 +266,7 @@ public class CC4NodesFileReaderDseTest extends CQLTester
     }
 
     @Test
-    public void readsTheReleaseAndTheWorkloadsOfBothVersions() throws Exception
+    public void readsTheWorkloadsOfBothVersions() throws Exception
     {
         Map<DseVersion, List<InetAddress>> peerAddresses = Map.of(DseVersion.DSE_6_8_65, List.of(InetAddress.getByName("192.168.57.12"),
                                                                                                    InetAddress.getByName("192.168.57.13")),
@@ -274,8 +274,6 @@ public class CC4NodesFileReaderDseTest extends CQLTester
         for (DseVersion version : DseVersion.values())
         {
             DseFixtures.installNodesDirectory(tempDir, version, false);
-            assertThat(Dse6UpgradeNodesPersistence.localReleaseVersionInNodesDirectory())
-            .as(version.name()).isEqualTo(new CassandraVersion(version.releaseVersion));
             DseNodeWorkloads local = Dse6UpgradeNodesPersistence.localWorkloadsInNodesDirectory();
             assertThat(local.peer).as(version.name()).isNull();
             assertThat(local.workloads).as(version.name()).containsExactly(DseNodeWorkloads.CASSANDRA);
@@ -305,7 +303,6 @@ public class CC4NodesFileReaderDseTest extends CQLTester
     public void readsNothingWithoutANodesDirectory()
     {
         assertThat(Files.exists(tempDir.resolve("nodes"))).isFalse();
-        assertThat(Dse6UpgradeNodesPersistence.localReleaseVersionInNodesDirectory()).isNull();
         assertThat(Dse6UpgradeNodesPersistence.localWorkloadsInNodesDirectory()).isNull();
         assertThat(Dse6UpgradeNodesPersistence.peerWorkloadsInNodesDirectory()).isEmpty();
         assertThat(CC4NodesFileReader.readLocalHostId()).isNull();
@@ -318,8 +315,6 @@ public class CC4NodesFileReaderDseTest extends CQLTester
         byte[] damaged = { (byte) 0xc1 }; // a msgpack byte that is never used
         Files.write(nodes.resolve("local"), damaged);
         Files.write(nodes.resolve("peers"), damaged);
-        assertThatThrownBy(Dse6UpgradeNodesPersistence::localReleaseVersionInNodesDirectory)
-        .hasMessage("Failed to read the release version from the node metadata file " + nodes.resolve("local"));
         assertThatThrownBy(CC4NodesFileReader::readLocalHostId)
         .hasMessage("Failed to read the host id from the node metadata file " + nodes.resolve("local"));
         assertThatThrownBy(Dse6UpgradeNodesPersistence::localWorkloadsInNodesDirectory)

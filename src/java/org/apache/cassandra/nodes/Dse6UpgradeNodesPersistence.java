@@ -46,7 +46,6 @@ import org.apache.cassandra.db.SystemKeyspace;
 import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.net.DseCompat;
-import org.apache.cassandra.utils.CassandraVersion;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.SyncUtil;
 import org.apache.cassandra.utils.concurrent.Future;
@@ -301,19 +300,6 @@ public class Dse6UpgradeNodesPersistence extends NodesPersistence
             logger.info("Waiting for the DSE node metadata import to be flushed and its marker written");
         FBUtilities.waitOnFuture(pending);
         pendingCompletion.compareAndSet(pending, null);
-    }
-
-    /**
-     * The release version in {@code nodes/local} of the metadata directory: in the DSE 6 mode the file DSE wrote, which
-     * stays in place after the import, so it still names the DSE release this node ran once the system tables hold
-     * the release of this software. Read without recovering an interrupted DSE write.
-     *
-     * @return the release version, or null if there is no {@code nodes/local} or it has no release version
-     * @throws RuntimeException if the file exists but cannot be read or parsed
-     */
-    public static CassandraVersion localReleaseVersionInNodesDirectory()
-    {
-        return CC4NodesFileReader.readLocalReleaseVersion();
     }
 
     /**
