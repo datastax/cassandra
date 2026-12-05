@@ -56,7 +56,7 @@ import org.apache.cassandra.utils.SyncUtil;
  * The startup checks run before gossip and before any connection, so the messaging versions the node knows at that time
  * are only those it persisted itself: this file is what lets a start outside the DSE 6 compatibility mode be refused
  * while a DSE 6 peer was still in the cluster the last time this node ran (the second source of
- * {@code StartupChecks.checkDsePeersWithoutFlag}, next to the upgrade marker). No release-version heuristics are
+ * {@code DseStartupChecks.checkDsePeersWithoutFlag}, next to the upgrade marker). No release-version heuristics are
  * involved. A peer enters the record when the node's own messaging version map ({@code MessagingService.versions}) puts
  * it at a pre-4.0 version: an inbound handshake, or an answer in the dialect to this node's 4.0-style first handshake
  * message, which the node's map records too ({@code DseDialectVersions.answeredInTheDialect}); a raw DSE messaging
@@ -67,7 +67,7 @@ import org.apache.cassandra.utils.SyncUtil;
  * DSE 6 release before any connection ({@code DseDialectVersions.seed}, {@code EndpointMessagingVersions.assume}) is
  * not a sighting and is not recorded. A peer leaves the record only when it is seen at 4.0 or later (it was upgraded)
  * or its version is forgotten (it left the ring). At a start in the DSE 6 mode the persisted record is loaded first
- * ({@code StartupChecks.loadDsePeersRecord}), so a DSE peer that stays down during a whole run of this node is not
+ * ({@code DseStartupChecks.loadDsePeersRecord}), so a DSE peer that stays down during a whole run of this node is not
  * forgotten, and a peer upgraded while this node was down leaves the record when it is seen.
  * <p>
  * The file is rewritten off the calling thread (the version is recorded on event loops and the gossip stage),

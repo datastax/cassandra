@@ -118,13 +118,13 @@ public class Dse6StartupRefusalTest
         // refusal, its first segment would have been one of them
         DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.NONE);
         String segmentOfThisMode = new CommitLogDescriptor(1, null, null).fileName();
-        assertThat(StartupChecks.isCommitLogSegmentWrittenWithoutDse6Mode(segmentOfThisMode)).isTrue();
+        assertThat(DseStartupChecks.isCommitLogSegmentWrittenWithoutDse6Mode(segmentOfThisMode)).isTrue();
 
         assertThat(DseUpgradeMarker.writeIfAbsent()).isTrue();
         Map<String, String> before = content();
 
         // the check itself refuses, so that setup below stops at it rather than going through a whole start
-        assertThatThrownBy(() -> StartupChecks.verifyBeforeCommitLogStart(OPTIONS))
+        assertThatThrownBy(() -> DseStartupChecks.beforeCommitLogStart(OPTIONS))
         .isInstanceOf(StartupException.class)
         .satisfies(e -> assertThat(((StartupException) e).returnCode).isEqualTo(StartupException.ERR_WRONG_CONFIG));
 
@@ -140,6 +140,6 @@ public class Dse6StartupRefusalTest
         // the same in the operator's terms: the remedy the refusal names, storage_compatibility_mode DSE_6_8, finds
         // nothing to refuse
         DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
-        StartupChecks.checkDse6Artefacts.execute(OPTIONS);
+        DseStartupChecks.checkDse6Artefacts.execute(OPTIONS);
     }
 }
