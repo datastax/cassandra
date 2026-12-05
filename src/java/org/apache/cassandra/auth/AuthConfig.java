@@ -30,8 +30,9 @@ import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.ParameterizedClass;
 import org.apache.cassandra.exceptions.ConfigurationException;
 import org.apache.cassandra.net.DseCompat;
-import org.apache.cassandra.schema.DseSystemKeyspaces;
-import org.apache.cassandra.schema.SchemaConstants;
+import org.apache.cassandra.net.DseCompatRefusals;
+
+import static org.apache.cassandra.net.DseCompatRefusals.Reason.UPGRADE_IN_PROGRESS;
 
 /**
  * Only purpose is to Initialize authentication/authorization via {@link #applyAuth()}.
@@ -137,52 +138,24 @@ public final class AuthConfig
     }
 
     /**
-     * Refuses the implementations that read tables of {@code system_auth} that DSE 6 does not have: in the DSE 6
-     * compatibility mode {@code system_auth} keeps DSE's definition until the mode is dropped ({@code DseSystemKeyspaces}),
-     * and silently not enforcing a network or CIDR restriction would open access. The CIDR and identity tables are
-     * not even created then while {@code storage_compatibility_mode} stays before 5.0, as the mode requires. Every
-     * offending setting is named in the one exception.
-     *
-     * @throws ConfigurationException naming each setting, the tables it reads and the implementation to use meanwhile
+     * Refuses the settings whose implementation reads tables of {@code system_auth} DSE 6 does not have, created at
+     * the first start with storage_compatibility_mode UPGRADING: not enforcing a restriction would open access.
      */
     @VisibleForTesting
-    static void validateAgainstDseSystemAuth(IAuthenticator authenticator, INetworkAuthorizer networkAuthorizer, ICIDRAuthorizer cidrAuthorizer)
+    static void validateAgainstDseSystemAuth(IAuthenticator authenticator, INetworkAuthorizer networkAuthorizer,
+                                             ICIDRAuthorizer cidrAuthorizer)
     {
-        List<String> refusals = new ArrayList<>();
+        List<String> refused = new ArrayList<>();
         if (networkAuthorizer instanceof CassandraNetworkAuthorizer)
-            refusals.add(dse6Refusal("network_authorizer " + networkAuthorizer.getClass().getName(),
-                                     authTable(AuthKeyspace.NETWORK_PERMISSIONS) + ", which DSE 6 does not have: " + DseSystemKeyspaces.DEFERRED,
-                                     AllowAllNetworkAuthorizer.class.getSimpleName()));
+            refused.add("network_authorizer");
         if (cidrAuthorizer instanceof CassandraCIDRAuthorizer)
-            refusals.add(dse6Refusal("cidr_authorizer " + cidrAuthorizer.getClass().getName(),
-                                     authTable(AuthKeyspace.CIDR_PERMISSIONS) + " and " + authTable(AuthKeyspace.CIDR_GROUPS) + storage50Tables("them"),
-                                     AllowAllCIDRAuthorizer.class.getSimpleName()));
-        if (authenticator instanceof MutualTlsAuthenticator || authenticator instanceof MutualTlsWithPasswordFallbackAuthenticator)
-            refusals.add(dse6Refusal("authenticator " + authenticator.getClass().getName(),
-                                     authTable(AuthKeyspace.IDENTITY_TO_ROLES) + storage50Tables("it"),
-                                     PasswordAuthenticator.class.getSimpleName()));
-        if (!refusals.isEmpty())
-        {
-            String mode = "storage_compatibility_mode " + DatabaseDescriptor.getStorageCompatibilityMode();
-            throw new ConfigurationException(mode + " refused: " + String.join(". ", refusals), false);
-        }
-    }
-
-    /** Why the tables of {@code system_auth} that need storage_compatibility_mode 5.0 are missing in the DSE 6 compatibility mode. */
-    private static String storage50Tables(String pronoun)
-    {
-        return ", which DSE 6 does not have: this software creates " + pronoun + " only with storage_compatibility_mode UPGRADING or NONE, " +
-               "after the upgrade (DSE_6_8 and DSE_6_9 stay before 5.0, like HCD_1)";
-    }
-
-    private static String authTable(String table)
-    {
-        return SchemaConstants.AUTH_KEYSPACE_NAME + '.' + table;
-    }
-
-    private static String dse6Refusal(String setting, String reads, String meanwhile)
-    {
-        return setting + " reads " + reads + "; use " + meanwhile + " until then";
+            refused.add("cidr_authorizer");
+        if (authenticator instanceof MutualTlsAuthenticator
+            || authenticator instanceof MutualTlsWithPasswordFallbackAuthenticator)
+            refused.add("authenticator");
+        if (!refused.isEmpty())
+            throw new ConfigurationException(DseCompatRefusals.refuse(String.join(", ", refused), UPGRADE_IN_PROGRESS),
+                                             false);
     }
 
     private static <T> T authInstantiate(ParameterizedClass authCls, Class<T> defaultCls) {

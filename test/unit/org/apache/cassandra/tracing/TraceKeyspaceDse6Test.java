@@ -40,7 +40,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * In the DSE 6 compatibility mode the trace rows leave out the port columns ({@code coordinator_port},
  * {@code source_port}): {@code system_traces} keeps DSE 6's definition, which has neither, until the mode is dropped.
- * Without the mode they are written as before.
+ * Without the mode they are written.
  */
 public class TraceKeyspaceDse6Test
 {

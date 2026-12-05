@@ -53,6 +53,7 @@ import org.apache.cassandra.utils.NoSpamLogger;
 
 import static org.apache.cassandra.concurrent.ExecutorFactory.Global.executorFactory;
 import static org.apache.cassandra.cql3.QueryProcessor.process;
+import static org.apache.cassandra.net.DseCompatRefusals.Reason.UPGRADE_IN_PROGRESS;
 import static org.apache.cassandra.utils.Clock.Global.currentTimeMillis;
 
 /**
@@ -88,17 +89,8 @@ public class PartitionDenylist
     private static final Logger logger = LoggerFactory.getLogger(PartitionDenylist.class);
     private static final NoSpamLogger AVAILABILITY_LOGGER = NoSpamLogger.getLogger(logger, 1, TimeUnit.MINUTES);
 
-    /** The reason under which the denylist operations refused in the DSE 6 compatibility mode are counted. */
+    /** What is refused in the DSE 6 mode, where the denylist table is missing: DSE 6 has no partition denylist. */
     public static final String REFUSED_IN_DSE6 = "partition denylist";
-
-    /**
-     * Why the denylist is off in the DSE 6 compatibility mode, whatever {@code partition_denylist_enabled} says: its table
-     * is created only once the mode is dropped. Nothing is denied meanwhile, as nothing was before the upgrade: DSE 6 has
-     * no partition denylist.
-     */
-    public static final String UNAVAILABLE_IN_DSE6 = "the partition denylist is unavailable: " +
-                                                     DseSystemKeyspaces.deferredTable(SchemaConstants.DISTRIBUTED_KEYSPACE_NAME + '.' +
-                                                                                      SystemDistributedKeyspace.PARTITION_DENYLIST_TABLE);
 
     private final ExecutorService executor = executorFactory().pooled("DenylistCache", 2);
 
@@ -130,18 +122,11 @@ public class PartitionDenylist
     /** synchronized on this */
     private int loadSuccesses = 0;
 
-    /**
-     * Refuses a denylist operation (a load, adding or removing a key) in the DSE 6 compatibility mode, where the denylist
-     * is off ({@link #UNAVAILABLE_IN_DSE6}); a no-op otherwise.
-     *
-     * @throws IllegalStateException in the mode
-     */
+    // a load, adding or removing a key is refused in the DSE 6 mode
     private static void refuseInDse6()
     {
-        if (!DseCompat.enabled())
-            return;
-        DseCompatRefusals.refused(REFUSED_IN_DSE6);
-        throw new IllegalStateException(UNAVAILABLE_IN_DSE6);
+        if (DseCompat.enabled())
+            throw new IllegalStateException(DseCompatRefusals.refuse(REFUSED_IN_DSE6, UPGRADE_IN_PROGRESS));
     }
 
     public synchronized int getLoadAttempts()
@@ -164,7 +149,8 @@ public class PartitionDenylist
 
         if (DseCompat.enabled())
         {
-            logger.warn("partition_denylist_enabled is ignored ({})", UNAVAILABLE_IN_DSE6);
+            logger.warn("partition_denylist_enabled is ignored in storage_compatibility_mode {}",
+                        DatabaseDescriptor.getStorageCompatibilityMode());
             return;
         }
 
@@ -346,7 +332,8 @@ public class PartitionDenylist
         final TableMetadata tmd = Schema.instance.getTableMetadata(tid);
 
         // We have a few quick state checks to get out of the way first; this is hot path so we want to do these first if possible.
-        if (!DatabaseDescriptor.getPartitionDenylistEnabled() || DseCompat.enabled() || tid == null || tmd == null || !canDenylistKeyspace(tmd.keyspace))
+        if (!DatabaseDescriptor.getPartitionDenylistEnabled() || DseCompat.enabled() || tid == null || tmd == null
+            || !canDenylistKeyspace(tmd.keyspace))
             return true;
 
         try
@@ -388,7 +375,8 @@ public class PartitionDenylist
     public int getDeniedKeysInRangeCount(final TableId tid, final AbstractBounds<PartitionPosition> range)
     {
         final TableMetadata tmd = Schema.instance.getTableMetadata(tid);
-        if (!DatabaseDescriptor.getPartitionDenylistEnabled() || DseCompat.enabled() || tid == null || tmd == null || !canDenylistKeyspace(tmd.keyspace))
+        if (!DatabaseDescriptor.getPartitionDenylistEnabled() || DseCompat.enabled() || tid == null || tmd == null
+            || !canDenylistKeyspace(tmd.keyspace))
             return 0;
 
         try

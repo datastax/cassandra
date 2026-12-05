@@ -55,7 +55,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * The schema exchange of {@link DefaultSchemaUpdateHandler} with a peer speaking the DSE dialect (version 11) and with a
  * node of this software: in the DSE 6 compatibility mode the DSE peer's pulls are answered with no schema and its pushes
  * are ignored, each counted, and the pulls of any other peer this node does not exchange its schema with are answered
- * with a failure; without the mode both are served as before. Each test pushes a keyspace of its own name.
+ * with a failure; without the mode both are served. Each test pushes a keyspace of its own name.
  */
 public class Dse6SchemaExchangeTest extends CQLTester
 {
@@ -118,10 +118,9 @@ public class Dse6SchemaExchangeTest extends CQLTester
         long before = DseCompatRefusals.count(DefaultSchemaUpdateHandler.SCHEMA_PULL_WITHOUT_SCHEMA);
         withLogAppender(DefaultSchemaUpdateHandler.class, appender -> {
             assertThat(handler().schemaMutationsForPull(dsePeer)).isEmpty();
-            assertThat(messages(appender)).contains("Answering with no schema the schema pulls of peers that do not speak this node's " +
-                                                    "messaging version, DSE 6 nodes in the first place (for example " + dsePeer + "): in " +
-                                                    "the DSE 6 compatibility mode this node's schema must not reach " +
-                                                    "the DSE 6 nodes");
+            assertThat(messages(appender)).contains("Answering with no schema the schema pulls of DSE 6 nodes " +
+                                                    "(first: " + dsePeer + "): in the DSE 6 mode no schema crosses " +
+                                                    "between this node and DSE nodes");
         });
         assertThat(DseCompatRefusals.count(DefaultSchemaUpdateHandler.SCHEMA_PULL_WITHOUT_SCHEMA)).isEqualTo(before + 1);
         assertThat(handler().schemaMutationsForPull(upgradedPeer)).isNotEmpty();
@@ -140,10 +139,9 @@ public class Dse6SchemaExchangeTest extends CQLTester
         long before = DseCompatRefusals.count(DefaultSchemaUpdateHandler.SCHEMA_PULL_WITHOUT_SCHEMA);
         withLogAppender(DefaultSchemaUpdateHandler.class, appender -> {
             assertThat(handler().schemaMutationsForPull(unknownPeer)).isNull();
-            assertThat(messages(appender)).contains("Answering with a failure the schema pulls of peers whose messaging version is neither " +
-                                                    "this node's nor DSE 6's (for example " + unknownPeer + "): in " +
-                                                    "the DSE 6 compatibility mode this node's schema is sent only to " +
-                                                    "peers speaking its messaging version; the peer retries");
+            assertThat(messages(appender)).contains("Answering with a failure the schema pulls of peers not at this " +
+                                                    "node's messaging version (first: " + unknownPeer + "): the " +
+                                                    "DSE 6 mode sends the schema only at that version");
         });
         assertThat(DseCompatRefusals.count(DefaultSchemaUpdateHandler.SCHEMA_PULL_WITHOUT_SCHEMA)).isEqualTo(before);
     }
@@ -206,10 +204,9 @@ public class Dse6SchemaExchangeTest extends CQLTester
         long before = DseCompatRefusals.count(DefaultSchemaUpdateHandler.SCHEMA_PUSH_IGNORED);
         withLogAppender(DefaultSchemaUpdateHandler.class, appender -> {
             push(dsePeer, pushedKeyspace);
-            assertThat(messages(appender)).contains("Ignoring the schema pushes of peers that do not speak this node's messaging version, DSE 6 " +
-                                                    "nodes in the first place (for example " + dsePeer + "): in the " +
-                                                    "DSE 6 compatibility mode a schema change made on a DSE 6 node " +
-                                                    "during the upgrade does not reach this node");
+            assertThat(messages(appender)).contains("Ignoring the schema pushes of peers not at this node's " +
+                                                    "messaging version (first: " + dsePeer + "): in the DSE 6 mode " +
+                                                    "a DSE node's schema change does not reach this node");
         });
         assertThat(Schema.instance.getKeyspaceMetadata(pushedKeyspace)).isNull();
         assertThat(DseCompatRefusals.count(DefaultSchemaUpdateHandler.SCHEMA_PUSH_IGNORED)).isEqualTo(before + 1);

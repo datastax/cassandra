@@ -81,11 +81,9 @@ public class StorageServiceDse6SystemKeyspacesTest extends CQLTester
         withLogAppender(DseSystemKeyspaces.class, appender -> {
             StorageService.setUpSystemKeyspace(later, 2);
             List<String> infos = appender.list.stream().map(ILoggingEvent::getFormattedMessage).collect(Collectors.toList());
-            assertThat(infos).contains("storage_compatibility_mode DSE_6_8: " + keyspace + " keeps the definition it " +
-                                       "was loaded with (DSE's on an upgraded node); this software's additions to it " +
-                                       "are made at the first start with " +
-                                       "storage_compatibility_mode UPGRADING (or a later mode), among them: " +
-                                       "[" + keyspace +
+            assertThat(infos).contains("storage_compatibility_mode DSE_6_8: " + keyspace + " keeps its loaded " +
+                                       "definition until storage_compatibility_mode is UPGRADING; tables and " +
+                                       "columns added then include: [" + keyspace +
                                        ".a.extra, " + keyspace + ".b]");
         });
         assertThat(tableNames()).containsExactly("a");

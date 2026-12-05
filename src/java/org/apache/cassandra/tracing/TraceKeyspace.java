@@ -115,12 +115,7 @@ public final class TraceKeyspace
                                        Tables.of(Sessions, Events));
     }
 
-    /**
-     * Whether the trace rows carry the port columns ({@code coordinator_port}, {@code source_port}): not while a node
-     * older than 4.0 may be in the cluster, and not in the DSE 6 compatibility mode, where {@code system_traces} keeps
-     * the definition DSE 6 wrote, which has neither column, on this node as on the DSE replicas (the columns are added
-     * at the first start outside the mode).
-     */
+    // not with a pre-4.0 node in the cluster, nor in the DSE 6 mode, where system_traces keeps DSE's definition
     private static boolean writesPortColumns()
     {
         return !DseCompat.enabled() && !Gossiper.instance.hasMajorVersion3OrUnknownNodes();

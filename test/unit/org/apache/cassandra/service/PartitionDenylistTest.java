@@ -152,10 +152,8 @@ public class PartitionDenylistTest
     @Test
     public void testDenylistOffInDse6Mode()
     {
-        String unavailable = "the partition denylist is unavailable: table system_distributed.partition_denylist is missing in " +
-                             "the DSE 6 compatibility mode (DSE 6 does not have it): the replicated system keyspaces " +
-                             "keep DSE 6's definitions during the upgrade, and this software creates its own tables " +
-                             "in them at the first start with storage_compatibility_mode UPGRADING (or a later mode)";
+        String unavailable = "storage_compatibility_mode DSE_6_8 refuses partition denylist: it is not available " +
+                             "while the upgrade from DSE is in progress";
         StorageCompatibilityMode modeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
         long refusedBefore = DseCompatRefusals.count(PartitionDenylist.REFUSED_IN_DSE6);
         int attemptsBefore = StorageProxy.instance.getPartitionDenylistLoadAttempts();

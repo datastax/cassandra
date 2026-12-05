@@ -32,7 +32,6 @@ import static org.mockito.Mockito.mock;
 /**
  * In the DSE 6 compatibility mode the node refuses to start with an authenticator or authorizer that reads a table of
  * {@code system_auth} DSE 6 does not have: silently not enforcing a network or CIDR restriction would open access.
- * Without the mode they are accepted as before.
  */
 public class AuthConfigDse6Test
 {
@@ -42,16 +41,10 @@ public class AuthConfigDse6Test
     private static final INetworkAuthorizer NETWORK = mock(CassandraNetworkAuthorizer.class);
     private static final ICIDRAuthorizer CIDR = mock(CassandraCIDRAuthorizer.class);
 
-    private static final String NETWORK_REFUSAL = "network_authorizer " + NETWORK.getClass().getName() + " reads system_auth.network_permissions, " +
-                                                  "which DSE 6 does not have: the replicated system keyspaces keep DSE 6's definitions during the " +
-                                                  "upgrade, and this software creates its own tables in them at the first start with " +
-                                                  "storage_compatibility_mode UPGRADING (or a later mode); use " +
-                                                  "AllowAllNetworkAuthorizer until then";
-    private static final String CIDR_REFUSAL = "cidr_authorizer " + CIDR.getClass().getName() + " reads system_auth.cidr_permissions and " +
-                                               "system_auth.cidr_groups, which DSE 6 does not have: this software creates them only with " +
-                                               "storage_compatibility_mode UPGRADING or NONE, after the upgrade " +
-                                               "(DSE_6_8 and DSE_6_9 stay before 5.0, like HCD_1); use " +
-                                               "AllowAllCIDRAuthorizer until then";
+    private static final String NETWORK_REFUSAL = "storage_compatibility_mode DSE_6_8 refuses network_authorizer: " +
+                                                  "it is not available while the upgrade from DSE is in progress";
+    private static final String CIDR_REFUSAL = "storage_compatibility_mode DSE_6_8 refuses cidr_authorizer: it is " +
+                                               "not available while the upgrade from DSE is in progress";
 
     private StorageCompatibilityMode modeBefore;
 
@@ -86,7 +79,7 @@ public class AuthConfigDse6Test
     {
         assertThatThrownBy(() -> AuthConfig.validateAgainstDseSystemAuth(PASSWORD, NETWORK, ALLOW_ALL_CIDR))
         .isInstanceOf(ConfigurationException.class)
-        .hasMessage("storage_compatibility_mode DSE_6_8 refused: " + NETWORK_REFUSAL);
+        .hasMessage(NETWORK_REFUSAL);
     }
 
     @Test
@@ -94,24 +87,19 @@ public class AuthConfigDse6Test
     {
         assertThatThrownBy(() -> AuthConfig.validateAgainstDseSystemAuth(PASSWORD, ALLOW_ALL_NETWORK, CIDR))
         .isInstanceOf(ConfigurationException.class)
-        .hasMessage("storage_compatibility_mode DSE_6_8 refused: " + CIDR_REFUSAL);
+        .hasMessage(CIDR_REFUSAL);
     }
 
     @Test
     public void mutualTlsAuthenticatorsAreRefused()
     {
-        for (IAuthenticator authenticator : new IAuthenticator[]{ mock(MutualTlsAuthenticator.class), mock(MutualTlsWithPasswordFallbackAuthenticator.class) })
+        IAuthenticator[] mutualTls = { mock(MutualTlsAuthenticator.class),
+                                       mock(MutualTlsWithPasswordFallbackAuthenticator.class) };
+        for (IAuthenticator authenticator : mutualTls)
             assertThatThrownBy(() -> AuthConfig.validateAgainstDseSystemAuth(authenticator, ALLOW_ALL_NETWORK, ALLOW_ALL_CIDR))
             .isInstanceOf(ConfigurationException.class)
-            .hasMessage("storage_compatibility_mode DSE_6_8 refused: " + authenticatorRefusal(authenticator));
-    }
-
-    /** The refusal of a mutual TLS authenticator, as part of the message. */
-    private static String authenticatorRefusal(IAuthenticator authenticator)
-    {
-        return "authenticator " + authenticator.getClass().getName() + " reads system_auth.identity_to_role, which DSE 6 does not have: " +
-               "this software creates it only with storage_compatibility_mode UPGRADING or NONE, after the upgrade " +
-               "(DSE_6_8 and DSE_6_9 stay before 5.0, like HCD_1); use PasswordAuthenticator until then";
+            .hasMessage("storage_compatibility_mode DSE_6_8 refuses authenticator: it is not available while the " +
+                        "upgrade from DSE is in progress");
     }
 
     @Test
@@ -119,6 +107,7 @@ public class AuthConfigDse6Test
     {
         assertThatThrownBy(() -> AuthConfig.validateAgainstDseSystemAuth(PASSWORD, NETWORK, CIDR))
         .isInstanceOf(ConfigurationException.class)
-        .hasMessage("storage_compatibility_mode DSE_6_8 refused: " + NETWORK_REFUSAL + ". " + CIDR_REFUSAL);
+        .hasMessage("storage_compatibility_mode DSE_6_8 refuses network_authorizer, cidr_authorizer: it is not " +
+                    "available while the upgrade from DSE is in progress");
     }
 }

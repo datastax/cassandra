@@ -44,7 +44,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * not gain this software's tables (HCD 1.2 is a 4.0 line with system tables of its own, so the lists are compared
  * before and after the upgrade).
  * <p>
- * The failure observed with DSE 6.8.65 came from DSE pulling the upgraded node's schema and merging it. HCD 1.2 does not
+ * With DSE 6.8.65 the failure comes from DSE pulling the upgraded node's schema and merging it. HCD 1.2 does not
  * pull the schema of a peer of another major version by itself, and the harness runs without gossip (see
  * {@code Dse6GossipTest}), so the test makes the HCD 1.2 node do what DSE did: send a schema pull to the upgraded node at
  * the DSE dialect and merge the answer through the path of its migration coordinator, and push a schema change to the
@@ -83,11 +83,11 @@ public class Dse6SystemKeyspacesTest extends DseDialectTestBase
             assertThat(columns(cluster.get(node))).isEqualTo(columnsBefore);
             for (String keyspace : new String[]{ "system_auth", "system_distributed", "system_traces" })
                 assertThat(cluster.get(node).logs().grep("storage_compatibility_mode DSE_6_8: " + keyspace + " keeps " +
-                                                         "the definition it was loaded with").getResult())
+                                                         "its loaded definition").getResult())
                 .as(keyspace).isNotEmpty();
             assertThat(tablesBefore).doesNotContain(DEFERRED_TABLE);
             assertThat(cluster.get(node).logs().grep("storage_compatibility_mode DSE_6_8: system_distributed keeps " +
-                                                     "the definition .*: \\[.*" +
+                                                     "its loaded definition .*: \\[.*" +
                                                      DEFERRED_TABLE.replace(".", "\\.") + "[,\\]]").getResult())
             .as("the deferred additions of system_distributed").isNotEmpty();
 
@@ -108,7 +108,7 @@ public class Dse6SystemKeyspacesTest extends DseDialectTestBase
             assertThat(cluster.get(node).executeInternal("SELECT keyspace_name FROM system_schema.keyspaces WHERE keyspace_name = ?", PUSHED_KEYSPACE))
             .as("the keyspace pushed by the HCD 1.2 node").isEmpty();
 
-            // the first start with NONE makes the additions deferred in DSE_6 mode. The mode is dropped once no old node
+            // the first start with UPGRADING makes the additions deferred in the DSE 6 mode, dropped once no old node
             // is left: the HCD 1.2 node stops first (a node without the mode cannot speak its dialect), and the upgrade
             // marker and the record of DSE peers, which would refuse that start, are passed by the property
             cluster.get(HCD).shutdown().get();
@@ -119,7 +119,7 @@ public class Dse6SystemKeyspacesTest extends DseDialectTestBase
                 cluster.get(node).startup();
             }
             assertThat(tables(cluster.get(node))).containsAll(tablesBefore).contains(DEFERRED_TABLE);
-            // the one addition HCD 1.2 lacks is that table (the lists logged in DSE_6 mode): no column is deferred
+            // the one addition HCD 1.2 lacks is that table (the lists logged in the DSE 6 mode): no column is deferred
             assertThat(columns(cluster.get(node))).containsAll(columnsBefore);
         })
         .run();

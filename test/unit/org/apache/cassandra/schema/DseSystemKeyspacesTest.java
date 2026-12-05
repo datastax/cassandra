@@ -28,7 +28,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * {@link DseSystemKeyspaces#deferredAdditions}: the tables and columns of this software's definition that a loaded
  * keyspace lacks, in the order of the desired definition; table options and the loaded keyspace's own tables are not
- * compared. And the text of {@link DseSystemKeyspaces#deferredTable}.
+ * compared.
  */
 public class DseSystemKeyspacesTest
 {
@@ -65,16 +65,6 @@ public class DseSystemKeyspacesTest
         KeyspaceMetadata loaded = keyspace(table("a").comment("written by DSE").gcGraceSeconds(1).build(),
                                            table("dse_only").build());
         assertThat(DseSystemKeyspaces.deferredAdditions(desired, loaded)).isEmpty();
-    }
-
-    @Test
-    public void theRefusalTextNamesTheTable()
-    {
-        assertThat(DseSystemKeyspaces.deferredTable("system_distributed.partition_denylist"))
-        .isEqualTo("table system_distributed.partition_denylist is missing in the DSE 6 compatibility mode (DSE 6 " +
-                   "does not have it): the replicated system keyspaces keep DSE 6's definitions during the upgrade, " +
-                   "and this software creates its own tables in them at the first start with " +
-                   "storage_compatibility_mode UPGRADING (or a later mode)");
     }
 
     private static TableMetadata.Builder table(String name)

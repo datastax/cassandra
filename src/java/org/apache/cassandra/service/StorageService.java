@@ -1525,7 +1525,7 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
         setUpSystemKeyspace(AuthKeyspace.metadata(), AuthKeyspace.GENERATION);
     }
 
-    /** Brings a replicated system keyspace to this software's definition, unless the DSE 6 mode keeps the loaded one. */
+    /** Brings a replicated system keyspace to this software's definition, unless the DSE 6 mode keeps it as loaded. */
     @VisibleForTesting
     static void setUpSystemKeyspace(KeyspaceMetadata keyspace, long generation)
     {
