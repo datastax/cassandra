@@ -36,6 +36,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
@@ -54,6 +55,8 @@ import org.apache.cassandra.config.DseCompatibilityConfig;
 import org.apache.cassandra.db.Directories;
 import org.apache.cassandra.db.commitlog.CommitLogDescriptor;
 import org.apache.cassandra.db.lifecycle.LifecycleTransaction;
+import org.apache.cassandra.dht.IPartitioner;
+import org.apache.cassandra.dht.Murmur3Partitioner;
 import org.apache.cassandra.io.sstable.SSTableId;
 import org.apache.cassandra.io.sstable.SSTableIdFactory;
 import org.apache.cassandra.io.sstable.SequenceBasedSSTableId;
@@ -80,7 +83,8 @@ import static org.apache.cassandra.tools.dsepreflight.NodeLayout.isTrue;
 
 /**
  * The preflight inspection of one DSE node: reads its files ({@link NodeLayout}), runs every check and fills the
- * {@link NodeReport}. Nothing is written: the files are opened for reading only, and the directories are only listed.
+ * {@link NodeReport}. Nothing is written: the files are opened for reading only, the sstables without validation (see
+ * {@link DseTableReader}), and the directories are only listed.
  */
 final class NodeInspector
 {
@@ -116,6 +120,13 @@ final class NodeInspector
     @Nullable
     private NodesEntry local;
     private List<NodesEntry> peers = List.of();
+    /** whether nodes/peers could be read and trusted, a missing file read as no peer ({@link #peersFileProblem}) */
+    private boolean peersRead;
+    /**
+     * whether nodes/peers is missing and read as no peer, as on a node that never had a peer, with nodes/local read and
+     * recording a data center (otherwise this node is not counted)
+     */
+    private boolean peersFileMissing;
     @Nullable
     private CassandraVersion localRelease;
     private final Map<String, Long> liveBytesByDataDirectory = new LinkedHashMap<>();
@@ -178,10 +189,30 @@ final class NodeInspector
 
         guarded("nodes/local and nodes/peers", this::inspectNodesFiles);
         guarded("cassandra.yaml and dse.yaml", this::inspectConfiguration);
+        SchemaInspector schema = new SchemaInspector(layout.dataDirectories, dsefsKeyspace(), partitioner(),
+                                                     isTrue(get(layout.dseConf, "system_info_encryption", "enabled")), nodesByDataCenter(),
+                                                     nodesWithoutDataCenter(), local != null && peersRead, peersRead, peersFileMissing, mixedPhase(), findings);
+        guarded("the schema and the access controls", schema::inspect);
+        report.accessControls.rolePermissionsRows = schema.rolePermissionsRead ? schema.rolePermissionsRows : null;
+        report.accessControls.authorizationEnabled = authorizationEnabled();
+        if (schema.schemaRead)
+        {
+            Map<String, Object> summary = new LinkedHashMap<>();
+            summary.put("keyspaces", schema.keyspaceCount);
+            summary.put("tables", schema.tableCount);
+            summary.put("views", schema.viewCount);
+            summary.put("keyspace_names", schema.keyspaceNames());
+            report.inputs.put("schema", summary);
+        }
+
         guarded("the data directories", this::inspectDataDirectories);
         guarded("the sstables system_info_encryption encrypts", this::inspectSystemInfoEncryptedSSTables);
         guarded("the hints directory", this::inspectHints);
         guarded("the commit log directory", this::inspectCommitLog);
+        findings.add(info("SSTABLES_ONLY",
+                          "system_schema and system_auth are read from their sstables, so changes a running DSE node has not flushed yet (a GRANT, a " +
+                          "RESTRICT, a schema change) are not seen: run nodetool flush system_schema && nodetool flush system_auth (two " +
+                          "commands, one keyspace each) right before the tool"));
         guarded("the metadata directory", this::inspectMetadataDirectory);
 
         findings.sort(Comparator.comparing(f -> f.severity));
@@ -200,6 +231,125 @@ final class NodeInspector
         {
             findings.add(blocking("INSPECTION_ERROR", "the inspection of " + what + " failed: " + e));
         }
+    }
+
+    /**
+     * Whether {@code nodes/peers} exists, with its file key (the inode where the file system has one), size and
+     * modification time, as seen at one moment; {@code error} when its attributes could not be read.
+     */
+    @VisibleForTesting
+    static final class PeersFileState
+    {
+        final boolean exists;
+        @Nullable
+        final Object fileKey;
+        final long size;
+        final long lastModifiedMillis;
+        @Nullable
+        final String error;
+
+        @VisibleForTesting
+        PeersFileState(boolean exists, @Nullable Object fileKey, long size, long lastModifiedMillis, @Nullable String error)
+        {
+            this.exists = exists;
+            this.fileKey = fileKey;
+            this.size = size;
+            this.lastModifiedMillis = lastModifiedMillis;
+            this.error = error;
+        }
+
+        static PeersFileState of(Path file)
+        {
+            try
+            {
+                BasicFileAttributes attributes = Files.readAttributes(file, BasicFileAttributes.class);
+                return new PeersFileState(true, attributes.fileKey(), attributes.size(), attributes.lastModifiedTime().toMillis(), null);
+            }
+            catch (NoSuchFileException e)
+            {
+                return new PeersFileState(false, null, 0, 0, null);
+            }
+            catch (IOException e)
+            {
+                return new PeersFileState(true, null, 0, 0, e.toString());
+            }
+        }
+
+        /**
+         * Whether the two looks saw the same file: DSE rewrites nodes/peers by renaming a new file over it, which changes
+         * the file key (the inode) where the file system has one, and the size or the modification time otherwise, so
+         * no checksum of the content is needed.
+         */
+        boolean sameAs(PeersFileState other)
+        {
+            return exists == other.exists && Objects.equals(fileKey, other.fileKey) && size == other.size &&
+                   lastModifiedMillis == other.lastModifiedMillis;
+        }
+    }
+
+    /**
+     * What keeps the peers read from {@code nodes/peers} from being trusted, as a blocking {@code UNREADABLE_INPUT}
+     * (the releases and workloads of the peers, and the mixed phase, cannot be checked without them); null when they
+     * can be: the file read, or missing, as on a single DSE 6.9.26 node that never had a peer. Not trusted: its
+     * attributes cannot be read (any {@code IOException} but {@code NoSuchFileException}); the file changed between
+     * {@code before} and {@code after} the read (a running DSE rewrote it); a {@code nodes/peers.old} left, which DSE,
+     * and the import of HCD 2.0 at its start, put back in place of {@code nodes/peers} (DSE is rewriting it, or was
+     * interrupted while it did); the file missing with a {@code nodes/peers.txn} left (DSE is writing it for the first
+     * time, or was interrupted while it did, which DSE does not recover: it writes the file anew once it knows its
+     * peers).
+     */
+    @Nullable
+    @VisibleForTesting
+    static Finding peersFileProblem(PeersFileState before, PeersFileState after, boolean oldExists, boolean txnExists)
+    {
+        String cannotCheck = "; the releases and workloads of the peers cannot be checked";
+        String error = before.error != null ? before.error : after.error;
+        if (error != null)
+            return blocking("UNREADABLE_INPUT",
+                            cannotRead("nodes/peers") + "its attributes cannot be read (" + error + "), so the peers of this node are not known" +
+                            cannotCheck);
+        if (!before.sameAs(after))
+            return peersChanged();
+        if (oldExists)
+            return peersOldLeft();
+        if (!after.exists && txnExists)
+            return blocking("UNREADABLE_INPUT",
+                            cannotRead("nodes/peers") + "it is missing and a nodes/peers.txn is left (DSE is writing the file for the first " +
+                            "time, or was interrupted while it did), so the peers of this node are not known" + cannotCheck);
+        return null;
+    }
+
+    /** The blocking {@code UNREADABLE_INPUT} of a {@code nodes/peers.old} left beside or in place of {@code nodes/peers}. */
+    private static Finding peersOldLeft()
+    {
+        return blocking("UNREADABLE_INPUT",
+                        cannotRead("nodes/peers") + "a nodes/peers.old is left, which DSE puts back in place of nodes/peers at its next start (DSE " +
+                        "is rewriting the file, or was interrupted while it did), so the peers of this node are not known; the releases and " +
+                        "workloads of the peers cannot be checked");
+    }
+
+    /** The blocking {@code UNREADABLE_INPUT} of a {@code nodes/peers} that changed while it was read: DSE rewrote it. */
+    private static Finding peersChanged()
+    {
+        return blocking("UNREADABLE_INPUT",
+                        cannotRead("nodes/peers") + "it changed while it was read (DSE wrote or rewrote it), so the peers of this node are not known; the " +
+                        "releases and workloads of the peers cannot be checked");
+    }
+
+    /**
+     * The blocking {@code UNREADABLE_INPUT} of a read of {@code nodes/peers} that failed with {@code error}, as the file is
+     * seen {@code before} and {@code after} it: gone, or another file than the one seen before, DSE moved or rewrote it
+     * while it was read ({@link #peersChanged}); a {@code nodes/peers.old} left, DSE was rewriting it, or was
+     * interrupted while it did; otherwise the file cannot be read or is damaged.
+     */
+    @VisibleForTesting
+    static Finding peersReadFailure(String error, PeersFileState before, PeersFileState after, boolean oldExists)
+    {
+        if (!after.exists || !before.sameAs(after))
+            return peersChanged();
+        if (oldExists)
+            return peersOldLeft();
+        return blocking("UNREADABLE_INPUT", cannotRead("nodes/peers") + error + "; the releases and workloads of the peers cannot be checked");
     }
 
     /**
@@ -243,13 +393,47 @@ final class NodeInspector
         {
             findings.add(blocking("UNREADABLE_INPUT", cannotRead("nodes/local") + e.getMessage()));
         }
+        // a node without a peer has an empty nodes/peers map, or no file at all: seen on a single DSE 6.9.26 node that
+        // never had a peer; a missing file reads as no peer, as NodesEntry reads it, unless DSE is writing it or was
+        // interrupted while it did; the file is looked at before and after the read, as a running DSE can rewrite it in
+        // between
+        Path peersFile = nodes.resolve("peers");
+        PeersFileState before = PeersFileState.of(peersFile);
+        List<NodesEntry> read = null;
+        Finding problem = null;
         try
         {
-            peers = NodesEntry.readPeers(nodes);
+            read = NodesEntry.readPeers(nodes);
+            // peers.old and peers.txn are looked for before the second look at the file, so that DSE renaming peers.txn
+            // or peers.old to peers in between changes what the second look sees
+            boolean oldExists = Files.exists(nodes.resolve("peers.old"));
+            boolean txnExists = Files.exists(nodes.resolve("peers.txn"));
+            problem = peersFileProblem(before, PeersFileState.of(peersFile), oldExists, txnExists);
         }
         catch (RuntimeException e)
         {
-            findings.add(blocking("UNREADABLE_INPUT", cannotRead("nodes/peers") + e.getMessage()));
+            // as above, peers.old looked for before the second look at the file
+            boolean oldExists = Files.exists(nodes.resolve("peers.old"));
+            findings.add(peersReadFailure(e.getMessage(), before, PeersFileState.of(peersFile), oldExists));
+        }
+        // peers not trusted are not used: no check of their releases and workloads, no mixed phase, no count
+        if (read != null && problem == null)
+        {
+            peers = read;
+            peersRead = true;
+            // with nodes/local missing or unreadable (NOT_A_DSE_NODE or UNREADABLE_INPUT blocks), or recording no
+            // data center, this node is not counted: nothing to say of it then
+            peersFileMissing = !before.exists && local != null && local.dataCenter != null;
+            if (peersFileMissing)
+                findings.add(info("NO_PEERS_FILE",
+                                  "no nodes/peers in " + nodes + ": taken for a node that never had a peer (a single DSE 6.9.26 node writes " +
+                                  "none), so the replication checks count this node alone and no other node's release, workloads or upgrade " +
+                                  "state is checked; if nodetool status lists other nodes, the file is lost: apply no remedy of " +
+                                  "SYSTEM_AUTH_REPLICATION or KEYSPACE_REPLICATION and report to the upgrade owner"));
+        }
+        else if (problem != null)
+        {
+            findings.add(problem);
         }
 
         String installed = null;
@@ -399,6 +583,40 @@ final class NodeInspector
                                                          "is not a version: " + list(unknown)));
     }
 
+    /**
+     * The nodes of each data center, this node included, as {@code nodes/local} and {@code nodes/peers} record them; a
+     * node whose data center is not recorded is not counted.
+     */
+    private Map<String, Integer> nodesByDataCenter()
+    {
+        Map<String, Integer> nodes = new TreeMap<>();
+        if (local != null && local.dataCenter != null)
+            nodes.merge(local.dataCenter, 1, Integer::sum);
+        for (NodesEntry peer : peers)
+            if (peer.dataCenter != null)
+                nodes.merge(peer.dataCenter, 1, Integer::sum);
+        return nodes;
+    }
+
+    /** The nodes of {@code nodes/local} and {@code nodes/peers} that record no data center, which {@link #nodesByDataCenter} leaves out. */
+    private int nodesWithoutDataCenter()
+    {
+        int nodes = local != null && local.dataCenter == null ? 1 : 0;
+        for (NodesEntry peer : peers)
+            if (peer.dataCenter == null)
+                nodes++;
+        return nodes;
+    }
+
+    /** Whether a peer already runs HCD 2.0 ({@code UPGRADED_PEERS}): the upgrade has started, the cluster is in the mixed phase. */
+    private boolean mixedPhase()
+    {
+        for (NodeReport.Peer peer : report.peers)
+            if (peer.upgraded)
+                return true;
+        return false;
+    }
+
     // ---- cassandra.yaml and dse.yaml ----
 
     private void inspectConfiguration()
@@ -469,6 +687,50 @@ final class NodeInspector
         if (solrDataDir != null && Files.exists(Path.of(solrDataDir)))
             findings.add(blocking("SOLR_DATA", "the DSE Search data directory " + solrDataDir +
                                                " (solr_data_dir in dse.yaml) exists"));
+    }
+
+    /**
+     * The partitioner of the cluster, as DSE's {@code cassandra.yaml} names it (DSE's default, {@code Murmur3Partitioner},
+     * when it does not), for the table metadata the schema is checked with; {@code Murmur3Partitioner} when the one named
+     * is not in this software, which the configuration check reports.
+     */
+    private IPartitioner partitioner()
+    {
+        String name = getString(layout.cassandraConf, "partitioner");
+        try
+        {
+            return name == null ? Murmur3Partitioner.instance : FBUtilities.newPartitioner(name);
+        }
+        catch (RuntimeException e)
+        {
+            return Murmur3Partitioner.instance;
+        }
+    }
+
+    /**
+     * Whether DSE checks permissions on this node: {@code DseAuthorizer} with {@code authorization_options.enabled}, or
+     * any authorizer but {@code AllowAllAuthorizer}; null when it is not known: {@code cassandra.yaml} cannot be read, or
+     * the authorizer is {@code DseAuthorizer} and {@code dse.yaml} cannot be read.
+     */
+    @Nullable
+    private Boolean authorizationEnabled()
+    {
+        if (layout.unreadable.containsKey(NodeLayout.CASSANDRA_YAML))
+            return null;
+        String authorizer = getString(layout.cassandraConf, "authorizer");
+        if (authorizer == null || authorizer.endsWith("AllowAllAuthorizer"))
+            return false;
+        if (authorizer.endsWith(".DseAuthorizer"))
+            return layout.unreadable.containsKey(NodeLayout.DSE_YAML) ? null : isTrue(get(layout.dseConf, "authorization_options", "enabled"));
+        return true;
+    }
+
+    /** The DSEFS keyspace named in {@code dse.yaml} when it is not DSE's default, else null. */
+    @Nullable
+    private String dsefsKeyspace()
+    {
+        String name = getString(layout.dseConf, "dsefs_options", "keyspace_name");
+        return name == null || name.equals("dsefs") ? null : name;
     }
 
     private void checkAuthentication(Map<String, Object> yaml, Map<String, Object> dse)
@@ -1145,9 +1407,18 @@ final class NodeInspector
         {
             List<String> items = new ArrayList<>();
             notInRing.forEach((hostId, files) -> items.add(hostId + ": " + files + " file(s)"));
-            findings.add(warning("PENDING_HINTS",
-                                 "DSE hints files for host ids neither in nodes/local nor in nodes/peers: " +
-                                 list(items)));
+            // with nodes/local or nodes/peers not read or not trusted, a host id may well be of a peer or of this node: said,
+            // not warned about
+            if (local != null && peersRead)
+                findings.add(warning("PENDING_HINTS",
+                                     "DSE hints files for host ids neither in nodes/local nor in nodes/peers: " + list(items) +
+                                     (peersFileMissing ? "; with nodes/peers missing, hints for other nodes suggest that the file was lost: see " +
+                                                         "NO_PEERS_FILE" : "")));
+            else
+                findings.add(info("PENDING_HINTS",
+                                  "DSE hints files for host ids not checked against nodes/local and nodes/peers, which could not both be read " +
+                                  "and trusted: " + list(items) + "; some may be pending for live DSE peers: this tool checks them once it reads " +
+                                  "both"));
         }
         if (!compressed.isEmpty())
             findings.add(blocking("HINTS_COMPRESSION", "DSE hints files compressed or encrypted: " + list(compressed)));
@@ -1319,6 +1590,13 @@ final class NodeInspector
             return String.join(", ", items);
         List<String> shown = new ArrayList<>(items).subList(0, LISTED);
         return String.join(", ", shown) + " and " + (items.size() - LISTED) + " more";
+    }
+
+    /** One or more names as a sentence names them: "a", "a and b", "a, b and c". */
+    static String namesWithAnd(List<String> names)
+    {
+        int last = names.size() - 1;
+        return last == 0 ? names.get(0) : String.join(", ", names.subList(0, last)) + " and " + names.get(last);
     }
 
     /** The message of the innermost cause of an error, which names what went wrong rather than what failed with it. */

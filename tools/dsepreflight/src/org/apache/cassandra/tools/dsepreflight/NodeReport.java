@@ -68,6 +68,9 @@ public final class NodeReport
     /** {@code DSE_6_8} or {@code DSE_6_9}; null for another release */
     @JsonProperty("storage_compatibility_mode")
     public String storageCompatibilityMode;
+    /** what the access control checks read */
+    @JsonProperty("access_controls")
+    public AccessControls accessControls = new AccessControls();
     /** the files and directories read, by role, and what the inspection measured in them */
     @JsonProperty("inputs")
     public Map<String, Object> inputs = new LinkedHashMap<>();
@@ -133,6 +136,19 @@ public final class NodeReport
         /** whether the recorded release has the major version of this build: the peer already runs this software */
         @JsonProperty("upgraded")
         public boolean upgraded;
+    }
+
+    /** What the access control checks of a node read. */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public static final class AccessControls
+    {
+        /** whether DSE checks permissions; null when not known */
+        @JsonProperty("authorization_enabled")
+        public Boolean authorizationEnabled;
+        /** the rows of this node's replica of {@code system_auth.role_permissions}; null when it could not be read */
+        @JsonProperty("role_permissions_rows")
+        public Integer rolePermissionsRows;
     }
 
     @JsonIgnore
