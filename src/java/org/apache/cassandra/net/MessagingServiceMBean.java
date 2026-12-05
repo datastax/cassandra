@@ -153,12 +153,6 @@ public interface MessagingServiceMBean
     /** The configured {@code storage_compatibility_mode}. */
     public String getStorageCompatibilityMode();
 
-    /** The selected sstable format and the version it writes, e.g. {@code bti-bb}. */
-    public String getSSTableFormatVersion();
-
-    /** The raw messaging version recorded for every known peer, keyed by address with port. */
-    public Map<String, Integer> getEndpointMessagingVersions();
-
     /**
      * In DSE 6 compatibility mode, the peers whose gossip {@code NET_VERSION} is a DSE messaging version (256 or more),
      * that is the DSE 6 nodes of the cluster, and the peers identified as DSE nodes by a handshake, keyed by address
