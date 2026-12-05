@@ -308,7 +308,7 @@ public class CassandraDaemon
         // view, once the schema is loaded and before the keyspaces of the schema are opened
         try
         {
-            Dse6NonCoreTraces.verifyAtStartup();
+            DseNonCoreTraces.verifyAtStartup();
         }
         catch (StartupException e)
         {

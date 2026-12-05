@@ -63,9 +63,9 @@ import org.apache.cassandra.schema.SchemaTestUtil;
 import org.apache.cassandra.schema.SystemDistributedKeyspace;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.schema.Tables;
-import org.apache.cassandra.service.Dse6NonCoreTraces.IndexClassLoad;
-import org.apache.cassandra.service.Dse6NonCoreTraces.Kind;
-import org.apache.cassandra.service.Dse6NonCoreTraces.Traces;
+import org.apache.cassandra.service.DseNonCoreTraces.IndexClassLoad;
+import org.apache.cassandra.service.DseNonCoreTraces.Kind;
+import org.apache.cassandra.service.DseNonCoreTraces.Traces;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 import org.msgpack.jackson.dataformat.MessagePackFactory;
 
@@ -77,11 +77,11 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * The startup check of the DSE 6 compatibility mode that refuses any trace of the DSE features this
- * software does not support ({@link Dse6NonCoreTraces}): each kind of trace, the DSE core keyspaces that are not traces,
+ * software does not support ({@link DseNonCoreTraces}): each kind of trace, the DSE core keyspaces that are not traces,
  * the workloads of DSE's {@code nodes/local} and {@code nodes/peers} (the fixtures written by DSE, and copies of them with
  * other workloads), the override of the entries of {@code nodes/peers}, and {@code NONE}, which reads nothing.
  */
-public class Dse6NonCoreTracesTest extends CQLTester
+public class DseNonCoreTracesTest extends CQLTester
 {
     private static final String OVERRIDE_KEY = STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEER_WORKLOADS.getKey();
     private static final String SOLR_INDEX = "com.datastax.bdp.search.solr.Cql3SolrSecondaryIndex";
@@ -118,7 +118,7 @@ public class Dse6NonCoreTracesTest extends CQLTester
         metadataBefore = DatabaseDescriptor.getMetadataDirectory();
         root = Files.createTempDirectory("dse6noncore");
         DatabaseDescriptor.setMetadataDirectory(new File(Files.createDirectories(root.resolve("metadata"))));
-        Dse6NonCoreTraces.resetStatus();
+        DseNonCoreTraces.resetStatus();
     }
 
     @After
@@ -127,7 +127,7 @@ public class Dse6NonCoreTracesTest extends CQLTester
         DatabaseDescriptor.setStorageCompatibilityMode(storageModeBefore);
         DatabaseDescriptor.setMetadataDirectory(metadataBefore);
         new File(root).deleteRecursive();
-        Dse6NonCoreTraces.resetStatus();
+        DseNonCoreTraces.resetStatus();
     }
 
     // ---- helpers ----
@@ -137,11 +137,11 @@ public class Dse6NonCoreTracesTest extends CQLTester
         void run() throws Exception;
     }
 
-    /** Runs {@code action} and returns the messages {@link Dse6NonCoreTraces} logged at {@code level} (every level when null) meanwhile. */
+    /** Runs {@code action} and returns the messages {@link DseNonCoreTraces} logged at {@code level} (every level when null) meanwhile. */
     private List<String> logsOf(Level level, CheckedRunnable action) throws Throwable
     {
         List<String> messages = new ArrayList<>();
-        withLogAppender(Dse6NonCoreTraces.class, appender -> {
+        withLogAppender(DseNonCoreTraces.class, appender -> {
             action.run();
             appender.list.stream().filter(e -> level == null || e.getLevel() == level).map(ILoggingEvent::getFormattedMessage).forEach(messages::add);
         });
@@ -154,7 +154,7 @@ public class Dse6NonCoreTracesTest extends CQLTester
         for (String name : names)
             keyspaces.put(name, null);
         Traces traces = new Traces();
-        Dse6NonCoreTraces.addKeyspaceTraces(traces, keyspaces);
+        DseNonCoreTraces.addKeyspaceTraces(traces, keyspaces);
         return traces;
     }
 
@@ -162,7 +162,7 @@ public class Dse6NonCoreTracesTest extends CQLTester
     {
         try
         {
-            Dse6NonCoreTraces.verify(traces, override);
+            DseNonCoreTraces.verify(traces, override);
             return null;
         }
         catch (StartupException e)
@@ -227,7 +227,7 @@ public class Dse6NonCoreTracesTest extends CQLTester
                                                          "ANALYTICS keyspace dse_analytics",
                                                          "ANALYTICS keyspace dsefs");
         // each on its own refuses the start, empty or not (the check does not look into them)
-        for (String keyspace : Dse6NonCoreTraces.NON_CORE_KEYSPACES.keySet())
+        for (String keyspace : DseNonCoreTraces.NON_CORE_KEYSPACES.keySet())
             assertThat(refusal(keyspaces(keyspace), false)).as(keyspace).contains("keyspace " + keyspace + '.');
 
         assertThat(refusal(traces, false))
@@ -247,8 +247,8 @@ public class Dse6NonCoreTracesTest extends CQLTester
                                   "system_distributed", "system_traces", "system_backups", "system_views", "system_virtual_schema",
                                   "hivemetastore", "DSE_ADVREP", "dsefs2", "my_cfs");
         assertThat(traces.all).isEmpty();
-        assertThat(logsOf(Level.INFO, () -> Dse6NonCoreTraces.verify(traces, false))).containsExactly(NO_TRACE);
-        assertThat(Dse6NonCoreTraces.status()).isEqualTo("none");
+        assertThat(logsOf(Level.INFO, () -> DseNonCoreTraces.verify(traces, false))).containsExactly(NO_TRACE);
+        assertThat(DseNonCoreTraces.status()).isEqualTo("none");
     }
 
     @Test
@@ -259,7 +259,7 @@ public class Dse6NonCoreTracesTest extends CQLTester
         keyspaces.put("classic_graph", "Classic");
         keyspaces.put("plain", null);
         Traces traces = new Traces();
-        Dse6NonCoreTraces.addKeyspaceTraces(traces, keyspaces);
+        DseNonCoreTraces.addKeyspaceTraces(traces, keyspaces);
         assertThat(descriptions(traces)).containsExactly("GRAPH keyspace classic_graph (graph_engine Classic)",
                                                          "GRAPH keyspace core_graph (graph_engine Core)");
         assertThat(refusal(traces, false))
@@ -272,13 +272,13 @@ public class Dse6NonCoreTracesTest extends CQLTester
     @Test
     public void anIndexOfADseSearchClassIsATrace()
     {
-        assertThat(Dse6NonCoreTraces.isSearchIndexClass("com.datastax.bdp.search.solr.Cql3SolrSecondaryIndex")).isTrue();
-        assertThat(Dse6NonCoreTraces.isSearchIndexClass("com.datastax.bdp.search.solr.ThriftSolrSecondaryIndex")).isTrue();
-        assertThat(Dse6NonCoreTraces.isSearchIndexClass("com.datastax.bdp.cassandra.index.solr.Cql3SolrSecondaryIndex")).isTrue();
-        assertThat(Dse6NonCoreTraces.isSearchIndexClass("com.datastax.bdp.cassandra.index.solr.SolrSecondaryIndex")).isTrue();
-        assertThat(Dse6NonCoreTraces.isSearchIndexClass("org.apache.cassandra.index.sai.StorageAttachedIndex")).isFalse();
-        assertThat(Dse6NonCoreTraces.isSearchIndexClass("com.datastax.bdp.index.StorageAttachedIndex")).isFalse();
-        assertThat(Dse6NonCoreTraces.isSearchIndexClass(null)).isFalse();
+        assertThat(DseNonCoreTraces.isSearchIndexClass("com.datastax.bdp.search.solr.Cql3SolrSecondaryIndex")).isTrue();
+        assertThat(DseNonCoreTraces.isSearchIndexClass("com.datastax.bdp.search.solr.ThriftSolrSecondaryIndex")).isTrue();
+        assertThat(DseNonCoreTraces.isSearchIndexClass("com.datastax.bdp.cassandra.index.solr.Cql3SolrSecondaryIndex")).isTrue();
+        assertThat(DseNonCoreTraces.isSearchIndexClass("com.datastax.bdp.cassandra.index.solr.SolrSecondaryIndex")).isTrue();
+        assertThat(DseNonCoreTraces.isSearchIndexClass("org.apache.cassandra.index.sai.StorageAttachedIndex")).isFalse();
+        assertThat(DseNonCoreTraces.isSearchIndexClass("com.datastax.bdp.index.StorageAttachedIndex")).isFalse();
+        assertThat(DseNonCoreTraces.isSearchIndexClass(null)).isFalse();
 
         TableMetadata table = TableMetadata.builder("ks", "t").addPartitionKeyColumn("k", Int32Type.instance)
                                            .addRegularColumn("v", UTF8Type.instance)
@@ -291,7 +291,7 @@ public class Dse6NonCoreTracesTest extends CQLTester
                                                                                                 Map.of(IndexTarget.TARGET_OPTION_NAME, "v"))))
                                            .build();
         Traces traces = new Traces();
-        Dse6NonCoreTraces.addSearchIndexTraces(traces, List.of(KeyspaceMetadata.create("ks", KeyspaceParams.simple(1), Tables.of(table))));
+        DseNonCoreTraces.addSearchIndexTraces(traces, List.of(KeyspaceMetadata.create("ks", KeyspaceParams.simple(1), Tables.of(table))));
         assertThat(descriptions(traces)).containsExactlyInAnyOrder("SEARCH index ks.t.t_solr_query_index (" + SOLR_INDEX + ')',
                                                                    "SEARCH index ks.t.thrift_index (com.datastax.bdp.search.solr.ThriftSolrSecondaryIndex)");
     }
@@ -316,15 +316,15 @@ public class Dse6NonCoreTracesTest extends CQLTester
     @Test
     public void howTheIndexManagerLoadsAClass() throws Throwable
     {
-        assertThat(Dse6NonCoreTraces.indexClassLoad(StubIndex.class.getName())).isEqualTo(IndexClassLoad.LOADABLE);
+        assertThat(DseNonCoreTraces.indexClassLoad(StubIndex.class.getName())).isEqualTo(IndexClassLoad.LOADABLE);
         // a protected nested class is public in its class file, which is what reflection checks
-        assertThat(Dse6NonCoreTraces.indexClassLoad(ProtectedIndex.class.getName())).isEqualTo(IndexClassLoad.LOADABLE);
-        assertThat(Dse6NonCoreTraces.indexClassLoad(SASI_INDEX)).isEqualTo(IndexClassLoad.NOT_FOUND);
+        assertThat(DseNonCoreTraces.indexClassLoad(ProtectedIndex.class.getName())).isEqualTo(IndexClassLoad.LOADABLE);
+        assertThat(DseNonCoreTraces.indexClassLoad(SASI_INDEX)).isEqualTo(IndexClassLoad.NOT_FOUND);
         // found, but not an index it can build: not an index, an interface, an abstract class, a class that is not
         // public in its class file (what reflection from another package needs), no public constructor of an index
         for (Class<?> unusable : new Class<?>[]{ String.class, Index.class, CassandraIndex.class,
                                                  PackagePrivateIndex.class, NoConstructorIndex.class })
-            assertThat(Dse6NonCoreTraces.indexClassLoad(unusable.getName())).as(unusable.getName())
+            assertThat(DseNonCoreTraces.indexClassLoad(unusable.getName())).as(unusable.getName())
                                                                           .isEqualTo(IndexClassLoad.UNUSABLE);
 
         // the index manager builds the protected one, and fails on the package-private one
@@ -392,7 +392,7 @@ public class Dse6NonCoreTracesTest extends CQLTester
         String string = "index ks.t.string_index (java.lang.String)";
         String dseOther = "index ks.t.dse_other_index (com.datastax.bdp.example.MissingIndex)";
         Traces traces = new Traces();
-        Dse6NonCoreTraces.addUnloadableIndexTraces(traces, keyspaces, false);
+        DseNonCoreTraces.addUnloadableIndexTraces(traces, keyspaces, false);
         assertThat(descriptions(traces)).containsExactlyInAnyOrder("UNLOADABLE_INDEXES " + missing,
                                                                    "UNLOADABLE_INDEXES " + sasi,
                                                                    "UNLOADABLE_INDEXES " + string,
@@ -401,7 +401,7 @@ public class Dse6NonCoreTracesTest extends CQLTester
         // the indexes of a class not found load as no-op indexes with cassandra.index.unknown_custom_class.ignore; a
         // class found that is not an index fails all the same
         Traces ignored = new Traces();
-        Dse6NonCoreTraces.addUnloadableIndexTraces(ignored, keyspaces, true);
+        DseNonCoreTraces.addUnloadableIndexTraces(ignored, keyspaces, true);
         assertThat(descriptions(ignored)).containsExactly("UNLOADABLE_INDEXES " + string);
         assertThat(refusal(ignored, false)).isEqualTo(UNLOADABLE + string + UNLOADABLE_REMEDY);
 
@@ -418,7 +418,7 @@ public class Dse6NonCoreTracesTest extends CQLTester
         withUnreadable.add(Kind.UNLOADABLE_INDEX, missing);
         String local = "nodes/local (broken), so the workloads of this node are unknown";
         withUnreadable.addUnreadable(Kind.UNREADABLE_NODES_LOCAL, local, new IllegalStateException("broken"));
-        assertThatThrownBy(() -> Dse6NonCoreTraces.verify(withUnreadable, false))
+        assertThatThrownBy(() -> DseNonCoreTraces.verify(withUnreadable, false))
         .isInstanceOf(StartupException.class)
         .hasMessage("storage_compatibility_mode DSE_6_8 refused: cannot check for traces of DSE features that this " +
                     "software does not support; only DSE core (the Cassandra workload) can be upgraded. " +
@@ -447,17 +447,17 @@ public class Dse6NonCoreTracesTest extends CQLTester
         DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         String search = "DSE Search: index " + table + ".t_solr_query_index (" + SOLR_INDEX + ')';
         String sasi = "index " + table + ".sasi_index (" + SASI_INDEX + ')';
-        assertThatThrownBy(Dse6NonCoreTraces::verifyAtStartup)
+        assertThatThrownBy(DseNonCoreTraces::verifyAtStartup)
         .isInstanceOfSatisfying(StartupException.class,
                                 e -> assertThat(e.returnCode).isEqualTo(StartupException.ERR_WRONG_CONFIG))
         .hasMessage(FOUND + search + "; " + UNLOADABLE_GROUP + sasi + REMEDY_PREFIX + DROP_SEARCH + "; " +
                     DROP_INDEXES + REMEDY_SUFFIX);
-        assertThat(Dse6NonCoreTraces.status()).isNull();
+        assertThat(DseNonCoreTraces.status()).isNull();
 
         // the ignore property loads the SASI index as a no-op index, but not the DSE Search one
         try (WithProperties ignore = new WithProperties().set(INDEX_UNKNOWN_IGNORE, true))
         {
-            assertThatThrownBy(Dse6NonCoreTraces::verifyAtStartup)
+            assertThatThrownBy(DseNonCoreTraces::verifyAtStartup)
             .hasMessage(FOUND + search + REMEDY_PREFIX + DROP_SEARCH + REMEDY_SUFFIX);
         }
 
@@ -465,18 +465,18 @@ public class Dse6NonCoreTracesTest extends CQLTester
         DatabaseDescriptor.setStorageCompatibilityMode(storageModeBefore);
         swap(withSasi);
         DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
-        assertThatThrownBy(Dse6NonCoreTraces::verifyAtStartup).hasMessage(UNLOADABLE + sasi + UNLOADABLE_REMEDY);
+        assertThatThrownBy(DseNonCoreTraces::verifyAtStartup).hasMessage(UNLOADABLE + sasi + UNLOADABLE_REMEDY);
         try (WithProperties ignore = new WithProperties().set(INDEX_UNKNOWN_IGNORE, true))
         {
-            assertThat(logsOf(Level.INFO, Dse6NonCoreTraces::verifyAtStartup)).containsExactly(NO_TRACE);
+            assertThat(logsOf(Level.INFO, DseNonCoreTraces::verifyAtStartup)).containsExactly(NO_TRACE);
         }
-        assertThat(Dse6NonCoreTraces.status()).isEqualTo("none");
+        assertThat(DseNonCoreTraces.status()).isEqualTo("none");
 
         // nothing is checked with NONE
         DatabaseDescriptor.setStorageCompatibilityMode(storageModeBefore);
-        Dse6NonCoreTraces.resetStatus();
-        Dse6NonCoreTraces.verifyAtStartup();
-        assertThat(Dse6NonCoreTraces.status()).isNull();
+        DseNonCoreTraces.resetStatus();
+        DseNonCoreTraces.verifyAtStartup();
+        assertThat(DseNonCoreTraces.status()).isNull();
     }
 
     /** Puts {@code table} in the schema, its indexes of a class not found loaded as no-op indexes. */
@@ -510,7 +510,7 @@ public class Dse6NonCoreTracesTest extends CQLTester
         String trace = KEYSPACE + '.' + view + " (base table " + KEYSPACE + '.' + currentTable() + ')';
 
         Traces traces = new Traces();
-        Dse6NonCoreTraces.addViewTraces(traces, List.of(keyspace, keyspace.rename("system_distributed"),
+        DseNonCoreTraces.addViewTraces(traces, List.of(keyspace, keyspace.rename("system_distributed"),
                                                         keyspace.rename("system_traces")));
         assertThat(descriptions(traces)).containsExactly("MATERIALIZED_VIEWS " + trace);
         assertThat(refusal(traces, false)).isEqualTo(VIEWS + trace + REMEDY_PREFIX + DROP_VIEWS + REMEDY_SUFFIX);
@@ -533,7 +533,7 @@ public class Dse6NonCoreTracesTest extends CQLTester
                    DROP_VIEWS + REMEDY_SUFFIX);
 
         // names are quoted where CQL needs it, so that the DROP the remedy names can take them as they are
-        assertThat(Dse6NonCoreTraces.viewTrace("ks", "MixedV", "base table"))
+        assertThat(DseNonCoreTraces.viewTrace("ks", "MixedV", "base table"))
         .isEqualTo("ks.\"MixedV\" (base table ks.\"base table\")");
     }
 
@@ -547,18 +547,18 @@ public class Dse6NonCoreTracesTest extends CQLTester
         String trace = KEYSPACE + '.' + view + " (base table " + KEYSPACE + '.' + currentTable() + ')';
 
         DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
-        assertThatThrownBy(Dse6NonCoreTraces::verifyAtStartup)
+        assertThatThrownBy(DseNonCoreTraces::verifyAtStartup)
         .isInstanceOfSatisfying(StartupException.class,
                                 e -> assertThat(e.returnCode).isEqualTo(StartupException.ERR_WRONG_CONFIG))
         .hasMessage(VIEWS + trace + REMEDY_PREFIX + DROP_VIEWS + REMEDY_SUFFIX);
-        assertThat(Dse6NonCoreTraces.status()).isNull();
+        assertThat(DseNonCoreTraces.status()).isNull();
 
         // the view dropped, the node starts
         DatabaseDescriptor.setStorageCompatibilityMode(storageModeBefore);
         execute("DROP MATERIALIZED VIEW " + KEYSPACE + '.' + view);
         DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
-        assertThat(logsOf(Level.INFO, Dse6NonCoreTraces::verifyAtStartup)).containsExactly(NO_TRACE);
-        assertThat(Dse6NonCoreTraces.status()).isEqualTo("none");
+        assertThat(logsOf(Level.INFO, DseNonCoreTraces::verifyAtStartup)).containsExactly(NO_TRACE);
+        assertThat(DseNonCoreTraces.status()).isEqualTo("none");
     }
 
     @Test
@@ -569,12 +569,12 @@ public class Dse6NonCoreTracesTest extends CQLTester
         // a plain file of that name is not DSE Search's directory
         Files.createFile(root.resolve("data1").resolve("solr.data"));
         Traces none = new Traces();
-        Dse6NonCoreTraces.addSolrDataTraces(none, new File[]{ first, second });
+        DseNonCoreTraces.addSolrDataTraces(none, new File[]{ first, second });
         assertThat(none.all).isEmpty();
 
         Files.createDirectories(root.resolve("data2").resolve("solr.data"));
         Traces traces = new Traces();
-        Dse6NonCoreTraces.addSolrDataTraces(traces, new File[]{ first, second });
+        DseNonCoreTraces.addSolrDataTraces(traces, new File[]{ first, second });
         String directory = root.resolve("data2").resolve("solr.data").toString();
         assertThat(descriptions(traces)).containsExactly("SEARCH directory " + directory);
         assertThat(refusal(traces, false))
@@ -593,12 +593,12 @@ public class Dse6NonCoreTracesTest extends CQLTester
             assertThat(local.workloads).as(version.dir).containsExactly("Cassandra");
             assertThat(local.graph).as(version.dir).isFalse();
             assertThat(local.workload).as(version.dir).isEqualTo("Cassandra");
-            assertThat(Dse6NonCoreTraces.nonCore(local)).as(version.dir).isEmpty();
+            assertThat(DseNonCoreTraces.nonCore(local)).as(version.dir).isEmpty();
             List<DseNodeWorkloads> peers = Dse6UpgradeNodesPersistence.peerWorkloadsInNodesDirectory();
             assertThat(peers).as(version.dir).isNotEmpty();
-            assertThat(peers).as(version.dir).allMatch(p -> p.peer != null && p.workloads.equals(List.of("Cassandra")) && Dse6NonCoreTraces.nonCore(p).isEmpty());
+            assertThat(peers).as(version.dir).allMatch(p -> p.peer != null && p.workloads.equals(List.of("Cassandra")) && DseNonCoreTraces.nonCore(p).isEmpty());
             Traces traces = new Traces();
-            Dse6NonCoreTraces.addWorkloadTraces(traces, local, peers);
+            DseNonCoreTraces.addWorkloadTraces(traces, local, peers);
             assertThat(traces.all).as(version.dir).isEmpty();
         }
         // a 6.9 node without peers writes an empty map
@@ -635,7 +635,7 @@ public class Dse6NonCoreTracesTest extends CQLTester
         assertThat(all).containsExactly("WORKLOADS this node (nodes/local): workloads [Graph, Cassandra], graph true, workload Graph");
 
         Traces traces = new Traces();
-        Dse6NonCoreTraces.addWorkloadTraces(traces, Dse6UpgradeNodesPersistence.localWorkloadsInNodesDirectory(), List.of());
+        DseNonCoreTraces.addWorkloadTraces(traces, Dse6UpgradeNodesPersistence.localWorkloadsInNodesDirectory(), List.of());
         // the override covers the entries of nodes/peers only
         assertThat(refusal(traces, true))
         .isEqualTo(FOUND + "DSE workloads other than Cassandra: this node (nodes/local): workloads [Graph, Cassandra], graph true, workload Graph" +
@@ -646,7 +646,7 @@ public class Dse6NonCoreTracesTest extends CQLTester
     private static List<String> localTraces()
     {
         Traces traces = new Traces();
-        Dse6NonCoreTraces.addWorkloadTraces(traces, Dse6UpgradeNodesPersistence.localWorkloadsInNodesDirectory(),
+        DseNonCoreTraces.addWorkloadTraces(traces, Dse6UpgradeNodesPersistence.localWorkloadsInNodesDirectory(),
                                             Dse6UpgradeNodesPersistence.peerWorkloadsInNodesDirectory());
         return descriptions(traces);
     }
@@ -659,7 +659,7 @@ public class Dse6NonCoreTracesTest extends CQLTester
             peer.put("workload", "Search");
         });
         Traces traces = new Traces();
-        Dse6NonCoreTraces.addWorkloadTraces(traces, Dse6UpgradeNodesPersistence.localWorkloadsInNodesDirectory(),
+        DseNonCoreTraces.addWorkloadTraces(traces, Dse6UpgradeNodesPersistence.localWorkloadsInNodesDirectory(),
                                             Dse6UpgradeNodesPersistence.peerWorkloadsInNodesDirectory());
         String entry = "peer 127.0.0.2 (nodes/peers): workloads [Search, Cassandra], workload Search";
         assertThat(descriptions(traces)).containsExactly("WORKLOADS " + entry);
@@ -668,12 +668,12 @@ public class Dse6NonCoreTracesTest extends CQLTester
                    "Cassandra nodes while this node runs, so that its nodes/peers records their new workloads" + REMEDY_SUFFIX + PEER_ADVICE);
 
         // the override: a warning that lists the entries ignored, the start goes on
-        List<String> warnings = logsOf(Level.WARN, () -> Dse6NonCoreTraces.verify(traces, true));
+        List<String> warnings = logsOf(Level.WARN, () -> DseNonCoreTraces.verify(traces, true));
         assertThat(warnings).containsExactly("The DSE workloads other than Cassandra recorded for peers in nodes/peers are ignored (" +
                                              OVERRIDE_KEY + "=true): " + entry + "; this software never rewrites nodes/peers, and " +
                                              "supports none of these workloads: remove the option unless each of these entries is " +
                                              "stale (the node was since restarted as a Cassandra-only node, or has left the cluster)");
-        assertThat(Dse6NonCoreTraces.status()).isEqualTo("none but nodes/peers ignored (" + OVERRIDE_KEY + "=true): " + entry);
+        assertThat(DseNonCoreTraces.status()).isEqualTo("none but nodes/peers ignored (" + OVERRIDE_KEY + "=true): " + entry);
 
         editFirstPeer(DseVersion.DSE_6_9_26, peer -> peer.put("graph", true));
         assertThat(localTraces()).containsExactly("WORKLOADS peer 127.0.0.2 (nodes/peers): graph true");
@@ -682,12 +682,12 @@ public class Dse6NonCoreTracesTest extends CQLTester
     @Test
     public void theOverrideWarnsEvenWhenNothingIsIgnored() throws Throwable
     {
-        List<String> warnings = logsOf(Level.WARN, () -> Dse6NonCoreTraces.verify(new Traces(), true));
+        List<String> warnings = logsOf(Level.WARN, () -> DseNonCoreTraces.verify(new Traces(), true));
         assertThat(warnings).containsExactly(OVERRIDE_KEY + "=true is set: a DSE workload other than Cassandra recorded for a peer in " +
                                              "nodes/peers would not refuse the start of this node (none is recorded)");
-        assertThat(Dse6NonCoreTraces.status()).isEqualTo("none (" + OVERRIDE_KEY + "=true is set)");
+        assertThat(DseNonCoreTraces.status()).isEqualTo("none (" + OVERRIDE_KEY + "=true is set)");
         // without it, no warning
-        assertThat(logsOf(Level.WARN, () -> Dse6NonCoreTraces.verify(new Traces(), false))).isEmpty();
+        assertThat(logsOf(Level.WARN, () -> DseNonCoreTraces.verify(new Traces(), false))).isEmpty();
     }
 
     @Test
@@ -708,7 +708,7 @@ public class Dse6NonCoreTracesTest extends CQLTester
     public void oneRefusalListsEveryTraceGroupedByFeature() throws Exception
     {
         Traces traces = new Traces();
-        Dse6NonCoreTraces.addWorkloadTraces(traces,
+        DseNonCoreTraces.addWorkloadTraces(traces,
                                             new DseNodeWorkloads(null, List.of("Search", "Cassandra"), false, "Search"),
                                             List.of(new DseNodeWorkloads(InetAddress.getByName("10.0.0.2"), List.of("Cassandra"), false, "Cassandra"),
                                                     new DseNodeWorkloads(InetAddress.getByName("10.0.0.3"), List.of("Analytics", "Cassandra"), true, "Analytics"),
@@ -719,7 +719,7 @@ public class Dse6NonCoreTracesTest extends CQLTester
         keyspaces.put("g", "Core");
         keyspaces.put("solr_admin", null);
         keyspaces.put("dse_system", null);
-        Dse6NonCoreTraces.addKeyspaceTraces(traces, keyspaces);
+        DseNonCoreTraces.addKeyspaceTraces(traces, keyspaces);
         traces.add(Kind.SEARCH_INDEX, "index ks.t.t_solr_query_index (" + SOLR_INDEX + ')');
         traces.add(Kind.SOLR_DATA_DIRECTORY, "directory /var/lib/cassandra/data/solr.data");
 
@@ -760,7 +760,7 @@ public class Dse6NonCoreTracesTest extends CQLTester
         // DSE's placeholder for a workload it does not know yet, as it may keep it for a peer that gossips no DSE workload
         // (a node already upgraded to this software): not a feature, and not a trace
         Traces traces = new Traces();
-        Dse6NonCoreTraces.addWorkloadTraces(traces,
+        DseNonCoreTraces.addWorkloadTraces(traces,
                                             new DseNodeWorkloads(null, List.of("Unknown"), null, "Unknown"),
                                             List.of(new DseNodeWorkloads(InetAddress.getByName("10.0.0.2"), List.of("Unknown"), false, "Unknown"),
                                                     new DseNodeWorkloads(InetAddress.getByName("10.0.0.3"), List.of(), null, null),
@@ -768,7 +768,7 @@ public class Dse6NonCoreTracesTest extends CQLTester
                                                     new DseNodeWorkloads(InetAddress.getByName("10.0.0.5"), List.of("Cassandra", "Unknown"), false, "Cassandra")));
         assertThat(traces.all).isEmpty();
         // next to another workload, the other one is the trace
-        Dse6NonCoreTraces.addWorkloadTraces(traces, null, List.of(new DseNodeWorkloads(InetAddress.getByName("10.0.0.6"), List.of("Unknown", "Search"), false, "Unknown")));
+        DseNonCoreTraces.addWorkloadTraces(traces, null, List.of(new DseNodeWorkloads(InetAddress.getByName("10.0.0.6"), List.of("Unknown", "Search"), false, "Unknown")));
         assertThat(descriptions(traces)).containsExactly("WORKLOADS peer 10.0.0.6 (nodes/peers): workloads [Unknown, Search]");
     }
 
@@ -793,20 +793,20 @@ public class Dse6NonCoreTracesTest extends CQLTester
             {
                 DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
                 // a check that passed before: its status goes with the refusal
-                Dse6NonCoreTraces.verify(new Traces(), false);
-                assertThat(Dse6NonCoreTraces.status()).isEqualTo("none");
+                DseNonCoreTraces.verify(new Traces(), false);
+                assertThat(DseNonCoreTraces.status()).isEqualTo("none");
                 editFirstPeer(DseVersion.DSE_6_9_26, peer -> peer.put("workloads", List.of("Graph")));
-                assertThatThrownBy(Dse6NonCoreTraces::verifyAtStartup)
+                assertThatThrownBy(DseNonCoreTraces::verifyAtStartup)
                 .isInstanceOfSatisfying(StartupException.class, e -> assertThat(e.returnCode).isEqualTo(StartupException.ERR_WRONG_CONFIG))
                 .hasMessageStartingWith(FOUND + "DSE workloads other than Cassandra: peer 127.0.0.2 (nodes/peers): workloads [Graph]; DSE Search: " +
                                         "directory " + solrData + "; DSE Graph: keyspace " + graph + " (graph_engine Core); DSE Advanced " +
                                         "Replication: keyspace dse_advrep. ");
-                assertThat(Dse6NonCoreTraces.status()).isNull();
+                assertThat(DseNonCoreTraces.status()).isNull();
 
                 // the override leaves the peer entry out of the refusal only
                 try (WithProperties override = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEER_WORKLOADS, true))
                 {
-                    assertThatThrownBy(Dse6NonCoreTraces::verifyAtStartup)
+                    assertThatThrownBy(DseNonCoreTraces::verifyAtStartup)
                     .hasMessageStartingWith(FOUND + "DSE Search: directory " + solrData + "; DSE Graph: keyspace " + graph +
                                             " (graph_engine Core); DSE Advanced Replication: keyspace dse_advrep. ");
                 }
@@ -821,22 +821,22 @@ public class Dse6NonCoreTracesTest extends CQLTester
             schemaChange("DROP KEYSPACE dse_advrep");
             executeOnceInternal("UPDATE system_schema.keyspaces SET graph_engine = null WHERE keyspace_name = ?", graph);
             DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
-            assertThatThrownBy(Dse6NonCoreTraces::verifyAtStartup)
+            assertThatThrownBy(DseNonCoreTraces::verifyAtStartup)
             .hasMessage(FOUND + "DSE workloads other than Cassandra: peer 127.0.0.2 (nodes/peers): workloads [Graph]" + REMEDY_PREFIX +
                         "restart the peers listed as plain Cassandra nodes while this node runs, so that its nodes/peers records " +
                         "their new workloads" + REMEDY_SUFFIX + PEER_ADVICE);
             try (WithProperties override = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEER_WORKLOADS, true))
             {
-                assertThat(logsOf(Level.INFO, Dse6NonCoreTraces::verifyAtStartup))
+                assertThat(logsOf(Level.INFO, DseNonCoreTraces::verifyAtStartup))
                 .containsExactly(NO_TRACE + " apart from what of nodes/peers is ignored");
             }
-            assertThat(Dse6NonCoreTraces.status()).isEqualTo("none but nodes/peers ignored (" + OVERRIDE_KEY +
+            assertThat(DseNonCoreTraces.status()).isEqualTo("none but nodes/peers ignored (" + OVERRIDE_KEY +
                                                              "=true): peer 127.0.0.2 (nodes/peers): workloads [Graph]");
 
             // with the fixture as DSE wrote it, the node starts
             DseFixtures.installNodesDirectory(DatabaseDescriptor.getMetadataDirectory().toPath(), DseVersion.DSE_6_9_26, false);
-            assertThat(logsOf(Level.INFO, Dse6NonCoreTraces::verifyAtStartup)).containsExactly(NO_TRACE);
-            assertThat(Dse6NonCoreTraces.status()).isEqualTo("none");
+            assertThat(logsOf(Level.INFO, DseNonCoreTraces::verifyAtStartup)).containsExactly(NO_TRACE);
+            assertThat(DseNonCoreTraces.status()).isEqualTo("none");
         }
         finally
         {
@@ -859,7 +859,7 @@ public class Dse6NonCoreTracesTest extends CQLTester
                               "place in the DSE 6 mode (restore " +
                               "them from the copy of the nodes directory made before the upgrade if they are damaged); -D" + OVERRIDE_KEY + "=true leaves nodes/peers unchecked";
             // the collection goes on after the unreadable file: one refusal lists the keyspace too
-            assertThatThrownBy(Dse6NonCoreTraces::verifyAtStartup)
+            assertThatThrownBy(DseNonCoreTraces::verifyAtStartup)
             .isInstanceOfSatisfying(StartupException.class, e -> assertThat(e.returnCode).isEqualTo(StartupException.ERR_WRONG_DISK_STATE))
             .hasMessageStartingWith(FOUND + "DSE Advanced Replication: keyspace dse_advrep; DSE files that cannot be read: nodes/peers " +
                                     "(java.lang.RuntimeException: Failed to read the DSE workloads from the node metadata file " + nodes.resolve("peers") +
@@ -872,10 +872,10 @@ public class Dse6NonCoreTracesTest extends CQLTester
             {
                 String[] refused = new String[1];
                 List<ILoggingEvent> warnings = new ArrayList<>();
-                withLogAppender(Dse6NonCoreTraces.class, appender -> {
+                withLogAppender(DseNonCoreTraces.class, appender -> {
                     try
                     {
-                        Dse6NonCoreTraces.verifyAtStartup();
+                        DseNonCoreTraces.verifyAtStartup();
                     }
                     catch (StartupException e)
                     {
@@ -896,14 +896,14 @@ public class Dse6NonCoreTracesTest extends CQLTester
                 DatabaseDescriptor.setStorageCompatibilityMode(storageModeBefore);
                 schemaChange("DROP KEYSPACE dse_advrep");
                 DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
-                assertThat(logsOf(Level.INFO, Dse6NonCoreTraces::verifyAtStartup)).containsExactly(NO_TRACE + " apart from what of nodes/peers is ignored");
-                assertThat(Dse6NonCoreTraces.status()).isEqualTo("none but nodes/peers ignored (" + OVERRIDE_KEY + "=true): nodes/peers cannot " +
+                assertThat(logsOf(Level.INFO, DseNonCoreTraces::verifyAtStartup)).containsExactly(NO_TRACE + " apart from what of nodes/peers is ignored");
+                assertThat(DseNonCoreTraces.status()).isEqualTo("none but nodes/peers ignored (" + OVERRIDE_KEY + "=true): nodes/peers cannot " +
                                                                  "be read (java.lang.RuntimeException: Failed to read the DSE workloads from the " +
                                                                  "node metadata file " + nodes.resolve("peers") + ")");
 
                 // nodes/local is this node's own record: the override does not cover it
                 Files.write(nodes.resolve("local"), new byte[]{ (byte) 0x85, 0x01 });
-                assertThatThrownBy(Dse6NonCoreTraces::verifyAtStartup)
+                assertThatThrownBy(DseNonCoreTraces::verifyAtStartup)
                 .isInstanceOfSatisfying(StartupException.class, e -> assertThat(e.returnCode).isEqualTo(StartupException.ERR_WRONG_DISK_STATE))
                 .hasMessage("storage_compatibility_mode DSE_6_8 refused: cannot check for traces of DSE features " +
                             "that this software does not support; only DSE core (the Cassandra workload) can be " +
@@ -937,8 +937,8 @@ public class Dse6NonCoreTracesTest extends CQLTester
             try
             {
                 // nothing is logged, at any level, and nothing is recorded
-                assertThat(logsOf(null, Dse6NonCoreTraces::verifyAtStartup)).isEmpty();
-                assertThat(Dse6NonCoreTraces.status()).isNull();
+                assertThat(logsOf(null, DseNonCoreTraces::verifyAtStartup)).isEmpty();
+                assertThat(DseNonCoreTraces.status()).isNull();
             }
             finally
             {
@@ -956,7 +956,7 @@ public class Dse6NonCoreTracesTest extends CQLTester
     {
         // the keyspaces this software creates, and no nodes directory: the check passes in DSE_6 mode
         DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
-        assertThat(logsOf(Level.INFO, Dse6NonCoreTraces::verifyAtStartup)).containsExactly(NO_TRACE);
-        assertThat(Dse6NonCoreTraces.status()).isEqualTo("none");
+        assertThat(logsOf(Level.INFO, DseNonCoreTraces::verifyAtStartup)).containsExactly(NO_TRACE);
+        assertThat(DseNonCoreTraces.status()).isEqualTo("none");
     }
 }
