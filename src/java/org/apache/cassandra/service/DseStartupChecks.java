@@ -78,25 +78,15 @@ public final class DseStartupChecks
     }
 
     /**
-     * Runs, before the commit log starts, the checks whose refusal must come before it writes anything:
-     * {@link #checkDsePeersWithoutFlag}, which is not in the default list. {@link CassandraDaemon#setup} (and the
-     * in-JVM test node) calls it before {@code CommitLog.start}, and so before {@link StartupChecks#verify}. The commit
-     * log creates its first segments when it starts, of the version the storage compatibility mode writes, above the
-     * 4.0 line with {@code storage_compatibility_mode: NONE} or {@code UPGRADING}. Left behind by a start refused
-     * after that, they would refuse in turn the start in the mode of the DSE upgrade that the refusal names as its
-     * remedy ({@link #checkDse6Artefacts} lists them as written without the mode), and a rollback to DSE would find
-     * segments of a version that no start in the mode writes. The check reads only files of the metadata directory and
-     * needs nothing that the commit log or the other checks set up.
+     * Runs {@link #checkDsePeersWithoutFlag} before {@code CommitLog.start}: segments written by a refused start would
+     * in turn refuse the start in the DSE 6 mode and could not be replayed by DSE after a rollback.
      */
     public static void beforeCommitLogStart(StartupChecksOptions options) throws StartupException
     {
         checkDsePeersWithoutFlag.execute(options);
     }
 
-    /**
-     * Outside the DSE 6 compatibility mode, refuses to start while the DSE 6 upgrade marker exists or cannot be
-     * checked: DSE peers may still be in the cluster, and a node without the mode cannot talk to them.
-     */
+    /** Outside the DSE 6 mode, refuses to start while the upgrade marker exists or cannot be checked. */
     public static final StartupCheck checkDsePeersWithoutFlag = new StartupCheck()
     {
         @Override
@@ -121,35 +111,8 @@ public final class DseStartupChecks
     };
 
     /**
-     * In the DSE 6 compatibility mode, refuses to start if the data directories or the commit log
-     * directory hold a file that shows the node already ran without the mode:
-     * <ul>
-     *     <li>trie ({@code bti}) sstables of a version newer than {@code bb};</li>
-     *     <li>big-format sstables of a version newer than {@code me};</li>
-     *     <li>sstables of any other format;</li>
-     *     <li>sstables with a non-numeric identifier (UUID or ULID): DSE 6 only parses numeric generations;</li>
-     *     <li>commit log segments of a version above the 4.0 line, other than DSE's own {@code 680}.</li>
-     * </ul>
-     * The sstables listed are files a DSE 6 node could not read correctly, or at all, after a rollback of this node,
-     * which would then only be possible from a snapshot. Snapshots and backups are not inspected. The commit log rule
-     * only detects a run without the mode: DSE 6 cannot replay the version 7 segments this node writes in the mode
-     * either, so the commit log, like the hints, is out of the scope of this check and is dealt with by the rollback
-     * procedure (drain, then delete). Paxos v2 state is not looked for: a run without the mode that wrote it also
-     * wrote trie sstables newer than {@code bb}, which are refused.
-     * <p>
-     * The sstable files are classified from the tokens of their names (version, identifier, format), not through
-     * {@link Descriptor}: in this mode the trie format is initialised at version {@code bb} and big at the
-     * {@code HCD_1} version, so {@link Descriptor} rejects a newer file as unreadable by this node before it could be
-     * classified. For the same reason this check runs before {@link StartupChecks#checkSSTablesFormat}: the operator
-     * gets the DSE-specific explanation rather than a request to run upgradesstables.
-     * <p>
-     * Once every check has passed, {@link StartupCheck#postAction} writes the upgrade marker (see
-     * {@link DseUpgradeMarker}), so that a later start without the mode is refused by
-     * {@link #checkDsePeersWithoutFlag}.
-     * <p>
-     * The check is a {@code non_configurable_check} on purpose, like {@link #checkDsePeersWithoutFlag}: it only
-     * fires in the DSE 6 mode, and an operator must not be able to switch the rollback guarantee off from the
-     * yaml in the middle of the upgrade.
+     * In the DSE 6 mode, refuses files DSE 6 could not read after a rollback, then writes the upgrade marker.
+     * Not configurable on purpose: the rollback guarantee must not be switched off from the yaml mid-upgrade.
      */
     public static final StartupCheck checkDse6Artefacts = new StartupCheck()
     {
@@ -183,13 +146,9 @@ public final class DseStartupChecks
                 throw new StartupException(StartupException.ERR_WRONG_DISK_STATE,
                                            "cannot enter storage_compatibility_mode " +
                                            DatabaseDescriptor.getStorageCompatibilityMode() + ": the node already " +
-                                           "ran without it, these files could not be read correctly, or at all, by " +
-                                           "DSE 6 after a rollback: " +
+                                           "ran without it; DSE 6 could not read these files after a rollback: " +
                                            Joiner.on(", ").join(unreadableByDse) +
-                                           ". Restore the node from its pre-upgrade snapshot. Deleting these " +
-                                           "files instead loses this node's copy of their data: do it only if that " +
-                                           "data is replicated on other nodes, and repair the node once the " +
-                                           "compatibility mode is dropped");
+                                           ". Restore the node from its pre-upgrade snapshot");
         }
 
         @Override
@@ -212,14 +171,10 @@ public final class DseStartupChecks
         {
             if (Files.exists(DseUpgradeMarker.path()))
                 logger.warn("Unable to write the content of the DSE 6 upgrade marker {}; the file exists, which " +
-                            "is all that matters: a later start without storage_compatibility_mode DSE_6_8 or " +
-                            "DSE_6_9 is refused while it does",
-                            DseUpgradeMarker.path(), e);
+                            "is all that matters", DseUpgradeMarker.path(), e);
             else
-                logger.error("Unable to write the DSE 6 upgrade marker {}: unless the file exists, a later start " +
-                             "without storage_compatibility_mode DSE_6_8 or DSE_6_9 will not be refused while DSE 6 " +
-                             "peers may remain; create it by hand",
-                             DseUpgradeMarker.path(), e);
+                logger.error("Unable to write the DSE 6 upgrade marker {}: create it by hand, or a later start " +
+                             "without the DSE 6 mode is not refused", DseUpgradeMarker.path(), e);
         }
     }
 
@@ -285,10 +240,8 @@ public final class DseStartupChecks
     }
 
     /**
-     * Walks every data directory and hands each file with the sstable extension to {@code onSSTableFile}, skipping
-     * snapshots, backups, the commit log, saved caches and hints directories (any of them may be nested in a data
-     * directory) and the directories of {@code system} tables this software does not know, which hold what DSE itself
-     * wrote ({@link StartupChecks#checkSSTablesFormat} logs them).
+     * Hands each sstable file of the data directories to {@code onSSTableFile}, skipping snapshots, backups, the other
+     * node directories and the directories of {@code system} tables this software does not know.
      */
     private static void walkSSTableFiles(Consumer<File> onSSTableFile) throws StartupException
     {

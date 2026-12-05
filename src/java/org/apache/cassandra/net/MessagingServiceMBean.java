@@ -154,11 +154,8 @@ public interface MessagingServiceMBean
     public String getStorageCompatibilityMode();
 
     /**
-     * In DSE 6 compatibility mode, the peers whose gossip {@code NET_VERSION} is a DSE messaging version (256 or more),
-     * that is the DSE 6 nodes of the cluster, and the peers identified as DSE nodes by a handshake, keyed by address
-     * with port; the value names their release version, the gossiped {@code NET_VERSION}, when they gossip one, their
-     * DSE version, and whether a handshake identified them as DSE nodes. This node and the nodes that left the ring
-     * (decommissioned or removed, {@code DsePeers.hasLeftTheRing}) are not listed. Empty with the mode off.
+     * In the DSE 6 mode, the DSE peers known from gossip or a handshake, keyed by address with port, with their
+     * versions and how they were identified; this node and the nodes that left the ring are not listed.
      */
     public Map<String, String> getDsePeers();
 

@@ -41,11 +41,7 @@ public final class DseCompatibilityConfig
 {
     private static final Logger logger = LoggerFactory.getLogger(DseCompatibilityConfig.class);
 
-    /**
-     * The trie index format version written in the DSE 6 modes: DSE's own current version.
-     * DSE decodes every trie index with its own byte-comparable encoding, so a file written in a
-     * newer version would be unreadable after a rollback, however compatible its metadata is.
-     */
+    /** The trie index format version written in the DSE 6 modes: DSE's own, which a rollback must read. */
     public static final String DSE_6_TRIE_INDEX_FORMAT_VERSION = "bb";
 
     private DseCompatibilityConfig()
@@ -75,20 +71,10 @@ public final class DseCompatibilityConfig
     }
 
     /**
-     * With {@code storage_compatibility_mode} {@code DSE_6_8} or {@code DSE_6_9}, checks (and for the sstable settings
-     * forces) the settings DSE 6 needs to read, after a rollback, what this node writes: the {@code bti} sstable format
-     * at trie version {@code bb}, numeric sstable generations, the default compression selector,
-     * {@code flush_compression} {@code fast} or {@code table} and {@code paxos_variant: v1}; the storage mode also
-     * selects the SAI on-disk version. Must run before the sstable formats are loaded, because the trie version is read
-     * once when {@code BtiFormat} initialises.
-     * <p>
-     * On the node the storage mode is the one {@code DatabaseDescriptor} applied, not the one of {@code conf}. Tools
-     * and clients do not speak the internode protocol, so for them the mode stays {@code NONE}; they still inherit its
-     * on-disk half from their configured storage mode
-     * ({@link DatabaseDescriptor#getConfiguredStorageCompatibilityMode}: trie version {@code bb}, numeric generations,
-     * the compressor checks, the SAI version), because what an offline tool such as {@code sstablescrub} writes during
-     * the upgrade must stay readable by DSE like what the node writes. A client, which reads no {@code cassandra.yaml},
-     * takes its storage mode from {@code cassandra.client.storage_compatibility_mode}.
+     * In the DSE 6 modes, checks (and for the sstable settings forces) what DSE 6 needs to read this node's output
+     * after a rollback. Must run before {@code BtiFormat} initialises, as it reads the trie version once. Tools and
+     * clients inherit the on-disk half from their configured mode; a client, which reads no {@code cassandra.yaml},
+     * takes it from {@code cassandra.client.storage_compatibility_mode}.
      */
     static void apply(Config conf)
     {
@@ -118,13 +104,7 @@ public final class DseCompatibilityConfig
         }
     }
 
-    /**
-     * Whether {@code variant} is the Paxos variant the DSE 6 mode accepts: exactly {@code v1}. DSE 6 has no
-     * Paxos v2, and with {@code v1_without_linearizable_reads_or_rejected_writes} a SERIAL or LOCAL_SERIAL read
-     * proposes nothing: it still completes the in-progress round its quorum sees, but does not fence a proposal
-     * accepted only by replicas it did not hear from, which can reappear later, so the LWTs are not linearizable
-     * against the DSE nodes.
-     */
+    /** Exactly v1: DSE 6 has no Paxos v2, and the v1 variant without linearizable reads breaks LWTs against DSE. */
     private static boolean isDse6PaxosVariant(Config.PaxosVariant variant)
     {
         return variant == Config.PaxosVariant.v1;
@@ -155,11 +135,8 @@ public final class DseCompatibilityConfig
     }
 
     /**
-     * The on-disk half of the mode: the bti format at trie version bb, numeric sstable generations, and, for what is
-     * flushed and compacted, compressors DSE 6 is known to read (the default compression selector, and
-     * {@code flush_compression} {@code fast} or {@code table}: {@code adaptive} would flush with
-     * {@code AdaptiveCompressor}, {@code none} with {@code NoopCompressor}). Tools and clients check the selector and
-     * the trie version when they write ({@link #checkToolSSTableOutput()}).
+     * The on-disk half of the mode: bti at trie version bb, numeric generations and, for flushes and compactions,
+     * compressors DSE 6 reads (default selector, {@code flush_compression} {@code fast} or {@code table}).
      */
     private static void applyDse6SSTableOutput(Config conf, StorageCompatibilityMode storageMode)
     {
@@ -279,8 +256,7 @@ public final class DseCompatibilityConfig
         checkDse6TrieVersion();
         // logged once the version is known to be the one written
         logger.warn("Running in storage_compatibility_mode {}: the node writes trie {} sstables with numeric " +
-                    "generations and requires paxos_variant v1; it speaks with DSE 6 peers the pre-4.0 internode " +
-                    "dialect DSE uses with non-DSE peers, until storage_compatibility_mode is changed",
+                    "generations and speaks the pre-4.0 dialect with DSE 6 peers",
                     getStorageCompatibilityMode(), DSE_6_TRIE_INDEX_FORMAT_VERSION);
     }
 

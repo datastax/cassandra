@@ -64,7 +64,7 @@ public final class DseUpgradeMarker
     /**
      * Creates the marker if it is absent and syncs it and its directory to disk; returns true if this call created it.
      * Only the existence of the file matters: when its content cannot be written, the file is kept and the failure
-     * is thrown.
+     * is thrown. CREATE_NEW: of two concurrent callers only one creates it.
      */
     public static boolean writeIfAbsent() throws IOException
     {
