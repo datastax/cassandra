@@ -488,7 +488,7 @@ class EndpointStateSerializer implements IVersionedSerializer<EndpointState>
 {
     private static final Logger logger = LoggerFactory.getLogger(EndpointStateSerializer.class);
 
-    /** True when states are written and read with DSE's ordinals: below 4.0, spoken only with DSE 6 peers. */
+    /** True when states are written and read with DSE's ordinals: in the DSE 6 mode below 4.0 (only DSE 6 peers). */
     static boolean dseOrdinals(int version)
     {
         return version < MessagingService.VERSION_40 && DseCompat.enabled();
@@ -520,7 +520,7 @@ class EndpointStateSerializer implements IVersionedSerializer<EndpointState>
         {
             int key = in.readInt();
             VersionedValue value = VersionedValue.serializer.deserialize(in, version);
-            // an ordinal unknown here (DSE has one more padding state, 31) is dropped, not the whole message
+            // an ordinal unknown here (DSE has one more padding state, 31) is dropped without a log, not the message
             if ((key < 0 || key >= Gossiper.STATES.length) && dseOrdinals(version))
                 continue;
             states.put(Gossiper.STATES[key], value);

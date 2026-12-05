@@ -70,12 +70,12 @@ public final class DsePeers
         return netVersion == null ? -1 : parseNetVersion(netVersion.value);
     }
 
-    /** A gossiped {@code NET_VERSION}, or -1 when it is not a number. */
+    /** A gossiped {@code NET_VERSION}, or -1 when it is not a number of 0 or more. */
     static int parseNetVersion(String value)
     {
         try
         {
-            return Integer.parseInt(value);
+            return Math.max(-1, Integer.parseInt(value));
         }
         catch (NumberFormatException e)
         {
@@ -84,7 +84,7 @@ public final class DsePeers
     }
 
     /** Warns once per peer that gossips a pre-4.0 {@code NET_VERSION} (10 or 11): only DSE 6 peers may be below 4.0. */
-    public static void warnIfNotDse6(InetAddressAndPort peer, int netVersion)
+    static void warnIfNotDse6(InetAddressAndPort peer, int netVersion)
     {
         if (netVersion < MessagingService.VERSION_40 && WARNED_PRE40.add(peer))
             logger.warn("Peer {} gossips NET_VERSION {}: it is not a DSE 6 node, the only kind of peer " +
