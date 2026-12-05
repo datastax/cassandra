@@ -281,10 +281,6 @@ public class InboundConnectionInitiator
         private HandshakeProtocol.Initiate initiate;
         /** The third message of a pre-4.0 handshake (DSE 6 compatibility mode), once received. */
         private HandshakeProtocol.ConfirmOutboundPre40 confirmOutboundPre40;
-        /** True once our 4-byte answer (the dialect) to a pre-4.0 first message was queued (DSE 6 compatibility mode). */
-        private boolean pre40Answered;
-        /** True once any byte of a third pre-4.0 handshake message reached this handler, even if the socket closed since. */
-        private boolean pre40ConfirmStarted;
 
         /**
          * A future the essentially places a timeout on how long we'll wait for the peer
@@ -313,13 +309,15 @@ public class InboundConnectionInitiator
                     failHandshake(ctx);
                     return;
                 }
-                if (isAbandonedByDse())
+                if (DseCompat.enabled() && initiate.isPre40()
+                    && (initiate.requestMessagingVersion == DseCompat.NET_VERSION_PUBLISHED
+                        || initiate.requestMessagingVersion == DseCompat.DSE_VERSION_BYTE))
                 {
-                    logger.debug("peer {} did not send the third message of the pre-4.0 handshake (requested version {}, answered {}) " +
-                                 "within {} ms of the connection (on {}): expected from a DSE 6.8.65 node, which gives up {} " +
-                                 "and reconnects at {} on a new one; closing the socket",
-                                 remote, initiate.requestMessagingVersion, DseCompat.DSE_DIALECT, HandshakeProtocol.TIMEOUT_MILLIS,
-                                 settings.bindAddress, abandonedSocketDescription(), DseCompat.DSE_DIALECT);
+                    // a DSE node may give up such a socket without a third message and reconnect at 11 on a new one
+                    logger.debug("no third pre-4.0 handshake message from {} (requested version {}) within {} ms " +
+                                 "(on {}); closing the socket",
+                                 remote, initiate.requestMessagingVersion, HandshakeProtocol.TIMEOUT_MILLIS,
+                                 settings.bindAddress);
                     failHandshake(ctx);
                     return;
                 }
@@ -331,82 +329,13 @@ public class InboundConnectionInitiator
             }, HandshakeProtocol.TIMEOUT_MILLIS, MILLISECONDS);
         }
 
-        /**
-         * True when the handshake is stuck on a socket a DSE 6.8.65 node gave up on purpose (DSE 6 compatibility mode
-         * only): its pre-4.0 first message requested either 12 (a plain first message at
-         * {@link DseCompat#NET_VERSION_PUBLISHED}) or {@link DseCompat#DSE_VERSION_BYTE} (DSE's own flagged first
-         * message), we answered the dialect (11) and no byte reached this handler since (on a TLS connection, no
-         * decrypted byte). In both cases DSE 6.8.65 gives this socket up without a third message and reconnects at 11 on a
-         * new socket, which succeeds, as observed with DSE 6.8.65: for a plain first message at 12, DSE logs "Seed gossip
-         * version is 11; will not connect with that version" as a WARN when this node is one of its seeds; for its flagged
-         * first message, DSE closes the socket it gave up at once (it never shows in {@code ss -tn} on our node),
-         * reconnects at 11 on a new one about 120 ms later and logs the reconnection. DSE 6.9.26 does not give such a
-         * socket up: it sends the third message on the same socket after either first message (every socket an upgraded
-         * node accepted from a DSE 6.9.26 node reached an established connection), so this case is not expected with
-         * it. A socket closed before the timeout is handled by {@link #channelInactive}; a socket left
-         * open reaches the handshake timeout, which closes it.
-         * <p>
-         * A request at 10 or 11 does not qualify (no DSE node requests 10 from us, and after a request at 11 DSE sends the
-         * third message on the same socket), nor does a third message of which some bytes arrived, even if the peer closed
-         * the socket since: those keep the upstream error.
-         */
-        private boolean isAbandonedByDse()
-        {
-            return DseCompat.enabled()
-                   && pre40Answered
-                   && confirmOutboundPre40 == null
-                   && (initiate.requestMessagingVersion == DseCompat.NET_VERSION_PUBLISHED
-                       || initiate.requestMessagingVersion == DseCompat.DSE_VERSION_BYTE)
-                   && !pre40ConfirmStarted;
-        }
-
-        /** What a DSE 6.8.65 node gives up in the case {@link #isAbandonedByDse} recognises, for the debug lines. */
-        private String abandonedSocketDescription()
-        {
-            return initiate.requestMessagingVersion == DseCompat.DSE_VERSION_BYTE
-                   ? "the socket of its own flagged first message once answered with a plain pre-4.0 version"
-                   : "a socket answered below the version it stored for us";
-        }
-
-        /**
-         * The upstream handler does not cancel the handshake timeout when the channel closes, so the timeout still
-         * fires for a socket the peer closed before the handshake completed: with no first message decoded it logs a
-         * debug line; after a pre-4.0 first message (DSE 6 compatibility mode only: a 4.0-style one completes or fails
-         * the handshake at once) it logs {@code Timeout handshaking with ...}, except in the case
-         * {@link #isAbandonedByDse} recognises: such a socket that closes cancels the timeout with a debug line, since
-         * a DSE 6.8.65 node closes it to reconnect at 11.
-         * <p>
-         * Our handshake failures ({@link #failHandshake}, also run by the timeout) remove this handler before closing and
-         * a completed handshake removes it, so neither gets here; the close of every accepted socket when the inbound
-         * sockets shut down does, which is why the debug line does not say who closed the connection. On a TLS connection
-         * {@code SslHandler} passes the close on to this handler; that case is reasoned from netty's code, not covered by
-         * a test.
-         */
-        @Override
-        public void channelInactive(ChannelHandlerContext ctx) throws Exception
-        {
-            super.channelInactive(ctx);
-            if (isAbandonedByDse() && handshakeTimeout != null && handshakeTimeout.cancel(true))
-            {
-                logger.debug("the connection from peer {} (on {}) closed without the third message of the pre-4.0 handshake " +
-                             "(requested version {}, answered {}): expected from a DSE 6.8.65 node, which gives up {} " +
-                             "and reconnects at {} on a new one; handshake timeout cancelled",
-                             ctx.channel().remoteAddress(), settings.bindAddress, initiate.requestMessagingVersion, DseCompat.DSE_DIALECT,
-                             abandonedSocketDescription(), DseCompat.DSE_DIALECT);
-            }
-        }
-
         @Override
         protected void decode(ChannelHandlerContext ctx, ByteBuf in, List<Object> out) throws Exception
         {
             if (initiate == null)
                 initiate(ctx, in);
             else if (DseCompat.enabled() && initiate.isPre40() && confirmOutboundPre40 == null)
-            {
-                if (in.isReadable())
-                    pre40ConfirmStarted = true;
                 confirmPre40(ctx, in);
-            }
             else
                 throw new IllegalStateException("Should no longer be on pipeline");
         }
@@ -475,7 +404,7 @@ public class InboundConnectionInitiator
          * relative version) or a plain pre-4.0 one. We answer with the 3.0.14 dialect at once, whatever was
          * requested, and wait for the third message. DSE 6.9.26 sends it on the same socket, after its own first message
          * and after a plain first message at 12, as DSE's source has it; DSE 6.8.65 gives the socket up after either and
-         * reconnects at 11 on a new one instead (see {@link #isAbandonedByDse}).
+         * reconnects at 11 on a new one instead, leaving the socket to the handshake timeout.
          * <p>
          * Everything that can refuse the connection before the third message is checked before we answer, so a refused
          * peer gets no second message: streaming, an obsolete version (below 3.0, which DSE also closes without an
@@ -519,7 +448,6 @@ public class InboundConnectionInitiator
                 if (!future.isSuccess())
                     exceptionCaught(future.channel(), future.cause());
             });
-            pre40Answered = true;
 
             // the pipeline is set up once the third message arrives (confirmPre40)
         }
