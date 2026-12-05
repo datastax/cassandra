@@ -154,7 +154,6 @@ public class StartupChecks
                                                                       DseStartupChecks.checkDse6Artefacts,
                                                                       checkSSTablesFormat,
                                                                       checkSystemKeyspaceState,
-                                                                      DseStartupChecks.checkDse6Ec2NamingScheme,
                                                                       checkDatacenter,
                                                                       checkRack,
                                                                       checkLegacyAuthTables,
