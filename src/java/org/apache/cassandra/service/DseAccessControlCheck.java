@@ -108,9 +108,9 @@ import static java.util.concurrent.TimeUnit.SECONDS;
  * The check refuses whatever authorizer is configured (it fails closed: with one that enforces nothing, such as
  * {@code AllowAllAuthorizer}, the controls are not enforced either). With {@code NONE} nothing is read.
  */
-public final class Dse6AccessControlCheck
+public final class DseAccessControlCheck
 {
-    private static final Logger logger = LoggerFactory.getLogger(Dse6AccessControlCheck.class);
+    private static final Logger logger = LoggerFactory.getLogger(DseAccessControlCheck.class);
 
     public static final String RESTRICTED_COLUMN = "restricted";
     public static final String GRANTABLES_COLUMN = "grantables";
@@ -229,7 +229,7 @@ public final class Dse6AccessControlCheck
         }
     }
 
-    private Dse6AccessControlCheck()
+    private DseAccessControlCheck()
     {
     }
 
@@ -245,7 +245,7 @@ public final class Dse6AccessControlCheck
      */
     public static void verifyAtStartup() throws StartupException
     {
-        verifyAtStartup(Dse6AccessControlCheck::scan);
+        verifyAtStartup(DseAccessControlCheck::scan);
     }
 
     /** {@link #verifyAtStartup()} with its scan of this node's replica given, as {@link #scan} (called with null). */
@@ -323,7 +323,7 @@ public final class Dse6AccessControlCheck
         boolean fallbackChosen = CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY.getBoolean() ||
                                  CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS.getBoolean();
         long waitNanos = fallbackChosen ? 0 : SECONDS.toNanos(waitSeconds);
-        verifyAfterJoin(Dse6AccessControlCheck::scan, Clock.Global::nanoTime, nanos -> Uninterruptibles.sleepUninterruptibly(nanos, NANOSECONDS),
+        verifyAfterJoin(DseAccessControlCheck::scan, Clock.Global::nanoTime, nanos -> Uninterruptibles.sleepUninterruptibly(nanos, NANOSECONDS),
                         waitNanos, SECONDS.toNanos(RETRY_INTERVAL_SECONDS));
     }
 
@@ -496,7 +496,7 @@ public final class Dse6AccessControlCheck
      */
     public static List<String> recheck()
     {
-        return recheck(Dse6AccessControlCheck::scan);
+        return recheck(DseAccessControlCheck::scan);
     }
 
     /**
@@ -928,7 +928,7 @@ public final class Dse6AccessControlCheck
         {
             name = null;
         }
-        if (name != null && name.codePoints().noneMatch(Dse6AccessControlCheck::unsafeInALogLine))
+        if (name != null && name.codePoints().noneMatch(DseAccessControlCheck::unsafeInALogLine))
             return name.codePointCount(0, name.length()) <= TENANT_COLUMN_SHOWN
                    ? ColumnIdentifier.maybeQuote(name)
                    : ColumnIdentifier.maybeQuote(name.substring(0, name.offsetByCodePoints(0, TENANT_COLUMN_SHOWN))) + "... (cut)";
@@ -982,7 +982,7 @@ public final class Dse6AccessControlCheck
      */
     private static String shownInALog(String key)
     {
-        if (key.codePoints().anyMatch(Dse6AccessControlCheck::unsafeInALogLine))
+        if (key.codePoints().anyMatch(DseAccessControlCheck::unsafeInALogLine))
             return hexadecimal(ByteBufferUtil.bytes(key)) + " (bytes, not text)";
         boolean cut = key.codePointCount(0, key.length()) > TENANT_COLUMN_SHOWN;
         String shown = cut ? key.substring(0, key.offsetByCodePoints(0, TENANT_COLUMN_SHOWN)) : key;
@@ -1036,7 +1036,7 @@ public final class Dse6AccessControlCheck
      */
     private static String safeInALog(String name)
     {
-        if (name.codePoints().noneMatch(Dse6AccessControlCheck::unsafeInALogLine))
+        if (name.codePoints().noneMatch(DseAccessControlCheck::unsafeInALogLine))
             return name;
         return hexadecimal(ByteBufferUtil.bytes(name)) + " (bytes, not text)";
     }

@@ -57,7 +57,7 @@ import org.apache.cassandra.exceptions.UnavailableException;
 import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.SchemaConstants;
 import org.apache.cassandra.schema.TableMetadata;
-import org.apache.cassandra.service.Dse6AccessControlCheck.Findings;
+import org.apache.cassandra.service.DseAccessControlCheck.Findings;
 import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
@@ -89,7 +89,7 @@ import static org.assertj.core.api.Assertions.catchThrowable;
  * cannot be made run it with a single attempt, and its retries are tested with a cluster-wide read, a clock and a pause
  * of their own.
  */
-public class Dse6AccessControlCheckTest extends CQLTester
+public class DseAccessControlCheckTest extends CQLTester
 {
     private static final String OVERRIDE = "-Dcassandra.storage_compatibility_mode.ignore_dse_restrictions=true";
     private static final String ROLL_BACK = "Roll this node back to DSE, remove them there (";
@@ -157,7 +157,7 @@ public class Dse6AccessControlCheckTest extends CQLTester
     {
         DatabaseDescriptor.setStorageCompatibilityMode(storageModeBefore);
         leaveTheRing();
-        Dse6AccessControlCheck.resetLastCheck();
+        DseAccessControlCheck.resetLastCheck();
         CassandraAuthorizer.resetLoggedDseWriteGrants();
         for (String role : rolesToDelete)
             execute("DELETE FROM system_auth.role_permissions WHERE role = ?", role);
@@ -189,10 +189,10 @@ public class Dse6AccessControlCheckTest extends CQLTester
         void run() throws Exception;
     }
 
-    /** Runs {@code check} and returns the WARN messages {@link Dse6AccessControlCheck} logged meanwhile. */
+    /** Runs {@code check} and returns the WARN messages {@link DseAccessControlCheck} logged meanwhile. */
     private static List<String> warnings(Check check) throws Exception
     {
-        return messages(Dse6AccessControlCheck.class, Level.WARN, check);
+        return messages(DseAccessControlCheck.class, Level.WARN, check);
     }
 
     /** Runs {@code check} and returns the messages of {@code level} that the logger of {@code type} logged meanwhile. */
@@ -234,11 +234,11 @@ public class Dse6AccessControlCheckTest extends CQLTester
     {
         dse6();
         execute("INSERT INTO system_auth.role_permissions (role, resource, permissions) VALUES ('analyst', 'data/ks1/t1', {'SELECT'})");
-        Findings findings = Dse6AccessControlCheck.scan(null);
+        Findings findings = DseAccessControlCheck.scan(null);
         assertThat(findings.restrictions).isEmpty();
         assertThat(findings.rowLevelGrants).isEmpty();
         assertThat(findings.delegations).isEmpty();
-        Dse6AccessControlCheck.verifyAtStartup();
+        DseAccessControlCheck.verifyAtStartup();
     }
 
     @Test
@@ -247,8 +247,8 @@ public class Dse6AccessControlCheckTest extends CQLTester
         dse6();
         execute("INSERT INTO system_auth.role_permissions (role, resource, permissions) VALUES ('analyst', 'rows/top_secret/data/ks1/table1', {'SELECT', 'MODIFY'})");
         execute("INSERT INTO system_auth.role_permissions (role, resource, permissions) VALUES ('analyst', 'data/ks1/table1', {'SELECT'})");
-        assertThat(Dse6AccessControlCheck.scan(null).rowLevelGrants).containsExactly("role 'analyst' on rows/top_secret/data/ks1/table1: [MODIFY, SELECT]");
-        assertThatThrownBy(Dse6AccessControlCheck::verifyAtStartup)
+        assertThat(DseAccessControlCheck.scan(null).rowLevelGrants).containsExactly("role 'analyst' on rows/top_secret/data/ks1/table1: [MODIFY, SELECT]");
+        assertThatThrownBy(DseAccessControlCheck::verifyAtStartup)
         .isInstanceOf(StartupException.class)
         .hasMessage("storage_compatibility_mode DSE_6_8 refused: DSE access controls that this software does not " +
                     "enforce would grant access if ignored (found by this node's replica): row-level grants [role " +
@@ -261,26 +261,26 @@ public class Dse6AccessControlCheckTest extends CQLTester
     {
         dse6();
         // this node never joined a ring: the cluster-wide read fails, which is said, never reported as an all-clear
-        assertThat(warnings(() -> assertThat(Dse6AccessControlCheck.recheck()).isEmpty()))
+        assertThat(warnings(() -> assertThat(DseAccessControlCheck.recheck()).isEmpty()))
         .containsExactly("The periodic check of the DSE access controls could not read system_auth.role_permissions at LOCAL_QUORUM " +
                          "(Cannot achieve consistency level LOCAL_QUORUM); only this node's replica was checked");
-        assertThat(Dse6AccessControlCheck.lastCheck().findings).isEmpty();
-        assertThat(Dse6AccessControlCheck.lastCheck().source)
+        assertThat(DseAccessControlCheck.lastCheck().findings).isEmpty();
+        assertThat(DseAccessControlCheck.lastCheck().source)
         .isEqualTo("this node's replica only: the cluster-wide read failed (Cannot achieve consistency level LOCAL_QUORUM)");
 
         // a DSE node grants row-level access after this node started: reported, the node keeps running
         execute("INSERT INTO system_auth.role_permissions (role, resource, permissions) VALUES ('analyst', 'rows/top_secret/data/ks1/table1', {'SELECT'})");
-        assertThat(Dse6AccessControlCheck.recheck()).containsExactly("row-level grant role 'analyst' on rows/top_secret/data/ks1/table1: [SELECT]");
-        assertThat(Dse6AccessControlCheck.lastCheck().findings).containsExactly("row-level grant role 'analyst' on rows/top_secret/data/ks1/table1: [SELECT]");
+        assertThat(DseAccessControlCheck.recheck()).containsExactly("row-level grant role 'analyst' on rows/top_secret/data/ks1/table1: [SELECT]");
+        assertThat(DseAccessControlCheck.lastCheck().findings).containsExactly("row-level grant role 'analyst' on rows/top_secret/data/ks1/table1: [SELECT]");
 
         execute("DELETE FROM system_auth.role_permissions WHERE role = 'analyst'");
-        assertThat(Dse6AccessControlCheck.recheck()).isEmpty();
+        assertThat(DseAccessControlCheck.recheck()).isEmpty();
 
         // nothing is read, or logged, with NONE
         DatabaseDescriptor.setStorageCompatibilityMode(storageModeBefore);
         execute("INSERT INTO system_auth.role_permissions (role, resource, permissions) VALUES ('analyst', 'rows/top_secret/data/ks1/table1', {'SELECT'})");
         execute("INSERT INTO system_auth.role_permissions (role, resource, permissions) VALUES ('auditor', 'data/ks1', {'TRUNCATE'})");
-        assertThat(warnings(() -> assertThat(Dse6AccessControlCheck.recheck()).isEmpty())).isEmpty();
+        assertThat(warnings(() -> assertThat(DseAccessControlCheck.recheck()).isEmpty())).isEmpty();
     }
 
     @Test
@@ -289,21 +289,21 @@ public class Dse6AccessControlCheckTest extends CQLTester
         addDseColumns();
         dse6();
         execute("INSERT INTO system_auth.role_permissions (role, resource, permissions, grantables) VALUES ('delegate', 'data/ks1', {'SELECT'}, {'SELECT'})");
-        Findings findings = Dse6AccessControlCheck.scan(null);
+        Findings findings = DseAccessControlCheck.scan(null);
         assertThat(findings.delegations).containsExactly("role 'delegate' on data/ks1: [SELECT]");
         assertThat(findings.wouldGrantAccessIfDropped()).isFalse();
         // fail closed: dropped with a warning, the node starts; the warning comes from the cluster-wide pass only (once per start)
-        assertThat(warnings(Dse6AccessControlCheck::verifyAtStartup)).isEmpty();
+        assertThat(warnings(DseAccessControlCheck::verifyAtStartup)).isEmpty();
         try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY, true))
         {
-            assertThat(warnings(Dse6AccessControlCheck::verifyAfterJoin))
+            assertThat(warnings(DseAccessControlCheck::verifyAfterJoin))
             .contains("DSE AUTHORIZE FOR delegation in system_auth.role_permissions is not enforced by this software and is dropped " +
                       "(the delegate can no longer grant; re-grant AUTHORIZE where needed): role 'delegate' on data/ks1: [SELECT]");
         }
         // and so with the override when the cluster-wide read fails
         try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS, true))
         {
-            assertThat(warnings(Dse6AccessControlCheck::verifyAfterJoin))
+            assertThat(warnings(DseAccessControlCheck::verifyAfterJoin))
             .contains("DSE AUTHORIZE FOR delegation in system_auth.role_permissions is not enforced by this software and is dropped " +
                       "(the delegate can no longer grant; re-grant AUTHORIZE where needed): role 'delegate' on data/ks1: [SELECT]");
         }
@@ -311,17 +311,17 @@ public class Dse6AccessControlCheckTest extends CQLTester
         execute("INSERT INTO system_auth.role_permissions (role, resource, permissions, restricted) VALUES ('analyst', 'data/ks1/t1', {}, {'SELECT', 'MODIFY'})");
         execute("INSERT INTO system_auth.role_permissions (role, resource, permissions, restricted) VALUES ('auditor', 'data/ks1', {'SELECT'}, {})");
         execute("INSERT INTO system_auth.role_permissions (role, resource, permissions) VALUES ('auditor', 'rows/audit/data/ks1/t2', {'SELECT'})");
-        findings = Dse6AccessControlCheck.scan(null);
+        findings = DseAccessControlCheck.scan(null);
         assertThat(findings.restrictions).containsExactly("role 'analyst' on data/ks1/t1: [MODIFY, SELECT]");
         assertThat(findings.rowLevelGrants).containsExactly("role 'auditor' on rows/audit/data/ks1/t2: [SELECT]");
-        assertThatThrownBy(Dse6AccessControlCheck::verifyAtStartup)
+        assertThatThrownBy(DseAccessControlCheck::verifyAtStartup)
         .isInstanceOf(StartupException.class)
         .hasMessageContaining("RESTRICT [role 'analyst' on data/ks1/t1: [MODIFY, SELECT]]; row-level grants [role 'auditor' on rows/audit/data/ks1/t2: [SELECT]]")
         .hasMessageEndingWith(ROLL_BACK + "UNRESTRICT the roles, REVOKE the row-level grants" + UPGRADE_AGAIN);
 
         // the advice names what was found only
         execute("DELETE FROM system_auth.role_permissions WHERE role = 'auditor'");
-        assertThatThrownBy(Dse6AccessControlCheck::verifyAtStartup)
+        assertThatThrownBy(DseAccessControlCheck::verifyAtStartup)
         .isInstanceOf(StartupException.class)
         .hasMessageEndingWith(ROLL_BACK + "UNRESTRICT the roles" + UPGRADE_AGAIN);
     }
@@ -332,7 +332,7 @@ public class Dse6AccessControlCheckTest extends CQLTester
         dse6();
         execute("INSERT INTO system_auth.role_permissions (role, resource, permissions) VALUES ('analyst', 'rows/top_secret/data/ks1/table1', {'SELECT'})");
         // this node never joined a ring: the read at the authorizer's consistency (LOCAL_QUORUM) fails, and the check fails closed
-        assertThatThrownBy(Dse6AccessControlCheck::verifyAfterJoin)
+        assertThatThrownBy(DseAccessControlCheck::verifyAfterJoin)
         .isInstanceOf(StartupException.class)
         .hasMessage("storage_compatibility_mode DSE_6_8 refused: unable to read system_auth.role_permissions at " +
                     "LOCAL_QUORUM (Cannot achieve consistency level LOCAL_QUORUM), so the DSE access controls this " +
@@ -346,18 +346,18 @@ public class Dse6AccessControlCheckTest extends CQLTester
         try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY, true))
         {
             // the local findings are refused by this pass too, with the local text
-            assertThatThrownBy(Dse6AccessControlCheck::verifyAfterJoin)
+            assertThatThrownBy(DseAccessControlCheck::verifyAfterJoin)
             .isInstanceOf(StartupException.class)
             .hasMessageContaining("(found by this node's replica only: the cluster-wide read failed (Cannot achieve consistency level LOCAL_QUORUM)): " +
                                   "row-level grants [role 'analyst' on rows/top_secret/data/ks1/table1: [SELECT]]. The rows listed from " +
                                   "system_auth.role_permissions may be stale: the replica may hold partitions this node no longer owns (once " +
                                   "it is rolled back to DSE, run nodetool cleanup system_auth on it), or miss a removal made on DSE while this " +
                                   "node was down (once it is rolled back to DSE, hints or nodetool repair system_auth deliver it). ");
-            assertThatThrownBy(Dse6AccessControlCheck::verifyAtStartup).isInstanceOf(StartupException.class);
+            assertThatThrownBy(DseAccessControlCheck::verifyAtStartup).isInstanceOf(StartupException.class);
 
             // with a clean table the node starts, with a warning
             execute("DELETE FROM system_auth.role_permissions WHERE role = 'analyst'");
-            assertThat(warnings(Dse6AccessControlCheck::verifyAfterJoin))
+            assertThat(warnings(DseAccessControlCheck::verifyAfterJoin))
             .containsExactly("unable to read system_auth.role_permissions at LOCAL_QUORUM (Cannot achieve consistency level LOCAL_QUORUM), so the " +
                              "DSE access controls this software does not enforce cannot be checked across the cluster; only this node's replica " +
                              "was checked (cassandra.storage_compatibility_mode.dse_restrictions_local_check_only=true)");
@@ -365,7 +365,7 @@ public class Dse6AccessControlCheckTest extends CQLTester
         // the override that drops the controls knowingly also accepts the unchecked cluster
         try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS, true))
         {
-            Dse6AccessControlCheck.verifyAfterJoin();
+            DseAccessControlCheck.verifyAfterJoin();
         }
     }
 
@@ -376,16 +376,16 @@ public class Dse6AccessControlCheckTest extends CQLTester
         execute("INSERT INTO system_auth.role_permissions (role, resource, permissions) VALUES ('analyst', 'rows/top_secret/data/ks1/table1', {'SELECT'})");
         try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS, true))
         {
-            assertThat(warnings(Dse6AccessControlCheck::verifyAtStartup))
+            assertThat(warnings(DseAccessControlCheck::verifyAtStartup))
             .containsExactly(OVERRIDE_SET,
                              "DSE access controls that this software does not enforce are ignored " +
                              "(cassandra.storage_compatibility_mode.ignore_dse_restrictions=true) and access opens up accordingly " +
                              "(this node's replica): row-level grants [role 'analyst' on rows/top_secret/data/ks1/table1: [SELECT]]");
         }
         // compatstatus shows what was dropped knowingly from the start, not only after the first periodic check
-        assertThat(Dse6AccessControlCheck.lastCheck().findings).containsExactly("row-level grant role 'analyst' on rows/top_secret/data/ks1/table1: [SELECT]");
-        assertThat(Dse6AccessControlCheck.lastCheck().source).isEqualTo("this node's replica");
-        assertThatThrownBy(Dse6AccessControlCheck::verifyAtStartup).isInstanceOf(StartupException.class);
+        assertThat(DseAccessControlCheck.lastCheck().findings).containsExactly("row-level grant role 'analyst' on rows/top_secret/data/ks1/table1: [SELECT]");
+        assertThat(DseAccessControlCheck.lastCheck().source).isEqualTo("this node's replica");
+        assertThatThrownBy(DseAccessControlCheck::verifyAtStartup).isInstanceOf(StartupException.class);
     }
 
     /** A table as {@code RESTRICT ROWS ON <table> USING tenant} leaves it on DSE: 0x74656e616e74 is 'tenant' in UTF-8. */
@@ -410,28 +410,28 @@ public class Dse6AccessControlCheckTest extends CQLTester
         String undecodable = KEYSPACE + '.' + createTable("CREATE TABLE %s (tenant text PRIMARY KEY, v int) WITH extensions = {'DSE_RLACA': 0xff}");
         List<String> tables = List.of(table + " (tenant column tenant)", quoted + " (tenant column \"Tenant\")",
                                       undecodable + " (tenant column 0xff (not a column name))");
-        assertThat(Dse6AccessControlCheck.rowLevelRestrictedTables()).isEqualTo(tables);
+        assertThat(DseAccessControlCheck.rowLevelRestrictedTables()).isEqualTo(tables);
         dse6();
         // no advice about a stale replica: the tables come from the schema, not from the rows of this node's replica
-        assertThatThrownBy(Dse6AccessControlCheck::verifyAtStartup)
+        assertThatThrownBy(DseAccessControlCheck::verifyAtStartup)
         .isInstanceOf(StartupException.class)
         .hasMessage("storage_compatibility_mode DSE_6_8 refused: DSE access controls that this software does not " +
                     "enforce would grant access " +
                     "if ignored (found by this node's replica): row-level restricted tables in the schema " + tables + ". " +
                     unrestrictRows(table, quoted, undecodable));
-        assertThat(Dse6AccessControlCheck.lastCheck().findings)
+        assertThat(DseAccessControlCheck.lastCheck().findings)
         .isEqualTo(tables.stream().map(t -> "row-level restricted table in the schema " + t).collect(Collectors.toList()));
 
         // the second pass refuses them too, here from this node's replica
         try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY, true))
         {
-            assertThatThrownBy(Dse6AccessControlCheck::verifyAfterJoin)
+            assertThatThrownBy(DseAccessControlCheck::verifyAfterJoin)
             .isInstanceOf(StartupException.class)
             .hasMessageContaining("(found by " + LOCAL_ONLY + "): row-level restricted tables in the schema " + tables + ". " +
                                   unrestrictRows(table, quoted, undecodable));
         }
         // and so does a pass whose read of the permissions succeeds with nothing in them
-        assertThatThrownBy(() -> Dse6AccessControlCheck.verifyAfterJoin(consistency -> new Findings(), () -> 0L, nanos -> {}, 0, PAUSE))
+        assertThatThrownBy(() -> DseAccessControlCheck.verifyAfterJoin(consistency -> new Findings(), () -> 0L, nanos -> {}, 0, PAUSE))
         .isInstanceOf(StartupException.class)
         .hasMessage("storage_compatibility_mode DSE_6_8 refused: DSE access controls that this software does not " +
                     "enforce would grant access " +
@@ -443,31 +443,31 @@ public class Dse6AccessControlCheckTest extends CQLTester
     @Test
     public void theTenantColumnIsShownSafely()
     {
-        assertThat(Dse6AccessControlCheck.tenantColumn(ByteBufferUtil.bytes("tenant_id"))).isEqualTo("tenant_id");
-        assertThat(Dse6AccessControlCheck.tenantColumn(ByteBufferUtil.bytes("select"))).isEqualTo("\"select\"");
-        assertThat(Dse6AccessControlCheck.tenantColumn(ByteBufferUtil.EMPTY_BYTE_BUFFER)).isEqualTo("\"\"");
-        assertThat(Dse6AccessControlCheck.tenantColumn(ByteBufferUtil.bytes("t\u00E9nant"))).isEqualTo("\"t\u00E9nant\"");
-        String longName = "t".repeat(Dse6AccessControlCheck.TENANT_COLUMN_SHOWN + 1);
-        assertThat(Dse6AccessControlCheck.tenantColumn(ByteBufferUtil.bytes(longName)))
-        .isEqualTo("t".repeat(Dse6AccessControlCheck.TENANT_COLUMN_SHOWN) + "... (cut)");
-        assertThat(Dse6AccessControlCheck.tenantColumn(ByteBufferUtil.bytes("t".repeat(Dse6AccessControlCheck.TENANT_COLUMN_SHOWN))))
-        .isEqualTo("t".repeat(Dse6AccessControlCheck.TENANT_COLUMN_SHOWN));
+        assertThat(DseAccessControlCheck.tenantColumn(ByteBufferUtil.bytes("tenant_id"))).isEqualTo("tenant_id");
+        assertThat(DseAccessControlCheck.tenantColumn(ByteBufferUtil.bytes("select"))).isEqualTo("\"select\"");
+        assertThat(DseAccessControlCheck.tenantColumn(ByteBufferUtil.EMPTY_BYTE_BUFFER)).isEqualTo("\"\"");
+        assertThat(DseAccessControlCheck.tenantColumn(ByteBufferUtil.bytes("t\u00E9nant"))).isEqualTo("\"t\u00E9nant\"");
+        String longName = "t".repeat(DseAccessControlCheck.TENANT_COLUMN_SHOWN + 1);
+        assertThat(DseAccessControlCheck.tenantColumn(ByteBufferUtil.bytes(longName)))
+        .isEqualTo("t".repeat(DseAccessControlCheck.TENANT_COLUMN_SHOWN) + "... (cut)");
+        assertThat(DseAccessControlCheck.tenantColumn(ByteBufferUtil.bytes("t".repeat(DseAccessControlCheck.TENANT_COLUMN_SHOWN))))
+        .isEqualTo("t".repeat(DseAccessControlCheck.TENANT_COLUMN_SHOWN));
         // characters, not UTF-16 units: a character outside the BMP is never cut in two
         String outsideTheBmp = "\uD83D\uDE00";
-        assertThat(Dse6AccessControlCheck.tenantColumn(ByteBufferUtil.bytes(outsideTheBmp.repeat(Dse6AccessControlCheck.TENANT_COLUMN_SHOWN + 1))))
-        .isEqualTo('"' + outsideTheBmp.repeat(Dse6AccessControlCheck.TENANT_COLUMN_SHOWN) + "\"... (cut)");
+        assertThat(DseAccessControlCheck.tenantColumn(ByteBufferUtil.bytes(outsideTheBmp.repeat(DseAccessControlCheck.TENANT_COLUMN_SHOWN + 1))))
+        .isEqualTo('"' + outsideTheBmp.repeat(DseAccessControlCheck.TENANT_COLUMN_SHOWN) + "\"... (cut)");
         // a line break or another control character would forge log lines: the bytes are shown instead
-        assertThat(Dse6AccessControlCheck.tenantColumn(ByteBufferUtil.bytes("a\nb"))).isEqualTo("0x610a62 (not a column name)");
+        assertThat(DseAccessControlCheck.tenantColumn(ByteBufferUtil.bytes("a\nb"))).isEqualTo("0x610a62 (not a column name)");
         // so would a line separator, and a bidirectional override would disguise the text
-        assertThat(Dse6AccessControlCheck.tenantColumn(ByteBufferUtil.bytes("a\u2028b"))).isEqualTo("0x61e280a862 (not a column name)");
-        assertThat(Dse6AccessControlCheck.tenantColumn(ByteBufferUtil.bytes("a\u202Eb"))).isEqualTo("0x61e280ae62 (not a column name)");
-        byte[] notText = new byte[Dse6AccessControlCheck.TENANT_COLUMN_SHOWN + 1];
+        assertThat(DseAccessControlCheck.tenantColumn(ByteBufferUtil.bytes("a\u2028b"))).isEqualTo("0x61e280a862 (not a column name)");
+        assertThat(DseAccessControlCheck.tenantColumn(ByteBufferUtil.bytes("a\u202Eb"))).isEqualTo("0x61e280ae62 (not a column name)");
+        byte[] notText = new byte[DseAccessControlCheck.TENANT_COLUMN_SHOWN + 1];
         Arrays.fill(notText, (byte) 0xff);
-        assertThat(Dse6AccessControlCheck.tenantColumn(ByteBuffer.wrap(notText)))
-        .isEqualTo("0x" + "ff".repeat(Dse6AccessControlCheck.TENANT_COLUMN_SHOWN) + "... (cut) (not a column name)");
+        assertThat(DseAccessControlCheck.tenantColumn(ByteBuffer.wrap(notText)))
+        .isEqualTo("0x" + "ff".repeat(DseAccessControlCheck.TENANT_COLUMN_SHOWN) + "... (cut) (not a column name)");
         // the value is not consumed
         ByteBuffer value = ByteBufferUtil.bytes("tenant");
-        Dse6AccessControlCheck.tenantColumn(value);
+        DseAccessControlCheck.tenantColumn(value);
         assertThat(value.remaining()).isEqualTo(6);
     }
 
@@ -478,7 +478,7 @@ public class Dse6AccessControlCheckTest extends CQLTester
         dse6();
         execute("INSERT INTO system_auth.role_permissions (role, resource, permissions) VALUES ('analyst', 'rows/top_secret/data/ks1/table1', {'SELECT'})");
         // the advice about a stale replica is back with a row of this node's replica
-        assertThatThrownBy(Dse6AccessControlCheck::verifyAtStartup)
+        assertThatThrownBy(DseAccessControlCheck::verifyAtStartup)
         .isInstanceOf(StartupException.class)
         .hasMessage("storage_compatibility_mode DSE_6_8 refused: DSE access controls that this software does not " +
                     "enforce would grant access if ignored (found by this node's replica): row-level grants [role " +
@@ -487,8 +487,8 @@ public class Dse6AccessControlCheckTest extends CQLTester
                     "REVOKE the row-level grants, UNRESTRICT ROWS ON " + table + UPGRADE_AGAIN);
 
         // the periodic check reports them, from this node's replica when the cluster-wide read cannot be made
-        List<String> errors = messages(Dse6AccessControlCheck.class, Level.ERROR, () ->
-                                       assertThat(Dse6AccessControlCheck.recheck())
+        List<String> errors = messages(DseAccessControlCheck.class, Level.ERROR, () ->
+                                       assertThat(DseAccessControlCheck.recheck())
                                        .containsExactly("row-level grant role 'analyst' on rows/top_secret/data/ks1/table1: [SELECT]",
                                                         "row-level restricted table in the schema " + table + " (tenant column tenant)"));
         assertThat(errors).containsExactly("The periodic check (" + LOCAL_ONLY + ") found DSE access controls this node does not enforce: " +
@@ -496,7 +496,7 @@ public class Dse6AccessControlCheckTest extends CQLTester
                                            "row-level restricted tables in the schema [" + table + " (tenant column tenant)]; remove the " +
                                            "row-level grants on DSE, and do not run GRANT, REVOKE, RESTRICT, UNRESTRICT, " +
                                            "RESTRICT ROWS or UNRESTRICT ROWS on DSE nodes during the upgrade" + tablesRemedyOfTheErrorFor(table));
-        assertThat(Dse6AccessControlCheck.lastCheck().source).isEqualTo(LOCAL_ONLY);
+        assertThat(DseAccessControlCheck.lastCheck().source).isEqualTo(LOCAL_ONLY);
     }
 
     /** When neither read of the permissions can be made, the tables of the schema are still listed and logged. */
@@ -507,8 +507,8 @@ public class Dse6AccessControlCheckTest extends CQLTester
         dse6();
         RuntimeException broken = new IllegalStateException("broken read");
         RuntimeException clusterWide = new IllegalStateException("broken cluster-wide read");
-        List<ILoggingEvent> events = events(Dse6AccessControlCheck.class, () ->
-                                            assertThatThrownBy(() -> Dse6AccessControlCheck.recheck(consistency -> { throw consistency == null ? broken : clusterWide; }))
+        List<ILoggingEvent> events = events(DseAccessControlCheck.class, () ->
+                                            assertThatThrownBy(() -> DseAccessControlCheck.recheck(consistency -> { throw consistency == null ? broken : clusterWide; }))
                                             .isSameAs(broken));
         // the caller logs the failure: the one of the cluster-wide read goes with it, and no warning claims a read of the replica
         assertThat(broken.getSuppressed()).containsExactly(clusterWide);
@@ -520,8 +520,8 @@ public class Dse6AccessControlCheckTest extends CQLTester
                                            "row-level restricted tables in the schema [" + table + " (tenant column tenant)]; do not run GRANT, " +
                                            "REVOKE, RESTRICT, UNRESTRICT, RESTRICT ROWS or UNRESTRICT ROWS on DSE nodes during the upgrade" +
                                            tablesRemedyOfTheErrorFor(table));
-        assertThat(Dse6AccessControlCheck.lastCheck().source).isEqualTo(source);
-        assertThat(Dse6AccessControlCheck.lastCheck().findings).containsExactly("row-level restricted table in the schema " + table + " (tenant column tenant)");
+        assertThat(DseAccessControlCheck.lastCheck().source).isEqualTo(source);
+        assertThat(DseAccessControlCheck.lastCheck().findings).containsExactly("row-level restricted table in the schema " + table + " (tenant column tenant)");
     }
 
     /** The refusal names an UNRESTRICT ROWS statement for the first tables only, and lists them all. */
@@ -529,16 +529,16 @@ public class Dse6AccessControlCheckTest extends CQLTester
     public void theRefusalNamesTheFirstStatementsOnly() throws Throwable
     {
         List<String> tables = new ArrayList<>();
-        for (int i = 0; i <= Dse6AccessControlCheck.UNRESTRICT_ROWS_NAMED; i++)
+        for (int i = 0; i <= DseAccessControlCheck.UNRESTRICT_ROWS_NAMED; i++)
             tables.add(createRowLevelRestrictedTable());
         tables.sort(null);
         dse6();
-        Throwable refusal = catchThrowable(Dse6AccessControlCheck::verifyAtStartup);
+        Throwable refusal = catchThrowable(DseAccessControlCheck::verifyAtStartup);
         assertThat(refusal).isInstanceOf(StartupException.class);
         for (String table : tables)
             assertThat(refusal.getMessage()).containsOnlyOnce(table + " (tenant column tenant)");
         assertThat(refusal.getMessage())
-        .endsWith(ROLL_BACK + tables.subList(0, Dse6AccessControlCheck.UNRESTRICT_ROWS_NAMED).stream()
+        .endsWith(ROLL_BACK + tables.subList(0, DseAccessControlCheck.UNRESTRICT_ROWS_NAMED).stream()
                                     .map(table -> "UNRESTRICT ROWS ON " + table).collect(Collectors.joining(", ")) +
                   ", the same on the other 1 listed" + UPGRADE_AGAIN);
 
@@ -547,11 +547,11 @@ public class Dse6AccessControlCheckTest extends CQLTester
         {
             execute("ALTER TABLE " + tables.get(0) + " WITH extensions = {'DSE_RLACA': 0x74656e616e74, 'a\u202Eb': 0x02}");
         }
-        List<String> infos = messages(Dse6AccessControlCheck.class, Level.INFO, () -> catchThrowable(Dse6AccessControlCheck::verifyAtStartup));
+        List<String> infos = messages(DseAccessControlCheck.class, Level.INFO, () -> catchThrowable(DseAccessControlCheck::verifyAtStartup));
         assertThat(infos).hasSize(1);
         assertThat(infos.get(0)).startsWith("Tables with schema extensions other than DSE_RLACA, kept and not interpreted by this software " +
                                             "(not DSE access controls): [" + tables.get(0) + ": [0x61e280ae62 (bytes, not text)], " + tables.get(1) + ": ['other'], ")
-                                .endsWith(tables.get(Dse6AccessControlCheck.OTHER_EXTENSIONS_LOGGED - 1) + ": ['other']] and 1 more");
+                                .endsWith(tables.get(DseAccessControlCheck.OTHER_EXTENSIONS_LOGGED - 1) + ": ['other']] and 1 more");
     }
 
     /** The part of the periodic ERROR on a table restricted to rows, which an UNRESTRICT ROWS on DSE does not remove here. */
@@ -572,41 +572,41 @@ public class Dse6AccessControlCheckTest extends CQLTester
         List<String> found = List.of("row-level grant " + grant, "row-level restricted table in the schema " + table + " (tenant column tenant)");
         try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS, true))
         {
-            assertThat(warnings(Dse6AccessControlCheck::verifyAtStartup))
+            assertThat(warnings(DseAccessControlCheck::verifyAtStartup))
             .containsExactly(OVERRIDE_SET,
                              "DSE access controls that this software does not enforce are ignored " +
                              "(cassandra.storage_compatibility_mode.ignore_dse_restrictions=true) and access opens up accordingly " +
                              "(this node's replica): " + tables);
-            assertThat(Dse6AccessControlCheck.lastCheck().findings).isEqualTo(found);
+            assertThat(DseAccessControlCheck.lastCheck().findings).isEqualTo(found);
 
             // the second pass: its cluster-wide read fails here; what this node's replica and the schema hold is dropped knowingly
             // all the same, and stays listed
             String source = "not checked: the cluster-wide read failed and cassandra.storage_compatibility_mode.ignore_dse_restrictions=true; " +
                             "what this node's replica and the schema hold is listed";
-            assertThat(warnings(Dse6AccessControlCheck::verifyAfterJoin))
+            assertThat(warnings(DseAccessControlCheck::verifyAfterJoin))
             .containsExactly("unable to read system_auth.role_permissions at LOCAL_QUORUM (" + LOCAL_QUORUM_FAILED + "), so the DSE access " +
                              "controls this software does not enforce cannot be checked across the cluster; not checked " +
                              "(cassandra.storage_compatibility_mode.ignore_dse_restrictions=true: DSE access controls are dropped knowingly)",
                              "DSE access controls that this software does not enforce are ignored " +
                              "(cassandra.storage_compatibility_mode.ignore_dse_restrictions=true) and access opens up accordingly (" +
                              source + "): " + tables);
-            assertThat(Dse6AccessControlCheck.lastCheck().source).isEqualTo(source);
+            assertThat(DseAccessControlCheck.lastCheck().source).isEqualTo(source);
             // compatstatus shows a source starting so as unknown, never as an all-clear
-            assertThat(Dse6AccessControlCheck.lastCheck().source).startsWith(Dse6AccessControlCheck.NOT_CHECKED);
-            assertThat(Dse6AccessControlCheck.lastCheck().findings).isEqualTo(found);
+            assertThat(DseAccessControlCheck.lastCheck().source).startsWith(DseAccessControlCheck.NOT_CHECKED);
+            assertThat(DseAccessControlCheck.lastCheck().findings).isEqualTo(found);
 
             // and the periodic check does not log them at ERROR; here it runs after a DSE node revoked the grant, so its record
             // holds the table only
             execute("DELETE FROM system_auth.role_permissions WHERE role = 'analyst'");
-            assertThat(messages(Dse6AccessControlCheck.class, Level.ERROR, Dse6AccessControlCheck::recheck)).isEmpty();
-            assertThat(Dse6AccessControlCheck.lastCheck().source).isEqualTo(LOCAL_ONLY);
-            assertThat(Dse6AccessControlCheck.lastCheck().findings).containsExactly("row-level restricted table in the schema " + table + " (tenant column tenant)");
+            assertThat(messages(DseAccessControlCheck.class, Level.ERROR, DseAccessControlCheck::recheck)).isEmpty();
+            assertThat(DseAccessControlCheck.lastCheck().source).isEqualTo(LOCAL_ONLY);
+            assertThat(DseAccessControlCheck.lastCheck().findings).containsExactly("row-level restricted table in the schema " + table + " (tenant column tenant)");
 
             // when the second read of this node's replica fails, what the schema holds is still listed and dropped knowingly, and what
             // the first pass found in the replica stays listed, although the periodic check above replaced its record
             RuntimeException broken = new IllegalStateException("broken read");
-            List<String> warnings = messages(Dse6AccessControlCheck.class, Level.WARN, () ->
-                                             Dse6AccessControlCheck.verifyAfterJoin(consistency -> { throw broken; }, () -> 0L, nanos -> {}, 0, PAUSE));
+            List<String> warnings = messages(DseAccessControlCheck.class, Level.WARN, () ->
+                                             DseAccessControlCheck.verifyAfterJoin(consistency -> { throw broken; }, () -> 0L, nanos -> {}, 0, PAUSE));
             String schemaOnly = "not checked: the cluster-wide read failed and cassandra.storage_compatibility_mode.ignore_dse_restrictions=true; " +
                                 "what the schema holds and what the first pass found in this node's replica are listed (the read of this " +
                                 "node's replica failed again: broken read)";
@@ -615,18 +615,18 @@ public class Dse6AccessControlCheckTest extends CQLTester
                                                  "DSE access controls that this software does not enforce are ignored " +
                                                  "(cassandra.storage_compatibility_mode.ignore_dse_restrictions=true) and access opens up accordingly (" +
                                                  schemaOnly + "): row-level restricted tables in the schema [" + table + " (tenant column tenant)]");
-            assertThat(Dse6AccessControlCheck.lastCheck().source).isEqualTo(schemaOnly);
-            assertThat(Dse6AccessControlCheck.lastCheck().findings).isEqualTo(found);
+            assertThat(DseAccessControlCheck.lastCheck().source).isEqualTo(schemaOnly);
+            assertThat(DseAccessControlCheck.lastCheck().findings).isEqualTo(found);
 
             // the periodic check that can read nothing records the tables, throws, and logs no ERROR: they are dropped knowingly
-            List<String> errors = messages(Dse6AccessControlCheck.class, Level.ERROR, () ->
-                                           assertThatThrownBy(() -> Dse6AccessControlCheck.recheck(consistency -> { throw broken; })).isSameAs(broken));
+            List<String> errors = messages(DseAccessControlCheck.class, Level.ERROR, () ->
+                                           assertThatThrownBy(() -> DseAccessControlCheck.recheck(consistency -> { throw broken; })).isSameAs(broken));
             assertThat(errors).isEmpty();
             // the same failure for both reads: not suppressed by itself
             assertThat(broken.getSuppressed()).isEmpty();
-            assertThat(Dse6AccessControlCheck.lastCheck().source)
+            assertThat(DseAccessControlCheck.lastCheck().source)
             .isEqualTo("not checked: the cluster-wide read failed (broken read) and so did the read of this node's replica (broken read)");
-            assertThat(Dse6AccessControlCheck.lastCheck().findings).containsExactly("row-level restricted table in the schema " + table + " (tenant column tenant)");
+            assertThat(DseAccessControlCheck.lastCheck().findings).containsExactly("row-level restricted table in the schema " + table + " (tenant column tenant)");
         }
     }
 
@@ -638,39 +638,39 @@ public class Dse6AccessControlCheckTest extends CQLTester
         // the key is matched exactly, as DSE writes it
         String lowerCase = KEYSPACE + '.' + createTable("CREATE TABLE %s (k int PRIMARY KEY, v int) WITH extensions = {'dse_rlaca': 0x74656e616e74}");
         String restricted = createRowLevelRestrictedTable();
-        assertThat(Dse6AccessControlCheck.rowLevelRestrictedTables()).containsExactly(restricted + " (tenant column tenant)");
-        assertThat(Dse6AccessControlCheck.tablesWithOtherExtensions()).containsExactly(table + ": ['dse_rlac', 'other']", lowerCase + ": ['dse_rlaca']",
+        assertThat(DseAccessControlCheck.rowLevelRestrictedTables()).containsExactly(restricted + " (tenant column tenant)");
+        assertThat(DseAccessControlCheck.tablesWithOtherExtensions()).containsExactly(table + ": ['dse_rlac', 'other']", lowerCase + ": ['dse_rlaca']",
                                                                                        restricted + ": ['other']");
         // UNRESTRICT ROWS on DSE removes the key
         execute("ALTER TABLE " + restricted + " WITH extensions = {'other': 0x02}");
-        assertThat(Dse6AccessControlCheck.rowLevelRestrictedTables()).isEmpty();
+        assertThat(DseAccessControlCheck.rowLevelRestrictedTables()).isEmpty();
 
         // a long key is cut, an unsafe one is shown as its bytes, cut too
-        String longKey = "k".repeat(Dse6AccessControlCheck.TENANT_COLUMN_SHOWN + 1);
-        String unsafeKey = "\n".repeat(Dse6AccessControlCheck.TENANT_COLUMN_SHOWN + 1);
+        String longKey = "k".repeat(DseAccessControlCheck.TENANT_COLUMN_SHOWN + 1);
+        String unsafeKey = "\n".repeat(DseAccessControlCheck.TENANT_COLUMN_SHOWN + 1);
         String keys = KEYSPACE + '.' + createTable("CREATE TABLE %s (k int PRIMARY KEY, v int) WITH extensions = {'" + longKey + "': 0x01, '" +
                                                    unsafeKey + "': 0x02}");
-        assertThat(Dse6AccessControlCheck.tablesWithOtherExtensions())
-        .contains(keys + ": [0x" + "0a".repeat(Dse6AccessControlCheck.TENANT_COLUMN_SHOWN) + "... (cut) (bytes, not text), " +
-                  "'" + "k".repeat(Dse6AccessControlCheck.TENANT_COLUMN_SHOWN) + "'... (cut)]");
+        assertThat(DseAccessControlCheck.tablesWithOtherExtensions())
+        .contains(keys + ": [0x" + "0a".repeat(DseAccessControlCheck.TENANT_COLUMN_SHOWN) + "... (cut) (bytes, not text), " +
+                  "'" + "k".repeat(DseAccessControlCheck.TENANT_COLUMN_SHOWN) + "'... (cut)]");
         execute("DROP TABLE " + keys);
         dse6();
 
-        List<ILoggingEvent> events = events(Dse6AccessControlCheck.class, Dse6AccessControlCheck::verifyAtStartup);
+        List<ILoggingEvent> events = events(DseAccessControlCheck.class, DseAccessControlCheck::verifyAtStartup);
         assertThat(events).noneMatch(event -> event.getLevel().isGreaterOrEqual(Level.WARN));
         assertThat(events).filteredOn(event -> event.getLevel() == Level.INFO).extracting(ILoggingEvent::getFormattedMessage)
                           .containsExactly("Tables with schema extensions other than DSE_RLACA, kept and not interpreted by this software " +
                                            "(not DSE access controls): [" + table + ": ['dse_rlac', 'other'], " + lowerCase + ": ['dse_rlaca'], " +
                                            restricted + ": ['other']]");
-        assertThat(Dse6AccessControlCheck.lastCheck().findings).isEmpty();
+        assertThat(DseAccessControlCheck.lastCheck().findings).isEmpty();
 
         // the first pass only: neither the second pass nor the periodic check lists them again
         try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY, true))
         {
-            assertThat(messages(Dse6AccessControlCheck.class, Level.INFO, Dse6AccessControlCheck::verifyAfterJoin))
+            assertThat(messages(DseAccessControlCheck.class, Level.INFO, DseAccessControlCheck::verifyAfterJoin))
             .noneMatch(message -> message.contains("schema extensions"));
         }
-        assertThat(messages(Dse6AccessControlCheck.class, Level.INFO, Dse6AccessControlCheck::recheck))
+        assertThat(messages(DseAccessControlCheck.class, Level.INFO, DseAccessControlCheck::recheck))
         .noneMatch(message -> message.contains("schema extensions"));
     }
 
@@ -679,29 +679,29 @@ public class Dse6AccessControlCheckTest extends CQLTester
     {
         createRowLevelRestrictedTable();
         DatabaseDescriptor.setStorageCompatibilityMode(storageModeBefore);
-        Dse6AccessControlCheck.resetLastCheck();
-        assertThat(events(Dse6AccessControlCheck.class, () -> {
-            Dse6AccessControlCheck.verifyAtStartup();
-            Dse6AccessControlCheck.verifyAfterJoin();
-            assertThat(Dse6AccessControlCheck.recheck()).isEmpty();
+        DseAccessControlCheck.resetLastCheck();
+        assertThat(events(DseAccessControlCheck.class, () -> {
+            DseAccessControlCheck.verifyAtStartup();
+            DseAccessControlCheck.verifyAfterJoin();
+            assertThat(DseAccessControlCheck.recheck()).isEmpty();
         })).isEmpty();
-        assertThat(Dse6AccessControlCheck.lastCheck()).isNull();
+        assertThat(DseAccessControlCheck.lastCheck()).isNull();
     }
 
     @Test
     public void noneModeReadsNothing() throws Throwable
     {
         DatabaseDescriptor.setStorageCompatibilityMode(storageModeBefore);
-        Dse6AccessControlCheck.resetLastCheck();
+        DseAccessControlCheck.resetLastCheck();
         execute("INSERT INTO system_auth.role_permissions (role, resource, permissions) VALUES ('analyst', 'rows/top_secret/data/ks1/table1', {'SELECT'})");
-        Dse6AccessControlCheck.verifyAtStartup();
+        DseAccessControlCheck.verifyAtStartup();
         // the wait property of the DSE_6 mode is not even read: a wrong value says nothing
         try (WithProperties wait = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_CHECK_WAIT_SECONDS, "two minutes"))
         {
-            assertThat(warnings(Dse6AccessControlCheck::verifyAfterJoin)).isEmpty();
+            assertThat(warnings(DseAccessControlCheck::verifyAfterJoin)).isEmpty();
         }
         // no check was made: nothing to report
-        assertThat(Dse6AccessControlCheck.lastCheck()).isNull();
+        assertThat(DseAccessControlCheck.lastCheck()).isNull();
     }
 
     /** The warning of a startup pass that found the two lone grants of {@link #insertLoneWriteGrants}. */
@@ -729,25 +729,25 @@ public class Dse6AccessControlCheckTest extends CQLTester
     {
         dse6();
         insertLoneWriteGrants();
-        assertThat(Dse6AccessControlCheck.scan(null).loneWriteGrants).containsExactly(ANALYST_UPDATE, AUDITOR_TRUNCATE);
+        assertThat(DseAccessControlCheck.scan(null).loneWriteGrants).containsExactly(ANALYST_UPDATE, AUDITOR_TRUNCATE);
 
         List<String> authorizerWarnings = messages(CassandraAuthorizer.class, Level.WARN, () -> {
             // the first pass logs nothing
-            assertThat(warnings(Dse6AccessControlCheck::verifyAtStartup)).isEmpty();
+            assertThat(warnings(DseAccessControlCheck::verifyAtStartup)).isEmpty();
 
             // the second pass logs them once (here it cannot reach LOCAL_QUORUM, and relies on this node's replica)
             try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY, true))
             {
-                assertThat(warnings(Dse6AccessControlCheck::verifyAfterJoin)).containsOnlyOnce(bothFound(LOCAL_ONLY));
+                assertThat(warnings(DseAccessControlCheck::verifyAfterJoin)).containsOnlyOnce(bothFound(LOCAL_ONLY));
             }
         });
         // not one warning per row as well
         assertThat(authorizerWarnings).noneMatch(message -> message.startsWith("Ignoring the permission '"));
         // this node's replica alone may not hold them all: the first complete periodic read logs them again, once
         joinTheRing();
-        assertThat(warnings(() -> assertThat(Dse6AccessControlCheck.recheck()).isEmpty()))
+        assertThat(warnings(() -> assertThat(DseAccessControlCheck.recheck()).isEmpty()))
         .containsExactly(bothFound("the periodic check, a LOCAL_QUORUM read"));
-        assertThat(warnings(() -> assertThat(Dse6AccessControlCheck.recheck()).isEmpty())).isEmpty();
+        assertThat(warnings(() -> assertThat(DseAccessControlCheck.recheck()).isEmpty())).isEmpty();
         leaveTheRing();
 
         // the override that accepts an unchecked cluster reads this node's replica again and logs what it finds
@@ -755,7 +755,7 @@ public class Dse6AccessControlCheckTest extends CQLTester
                            "what this node's replica and the schema hold is listed";
         try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS, true))
         {
-            assertThat(warnings(Dse6AccessControlCheck::verifyAfterJoin)).containsOnlyOnce(bothFound(unchecked));
+            assertThat(warnings(DseAccessControlCheck::verifyAfterJoin)).containsOnlyOnce(bothFound(unchecked));
         }
 
         // when that read fails too (and the schema holds no table restricted to rows), the failure is logged, saying
@@ -763,8 +763,8 @@ public class Dse6AccessControlCheckTest extends CQLTester
         RuntimeException broken = new IllegalStateException("broken read");
         try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS, true))
         {
-            List<ILoggingEvent> events = events(Dse6AccessControlCheck.class, () ->
-                                                Dse6AccessControlCheck.verifyAfterJoin(consistency -> { throw broken; }, () -> 0L, nanos -> {}, 0, PAUSE));
+            List<ILoggingEvent> events = events(DseAccessControlCheck.class, () ->
+                                                DseAccessControlCheck.verifyAfterJoin(consistency -> { throw broken; }, () -> 0L, nanos -> {}, 0, PAUSE));
             // nothing is dropped knowingly: no "access opens up" line
             assertThat(events).filteredOn(event -> event.getLevel() == Level.WARN).extracting(ILoggingEvent::getFormattedMessage)
                               .containsExactly(BROKEN_READ_IGNORED, NOT_READ_AGAIN);
@@ -775,19 +775,19 @@ public class Dse6AccessControlCheckTest extends CQLTester
         try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS,
                                                                   true))
         {
-            Dse6AccessControlCheck.verifyAtStartup();
-            assertThat(warnings(() -> Dse6AccessControlCheck.verifyAfterJoin(consistency -> { throw broken; }, () -> 0L,
+            DseAccessControlCheck.verifyAtStartup();
+            assertThat(warnings(() -> DseAccessControlCheck.verifyAfterJoin(consistency -> { throw broken; }, () -> 0L,
                                                                              nanos -> {}, 0, PAUSE)))
             .containsExactly(BROKEN_READ_IGNORED, NOT_READ_AGAIN);
         }
         joinTheRing();
-        assertThat(warnings(() -> assertThat(Dse6AccessControlCheck.recheck()).isEmpty()))
+        assertThat(warnings(() -> assertThat(DseAccessControlCheck.recheck()).isEmpty()))
         .containsExactly(bothFound("the periodic check, a LOCAL_QUORUM read"));
         leaveTheRing();
         // the local-only fallback reads the replica through the same scan, and refuses the start when it fails
         try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY, true))
         {
-            assertThatThrownBy(() -> Dse6AccessControlCheck.verifyAfterJoin(consistency -> { throw broken; }, () -> 0L, nanos -> {}, 0, PAUSE))
+            assertThatThrownBy(() -> DseAccessControlCheck.verifyAfterJoin(consistency -> { throw broken; }, () -> 0L, nanos -> {}, 0, PAUSE))
             .isInstanceOf(StartupException.class)
             .hasMessage("storage_compatibility_mode DSE_6_8 refused: unable to read system_auth.role_permissions on " +
                         "this node (java.lang.IllegalStateException: broken read), so the DSE access controls this " +
@@ -813,7 +813,7 @@ public class Dse6AccessControlCheckTest extends CQLTester
         // a role name that could break a log line is shown in hexadecimal
         rolesToDelete.add("a\nb");
         execute(insert + "(?, 'data/ks1', {'TRUNCATE'})", "a\nb");
-        assertThat(Dse6AccessControlCheck.scan(null).loneWriteGrants)
+        assertThat(DseAccessControlCheck.scan(null).loneWriteGrants)
         .containsExactly("role '0x610a62 (bytes, not text)' on data/ks1: TRUNCATE", ANALYST_UPDATE, AUDITOR_TRUNCATE);
     }
 
@@ -828,9 +828,9 @@ public class Dse6AccessControlCheckTest extends CQLTester
         dse6();
         insertLoneWriteGrants();
         joinTheRing();
-        assertThat(warnings(Dse6AccessControlCheck::verifyAfterJoin)).containsExactly(bothFound("a LOCAL_QUORUM read"));
+        assertThat(warnings(DseAccessControlCheck::verifyAfterJoin)).containsExactly(bothFound("a LOCAL_QUORUM read"));
         // the same grants: not logged again
-        assertThat(warnings(() -> assertThat(Dse6AccessControlCheck.recheck()).isEmpty())).isEmpty();
+        assertThat(warnings(() -> assertThat(DseAccessControlCheck.recheck()).isEmpty())).isEmpty();
 
         // a DSE node drops the role 'auditor', revokes UPDATE from 'analyst' and grants TRUNCATE alone to 'delegate'
         execute("DELETE FROM system_auth.role_permissions WHERE role = 'auditor'");
@@ -839,18 +839,18 @@ public class Dse6AccessControlCheckTest extends CQLTester
 
         // this node's replica only: not logged
         leaveTheRing();
-        assertThat(warnings(() -> assertThat(Dse6AccessControlCheck.recheck()).isEmpty()))
+        assertThat(warnings(() -> assertThat(DseAccessControlCheck.recheck()).isEmpty()))
         .containsExactly("The periodic check of the DSE access controls could not read system_auth.role_permissions at LOCAL_QUORUM (" +
                          LOCAL_QUORUM_FAILED + "); only this node's replica was checked");
 
         // a complete read logs them all, once
         joinTheRing();
         String periodic = "the periodic check, a LOCAL_QUORUM read";
-        assertThat(warnings(() -> assertThat(Dse6AccessControlCheck.recheck()).isEmpty()))
+        assertThat(warnings(() -> assertThat(DseAccessControlCheck.recheck()).isEmpty()))
         .containsExactly("Found 1 grant(s) of UPDATE or TRUNCATE alone in system_auth.role_permissions (" + periodic +
                          ')' + DROPPED +
                          '[' + DELEGATE_TRUNCATE + ']' + LONE_GRANTS_REMEDY);
-        assertThat(warnings(() -> assertThat(Dse6AccessControlCheck.recheck()).isEmpty())).isEmpty();
+        assertThat(warnings(() -> assertThat(DseAccessControlCheck.recheck()).isEmpty())).isEmpty();
 
         // the authorizer logs the lone grant it reads, whatever the check logged
         CassandraAuthorizer authorizer = (CassandraAuthorizer) DatabaseDescriptor.getAuthorizer();
@@ -863,11 +863,11 @@ public class Dse6AccessControlCheckTest extends CQLTester
 
         // none left: said once, at INFO
         execute("DELETE FROM system_auth.role_permissions WHERE role = 'delegate' AND resource = 'data/ks2'");
-        Check recheck = () -> assertThat(Dse6AccessControlCheck.recheck()).isEmpty();
-        assertThat(messages(Dse6AccessControlCheck.class, Level.INFO, recheck))
+        Check recheck = () -> assertThat(DseAccessControlCheck.recheck()).isEmpty();
+        assertThat(messages(DseAccessControlCheck.class, Level.INFO, recheck))
         .containsExactly("No grant of UPDATE or TRUNCATE alone found in system_auth.role_permissions (" + periodic +
                          ')');
-        assertThat(messages(Dse6AccessControlCheck.class, Level.INFO, recheck))
+        assertThat(messages(DseAccessControlCheck.class, Level.INFO, recheck))
         .noneMatch(message -> message.startsWith("No grant of UPDATE or TRUNCATE alone"));
     }
 
@@ -881,29 +881,29 @@ public class Dse6AccessControlCheckTest extends CQLTester
         dse6();
         try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY, true))
         {
-            assertThat(messages(Dse6AccessControlCheck.class, Level.INFO, Dse6AccessControlCheck::verifyAfterJoin))
+            assertThat(messages(DseAccessControlCheck.class, Level.INFO, DseAccessControlCheck::verifyAfterJoin))
             .noneMatch(message -> message.startsWith("No grant of UPDATE or TRUNCATE alone"));
         }
         joinTheRing();
         // none in this node's replica alone was no all-clear: the first complete periodic read gives it, once
         String none = "No grant of UPDATE or TRUNCATE alone found in system_auth.role_permissions (";
-        Check periodic = () -> assertThat(Dse6AccessControlCheck.recheck()).isEmpty();
-        assertThat(messages(Dse6AccessControlCheck.class, Level.INFO, periodic))
+        Check periodic = () -> assertThat(DseAccessControlCheck.recheck()).isEmpty();
+        assertThat(messages(DseAccessControlCheck.class, Level.INFO, periodic))
         .containsExactly(none + "the periodic check, a LOCAL_QUORUM read)");
-        assertThat(messages(Dse6AccessControlCheck.class, Level.INFO, periodic))
+        assertThat(messages(DseAccessControlCheck.class, Level.INFO, periodic))
         .noneMatch(message -> message.startsWith(none));
-        assertThat(messages(Dse6AccessControlCheck.class, Level.INFO, Dse6AccessControlCheck::verifyAfterJoin))
+        assertThat(messages(DseAccessControlCheck.class, Level.INFO, DseAccessControlCheck::verifyAfterJoin))
         .containsOnlyOnce("No grant of UPDATE or TRUNCATE alone found in system_auth.role_permissions (a LOCAL_QUORUM read)");
 
         List<String> lone = new ArrayList<>();
-        for (int i = 0; i < Dse6AccessControlCheck.LONE_GRANTS_LOGGED + 1; i++)
+        for (int i = 0; i < DseAccessControlCheck.LONE_GRANTS_LOGGED + 1; i++)
         {
             String role = String.format("dse_bounded_%02d", i);
             rolesToDelete.add(role);
             execute("INSERT INTO system_auth.role_permissions (role, resource, permissions) VALUES (?, 'data/ks1', {'TRUNCATE'})", role);
             lone.add("role '" + role + "' on data/ks1: TRUNCATE");
         }
-        assertThat(warnings(Dse6AccessControlCheck::verifyAfterJoin))
+        assertThat(warnings(DseAccessControlCheck::verifyAfterJoin))
         .containsExactly("Found 21 grant(s) of UPDATE or TRUNCATE alone in system_auth.role_permissions (a LOCAL_QUORUM read)" +
                          DROPPED + lone.subList(0, 20) + " and 1 more" + LONE_GRANTS_REMEDY);
     }
@@ -919,10 +919,10 @@ public class Dse6AccessControlCheckTest extends CQLTester
         DatabaseDescriptor.setAuthorizer(new AllowAllAuthorizer());
         try
         {
-            assertThat(Dse6AccessControlCheck.scan(null).loneWriteGrants).isEmpty();
-            assertThat(messages(Dse6AccessControlCheck.class, Level.INFO, Dse6AccessControlCheck::verifyAfterJoin)).isEmpty();
-            assertThat(warnings(Dse6AccessControlCheck::verifyAfterJoin)).isEmpty();
-            assertThat(warnings(() -> assertThat(Dse6AccessControlCheck.recheck()).isEmpty())).isEmpty();
+            assertThat(DseAccessControlCheck.scan(null).loneWriteGrants).isEmpty();
+            assertThat(messages(DseAccessControlCheck.class, Level.INFO, DseAccessControlCheck::verifyAfterJoin)).isEmpty();
+            assertThat(warnings(DseAccessControlCheck::verifyAfterJoin)).isEmpty();
+            assertThat(warnings(() -> assertThat(DseAccessControlCheck.recheck()).isEmpty())).isEmpty();
         }
         finally
         {
@@ -932,7 +932,7 @@ public class Dse6AccessControlCheckTest extends CQLTester
 
     // ---- the retries of the cluster-wide read ----
 
-    private static final long PAUSE = SECONDS.toNanos(Dse6AccessControlCheck.RETRY_INTERVAL_SECONDS);
+    private static final long PAUSE = SECONDS.toNanos(DseAccessControlCheck.RETRY_INTERVAL_SECONDS);
     private static final String TIMED_OUT = "Operation timed out - received only 0 responses.";
 
     /** A clock the pauses and the reads move forward, recording the pauses. */
@@ -991,7 +991,7 @@ public class Dse6AccessControlCheckTest extends CQLTester
     private static String retryWarning(int attempt, String failure, long waitSeconds)
     {
         return "The startup check of the DSE access controls could not read system_auth.role_permissions at LOCAL_QUORUM (attempt " + attempt +
-               ": " + failure + "); retrying in " + Dse6AccessControlCheck.RETRY_INTERVAL_SECONDS + " s, for up to " + waitSeconds + " s " +
+               ": " + failure + "); retrying in " + DseAccessControlCheck.RETRY_INTERVAL_SECONDS + " s, for up to " + waitSeconds + " s " +
                "(cassandra.storage_compatibility_mode.dse_restrictions_check_wait_seconds): the replicas of system_auth may not be reachable yet";
     }
 
@@ -1019,14 +1019,14 @@ public class Dse6AccessControlCheckTest extends CQLTester
                                                      new ReadTimeoutException(ConsistencyLevel.LOCAL_QUORUM, 0, 2, false)),
                                              new Findings(), time);
         List<String> infos = new ArrayList<>();
-        List<String> warnings = warnings(() -> infos.addAll(messages(Dse6AccessControlCheck.class, Level.INFO,
-                                                                     () -> Dse6AccessControlCheck.verifyAfterJoin(read, time.now::get, time,
+        List<String> warnings = warnings(() -> infos.addAll(messages(DseAccessControlCheck.class, Level.INFO,
+                                                                     () -> DseAccessControlCheck.verifyAfterJoin(read, time.now::get, time,
                                                                                                                   SECONDS.toNanos(120), PAUSE))));
         assertThat(read.attempts).isEqualTo(3);
         assertThat(time.pauses).containsExactly(PAUSE, PAUSE);
         assertThat(warnings).containsExactly(retryWarning(1, LOCAL_QUORUM_FAILED, 120), retryWarning(2, TIMED_OUT, 120));
         assertThat(infos).contains("The startup check of the DSE access controls read system_auth.role_permissions at LOCAL_QUORUM on attempt 3");
-        assertThat(Dse6AccessControlCheck.lastCheck().source).isEqualTo("a LOCAL_QUORUM read");
+        assertThat(DseAccessControlCheck.lastCheck().source).isEqualTo("a LOCAL_QUORUM read");
     }
 
     /** What the read finds once it succeeds after retries is refused as always. */
@@ -1038,7 +1038,7 @@ public class Dse6AccessControlCheckTest extends CQLTester
         findings.rowLevelGrants.add("role 'analyst' on rows/top_secret/data/ks1/table1: [SELECT]");
         FakeTime time = new FakeTime();
         ScriptedRead read = new ScriptedRead(List.of(new ReadTimeoutException(ConsistencyLevel.LOCAL_QUORUM, 1, 2, false)), findings, time);
-        assertThatThrownBy(() -> Dse6AccessControlCheck.verifyAfterJoin(read, time.now::get, time, SECONDS.toNanos(120), PAUSE))
+        assertThatThrownBy(() -> DseAccessControlCheck.verifyAfterJoin(read, time.now::get, time, SECONDS.toNanos(120), PAUSE))
         .isInstanceOf(StartupException.class)
         .hasMessage("storage_compatibility_mode DSE_6_8 refused: DSE access controls that this software does not " +
                     "enforce would grant access if ignored (found by a LOCAL_QUORUM read): row-level grants [role " +
@@ -1058,7 +1058,7 @@ public class Dse6AccessControlCheckTest extends CQLTester
         // attempts at 0, 5 and 10 s: the one at 10 s starts exactly at the end of the wait, one at 15 s would start after it
         FakeTime time = new FakeTime();
         ScriptedRead read = new ScriptedRead(List.of(), null, time);
-        assertThatThrownBy(() -> Dse6AccessControlCheck.verifyAfterJoin(read, time.now::get, time, SECONDS.toNanos(10), PAUSE))
+        assertThatThrownBy(() -> DseAccessControlCheck.verifyAfterJoin(read, time.now::get, time, SECONDS.toNanos(10), PAUSE))
         .isInstanceOf(StartupException.class)
         .hasMessage(refusal(TIMED_OUT, " after 3 attempts in 10 s"))
         .hasCauseInstanceOf(ReadTimeoutException.class);
@@ -1073,7 +1073,7 @@ public class Dse6AccessControlCheckTest extends CQLTester
         dse6();
         FakeTime time = new FakeTime();
         ScriptedRead read = new ScriptedRead(List.of(), null, time);
-        assertThatThrownBy(() -> Dse6AccessControlCheck.verifyAfterJoin(read, time.now::get, time, 0, 0))
+        assertThatThrownBy(() -> DseAccessControlCheck.verifyAfterJoin(read, time.now::get, time, 0, 0))
         .isInstanceOf(StartupException.class)
         .hasMessage(refusal(TIMED_OUT, ""));
         assertThat(read.attempts).isEqualTo(1);
@@ -1087,7 +1087,7 @@ public class Dse6AccessControlCheckTest extends CQLTester
         dse6();
         FakeTime time = new FakeTime();
         ScriptedRead read = new ScriptedRead(List.of(), null, time, SECONDS.toNanos(5));
-        assertThatThrownBy(() -> Dse6AccessControlCheck.verifyAfterJoin(read, time.now::get, time, SECONDS.toNanos(22), PAUSE))
+        assertThatThrownBy(() -> DseAccessControlCheck.verifyAfterJoin(read, time.now::get, time, SECONDS.toNanos(22), PAUSE))
         .isInstanceOf(StartupException.class)
         .hasMessage(refusal(TIMED_OUT, " after 3 attempts in 25 s"));
         assertThat(read.attempts).isEqualTo(3);
@@ -1104,7 +1104,7 @@ public class Dse6AccessControlCheckTest extends CQLTester
         {
             FakeTime time = new FakeTime();
             ScriptedRead read = new ScriptedRead(List.of(failure), new Findings(), time);
-            assertThatThrownBy(() -> Dse6AccessControlCheck.verifyAfterJoin(read, time.now::get, time, SECONDS.toNanos(120), PAUSE))
+            assertThatThrownBy(() -> DseAccessControlCheck.verifyAfterJoin(read, time.now::get, time, SECONDS.toNanos(120), PAUSE))
             .isInstanceOf(StartupException.class)
             .hasMessage(refusal(failure.getMessage(), ""))
             .hasCause(failure);
@@ -1125,7 +1125,7 @@ public class Dse6AccessControlCheckTest extends CQLTester
         assertThat(STORAGE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_CHECK_WAIT_SECONDS.getDefaultValue()).isEqualTo("120");
         try (WithProperties wait = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_CHECK_WAIT_SECONDS, 7))
         {
-            assertThatThrownBy(Dse6AccessControlCheck::verifyAfterJoin)
+            assertThatThrownBy(DseAccessControlCheck::verifyAfterJoin)
             .isInstanceOf(StartupException.class)
             .hasMessageStartingWith("storage_compatibility_mode DSE_6_8 refused: unable to read " +
                                     "system_auth.role_permissions at LOCAL_QUORUM (" +
@@ -1135,7 +1135,7 @@ public class Dse6AccessControlCheckTest extends CQLTester
             {
                 try (WithProperties fallback = new WithProperties().set(property, true))
                 {
-                    List<String> warnings = warnings(Dse6AccessControlCheck::verifyAfterJoin);
+                    List<String> warnings = warnings(DseAccessControlCheck::verifyAfterJoin);
                     assertThat(warnings).as(property.getKey()).noneMatch(line -> line.contains("retrying in"));
                     assertThat(warnings).as(property.getKey()).anyMatch(line -> line.startsWith(unableToRead(LOCAL_QUORUM_FAILED, "")));
                 }
@@ -1144,7 +1144,7 @@ public class Dse6AccessControlCheckTest extends CQLTester
         // a negative value makes a single attempt
         try (WithProperties wait = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_CHECK_WAIT_SECONDS, -5))
         {
-            assertThat(warnings(() -> assertThatThrownBy(Dse6AccessControlCheck::verifyAfterJoin)
+            assertThat(warnings(() -> assertThatThrownBy(DseAccessControlCheck::verifyAfterJoin)
                                       .isInstanceOf(StartupException.class)
                                       .hasMessageStartingWith("storage_compatibility_mode DSE_6_8 refused: unable to " +
                                                               "read system_auth.role_permissions " +
@@ -1159,14 +1159,14 @@ public class Dse6AccessControlCheckTest extends CQLTester
             {
                 String refused = "storage_compatibility_mode DSE_6_8 refused: invalid value '" + invalid + "' for " +
                                  "cassandra.storage_compatibility_mode.dse_restrictions_check_wait_seconds: a number of seconds is expected";
-                assertThatThrownBy(Dse6AccessControlCheck::verifyAfterJoin).isInstanceOf(StartupException.class).hasMessage(refused);
-                assertThatThrownBy(Dse6AccessControlCheck::verifyAtStartup).isInstanceOf(StartupException.class).hasMessage(refused);
+                assertThatThrownBy(DseAccessControlCheck::verifyAfterJoin).isInstanceOf(StartupException.class).hasMessage(refused);
+                assertThatThrownBy(DseAccessControlCheck::verifyAtStartup).isInstanceOf(StartupException.class).hasMessage(refused);
                 for (CassandraRelevantProperties fallback : new CassandraRelevantProperties[]{ STORAGE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY,
                                                                                                 STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS })
                 {
                     try (WithProperties set = new WithProperties().set(fallback, true))
                     {
-                        assertThatThrownBy(Dse6AccessControlCheck::verifyAfterJoin).as(fallback.getKey()).isInstanceOf(StartupException.class).hasMessage(refused);
+                        assertThatThrownBy(DseAccessControlCheck::verifyAfterJoin).as(fallback.getKey()).isInstanceOf(StartupException.class).hasMessage(refused);
                     }
                 }
             }
@@ -1184,25 +1184,25 @@ public class Dse6AccessControlCheckTest extends CQLTester
         joinTheRing();
         try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS, true))
         {
-            Dse6AccessControlCheck.verifyAtStartup();
-            Dse6AccessControlCheck.verifyAfterJoin();
+            DseAccessControlCheck.verifyAtStartup();
+            DseAccessControlCheck.verifyAfterJoin();
             execute("INSERT INTO system_auth.role_permissions (role, resource, permissions) VALUES ('analyst', 'rows/top_secret/data/ks1/table1', {'SELECT'})");
             String grant = "row-level grant role 'analyst' on rows/top_secret/data/ks1/table1: [SELECT]";
-            List<ILoggingEvent> first = events(Dse6AccessControlCheck.class, Dse6AccessControlCheck::recheck);
+            List<ILoggingEvent> first = events(DseAccessControlCheck.class, DseAccessControlCheck::recheck);
             assertThat(first).noneMatch(e -> e.getLevel() == Level.ERROR);
             assertThat(first).filteredOn(e -> e.getLevel() == Level.WARN).extracting(ILoggingEvent::getFormattedMessage)
                              .containsExactly("The periodic check (a LOCAL_QUORUM read) found DSE access controls this software does not enforce, " +
                                               "dropped knowingly (cassandra.storage_compatibility_mode.ignore_dse_restrictions=true) and access " +
                                               "opens up accordingly: [" + grant + ']');
-            assertThat(Dse6AccessControlCheck.lastCheck().findings).containsExactly(grant);
+            assertThat(DseAccessControlCheck.lastCheck().findings).containsExactly(grant);
             // logged once: the next periodic check finds nothing new
-            assertThat(events(Dse6AccessControlCheck.class, Dse6AccessControlCheck::recheck))
+            assertThat(events(DseAccessControlCheck.class, DseAccessControlCheck::recheck))
             .noneMatch(e -> e.getLevel() == Level.ERROR || e.getLevel() == Level.WARN);
 
             // what a startup pass dropped and logged is not logged again by the periodic check
-            Dse6AccessControlCheck.resetLastCheck();
-            Dse6AccessControlCheck.verifyAtStartup();
-            assertThat(events(Dse6AccessControlCheck.class, Dse6AccessControlCheck::recheck))
+            DseAccessControlCheck.resetLastCheck();
+            DseAccessControlCheck.verifyAtStartup();
+            assertThat(events(DseAccessControlCheck.class, DseAccessControlCheck::recheck))
             .noneMatch(e -> e.getLevel() == Level.ERROR || e.getLevel() == Level.WARN);
         }
     }
@@ -1212,15 +1212,15 @@ public class Dse6AccessControlCheckTest extends CQLTester
     public void theOverridesSetAreLoggedAtEveryStart() throws Throwable
     {
         dse6();
-        assertThat(warnings(Dse6AccessControlCheck::verifyAtStartup)).isEmpty();
+        assertThat(warnings(DseAccessControlCheck::verifyAtStartup)).isEmpty();
         try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS, true))
         {
-            assertThat(warnings(Dse6AccessControlCheck::verifyAtStartup))
+            assertThat(warnings(DseAccessControlCheck::verifyAtStartup))
             .containsExactly(OVERRIDE_SET);
         }
         try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY, true))
         {
-            assertThat(warnings(Dse6AccessControlCheck::verifyAtStartup))
+            assertThat(warnings(DseAccessControlCheck::verifyAtStartup))
             .containsExactly("cassandra.storage_compatibility_mode.dse_restrictions_local_check_only=true is set: when the cluster-wide check of " +
                              "the DSE access controls fails, only this node's replica is checked, and the cluster-wide check is not retried; " +
                              "remove it at the next restart");
@@ -1237,10 +1237,10 @@ public class Dse6AccessControlCheckTest extends CQLTester
         addDseColumns();
         dse6();
         execute("INSERT INTO system_auth.role_permissions (role, resource, grantables) VALUES ('delegate', 'rows/top_secret/data/ks1/table1', {'SELECT'})");
-        Findings findings = Dse6AccessControlCheck.scan(null);
+        Findings findings = DseAccessControlCheck.scan(null);
         assertThat(findings.rowLevelGrants).isEmpty();
         assertThat(findings.delegations).containsExactly("role 'delegate' on rows/top_secret/data/ks1/table1: [SELECT]");
-        Dse6AccessControlCheck.verifyAtStartup();
+        DseAccessControlCheck.verifyAtStartup();
     }
 
     /**
@@ -1259,29 +1259,29 @@ public class Dse6AccessControlCheckTest extends CQLTester
             return findings;
         };
         // the first pass does not refuse: a new node may not have received the schema yet
-        Dse6AccessControlCheck.verifyAtStartup(missing);
-        assertThat(Dse6AccessControlCheck.lastCheck().source)
+        DseAccessControlCheck.verifyAtStartup(missing);
+        assertThat(DseAccessControlCheck.lastCheck().source)
         .isEqualTo("not checked: system_auth.role_permissions is not in the schema (this node's replica)");
 
         String refusal = "storage_compatibility_mode DSE_6_8 refused: system_auth.role_permissions is not in the " +
                          "schema, so the DSE access " +
                          "controls this software does not enforce cannot be checked; start with " + OVERRIDE + " to start without that check";
-        assertThatThrownBy(() -> Dse6AccessControlCheck.verifyAfterJoin(missing, () -> 0L, nanos -> {}, 0, PAUSE))
+        assertThatThrownBy(() -> DseAccessControlCheck.verifyAfterJoin(missing, () -> 0L, nanos -> {}, 0, PAUSE))
         .isInstanceOf(StartupException.class)
         .hasMessage(refusal);
         String source = "not checked: system_auth.role_permissions is not in the schema (a LOCAL_QUORUM read)";
-        assertThat(Dse6AccessControlCheck.lastCheck().source).isEqualTo(source);
+        assertThat(DseAccessControlCheck.lastCheck().source).isEqualTo(source);
         // nor is it an all-clear on the lone grants
         try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS, true))
         {
-            assertThat(messages(Dse6AccessControlCheck.class, Level.INFO,
-                                () -> Dse6AccessControlCheck.verifyAfterJoin(missing, () -> 0L, nanos -> {}, 0, PAUSE)))
+            assertThat(messages(DseAccessControlCheck.class, Level.INFO,
+                                () -> DseAccessControlCheck.verifyAfterJoin(missing, () -> 0L, nanos -> {}, 0, PAUSE)))
             .noneMatch(message -> message.startsWith("No grant of UPDATE or TRUNCATE alone"));
         }
-        assertThat(messages(Dse6AccessControlCheck.class, Level.INFO,
-                            () -> assertThat(Dse6AccessControlCheck.recheck(missing)).isEmpty()))
+        assertThat(messages(DseAccessControlCheck.class, Level.INFO,
+                            () -> assertThat(DseAccessControlCheck.recheck(missing)).isEmpty()))
         .noneMatch(message -> message.startsWith("No grant of UPDATE or TRUNCATE alone"));
-        assertThat(Dse6AccessControlCheck.lastCheck().source).isEqualTo(source).startsWith(Dse6AccessControlCheck.NOT_CHECKED);
+        assertThat(DseAccessControlCheck.lastCheck().source).isEqualTo(source).startsWith(DseAccessControlCheck.NOT_CHECKED);
     }
 
     /**
@@ -1295,14 +1295,14 @@ public class Dse6AccessControlCheckTest extends CQLTester
         joinTheRing();
         try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS, true))
         {
-            Dse6AccessControlCheck.verifyAtStartup();
+            DseAccessControlCheck.verifyAtStartup();
             String insert = "INSERT INTO system_auth.role_permissions (role, resource, permissions) VALUES ('analyst', 'rows/top_secret/data/ks1/table1', {'SELECT'})";
             execute(insert);
-            assertThat(warnings(Dse6AccessControlCheck::recheck)).hasSize(1);
+            assertThat(warnings(DseAccessControlCheck::recheck)).hasSize(1);
             execute("DELETE FROM system_auth.role_permissions WHERE role = 'analyst'");
-            assertThat(warnings(Dse6AccessControlCheck::recheck)).isEmpty();
+            assertThat(warnings(DseAccessControlCheck::recheck)).isEmpty();
             execute(insert);
-            assertThat(warnings(Dse6AccessControlCheck::recheck)).hasSize(1);
+            assertThat(warnings(DseAccessControlCheck::recheck)).hasSize(1);
         }
     }
 
@@ -1310,13 +1310,13 @@ public class Dse6AccessControlCheckTest extends CQLTester
     @Test
     public void unsafeRoleAndResourceNamesAreShownInHexadecimal()
     {
-        assertThat(Dse6AccessControlCheck.permissionsEntry("a\nb", "rows/x\u202e/data/ks/t", Set.of("SELECT")))
+        assertThat(DseAccessControlCheck.permissionsEntry("a\nb", "rows/x\u202e/data/ks/t", Set.of("SELECT")))
         .isEqualTo("role '0x610a62 (bytes, not text)' on 0x726f77732f78e280ae2f646174612f6b732f74 (bytes, not text): [SELECT]");
-        assertThat(Dse6AccessControlCheck.permissionsEntry("analyst", "data/ks1", Set.of("SELECT", "A\rB")))
+        assertThat(DseAccessControlCheck.permissionsEntry("analyst", "data/ks1", Set.of("SELECT", "A\rB")))
         .isEqualTo("role 'analyst' on data/ks1: [0x410d42 (bytes, not text), SELECT]");
         // a long one is cut, as the tenant column is
         String longName = "\n" + "r".repeat(100);
-        assertThat(Dse6AccessControlCheck.permissionsEntry(longName, "data/ks1", Set.of("SELECT")))
+        assertThat(DseAccessControlCheck.permissionsEntry(longName, "data/ks1", Set.of("SELECT")))
         .startsWith("role '0x0a72").contains("... (cut) (bytes, not text)' on data/ks1");
     }
 }

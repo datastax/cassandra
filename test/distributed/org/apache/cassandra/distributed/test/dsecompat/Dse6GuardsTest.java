@@ -48,7 +48,7 @@ import org.apache.cassandra.io.sstable.SequenceBasedSSTableId;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.locator.RangesAtEndpoint;
-import org.apache.cassandra.service.Dse6AccessControlCheck;
+import org.apache.cassandra.service.DseAccessControlCheck;
 import org.apache.cassandra.service.StorageProxy;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.streaming.StreamOperation;
@@ -442,7 +442,7 @@ public class Dse6GuardsTest extends TestBaseImpl
             assertThat(messages(quorum)).contains("(found by a LOCAL_QUORUM read): row-level restricted tables in the schema [" + table + "]");
 
             // the periodic check logs it and compatstatus lists it; the other extension key is not reported
-            node.runOnInstance(() -> Dse6AccessControlCheck.recheck());
+            node.runOnInstance(() -> DseAccessControlCheck.recheck());
             assertThat(node.logs().grep("The periodic check \\(a LOCAL_QUORUM read\\) found DSE access controls this node does not enforce: " +
                                         "row-level restricted tables in the schema \\[" + KEYSPACE + "\\.restricted \\(tenant column tenant\\)\\]")
                            .getResult()).hasSize(1);
@@ -519,7 +519,7 @@ public class Dse6GuardsTest extends TestBaseImpl
     {
         try
         {
-            Dse6AccessControlCheck.verifyAtStartup();
+            DseAccessControlCheck.verifyAtStartup();
         }
         catch (StartupException e)
         {
@@ -532,7 +532,7 @@ public class Dse6GuardsTest extends TestBaseImpl
     {
         try
         {
-            Dse6AccessControlCheck.verifyAfterJoin();
+            DseAccessControlCheck.verifyAfterJoin();
         }
         catch (StartupException e)
         {
