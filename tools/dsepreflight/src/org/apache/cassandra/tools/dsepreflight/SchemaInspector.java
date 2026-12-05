@@ -324,8 +324,8 @@ final class SchemaInspector
     }
 
     /**
-     * Blocks unless {@code system_auth} gives each data center of the nodes files replicas whose {@code LOCAL_QUORUM}
-     * its nodes can meet (checked when every node's data center is known): an upgraded node reads it at that level.
+     * Blocks unless each data center of the nodes files can meet the {@code LOCAL_QUORUM} of {@code system_auth}, the
+     * default {@code auth_read_consistency_level} (checked when every node's data center is known).
      */
     private void checkAuthReplication()
     {
