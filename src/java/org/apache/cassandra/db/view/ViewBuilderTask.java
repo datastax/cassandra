@@ -101,7 +101,8 @@ public class ViewBuilderTask extends AbstractTableOperation implements Callable<
         }
 
         long nowInSec = FBUtilities.nowInSeconds();
-        SinglePartitionReadCommand command = view.getSelectStatement().internalReadForView(key, nowInSec);
+        // a view in DSE's format needs the cells of the base columns it doesn't select, whatever their timestamps
+        SinglePartitionReadCommand command = view.getSelectStatement().internalReadForView(key, nowInSec, view.getDefinition().isDseFormat());
 
         // We're rebuilding everything from what's on disk, so we read everything, consider that as new updates
         // and pretend that there is nothing pre-existing.

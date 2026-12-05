@@ -35,10 +35,12 @@ import org.apache.cassandra.cql3.statements.SelectStatement;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.DecoratedKey;
 import org.apache.cassandra.db.ReadQuery;
+import org.apache.cassandra.db.filter.RowFilter;
 import org.apache.cassandra.db.rows.Row;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.KeyspaceMetadata;
 import org.apache.cassandra.schema.Schema;
+import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.schema.TableMetadataRef;
 import org.apache.cassandra.schema.ViewMetadata;
 import org.apache.cassandra.service.ClientState;
@@ -61,6 +63,8 @@ public class View
     private final ColumnFamilyStore baseCfs;
 
     public volatile List<ColumnMetadata> baseNonPKColumnsInViewPK;
+    // the roles of the base columns of a view in DSE's format, null for other views
+    private volatile ViewColumns columns;
     private ViewBuilder builder;
 
     // the view's internal SELECT and its query, prepared from the definition they hold
@@ -85,14 +89,39 @@ public class View
     public void updateDefinition(ViewMetadata definition)
     {
         this.definition = definition;
-        List<ColumnMetadata> nonPKDefPartOfViewPK = new ArrayList<>();
-        for (ColumnMetadata baseColumn : baseCfs.metadata.get().columns())
+        // the definition of a view in DSE's format changes with that of its base, as when the base gets a column
+        if (definition.isDseFormat())
         {
-            ColumnMetadata viewColumn = getViewColumn(baseColumn);
-            if (viewColumn != null && !baseColumn.isPrimaryKeyColumn() && viewColumn.isPrimaryKeyColumn())
-                nonPKDefPartOfViewPK.add(baseColumn);
+            this.columns = ViewColumns.create(baseCfs.metadata.get(), definition);
+            this.baseNonPKColumnsInViewPK = columns.regularBaseColumnsInViewPrimaryKey();
         }
-        this.baseNonPKColumnsInViewPK = nonPKDefPartOfViewPK;
+        else
+        {
+            this.baseNonPKColumnsInViewPK = ViewColumns.regularBaseColumnsInPrimaryKey(baseCfs.metadata.get(), definition);
+        }
+    }
+
+    /**
+     * The roles of the base columns of this view, which must be in DSE's format.
+     */
+    ViewColumns columns()
+    {
+        assert definition.isDseFormat() : this.name + " isn't a view in DSE's format";
+        return columns;
+    }
+
+    /**
+     * The column of a view in DSE's format, of the given metadata, that a cell of the base column goes to: its hidden
+     * column if it has one, otherwise the column of the same name if it selects the base column, otherwise null.
+     */
+    @Nullable
+    static ColumnMetadata getPhysicalColumn(TableMetadata metadata, ColumnMetadata baseColumn)
+    {
+        ColumnMetadata hidden = metadata.getColumn(ViewColumns.hiddenColumnName(baseColumn.name));
+        if (hidden != null && hidden.isHidden())
+            return hidden;
+        ColumnMetadata column = metadata.getColumn(baseColumn.name);
+        return column == null || column.isHidden() ? null : column;
     }
 
     /**
@@ -148,14 +177,14 @@ public class View
      *
      * @param partitionKey the partition key that is updated.
      * @param baseRow the current state of a particular base row.
+     * @param filter the row filter of the view's SELECT.
      * @param nowInSec the current time in seconds (to decide what is live and what isn't).
      * @return {@code true} if {@code baseRow} matches the view filters, {@code false} otherwise.
      */
-    public boolean matchesViewFilter(DecoratedKey partitionKey, Row baseRow, long nowInSec)
+    public boolean matchesViewFilter(DecoratedKey partitionKey, Row baseRow, RowFilter filter, long nowInSec)
     {
         return getReadQuery().selectsClustering(partitionKey, baseRow.clustering())
-            && getSelectStatement().rowFilterForInternalCalls()
-                                   .isSatisfiedBy(baseCfs.metadata(), partitionKey, baseRow, nowInSec);
+            && filter.isSatisfiedBy(baseCfs.metadata(), partitionKey, baseRow, nowInSec);
     }
 
     /**

@@ -1073,12 +1073,15 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
     /**
      * Returns a read command that can be used internally to query all the rows queried by this SELECT for a
      * give key (used for materialized views). It reads without indexes.
+     *
+     * @param allColumns whether the read fetches and queries every column of the table rather than those this SELECT
+     * selects
      */
-    public SinglePartitionReadCommand internalReadForView(DecoratedKey key, long nowInSec)
+    public SinglePartitionReadCommand internalReadForView(DecoratedKey key, long nowInSec, boolean allColumns)
     {
         QueryOptions options = QueryOptions.forInternalCalls(Collections.emptyList());
         ClientState state = ClientState.forInternalCalls();
-        ColumnFilter columnFilter = selection.newSelectors(options).getColumnFilter();
+        ColumnFilter columnFilter = allColumns ? ColumnFilter.all(table) : selection.newSelectors(options).getColumnFilter();
         ClusteringIndexFilter filter = makeClusteringIndexFilter(options, state, columnFilter);
         RowFilter rowFilter = getRowFilter(options, state, IndexRegistry.EMPTY);
         return SinglePartitionReadCommand.create(table, nowInSec, columnFilter, rowFilter, DataLimits.NONE, key, filter, null);
