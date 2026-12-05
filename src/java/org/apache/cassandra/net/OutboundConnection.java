@@ -1283,7 +1283,7 @@ public class OutboundConnection
                     messagingVersion = settings.acceptVersions.max;
 
                 // DSE 6 compatibility mode: a DSE 6 peer may need ssl_storage_port (DseTlsPorts; a no-op otherwise)
-                settings = settings.withLegacyPortIfNecessary(messagingVersion);
+                settings = DseTlsPorts.withDsePort(settings, messagingVersion);
 
                 // In mixed mode operation, some nodes might be configured to use SSL for internode connections and
                 // others might be configured to not use SSL. When a node is configured in optional SSL mode, It should

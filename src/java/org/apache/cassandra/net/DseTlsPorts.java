@@ -68,7 +68,7 @@ import org.apache.cassandra.utils.CassandraVersion;
  *   <li>{@link #listensOnSslStoragePortForDse}: with internode encryption on, this node also listens, TLS only, on
  *       {@code ssl_storage_port} when {@code legacy_ssl_storage_port_enabled} is false (with it true it does already,
  *       as upstream) and {@code ssl_storage_port} differs from {@code storage_port};</li>
- *   <li>{@link #dialsSslStoragePort}: a DSE 6 peer is dialled the way DSE 6.9.7+ dials its own peers, by its DSE
+ *   <li>{@link #withDsePort}: a DSE 6 peer is dialled the way DSE 6.9.7+ dials its own peers, by its DSE
  *       version: {@code ssl_storage_port} below 6.9.7, {@code storage_port} from 6.9.7 on; a peer whose DSE version is
  *       not known follows {@code legacy_ssl_storage_port_enabled}.</li>
  *   <li>{@link #sslFallback}: a connection the configuration encrypts to a peer that is not known at messaging version
@@ -88,9 +88,8 @@ import org.apache.cassandra.utils.CassandraVersion;
  */
 public final class DseTlsPorts
 {
-    /** The DSE version of a peer is not known: neither gossip nor the stored release names one. */
-    @VisibleForTesting
-    static final int UNKNOWN = -1;
+    /** No messaging version is known for the peer. */
+    private static final int UNKNOWN = -1;
 
     private static final Logger logger = LoggerFactory.getLogger(DseTlsPorts.class);
 
@@ -118,27 +117,17 @@ public final class DseTlsPorts
     }
 
     /**
-     * Whether an encrypted connection to {@code peer} at a pre-4.0 version, in DSE 6 compatibility mode, goes to
-     * {@code ssl_storage_port} rather than {@code storage_port}: by the DSE version of the peer
-     * ({@link #dseMessagingVersion}) when it is known, else by {@code legacySslStoragePortEnabled}. Always false outside
-     * the mode, where upstream has no pre-4.0 port choice.
+     * {@code settings} with {@code ssl_storage_port} for an encrypted connection at a pre-4.0 version to a peer below
+     * DSE 6.9.7, or of unknown release when {@code legacy_ssl_storage_port_enabled} is true; else {@code settings}.
      */
-    public static boolean dialsSslStoragePort(InetAddressAndPort peer, boolean legacySslStoragePortEnabled)
+    public static OutboundConnectionSettings withDsePort(OutboundConnectionSettings settings, int messagingVersion)
     {
-        return DseCompat.enabled() && dialsSslStoragePort(dseMessagingVersion(peer), legacySslStoragePortEnabled);
-    }
-
-    /**
-     * As {@link #dialsSslStoragePort(InetAddressAndPort, boolean)}, for a DSE messaging version already looked up
-     * ({@link #UNKNOWN} when there is none): DSE 6.9.7+ listens with TLS on {@code storage_port} whatever its settings,
-     * and earlier DSE 6 releases only on {@code ssl_storage_port}.
-     */
-    @VisibleForTesting
-    static boolean dialsSslStoragePort(int dseMessagingVersion, boolean legacySslStoragePortEnabled)
-    {
-        if (dseMessagingVersion == UNKNOWN)
-            return legacySslStoragePortEnabled;
-        return dseMessagingVersion < DseCompat.DSE_697_VERSION;
+        if (!DseCompat.enabled() || messagingVersion >= MessagingService.VERSION_40 || !settings.withEncryption())
+            return settings;
+        Boolean tlsOnStoragePort = listensTlsOnStoragePort(settings.to);
+        if (tlsOnStoragePort == null ? !settings.encryption.legacy_ssl_storage_port_enabled : tlsOnStoragePort)
+            return settings;
+        return settings.withConnectTo(settings.connectTo().withPort(DatabaseDescriptor.getSSLStoragePort()));
     }
 
     /**
@@ -225,42 +214,28 @@ public final class DseTlsPorts
     }
 
     /**
-     * DSE's own messaging version ({@code relative << 8}) for {@code peer}, or {@link #UNKNOWN}: the {@code NET_VERSION}
-     * of its gossip state when it has one (any value below 256 is not a DSE node's, so {@link #UNKNOWN}); else the DSE
-     * release stored for it ({@code system.peers}, imported from DSE's {@code nodes/peers} at the upgrade, refreshed by
-     * gossip), so that the first connection after a restart, before any gossip, already has it.
+     * Whether {@code peer} listens with TLS on {@code storage_port} (DSE 6.9.7 or later), by its gossiped
+     * {@code NET_VERSION}, else by the release stored for it; null when the one read names no DSE 6 release.
      */
     @VisibleForTesting
-    static int dseMessagingVersion(InetAddressAndPort peer)
+    @Nullable
+    static Boolean listensTlsOnStoragePort(InetAddressAndPort peer)
     {
         EndpointState state = Gossiper.instance.getEndpointStateForEndpoint(peer);
         if (state != null && state.getApplicationState(ApplicationState.NET_VERSION) != null)
         {
             int version = DsePeers.gossipedDseVersion(state);
-            return version < 0 ? UNKNOWN : version;
+            return version < 0 ? null : version >= DseCompat.DSE_697_VERSION;
         }
-        return dseMessagingVersionOfRelease(SystemKeyspace.getReleaseVersion(peer));
+        return isDse697OrLater(SystemKeyspace.getReleaseVersion(peer));
     }
 
-    /**
-     * The DSE messaging version of a DSE 6 release ({@code 4.0.0.<build>}, read by
-     * {@link DseCompat#dse6MinorAndPatch}), or {@link #UNKNOWN} for any other release: {@code 4.0.0.6865} is DSE
-     * 6.8.65 and {@code 4.0.0.6926} DSE 6.9.26 (the releases of the captures of {@code test/data/dse-compat}),
-     * {@code 4.0.0.697} DSE 6.9.7. Only the comparison with 6.9.7 matters to the caller, so 6.0 to 6.7 map to the
-     * lowest version without telling them apart.
-     */
+    /** Whether a DSE 6 release is 6.9.7 or later; null for any other release. */
     @VisibleForTesting
-    static int dseMessagingVersionOfRelease(@Nullable CassandraVersion release)
+    @Nullable
+    static Boolean isDse697OrLater(@Nullable CassandraVersion release)
     {
         int[] minorAndPatch = DseCompat.dse6MinorAndPatch(release);
-        if (minorAndPatch == null)
-            return UNKNOWN;
-        int minor = minorAndPatch[0];
-        int patch = minorAndPatch[1];
-        if (minor == 9)
-            return patch >= 7 ? DseCompat.DSE_697_VERSION : DseCompat.DSE_69_VERSION;
-        if (minor == 8)
-            return patch >= 1 ? DseCompat.DSE_681_VERSION : DseCompat.DSE_68_VERSION;
-        return DseCompat.DSE_60_VERSION;
+        return minorAndPatch == null ? null : minorAndPatch[0] == 9 && minorAndPatch[1] >= 7;
     }
 }

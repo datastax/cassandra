@@ -245,43 +245,47 @@ public class DseTlsPortsTest
         }
     }
 
-    /** DSE 6.9.7+ is dialled on storage_port, earlier DSE 6 releases on ssl_storage_port, an unknown one by the setting. */
+    /** A gossiped DSE version of 6.9.7 or later listens with TLS on storage_port, an earlier one does not. */
     @Test
-    public void thePortFollowsTheDseVersionThenTheSetting()
+    public void theGossipedDseVersionDecides() throws Exception
     {
-        for (boolean legacyPort : new boolean[]{ false, true })
+        int[] versions = { DseCompat.DSE_60_VERSION, DseCompat.DSE_603_VERSION, DseCompat.DSE_68_VERSION,
+                           DseCompat.DSE_681_VERSION, DseCompat.DSE_69_VERSION, DseCompat.DSE_697_VERSION, 7 << 8 };
+        for (int i = 0; i < versions.length; i++)
         {
-            assertThat(DseTlsPorts.dialsSslStoragePort(DseCompat.DSE_697_VERSION, legacyPort)).isFalse();
-            assertThat(DseTlsPorts.dialsSslStoragePort(7 << 8, legacyPort)).isFalse();
-            for (int below : new int[]{ DseCompat.DSE_60_VERSION, DseCompat.DSE_603_VERSION, DseCompat.DSE_68_VERSION,
-                                        DseCompat.DSE_681_VERSION, DseCompat.DSE_69_VERSION })
-                assertThat(DseTlsPorts.dialsSslStoragePort(below, legacyPort)).as("version " + below).isTrue();
-            assertThat(DseTlsPorts.dialsSslStoragePort(DseTlsPorts.UNKNOWN, legacyPort)).isEqualTo(legacyPort);
+            int storage = DatabaseDescriptor.getStoragePort();
+            InetAddressAndPort peer = InetAddressAndPort.getByName("127.0.0." + (220 + i) + ':' + storage);
+            Gossiper.instance.initializeNodeUnsafe(peer, UUID.randomUUID(), versions[i], 1);
+            try
+            {
+                assertThat(DseTlsPorts.listensTlsOnStoragePort(peer)).as("version " + versions[i])
+                .isEqualTo(versions[i] >= DseCompat.DSE_697_VERSION);
+            }
+            finally
+            {
+                Gossiper.instance.unsafeAnnulEndpoint(peer);
+            }
         }
     }
 
-    /** The DSE messaging version a stored DSE 6 release maps to; any other release is unknown. */
+    /** A stored DSE 6 release of 6.9.7 or later listens with TLS on storage_port; any other release is unknown. */
     @Test
-    public void theDseVersionOfAStoredRelease()
+    public void theStoredReleaseDecides()
     {
-        assertThat(versionOf(DseVersion.DSE_6_8_65.releaseVersion)).isEqualTo(DseVersion.DSE_6_8_65.relativeMessagingVersion << 8);
-        assertThat(versionOf(DseVersion.DSE_6_9_26.releaseVersion)).isEqualTo(DseVersion.DSE_6_9_26.relativeMessagingVersion << 8);
-        assertThat(versionOf("4.0.0.680")).isEqualTo(DseCompat.DSE_68_VERSION);
-        assertThat(versionOf("4.0.0.681")).isEqualTo(DseCompat.DSE_681_VERSION);
-        assertThat(versionOf("4.0.0.690")).isEqualTo(DseCompat.DSE_69_VERSION);
-        assertThat(versionOf("4.0.0.696")).isEqualTo(DseCompat.DSE_69_VERSION);
-        assertThat(versionOf("4.0.0.697")).isEqualTo(DseCompat.DSE_697_VERSION);
-        assertThat(versionOf("4.0.0.6910")).isEqualTo(DseCompat.DSE_697_VERSION);
-        assertThat(versionOf("4.0.0.6012")).isEqualTo(DseCompat.DSE_60_VERSION);
-        assertThat(versionOf("4.0.0.678")).isEqualTo(DseCompat.DSE_60_VERSION);
-        for (String notDse : new String[]{ "4.0.0", "4.0.0.42", "4.0.0.7012", "4.0.0.68650", "4.0.11.0", "5.0.7.0", "3.11.17" })
-            assertThat(versionOf(notDse)).as(notDse).isEqualTo(DseTlsPorts.UNKNOWN);
-        assertThat(DseTlsPorts.dseMessagingVersionOfRelease(null)).isEqualTo(DseTlsPorts.UNKNOWN);
+        for (String below : new String[]{ DseVersion.DSE_6_8_65.releaseVersion, "4.0.0.680", "4.0.0.681", "4.0.0.690",
+                                          "4.0.0.696", "4.0.0.6012", "4.0.0.678" })
+            assertThat(listens(below)).as(below).isFalse();
+        for (String from697 : new String[]{ DseVersion.DSE_6_9_26.releaseVersion, "4.0.0.697", "4.0.0.6910" })
+            assertThat(listens(from697)).as(from697).isTrue();
+        for (String notDse : new String[]{ "4.0.0", "4.0.0.42", "4.0.0.7012", "4.0.0.68650", "4.0.11.0", "5.0.7.0",
+                                           "3.11.17" })
+            assertThat(listens(notDse)).as(notDse).isNull();
+        assertThat(DseTlsPorts.isDse697OrLater(null)).isNull();
     }
 
-    private static int versionOf(String release)
+    private static Boolean listens(String release)
     {
-        return DseTlsPorts.dseMessagingVersionOfRelease(new CassandraVersion(release));
+        return DseTlsPorts.isDse697OrLater(new CassandraVersion(release));
     }
 
     /**
@@ -320,15 +324,15 @@ public class DseTlsPortsTest
             Nodes.peers().update(upgradedGossiped, p -> p.setReleaseVersion(new CassandraVersion(DseVersion.DSE_6_8_65.releaseVersion)), true);
 
             mode(StorageCompatibilityMode.DSE_6_8);
-            assertThat(DseTlsPorts.dseMessagingVersion(dse697Gossiped)).isEqualTo(DseCompat.DSE_697_VERSION);
-            assertThat(DseTlsPorts.dseMessagingVersion(dse68Gossiped)).isEqualTo(DseCompat.DSE_681_VERSION);
-            assertThat(DseTlsPorts.dseMessagingVersion(dse69Stored)).isEqualTo(DseCompat.DSE_697_VERSION);
-            assertThat(DseTlsPorts.dseMessagingVersion(dse68Stored)).isEqualTo(DseCompat.DSE_681_VERSION);
-            assertThat(DseTlsPorts.dseMessagingVersion(upgradedGossiped)).isEqualTo(DseTlsPorts.UNKNOWN);
-            assertThat(DseTlsPorts.dseMessagingVersion(unknown)).isEqualTo(DseTlsPorts.UNKNOWN);
+            assertThat(DseTlsPorts.listensTlsOnStoragePort(dse697Gossiped)).isTrue();
+            assertThat(DseTlsPorts.listensTlsOnStoragePort(dse68Gossiped)).isFalse();
+            assertThat(DseTlsPorts.listensTlsOnStoragePort(dse69Stored)).isTrue();
+            assertThat(DseTlsPorts.listensTlsOnStoragePort(dse68Stored)).isFalse();
+            assertThat(DseTlsPorts.listensTlsOnStoragePort(upgradedGossiped)).isNull();
+            assertThat(DseTlsPorts.listensTlsOnStoragePort(unknown)).isNull();
             assertThat(Gossiper.instance.getEndpointStateForEndpoint(dse68SavedState)).isNotNull();
-            assertThat(DseTlsPorts.dseMessagingVersion(dse68SavedState)).isEqualTo(DseCompat.DSE_681_VERSION);
-            assertThat(DseTlsPorts.dseMessagingVersion(hcd12AtTheDialect)).isEqualTo(DseTlsPorts.UNKNOWN);
+            assertThat(DseTlsPorts.listensTlsOnStoragePort(dse68SavedState)).isFalse();
+            assertThat(DseTlsPorts.listensTlsOnStoragePort(hcd12AtTheDialect)).isNull();
 
             for (boolean legacyPort : new boolean[]{ false, true })
             {
@@ -353,10 +357,8 @@ public class DseTlsPortsTest
             for (boolean legacyPort : new boolean[]{ false, true })
             {
                 OutboundConnectionSettings settings = settings(dse68Gossiped, encryption(InternodeEncryption.all, legacyPort));
-                assertThat(settings.withLegacyPortIfNecessary(DSE_DIALECT)).isSameAs(settings);
                 // no pre-4.0 port choice upstream, whatever the peer's DSE version
-                assertThat(DseTlsPorts.dialsSslStoragePort(dse68Gossiped, legacyPort)).isFalse();
-                assertThat(DseTlsPorts.dialsSslStoragePort(unknown, legacyPort)).isFalse();
+                assertThat(DseTlsPorts.withDsePort(settings, DSE_DIALECT)).isSameAs(settings);
             }
         }
         finally
@@ -405,11 +407,11 @@ public class DseTlsPortsTest
 
             OutboundConnectionSettings local = new OutboundConnectionSettings(sameDc).withConnectTo(sameDc).withDefaults(ConnectionCategory.MESSAGING);
             assertThat(local.encryption).isNull();
-            assertThat(local.withLegacyPortIfNecessary(DSE_DIALECT).connectTo().getPort()).isEqualTo(storage);
+            assertThat(DseTlsPorts.withDsePort(local, DSE_DIALECT).connectTo().getPort()).isEqualTo(storage);
 
             OutboundConnectionSettings remote = new OutboundConnectionSettings(otherDc).withConnectTo(otherDc).withDefaults(ConnectionCategory.MESSAGING);
             assertThat(remote.encryption).isNotNull();
-            assertThat(remote.withLegacyPortIfNecessary(DSE_DIALECT).connectTo().getPort()).isEqualTo(ssl);
+            assertThat(DseTlsPorts.withDsePort(remote, DSE_DIALECT).connectTo().getPort()).isEqualTo(ssl);
         }
         finally
         {
@@ -428,6 +430,6 @@ public class DseTlsPortsTest
 
     private static int port(InetAddressAndPort peer, ServerEncryptionOptions encryption, int messagingVersion)
     {
-        return settings(peer, encryption).withLegacyPortIfNecessary(messagingVersion).connectTo().getPort();
+        return DseTlsPorts.withDsePort(settings(peer, encryption), messagingVersion).connectTo().getPort();
     }
 }
