@@ -1085,6 +1085,7 @@ public class ColumnFamilyStore implements ColumnFamilyStoreMBean, Memtable.Owner
     public void loadNewSSTables()
     {
         DseUpgradeGuards.refuseWhileUpgrading("refresh");
+
         SSTableImporter.Options options = SSTableImporter.Options.options().resetLevel(true).build();
         sstableImporter.importNewSSTables(options);
     }

@@ -3921,9 +3921,7 @@ public class StorageProxy implements StorageProxyMBean
     {
         Preconditions.checkNotNull(variant);
         Config.PaxosVariant newVariant = Config.PaxosVariant.valueOf(variant);
-        // the DSE_6 mode accepts exactly paxos_variant v1 at startup and refuses any other, and so does a change at run
-        // time (counted and worded as the other upgrade guards; the check of Paxos.setPaxosVariant stays); a NONE node
-        // that still sees DSE peers refuses the v2 variants only, as before the DSE_6 mode required exactly v1
+        // the DSE 6 mode accepts exactly v1, as at startup; without the mode, DSE peers rule out the v2 variants only
         boolean refused = DseCompat.enabled()
                           ? !DseCompatibilityConfig.isDse6PaxosVariant(newVariant)
                           : isPaxosV2Variant(newVariant);
