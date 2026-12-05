@@ -251,6 +251,9 @@ public class CassandraAuthorizer implements IAuthorizer
             return Collections.emptySet();
 
         Row one = rs.one();
+        // a row written with INSERT outlives its permissions
+        if (!one.has(PERMISSIONS))
+            return Collections.emptySet();
 
         Set<Permission> existingPermissions = Sets.newHashSetWithExpectedSize(expectedPermissions.size());
         for (String permissionName : one.getSet("permissions", UTF8Type.instance))
