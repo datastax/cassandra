@@ -292,13 +292,9 @@ public class CommitLog implements CommitLogMBean
     }
 
     /**
-     * Whether a segment read at the start is a DataStax Enterprise 6 segment (version
-     * {@link CommitLogDescriptor#VERSION_DSE_68}) that the DSE 6 compatibility mode hands to the
-     * segment handler as fully replayed (the default handler deletes it), even if mutations of unknown tables were
-     * skipped in it: those are of DSE-only tables, and a kept segment would be replayed at every start, re-applying
-     * rows whose deletion was purged since. The reader flags only the first segment holding each unknown table, so
-     * the decision rests on the version alone. A segment with failed mutations, or one this software wrote, keeps the
-     * usual handling.
+     * In the DSE 6 mode, true for a DSE 6 segment ({@link CommitLogDescriptor#VERSION_DSE_68}) without failed
+     * mutations, handed over as replayed even with skipped mutations of DSE-only tables: kept, it would be replayed at
+     * every start.
      */
     @VisibleForTesting
     static boolean isReplayedDseSegmentToDelete(File segment, boolean hasFailedMutations)

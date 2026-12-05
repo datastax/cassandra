@@ -400,17 +400,8 @@ public class InboundConnectionInitiator
         }
 
         /**
-         * A pre-4.0 first message, only decoded in DSE 6 compatibility mode: DSE's own first message (0xFF plus its
-         * relative version) or a plain pre-4.0 one. We answer with the 3.0.14 dialect at once, whatever was
-         * requested, and wait for the third message. DSE 6.9.26 sends it on the same socket, after its own first message
-         * and after a plain first message at 12, as DSE's source has it; DSE 6.8.65 gives the socket up after either and
-         * reconnects at 11 on a new one instead, leaving the socket to the handshake timeout.
-         * <p>
-         * Everything that can refuse the connection before the third message is checked before we answer, so a refused
-         * peer gets no second message: streaming, an obsolete version (below 3.0, which DSE also closes without an
-         * answer) and the encryption requirement, evaluated here on the socket's remote IP address with the
-         * default storage port (see {@link #pre40EncryptionCheckAddress}). The peer's broadcast address is only known
-         * from the third message, where the encryption requirement is checked again.
+         * A pre-4.0 first message (DSE 6 mode): refused unanswered for streaming, a version below 3.0 or encryption
+         * ({@link #pre40EncryptionCheckAddress}); otherwise answered with the dialect, awaiting the third message.
          */
         private void initiatePre40(ChannelHandlerContext ctx)
         {

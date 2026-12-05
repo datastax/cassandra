@@ -353,9 +353,8 @@ public class SerializationHeader
     }
 
     /**
-     * The minimum local deletion time of an sstable written for DSE 6, which reads it as 32-bit: one past 2038
-     * cannot be encoded, and fails the write (flush or compaction). {@code DSE_6_8} and {@code DSE_6_9} behave as
-     * {@code HCD_1}, under which no deletion time goes past that cap, so this never fires.
+     * Fails the write of a DSE 6 sstable (32-bit deletion times) with a deletion time past 2038; never fires, as
+     * the DSE modes cap deletion times as {@code HCD_1} does.
      */
     private static void checkDse6SSTableDeletionTime(long localDeletionTime)
     {

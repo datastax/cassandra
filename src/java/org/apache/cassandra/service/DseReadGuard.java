@@ -30,25 +30,10 @@ import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.net.DseCompatRefusals;
 
 /**
- * The never-send guard of the reads in DSE 6 compatibility mode: a read that only this software can serve is refused
- * at the coordinator, because a DSE 6 replica cannot read it at the pre-4.0 dialect. That dialect has the operator
- * codes of Cassandra 3.0.14 (none above 14, {@code LIKE}), its row-filter expression kinds (none from 100, and kind 1
- * is an equality on a map entry) and its read-command layout (no disjunction, no index hints); the row filter's SAI
- * optimizer options ({@code WITH optimizer_options}), which this software sends only from {@code VERSION_DS_20}, are
- * not in that layout either. Their own check, {@code OptimizerOptions.validate}, refuses them earlier, uncounted, when
- * this node has a connection pool, established or not, below that version to a node of the keyspace's ring; the guard
- * covers a DSE 6 peer with no pool yet, and every such read once no DSE 6 peer is left while the mode is still on. Two
- * more are refused because DSE has no way to evaluate them: a user-defined expression names a class registered on
- * this node only, and GROUP BY with a selector function is an aggregation kind DSE 6 does not define. The refusal
- * happens before any replica is chosen, whichever replicas would have been selected: an application is not expected to
- * adopt new features during an upgrade, and a silent replica exclusion would hide the mistake. Every refusal is
- * counted in {@code nodetool compatstatus}.
- * <p>
- * Multi-range reads are not checked here: they are never built in the mode ({@code RangeCommandIterator} queries
- * every range on its own), and their verb is refused on the way to a DSE 6 peer like any other verb the dialect lacks.
- * <p>
- * Kept apart from {@link DseCompat}, which the messaging code loads, so that messaging does not initialise the CQL and
- * read classes.
+ * DSE 6 mode: refuses at the coordinator, before any replica is chosen, and counts a read a DSE 6 replica cannot read
+ * at the pre-4.0 dialect: operators above 3.0.14's, newer expression kinds, disjunctions, index hints, SAI optimizer
+ * options, user-defined expressions and GROUP BY with a selector function. Multi-range reads are never built in the
+ * mode. Kept apart from {@link DseCompat} so that messaging does not load the CQL and read classes.
  */
 public final class DseReadGuard
 {
@@ -100,8 +85,7 @@ public final class DseReadGuard
     @VisibleForTesting
     static String unsupportedReadFeature(ReadCommand command)
     {
-        // A filter that needs reconciliation (every filtered read above CL ONE) is not refused: the flag is left out at
-        // the dialect (ReadCommand.Serializer) and the DSE replica filters strictly, as before CASSANDRA-19018.
+        // a filter that needs reconciliation is served: the dialect drops the flag (see ReadCommand.Serializer)
         RowFilter filter = command.rowFilter();
         if (filter.indexHints != null && !(filter.indexHints.included.isEmpty() && filter.indexHints.excluded.isEmpty()))
             return "an index hint";

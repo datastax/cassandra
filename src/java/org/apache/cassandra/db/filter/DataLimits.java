@@ -144,13 +144,7 @@ public abstract class DataLimits
             }
         }
 
-        /**
-         * The ordinal DSE uses for this kind, written and read at
-         * {@link org.apache.cassandra.net.MessagingService.Version#VERSION_30} (the older DSE &lt;-&gt; CC migration dialect)
-         * and, in DSE 6 compatibility mode, at {@link org.apache.cassandra.net.MessagingService.Version#VERSION_3014}
-         * (DSE writes its own ordinals there too). DSE doesn't know {@link #THRIFT_LIMIT} and
-         * {@link #SUPER_COLUMN_COUNTING_LIMIT}, so the compatibility ordinals of the GROUP BY kinds are shifted by 2.
-         */
+        /** DSE's ordinal for this kind, used at versions 10 and 11; DSE lacks the two Thrift kinds. */
         private final int dseCompatibilityOrdinal;
 
         Kind(int dseCompatibilityOrdinal)

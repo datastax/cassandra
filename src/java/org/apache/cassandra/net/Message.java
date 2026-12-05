@@ -851,8 +851,7 @@ public class Message<T>
         /**
          * Size of the next message in the stream. Returns -1 if there aren't sufficient bytes read yet to determine size.
          *
-         * @param version the messaging version of the connection; below {@link MessagingService#VERSION_40} the
-         *                pre-4.0 layout applies (DSE 6 compatibility mode)
+         * @param version the messaging version of the connection; the pre-4.0 layout below 4.0 (DSE 6 mode)
          */
         int inferMessageSize(ByteBuffer buf, int readerIndex, int readerLimit, int version)
         throws InvalidLegacyProtocolMagic
@@ -1043,16 +1042,8 @@ public class Message<T>
             return Ints.checkedCast(size);
         }
 
-        /*
-         * Pre-4.0 ser/deser: the Cassandra 3.0 message layout, spoken with DSE 6 peers at messaging version 11
-         * (DSE 6 compatibility mode).
-         * The header is: protocol magic, int id, int creation time (low 32 bits of the millis), the sender address
-         * without port (1-byte length + address), int verb id, int param count, params (UTF-8 alias, int length,
-         * value), int payload size, payload. There are no flags and no expiration: the flags travel as params
-         * ({@link ParamType#FAILURE_CALLBACK}, {@link ParamType#TRACK_REPAIRED_DATA}) and the expiration is the
-         * verb's timeout. A failure response is a regular response with the {@link ParamType#FAILURE_RESPONSE}
-         * and {@link ParamType#FAILURE_REASON} params and an empty payload.
-         */
+        // Pre-4.0 (Cassandra 3.0) layout, DSE 6 mode: magic, id, creation time, sender address, verb id, params,
+        // payload size, payload; no flags (they travel as params) and no expiration (the verb's timeout).
 
         private void serializeHeaderPre40(Header header, DataOutputPlus out, int version) throws IOException
         {
@@ -1083,10 +1074,8 @@ public class Message<T>
         }
 
         /**
-         * The verb of a message from a pre-4.0 peer: one the dialect sends ({@link Verb#isSentInPre40Dialect()}). Any
-         * other id fails the message as invalid, as an id unknown to this software does, and the connection is closed:
-         * an id that this software gives to a verb of its own (a multi-range read, a ping, Paxos v2, a response of its
-         * own) is not taken for that verb.
+         * The verb of a pre-4.0 message: one the dialect sends ({@link Verb#isSentInPre40Dialect()}); any other id is
+         * invalid, even one this software gives to a verb of its own.
          */
         private static Verb pre40VerbFromId(int id)
         {
@@ -1160,9 +1149,8 @@ public class Message<T>
         }
 
         /**
-         * A pre-4.0 message has no expiration of its own: a request expires with its verb's timeout, a response (always
-         * one of the generic response verbs in that dialect) with the callback of the request it answers, see
-         * {@link RequestCallbacks#pre40ResponseExpiresAtNanos}.
+         * A pre-4.0 request expires with its verb's timeout, a response with the callback of its request
+         * ({@link RequestCallbacks#pre40ResponseExpiresAtNanos}).
          */
         private static long expiresAtNanosPre40(Verb verb, long id, InetAddressAndPort peer, long createdAtNanos)
         {
@@ -1252,11 +1240,8 @@ public class Message<T>
         }
 
         /**
-         * The size of the next pre-4.0 message, or -1 when the buffer does not hold enough of it to tell. The lengths
-         * and counts it reads come from the peer: one that no valid message has (a negative one, an address that is
-         * neither IPv4 nor IPv6) fails with {@link InvalidPre40MessageException}, and a message whose lengths already
-         * add up to more than the maximum message size with {@link OversizedMessageException}, before its end is
-         * reached; the sums are made on longs, so that they cannot overflow.
+         * The size of the next pre-4.0 message, or -1 when unknown yet; invalid lengths throw
+         * {@link InvalidPre40MessageException}, a size over the maximum {@link OversizedMessageException}.
          */
         private int inferMessageSizePre40(ByteBuffer buf, int readerIndex, int readerLimit)
         throws InvalidLegacyProtocolMagic
@@ -1672,9 +1657,8 @@ public class Message<T>
         }
 
         /**
-         * The size of the params of a pre-4.0 message, or -1 when the buffer does not hold all of them; see
-         * {@link #inferMessageSizePre40} for the lengths it refuses. {@code messageStart} is where the message starts,
-         * for the maximum message size.
+         * The size of the params of a pre-4.0 message starting at {@code messageStart}, or -1 when unknown yet; refuses
+         * lengths as {@link #inferMessageSizePre40} does.
          */
         private long extractParamsSizePre40(ByteBuffer buf, int readerIndex, int readerLimit, int messageStart)
         {
@@ -1766,9 +1750,7 @@ public class Message<T>
         return getPayloadSerializerPre40(verb(), id(), from());
     }
 
-    // Verb#serializer() is null for the generic pre-4.0 response verbs REQUEST_RSP and INTERNAL_RSP, which a DSE 6
-    // peer uses for every response: the payload serializer is then the one of the response verb
-    // of the request the callback was registered for.
+    // the generic pre-4.0 response verbs have no serializer: the response verb of the request's callback gives it
     private static <In, Out> IVersionedAsymmetricSerializer<In, Out> getPayloadSerializerPre40(Verb verb,
                                                                                                long id,
                                                                                                InetAddressAndPort from)
