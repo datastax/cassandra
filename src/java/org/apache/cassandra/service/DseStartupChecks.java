@@ -133,9 +133,8 @@ public final class DseStartupChecks
                 throw new StartupException(StartupException.ERR_WRONG_CONFIG, e.getMessage());
             }
             if (dseVersion == null)
-                logger.warn("This node gossips no DSE version to DSE nodes ({}={}): DSE nodes that stored one for it when it ran DSE send it " +
-                            "the range reads of storage-attached index queries with a verb it cannot receive, unless they run with " +
-                            "-Ddse.disable_endpoint_group_range_reads=true",
+                logger.warn("This node gossips no DSE version ({}={}): the index range reads of DSE nodes to it fail " +
+                            "unless they run with -Ddse.disable_endpoint_group_range_reads=true",
                             CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_DSE_VERSION.getKey(), DseCompat.NO_DSE_VERSION);
         }
     };

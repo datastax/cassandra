@@ -610,9 +610,8 @@ public class Dse6StartupChecksTest
         try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_DSE_VERSION, DseCompat.NO_DSE_VERSION))
         {
             List<String> warnings = logsOf(Level.WARN, () -> DseStartupChecks.checkDse6GossipedDseVersion.execute(OPTIONS));
-            assertThat(warnings).containsExactly("This node gossips no DSE version to DSE nodes (" + STORAGE_COMPATIBILITY_MODE_DSE_VERSION.getKey() +
-                                                 "=none): DSE nodes that stored one for it when it ran DSE send it the range reads of " +
-                                                 "storage-attached index queries with a verb it cannot receive, unless they run with " +
+            assertThat(warnings).containsExactly("This node gossips no DSE version (" + STORAGE_COMPATIBILITY_MODE_DSE_VERSION.getKey() +
+                                                 "=none): the index range reads of DSE nodes to it fail unless they run with " +
                                                  "-Ddse.disable_endpoint_group_range_reads=true");
             assertThat(DseCompat.gossipedDseVersion()).isNull();
         }
