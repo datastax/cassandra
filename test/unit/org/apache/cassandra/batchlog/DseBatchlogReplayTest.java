@@ -162,12 +162,13 @@ public class DseBatchlogReplayTest extends CQLTester
 
             assertEquals(Collections.emptySet(), storedBatchIds());
             assertReplayed(DseVersion.DSE_6_8_65);
-            boolean skipped = false;
+            String skipped = "Skipped batch replay of " + unknownTable + " due to Couldn't find table with id " +
+                             DseFixtures.NODESYNC_STATUS_TABLE_ID + '.';
+            int found = 0;
             for (ILoggingEvent event : appender.list)
-                skipped |= event.getLevel() == Level.WARN &&
-                           event.getFormattedMessage().startsWith("Skipped batch replay of " + unknownTable + " due to Couldn't find " +
-                                                                  "table with id " + DseFixtures.NODESYNC_STATUS_TABLE_ID + '.');
-            assertTrue(appender.list.toString(), skipped);
+                if (event.getLevel() == Level.WARN && event.getFormattedMessage().startsWith(skipped))
+                    found++;
+            assertEquals(appender.list.toString(), 1, found);
         });
     }
 
