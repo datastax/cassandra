@@ -130,8 +130,8 @@ public final class JVMStabilityInspector
     }
 
     /**
-     * Inspects a retryable operation's failure without applying disk failure policy to its {@link FSError}s: an FSError
-     * reaches neither error handler, while its causes and suppressed exceptions are inspected as usual.
+     * Inspects a retryable operation's failure without applying the disk failure policy to its {@link FSError}s: an
+     * FSError reaches neither error handler, while its causes and suppressed exceptions are inspected as usual.
      */
     public static void inspectThrowableIgnoringFSError(Throwable t)
     {
