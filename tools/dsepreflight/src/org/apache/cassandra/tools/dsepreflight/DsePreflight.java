@@ -26,7 +26,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.List;
-import java.util.Map;
 
 import com.google.common.annotations.VisibleForTesting;
 import org.apache.commons.cli.CommandLine;
@@ -48,21 +47,14 @@ import org.apache.cassandra.utils.logging.LoggingSupportFactory;
  * when it finds a feature that forbids the upgrade.
  * <p>
  * Exit codes: {@value #EXIT_READY} ready (warnings allowed), {@value #EXIT_BLOCKED} blocking findings, {@value #EXIT_ERROR}
- * wrong usage or an error that stopped the inspection, {@value #EXIT_INCOMPLETE} no blocking finding but the live state
- * asked for with {@code --nodetool} not read completely (result {@link NodeReport#INCOMPLETE}).
+ * wrong usage or an error that stopped the inspection.
  */
 public final class DsePreflight
 {
     public static final int EXIT_READY = 0;
     public static final int EXIT_BLOCKED = 1;
     public static final int EXIT_ERROR = 2;
-    /**
-     * No blocking finding, but the live state asked for was not read completely: a code of its own, so that a script
-     * never reads it as ready, nor as blocking findings or an error.
-     */
-    public static final int EXIT_INCOMPLETE = 3;
 
-    static final long DEFAULT_NODETOOL_TIMEOUT_SECONDS = 120;
     static final String USAGE = "dsepreflight [options]   inspect this DSE node";
 
     private DsePreflight()
@@ -137,7 +129,7 @@ public final class DsePreflight
         }
         try
         {
-            return inspect(cmd, out, err);
+            return inspect(cmd, out);
         }
         catch (Throwable e)
         {
@@ -165,47 +157,9 @@ public final class DsePreflight
         return new NodeLayout(layoutOptions);
     }
 
-    private static int inspect(CommandLine cmd, PrintStream out, PrintStream err) throws IOException
+    private static int inspect(CommandLine cmd, PrintStream out) throws IOException
     {
-        NodeLayout layout = layout(cmd);
-
-        Map<String, NodeReport.LiveCommand> live = null;
-        if (cmd.hasOption("nodetool"))
-        {
-            long timeout = DEFAULT_NODETOOL_TIMEOUT_SECONDS;
-            if (cmd.hasOption("nodetool-timeout"))
-            {
-                try
-                {
-                    timeout = Long.parseLong(cmd.getOptionValue("nodetool-timeout"));
-                }
-                catch (NumberFormatException e)
-                {
-                    timeout = 0;
-                }
-                if (timeout < 1)
-                {
-                    err.println("--nodetool-timeout must be a number of seconds, 1 or more: " + cmd.getOptionValue("nodetool-timeout"));
-                    return EXIT_ERROR;
-                }
-            }
-            String javaHome = cmd.getOptionValue("nodetool-java-home");
-            if (javaHome != null)
-            {
-                Path java = Path.of(javaHome, "bin", "java");
-                if (!Files.isRegularFile(java) || !Files.isExecutable(java))
-                {
-                    err.println("--nodetool-java-home must be a Java installation, with bin/java: " + javaHome);
-                    return EXIT_ERROR;
-                }
-                javaHome = Path.of(javaHome).toAbsolutePath().toString();
-            }
-            String[] extra = cmd.getOptionValues("nodetool-arg");
-            live = LiveState.collect(cmd.getOptionValue("nodetool"), extra == null ? List.of() : List.of(extra),
-                                     timeout, javaHome);
-        }
-
-        NodeReport report = new NodeInspector(layout, live).inspect(hostname());
+        NodeReport report = new NodeInspector(layout(cmd)).inspect(hostname());
         // printed first, so that a report that cannot be written as JSON still leaves the findings with the operator
         printNodeReport(report, out);
         if (cmd.hasOption("json"))
@@ -213,26 +167,10 @@ public final class DsePreflight
         return exitCode(report);
     }
 
-    /**
-     * The exit code of a node report: {@link #EXIT_READY}, {@link #EXIT_INCOMPLETE}, else {@link #EXIT_BLOCKED}, so
-     * that no other result exits as ready.
-     */
+    /** The exit code of a node report: {@link #EXIT_READY} for a ready node, else {@link #EXIT_BLOCKED}. */
     static int exitCode(NodeReport report)
     {
-        if (NodeReport.READY.equals(report.result))
-            return EXIT_READY;
-        return NodeReport.INCOMPLETE.equals(report.result) ? EXIT_INCOMPLETE : EXIT_BLOCKED;
-    }
-
-    /**
-     * What the result line adds to an {@link NodeReport#INCOMPLETE} result, which the counts alone do not explain;
-     * nothing to the others.
-     */
-    static String resultNote(NodeReport report)
-    {
-        return NodeReport.INCOMPLETE.equals(report.result)
-               ? "; the live state was not checked completely, see " + NodeReport.LIVE_UNAVAILABLE
-               : "";
+        return NodeReport.READY.equals(report.result) ? EXIT_READY : EXIT_BLOCKED;
     }
 
     static void printNodeReport(NodeReport report, PrintStream out)
@@ -245,7 +183,7 @@ public final class DsePreflight
         out.println("Peers in nodes/peers: " + report.peers.size() + (report.peers.stream().anyMatch(p -> p.upgraded) ? " (some already upgraded)" : ""));
         out.println();
         out.println("Result: " + report.result + " (" + report.count(Finding.Severity.BLOCKING) + " blocking, " + report.count(Finding.Severity.WARNING) +
-                    " warnings, " + report.count(Finding.Severity.INFO) + " notes" + resultNote(report) + ')');
+                    " warnings, " + report.count(Finding.Severity.INFO) + " notes)");
         printFindings(report.findings, out);
         out.println();
         out.println("Upgrade path:");
@@ -256,12 +194,6 @@ public final class DsePreflight
         report.upgradePath.settings.forEach((key, value) -> out.println("    " + key + ": " + value));
         out.println("  Upgrade steps for this node:");
         report.upgradePath.upgradeSteps.forEach(step -> out.println("    - " + step));
-        if (!report.live.isEmpty())
-        {
-            out.println();
-            out.println("Live state (nodetool):");
-            report.live.forEach((command, result) -> out.println("  " + command + ": " + (result.error != null ? result.error : "exit code " + result.exitCode)));
-        }
     }
 
     private static void printFindings(List<Finding> findings, PrintStream out)
@@ -353,18 +285,6 @@ public final class DsePreflight
         options.addOption(Option.builder().longOpt("metadata-dir").hasArg().argName("dir").desc("instead of metadata_directory of cassandra.yaml").build());
         options.addOption(Option.builder().longOpt("commitlog-dir").hasArg().argName("dir").desc("instead of commitlog_directory of cassandra.yaml").build());
         options.addOption(Option.builder().longOpt("hints-dir").hasArg().argName("dir").desc("instead of hints_directory of cassandra.yaml").build());
-        options.addOption(Option.builder().longOpt("nodetool").hasArg().argName("path")
-                                .desc("DSE's nodetool, to collect the live state of the running node (read-only commands)").build());
-        options.addOption(Option.builder().longOpt("nodetool-arg").hasArg().argName("arg")
-                                .desc("an argument passed to every nodetool command before it, written --nodetool-arg=<arg> when it starts with a dash, " +
-                                      "such as --nodetool-arg=-h --nodetool-arg=10.0.0.1 (repeat for each); give a password with -pwf <file>, never " +
-                                      "with -pw, which the process list shows").build());
-        options.addOption(Option.builder().longOpt("nodetool-java-home").hasArg().argName("dir")
-                                .desc("the Java installation DSE's nodetool runs on (its JAVA_HOME, first in its " +
-                                      "PATH); default the Java of this tool (its JAVA_HOME, else java on PATH)")
-                                .build());
-        options.addOption(Option.builder().longOpt("nodetool-timeout").hasArg().argName("seconds")
-                                .desc("the time limit of each nodetool command; default " + DEFAULT_NODETOOL_TIMEOUT_SECONDS).build());
         options.addOption(Option.builder().longOpt("json").hasArg().argName("file").desc("also write the report as JSON to this file").build());
         options.addOption(Option.builder("h").longOpt("help").desc("print this help").build());
         return options;
@@ -377,8 +297,7 @@ public final class DsePreflight
                                       "\nInspects a DSE 6.8/6.9 node, read-only, before its upgrade to HCD 2.0.\n\n",
                                       options, 2, 2,
                                       "\nExit codes: 0 ready (warnings allowed), 1 blocking findings, " +
-                                      "2 usage or inspection error, 3 incomplete (no blocking finding, " +
-                                      "the live state of --nodetool not read completely).");
+                                      "2 usage or inspection error.");
         writer.flush();
     }
 }

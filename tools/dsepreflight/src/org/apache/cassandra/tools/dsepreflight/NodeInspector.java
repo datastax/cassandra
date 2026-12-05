@@ -34,7 +34,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
@@ -87,8 +86,7 @@ import static org.apache.cassandra.tools.dsepreflight.NodeLayout.isTrue;
 
 /**
  * The preflight inspection of one DSE node: reads its files ({@link NodeLayout}), runs every check and fills the
- * {@link NodeReport}. Nothing is written: the files are opened for reading only, the directories are only listed, and
- * the optional {@code nodetool} commands are read-only ones ({@link LiveState}).
+ * {@link NodeReport}. Nothing is written: the files are opened for reading only, and the directories are only listed.
  */
 final class NodeInspector
 {
@@ -151,8 +149,6 @@ final class NodeInspector
                                                         "running DSE process lists the -D options it was started with)";
 
     private final NodeLayout layout;
-    @Nullable
-    private final Map<String, NodeReport.LiveCommand> live;
     private final NodeReport report = new NodeReport();
     private final List<Finding> findings = report.findings;
 
@@ -185,10 +181,9 @@ final class NodeInspector
     /** the table directories whose transaction logs could not be read */
     private final List<String> unreadableTransactionLogs = new ArrayList<>();
 
-    NodeInspector(NodeLayout layout, @Nullable Map<String, NodeReport.LiveCommand> live)
+    NodeInspector(NodeLayout layout)
     {
         this.layout = layout;
-        this.live = live;
     }
 
     NodeReport inspect(String hostname)
@@ -235,8 +230,6 @@ final class NodeInspector
         guarded("the hints directory", this::inspectHints);
         guarded("the commit log directory", this::inspectCommitLog);
         guarded("the metadata directory", this::inspectMetadataDirectory);
-        if (live != null)
-            guarded("the live state", this::inspectLive);
         guarded("the upgrade path", this::buildUpgradePath);
 
         findings.sort(Comparator.comparing(f -> f.severity));
@@ -1748,100 +1741,6 @@ final class NodeInspector
         {
             throw new UncheckedIOException("cannot tell whether " + marker + " exists: " + e, e);
         }
-    }
-
-    // ---- live state ----
-
-    private void inspectLive()
-    {
-        report.live.putAll(live);
-        List<String> unavailable = new ArrayList<>();
-        List<String> unknownCommands = new ArrayList<>();
-        live.forEach((command, result) -> {
-            if (LiveState.unknownCommand(command, result))
-                unknownCommands.add("nodetool " + command);
-            else if (result.error != null || result.exitCode == null || result.exitCode != 0)
-                unavailable.add("nodetool " + command + ": " + (result.error != null ? result.error : "exit code " + result.exitCode + ' ' + firstLine(result.output)));
-        });
-        if (!unknownCommands.isEmpty())
-            findings.add(info("LIVE_COMMAND_UNKNOWN", "commands the nodetool of this DSE release does not have, skipped: " + list(unknownCommands) +
-                                                      " (the hints directory is checked on disk)"));
-        if (!unavailable.isEmpty())
-            findings.add(warning(NodeReport.LIVE_UNAVAILABLE,
-                                 "the live state could not be read completely (not every nodetool command ran), so " +
-                                 "the node cannot be declared READY: " + list(unavailable),
-                                 "check that DSE runs and that nodetool reaches it (host, JMX port, user and " +
-                                 "password file: --nodetool-arg, with -pwf <file> rather than -pw <password>, which " +
-                                 "the process list shows; DSE's nodetool runs without this environment's " +
-                                 "CASSANDRA_HOME, CASSANDRA_CONF, CASSANDRA_INCLUDE, JAVA_OPTS and the other " +
-                                 "variables of this tool's launch, and on the Java of this tool unless " +
-                                 "--nodetool-java-home <dir> names another), then run the tool again"));
-
-        String status = output("status");
-        if (status != null)
-        {
-            List<String> notUp = new ArrayList<>();
-            for (String line : status.split("\n"))
-            {
-                String trimmed = line.trim();
-                if (trimmed.length() > 3 && trimmed.matches("^[UD][NLJM]\\s+\\S+.*") && !trimmed.startsWith("UN"))
-                    notUp.add(trimmed.split("\\s+")[0] + ' ' + trimmed.split("\\s+")[1]);
-            }
-            if (!notUp.isEmpty())
-                findings.add(warning("LIVE_STATUS", "nodes not up and normal (nodetool status): " + list(notUp),
-                                     "every node must be UN before a node is upgraded"));
-        }
-        String describe = output("describecluster");
-        if (describe != null)
-        {
-            Set<String> versions = new TreeSet<>();
-            Matcher matcher = Pattern.compile("([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\\s*:").matcher(describe);
-            while (matcher.find())
-                versions.add(matcher.group(1));
-            if (versions.size() > 1)
-                findings.add(warning("LIVE_SCHEMA", "the cluster has " + versions.size() + " schema versions (nodetool describecluster): " + versions,
-                                     "one schema version before the first upgrade; exactly two (DSE nodes, upgraded nodes) during the mixed phase"));
-        }
-        String nodesync = output("nodesyncservice status");
-        if (nodesync != null && nodesync.toLowerCase().contains("running") && !nodesync.toLowerCase().contains("not running"))
-            findings.add(warning("LIVE_NODESYNC", "the NodeSync service is running (nodetool nodesyncservice status)",
-                                 "run nodetool nodesyncservice disable on every DSE node"));
-        String compactions = output("compactionstats");
-        if (compactions != null)
-        {
-            Matcher pending = Pattern.compile("pending tasks:\\s*(\\d+)").matcher(compactions);
-            if (pending.find() && Long.parseLong(pending.group(1)) > 0)
-                findings.add(warning("LIVE_COMPACTIONS", "compactions are pending (nodetool compactionstats: pending tasks " + pending.group(1) + ')',
-                                     "let them finish before the node is upgraded"));
-            if (compactions.contains("Validation") || compactions.contains("Anticompaction"))
-                findings.add(warning("LIVE_REPAIR", "a repair is running (Validation or Anticompaction in nodetool compactionstats)",
-                                     "let it finish; no repair may run during the upgrade"));
-        }
-        String netstats = output("netstats");
-        if (netstats != null && !netstats.contains("Not sending any streams"))
-            findings.add(warning("LIVE_STREAMS", "streams are running (nodetool netstats)",
-                                 "let them finish before the node is upgraded"));
-        String hints = output("listpendinghints");
-        if (hints != null && !hints.contains("does not have any pending hints") && !hints.trim().isEmpty())
-            findings.add(warning("LIVE_HINTS", "the node has pending hints (nodetool listpendinghints)",
-                                 "wait until the hints for DSE nodes are delivered before the node is upgraded"));
-    }
-
-    /** The output of a live command that succeeded; null otherwise. */
-    @Nullable
-    private String output(String command)
-    {
-        NodeReport.LiveCommand result = live.get(command);
-        return result == null || result.error != null || !Objects.equals(result.exitCode, 0) ? null : result.output;
-    }
-
-    private static String firstLine(@Nullable String text)
-    {
-        if (text == null)
-            return "";
-        String trimmed = text.trim();
-        int newline = trimmed.indexOf('\n');
-        return newline < 0 ? trimmed : trimmed.substring(0, newline);
     }
 
     // ---- upgrade path ----

@@ -38,14 +38,6 @@ public final class NodeReport
     public static final int FORMAT_VERSION = 1;
     public static final String READY = "READY";
     public static final String BLOCKED = "BLOCKED";
-    /**
-     * No blocking finding, but the live state asked for with {@code --nodetool} was not read completely
-     * ({@link #LIVE_UNAVAILABLE}): not every check of the running node could be made, so the node is not declared
-     * ready.
-     */
-    public static final String INCOMPLETE = "INCOMPLETE";
-    /** The code of the warning that a {@code nodetool} command of the live state failed, timed out or could not run. */
-    public static final String LIVE_UNAVAILABLE = "LIVE_UNAVAILABLE";
     /** The {@link #kind} of a node report. */
     public static final String NODE = "node";
 
@@ -64,7 +56,7 @@ public final class NodeReport
     /** the host name the tool ran on */
     @JsonProperty("hostname")
     public String hostname;
-    /** {@link #READY}, {@link #BLOCKED} or {@link #INCOMPLETE}, as {@link #resultOfFindings()} gives it */
+    /** {@link #READY} or {@link #BLOCKED}, as {@link #resultOfFindings()} gives it */
     @JsonProperty("result")
     public String result;
     @JsonProperty("node")
@@ -78,9 +70,6 @@ public final class NodeReport
     /** the files and directories read, by role, and what the inspection measured in them (sizes, free space, segment counts) */
     @JsonProperty("inputs")
     public Map<String, Object> inputs = new LinkedHashMap<>();
-    /** the output of each {@code nodetool} command run with {@code --nodetool}, by command */
-    @JsonProperty("live")
-    public Map<String, LiveCommand> live = new LinkedHashMap<>();
 
     /** This node, from DSE's {@code nodes/local} and the {@code ds_version.txt} of its installation. */
     @JsonIgnoreProperties(ignoreUnknown = true)
@@ -157,20 +146,6 @@ public final class NodeReport
         public List<String> upgradeSteps = new ArrayList<>();
     }
 
-    /** One {@code nodetool} command. */
-    @JsonIgnoreProperties(ignoreUnknown = true)
-    @JsonInclude(JsonInclude.Include.NON_NULL)
-    public static final class LiveCommand
-    {
-        @JsonProperty("exit_code")
-        public Integer exitCode;
-        @JsonProperty("output")
-        public String output;
-        /** why the command could not be run or did not finish */
-        @JsonProperty("error")
-        public String error;
-    }
-
     @JsonIgnore
     public long count(Finding.Severity severity)
     {
@@ -183,21 +158,10 @@ public final class NodeReport
         return count(Finding.Severity.BLOCKING) > 0;
     }
 
-    /** Whether the live state was asked for and not read completely: a {@link #LIVE_UNAVAILABLE} finding. */
-    @JsonIgnore
-    public boolean liveStateIncomplete()
-    {
-        return findings.stream().anyMatch(f -> LIVE_UNAVAILABLE.equals(f.code));
-    }
-
-    /**
-     * The result the findings give: {@link #BLOCKED} with a blocking finding; else {@link #INCOMPLETE} when the live
-     * state was not read completely ({@link #liveStateIncomplete()}); else {@link #READY}. Without
-     * {@code --nodetool} no live state is asked for, and the result is that of the files alone.
-     */
+    /** The result the findings give: {@link #BLOCKED} with a blocking finding, else {@link #READY}. */
     @JsonIgnore
     public String resultOfFindings()
     {
-        return blocked() ? BLOCKED : liveStateIncomplete() ? INCOMPLETE : READY;
+        return blocked() ? BLOCKED : READY;
     }
 }
