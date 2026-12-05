@@ -34,6 +34,7 @@ import org.apache.commons.cli.HelpFormatter;
 import org.apache.commons.cli.ParseException;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.config.DseCompatibilityConfig;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.Directories;
 import org.apache.cassandra.db.Keyspace;
@@ -74,7 +75,7 @@ public class StandaloneSplitter
         try
         {
             // the checks of a DSE storage mode, before any snapshot, rather than for each sstable it rewrites
-            DatabaseDescriptor.checkDseToolSSTableOutput();
+            DseCompatibilityConfig.checkToolSSTableOutput();
 
             // load keyspace descriptions.
             Schema.instance.loadFromDisk();

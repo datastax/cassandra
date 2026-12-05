@@ -111,6 +111,7 @@ public class DatabaseDescriptorRefTest
     "org.apache.cassandra.config.DataStorageSpec$LongBytesBound",
     "org.apache.cassandra.config.DataStorageSpec$LongMebibytesBound",
     "org.apache.cassandra.config.DatabaseDescriptor",
+    "org.apache.cassandra.config.DseCompatibilityConfig",
     "org.apache.cassandra.config.DurationSpec",
     "org.apache.cassandra.config.DurationSpec$IntMillisecondsBound",
     "org.apache.cassandra.config.DurationSpec$IntMinutesBound",

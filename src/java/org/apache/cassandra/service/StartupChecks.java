@@ -57,6 +57,7 @@ import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.config.Config;
 import org.apache.cassandra.config.DataStorageSpec;
 import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.config.DseCompatibilityConfig;
 import org.apache.cassandra.config.StartupChecksOptions;
 import org.apache.cassandra.cql3.QueryProcessor;
 import org.apache.cassandra.cql3.UntypedResultSet;
@@ -872,7 +873,7 @@ public class StartupChecks
 
         String format = tokens.get(2);
         if (BtiFormat.NAME.equals(format))
-            return version.compareTo(DseCompat.DSE_6_TRIE_INDEX_FORMAT_VERSION) > 0;
+            return version.compareTo(DseCompatibilityConfig.DSE_6_TRIE_INDEX_FORMAT_VERSION) > 0;
         if (BigFormat.NAME.equals(format))
             return version.compareTo(DSE_6_MAX_BIG_VERSION) > 0;
         return true;

@@ -44,6 +44,7 @@ import org.apache.cassandra.utils.StorageCompatibilityMode;
 import static org.apache.cassandra.config.CassandraRelevantProperties.CONFIG_ALLOW_SYSTEM_PROPERTIES;
 import static org.apache.cassandra.config.CassandraRelevantProperties.SSTABLE_COMPRESSION_SELECTOR_CLASS;
 import static org.apache.cassandra.config.CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION;
+import static org.apache.cassandra.config.DseCompatibilityConfig.DSE_6_TRIE_INDEX_FORMAT_VERSION;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -54,7 +55,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * and the trie version are checked when they write a data file). In a class of its own:
  * {@code toolInitialization} and the trie version of {@code BtiFormat} happen once per JVM.
  */
-public class InternodeCompatibilityModeToolTest
+public class DseCompatibilityConfigToolTest
 {
     @Test
     public void toolsInheritTheOnDiskHalfOfDse6()
@@ -67,17 +68,17 @@ public class InternodeCompatibilityModeToolTest
                                                // the daemon would refuse it; a tool does not check it
                                                "cassandra.settings.paxos_variant", "v2"))
         {
-            Logger ddLogger = (Logger) LoggerFactory.getLogger(DatabaseDescriptor.class);
+            Logger logger = (Logger) LoggerFactory.getLogger(DseCompatibilityConfig.class);
             ListAppender<ILoggingEvent> appender = new ListAppender<>();
             appender.start();
-            ddLogger.addAppender(appender);
+            logger.addAppender(appender);
             try
             {
                 DatabaseDescriptor.toolInitialization();
             }
             finally
             {
-                ddLogger.detachAppender(appender);
+                logger.detachAppender(appender);
             }
             // the mode is not announced for a tool, but forcing the uuid setting that the tool read from the yaml is
             assertThat(appender.list).noneMatch(e -> e.getFormattedMessage().startsWith("Running in"));
@@ -85,8 +86,9 @@ public class InternodeCompatibilityModeToolTest
             assertThat(appender.list).anyMatch(e -> e.getLevel() == Level.WARN &&
                                                     e.getFormattedMessage().startsWith(uuidForced));
             // setting the trie version is INFO; conf/logback-tools.xml prints WARN and above only, so tools do not show it
+            String trieVersionSet = DseCompatibilityConfigTest.trieVersionSetMessage();
             assertThat(appender.list).anyMatch(e -> e.getLevel() == Level.INFO &&
-                                                    e.getFormattedMessage().equals(InternodeCompatibilityModeTest.trieVersionSetMessage()));
+                                                    e.getFormattedMessage().equals(trieVersionSet));
 
             assertThat(DseCompat.enabled()).isFalse();
             // the gate of the on-disk half, which names and writes the transaction logs as DSE 6 completes them
@@ -94,9 +96,10 @@ public class InternodeCompatibilityModeToolTest
             assertThat(DseCompat.writesForDse6()).isTrue();
             // so the sstables a tool writes carry DSE 6's cell count histogram (MetadataCollectorDse6Test covers the rest)
             assertThat(MetadataCollector.defaultStatsMetadata().estimatedCellPerPartitionCount.getBucketOffsets()).hasSize(114);
-            assertThat(TRIE_INDEX_FORMAT_VERSION.getString()).isEqualTo(DseCompat.DSE_6_TRIE_INDEX_FORMAT_VERSION);
-            assertThat(BtiFormat.getInstance().getLatestVersion().version).isEqualTo(DseCompat.DSE_6_TRIE_INDEX_FORMAT_VERSION);
-            assertThat(DatabaseDescriptor.getSelectedSSTableFormat().getLatestVersion().version).isEqualTo(DseCompat.DSE_6_TRIE_INDEX_FORMAT_VERSION);
+            assertThat(TRIE_INDEX_FORMAT_VERSION.getString()).isEqualTo(DSE_6_TRIE_INDEX_FORMAT_VERSION);
+            assertThat(BtiFormat.getInstance().getLatestVersion().version).isEqualTo(DSE_6_TRIE_INDEX_FORMAT_VERSION);
+            assertThat(DatabaseDescriptor.getSelectedSSTableFormat().getLatestVersion().version)
+            .isEqualTo(DSE_6_TRIE_INDEX_FORMAT_VERSION);
             assertThat(DatabaseDescriptor.isUUIDSSTableIdentifiersEnabled()).isFalse();
             assertThat(DatabaseDescriptor.getPaxosVariant()).isEqualTo(Config.PaxosVariant.v2);
             // a tool runs with the storage mode NONE, but writes SAI indexes in the version of its configured mode
@@ -130,9 +133,9 @@ public class InternodeCompatibilityModeToolTest
                 config.flush_compression = refused;
                 config.uuid_sstable_identifiers_enabled = true;
                 String compressor = refused == Config.FlushCompression.adaptive ? "AdaptiveCompressor" : "NoopCompressor";
-                assertThatThrownBy(() -> DatabaseDescriptor.applyInternodeCompatibilityMode(config))
+                assertThatThrownBy(() -> DseCompatibilityConfig.apply(config))
                 .isInstanceOf(ConfigurationException.class)
-                .hasMessage(InternodeCompatibilityModeTest.flushCompressionRefusal(refused, compressor));
+                .hasMessage(DseCompatibilityConfigTest.flushCompressionRefusal(refused, compressor));
                 // refused before the uuid setting is forced
                 assertThat(config.uuid_sstable_identifiers_enabled).isTrue();
             }
@@ -148,18 +151,18 @@ public class InternodeCompatibilityModeToolTest
             {
                 Config dse6 = new Config();
                 dse6.storage_compatibility_mode = StorageCompatibilityMode.DSE_6_8;
-                DatabaseDescriptor.applyInternodeCompatibilityMode(dse6);
+                DseCompatibilityConfig.apply(dse6);
                 assertThatThrownBy(() -> DataComponent.buildWriter(descriptor, metadata, SequentialWriterOption.DEFAULT,
                                                                    new MetadataCollector(metadata.comparator),
                                                                    OperationType.WRITE))
                 .isInstanceOf(ConfigurationException.class)
-                .hasMessage(InternodeCompatibilityModeTest.compressionSelectorRefusal("org.example.CustomSelector"));
+                .hasMessage(DseCompatibilityConfigTest.compressionSelectorRefusal("org.example.CustomSelector"));
             }
             try (WithProperties trie = new WithProperties().set(TRIE_INDEX_FORMAT_VERSION, "cc"))
             {
                 Config dse6 = new Config();
                 dse6.storage_compatibility_mode = StorageCompatibilityMode.DSE_6_8;
-                DatabaseDescriptor.applyInternodeCompatibilityMode(dse6);
+                DseCompatibilityConfig.apply(dse6);
                 assertThatThrownBy(() -> DataComponent.buildWriter(descriptor, metadata, SequentialWriterOption.DEFAULT,
                                                                    new MetadataCollector(metadata.comparator),
                                                                    OperationType.WRITE))

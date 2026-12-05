@@ -105,13 +105,6 @@ public final class DseCompat
     public static final String NO_DSE_VERSION = "none";
 
     /**
-     * The trie index format version written in the DSE 6 modes: DSE's own current version.
-     * DSE decodes every trie index with its own byte-comparable encoding, so a file written in a
-     * newer version would be unreadable after a rollback, however compatible its metadata is.
-     */
-    public static final String DSE_6_TRIE_INDEX_FORMAT_VERSION = "bb";
-
-    /**
      * The DSE versions a node may gossip: 6.8.0 and 6.8.1. DSE 6.8.2 and later group the range reads of an index query
      * by endpoint when every node gossips such a version, with a verb DSE cannot write to this software; below 6.8 other
      * DSE features change, which nothing here has looked at. Nothing else either: DSE fails on a version it cannot parse,
