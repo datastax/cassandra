@@ -188,23 +188,17 @@ public class DseCompatTest
         {
             assertThat(DseCompat.gossipedDseVersion()).isEqualTo("6.8.1");
         }
-        try (WithProperties v680 = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_DSE_VERSION, "6.8.0"))
-        {
-            assertThat(DseCompat.gossipedDseVersion()).isEqualTo("6.8.0");
-        }
         try (WithProperties none = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_DSE_VERSION,
                                                             DseCompat.NO_DSE_VERSION))
         {
             assertThat(DseCompat.gossipedDseVersion()).isNull();
         }
-        for (String refused : new String[]{ "6.8.2", "6.9.26", "6.8", "6.8.1.0", "" })
+        for (String refused : new String[]{ "6.8.0", "6.8.2", "6.9.26", "6.8", "6.8.1.0", "" })
         {
             try (WithProperties other = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_DSE_VERSION, refused))
             {
                 String message = STORAGE_COMPATIBILITY_MODE_DSE_VERSION.getKey() + " is '" + refused + "': it must " +
-                                 "be 'none' or the DSE version 6.8.0 or 6.8.1, so that DSE nodes do not send this " +
-                                 "node the range reads of a storage-attached index query with a verb only DSE nodes " +
-                                 "understand";
+                                 "be '6.8.1' or 'none'";
                 assertThatThrownBy(DseCompat::gossipedDseVersion).as(refused)
                                                                  .isInstanceOf(ConfigurationException.class)
                                                                  .hasMessage(message);
