@@ -187,11 +187,10 @@ final class NodeInspector
         guarded("cassandra.yaml and dse.yaml", this::inspectConfiguration);
         SchemaInspector schema = new SchemaInspector(layout.dataDirectories, dsefsKeyspace(), partitioner(),
                                                      isTrue(get(layout.dseConf, "system_info_encryption", "enabled")),
-                                                             nodesByDataCenter(),
+                                                     nodesByDataCenter(),
                                                      nodesWithoutDataCenter(), local != null && peersRead, findings);
-        guarded("the schema and the access controls", schema::inspect);
-        report.accessControls.rolePermissionsRows = schema.rolePermissionsRead ? schema.rolePermissionsRows : null;
-        report.accessControls.authorizationEnabled = authorizationEnabled();
+        guarded("the schema", schema::inspect);
+        guarded("the access controls", schema::checkAccessControls);
         if (schema.schemaRead)
         {
             Map<String, Object> summary = new LinkedHashMap<>();
@@ -543,21 +542,6 @@ final class NodeInspector
         }
     }
 
-    /** Whether DSE checks permissions on this node; null when the yaml files that tell cannot be read. */
-    @Nullable
-    private Boolean authorizationEnabled()
-    {
-        if (layout.unreadable.containsKey(NodeLayout.CASSANDRA_YAML))
-            return null;
-        String authorizer = getString(layout.cassandraConf, "authorizer");
-        if (authorizer == null || authorizer.endsWith("AllowAllAuthorizer"))
-            return false;
-        if (authorizer.endsWith(".DseAuthorizer"))
-            return layout.unreadable.containsKey(NodeLayout.DSE_YAML) ? null : isTrue(get(layout.dseConf,
-                                                                                          "authorization_options",
-                                                                                                  "enabled"));
-        return true;
-    }
 
     /** The DSEFS keyspace named in {@code dse.yaml} when it is not DSE's default, else null. */
     @Nullable
@@ -1245,12 +1229,12 @@ final class NodeInspector
             if (local != null && peersRead)
                 findings.add(warning("PENDING_HINTS",
                                      "DSE hints files for host ids neither in nodes/local nor in nodes/peers: " +
-                                             list(items) +
+                                     list(items) +
                                      (peersFileMissing ? "; nodes/peers is missing (NO_PEERS_FILE)" : "")));
             else
                 findings.add(info("PENDING_HINTS",
                                   "DSE hints files for host ids not checked, nodes/local or nodes/peers not read: " +
-                                          list(items)));
+                                  list(items)));
         }
         if (!compressed.isEmpty())
             findings.add(blocking("HINTS_COMPRESSION", "DSE hints files compressed or encrypted: " + list(compressed)));

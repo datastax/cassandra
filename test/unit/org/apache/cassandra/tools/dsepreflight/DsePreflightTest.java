@@ -60,8 +60,8 @@ import org.apache.cassandra.io.sstable.SSTableTxnWriter;
 import org.apache.cassandra.io.sstable.UUIDBasedSSTableId;
 import org.apache.cassandra.io.sstable.format.big.BigFormat;
 import org.apache.cassandra.io.sstable.format.bti.BtiFormat;
-import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.io.util.File;
+import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.schema.CompressionParams;
 import org.apache.cassandra.schema.IndexMetadata;
 import org.apache.cassandra.schema.TableId;
@@ -312,13 +312,11 @@ public class DsePreflightTest
         assertThat(run.codes(Finding.Severity.WARNING)).contains("PROXY_GRANT")
                                                        .doesNotContain("LONE_WRITE_GRANT", "DSE_ONLY_PERMISSION", "DSE_ONLY_RESOURCE", "DELEGATION",
                                                                        "NO_ROLE_PERMISSIONS", "TRIGGER");
-        assertThat(report.accessControls.authorizationEnabled).isTrue();
-        assertThat(report.accessControls.rolePermissionsRows).isEqualTo(25);
         assertThat(run.messages("PROXY_GRANT")).contains("role 'cassandra' on roles/dseadmin: [PROXY.EXECUTE, PROXY.LOGIN]");
         assertThat(run.messages("AUTH_REPLICA")).contains("read from this node's replica: 25 rows");
         @SuppressWarnings("unchecked")
         Map<String, Object> schema = (Map<String, Object>) report.inputs.get("schema");
-        assertThat((Integer) schema.get("keyspaces")).isGreaterThan(10);
+        assertThat(schema).containsEntry("keyspaces", 20).containsEntry("tables", 72);
         // the fixture node's view is dropped, its rows of system_schema.columns left behind are not read
         assertThat(schema).containsEntry("views", 0).doesNotContainKey("role_permissions_rows");
         // the lab cluster the schema was taken from replicates system_auth in its one data center, on its three nodes
@@ -544,11 +542,7 @@ public class DsePreflightTest
 
     // ---- vector columns ----
 
-    /**
-     * How the message of {@code VECTOR_COLUMN} starts, before the table. The schema rows of these tests are shaped as
-     * DSE 6.9 writes them: the type of a vector column in its CQL form ({@code vector<float, 3>}), a vector SAI index
-     * with its {@code similarity_function} option; the release of the node does not change the check.
-     */
+    // the schema rows of these tests are shaped as DSE 6.9 writes them: vector types in CQL form, SAI with similarity_function
     private static final String VECTOR_MESSAGE = "the table ";
 
     @Test
@@ -667,20 +661,11 @@ public class DsePreflightTest
                        row("lab", "was", "n").with("dropped_time", new Date(1)).with("kind", "regular")
                                              .with("type", "list<float>"));
         Run run = assertBlocked(run(node), SchemaInspector.VECTOR_COLUMN);
-    }
-
-    @Test
-    public void aVectorColumnInTheMixedPhaseAsksToUpgradeNoFurtherNode() throws IOException
-    {
-        DseNodeFixture node = DseNodeFixture.create(temporaryFolder.newFolder().toPath(), DseFixtures.nodesDirectoryMixed());
-        addTable(node, "lab", "items", stcs(), lz4(), Set.of("compound"), Map.of("embedding", "vector<float, 3>"));
-        addTable(node, "lab", "was", stcs(), lz4(), Set.of("compound"), Map.of());
-        node.writeRows("system_schema", "dropped_columns", KEYSPACES_KEY, COLUMNS_KEY,
-                       row("lab", "was", "e").with("dropped_time", new Date(1)).with("kind", "regular")
-                                             .with("type", "vector<float, 2>"),
-                       row("lab", "was", "f").with("dropped_time", new Date(1)).with("kind", "regular")
-                                             .with("type", "vector<float, 4>"));
-        Run run = assertBlocked(run(node), SchemaInspector.VECTOR_COLUMN);
+        assertThat(run.findings(SchemaInspector.VECTOR_COLUMN)).extracting(f -> f.severity + " " + f.message)
+            .containsExactlyInAnyOrder("BLOCKING " + VECTOR_MESSAGE + "lab.both has the vector column embedding (vector<float, 3>); " +
+                                       "its dropped vector column: old (vector<float, 2>)",
+                                       "WARNING " + VECTOR_MESSAGE + "lab.was has the dropped vector column e " +
+                                       "(frozen<list<vector<float, 2>>>)");
     }
 
     @Test
@@ -718,10 +703,8 @@ public class DsePreflightTest
     }
 
     /**
-     * The tables system_info_encryption encrypts, encrypted in the schema: with the setting on, only the finding of the
-     * setting names them, next to the finding of a user table; with it off in dse.yaml and DSE not restarted since, or
-     * with dse.yaml unreadable, a finding of their own points to the restart and the rewrite, and the finding of the
-     * other encrypted tables, with its ALTER TABLE, leaves them out.
+     * The tables system_info_encryption encrypts: with the setting on, the finding of the setting covers them; with it
+     * off, or dse.yaml unreadable, a TDE_TABLE finding of their own names them, next to the one of the user table.
      */
     @Test
     public void tablesEncryptedBySystemInfoEncryption() throws IOException
@@ -732,14 +715,14 @@ public class DsePreflightTest
                             encryptingClass + ", system.paxos" + encryptingClass + ", system_backups.backup_configurations" +
                             encryptingClass + ", system_backups.backup_stores" + encryptingClass;
 
-        // the setting on: its own finding only for the four tables, and the ALTER TABLE finding for a user table
+        // the setting on: the finding of the setting, and the finding of the user table
         DseNodeFixture on = systemInfoEncryptedNode();
         on.editYaml("dse.yaml", yaml -> section(yaml, "system_info_encryption").put("enabled", true));
         Run onRun = assertBlocked(run(on), "TDE_TABLE");
         assertThat(onRun.codes(Finding.Severity.BLOCKING)).containsExactly("TDE_TABLE");
         assertThat(onRun.findings("TDE_TABLE")).extracting(f -> f.message).containsExactlyInAnyOrder(SYSTEM_INFO_ENCRYPTION_MESSAGE, userTableMessage);
 
-        // the setting off: a finding of their own, and the ALTER TABLE finding for the user table only
+        // the setting off: a finding for the four tables, and the finding of the user table
         DseNodeFixture off = systemInfoEncryptedNode();
         Run offRun = assertBlocked(run(off), "TDE_TABLE");
         assertThat(offRun.codes(Finding.Severity.BLOCKING)).containsExactly("TDE_TABLE");
@@ -800,7 +783,6 @@ public class DsePreflightTest
         assertThat(run.messages("JAVASCRIPT_UDF")).contains("lab.plus_one(int)").contains("lab.minus_one(int)").doesNotContain("java_ok");
     }
 
-
     @Test
     public void aMaterializedViewBlocks() throws IOException
     {
@@ -810,14 +792,6 @@ public class DsePreflightTest
         @SuppressWarnings("unchecked")
         Map<String, Object> schema = (Map<String, Object>) run.report.inputs.get("schema");
         assertThat(schema).containsEntry("views", 1);
-    }
-
-    @Test
-    public void aMaterializedViewInTheMixedPhaseAsksToUpgradeNoFurtherNode() throws IOException
-    {
-        DseNodeFixture node = DseNodeFixture.create(temporaryFolder.newFolder().toPath(),
-                                                    DseFixtures.nodesDirectoryMixed(), true);
-        Run run = assertBlocked(run(node), SchemaInspector.MATERIALIZED_VIEW);
     }
 
     @Test
@@ -1290,8 +1264,6 @@ public class DsePreflightTest
         Files.delete(node.conf.resolve("dse.yaml"));
         Run run = assertBlocked(run(node), "NOT_A_DSE_NODE");
         assertThat(run.messages("UNREADABLE_INPUT")).contains("cannot read dse.yaml");
-        // DseAuthorizer without dse.yaml: whether DSE checks permissions is not known
-        assertThat(run.report.accessControls.authorizationEnabled).isNull();
 
         DseNodeFixture noSchema = node();
         try (Stream<Path> paths = Files.walk(noSchema.data.resolve("system_schema")))
@@ -1486,7 +1458,11 @@ public class DsePreflightTest
         assertThat(neither.findings("NO_PEERS_FILE")).isEmpty();
         assertThat(neither.findings("PENDING_HINTS")).singleElement().extracting(f -> f.severity).isEqualTo(Finding.Severity.INFO);
         assertThat(neither.messages("PENDING_HINTS")).startsWith("DSE hints files for host ids not checked, nodes/local or nodes/peers not read: ");
-        assertThat(neither.codes(Finding.Severity.BLOCKING)).contains("SYSTEM_AUTH_REPLICATION");
+        assertThat(neither.messages("SYSTEM_AUTH_REPLICATION")).endsWith(": its replication_factor is '0'");
+        writeAuthReplication(node, networkTopologyStrategy("dc1", "0"));
+        assertThat(assertBlocked(run(node), "NOT_A_DSE_NODE").messages("SYSTEM_AUTH_REPLICATION"))
+            .isEqualTo("the replication of system_auth is {'class': 'NetworkTopologyStrategy', 'dc1': '0'}: " +
+                       "it lists no data center with a replica");
     }
 
     @Test
@@ -1498,6 +1474,7 @@ public class DsePreflightTest
         {
             Assume.assumeFalse("the directory is still readable (the tests run as root)", Files.isReadable(node.hints));
             Run run = run(node);
+            assertThat(run.findings("PENDING_HINTS")).singleElement().extracting(f -> f.severity).isEqualTo(Finding.Severity.WARNING);
             assertThat(run.messages("PENDING_HINTS")).contains("cannot list the hints directory");
         }
         finally
@@ -1837,6 +1814,16 @@ public class DsePreflightTest
         Run run = assertBlocked(run(node, "--data-dir", node.data.toString(), "--data-dir", node.root.resolve("no-such-directory").toString()),
                                 "UNREADABLE_INPUT");
         assertThat(run.messages("UNREADABLE_INPUT")).contains("cannot read nodes/peers").contains("no-such-directory does not exist");
+        assertThat(run.out).contains("Peers in nodes/peers: not used (see UNREADABLE_INPUT)");
+
+        // without nodes/peers the nodes are not all counted: no LOCAL_QUORUM check, which blocks with them
+        DseNodeFixture counted = node();
+        writeAuthReplication(counted, networkTopologyStrategy("dc1", "9"));
+        assertThat(assertBlocked(run(counted), "SYSTEM_AUTH_REPLICATION").messages("SYSTEM_AUTH_REPLICATION"))
+            .endsWith("fewer than its LOCAL_QUORUM");
+        writeAuthReplication(node, networkTopologyStrategy("dc1", "9"));
+        Run counts = assertBlocked(run(node), "UNREADABLE_INPUT");
+        assertThat(counts.findings("SYSTEM_AUTH_REPLICATION")).isEmpty();
     }
 
     @Test
@@ -1958,7 +1945,7 @@ public class DsePreflightTest
     }
 
     @Test
-    public void withoutAnyGrantTheSecurityStepNamesWhatWasRead() throws IOException
+    public void withoutAnyGrantNoAccessControlFinding() throws IOException
     {
         DseNodeFixture node = node();
         List<Object> roles = new ArrayList<>();
@@ -1968,7 +1955,8 @@ public class DsePreflightTest
                 roles.add(row.getString("role"));
         node.deletePartitions("system_auth", "role_permissions", ROLE_KEY, RESOURCE_KEY, roles.toArray());
         Run run = assertReady(run(node));
-        assertThat(run.report.accessControls.rolePermissionsRows).isZero();
+        assertThat(run.codes(Finding.Severity.WARNING)).doesNotContain("PROXY_GRANT", "NO_ROLE_PERMISSIONS");
+        assertThat(run.findings("AUTH_REPLICA")).isEmpty();
     }
 
     @Test
@@ -1978,7 +1966,6 @@ public class DsePreflightTest
         corruptData(rolePermissionsDirectory(node));
         Run run = assertBlocked(run(node), "UNREADABLE_SCHEMA");
         assertThat(run.messages("UNREADABLE_SCHEMA")).contains("cannot read system_auth.role_permissions");
-        assertThat(run.report.accessControls.rolePermissionsRows).isNull();
     }
 
     @Test
@@ -2006,7 +1993,7 @@ public class DsePreflightTest
         Map<String, String> before = node.fingerprint();
         Run run = assertBlocked(run(node), "UNREADABLE_SCHEMA");
         assertThat(node.fingerprint()).as("the tool wrote to the node's files").isEqualTo(before);
-        assertThat(run.messages("UNREADABLE_SCHEMA")).contains("format, which this tool does not read: run nodetool upgradesstables on DSE first");
+        assertThat(run.messages("UNREADABLE_SCHEMA")).contains("format, which this tool does not read");
         assertThat(run.codes(Finding.Severity.BLOCKING)).contains("SSTABLE_FORMAT");
     }
 
@@ -2079,7 +2066,7 @@ public class DsePreflightTest
     }
 
     @Test
-    public void theToolAsksForAFlushOfTheTablesItReadsWhateverTheCommitLog() throws IOException
+    public void sstablesOnlyNoteWhateverTheCommitLog() throws IOException
     {
         // a running DSE node always has a commit log segment, and so has a drained one: the segments tell nothing
         DseNodeFixture node = node();
@@ -2119,7 +2106,6 @@ public class DsePreflightTest
         Run emptyRun = assertReady(run(empty));
         assertThat(emptyRun.codes(Finding.Severity.INFO)).contains("NO_ROLE_PERMISSIONS");
         assertThat(emptyRun.codes(Finding.Severity.WARNING)).doesNotContain("NO_ROLE_PERMISSIONS");
-        assertThat(emptyRun.report.accessControls.rolePermissionsRows).isZero();
     }
 
     @Test
@@ -2356,8 +2342,6 @@ public class DsePreflightTest
         DseNodeFixture node = node();
         Files.write(node.conf.resolve("dse.yaml"), new byte[0]);
         Run run = run(node);
-        // DseAuthorizer without authorization_options: DSE checks no permission
-        assertThat(run.report.accessControls.authorizationEnabled).isFalse();
         assertThat(run.findings("UNREADABLE_INPUT")).noneMatch(f -> f.message.contains("dse.yaml"));
     }
 
@@ -2722,23 +2706,23 @@ public class DsePreflightTest
     private static DseNodeFixture.SchemaRow withTableOptions(DseNodeFixture.SchemaRow row, Map<String, String> compaction, Map<String, String> compression)
     {
         return row.with("id", UUID.randomUUID())
-                                           .with("bloom_filter_fp_chance", 0.01)
-                                           .with("caching", Map.of("keys", "ALL", "rows_per_partition", "NONE"))
-                                           .with("comment", "")
-                                           .with("compaction", compaction)
-                                           .with("compression", compression)
-                                           .with("crc_check_chance", 1.0)
-                                           .with("dclocal_read_repair_chance", 0.0)
-                                           .with("default_time_to_live", 0)
-                                           .with("extensions", Map.of())
-                                           .with("gc_grace_seconds", 864000)
-                                           .with("max_index_interval", 2048)
-                                           .with("memtable_flush_period_in_ms", 0)
-                                           .with("min_index_interval", 128)
-                                           .with("nodesync", Map.of("enabled", "true", "incremental", "true"))
-                                           .with("read_repair", "BLOCKING")
-                                           .with("read_repair_chance", 0.0)
-                                           .with("speculative_retry", "99PERCENTILE");
+                  .with("bloom_filter_fp_chance", 0.01)
+                  .with("caching", Map.of("keys", "ALL", "rows_per_partition", "NONE"))
+                  .with("comment", "")
+                  .with("compaction", compaction)
+                  .with("compression", compression)
+                  .with("crc_check_chance", 1.0)
+                  .with("dclocal_read_repair_chance", 0.0)
+                  .with("default_time_to_live", 0)
+                  .with("extensions", Map.of())
+                  .with("gc_grace_seconds", 864000)
+                  .with("max_index_interval", 2048)
+                  .with("memtable_flush_period_in_ms", 0)
+                  .with("min_index_interval", 128)
+                  .with("nodesync", Map.of("enabled", "true", "incremental", "true"))
+                  .with("read_repair", "BLOCKING")
+                  .with("read_repair_chance", 0.0)
+                  .with("speculative_retry", "99PERCENTILE");
     }
 
     /** A row of {@code system_schema.views}: the view {@code keyspace.view} of {@code baseTable}, with DSE's table options. */

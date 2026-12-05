@@ -107,7 +107,7 @@ final class DseNodeFixture
     }
 
     /** As {@link #create(Path, Path)}, keeping the materialized view of the fixture with {@code withView}. */
-    static DseNodeFixture create(Path root, Path nodesSource, boolean withView) throws IOException
+    private static DseNodeFixture create(Path root, Path nodesSource, boolean withView) throws IOException
     {
         DseNodeFixture node = new DseNodeFixture(root);
         Files.createDirectories(node.conf);

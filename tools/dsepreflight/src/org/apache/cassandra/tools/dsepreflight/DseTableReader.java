@@ -93,10 +93,8 @@ final class DseTableReader
     /**
      * Reads every live row of {@code keyspace.table} from the data directories.
      *
-     * @param partitionKey the names of the partition key columns
      * @param clustering the clustering columns; more in an sstable are named {@code clustering<n>}
-     * @throws IOException when a directory or an sstable cannot be read, or an sstable is not in a trie format
-     * @throws RuntimeException when an sstable cannot be decoded
+     * @throws IOException when an sstable cannot be read or is not in a trie format; RuntimeException, not decoded
      */
     static TableRows read(List<File> dataDirectories, String keyspace, String table, List<String> partitionKey,
                           List<String> clustering) throws IOException
@@ -112,8 +110,7 @@ final class DseTableReader
         for (Descriptor descriptor : descriptors)
             if (!(descriptor.version.format instanceof BtiFormat))
                 throw new IOException(descriptor.baseFile() + " is in the " + descriptor.version.format.name() +
-                                      " format, which this tool does not " +
-                                      "read: run nodetool upgradesstables on DSE first");
+                                      " format, which this tool does not read");
 
         TableMetadata metadata = metadataFromHeaders(keyspace, table, descriptors, partitionKey, clustering);
         List<UntypedResultSet.Row> rows = new ArrayList<>();
@@ -194,7 +191,8 @@ final class DseTableReader
      * @throws IllegalStateException when the data directories hold no sstable of the table
      */
     @VisibleForTesting
-    static TableMetadata metadataFromSSTables(List<File> dataDirectories, String keyspace, String table, List<String> partitionKey, List<String> clustering) throws IOException
+    static TableMetadata metadataFromSSTables(List<File> dataDirectories, String keyspace, String table,
+                                              List<String> partitionKey, List<String> clustering) throws IOException
     {
         List<Descriptor> descriptors = new ArrayList<>();
         descriptors(dataDirectories, keyspace, table, descriptors);
@@ -213,7 +211,9 @@ final class DseTableReader
             File keyspaceDirectory = new File(dataDirectory, keyspace);
             if (!keyspaceDirectory.isDirectory())
                 continue;
-            for (File tableDirectory : keyspaceDirectory.listUnchecked(f -> f.isDirectory() && (isDirectoryOf(f.name(), table) || f.name().equals(table))))
+            for (File tableDirectory : keyspaceDirectory.listUnchecked(f -> f.isDirectory() &&
+                                                                             (isDirectoryOf(f.name(), table) ||
+                                                                              f.name().equals(table))))
             {
                 found = true;
                 descriptors.addAll(sstablesIn(tableDirectory));
@@ -228,11 +228,19 @@ final class DseTableReader
      */
     static boolean isDirectoryOf(String name, String table)
     {
-        return name.length() == table.length() + 33 && name.startsWith(table + '-') && TABLE_ID.matcher(name.substring(table.length() + 1)).matches();
+        return name.length() == table.length() + 33 && name.startsWith(table + '-') &&
+               TABLE_ID.matcher(name.substring(table.length() + 1)).matches();
+    }
+
+    private static ColumnIdentifier columnName(ByteBuffer name)
+    {
+        return ColumnIdentifier.getInterned(UTF8Type.instance.getString(name), true);
     }
 
     /** Key, clustering types and partitioner from the first sstable; static and regular columns from all of them. */
-    private static TableMetadata metadataFromHeaders(String keyspace, String table, List<Descriptor> descriptors, List<String> partitionKey, List<String> clustering) throws IOException
+    private static TableMetadata metadataFromHeaders(String keyspace, String table, List<Descriptor> descriptors,
+                                                     List<String> partitionKey, List<String> clustering)
+    throws IOException
     {
         Map<ByteBuffer, AbstractType<?>> statics = new LinkedHashMap<>();
         Map<ByteBuffer, AbstractType<?>> regulars = new LinkedHashMap<>();
@@ -257,7 +265,8 @@ final class DseTableReader
         {
             List<AbstractType<?>> components = keyType.subTypes();
             for (int i = 0; i < components.size(); i++)
-                builder.addPartitionKeyColumn(i < partitionKey.size() ? partitionKey.get(i) : "key" + i, components.get(i));
+                builder.addPartitionKeyColumn(i < partitionKey.size() ? partitionKey.get(i) : "key" + i,
+                                              components.get(i));
         }
         else
         {
@@ -265,9 +274,10 @@ final class DseTableReader
         }
         List<AbstractType<?>> clusteringTypes = first.getClusteringTypes();
         for (int i = 0; i < clusteringTypes.size(); i++)
-            builder.addClusteringColumn(i < clustering.size() ? clustering.get(i) : "clustering" + i, clusteringTypes.get(i));
-        statics.forEach((name, type) -> builder.addStaticColumn(ColumnIdentifier.getInterned(UTF8Type.instance.getString(name), true), type));
-        regulars.forEach((name, type) -> builder.addRegularColumn(ColumnIdentifier.getInterned(UTF8Type.instance.getString(name), true), type));
+            builder.addClusteringColumn(i < clustering.size() ? clustering.get(i) : "clustering" + i,
+                                        clusteringTypes.get(i));
+        statics.forEach((name, type) -> builder.addStaticColumn(columnName(name), type));
+        regulars.forEach((name, type) -> builder.addRegularColumn(columnName(name), type));
         return builder.build();
     }
 }

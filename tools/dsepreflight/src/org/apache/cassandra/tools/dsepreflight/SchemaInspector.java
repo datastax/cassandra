@@ -78,18 +78,16 @@ import static org.apache.cassandra.tools.dsepreflight.NodeInspector.list;
  */
 final class SchemaInspector
 {
-    static final String SCHEMA = SchemaConstants.SCHEMA_KEYSPACE_NAME;
+    private static final String SCHEMA = SchemaConstants.SCHEMA_KEYSPACE_NAME;
     /** DSE 6.8's tables of the schema of DSE Graph (Core engine) keyspaces, absent without graph keyspaces. */
-    static final List<String> GRAPH_SCHEMA_TABLES = List.of("vertices", "edges");
+    private static final List<String> GRAPH_SCHEMA_TABLES = List.of("vertices", "edges");
     /** The DSE class of tiered storage, the only one of its hierarchy that a table names. */
     static final String TIERED_COMPACTION_STRATEGY = "org.apache.cassandra.db.compaction.TieredCompactionStrategy";
-    static final String PROXY_PERMISSION_PREFIX = "PROXY.";
-    /** The tables DSE 6.8.65 and 6.9.26 encrypt while dse.yaml enables system_info_encryption, sorted. */
-    static final List<String> SYSTEM_INFO_ENCRYPTED_TABLE_NAMES = List.of("system.batches", "system.paxos",
-                                                                          "system_backups.backup_configurations",
-                                                                          "system_backups.backup_stores");
-    /** The package of the replication strategies, which the class names of the schema's replication maps start with. */
-    private static final String LOCATOR_PACKAGE = "org.apache.cassandra.locator.";
+    private static final String PROXY_PERMISSION_PREFIX = "PROXY.";
+    /** The tables DSE 6.8.65 and 6.9.26 encrypt while dse.yaml enables system_info_encryption. */
+    private static final List<String> SYSTEM_INFO_ENCRYPTED_TABLE_NAMES =
+        List.of("system.batches", "system.paxos",
+                "system_backups.backup_configurations", "system_backups.backup_stores");
     private static final String NETWORK_TOPOLOGY_STRATEGY = "NetworkTopologyStrategy";
     private static final String SIMPLE_STRATEGY = "SimpleStrategy";
     private static final String EVERYWHERE_STRATEGY = "EverywhereStrategy";
@@ -137,10 +135,6 @@ final class SchemaInspector
     int keyspaceCount;
     int tableCount;
     int viewCount;
-    /** the rows of {@code system_auth.role_permissions} in this node's replica */
-    int rolePermissionsRows;
-    /** whether {@code system_auth.role_permissions} could be read */
-    boolean rolePermissionsRead;
 
     SchemaInspector(List<File> dataDirectories, @Nullable String dsefsKeyspace, IPartitioner partitioner,
                     boolean systemInfoEncryption,
@@ -173,7 +167,6 @@ final class SchemaInspector
             checkTriggers();
             checkAuthReplication();
         }
-        checkAccessControls();
     }
 
     /** The keyspaces of the schema, sorted. */
@@ -202,7 +195,7 @@ final class SchemaInspector
                                                   List.of("table_name", "index_name"), unreadable, missing, false);
         DseTableReader.TableRows functionRows = read(SchemaKeyspaceTables.FUNCTIONS, List.of("keyspace_name"),
                                                      List.of("function_name", "argument_types"), unreadable, missing,
-                                                             false);
+                                                     false);
         DseTableReader.TableRows triggerRows = read(SchemaKeyspaceTables.TRIGGERS, List.of("keyspace_name"),
                                                     List.of("table_name", "trigger_name"), unreadable, missing, false);
         DseTableReader.TableRows droppedRows = read(SchemaKeyspaceTables.DROPPED_COLUMNS, List.of("keyspace_name"),
@@ -304,7 +297,7 @@ final class SchemaInspector
             if (feature != null)
                 nonCore.computeIfAbsent(feature, f -> new ArrayList<>()).add(name);
             if (row.has("graph_engine"))
-                graph.add(name + " (graph_engine " + row.getString("graph_engine") + ')');
+                graph.add(name + " (graph_engine " + safe(row.getString("graph_engine")) + ')');
             try
             {
                 KeyspaceParams.create(!row.has("durable_writes") || row.getBoolean("durable_writes"),
@@ -354,9 +347,9 @@ final class SchemaInspector
         }
         List<String> problems = replicationProblems(replication);
         if (!problems.isEmpty())
-            findings.add(blocking("SYSTEM_AUTH_REPLICATION", "the replication of system_auth is " + cql(replication) +
-                                                             ": " +
-                                                             String.join("; ", problems)));
+            findings.add(blocking("SYSTEM_AUTH_REPLICATION",
+                                  "the replication of system_auth is " + cql(replication) + ": " +
+                                  String.join("; ", problems)));
     }
 
     /** What stops {@code LOCAL_QUORUM} in a data center of the nodes, every node up. */
@@ -380,12 +373,6 @@ final class SchemaInspector
         }
         else if (NETWORK_TOPOLOGY_STRATEGY.equals(className))
         {
-            boolean anyReplica = false;
-            for (Map.Entry<String, String> option : replication.entrySet())
-            {
-                Integer replicas = replicas(option.getValue());
-                anyReplica |= !option.getKey().equals("class") && replicas != null && replicas > 0;
-            }
             for (String dataCenter : nodesByDataCenter.keySet())
             {
                 String listed = replication.get(dataCenter);
@@ -395,7 +382,7 @@ final class SchemaInspector
                 else
                     replicasByDataCenter.put(dataCenter, replicas);
             }
-            if (nodesByDataCenter.isEmpty() && !anyReplica)
+            if (nodesByDataCenter.isEmpty() && !anyReplica(replication))
                 problems.add("it lists no data center with a replica");
         }
         else if (EVERYWHERE_STRATEGY.equals(className))
@@ -406,8 +393,8 @@ final class SchemaInspector
         }
         else
         {
-            problems.add(replication.containsKey("class") ? "its class " + className +
-                         " is not supported" : "it has no replication class");
+            problems.add(replication.containsKey("class") ? "its class " + className + " is not supported"
+                                                          : "it has no replication class");
         }
         if (countsExact())
         {
@@ -437,7 +424,19 @@ final class SchemaInspector
     /** The class name of a replication strategy without the package of this software's strategies. */
     private static String shortClassName(String className)
     {
-        return className.startsWith(LOCATOR_PACKAGE) ? className.substring(LOCATOR_PACKAGE.length()) : className;
+        String prefix = NodeInspector.LOCATOR_PACKAGE;
+        return className.startsWith(prefix) ? className.substring(prefix.length()) : className;
+    }
+
+    private static boolean anyReplica(Map<String, String> replication)
+    {
+        for (Map.Entry<String, String> option : replication.entrySet())
+        {
+            Integer replicas = replicas(option.getValue());
+            if (!option.getKey().equals("class") && replicas != null && replicas > 0)
+                return true;
+        }
+        return false;
     }
 
     /** The replicas of a replication option; null when it is no number, or a negative one. */
@@ -547,7 +546,7 @@ final class SchemaInspector
         if (!encrypted.isEmpty())
             findings.add(blocking("TDE_TABLE",
                                   "encrypted (TDE) tables: " + list(encrypted)));
-        // with the setting on, the finding of dse.yaml's system_info_encryption names these tables and their remedy
+        // with the setting on, its own TDE_TABLE finding blocks
         if (!systemInfoEncrypted.isEmpty() && !systemInfoEncryption)
             findings.add(blocking("TDE_TABLE",
                                   "tables system_info_encryption encrypted, still with an encrypting compression: " +
@@ -574,7 +573,7 @@ final class SchemaInspector
     @Nullable
     private TableParams checkTableParams(String keyspaceName, String tableName, UntypedResultSet.Row row,
                                          List<String> tiered, List<String> encrypted, List<String> unloadableClasses,
-                                                 List<String> unloadableTables)
+                                         List<String> unloadableTables)
     {
         String name = keyspaceName + '.' + tableName;
         boolean classesLoad = true;
@@ -585,7 +584,7 @@ final class SchemaInspector
                                                                    : compression.get("sstable_compression");
         if (compressionClass != null && compressionClass.toLowerCase().contains("encrypt"))
         {
-            encrypted.add(name + " (compression class " + compressionClass + ')');
+            encrypted.add(name + " (compression class " + safe(compressionClass) + ')');
             classesLoad = false;
         }
         else if (!compression.isEmpty())
@@ -596,14 +595,14 @@ final class SchemaInspector
             }
             catch (RuntimeException e)
             {
-                unloadableClasses.add(name + ": compression " + compression + " (" + message(e) + ')');
+                unloadableClasses.add(name + ": compression " + safe(compression.toString()) + " (" + message(e) + ')');
                 classesLoad = false;
             }
         }
         if (compactionClass != null &&
             (compactionClass.equals(TIERED_COMPACTION_STRATEGY) || compactionClass.equals("TieredCompactionStrategy")))
         {
-            tiered.add(name + " (compaction class " + compactionClass + ')');
+            tiered.add(name + " (compaction class " + safe(compactionClass) + ')');
             classesLoad = false;
         }
         else if (!compaction.isEmpty())
@@ -614,7 +613,7 @@ final class SchemaInspector
             }
             catch (RuntimeException e)
             {
-                unloadableClasses.add(name + ": compaction class " + compactionClass + " (" + message(e) + ')');
+                unloadableClasses.add(name + ": compaction class " + safe(compactionClass) + " (" + message(e) + ')');
                 classesLoad = false;
             }
         }
@@ -626,7 +625,7 @@ final class SchemaInspector
         }
         catch (RuntimeException e)
         {
-            unloadableTables.add(name + ": table options (" + e + ')');
+            unloadableTables.add(name + ": table options (" + message(e) + ')');
             return null;
         }
     }
@@ -700,12 +699,12 @@ final class SchemaInspector
             String expanded = IndexMetadata.expandAliases(className);
             if (DseNonCoreTraces.isSearchIndexClass(expanded))
             {
-                search.add(name + " (" + expanded + ')');
+                search.add(name + " (" + safe(expanded) + ')');
                 continue;
             }
             String problem = indexClassProblem(expanded);
             if (problem != null)
-                unloadable.add(name + " (" + expanded + problem + ')');
+                unloadable.add(name + " (" + safe(expanded) + problem + ')');
         }
         if (!search.isEmpty())
             findings.add(blocking("SEARCH_INDEX",
@@ -861,8 +860,8 @@ final class SchemaInspector
                 String similarity = options.get(SIMILARITY_FUNCTION_OPTION);
                 indexesOnThem.add(index + " (" +
                                   (className != null ? safe(className)
-                                                     : "kind " +
-                                                             (row.has("kind") ? row.getString("kind") : "unknown")) +
+                                                     : "kind " + (row.has("kind") ? row.getString("kind")
+                                                                                  : "unknown")) +
                                   (similarity == null ? "" : ", " + SIMILARITY_FUNCTION_OPTION + ' ' +
                                    safe(similarity)) +
                                   ')');
@@ -876,7 +875,7 @@ final class SchemaInspector
                                   (indexesOnThem.isEmpty() ? "" : "; the indexes on " + them + ": " +
                                    String.join(", ", indexesOnThem)) +
                                   (dropped.isEmpty() ? "" : "; its dropped vector column" +
-                                   (dropped.size() == 1 ? ": " : "s: ") +
+                                                            (dropped.size() == 1 ? ": " : "s: ") +
                                                             String.join(", ", dropped)) +
                                   (unparsedTargets.isEmpty() ? "" : "; its indexes whose target does not parse: " +
                                                                     String.join(", ", unparsedTargets))));
@@ -976,7 +975,7 @@ final class SchemaInspector
 
     // ---- access controls ----
 
-    private void checkAccessControls()
+    void checkAccessControls()
     {
         checkRowLevelTables();
         DseTableReader.TableRows rows;
@@ -991,8 +990,6 @@ final class SchemaInspector
                                   "cannot read system_auth." + AuthKeyspace.ROLE_PERMISSIONS + " (" + e + ')'));
             return;
         }
-        rolePermissionsRows = rows.rows.size();
-        rolePermissionsRead = true;
         if (!rows.found)
             findings.add(warning("NO_ROLE_PERMISSIONS",
                                  "no data directory holds system_auth." + AuthKeyspace.ROLE_PERMISSIONS));
@@ -1054,7 +1051,7 @@ final class SchemaInspector
         if (!rowGrants.isEmpty())
             findings.add(blocking("ROW_LEVEL_ACCESS",
                                   "DSE row-level access control grants in system_auth.role_permissions: " +
-                                          list(rowGrants)));
+                                  list(rowGrants)));
         // DSE grants every permission of a role to the role that creates it, PROXY.LOGIN and PROXY.EXECUTE included, so
         // these rows exist on most clusters whether or not an application logs in by proxy: a warning, not a refusal
         if (!proxy.isEmpty())
@@ -1103,13 +1100,11 @@ final class SchemaInspector
         if (!restricted.isEmpty())
             findings.add(blocking("ROW_LEVEL_ACCESS",
                                   "tables restricted to rows by DSE row-level access control (" +
-                                          DseAccessControlCheck.RLAC_EXTENSION_KEY + "): " +
-                                  list(restricted)));
+                                  DseAccessControlCheck.RLAC_EXTENSION_KEY + "): " + list(restricted)));
         if (!otherExtensions.isEmpty())
             findings.add(info("TABLE_EXTENSIONS",
                               "tables with schema extensions other than " + DseAccessControlCheck.RLAC_EXTENSION_KEY +
-                                      ": " +
-                              list(otherExtensions)));
+                              ": " + list(otherExtensions)));
     }
 
     /** The message of an error, or the error itself without one, its names shown as {@link #safe} shows them. */
@@ -1130,9 +1125,10 @@ final class SchemaInspector
         if (name == null)
             return null;
         StringBuilder shown = new StringBuilder(name.length());
-        for (int i = 0; i < name.length(); i += Character.charCount(name.codePointAt(i)))
+        for (int i = 0; i < name.length(); )
         {
             int c = name.codePointAt(i);
+            i += Character.charCount(c);
             int type = Character.getType(c);
             if (Character.isISOControl(c) || type == Character.FORMAT || type == Character.LINE_SEPARATOR ||
                 type == Character.PARAGRAPH_SEPARATOR)
