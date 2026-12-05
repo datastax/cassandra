@@ -1440,9 +1440,8 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
     {
         if (!joined)
         {
-            // a node started without gossip has not been through the startup refusal of the DSE 6 upgrade, and one
-            // without the mode may have seen no DSE 6 peer at its start: a node that has not completed a bootstrap
-            // cannot join the ring while the upgrade is in progress either
+            // a node started without gossip skipped the startup refusal, and one without the mode may have seen no
+            // DSE peer then
             if (!SystemKeyspace.bootstrapComplete())
                 DseUpgradeGuards.refuseWhileUpgrading("join");
             logger.info("Joining ring by operator request");
