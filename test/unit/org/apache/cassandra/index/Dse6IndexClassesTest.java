@@ -25,7 +25,6 @@ import org.junit.Test;
 import ch.qos.logback.classic.Level;
 import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.cql3.ColumnIdentifier;
 import org.apache.cassandra.cql3.statements.schema.IndexTarget;
@@ -37,6 +36,7 @@ import org.apache.cassandra.schema.IndexMetadata;
 import org.apache.cassandra.schema.KeyspaceMetadata;
 import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.TableMetadata;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -52,18 +52,18 @@ public class Dse6IndexClassesTest extends CQLTester
     /** An index class that exists nowhere. */
     private static final String FOREIGN_INDEX = "com.example.MissingIndex";
 
-    private InternodeCompatibilityMode modeBefore;
+    private StorageCompatibilityMode modeBefore;
 
     @Before
     public void saveMode()
     {
-        modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
+        modeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
     }
 
     @After
     public void restoreMode()
     {
-        DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
+        DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
     }
 
     @Test
@@ -92,7 +92,7 @@ public class Dse6IndexClassesTest extends CQLTester
         assertThat(cfs.indexManager.getIndexByName("dse_sai_index")).isInstanceOf(StorageAttachedIndex.class);
 
         // CREATE INDEX IF NOT EXISTS with the DSE name, named or not, leaves the existing index as it is
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
+        DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
         execute("CREATE CUSTOM INDEX IF NOT EXISTS dse_sai_index ON %s (v) USING '" + IndexMetadata.DSE_STORAGE_ATTACHED_INDEX + "'");
         execute("CREATE CUSTOM INDEX IF NOT EXISTS ON %s (v) USING '" + IndexMetadata.DSE_STORAGE_ATTACHED_INDEX + "'");
         assertThat(currentTableMetadata().indexes).containsExactly(dseSai);
@@ -102,9 +102,9 @@ public class Dse6IndexClassesTest extends CQLTester
     public void dse68ClassNameIsRefusedInNewIndexes() throws Throwable
     {
         createTable("CREATE TABLE %s (k int PRIMARY KEY, v text)");
-        for (InternodeCompatibilityMode mode : new InternodeCompatibilityMode[]{ InternodeCompatibilityMode.NONE, InternodeCompatibilityMode.DSE_6 })
+        for (StorageCompatibilityMode mode : new StorageCompatibilityMode[]{ modeBefore, StorageCompatibilityMode.DSE_6_8 })
         {
-            DatabaseDescriptor.setInternodeCompatibilityMode(mode);
+            DatabaseDescriptor.setStorageCompatibilityMode(mode);
             for (String className : new String[]{ IndexMetadata.DSE_STORAGE_ATTACHED_INDEX, "COM.datastax.BDP.index.StorageAttachedIndex" })
             {
                 assertThatThrownBy(() -> execute("CREATE CUSTOM INDEX ON %s (v) USING '" + className + "'"))
@@ -131,9 +131,9 @@ public class Dse6IndexClassesTest extends CQLTester
                                                                         IndexTarget.TARGET_OPTION_NAME, "c"));
 
         // a DSE index class is refused with a text of its own, any other missing class with the usual error
-        for (InternodeCompatibilityMode mode : new InternodeCompatibilityMode[]{ InternodeCompatibilityMode.NONE, InternodeCompatibilityMode.DSE_6 })
+        for (StorageCompatibilityMode mode : new StorageCompatibilityMode[]{ modeBefore, StorageCompatibilityMode.DSE_6_8 })
         {
-            DatabaseDescriptor.setInternodeCompatibilityMode(mode);
+            DatabaseDescriptor.setStorageCompatibilityMode(mode);
             assertThatThrownBy(() -> cfs.indexManager.addIndex(solrLike, true))
             .as(mode.toString())
             .cause()
@@ -156,8 +156,8 @@ public class Dse6IndexClassesTest extends CQLTester
                                 CassandraRelevantProperties.INDEX_UNKNOWN_IGNORE.getKey() +
                                 "' is true so creating noop index foreign_index";
         String message = ignorePropertyMessage("foreign_index", "c");
-        for (InternodeCompatibilityMode mode : new InternodeCompatibilityMode[]{ InternodeCompatibilityMode.NONE,
-                                                                                 InternodeCompatibilityMode.DSE_6 })
+        for (StorageCompatibilityMode mode : new StorageCompatibilityMode[]{ modeBefore,
+                                                                                 StorageCompatibilityMode.DSE_6_8 })
         {
             createTable("CREATE TABLE %s (a int, b int, c int, PRIMARY KEY (a, b))");
             ColumnFamilyStore cfs = getCurrentColumnFamilyStore();
@@ -166,7 +166,7 @@ public class Dse6IndexClassesTest extends CQLTester
             IndexMetadata foreign = IndexMetadata.fromSchemaMetadata("foreign_index", IndexMetadata.Kind.CUSTOM,
                                                                      options);
 
-            DatabaseDescriptor.setInternodeCompatibilityMode(mode);
+            DatabaseDescriptor.setStorageCompatibilityMode(mode);
             try (WithProperties properties = new WithProperties().set(CassandraRelevantProperties.INDEX_UNKNOWN_IGNORE,
                                                                       true))
             {
@@ -217,9 +217,9 @@ public class Dse6IndexClassesTest extends CQLTester
             assertThat(getCurrentColumnFamilyStore().indexManager.getIndexByName("foreign_index")).isInstanceOf(NoopIndex.class);
 
             // but the table cannot be altered while the index is in its schema, in any mode
-            for (InternodeCompatibilityMode mode : new InternodeCompatibilityMode[]{ InternodeCompatibilityMode.NONE, InternodeCompatibilityMode.DSE_6 })
+            for (StorageCompatibilityMode mode : new StorageCompatibilityMode[]{ modeBefore, StorageCompatibilityMode.DSE_6_8 })
             {
-                DatabaseDescriptor.setInternodeCompatibilityMode(mode);
+                DatabaseDescriptor.setStorageCompatibilityMode(mode);
                 assertThatThrownBy(() -> execute("ALTER TABLE %s ADD d int"))
                 .as(mode.toString())
                 .hasMessageContaining("Unable to find custom indexer class '" + FOREIGN_INDEX + "'");

@@ -41,7 +41,6 @@ import com.datastax.driver.core.Row;
 import com.datastax.driver.core.exceptions.UnauthorizedException;
 import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.cql3.UntypedResultSet;
 import org.apache.cassandra.db.ConsistencyLevel;
@@ -49,7 +48,9 @@ import org.apache.cassandra.db.marshal.UTF8Type;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.dsecompat.DseFixtures;
 import org.apache.cassandra.io.util.PathUtils;
+import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.utils.Pair;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static java.lang.String.format;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -226,7 +227,7 @@ public class CassandraAuthorizerDseRowsTest extends CQLTester
     @Test
     public void dseModifyPairReadsAsModifyInEveryMode() throws Throwable
     {
-        for (InternodeCompatibilityMode mode : InternodeCompatibilityMode.values())
+        for (StorageCompatibilityMode mode : new StorageCompatibilityMode[]{ DatabaseDescriptor.getStorageCompatibilityMode(), StorageCompatibilityMode.DSE_6_8 })
         {
             String role = "dse_writer_" + mode.name().toLowerCase();
             useSuperUser();
@@ -362,7 +363,7 @@ public class CassandraAuthorizerDseRowsTest extends CQLTester
     @Test
     public void grantAndRevokeModifyOnDseRowsWithoutTheMode() throws Throwable
     {
-        assertThat(DatabaseDescriptor.isDse6CompatibilityMode()).isFalse();
+        assertThat(DseCompat.enabled()).isFalse();
         String role = "dse_granted";
         useSuperUser();
         String pairTable = createRoleAndTable(role);
@@ -436,7 +437,7 @@ public class CassandraAuthorizerDseRowsTest extends CQLTester
         insertGrant(role, dataResource(pairTable), "'UPDATE', 'TRUNCATE'");
         insertGrant(role, dataResource(allTable), "'UPDATE', 'TRUNCATE'");
 
-        withMode(InternodeCompatibilityMode.DSE_6, () -> {
+        withMode(StorageCompatibilityMode.DSE_6_8, () -> {
             executeNet(format("GRANT MODIFY ON %s.%s TO %s", KEYSPACE, table, role));
             assertThat(storedNames(role, table)).containsExactly("MODIFY");
             assertThat(indexEntries(role, dataResource(table))).isEqualTo(1);
@@ -509,7 +510,7 @@ public class CassandraAuthorizerDseRowsTest extends CQLTester
         String read = format("SELECT permissions FROM system_auth.role_permissions WHERE role = '%s' AND resource = '%s'", role, resource);
         DataResource data = DataResource.table(KEYSPACE, table);
 
-        withMode(InternodeCompatibilityMode.DSE_6, () -> withLogAppender(CassandraAuthorizer.class, appender -> {
+        withMode(StorageCompatibilityMode.DSE_6_8, () -> withLogAppender(CassandraAuthorizer.class, appender -> {
             String grantModify = format("UPDATE system_auth.role_permissions SET permissions = permissions + " +
                                         "{'MODIFY'} WHERE role = '%s' AND resource = '%s'", role, resource);
             String indexEntry = format("INSERT INTO system_auth.resource_role_permissons_index (resource, role) " +
@@ -579,7 +580,7 @@ public class CassandraAuthorizerDseRowsTest extends CQLTester
     @Test
     public void plainGrantAndRevokeStatementsAreUnchangedWithoutTheMode() throws Throwable
     {
-        assertThat(DatabaseDescriptor.isDse6CompatibilityMode()).isFalse();
+        assertThat(DseCompat.enabled()).isFalse();
         String role = "plain_statements";
         useSuperUser();
         String table = createRoleAndTable(role);
@@ -616,7 +617,7 @@ public class CassandraAuthorizerDseRowsTest extends CQLTester
     @Test
     public void plainRowsAreUnchangedWithoutTheMode() throws Throwable
     {
-        assertThat(DatabaseDescriptor.isDse6CompatibilityMode()).isFalse();
+        assertThat(DseCompat.enabled()).isFalse();
         String role = "plain_writer";
         useSuperUser();
         String table = createRoleAndTable(role);
@@ -804,17 +805,17 @@ public class CassandraAuthorizerDseRowsTest extends CQLTester
         }
     }
 
-    private static void withMode(InternodeCompatibilityMode mode, ThrowingRunnable test) throws Throwable
+    private static void withMode(StorageCompatibilityMode mode, ThrowingRunnable test) throws Throwable
     {
-        InternodeCompatibilityMode before = DatabaseDescriptor.getInternodeCompatibilityMode();
-        DatabaseDescriptor.setInternodeCompatibilityMode(mode);
+        StorageCompatibilityMode before = DatabaseDescriptor.getStorageCompatibilityMode();
+        DatabaseDescriptor.setStorageCompatibilityMode(mode);
         try
         {
             test.run();
         }
         finally
         {
-            DatabaseDescriptor.setInternodeCompatibilityMode(before);
+            DatabaseDescriptor.setStorageCompatibilityMode(before);
         }
     }
 

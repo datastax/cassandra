@@ -71,6 +71,7 @@ import org.apache.cassandra.exceptions.RequestExecutionException;
 import org.apache.cassandra.exceptions.RequestValidationException;
 import org.apache.cassandra.exceptions.UnauthorizedException;
 import org.apache.cassandra.gms.Gossiper;
+import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.SchemaConstants;
 import org.apache.cassandra.schema.TableMetadata;
@@ -154,7 +155,7 @@ public class CassandraAuthorizer implements IAuthorizer
      */
     private static boolean maintainsResourceIndex()
     {
-        return !DatabaseDescriptor.isDse6CompatibilityMode() || Schema.instance.getTableMetadata(SchemaConstants.AUTH_KEYSPACE_NAME, AuthKeyspace.RESOURCE_ROLE_INDEX) != null;
+        return !DseCompat.enabled() || Schema.instance.getTableMetadata(SchemaConstants.AUTH_KEYSPACE_NAME, AuthKeyspace.RESOURCE_ROLE_INDEX) != null;
     }
 
     /**
@@ -178,7 +179,7 @@ public class CassandraAuthorizer implements IAuthorizer
     @VisibleForTesting
     static boolean fillsResourceIndex()
     {
-        return !DatabaseDescriptor.isDse6CompatibilityMode() && resourceIndexFillPending();
+        return !DseCompat.enabled() && resourceIndexFillPending();
     }
 
     /**
@@ -417,7 +418,7 @@ public class CassandraAuthorizer implements IAuthorizer
     // compatibility mode, on data resources
     private static boolean readByDse(IResource resource)
     {
-        return DatabaseDescriptor.isDse6CompatibilityMode() && resource instanceof DataResource;
+        return DseCompat.enabled() && resource instanceof DataResource;
     }
 
     // Called when deleting a role with DROP ROLE query.

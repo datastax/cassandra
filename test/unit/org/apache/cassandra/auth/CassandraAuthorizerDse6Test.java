@@ -32,7 +32,6 @@ import com.datastax.driver.core.exceptions.InvalidQueryException;
 import org.apache.cassandra.concurrent.ScheduledExecutorPlus;
 import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.cql3.PageSize;
 import org.apache.cassandra.cql3.UntypedResultSet;
@@ -49,6 +48,7 @@ import org.apache.cassandra.schema.SchemaConstants;
 import org.apache.cassandra.schema.SchemaTestUtil;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.service.StorageService;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static java.lang.String.format;
 import static org.apache.cassandra.concurrent.ExecutorFactory.Global.executorFactory;
@@ -75,7 +75,7 @@ public class CassandraAuthorizerDse6Test extends CQLTester
 {
     private static WithProperties properties;
 
-    private InternodeCompatibilityMode modeBefore;
+    private StorageCompatibilityMode modeBefore;
 
     @BeforeClass
     public static void setupClass()
@@ -95,25 +95,25 @@ public class CassandraAuthorizerDse6Test extends CQLTester
     @Before
     public void saveMode()
     {
-        modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
+        modeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
     }
 
     @After
     public void restoreMode()
     {
-        DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
+        DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
     }
 
     @Test
     public void indexMaintainedInDse6ModeWhenDseHasIt() throws Throwable
     {
-        checkIndexMaintained(InternodeCompatibilityMode.DSE_6, "dse6_indexed");
+        checkIndexMaintained(StorageCompatibilityMode.DSE_6_8, "dse6_indexed");
     }
 
     @Test
     public void indexMaintainedWithNone() throws Throwable
     {
-        checkIndexMaintained(InternodeCompatibilityMode.NONE, "none_indexed");
+        checkIndexMaintained(modeBefore, "none_indexed");
     }
 
     @Test
@@ -125,7 +125,7 @@ public class CassandraAuthorizerDse6Test extends CQLTester
         String resource = "data/" + KEYSPACE + '/' + table;
         String role = "dse6_unindexed";
         executeNet(format("CREATE ROLE %s WITH login = true AND password = 'secret'", role));
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         // system_auth as DSE 6.9.26 defines it: no reverse index (restored at the end for the other tests)
         TableMetadata index = Schema.instance.getTableMetadata(SchemaConstants.AUTH_KEYSPACE_NAME, AuthKeyspace.RESOURCE_ROLE_INDEX);
         SchemaTestUtil.announceTableDrop(SchemaConstants.AUTH_KEYSPACE_NAME, AuthKeyspace.RESOURCE_ROLE_INDEX);
@@ -183,7 +183,7 @@ public class CassandraAuthorizerDse6Test extends CQLTester
             // grants DSE made, and one made in the mode
             execute(format("INSERT INTO system_auth.role_permissions (role, resource, permissions) VALUES ('%s', 'data/%s', {'SELECT'})", role, KEYSPACE));
             execute(format("INSERT INTO system_auth.role_permissions (role, resource, permissions) VALUES ('%s', 'data/%s/%s', {'SELECT'})", role, KEYSPACE, dropped));
-            DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
             executeNet(format("GRANT MODIFY ON %s.%s TO %s", KEYSPACE, table, role));
 
             // the table added in the mode is not filled there: a dropped resource finds the role in the permissions
@@ -193,7 +193,7 @@ public class CassandraAuthorizerDse6Test extends CQLTester
             assertThat(DatabaseDescriptor.getAuthorizer().revokeAllOn(DataResource.table(KEYSPACE, dropped))).containsExactly(RoleResource.role(role));
 
             // without the mode it is filled, and a failed fill is tried again
-            DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
+            DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
             assertThat(CassandraAuthorizer.fillsResourceIndex()).isTrue();
             DatabaseDescriptor.setAuthWriteConsistencyLevel(ConsistencyLevel.THREE);
             assertThatThrownBy(CassandraAuthorizer::fillResourceIndex).isInstanceOf(UnavailableException.class);
@@ -308,7 +308,7 @@ public class CassandraAuthorizerDse6Test extends CQLTester
             assertThat(permissions(role, resource)).containsExactlyInAnyOrder("UNMASK", "SELECT_MASKED");
             executeNet(format("REVOKE ALL ON %s.%s FROM %s", KEYSPACE, table, role));
 
-            DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
             // neither UNMASK nor SELECT_MASKED, with a warning
             ResultSet all = executeNet(format("GRANT ALL ON %s.%s TO %s", KEYSPACE, table, role));
             assertThat(all.getExecutionInfo().getWarnings()).containsExactly(notGranted);
@@ -381,7 +381,7 @@ public class CassandraAuthorizerDse6Test extends CQLTester
         }
         finally
         {
-            DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
+            DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
             executeNet(format("DROP ROLE %s", role));
         }
     }
@@ -396,13 +396,13 @@ public class CassandraAuthorizerDse6Test extends CQLTester
     }
 
     /** GRANT, REVOKE, the hook of a dropped resource and DROP ROLE keep the index up to date in the given mode. */
-    private void checkIndexMaintained(InternodeCompatibilityMode mode, String role) throws Throwable
+    private void checkIndexMaintained(StorageCompatibilityMode mode, String role) throws Throwable
     {
         useSuperUser();
         String table = createTable("CREATE TABLE %s (k int PRIMARY KEY, v int)");
         String resource = "data/" + KEYSPACE + '/' + table;
         executeNet(format("CREATE ROLE %s WITH login = true AND password = 'secret'", role));
-        DatabaseDescriptor.setInternodeCompatibilityMode(mode);
+        DatabaseDescriptor.setStorageCompatibilityMode(mode);
 
         executeNet(format("GRANT SELECT ON %s.%s TO %s", KEYSPACE, table, role));
         assertThat(indexedRoles(resource)).containsExactly(role);
