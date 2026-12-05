@@ -102,17 +102,17 @@ public final class SchemaEvent extends DiagnosticEvent
         this.indexesDiff = indexesDiff;
 
         this.keyspaces = schema.getKeyspaces().immutableCopy();
-        this.nonSystemKeyspaces = schema.distributedKeyspaces().names();
+        this.nonSystemKeyspaces = schema.distributedKeyspacesWithLocalStrategy().names();
         this.userKeyspaces = schema.getUserKeyspaces().immutableCopy();
         this.numberOfTables = schema.getNumberOfTables();
         this.version = schema.getVersion(); // TODO: rename this field to reflect that the schema version we know here is stale (before the entire transformation started)
 
-        this.indexTables = schema.distributedKeyspaces().stream()
+        this.indexTables = schema.distributedKeyspacesWithLocalStrategy().stream()
                                  .flatMap(ks -> ks.tables.indexTables().entrySet().stream())
                                  .collect(Collectors3.toImmutableMap(e -> String.format("%s,%s", e.getValue().keyspace, e.getKey()),
                                                                      e -> String.format("%s,%s,%s", e.getValue().id.toHexString(), e.getValue().keyspace, e.getValue().name)));
 
-        this.tables = schema.distributedKeyspaces().stream()
+        this.tables = schema.distributedKeyspacesWithLocalStrategy().stream()
                             .flatMap(ks -> StreamSupport.stream(ks.tablesAndViews().spliterator(), false))
                             .map(e -> String.format("%s,%s,%s", e.id.toHexString(), e.keyspace, e.name))
                             .collect(Collectors3.toImmutableList());
