@@ -23,6 +23,8 @@ import org.junit.Test;
 
 import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.cql3.CQLTester;
+import org.apache.cassandra.cql3.QueryProcessor;
+import org.apache.cassandra.schema.SchemaConstants;
 
 import static java.lang.String.format;
 
@@ -31,6 +33,7 @@ public class CassandraAuthorizerTest extends CQLTester
     private static final String PARENT = "parent";
     private static final String CHILD = "child";
     private static final String OTHER = "other";
+    private static final String GRANTEE = "grantee";
     private static final String PASSWORD = "secret";
 
     @BeforeClass
@@ -91,5 +94,31 @@ public class CassandraAuthorizerTest extends CQLTester
         // alter child's role by parent
         executeNet(format("ALTER ROLE %s WITH login = false", CHILD));
         executeNet(format("DROP ROLE %s", CHILD));
+    }
+
+    @Test
+    public void testGrantAndRevokeOnRowWithoutPermissions() throws Throwable
+    {
+        useSuperUser();
+        executeNet(format("CREATE ROLE %s WITH login=false", GRANTEE));
+        try
+        {
+            // a row written with INSERT keeps its row marker once all its permissions are revoked
+            QueryProcessor.executeInternal(format("INSERT INTO %s.%s (role, resource) VALUES ('%s', 'data/%s')",
+                                                  SchemaConstants.AUTH_KEYSPACE_NAME, AuthKeyspace.ROLE_PERMISSIONS,
+                                                  GRANTEE, KEYSPACE));
+
+            executeNet(format("GRANT SELECT ON KEYSPACE %s TO %s", KEYSPACE, GRANTEE));
+            assertRowsNet(executeNet(format("LIST ALL PERMISSIONS OF %s", GRANTEE)),
+                          row(GRANTEE, GRANTEE, "<keyspace " + KEYSPACE + '>', "SELECT"));
+
+            executeNet(format("REVOKE SELECT ON KEYSPACE %s FROM %s", KEYSPACE, GRANTEE));
+            executeNet(format("REVOKE SELECT ON KEYSPACE %s FROM %s", KEYSPACE, GRANTEE));
+            assertRowsNet(executeNet(format("LIST ALL PERMISSIONS OF %s", GRANTEE)));
+        }
+        finally
+        {
+            executeNet(format("DROP ROLE IF EXISTS %s", GRANTEE));
+        }
     }
 }
