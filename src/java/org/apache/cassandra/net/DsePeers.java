@@ -92,18 +92,12 @@ public final class DsePeers
                         peer, netVersion, DatabaseDescriptor.getStorageCompatibilityMode());
     }
 
-    /**
-     * In the DSE 6 mode, called once at startup after the wait for gossip to settle: warns when this node knows no DSE
-     * peer, the cue that the mode is no longer needed.
-     */
+    /** In the DSE 6 mode, at startup after gossip settles: warns when no DSE peer is known, as the mode may end. */
     public static void warnIfNoneKnownAtStartup()
     {
         if (DseCompat.enabled() && !knowsDsePeer())
-            logger.warn("No DSE peers found, the switch to storage_compatibility_mode UPGRADING can be made " +
-                        "(storage_compatibility_mode {}: no peer speaks the pre-4.0 dialect or gossips a DSE messaging version): " +
-                        "once every node runs this software, delete the DSE 6 upgrade marker {} and restart the " +
-                        "node with storage_compatibility_mode UPGRADING",
-                        DatabaseDescriptor.getStorageCompatibilityMode(), DseUpgradeMarker.path());
+            logger.warn("No DSE peers found: once every node runs this software, delete the DSE 6 upgrade marker {} " +
+                        "and restart the node with storage_compatibility_mode UPGRADING", DseUpgradeMarker.path());
     }
 
     /**

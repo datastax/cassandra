@@ -262,14 +262,9 @@ public class DseDialectVersionsTest
             DsePeers.warnIfNoneKnownAtStartup();
             assertThat(appender.list).singleElement().satisfies(e -> {
                 assertThat(e.getLevel()).isEqualTo(Level.WARN);
-                assertThat(e.getFormattedMessage()).isEqualTo("No DSE peers found, the switch to " +
-                                                              "storage_compatibility_mode UPGRADING can be made " +
-                                                              "(storage_compatibility_mode DSE_6_8: " +
-                                                              "no peer speaks the pre-4.0 dialect or gossips a DSE messaging version): " +
-                                                              "once every node runs this software, delete " +
-                                                              "the DSE 6 upgrade marker " + DseUpgradeMarker.path() +
-                                                              " and restart the node with " +
-                                                              "storage_compatibility_mode UPGRADING");
+                assertThat(e.getFormattedMessage()).isEqualTo("No DSE peers found: once every node runs this software, " +
+                                                              "delete the DSE 6 upgrade marker " + DseUpgradeMarker.path() +
+                                                              " and restart the node with storage_compatibility_mode UPGRADING");
             });
 
             // a node of this software, and a DSE node that left the ring, are not DSE peers
