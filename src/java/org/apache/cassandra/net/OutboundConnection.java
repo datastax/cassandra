@@ -504,11 +504,9 @@ public class OutboundConnection
     }
 
     /**
-     * DSE 6 compatibility mode: a request whose verb does not exist in the pre-4.0 dialect, queued before the peer's
-     * version was known (MessagingService refuses it before queuing otherwise), fails to serialize on a connection
-     * that turned out to speak that dialect. It is dropped once, counted as a refusal, and its callback fails at once;
-     * the message cannot be sized at the connection's version, so its canonical size is accounted. Like any message
-     * that fails to serialize, it also counts in the connection's error count and bytes.
+     * DSE 6 compatibility mode: a request whose verb does not exist in the pre-4.0 dialect fails to be sized on a
+     * connection at that dialect, before any byte is written. It is dropped, counted as a refusal, its callback fails
+     * at once, and its canonical size counts in the connection's error bytes.
      */
     private void onRefusedForPre40Peer(Message<?> message)
     {

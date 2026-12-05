@@ -371,8 +371,8 @@ public class RequestCallbacks implements OutboundMessageCallbacks
 
     /**
      * A request refused because its verb does not exist in the pre-4.0 dialect the peer speaks (DSE 6 compatibility
-     * mode), before it was queued or when it was serialized: its callback fails at once, with
-     * {@link RequestFailureReason#UNKNOWN}, instead of timing out. Such requests never carry forwarding targets (only
+     * mode) when it was serialized: its callback fails at once, with {@link RequestFailureReason#UNKNOWN}, instead of
+     * timing out. Such requests never carry forwarding targets (only
      * mutations do, and they exist in the dialect).
      */
     @Override
