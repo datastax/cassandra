@@ -24,7 +24,7 @@ import static org.apache.cassandra.distributed.api.ConsistencyLevel.ALL;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * The cluster-wide pass of the DSE access-control check ({@code Dse6AccessControlCheck.verifyAfterJoin}) on a node
+ * The cluster-wide pass of the DSE access-control check ({@code DseAccessControlCheck.verifyAfterJoin}) on a node
  * upgraded to {@code DSE_6} next to an HCD 1.2 node speaking the pre-4.0 dialect: its read of
  * {@code system_auth.role_permissions} at the authorizer's consistency level goes to the peer through the legacy
  * codec, a clean table passes, and a row-level grant written by the peer (the DSE side) refuses the start with the
@@ -83,7 +83,7 @@ public class Dse6AccessControlMixedTest extends DseDialectTestBase
         ClassLoader classLoader = instanceClassLoader(UPGRADED);
         try
         {
-            Class<?> check = Class.forName("org.apache.cassandra.service.Dse6AccessControlCheck", true, classLoader);
+            Class<?> check = Class.forName("org.apache.cassandra.service.DseAccessControlCheck", true, classLoader);
             check.getMethod("verifyAfterJoin").invoke(null);
             return null;
         }

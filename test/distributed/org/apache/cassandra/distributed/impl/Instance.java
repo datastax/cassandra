@@ -129,7 +129,7 @@ import org.apache.cassandra.service.CassandraDaemon;
 import org.apache.cassandra.service.ClientState;
 import org.apache.cassandra.service.ClientWarn;
 import org.apache.cassandra.service.DefaultFSErrorHandler;
-import org.apache.cassandra.service.Dse6AccessControlCheck;
+import org.apache.cassandra.service.DseAccessControlCheck;
 import org.apache.cassandra.service.NodeToolServerExtensions;
 import org.apache.cassandra.service.PendingRangeCalculatorService;
 import org.apache.cassandra.service.QueryState;
@@ -718,7 +718,7 @@ public class Instance extends IsolatedExecutor implements IInvokableInstance
                 // instances of the HCD 1.2 harness run without it, and Dse6AccessControlMixedTest calls that pass explicitly)
                 try
                 {
-                    Dse6AccessControlCheck.verifyAtStartup();
+                    DseAccessControlCheck.verifyAtStartup();
                 }
                 catch (StartupException e)
                 {
@@ -760,7 +760,7 @@ public class Instance extends IsolatedExecutor implements IInvokableInstance
                     // before the auth setup of postStartup, which the daemon runs first: the pass reads system_auth without it)
                     try
                     {
-                        Dse6AccessControlCheck.verifyAfterJoin();
+                        DseAccessControlCheck.verifyAfterJoin();
                     }
                     catch (StartupException e)
                     {

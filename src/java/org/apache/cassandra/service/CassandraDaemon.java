@@ -398,7 +398,7 @@ public class CassandraDaemon
         // loaded and the commit log replayed, before the node joins the ring.
         try
         {
-            Dse6AccessControlCheck.verifyAtStartup();
+            DseAccessControlCheck.verifyAtStartup();
         }
         catch (StartupException e)
         {
@@ -470,7 +470,7 @@ public class CassandraDaemon
         // the other replicas of system_auth, before any client is served
         try
         {
-            Dse6AccessControlCheck.verifyAfterJoin();
+            DseAccessControlCheck.verifyAfterJoin();
         }
         catch (StartupException e)
         {
