@@ -219,6 +219,8 @@ Upgrading
       stays empty unless the cluster ran DSE, and leaves the schema version unchanged while empty.
     - sstabledump prints an empty value its type can't read, as the hidden cells of a view of DSE's format have, as an
       empty string; it failed on it.
+    - Rows of materialized views of DSE 6.7's format (with hidden columns) are read and purged as DSE does in the DSE
+      modes; from UPGRADING on, their purge keeps the deletions DSE's can lose.
     - The offline tools that write sstables (sstableupgrade, sstablescrub, sstablesplit) and clients such as
       CQLSSTableWriter write what a node in their configured storage compatibility mode writes: the
       storage_compatibility_mode of the cassandra.yaml they read or, for a client, the system property

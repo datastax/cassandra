@@ -485,6 +485,9 @@ public class BTreeRow extends AbstractRow
 
     public Row purge(DeletionPurger purger, long nowInSec, RowPurger rowPurger)
     {
+        if (rowPurger.shouldPurgeRow(purger, this, nowInSec))
+            return null;
+
         if (!hasDeletion(nowInSec))
             return this;
 
@@ -496,7 +499,8 @@ public class BTreeRow extends AbstractRow
             return null;
 
         Function<ColumnData, ColumnData> columnDataPurger = (cd) -> cd.purge(purger, nowInSec);
-        return update(newInfo, newDeletion, BTree.transformAndFilter(btree, columnDataPurger));
+        Row purged = update(newInfo, newDeletion, BTree.transformAndFilter(btree, columnDataPurger));
+        return purged != this && purged != null ? rowPurger.purgeChangedRow(this, purged) : purged;
     }
 
     public Row purgeDataOlderThan(long timestamp, boolean enforceStrictLiveness)

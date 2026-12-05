@@ -966,6 +966,9 @@ public class TrieBackedRow extends AbstractRow
     @Override
     public Row purge(DeletionPurger purger, long nowInSec, RowPurger rowPurger)
     {
+        if (rowPurger.shouldPurgeRow(purger, this, nowInSec))
+            return null;
+
         // TODO: evaluate need/performance effect
         if (!hasDeletion(nowInSec))
             return this;
@@ -981,9 +984,10 @@ public class TrieBackedRow extends AbstractRow
                 return null;
         }
 
-        return transformAndFilter(primaryKeyLivenessInfo -> purger.shouldPurge(primaryKeyLivenessInfo, nowInSec) ? LivenessInfo.EMPTY : primaryKeyLivenessInfo,
-                                  cell -> cell.purge(purger, nowInSec),
-                                  deletion -> purger.shouldPurge(deletion) ? null : deletion);
+        Row purged = transformAndFilter(primaryKeyLivenessInfo -> purger.shouldPurge(primaryKeyLivenessInfo, nowInSec) ? LivenessInfo.EMPTY : primaryKeyLivenessInfo,
+                                        cell -> cell.purge(purger, nowInSec),
+                                        deletion -> purger.shouldPurge(deletion) ? null : deletion);
+        return purged != null ? rowPurger.purgeChangedRow(this, purged) : purged;
     }
 
     public Row purgeDataOlderThan(long timestamp, boolean enforceStrictLiveness)

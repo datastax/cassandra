@@ -250,7 +250,8 @@ public interface Row extends Unfiltered, Iterable<ColumnData>, IMeasurableMemory
      *                  {@link RowPurger#PURGE_ROWS_WITH_EMPTY_PRIMARY_KEY}, rows with empty PK liveness info and no
      *                  row deletion are purged
      *
-     * @return this row but without any deletion info purged by {@code purger}. If the purged row is empty, returns
+     * @return this row but without any deletion info purged by {@code purger}, or this row as it is if
+     *         {@code rowPurger} keeps it whole. If the purged row is empty, or {@code rowPurger} drops it, returns
      *         {@code null}.
      */
     public Row purge(DeletionPurger purger, long nowInSec, RowPurger rowPurger);

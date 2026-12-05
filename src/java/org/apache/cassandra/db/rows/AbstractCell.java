@@ -120,8 +120,11 @@ public abstract class AbstractCell<V> extends Cell<V>
             digest.update(value(), accessor());
 
         digest.updateWithLong(timestamp())
-              .updateWithInt(ttl())
-              .updateWithBoolean(isCounterCell());
+              .updateWithInt(ttl());
+        // as DSE does: the empty value of a cell of a hidden column doesn't tell a live cell from a tombstone
+        if (column.isHidden())
+            digest.updateWithBoolean(localDeletionTime() != NO_DELETION_TIME);
+        digest.updateWithBoolean(isCounterCell());
         if (path() != null)
             path().digest(digest);
     }

@@ -178,6 +178,8 @@ public class TableMetadata implements SchemaElement
     protected final RegularAndStaticColumns regularAndStaticColumns;
     // the hidden columns, and the regular columns required for the liveness of rows, of a view in DSE's format
     private final RegularAndStaticColumns hiddenAndRequiredColumns;
+    @Nullable
+    private final RowPurger requiredColumnsPurger;
 
     public final Indexes indexes;
     public final Triggers triggers;
@@ -211,6 +213,8 @@ public class TableMetadata implements SchemaElement
         hiddenAndRequiredColumns = RegularAndStaticColumns.builder()
                                                           .addAll(Iterables.filter(regularAndStaticColumns, c -> c.isHidden() || c.isRequiredForLiveness()))
                                                           .build();
+        int requiredColumns = Iterables.size(Iterables.filter(regularAndStaticColumns, ColumnMetadata::isRequiredForLiveness));
+        requiredColumnsPurger = requiredColumns == 0 ? null : RowPurger.requiredColumns(requiredColumns);
         columns = ImmutableMap.copyOf(builder.columns);
 
         assert columns.values().stream().noneMatch(ColumnMetadata::isDropped) :
@@ -1445,14 +1449,18 @@ public class TableMetadata implements SchemaElement
     }
     
     /**
-     * The rule for live rows of this table: strict liveness, which ties the row liveness to its primary key liveness,
-     * for views with a regular base column in their primary key, so updates to other columns do not make the row live
-     * when the base column is not live (CASSANDRA-11500), the default rule otherwise.
+     * The rule for live rows of this table: DSE's for a view in DSE's format with columns required for the liveness of
+     * its rows, which keeps the deletions DSE's purge can lose once the node runs outside the DSE modes (see
+     * {@link RowPurger#requiredColumns}); strict liveness, which ties the row liveness to its primary key liveness,
+     * for other views with a regular base column in their primary key, so updates to other columns do not make the row
+     * live when the base column is not live (CASSANDRA-11500); the default rule otherwise.
      *
      * TODO: does not belong here, should be gone
      */
     public RowPurger rowPurger()
     {
+        if (requiredColumnsPurger != null)
+            return requiredColumnsPurger;
         return isView() && Keyspace.open(keyspace).viewManager.getByName(name).enforceStrictLiveness()
                ? RowPurger.PURGE_ROWS_WITH_EMPTY_PRIMARY_KEY
                : RowPurger.PURGE_EMPTY_ROWS;
