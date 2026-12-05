@@ -173,10 +173,6 @@ public class Gossiper implements IFailureDetectionEventListener, GossiperMBean, 
     /* Inflight echo requests. */
     private final Map<InetAddressAndPort, EndpointState> inflightEcho = new ConcurrentHashMap<>();
 
-    /* DSE 6 compatibility mode: the echo requests of inflightEcho, so that one a peer leaves unanswered, or answers with a failure, is sent again. */
-    @VisibleForTesting
-    final DseEchoRetries dseEchoRetries = new DseEchoRetries();
-
     /* unreachable member set */
     private final Map<InetAddressAndPort, Long> unreachableEndpoints = new ConcurrentHashMap<>();
 
@@ -212,7 +208,6 @@ public class Gossiper implements IFailureDetectionEventListener, GossiperMBean, 
         unreachableEndpoints.clear();
         liveEndpoints.clear();
         inflightEcho.clear();
-        dseEchoRetries.clear();
         justRemovedEndpoints.clear();
         expireTimeEndpointMap.clear();
         endpointStateMap.values().forEach(EndpointState::maybeRemoveUpdater);
@@ -784,8 +779,6 @@ public class Gossiper implements IFailureDetectionEventListener, GossiperMBean, 
         expireTimeEndpointMap.remove(endpoint);
         IFailureDetector.instance.remove(endpoint);
         DsePeers.forget(endpoint);
-        if (DseCompat.enabled())
-            dseEchoRetries.forget(endpoint);
         quarantineEndpoint(endpoint);
         if (logger.isDebugEnabled())
             logger.debug("evicting {} from gossip", endpoint);
@@ -812,8 +805,6 @@ public class Gossiper implements IFailureDetectionEventListener, GossiperMBean, 
         }
 
         inflightEcho.remove(endpoint);
-        if (DseCompat.enabled())
-            dseEchoRetries.forget(endpoint);
         if (disableEndpointRemoval)
             return;
 
@@ -1641,21 +1632,34 @@ public class Gossiper implements IFailureDetectionEventListener, GossiperMBean, 
 
         EndpointState prevState = inflightEcho.put(addr, localState);
         boolean sendEcho = !localState.equals(prevState);
-        // DSE 6 compatibility mode: the echo request a peer left unanswered, or answered with a failure, is sent again (DseEchoRetries)
-        boolean dse = DseCompat.enabled();
-        if (!sendEcho && dse)
-            sendEcho = dseEchoRetries.isDue(addr, localState);
         if (sendEcho)
         {
             Message<NoPayload> echoMessage = Message.out(ECHO_REQ, noPayload);
             logger.trace("Sending ECHO_REQ to {}", addr);
-            RequestCallback echoHandler = dse ? dseEchoHandler(addr, localState, echoMessage) : msg ->
+            RequestCallback<NoPayload> echoHandler = new RequestCallback<>()
             {
-                runInGossipStageBlocking(() -> {
-                    EndpointState epState = inflightEcho.remove(addr);
-                    if (epState != null)
-                        realMarkAlive(addr, epState);
-                });
+                @Override
+                public void onResponse(Message<NoPayload> msg)
+                {
+                    runInGossipStageBlocking(() -> {
+                        EndpointState epState = inflightEcho.remove(addr);
+                        if (epState != null)
+                            realMarkAlive(addr, epState);
+                    });
+                }
+
+                @Override
+                public boolean invokeOnFailure()
+                {
+                    return true;
+                }
+
+                @Override
+                public void onFailure(InetAddressAndPort from, RequestFailureReason failureReason)
+                {
+                    // lets the next markAlive send a new echo
+                    inflightEcho.remove(addr, localState);
+                }
             };
             MessagingService.instance().sendWithCallback(echoMessage, addr, echoHandler);
         }
@@ -1663,44 +1667,6 @@ public class Gossiper implements IFailureDetectionEventListener, GossiperMBean, 
             logger.trace("Skipping ECHO_REQ to {} since it is already inflight", addr);
 
         GossiperDiagnostics.markedAlive(this, addr, localState);
-    }
-
-    /**
-     * DSE 6 compatibility mode: records the echo request {@code echoMessage} about to be sent to {@code addr} for
-     * {@code localState} and returns its callback. An answer marks the peer up, as upstream; a failure is recorded, so
-     * that the request can be sent again ({@link DseEchoRetries}); it leaves the pending echo request in place. The
-     * request asks for a failure response (the failure-callback flag), to every peer, as HCD 1.2's echo requests do.
-     */
-    private RequestCallback<NoPayload> dseEchoHandler(InetAddressAndPort addr, EndpointState localState, Message<NoPayload> echoMessage)
-    {
-        int attempt = dseEchoRetries.sending(addr, localState, echoMessage.expiresAtNanos() - echoMessage.createdAtNanos());
-        return new RequestCallback<NoPayload>()
-        {
-            @Override
-            public void onResponse(Message<NoPayload> msg)
-            {
-                runInGossipStageBlocking(() -> {
-                    EndpointState epState = inflightEcho.remove(addr);
-                    if (epState != null)
-                    {
-                        dseEchoRetries.answered(addr, attempt);
-                        realMarkAlive(addr, epState);
-                    }
-                });
-            }
-
-            @Override
-            public boolean invokeOnFailure()
-            {
-                return true;
-            }
-
-            @Override
-            public void onFailure(InetAddressAndPort from, RequestFailureReason failureReason)
-            {
-                dseEchoRetries.failed(addr, localState, attempt, failureReason);
-            }
-        };
     }
 
     @VisibleForTesting
@@ -1749,8 +1715,6 @@ public class Gossiper implements IFailureDetectionEventListener, GossiperMBean, 
     {
         localState.markDead();
         inflightEcho.remove(addr);
-        if (DseCompat.enabled())
-            dseEchoRetries.forget(addr);
         if (!disableEndpointRemoval)
         {
             liveEndpoints.remove(addr);

@@ -28,6 +28,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
@@ -54,6 +55,9 @@ import org.apache.cassandra.gms.VersionedValue.VersionedValueFactory;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.locator.SeedProvider;
 import org.apache.cassandra.locator.TokenMetadata;
+import org.apache.cassandra.net.Message;
+import org.apache.cassandra.net.MessagingService;
+import org.apache.cassandra.net.Verb;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.utils.CassandraGenerators;
 import org.apache.cassandra.utils.CassandraVersion;
@@ -849,5 +853,43 @@ public class GossiperTest
             Gossiper.instance.endpointStateMap.clear();
         }
 
+    }
+
+    @Test
+    public void testEchoSentAgainAfterFailure() throws UnknownHostException
+    {
+        Util.createInitialRing(ss, partitioner, endpointTokens, keyTokens, hosts, hostIds, 2);
+        InetAddressAndPort remote = hosts.get(1);
+        List<Message<?>> echoes = new CopyOnWriteArrayList<>();
+        MessagingService.instance().outboundSink.add((message, to) -> {
+            if (message.verb() == Verb.ECHO_REQ && to.equals(remote))
+                echoes.add(message);
+            return false;
+        });
+        try
+        {
+            EndpointState state = Gossiper.instance.getEndpointStateForEndpoint(remote);
+            Gossiper.instance.markDead(remote, state);
+            HeartBeatState newer = new HeartBeatState(state.getHeartBeatState().getGeneration(), 1000);
+            Runnable gossipFromRemote = () ->
+                Gossiper.instance.applyStateLocally(ImmutableMap.of(remote, new EndpointState(newer)));
+
+            gossipFromRemote.run();
+            assertEquals(1, echoes.size());
+
+            // the echo request expires unanswered
+            MessagingService.instance().callbacks.onExpired(echoes.get(0), remote);
+
+            Util.spinAssertEquals(2, () -> {
+                gossipFromRemote.run();
+                return echoes.size();
+            }, 10);
+        }
+        finally
+        {
+            MessagingService.instance().outboundSink.clear();
+            MessagingService.instance().callbacks.unsafeClear();
+            Gossiper.instance.clearUnsafe();
+        }
     }
 }
