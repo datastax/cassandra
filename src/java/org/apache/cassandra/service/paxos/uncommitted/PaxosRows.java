@@ -233,6 +233,10 @@ public class PaxosRows
             committed = commit;
         }
 
+        // a row without any ballot, such as a deleted row, has no key state
+        if (inProgress == null && committed == null)
+            return null;
+
         TableId tableId = TableId.fromUUID(tableUuid);
         return inProgress != null ?
                new PaxosKeyState(tableId, key, inProgress, false) :
