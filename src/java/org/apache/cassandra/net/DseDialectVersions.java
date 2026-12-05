@@ -19,11 +19,7 @@ package org.apache.cassandra.net;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
-import java.util.function.Supplier;
-import java.util.stream.Collectors;
-import java.util.stream.Stream;
 
-import com.google.common.annotations.VisibleForTesting;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -74,48 +70,33 @@ public final class DseDialectVersions
     }
 
     /**
-     * Assumes the dialect for every saved peer whose stored release is a DSE 6 one, unless {@code versions} knows it
-     * already; called when the node is about to listen, before any connection to a
-     * peer. The saved peers are read first: a failure to read them is logged and every peer is left unknown (each then
-     * gets the 4.0-style probe, as without this seeding).
+     * In the DSE 6 mode, assumes the dialect for every saved peer whose stored release is a DSE 6 one, unless
+     * {@code versions} knows it already; called when the node is about to listen, before any connection to a peer.
+     * A failure to read the saved peers is logged: the peers not seeded get the 4.0-style probe.
      */
     public static void seedFromSavedPeers(EndpointMessagingVersions versions)
     {
-        seedFromSavedPeers(() -> Nodes.peers().get(), versions);
-    }
-
-    /** As {@link #seedFromSavedPeers(EndpointMessagingVersions)}, with the saved peers read from {@code savedPeers}. */
-    @VisibleForTesting
-    static void seedFromSavedPeers(Supplier<Stream<? extends IPeerInfo>> savedPeers, EndpointMessagingVersions versions)
-    {
+        if (!DseCompat.enabled())
+            return;
+        List<InetAddressAndPort> seeded = new ArrayList<>();
         try
         {
-            List<IPeerInfo> saved = savedPeers.get().collect(Collectors.toList());
-            seed(saved.stream(), versions);
+            for (IPeerInfo peer : (Iterable<IPeerInfo>) Nodes.peers().get()::iterator)
+            {
+                InetAddressAndPort address = peer.getPeerAddressAndPort();
+                if (address != null && DseCompat.isDse6ReleaseVersion(peer.getReleaseVersion())
+                    && versions.assume(address, DseCompat.DSE_DIALECT))
+                    seeded.add(address);
+            }
         }
         catch (RuntimeException e)
         {
             logger.warn("DSE 6 compatibility mode: could not read the saved peers to find the DSE 6 nodes; " +
                         "each peer is first connected to with the 4.0-style handshake", e);
         }
-    }
-
-    /** As {@link #seedFromSavedPeers}, for the given peers; returns the peers assumed at the dialect. */
-    @VisibleForTesting
-    public static List<InetAddressAndPort> seed(Stream<? extends IPeerInfo> peers, EndpointMessagingVersions versions)
-    {
-        List<InetAddressAndPort> seeded = new ArrayList<>();
-        peers.forEach(peer -> {
-            InetAddressAndPort address = peer.getPeerAddressAndPort();
-            if (address == null || !DseCompat.isDse6ReleaseVersion(peer.getReleaseVersion()) || versions.knows(address))
-                return;
-            if (versions.assume(address, DseCompat.DSE_DIALECT))
-                seeded.add(address);
-        });
         if (!seeded.isEmpty())
             logger.info("DSE 6 compatibility mode: {} stored with a DSE 6 release (4.0.0.<build>); connecting to them with the pre-4.0 handshake at version {}",
                         seeded, DseCompat.DSE_DIALECT);
-        return seeded;
     }
 
     /** True when {@code versions} knows {@code peer} at the pre-4.0 dialect (or at a DSE version, which maps to it). */
