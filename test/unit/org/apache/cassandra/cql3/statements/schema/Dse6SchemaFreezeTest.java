@@ -46,6 +46,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  */
 public class Dse6SchemaFreezeTest extends CQLTester
 {
+    private static final String FROZEN = "storage_compatibility_mode DSE_6_8 refuses schema change: it is not " +
+                                         "available while the upgrade from DSE is in progress";
     private StorageCompatibilityMode modeBefore;
 
     @BeforeClass
@@ -103,8 +105,7 @@ public class Dse6SchemaFreezeTest extends CQLTester
             assertThatThrownBy(() -> execute(statement))
             .as(statement)
             .isInstanceOf(InvalidRequestException.class)
-            .hasMessageStartingWith(DseUpgradeGuards.SCHEMA_FROZEN)
-            .hasMessageContaining("-Dcassandra.storage_compatibility_mode.allow_ddl=true");
+            .hasMessage(FROZEN);
         }
         assertThat(DseCompatRefusals.count(DseUpgradeGuards.SCHEMA_CHANGE)).isEqualTo(statements.length);
 
@@ -121,7 +122,7 @@ public class Dse6SchemaFreezeTest extends CQLTester
         DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         assertThatThrownBy(() -> executeNet("ALTER TABLE " + KEYSPACE + '.' + currentTable() + " ADD w int"))
         .isInstanceOf(InvalidQueryException.class)
-        .hasMessageStartingWith(DseUpgradeGuards.SCHEMA_FROZEN);
+        .hasMessage(FROZEN);
         assertThat(DseCompatRefusals.count(DseUpgradeGuards.SCHEMA_CHANGE)).isEqualTo(1);
         assertThat(Schema.instance.getTableMetadata(KEYSPACE, currentTable()).getColumn(ColumnIdentifier.getInterned("w", false))).isNull();
     }
@@ -163,10 +164,10 @@ public class Dse6SchemaFreezeTest extends CQLTester
         // the same statements are refused when they would change the schema
         assertThatThrownBy(() -> executeNet("CREATE TABLE IF NOT EXISTS " + KEYSPACE + ".dse6_new (k int PRIMARY KEY)"))
         .isInstanceOf(InvalidQueryException.class)
-        .hasMessageStartingWith(DseUpgradeGuards.SCHEMA_FROZEN);
+        .hasMessage(FROZEN);
         assertThatThrownBy(() -> execute("DROP INDEX IF EXISTS " + KEYSPACE + '.' + index))
         .isInstanceOf(InvalidRequestException.class)
-        .hasMessageStartingWith(DseUpgradeGuards.SCHEMA_FROZEN);
+        .hasMessage(FROZEN);
         assertThat(DseCompatRefusals.count(DseUpgradeGuards.SCHEMA_CHANGE)).isEqualTo(2);
         assertThat(Schema.instance.getTableMetadata(KEYSPACE, "dse6_new")).isNull();
         assertThat(Schema.instance.getKeyspaceMetadata(KEYSPACE).findIndexedTable(index)).isPresent();
@@ -192,7 +193,7 @@ public class Dse6SchemaFreezeTest extends CQLTester
             assertThatThrownBy(() -> execute("CREATE MATERIALIZED VIEW " + KEYSPACE + ".dse6_disabled_view AS SELECT k, v FROM %s " +
                                              "WHERE k IS NOT NULL AND v IS NOT NULL PRIMARY KEY (v, k)"))
             .isInstanceOf(InvalidRequestException.class)
-            .hasMessageNotContaining(DseUpgradeGuards.SCHEMA_FROZEN)
+            .hasMessageNotContaining(FROZEN)
             .hasMessageContaining("disabled");
         }
         finally
@@ -215,16 +216,15 @@ public class Dse6SchemaFreezeTest extends CQLTester
         }
         assertThat(DseCompatRefusals.count(DseUpgradeGuards.SCHEMA_CHANGE)).isZero();
         assertThatThrownBy(() -> execute("ALTER TABLE %s ADD x int")).isInstanceOf(InvalidRequestException.class)
-                                                                     .hasMessageStartingWith(DseUpgradeGuards.SCHEMA_FROZEN);
+                                                                     .hasMessage(FROZEN);
     }
 
     @Test
     public void createMaterializedViewIsRefusedEvenWithThePropertyThatLiftsTheFreeze() throws Throwable
     {
         createTable("CREATE TABLE %s (k int PRIMARY KEY, v int)");
-        String refusal = "storage_compatibility_mode DSE_6_8 refused: CREATE MATERIALIZED VIEW: materialized views " +
-                         "are not supported while the upgrade from DSE is in progress; create the view after the " +
-                         "switch to storage_compatibility_mode UPGRADING";
+        String refusal = "storage_compatibility_mode DSE_6_8 refuses CREATE MATERIALIZED VIEW: it is not available " +
+                         "while the upgrade from DSE is in progress";
         DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         String create = "CREATE MATERIALIZED VIEW " + KEYSPACE + ".dse6_view AS SELECT k, v FROM " + KEYSPACE +
                         '.' + currentTable() + " WHERE k IS NOT NULL AND v IS NOT NULL PRIMARY KEY (v, k)";
@@ -240,7 +240,8 @@ public class Dse6SchemaFreezeTest extends CQLTester
             // other schema changes run
             execute("ALTER TABLE %s ADD w int");
         }
-        assertThat(DseCompatRefusals.count(DseUpgradeGuards.SCHEMA_CHANGE)).isEqualTo(3);
+        assertThat(DseCompatRefusals.count("CREATE MATERIALIZED VIEW")).isEqualTo(3);
+        assertThat(DseCompatRefusals.count(DseUpgradeGuards.SCHEMA_CHANGE)).isZero();
         assertThat(Schema.instance.getKeyspaceMetadata(KEYSPACE).views.getNullable("dse6_view")).isNull();
     }
 

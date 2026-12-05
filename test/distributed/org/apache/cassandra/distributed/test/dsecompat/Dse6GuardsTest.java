@@ -70,10 +70,8 @@ import static org.assertj.core.api.Assertions.catchThrowable;
  */
 public class Dse6GuardsTest extends TestBaseImpl
 {
-    private static final String REFUSED = "is refused while the DSE 6 upgrade is in progress " +
-                                          "(storage_compatibility_mode: DSE_6_8)";
-    private static final String SCHEMA_FROZEN = "schema changes are frozen during the DSE 6 upgrade; run them after " +
-                                                "the switch to storage_compatibility_mode UPGRADING";
+    private static final String REASON = ": it is not available while the upgrade from DSE is in progress";
+    private static final String SCHEMA_FROZEN = refused("schema change");
     /** A DSE node that exists only in the gossip state injected on node 1. */
     static final String DSE_NODE = "127.0.10.99:7012";
     /** A subnet of its own: in-JVM clusters of other suites on 127.0.0.x must not reach these nodes. */
@@ -163,35 +161,35 @@ public class Dse6GuardsTest extends TestBaseImpl
 
             IInvokableInstance node = cluster.get(1);
             String hostId2 = cluster.get(2).callOnInstance(() -> StorageService.instance.getLocalHostId());
-            assertRefused(node.nodetoolResult("decommission"), "decommission " + REFUSED);
-            assertRefused(node.nodetoolResult("move", "0"), "move " + REFUSED);
-            assertRefused(node.nodetoolResult("removenode", hostId2), "removenode " + REFUSED);
-            assertRefused(node.nodetoolResult("removenode", UUID.randomUUID().toString()), "removenode " + REFUSED);
+            assertRefused(node.nodetoolResult("decommission"), refused("decommission"));
+            assertRefused(node.nodetoolResult("move", "0"), refused("move"));
+            assertRefused(node.nodetoolResult("removenode", hostId2), refused("removenode"));
+            assertRefused(node.nodetoolResult("removenode", UUID.randomUUID().toString()), refused("removenode"));
             // removenode force streams nothing: allowed, with a WARN
             long forced = node.logs().mark();
             node.nodetoolResult("removenode", "force").asserts().success();
             assertThat(node.logs().grep(forced, "removenode force of \\[\\] during the DSE upgrade").getResult()).hasSize(1);
-            assertRefused(node.nodetoolResult("rebuild"), "rebuild " + REFUSED);
+            assertRefused(node.nodetoolResult("rebuild"), refused("rebuild"));
             // nodetool bootstrap resume is disabled in this build: the JMX operation behind it is called directly
             Throwable resume = catchThrowable(() -> node.runOnInstance(() -> StorageService.instance.resumeBootstrap()));
             assertThat(resume).isNotNull();
-            assertThat(messages(resume)).contains("bootstrap resume " + REFUSED);
+            assertThat(messages(resume)).contains(refused("bootstrap resume"));
             // the rewrites write what compaction writes in the mode
             node.nodetoolResult("upgradesstables", "-a", KEYSPACE, "t").asserts().success();
             node.nodetoolResult("recompress_sstables", KEYSPACE, "t").asserts().success();
-            assertRefused(node.nodetoolResult("import", KEYSPACE, "t", "/nonexistent/dse6-import"), "import " + REFUSED);
-            assertRefused(node.nodetoolResult("refresh", KEYSPACE, "t"), "refresh " + REFUSED);
-            assertRefused(node.nodetoolResult("repair", KEYSPACE), "repair " + REFUSED);
-            assertRefused(node.nodetoolResult("resetlocalschema"), "resetlocalschema " + REFUSED);
+            assertRefused(node.nodetoolResult("import", KEYSPACE, "t", "/nonexistent/dse6-import"), refused("import"));
+            assertRefused(node.nodetoolResult("refresh", KEYSPACE, "t"), refused("refresh"));
+            assertRefused(node.nodetoolResult("repair", KEYSPACE), refused("repair"));
+            assertRefused(node.nodetoolResult("resetlocalschema"), refused("resetlocalschema"));
             // paxos_variant through its JMX operation (no nodetool command sets it)
             Throwable paxos = catchThrowable(() -> node.runOnInstance(() -> StorageProxy.instance.setPaxosVariant("v2")));
             assertThat(paxos).isNotNull();
-            assertThat(messages(paxos)).contains("changing paxos_variant to v2 " + REFUSED);
+            assertThat(messages(paxos)).contains(refused("changing paxos_variant to v2"));
             // and to the v1 variant without linearizable reads: the mode accepts exactly v1
             String nonLinearizableV1 = "v1_without_linearizable_reads_or_rejected_writes";
             Throwable nonLinearizable = catchThrowable(() -> node.runOnInstance(() -> StorageProxy.instance.setPaxosVariant(nonLinearizableV1)));
             assertThat(nonLinearizable).isNotNull();
-            assertThat(messages(nonLinearizable)).contains("changing paxos_variant to " + nonLinearizableV1 + " " + REFUSED);
+            assertThat(messages(nonLinearizable)).contains(refused("changing paxos_variant to " + nonLinearizableV1));
             assertThat(node.callOnInstance(() -> StorageProxy.instance.getPaxosVariant())).isEqualTo("v1");
             // a stream session of sstableloader's operation (BULK_LOAD) opened by node 2 with node 1: node 1 refuses
             // it with a WARN, and node 2 sees the session failed
@@ -200,7 +198,7 @@ public class Dse6GuardsTest extends TestBaseImpl
             long mark = node.logs().mark();
             String bulkLoad = cluster.get(2).callOnInstance(() -> bulkLoadFailure(target));
             assertThat(bulkLoad).contains("Stream failed");
-            String refusedStream = "Refusing the stream #.* from .*: " + Pattern.quote("bulk load " + REFUSED);
+            String refusedStream = "Refusing the stream #.* from .*: " + Pattern.quote(refused("bulk load"));
             assertThat(node.logs().grep(mark, refusedStream).getResult()).hasSize(1);
             assertThat(node.logs().grep(mark, "ERROR .*[Ss]tream").getResult()).isEmpty();
 
@@ -247,7 +245,7 @@ public class Dse6GuardsTest extends TestBaseImpl
                 IInvokableInstance newNode = cluster.bootstrap(config);
                 Throwable failure = catchThrowable(() -> newNode.startup(cluster));
                 assertThat(failure).as("auto_bootstrap " + autoBootstrap).isNotNull();
-                assertThat(messages(failure)).contains("bootstrapping a new node " + REFUSED);
+                assertThat(messages(failure)).contains(refused("bootstrapping a new node"));
                 shutdownIfRunning(newNode);
             }
 
@@ -262,7 +260,7 @@ public class Dse6GuardsTest extends TestBaseImpl
                 failure = catchThrowable(() -> replacing.startup(cluster));
             }
             assertThat(failure).isNotNull();
-            assertThat(messages(failure)).contains("replacing a node " + REFUSED);
+            assertThat(messages(failure)).contains(refused("replacing a node"));
             shutdownIfRunning(replacing);
 
             cluster.get(1).nodetoolResult("status").asserts().success();
@@ -287,8 +285,8 @@ public class Dse6GuardsTest extends TestBaseImpl
                 }
             }));
 
-            // node 1 (DSE_6 mode) names the DSE node known only from its gossip state, in its refusals and in compatstatus
-            assertRefused(cluster.get(1).nodetoolResult("move", "0"), "DSE 6 peers: [/" + DSE_NODE + "]");
+            // node 1 (DSE_6 mode) lists the DSE node known only from its gossip state in compatstatus
+            assertRefused(cluster.get(1).nodetoolResult("move", "0"), refused("move"));
             assertThat(cluster.get(1).nodetoolResult("compatstatus").getStdout()).containsPattern("DSE peers +: 1\n  " + DSE_NODE.replace(".", "\\.") + " +release ");
 
             // a new node without the mode, with and without auto_bootstrap: refused by the shadow round of its start
@@ -299,8 +297,7 @@ public class Dse6GuardsTest extends TestBaseImpl
                 IInvokableInstance newNode = cluster.bootstrap(config);
                 Throwable failure = catchThrowable(() -> newNode.startup(cluster));
                 assertThat(failure).as("auto_bootstrap " + autoBootstrap).isNotNull();
-                assertThat(messages(failure)).contains("bootstrapping a new node is refused while the DSE 6 upgrade is in progress " +
-                                                       "(DSE 6 nodes in gossip: [/" + DSE_NODE + "]); finish upgrading (or remove) the DSE 6 nodes first");
+                assertThat(messages(failure)).contains("refuses bootstrapping a new node" + REASON);
                 shutdownIfRunning(newNode);
             }
 
@@ -315,8 +312,7 @@ public class Dse6GuardsTest extends TestBaseImpl
                 failure = catchThrowable(() -> replacing.startup(cluster));
             }
             assertThat(failure).isNotNull();
-            assertThat(messages(failure)).contains("replacing a node is refused while the DSE 6 upgrade is in progress (DSE 6 nodes in gossip: [/" +
-                                                   DSE_NODE + "])");
+            assertThat(messages(failure)).contains("refuses replacing a node" + REASON);
             shutdownIfRunning(replacing);
         }
     }
@@ -354,6 +350,11 @@ public class Dse6GuardsTest extends TestBaseImpl
     {
         if (!node.isShutdown())
             node.shutdown().get();
+    }
+
+    private static String refused(String what)
+    {
+        return "storage_compatibility_mode DSE_6_8 refuses " + what + REASON;
     }
 
     static void assertRefused(NodeToolResult result, String message)
