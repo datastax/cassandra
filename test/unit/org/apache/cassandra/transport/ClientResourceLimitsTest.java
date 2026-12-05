@@ -28,6 +28,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
+import com.codahale.metrics.Meter;
 import com.google.common.collect.ImmutableList;
 import com.google.common.primitives.Ints;
 import org.apache.cassandra.service.StorageService;
@@ -39,6 +40,7 @@ import org.apache.cassandra.db.marshal.Int32Type;
 import org.apache.cassandra.db.marshal.UTF8Type;
 import org.apache.cassandra.db.virtual.*;
 import org.apache.cassandra.exceptions.OverloadedException;
+import org.apache.cassandra.metrics.CassandraMetricsRegistry;
 import org.apache.cassandra.net.ResourceLimits;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.transport.messages.ErrorMessage;
@@ -410,6 +412,8 @@ public class ClientResourceLimitsTest extends NativeProtocolLimitsTestBase
                                                .build())
         {
             client.establishConnection();
+            Meter protocolExceptions = CassandraMetricsRegistry.Metrics.getMeters().get("org.apache.cassandra.metrics.Client.ProtocolException");
+            long protocolExceptionsBefore = protocolExceptions.getCount();
             StartupMessage refused = new StartupMessage(Collections.singletonMap(StartupMessage.CQL_VERSION, "2.0.0"));
             refused.setStreamId(1);
             Message.Response error = client.execute(refused, false);
@@ -420,6 +424,7 @@ public class ClientResourceLimitsTest extends NativeProtocolLimitsTestBase
             // the connection stays open for another STARTUP
             Message.Response ready = client.execute(new StartupMessage(Collections.singletonMap(StartupMessage.CQL_VERSION, QueryProcessor.CQL_VERSION.toString())));
             assertEquals(Message.Type.READY, ready.type);
+            assertEquals(protocolExceptionsBefore + 1, protocolExceptions.getCount());
         }
     }
 
