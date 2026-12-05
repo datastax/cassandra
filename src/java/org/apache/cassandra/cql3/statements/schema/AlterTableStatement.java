@@ -50,6 +50,7 @@ import org.apache.cassandra.db.guardrails.Guardrails;
 import org.apache.cassandra.db.marshal.AbstractType;
 
 import org.apache.cassandra.db.marshal.UserType;
+import org.apache.cassandra.db.view.ViewColumns;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.gms.ApplicationState;
 import org.apache.cassandra.gms.Gossiper;
@@ -327,6 +328,13 @@ public abstract class AlterTableStatement extends AlterSchemaStatement
                 return;
             }
 
+            for (ViewMetadata view : keyspace.views.forTable(table.id))
+            {
+                ColumnMetadata viewColumn = viewsBuilder.get(view.name()).metadata.getColumn(name);
+                if (viewColumn != null && viewColumn.isHidden())
+                    throw ire("Cannot add column '%s' to table %s: materialized view %s has a hidden column of that name", name, table, view.name());
+            }
+
             if (table.isCompactTable())
                 throw ire("Cannot add new column to a COMPACT STORAGE table");
 
@@ -385,8 +393,31 @@ public abstract class AlterTableStatement extends AlterSchemaStatement
                                                                   .withNewMask(mask);
                         viewsBuilder.put(viewsBuilder.get(view.name()).withAddedRegularColumn(viewColumn));
                     }
+                    else if (view.isDseFormat() && !view.metadata.hasColumnsRequiredForLiveness())
+                    {
+                        ViewMetadata current = viewsBuilder.get(view.name());
+                        viewsBuilder.put(current.withAddedRegularColumn(hiddenColumn(tableBuilder, current, name, type)));
+                    }
                 }
             }
+        }
+
+        /**
+         * The hidden column a view in DSE's format whose rows any live cell keeps live gets for a new regular base
+         * column, as on DSE, so that a base row live only through the new column keeps its view row.
+         */
+        private static ColumnMetadata hiddenColumn(TableMetadata.Builder tableBuilder, ViewMetadata view, ColumnIdentifier name, AbstractType<?> type)
+        {
+            ColumnIdentifier hiddenName = ViewColumns.hiddenColumnName(name);
+            if (view.metadata.getColumn(hiddenName) != null)
+                throw ire("Cannot add column '%s': materialized view %s already has a column %s", name, view.name(), hiddenName);
+            if (tableBuilder.getColumn(hiddenName) != null)
+                throw ire("Cannot add column '%s': the hidden column %s of materialized view %s would have the name of a base column", name, hiddenName, view.name());
+            ColumnMetadata dropped = view.metadata.getDroppedColumn(hiddenName.bytes);
+            if (dropped != null && !type.isSerializationCompatibleWith(dropped.type))
+                throw ire("Cannot add a column '%s' of type %s, incompatible with the column %s of type %s previously dropped from materialized view %s",
+                          name, type.asCQL3Type().toSchemaString(), hiddenName, dropped.type.asCQL3Type().toSchemaString(), view.name());
+            return ColumnMetadata.regularColumn(view.metadata, hiddenName.bytes, type).withViewFlags(true, false);
         }
 
         @Override
@@ -517,6 +548,17 @@ public abstract class AlterTableStatement extends AlterSchemaStatement
                           oldName,
                           newName,
                           table);
+            }
+
+            for (ViewMetadata view : keyspace.views.forTable(table.id))
+            {
+                ColumnMetadata viewColumn = view.metadata.getColumn(newName);
+                if (viewColumn != null && viewColumn.isHidden())
+                    throw ire("Cannot rename column %s to %s in table '%s'; materialized view %s has a hidden column with that name",
+                              oldName,
+                              newName,
+                              table,
+                              view.name());
             }
 
             // TODO: some day try and find a way to not rely on Keyspace/IndexManager/Index to find dependent indexes

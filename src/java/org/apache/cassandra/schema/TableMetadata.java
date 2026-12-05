@@ -1449,6 +1449,14 @@ public class TableMetadata implements SchemaElement
     }
     
     /**
+     * Whether this is a view in DSE's format with columns required for the liveness of its rows.
+     */
+    public boolean hasColumnsRequiredForLiveness()
+    {
+        return requiredColumnsPurger != null;
+    }
+
+    /**
      * The rule for live rows of this table: DSE's for a view in DSE's format with columns required for the liveness of
      * its rows, which keeps the deletions DSE's purge can lose once the node runs outside the DSE modes (see
      * {@link RowPurger#requiredColumns}); strict liveness, which ties the row liveness to its primary key liveness,
