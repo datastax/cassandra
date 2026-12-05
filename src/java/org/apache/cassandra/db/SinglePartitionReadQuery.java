@@ -36,6 +36,7 @@ import org.apache.cassandra.db.marshal.Redaction;
 import org.apache.cassandra.db.partitions.PartitionIterator;
 import org.apache.cassandra.db.partitions.UnfilteredPartitionIterator;
 import org.apache.cassandra.db.partitions.UnfilteredPartitionIterators;
+import org.apache.cassandra.db.rows.RowPurger;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.service.ClientState;
 import org.apache.cassandra.service.pager.MultiPartitionPager;
@@ -254,11 +255,11 @@ public interface SinglePartitionReadQuery extends ReadQuery
         {
             // Note that the only difference between the queries in a group must be the partition key on which
             // they applied.
-            boolean enforceStrictLiveness = queries.get(0).metadata().enforceStrictLiveness();
+            RowPurger rowPurger = queries.get(0).metadata().rowPurger();
             return limits.filter(UnfilteredPartitionIterators.filter(executeLocally(controller, false), nowInSec),
                                  nowInSec,
                                  selectsFullPartitions,
-                                 enforceStrictLiveness);
+                                 rowPurger);
         }
 
         public UnfilteredPartitionIterator executeLocally(ReadExecutionController executionController)

@@ -53,7 +53,7 @@ public class ViewUpdateGenerator
     private final ByteBuffer[] basePartitionKey;
 
     private final TableMetadata viewMetadata;
-    private final boolean baseEnforceStrictLiveness;
+    private final RowPurger baseRowPurger;
 
     private final Map<DecoratedKey, PartitionUpdate.Builder> updates = new HashMap<>();
 
@@ -90,7 +90,7 @@ public class ViewUpdateGenerator
         this.nowInSec = nowInSec;
 
         this.baseMetadata = view.getDefinition().baseTableMetadata();
-        this.baseEnforceStrictLiveness = baseMetadata.enforceStrictLiveness();
+        this.baseRowPurger = baseMetadata.rowPurger();
         this.baseDecoratedKey = basePartitionKey;
         this.basePartitionKey = extractKeyComponents(basePartitionKey, baseMetadata.partitionKeyType);
 
@@ -188,8 +188,8 @@ public class ViewUpdateGenerator
             // The view entry is necessarily the same pre and post update.
 
             // Note that we allow existingBaseRow to be null and treat it as empty (see MultiViewUpdateBuilder.generateViewsMutations).
-            boolean existingHasLiveData = existingBaseRow != null && existingBaseRow.hasLiveData(nowInSec, baseEnforceStrictLiveness);
-            boolean mergedHasLiveData = mergedBaseRow.hasLiveData(nowInSec, baseEnforceStrictLiveness);
+            boolean existingHasLiveData = existingBaseRow != null && existingBaseRow.hasLiveData(nowInSec, baseRowPurger);
+            boolean mergedHasLiveData = mergedBaseRow.hasLiveData(nowInSec, baseRowPurger);
             return existingHasLiveData
                  ? (mergedHasLiveData ? UpdateAction.UPDATE_EXISTING : UpdateAction.DELETE_OLD)
                  : (mergedHasLiveData ? UpdateAction.NEW_ENTRY : UpdateAction.NONE);

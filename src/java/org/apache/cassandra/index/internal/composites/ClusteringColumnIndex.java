@@ -22,6 +22,7 @@ import java.nio.ByteBuffer;
 import org.apache.cassandra.db.*;
 import org.apache.cassandra.db.rows.CellPath;
 import org.apache.cassandra.db.rows.Row;
+import org.apache.cassandra.db.rows.RowPurger;
 import org.apache.cassandra.index.internal.CassandraIndex;
 import org.apache.cassandra.index.internal.IndexEntry;
 import org.apache.cassandra.schema.IndexMetadata;
@@ -47,12 +48,12 @@ import org.apache.cassandra.schema.IndexMetadata;
  */
 public class ClusteringColumnIndex extends CassandraIndex
 {
-    private final boolean enforceStrictLiveness;
+    private final RowPurger rowPurger;
 
     public ClusteringColumnIndex(ColumnFamilyStore baseCfs, IndexMetadata indexDef)
     {
         super(baseCfs, indexDef);
-        this.enforceStrictLiveness = baseCfs.metadata.get().enforceStrictLiveness();
+        this.rowPurger = baseCfs.metadata.get().rowPurger();
     }
 
 
@@ -100,6 +101,6 @@ public class ClusteringColumnIndex extends CassandraIndex
 
     public boolean isStale(Row data, ByteBuffer indexValue, long nowInSec)
     {
-        return !data.hasLiveData(nowInSec, enforceStrictLiveness);
+        return !data.hasLiveData(nowInSec, rowPurger);
     }
 }

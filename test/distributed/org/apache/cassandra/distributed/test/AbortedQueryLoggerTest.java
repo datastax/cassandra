@@ -41,6 +41,7 @@ import org.apache.cassandra.db.monitoring.Monitorable;
 import org.apache.cassandra.db.monitoring.MonitoringTask;
 import org.apache.cassandra.db.partitions.UnfilteredPartitionIterator;
 import org.apache.cassandra.db.rows.Row;
+import org.apache.cassandra.db.rows.RowPurger;
 import org.apache.cassandra.db.rows.UnfilteredRowIterator;
 import org.apache.cassandra.db.transform.Transformation;
 import org.apache.cassandra.distributed.Cluster;
@@ -403,7 +404,7 @@ public class AbortedQueryLoggerTest extends TestBaseImpl
                         @Override
                         protected Row applyToRow(Row row)
                         {
-                            if (row.hasLiveData(nowInSec, false) && ++liveRows >= readRowsBeforeDelay.get() && readRowsBeforeDelay.get() > 0)
+                            if (row.hasLiveData(nowInSec, RowPurger.PURGE_EMPTY_ROWS) && ++liveRows >= readRowsBeforeDelay.get() && readRowsBeforeDelay.get() > 0)
                                 delay();
 
                             return row;

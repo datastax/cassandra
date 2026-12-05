@@ -260,6 +260,6 @@ public class UpdateParameters
             return pendingMutations;
 
         return Rows.merge(prefetchedRow, pendingMutations)
-                   .purge(DeletionPurger.PURGE_ALL, nowInSec, metadata.enforceStrictLiveness());
+                   .purge(DeletionPurger.PURGE_ALL, nowInSec, metadata.rowPurger());
     }
 }

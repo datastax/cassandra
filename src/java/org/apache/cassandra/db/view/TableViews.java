@@ -61,6 +61,7 @@ import org.apache.cassandra.db.partitions.UnfilteredPartitionIterators;
 import org.apache.cassandra.db.rows.BTreeRow;
 import org.apache.cassandra.db.rows.RangeTombstoneMarker;
 import org.apache.cassandra.db.rows.Row;
+import org.apache.cassandra.db.rows.RowPurger;
 import org.apache.cassandra.db.rows.Rows;
 import org.apache.cassandra.db.rows.Unfiltered;
 import org.apache.cassandra.db.rows.UnfilteredRowIterator;
@@ -486,7 +487,7 @@ public class TableViews extends AbstractCollection<View>
         // since unselected columns also affect view liveness, we need to query all base columns if base and view have same key columns.
         // If we have more than one view, we should merge the queried columns by each views but to keep it simple we just
         // include everything. We could change that in the future.
-        ColumnFilter queriedColumns = views.size() == 1 && metadata.enforceStrictLiveness()
+        ColumnFilter queriedColumns = views.size() == 1 && metadata.rowPurger() == RowPurger.PURGE_ROWS_WITH_EMPTY_PRIMARY_KEY
                                     ? Iterables.getOnlyElement(views).getSelectStatement().queriedColumns()
                                     : ColumnFilter.all(metadata);
         // Note that the views could have restrictions on regular columns, but even if that's the case we shouldn't apply those

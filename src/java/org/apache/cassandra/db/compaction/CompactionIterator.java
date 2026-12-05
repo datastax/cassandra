@@ -418,7 +418,7 @@ public class CompactionIterator implements UnfilteredPartitionIterator
         {
             super(nowInSec, controller.gcBefore, controller.compactingRepaired() ? Long.MAX_VALUE : Integer.MIN_VALUE,
                   controller.realm.onlyPurgeRepairedTombstones(),
-                  controller.realm.metadata().enforceStrictLiveness());
+                  controller.realm.metadata().rowPurger());
             this.controller = controller;
         }
 

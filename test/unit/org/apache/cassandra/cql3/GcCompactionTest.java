@@ -514,9 +514,9 @@ public class GcCompactionTest extends CQLTester
 
     int countRows(SSTableReader reader)
     {
-        boolean enforceStrictLiveness = reader.metadata().enforceStrictLiveness();
+        RowPurger rowPurger = reader.metadata().rowPurger();
         long nowInSec = FBUtilities.nowInSeconds();
-        return count(reader, x -> x.isRow() && ((Row) x).hasLiveData(nowInSec, enforceStrictLiveness) ? 1 : 0, x -> 0);
+        return count(reader, x -> x.isRow() && ((Row) x).hasLiveData(nowInSec, rowPurger) ? 1 : 0, x -> 0);
     }
 
     int countCells(SSTableReader reader)

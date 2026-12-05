@@ -60,6 +60,7 @@ import org.apache.cassandra.db.marshal.EmptyType;
 import org.apache.cassandra.db.marshal.UTF8Type;
 import org.apache.cassandra.db.marshal.UserType;
 import org.apache.cassandra.db.partitions.PartitionUpdate;
+import org.apache.cassandra.db.rows.RowPurger;
 import org.apache.cassandra.dht.IPartitioner;
 import org.apache.cassandra.exceptions.ConfigurationException;
 import org.apache.cassandra.exceptions.InvalidRequestException;
@@ -1427,18 +1428,17 @@ public class TableMetadata implements SchemaElement
     }
     
     /**
-     * A table with strict liveness filters/ignores rows without PK liveness info,
-     * effectively tying the row liveness to its primary key liveness.
-     *
-     * Currently this is only used by views with normal base column as PK column
-     * so updates to other columns do not make the row live when the base column
-     * is not live. See CASSANDRA-11500.
+     * The rule for live rows of this table: strict liveness, which ties the row liveness to its primary key liveness,
+     * for views with a regular base column in their primary key, so updates to other columns do not make the row live
+     * when the base column is not live (CASSANDRA-11500), the default rule otherwise.
      *
      * TODO: does not belong here, should be gone
      */
-    public boolean enforceStrictLiveness()
+    public RowPurger rowPurger()
     {
-        return isView() && Keyspace.open(keyspace).viewManager.getByName(name).enforceStrictLiveness();
+        return isView() && Keyspace.open(keyspace).viewManager.getByName(name).enforceStrictLiveness()
+               ? RowPurger.PURGE_ROWS_WITH_EMPTY_PRIMARY_KEY
+               : RowPurger.PURGE_EMPTY_ROWS;
     }
 
     /**

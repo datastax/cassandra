@@ -35,6 +35,7 @@ import org.apache.cassandra.db.rows.CellData;
 import org.apache.cassandra.db.rows.CellPath;
 import org.apache.cassandra.db.rows.ComplexColumnData;
 import org.apache.cassandra.db.rows.Row;
+import org.apache.cassandra.db.rows.RowPurger;
 import org.apache.cassandra.io.sstable.SSTableId;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.TableMetadata;
@@ -191,8 +192,8 @@ public class RowWithSourceTest {
     @Test
     public void testHasLiveData()
     {
-        assertTrue(originalRow.hasLiveData(1000, false));
-        assertTrue(rowWithSource.hasLiveData(1000, false));
+        assertTrue(originalRow.hasLiveData(1000, RowPurger.PURGE_EMPTY_ROWS));
+        assertTrue(rowWithSource.hasLiveData(1000, RowPurger.PURGE_EMPTY_ROWS));
     }
 
     @Test

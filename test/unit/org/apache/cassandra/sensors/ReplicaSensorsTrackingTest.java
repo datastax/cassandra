@@ -58,6 +58,7 @@ import org.apache.cassandra.db.WriteType;
 import org.apache.cassandra.db.filter.DataLimits;
 import org.apache.cassandra.db.partitions.PartitionIterator;
 import org.apache.cassandra.db.partitions.UnfilteredPartitionIterator;
+import org.apache.cassandra.db.rows.RowPurger;
 import org.apache.cassandra.dht.AbstractBounds;
 import org.apache.cassandra.dht.Murmur3Partitioner;
 import org.apache.cassandra.dht.Token;
@@ -271,13 +272,13 @@ public class ReplicaSensorsTrackingTest
         new ReadCallback<>(resolver2, command, sharedPlan2, requestTime);
 
         // Each context covers both vnode ranges — both handlers are added to each context.
-        DataLimits.Counter counter1 = DataLimits.NONE.newCounter(command.nowInSec(), true, command.selectsFullPartition(), true);
+        DataLimits.Counter counter1 = DataLimits.NONE.newCounter(command.nowInSec(), true, command.selectsFullPartition(), RowPurger.PURGE_ROWS_WITH_EMPTY_PRIMARY_KEY);
         EndpointGroupingCoordinator.EndpointQueryContext ctx1 =
         new EndpointGroupingCoordinator.EndpointQueryContext(replica1.endpoint(), counter1, requestTime);
         ctx1.add(handler1);
         ctx1.add(handler2);
 
-        DataLimits.Counter counter2 = DataLimits.NONE.newCounter(command.nowInSec(), true, command.selectsFullPartition(), true);
+        DataLimits.Counter counter2 = DataLimits.NONE.newCounter(command.nowInSec(), true, command.selectsFullPartition(), RowPurger.PURGE_ROWS_WITH_EMPTY_PRIMARY_KEY);
         EndpointGroupingCoordinator.EndpointQueryContext ctx2 =
         new EndpointGroupingCoordinator.EndpointQueryContext(replica2.endpoint(), counter2, requestTime);
         ctx2.add(handler1);
@@ -387,7 +388,7 @@ public class ReplicaSensorsTrackingTest
         Iterator<ReplicaPlan.ForRangeRead> replicaPlans = Arrays.asList(plan1, plan2).iterator();
 
         DataLimits.Counter outerCounter = DataLimits.NONE.newCounter(command.nowInSec(), true,
-                                                                      command.selectsFullPartition(), true);
+                                                                      command.selectsFullPartition(), RowPurger.PURGE_ROWS_WITH_EMPTY_PRIMARY_KEY);
 
         // Capture MULTI_RANGE_REQ message ids and destinations, then drop the sends so no
         // real network I/O happens.  Construction does not send anything; execute() does.
