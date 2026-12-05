@@ -129,6 +129,11 @@ Upgrading
       every node ran 5.0, although the nodes still in HCD_1 or CASSANDRA_4 stored such expirations in formats that read
       them back as invalid, expiring on 2106-02-07. Clients such as CQLSSTableWriter and the offline tools run as in
       NONE in every mode and accept them.
+    - Native transport connections that do not reach READY (STARTUP and, if required, authentication) within the
+      new native_transport_auth_timeout, 15000ms by default, are closed. The timeout starts when the TCP connection
+      is established and includes TLS negotiation. Set it to 0ms to disable it. It can be changed at runtime through
+      StorageServiceMBean for new connections, and closed connections are counted in the AuthTimeout client metric.
+      (CASSANDRA-21756)
 
 5.0.7
 ======

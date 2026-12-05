@@ -18,6 +18,9 @@
 
 package org.apache.cassandra.transport;
 
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.SocketAddress;
 import java.util.Collections;
 import java.util.concurrent.TimeUnit;
 
@@ -42,13 +45,17 @@ import org.apache.cassandra.transport.messages.OptionsMessage;
 import org.apache.cassandra.transport.messages.StartupMessage;
 import org.apache.cassandra.transport.messages.SupportedMessage;
 
+import io.netty.buffer.Unpooled;
 import io.netty.channel.Channel;
+import io.netty.channel.ChannelHandlerContext;
+import io.netty.channel.ChannelOutboundHandlerAdapter;
 import io.netty.channel.ChannelPipeline;
 import io.netty.channel.embedded.EmbeddedChannel;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotSame;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
@@ -196,6 +203,53 @@ public class AuthenticationTimeoutHandlerTest extends CQLTester
         configurator.configureInitialPipeline(disabled, connectionFactory);
         assertNull(disabled.pipeline().get(AuthenticationTimeoutHandler.class));
         disabled.close();
+    }
+
+    @Test
+    public void testTimeoutReleasesStartupAllocationWhenResponseIsNotWritten() throws Exception
+    {
+        // no other test connects from this address
+        InetAddress peer = InetAddress.getByName("127.0.0.2");
+        EmbeddedChannel channel = new EmbeddedChannel()
+        {
+            @Override
+            protected SocketAddress remoteAddress0()
+            {
+                return new InetSocketAddress(peer, 9042);
+            }
+        };
+        channel.freezeTime();
+        DatabaseDescriptor.setNativeTransportAuthTimeout(AUTH_TIMEOUT_MS);
+        Connection.Tracker tracker = mock(Connection.Tracker.class);
+        when(tracker.isRunning()).thenReturn(true);
+        PipelineConfigurator configurator = new PipelineConfigurator(false, false, false, EncryptionOptions.TlsEncryptionPolicy.UNENCRYPTED);
+        configurator.configureInitialPipeline(channel, (ch, version) -> new ServerConnection(ch, version, tracker));
+        // the client reads nothing, so the response to STARTUP is never written
+        channel.pipeline().addFirst(new ChannelOutboundHandlerAdapter()
+        {
+            @Override
+            public void flush(ChannelHandlerContext ctx)
+            {
+            }
+        });
+        channel.pipeline().fireChannelActive();
+
+        // held across the STARTUP, so the connection allocates from this instance
+        ClientResourceLimits.Allocator allocator = ClientResourceLimits.getAllocatorForEndpoint(peer);
+        Envelope startup = new StartupMessage(Collections.singletonMap(StartupMessage.CQL_VERSION, QueryProcessor.CQL_VERSION.toString())).encode(ProtocolVersion.V5, 0);
+        long startupBytes = startup.header.bodySizeInBytes;
+        channel.writeInbound(Unpooled.wrappedBuffer(startup.encodeHeader(), startup.body));
+        assertEquals(startupBytes, allocator.endpointUsing());
+
+        advanceTimeBy(channel, AUTH_TIMEOUT_MS);
+
+        assertFalse(channel.isOpen());
+        assertEquals(0, allocator.endpointUsing());
+        // releasing the last reference removes the allocator, so the next lookup creates a new one
+        allocator.release();
+        ClientResourceLimits.Allocator next = ClientResourceLimits.getAllocatorForEndpoint(peer);
+        next.release();
+        assertNotSame(allocator, next);
     }
 
     @Test
