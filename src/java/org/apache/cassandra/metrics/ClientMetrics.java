@@ -22,6 +22,7 @@ import java.util.*;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import com.google.common.annotations.VisibleForTesting;
 import com.codahale.metrics.Counter;
 import com.codahale.metrics.Gauge;
 import com.codahale.metrics.Histogram;
@@ -43,6 +44,7 @@ public final class ClientMetrics
 
     private Meter authSuccess;
     private Meter authFailure;
+    private Meter authTimeout;
     private AtomicInteger pausedConnections;
     
     @SuppressWarnings({ "unused", "FieldCanBeLocal" })
@@ -73,6 +75,20 @@ public final class ClientMetrics
     public void markAuthFailure()
     {
         authFailure.mark();
+    }
+
+    /**
+     * Marks a connection closed because it did not authenticate within native_transport_auth_timeout_in_ms.
+     */
+    public void markAuthTimeout()
+    {
+        authTimeout.mark();
+    }
+
+    @VisibleForTesting
+    public long getAuthTimeoutCount()
+    {
+        return authTimeout.getCount();
     }
 
     public void pauseConnection() {
@@ -164,6 +180,7 @@ public final class ClientMetrics
 
         authSuccess = registerMeter("AuthSuccess");
         authFailure = registerMeter("AuthFailure");
+        authTimeout = registerMeter("AuthTimeout");
 
         pausedConnections = new AtomicInteger();
         connectionPaused = registerMeter("ConnectionPaused");

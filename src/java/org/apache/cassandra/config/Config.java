@@ -95,6 +95,8 @@ public class Config
 
     public long native_transport_idle_timeout_in_ms = 0L;
 
+    public volatile long native_transport_auth_timeout_in_ms = 15000L;
+
     public volatile long request_timeout_in_ms = 10000L;
 
     public volatile long read_request_timeout_in_ms = 5000L;

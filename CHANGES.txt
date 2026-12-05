@@ -1,4 +1,5 @@
 Future version (tbd)
+ * Add configurable authentication timeout for native transport connections (CASSANDRA-21756)
  * Verify that the decompressed length matches the frame header in FrameDecoderLZ4 (CASSANDRA-21921)
  * Prevent negative BufferPool overflow memory accounting (CASSANDRA-21815)
  * Add validation to uncompressed length during decompression (CASSANDRA-21567)

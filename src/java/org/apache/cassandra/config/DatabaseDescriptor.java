@@ -1715,6 +1715,16 @@ public class DatabaseDescriptor
         conf.native_transport_idle_timeout_in_ms = nativeTransportTimeout;
     }
 
+    public static long nativeTransportAuthTimeout()
+    {
+        return conf.native_transport_auth_timeout_in_ms;
+    }
+
+    public static void setNativeTransportAuthTimeout(long nativeTransportAuthTimeout)
+    {
+        conf.native_transport_auth_timeout_in_ms = nativeTransportAuthTimeout;
+    }
+
     public static long getRpcTimeout(TimeUnit unit)
     {
         return unit.convert(conf.request_timeout_in_ms, MILLISECONDS);

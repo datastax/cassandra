@@ -68,6 +68,11 @@ Upgrading
       max_mutation_size_in_kb or set native_transport_max_message_size_in_bytes; a value set explicitly must also
       cover the request body. Without THROW_ON_OVERLOAD, a request within that size now waits until its bytes fit
       within the in-flight limits. (CASSANDRA-20052)
+    - Native transport connections that do not reach READY (STARTUP and, if required, authentication) within the
+      new native_transport_auth_timeout_in_ms, 15000 by default, are closed. The timeout starts when the TCP
+      connection is established and includes TLS negotiation. Set it to 0 to disable it. It can be changed at runtime
+      through StorageServiceMBean for new connections, and closed connections are counted in the AuthTimeout client
+      metric. (CASSANDRA-21756)
 
 Deprecation
 ---------
