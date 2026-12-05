@@ -571,11 +571,6 @@ public class InboundConnectionInitiator
                 failHandshake(ctx);
                 return;
             }
-            // the first message may have been one only DSE sends, which identifies the peer the third message names as a
-            // DSE node (DsePeers): DSE 6.9.26 sends this third message after either such first message (every connection
-            // of a DSE 6.9.26 node to an upgraded node was seen to open with the flagged one); DSE 6.8.65 sends none after
-            // them (it reconnects at 11, see isAbandonedByDse), so with it this only sees plain requests at 10 or 11
-            DsePeers.fromPre40Initiate(confirmOutboundPre40.from, initiate.requestMessagingVersion);
             setupMessagingPipeline(confirmOutboundPre40.from, DseCompat.DSE_DIALECT, DseCompat.DSE_DIALECT, ctx.pipeline());
         }
 

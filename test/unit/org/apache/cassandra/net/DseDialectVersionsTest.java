@@ -109,7 +109,6 @@ public class DseDialectVersionsTest
     public void restoreState()
     {
         DatabaseDescriptor.setStorageCompatibilityMode(storageModeBefore);
-        DsePeers.reset();
         MessagingService.instance().versions.minClusterVersion = minClusterVersionBefore;
     }
 
@@ -162,8 +161,6 @@ public class DseDialectVersionsTest
         assertThat(versions.knows(hcd)).isFalse();
         assertThat(versions.knows(noRelease)).isFalse();
         assertThat(versions.minClusterVersion).isEqualTo(DSE_DIALECT);
-        // assumed, not identified: the seeding is no evidence of a DSE node
-        assertThat(DsePeers.isDse(dse)).isFalse();
     }
 
     /** The messaging service seeds the saved peers (system.peers) when it starts listening, in DSE_6 mode only. */
@@ -282,36 +279,14 @@ public class DseDialectVersionsTest
         assertThat(DseDialectVersions.connectionVersion(peer, DSE_DIALECT, connection, node)).isEqualTo(VERSION_40);
         assertThat(connection.getRaw(peer)).isEqualTo(VERSION_40);
 
-        // a connection at 4.0 or later is left alone while the peer is not identified as a DSE node
+        // a connection at 4.0 or later, or one whose copy knows nothing, of a peer the node knows at the dialect (another
+        // connection type was answered in it) goes straight to the dialect
         node.set(peer, DSE_DIALECT);
-        assertThat(DseDialectVersions.connectionVersion(peer, current_version, connection, node)).isEqualTo(current_version);
-        assertThat(connection.getRaw(peer)).isEqualTo(VERSION_40);
-    }
-
-    /**
-     * Another connection type of a DSE node answered the probe in the dialect: a connection whose copy has 4.0 or later,
-     * or nothing, goes straight to the dialect, without probing DSE again; only for a peer identified as a DSE node.
-     */
-    @Test
-    public void theOtherConnectionTypesOfADseNodeAnsweringInTheDialectDoNotProbeIt() throws Exception
-    {
-        dse6();
-        InetAddressAndPort peer = InetAddressAndPort.getByName("127.0.0.225:7000");
-        EndpointMessagingVersions node = new EndpointMessagingVersions();
-        EndpointMessagingVersions connection = new EndpointMessagingVersions();
-        node.set(peer, DSE_DIALECT);
-        // HCD 1.2 at the dialect is not identified: each connection type makes its own 4.0-style handshake
-        assertThat(DseDialectVersions.connectionVersion(peer, current_version, connection, node)).isEqualTo(current_version);
-        assertThat(connection.knows(peer)).isFalse();
-
-        DsePeers.identify(peer, "handshake reply with the DSE messaging version 1536");
         assertThat(DseDialectVersions.connectionVersion(peer, current_version, connection, node)).isEqualTo(DSE_DIALECT);
         assertThat(connection.getRaw(peer)).isEqualTo(DSE_DIALECT);
-        // with the mode off, nothing changes
         EndpointMessagingVersions another = new EndpointMessagingVersions();
-        none();
-        assertThat(DsePeers.isDse(peer)).isFalse();
-        assertThat(DseDialectVersions.connectionVersion(peer, current_version, another, node)).isEqualTo(current_version);
+        assertThat(DseDialectVersions.connectionVersion(peer, current_version, another, node)).isEqualTo(DSE_DIALECT);
+        assertThat(another.getRaw(peer)).isEqualTo(DSE_DIALECT);
     }
 
     @Test
@@ -448,7 +423,6 @@ public class DseDialectVersionsTest
             inbound.close().get(30, TimeUnit.SECONDS);
             Verb.ECHO_REQ.unsafeSetHandler(echoHandler);
             messaging.versions.reset(endpoint);
-            DsePeers.reset();
         }
     }
 
@@ -509,7 +483,6 @@ public class DseDialectVersionsTest
             Gossiper.instance.unsafeAnnulEndpoint(endpoint);
             Verb.ECHO_REQ.unsafeSetHandler(echoHandler);
             messaging.versions.reset(endpoint);
-            DsePeers.reset();
         }
     }
 
