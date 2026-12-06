@@ -158,11 +158,23 @@ public final class HintsService implements HintsServiceMBean
      */
     public void write(Collection<UUID> hostIds, Hint hint)
     {
+        tryWrite(hostIds, hint);
+    }
+
+    /**
+     * As {@link #write(Collection, Hint)}; false when {@code DSE_5_1} refused the hint ({@link Dse51Hints}), which is
+     * not stored.
+     */
+    public boolean tryWrite(Collection<UUID> hostIds, Hint hint)
+    {
         if (isShutDown)
             throw new IllegalStateException("HintsService is shut down and can't accept new hints");
 
         if (hostIds.isEmpty())
-            return;
+            return true;
+
+        if (Dse51Hints.refuse(hostIds, hint, bufferPool.maxHintSize()))
+            return false;
 
         // we have to make sure that the HintsStore instances get properly initialized - otherwise dispatch will not trigger
         catalog.maybeLoadStores(hostIds);
@@ -170,6 +182,7 @@ public final class HintsService implements HintsServiceMBean
         bufferPool.write(hostIds, hint);
 
         StorageMetrics.totalHints.inc(hostIds.size());
+        return true;
     }
 
     /**

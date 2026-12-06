@@ -19,6 +19,8 @@ package org.apache.cassandra.distributed.test.dsecompat;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.net.InetAddress;
+import java.nio.ByteBuffer;
+import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -28,6 +30,9 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
 
 import org.junit.Test;
 
@@ -46,12 +51,15 @@ import org.apache.cassandra.gms.ApplicationState;
 import org.apache.cassandra.gms.EndpointState;
 import org.apache.cassandra.gms.Gossiper;
 import org.apache.cassandra.gms.VersionedValue;
+import org.apache.cassandra.hints.HintsService;
 import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.service.DseUpgradeMarker;
+import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.utils.FBUtilities;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_ALLOW_DDL;
+import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS;
 import static org.apache.cassandra.distributed.api.Feature.GOSSIP;
 import static org.apache.cassandra.distributed.api.Feature.NETWORK;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -285,6 +293,105 @@ public class Dse51ModeSmokeTest extends TestBaseImpl
                 assertThat(found).as(table).isEqualTo(tokens);
             }
         }
+    }
+
+    /**
+     * With a replica down, the writes at ONE are stored in hints files of version 1, named and started as DSE 5.1
+     * reads them, and delivered once the replica is back. After the switch of both nodes to
+     * {@code storage_compatibility_mode: HCD_1}, the file of version 1 left is delivered too.
+     */
+    @Test
+    public void theHintsOfTheModeAreOfVersion1AndDeliveredInTheModeAndAfterTheFlagDrop() throws Throwable
+    {
+        try (Cluster cluster = upgradedNodes(NODES, "CREATE TABLE %s.h (id int PRIMARY KEY, v text)"))
+        {
+            IInvokableInstance coordinator = cluster.get(1);
+            IInvokableInstance replica = cluster.get(2);
+            String replicaHostId = replica.callOnInstance(() -> StorageService.instance.getLocalHostUUID().toString());
+            Path hints = Path.of(coordinator.callOnInstance(() -> DatabaseDescriptor.getHintsDirectory()
+                                                                                    .absolutePath()));
+
+            replica.shutdown().get();
+            ClusterUtils.awaitRingStatus(coordinator, replica, "Down");
+            writeAtOne(cluster, 0);
+            coordinator.runOnInstance(() -> {
+                UUID target = UUID.fromString(replicaHostId);
+                HintsService.instance.flushAndFsyncBlockingly(List.of(target));
+            });
+            assertHintsFilesOfVersion1(hints, replicaHostId);
+
+            replica.startup();
+            awaitHintsDelivered(coordinator, replica, ROWS);
+
+            // the flag drop, with a file of version 1 the coordinator closed when it stopped
+            replica.shutdown().get();
+            ClusterUtils.awaitRingStatus(coordinator, replica, "Down");
+            writeAtOne(cluster, ROWS);
+            coordinator.shutdown().get();
+            assertHintsFilesOfVersion1(hints, replicaHostId);
+            for (IInvokableInstance instance : List.of(coordinator, replica))
+            {
+                instance.config().set("storage_compatibility_mode", "HCD_1");
+                try (WithProperties ignore = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS,
+                                                                      true))
+                {
+                    instance.startup();
+                }
+                assertThat(instance.callOnInstance(DseCompat::isDse51)).isFalse();
+            }
+            awaitHintsDelivered(coordinator, replica, 2 * ROWS);
+        }
+    }
+
+    /** {@link #ROWS} rows from {@code first} on, written through node 1 at ONE. */
+    private static void writeAtOne(Cluster cluster, int first)
+    {
+        for (int i = first; i < first + ROWS; i++)
+            cluster.coordinator(1).execute(withKeyspace("INSERT INTO %s.h (id, v) VALUES (?, ?)"),
+                                           ConsistencyLevel.ONE, i, "v" + i);
+    }
+
+    /** The hints files for the host in the directory: at least one, each named and started as version 1. */
+    private static void assertHintsFilesOfVersion1(Path directory, String hostId) throws IOException
+    {
+        List<String> descriptors = new ArrayList<>();
+        try (DirectoryStream<Path> files = Files.newDirectoryStream(directory))
+        {
+            for (Path file : files)
+            {
+                String name = file.getFileName().toString();
+                if (name.startsWith(hostId) && name.endsWith(".hints") && !name.endsWith("-Statistics.hints"))
+                    descriptors.add(name + " version " + ByteBuffer.wrap(Files.readAllBytes(file)).getInt());
+            }
+        }
+        assertThat(descriptors).isNotEmpty()
+                               .allMatch(d -> d.matches(Pattern.quote(hostId) + "-[0-9]+-1\\.hints version 1"),
+                                         "named and started as version 1");
+    }
+
+    /** Waits for the replica to hold the rows, and for the instance to have no hints left for it. */
+    private static void awaitHintsDelivered(IInvokableInstance instance, IInvokableInstance replica, int rows)
+    throws InterruptedException
+    {
+        ClusterUtils.awaitRingStatus(instance, replica, "Up");
+        long deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(3);
+        Object[][] count = null;
+        while (System.nanoTime() < deadline)
+        {
+            count = replica.executeInternal(withKeyspace("SELECT count(*) FROM %s.h"));
+            if ((long) count[0][0] == rows)
+                break;
+            Thread.sleep(1000);
+        }
+        assertThat(count).isDeepEqualTo(new Object[][]{ { (long) rows } });
+        long pending = 1;
+        while (System.nanoTime() < deadline && pending > 0)
+        {
+            pending = instance.callOnInstance(() -> (long) HintsService.instance.getPendingHintsInfo().size());
+            if (pending > 0)
+                Thread.sleep(1000);
+        }
+        assertThat(pending).as("targets with hints pending").isZero();
     }
 
     /** The node has the upgrade marker, naming DSE 5.1. */
