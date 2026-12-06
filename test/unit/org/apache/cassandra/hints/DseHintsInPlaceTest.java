@@ -27,6 +27,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Collectors;
 import java.util.zip.CRC32;
 
@@ -60,12 +61,15 @@ import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.SchemaTestUtil;
 import org.apache.cassandra.schema.TableId;
 import org.apache.cassandra.service.StorageService;
+import org.apache.cassandra.utils.Clock;
 import org.apache.cassandra.utils.FBUtilities;
+import org.apache.cassandra.utils.NoSpamLogger;
 
 import static org.apache.cassandra.net.MockMessagingService.verb;
 import static org.apache.cassandra.net.Verb.HINT_REQ;
 import static org.apache.cassandra.net.Verb.HINT_RSP;
 import static org.apache.cassandra.utils.Clock.Global.currentTimeMillis;
+import static org.apache.cassandra.utils.Clock.Global.nanoTime;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
@@ -157,6 +161,34 @@ public class DseHintsInPlaceTest extends CQLTester
         assertThat(store.hasFiles()).isTrue();
         assertThat(Files.readAllBytes(dseFile)).isEqualTo(before);
         assertCompanionsKept(dseFile);
+    }
+
+    /** The WARN of skipped hints repeats after a minute, the WARN for a DSE 6 node not acknowledging after ten. */
+    @Test
+    public void skippedAndUnacknowledgedHintsWarningsKeepTheirIntervals() throws Throwable
+    {
+        createFixtureSchema(DseVersion.DSE_6_8_65);
+        writeDseFile(DseVersion.DSE_6_8_65);
+        MessagingService.instance().versions.set(peer, MessagingService.VERSION_3014);
+        DatabaseDescriptor.getRawConfig().hints_request_timeout = new DurationSpec.LongMillisecondsBound("200ms");
+        HintsStore store = startService();
+        MockMessagingService.when(verb(HINT_REQ)).dontReply();
+        AtomicLong now = new AtomicLong(nanoTime() + TimeUnit.HOURS.toNanos(1));
+        NoSpamLogger.unsafeSetClock(now::get);
+        try
+        {
+            HintsService.instance.dispatcherExecutor().dispatch(store).get(60, TimeUnit.SECONDS);
+            now.addAndGet(TimeUnit.MINUTES.toNanos(2));
+            HintsService.instance.dispatcherExecutor().dispatch(store).get(60, TimeUnit.SECONDS);
+        }
+        finally
+        {
+            NoSpamLogger.unsafeSetClock(Clock.Global::nanoTime);
+        }
+
+        assertThat(warnings()).filteredOn(w -> w.startsWith("Skipped ")).hasSize(2);
+        assertThat(warnings()).filteredOn(w -> w.startsWith("Hints not acknowledged by DSE 6 node " + peer + ": "))
+                              .hasSize(1);
     }
 
     /** A hint naming a column unknown here is skipped and counted; the other hints are delivered. */

@@ -104,12 +104,9 @@ final class HintsDispatcher implements AutoCloseable
     {
         HintDiagnostics.dispatcherClosed(this);
         if (dse6UnknownTables + dse6UnknownColumns > 0)
-            NoSpamLogger.log(logger, NoSpamLogger.Level.WARN, "dse6-skipped-hints-" + reader.descriptor().fileName(),
-                             1, TimeUnit.MINUTES,
-                             "Skipped {} hints of unknown tables and {} of unknown columns in DSE 6 hints file {}; " +
-                             "last: {}",
-                             dse6UnknownTables, dse6UnknownColumns, reader.descriptor().fileName(),
-                             dse6LastUnknownColumn);
+            warnEvery(1, "dse6-skipped-hints-" + reader.descriptor().fileName(),
+                      "Skipped {} hints of unknown tables and {} of unknown columns in DSE 6 hints file {}; last: {}",
+                      dse6UnknownTables, dse6UnknownColumns, reader.descriptor().fileName(), dse6LastUnknownColumn);
         reader.close();
     }
 
@@ -186,10 +183,18 @@ final class HintsDispatcher implements AutoCloseable
     /** DSE 6 does not acknowledge a hint it drops: such a hint holds back the file until it expires. */
     private void warnUnacknowledgedByDse6(long unacknowledged)
     {
-        NoSpamLogger.log(logger, NoSpamLogger.Level.WARN, "dse6-unacknowledged-hints-" + address, 10, TimeUnit.MINUTES,
-                         "Hints not acknowledged by DSE 6 node {}: {} in file {}; " +
-                         "see RUNBOOK-REFERENCE.md \"Hints to DSE nodes\"",
-                         address, unacknowledged, reader.descriptor().fileName());
+        warnEvery(10, "dse6-unacknowledged-hints-" + address,
+                  "Hints not acknowledged by DSE 6 node {}: {} in file {}; " +
+                  "see RUNBOOK-REFERENCE.md \"Hints to DSE nodes\"",
+                  address, unacknowledged, reader.descriptor().fileName());
+    }
+
+    /** NoSpamLogger keeps the interval of its first call per logger: each statement here is given its own. */
+    private static void warnEvery(long minutes, String key, String message, Object... arguments)
+    {
+        NoSpamLogger.getLogger(logger, minutes, TimeUnit.MINUTES)
+                    .getStatement(key, message, TimeUnit.MINUTES.toNanos(minutes))
+                    .warn(arguments);
     }
 
     private void updateMetrics(long success, long failures, long timeouts)
