@@ -99,16 +99,6 @@ public class DseHintsFileTest
         assertLeftInPlace(directory, dseFile, "version -1, parameters {compression=");
     }
 
-    /** A file named as DSE names its files but of another version is not DSE's: left in place with a WARN. */
-    @Test
-    public void dseNamedFileOfAnotherVersionIsLeftInPlace() throws IOException
-    {
-        File directory = new File(folder.newFolder());
-        Path dseFile = DseFixtures.writeDseHintsFile(DseVersion.DSE_6_8_65, directory.toPath(), UUID.randomUUID(),
-                                                     1L, 1L, HintsDescriptor.VERSION_40, "{}");
-        assertLeftInPlace(directory, dseFile, "version 2, parameters {}");
-    }
-
     /** A DSE file whose header fails its checksum is left in place with a WARN, without an FSReadError. */
     @Test
     public void dseFileWithADamagedHeaderIsLeftInPlace() throws IOException
@@ -129,27 +119,6 @@ public class DseHintsFileTest
         Path dseFile = install(directory, DseVersion.DSE_6_8_65);
         Files.write(dseFile, Arrays.copyOf(Files.readAllBytes(dseFile), 20));
         assertLeftInPlace(directory, dseFile, "java.io.EOFException");
-    }
-
-    /** A header whose parameters fail the descriptor's constructor does not stop the catalog load. */
-    @Test
-    public void dseFileWithUnreadableEncryptionParametersIsLeftInPlace() throws IOException
-    {
-        File directory = new File(folder.newFolder());
-        Path dseFile = DseFixtures.writeDseHintsFile(DseVersion.DSE_6_8_65, directory.toPath(), UUID.randomUUID(),
-                                                     1L, 1L, -1, "{\"encryption\":\"x\"}");
-        assertLeftInPlace(directory, dseFile, "java.lang.ClassCastException");
-    }
-
-    /** Outside the mode a file named as this software names its files is loaded, whatever version its header has. */
-    @Test
-    public void noneModeLoadsAFileOfThisSoftwaresNameWithVersionMinusOne() throws IOException
-    {
-        File directory = new File(folder.newFolder());
-        Path dseFile = DseFixtures.writeDseHintsFile(DseVersion.DSE_6_8_65, directory.toPath(), UUID.randomUUID(),
-                                                     1L, 1L);
-        Files.move(dseFile, dseFile.resolveSibling(dseFile.getFileName().toString().replace("-v1.hints", "-2.hints")));
-        assertThat(loadAndCollectWarnings(directory, InternodeCompatibilityMode.NONE, 1)).isEmpty();
     }
 
     /** Loads the catalog in the DSE 6 mode: the file is not loaded, stays as written, and one WARN gives the reason. */

@@ -413,12 +413,6 @@ final class HintsDescriptor
             handleDescriptorIOE(e, path);
             return Optional.empty();
         }
-        catch (RuntimeException e)
-        {
-            if (isDse6FileName(path))
-                return skipDse6File(path, String.valueOf(e));
-            throw e;
-        }
     }
 
     /** Only DSE 6 files named {@code -v1}, of version -1 and neither compressed nor encrypted, are dispatched. */

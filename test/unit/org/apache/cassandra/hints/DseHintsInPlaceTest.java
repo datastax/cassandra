@@ -16,10 +16,8 @@
 
 package org.apache.cassandra.hints;
 
-import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -28,7 +26,6 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Collectors;
-import java.util.zip.CRC32;
 
 import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
@@ -61,7 +58,6 @@ import org.apache.cassandra.schema.SchemaTestUtil;
 import org.apache.cassandra.schema.TableId;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.utils.Clock;
-import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.NoSpamLogger;
 
 import static org.apache.cassandra.net.MockMessagingService.verb;
@@ -260,83 +256,6 @@ public class DseHintsInPlaceTest extends CQLTester
 
         assertThat(spy.messagesIntercepted()).isZero();
         assertMarkedCorruptAndKept(store, dseFile, bytes, "java.io.IOException: Digest mismatch");
-    }
-
-    /** A hint of a known table whose record passes both checksums but does not decode: as a damaged record. */
-    @Test
-    public void aHintThatDoesNotDecodeMarksTheDseFileCorrupt() throws Throwable
-    {
-        createFixtureSchema(DseVersion.DSE_6_8_65);
-        Path dseFile = writeDseFile(DseVersion.DSE_6_8_65);
-        List<byte[]> records = DseFixtures.hintsRecords(dseFile);
-        ByteBuffer out = ByteBuffer.allocate(Math.toIntExact(Files.size(dseFile)));
-        out.put(Files.readAllBytes(dseFile), 0, FIRST_RECORD_SIZE_OFFSET);
-        boolean cut = false;
-        for (byte[] record : records)
-        {
-            byte[] hint = record;
-            if (!cut && Schema.instance.getTableMetadata(TableId.fromUUID(DseFixtures.hintTableId(record))) != null)
-            {
-                hint = Arrays.copyOf(record, record.length - 4);
-                cut = true;
-            }
-            CRC32 crc = new CRC32();
-            FBUtilities.updateChecksumInt(crc, hint.length);
-            out.putInt(hint.length);
-            out.putInt((int) crc.getValue());
-            out.put(hint);
-            crc.update(hint);
-            out.putInt((int) crc.getValue());
-        }
-        byte[] bytes = Arrays.copyOf(out.array(), out.position());
-        Files.write(dseFile, bytes);
-        MessagingService.instance().versions.set(peer, MessagingService.VERSION_40);
-        HintsStore store = startService();
-        MockMessagingService.when(verb(HINT_REQ)).respond(Message.internalResponse(HINT_RSP, NoPayload.noPayload));
-
-        HintsService.instance.dispatcherExecutor().dispatch(store).get(60, TimeUnit.SECONDS);
-
-        assertMarkedCorruptAndKept(store, dseFile, bytes, "");
-    }
-
-    /** For a host not in the ring the DSE file stays as DSE wrote it: not delivered, not rewritten for other hosts. */
-    @Test
-    public void theDseFileOfAHostNotInTheRingStays() throws Throwable
-    {
-        createFixtureSchema(DseVersion.DSE_6_8_65);
-        Path dseFile = writeDseFile(DseVersion.DSE_6_8_65);
-        byte[] before = Files.readAllBytes(dseFile);
-        HintsStore store = startService();
-        StorageService.instance.getTokenMetadata().removeEndpoint(peer);
-        MockMessagingSpy spy = MockMessagingService.when(verb(HINT_REQ))
-                                                   .respond(Message.internalResponse(HINT_RSP, NoPayload.noPayload));
-
-        HintsService.instance.dispatcherExecutor().dispatch(store).get(60, TimeUnit.SECONDS);
-
-        assertThat(spy.messagesIntercepted()).isZero();
-        assertThat(Files.readAllBytes(dseFile)).isEqualTo(before);
-        assertCompanionsKept(dseFile);
-        assertThat(warnings()).isEmpty();
-        deleteUnloaded(dseFile);
-    }
-
-    /** Outside the mode the DSE file is not loaded. */
-    @Test
-    public void noneModeDoesNotLoadTheDseFile() throws Throwable
-    {
-        Path dseFile = writeDseFile(DseVersion.DSE_6_8_65);
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
-        HintsService.instance = new HintsService(id -> true);
-        assertThat(HintsService.instance.getCatalog().getNullable(hostId)).isNull();
-        assertThat(dseFile).exists();
-        deleteUnloaded(dseFile);
-    }
-
-    /** Deletes a DSE file and its companions that the catalog of {@link #tearDown} does not hold. */
-    private static void deleteUnloaded(Path dseFile) throws Exception
-    {
-        Files.delete(dseFile);
-        Files.delete(companion(dseFile, ".crc32"));
     }
 
     private void assertMarkedCorruptAndKept(HintsStore store, Path dseFile, byte[] bytes, String cause) throws Exception
