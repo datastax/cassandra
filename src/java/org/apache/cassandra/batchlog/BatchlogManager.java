@@ -24,6 +24,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -41,6 +42,7 @@ import org.apache.cassandra.concurrent.ScheduledExecutorPlus;
 import org.apache.cassandra.transport.Dispatcher;
 import org.apache.cassandra.utils.TimeUUID;
 import org.apache.cassandra.utils.concurrent.Future;
+import org.apache.cassandra.utils.concurrent.ImmediateFuture;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -113,6 +115,11 @@ public class BatchlogManager implements BatchlogManagerMBean
     // on restart, in which case the batch (whose row sits behind lastReplayedUuid, itself reset by
     // the restart) is replayed from scratch, which the at-least-once contract already tolerates.
     private final Map<TimeUUID, Set<UUID>> batchesAwaitingInterceptor = new HashMap<>();
+
+    // Batches stored at a messaging version this node does not decode, kept in the batchlog and not replayed. A replay
+    // requested by an operator or by a decommission fails while any remains, as a node that leaves the ring would take
+    // them with it. Only accessed by the replay thread.
+    private final Set<TimeUUID> keptBatches = new LinkedHashSet<>();
 
     // Single-thread executor service for scheduling and serializing log replay.
     private final ScheduledExecutorPlus batchlogTasks;
@@ -237,7 +244,27 @@ public class BatchlogManager implements BatchlogManagerMBean
     public Future<?> startBatchlogReplay()
     {
         // If a replay is already in progress this request will be executed after it completes.
-        return batchlogTasks.submit(this::replayFailedBatches);
+        return batchlogTasks.submit(() -> {
+            replayFailedBatches();
+            return keptBatchesFailure();
+        }).flatMap(failure -> failure == null ? ImmediateFuture.success(null) : ImmediateFuture.failure(failure));
+    }
+
+    /**
+     * The failure of a replay requested by an operator or by a decommission while batches are kept, or null. The kept
+     * batches whose rows are gone (deleted by an operator) are forgotten first.
+     */
+    private IllegalStateException keptBatchesFailure()
+    {
+        String query = String.format("SELECT id FROM %s.%s WHERE id = ?", SchemaConstants.SYSTEM_KEYSPACE_NAME, SystemKeyspace.BATCHES);
+        keptBatches.removeIf(id -> executeInternal(query, id).isEmpty());
+        if (keptBatches.isEmpty())
+            return null;
+        return new IllegalStateException(String.format("%d batches of system.batches stored at a messaging version this node does not decode " +
+                                                       "are kept in the batchlog: %s. " +
+                                                       "For each, save it (SELECT mutations, version FROM system.batches WHERE id = <id>) " +
+                                                       "and delete it on this node (DELETE FROM system.batches WHERE id = <id>), then retry",
+                                                       keptBatches.size(), keptBatches));
     }
 
     void performInitialReplay() throws InterruptedException, ExecutionException
@@ -265,9 +292,9 @@ public class BatchlogManager implements BatchlogManagerMBean
         int pageSize = calculatePageSize(store);
         // The only live content where token(id) <= token(lastReplayedUuid) are batches retained because
         // their interceptor callback failed, and those are retried through point reads, not through this
-        // scan; every other processed batch is deleted, but the tombstoned content may still be present
-        // in the tables. To avoid walking over it we specify token(id) > token(lastReplayedUuid) as part
-        // of the query.
+        // scan, and the kept batches; every other processed batch is deleted, but the tombstoned content may
+        // still be present in the tables. To avoid walking over it we specify token(id) > token(lastReplayedUuid)
+        // as part of the query.
         String query = String.format("SELECT id, mutations, version FROM %s.%s WHERE token(id) > token(?) AND token(id) <= token(?)",
                                      SchemaConstants.SYSTEM_KEYSPACE_NAME,
                                      SystemKeyspace.BATCHES);
@@ -365,6 +392,7 @@ public class BatchlogManager implements BatchlogManagerMBean
                     // keep the row: it may be the only complete copy of mutations that reached some replicas only
                     logger.error("Batch {} (messaging version {}) cannot be decoded; it is kept in system.batches " +
                                  "and not replayed", id, version, e);
+                    keptBatches.add(id);
                     continue;
                 }
                 if (batch.replay(rateLimiter) > 0)

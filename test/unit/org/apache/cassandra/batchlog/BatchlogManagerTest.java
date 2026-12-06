@@ -592,12 +592,24 @@ public class BatchlogManagerTest
             }
         }
 
-        BatchlogManager.instance.startBatchlogReplay().get();
+        // the forced replay replays the others, then fails while the batch is kept
+        try
+        {
+            BatchlogManager.instance.startBatchlogReplay().get();
+            fail("Expected the replay to fail");
+        }
+        catch (ExecutionException e)
+        {
+            assertTrue(e.getCause().getMessage(), e.getCause().getMessage().contains(undecodable.toString()));
+        }
 
         assertEquals(1, BatchlogManager.instance.countAllBatches() - initialAllBatches);
         assertFalse(executeInternal("SELECT id FROM system.batches WHERE id = ?", undecodable).isEmpty());
         String count = String.format("SELECT count(*) FROM \"%s\".\"%s\"", KEYSPACE1, CF_STANDARD4);
         assertEquals(9, executeInternal(count).one().getLong("count"));
+
+        executeInternal("DELETE FROM system.batches WHERE id = ?", undecodable);
+        BatchlogManager.instance.startBatchlogReplay().get();
     }
 
     @Test
