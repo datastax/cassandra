@@ -59,7 +59,6 @@ import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.utils.FBUtilities;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_ALLOW_DDL;
-import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS;
 import static org.apache.cassandra.distributed.api.Feature.GOSSIP;
 import static org.apache.cassandra.distributed.api.Feature.NETWORK;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -297,8 +296,10 @@ public class Dse51ModeSmokeTest extends TestBaseImpl
 
     /**
      * With a replica down, the writes at ONE are stored in hints files of version 1, named and started as DSE 5.1
-     * reads them, and delivered once the replica is back. After the switch of both nodes to
-     * {@code storage_compatibility_mode: HCD_1}, the file of version 1 left is delivered too.
+     * reads them, and delivered once the replica is back. A hints file of version 1 the node wrote in the mode, kept by
+     * the paused dispatch while the replica switches to {@code UPGRADING}, is delivered once the node has switched too,
+     * as {@link Dse51ModeToUpgradingTest} switches nodes (each stopped, its files of the upgrade deleted, started in
+     * UPGRADING).
      */
     @Test
     public void theHintsOfTheModeAreOfVersion1AndDeliveredInTheModeAndAfterTheFlagDrop() throws Throwable
@@ -323,20 +324,24 @@ public class Dse51ModeSmokeTest extends TestBaseImpl
             replica.startup();
             awaitHintsDelivered(coordinator, replica, ROWS);
 
-            // the flag drop, with a file of version 1 the coordinator closed when it stopped
+            // the switch to UPGRADING, the replica first, with a file of version 1 left on the coordinator: written in
+            // the mode, closed when the coordinator stops
             replica.shutdown().get();
             ClusterUtils.awaitRingStatus(coordinator, replica, "Down");
             writeAtOne(cluster, ROWS);
-            coordinator.shutdown().get();
-            assertHintsFilesOfVersion1(hints, replicaHostId);
-            for (IInvokableInstance instance : List.of(coordinator, replica))
+            coordinator.runOnInstance(() -> HintsService.instance.pauseDispatch());
+            replica.startup();
+            ClusterUtils.awaitRingStatus(coordinator, replica, "Up");
+            for (IInvokableInstance instance : List.of(replica, coordinator))
             {
-                instance.config().set("storage_compatibility_mode", "HCD_1");
-                try (WithProperties ignore = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS,
-                                                                      true))
-                {
-                    instance.startup();
-                }
+                List<String> files = instance.callOnInstance(Dse51ModeToUpgradingTest.UPGRADE_FILES);
+                instance.shutdown().get();
+                if (instance == coordinator)
+                    assertHintsFilesOfVersion1(hints, replicaHostId);
+                for (String file : files)
+                    Files.deleteIfExists(Path.of(file));
+                instance.config().set("storage_compatibility_mode", "UPGRADING");
+                instance.startup();
                 assertThat(instance.callOnInstance(DseCompat::isDse51)).isFalse();
             }
             awaitHintsDelivered(coordinator, replica, 2 * ROWS);
