@@ -57,14 +57,15 @@ import org.apache.cassandra.io.util.FileUtils;
 import org.apache.cassandra.io.util.PathUtils;
 import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.schema.SchemaConstants;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 /**
- * The startup checks of the upgrade from DSE 6, in the order the daemon runs them:
+ * The startup checks of the upgrade from DSE, in the order the daemon runs them:
  * <ol>
- *     <li>before the commit log starts ({@link #beforeCommitLogStart}): outside the DSE 6 compatibility mode, refuse
- *     the start while DSE 6 peers may remain ({@link #checkDsePeersWithoutFlag});</li>
- *     <li>in the default list of {@link StartupChecks}, before the sstables are checked: in the mode, refuse files
- *     DSE 6 could not read after a rollback and write the upgrade marker ({@link #checkDse6Artefacts}).</li>
+ *     <li>before the commit log starts ({@link #beforeCommitLogStart}): outside the DSE modes, refuse the start while
+ *     DSE peers may remain ({@link #checkDsePeersWithoutFlag});</li>
+ *     <li>in the default list of {@link StartupChecks}, before the sstables are checked: in a DSE mode, refuse files
+ *     the node wrote without it and write the upgrade marker ({@link #checkDseArtefacts}).</li>
  * </ol>
  */
 public final class DseStartupChecks
@@ -74,35 +75,38 @@ public final class DseStartupChecks
     /** The newest big-format sstable version DSE 6 reads. */
     private static final String DSE_6_MAX_BIG_VERSION = "me";
 
+    /** The newest big sstable version written in {@code DSE_5_1}: {@code oa} by tools, {@code nb} by the node. */
+    private static final String DSE_5_1_MAX_BIG_VERSION = "oa";
+
     private DseStartupChecks()
     {
     }
 
     /**
      * Runs {@link #checkDsePeersWithoutFlag} before {@code CommitLog.start}: segments written by a refused start would
-     * in turn refuse the start in the DSE 6 mode and could not be replayed by DSE after a rollback.
+     * in turn refuse the start in a DSE mode and could not be replayed by DSE after a rollback.
      */
     public static void beforeCommitLogStart(StartupChecksOptions options) throws StartupException
     {
         checkDsePeersWithoutFlag.execute(options);
     }
 
-    /** Outside the DSE 6 mode, refuses to start while the upgrade marker exists or cannot be checked. */
+    /** Outside the DSE modes, refuses to start while the upgrade marker exists or cannot be checked. */
     public static final StartupCheck checkDsePeersWithoutFlag = new StartupCheck()
     {
         @Override
         public void execute(StartupChecksOptions options) throws StartupException
         {
-            if (DseCompat.enabled() || !DseUpgradeMarker.exists())
+            if (DatabaseDescriptor.getStorageCompatibilityMode().isDse() || !DseUpgradeMarker.exists())
                 return;
             String ignoreKey = CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS.getKey();
             if (CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS.getBoolean())
             {
-                logger.warn("Ignoring the DSE 6 upgrade marker {} ({}=true): DSE 6 peers, if any, are unreachable",
+                logger.warn("Ignoring the DSE upgrade marker {} ({}=true): DSE peers, if any, are unreachable",
                             DseUpgradeMarker.path(), ignoreKey);
                 return;
             }
-            String message = String.format("storage_compatibility_mode is %s but the DSE 6 upgrade marker %s exists " +
+            String message = String.format("storage_compatibility_mode is %s but the DSE upgrade marker %s exists " +
                                            "or cannot be checked: check or delete it once every node runs this " +
                                            "software, or set -D%s=true",
                                            DatabaseDescriptor.getStorageCompatibilityMode(), DseUpgradeMarker.path(),
@@ -136,21 +140,19 @@ public final class DseStartupChecks
         }
     };
 
-    /**
-     * In the DSE 6 mode, refuses files DSE 6 could not read after a rollback, then writes the upgrade marker.
-     * Not configurable on purpose: the rollback guarantee must not be switched off from the yaml mid-upgrade.
-     */
-    public static final StartupCheck checkDse6Artefacts = new StartupCheck()
+    /** In a DSE mode, refuses files the node wrote without it, then writes the upgrade marker; not configurable. */
+    public static final StartupCheck checkDseArtefacts = new StartupCheck()
     {
         @Override
         public void execute(StartupChecksOptions options) throws StartupException
         {
-            if (!DseCompat.enabled())
+            StorageCompatibilityMode mode = DatabaseDescriptor.getStorageCompatibilityMode();
+            if (!mode.isDse())
                 return;
 
             List<String> unreadableByDse = new ArrayList<>();
             walkSSTableFiles(file -> {
-                if (isSSTableUnreadableByDse6(file.name()))
+                if (isSSTableRefused(file.name(), mode))
                     unreadableByDse.add(file.toString());
             });
 
@@ -163,16 +165,16 @@ public final class DseStartupChecks
                                                   commitLogDirectory);
                 for (File segment : segments)
                 {
-                    if (isCommitLogSegmentWrittenWithoutDse6Mode(segment.name()))
+                    if (isCommitLogSegmentRefused(segment.name(), mode))
                         unreadableByDse.add(segment.toString());
                 }
             }
 
             if (!unreadableByDse.isEmpty())
                 throw new StartupException(StartupException.ERR_WRONG_DISK_STATE,
-                                           "cannot enter storage_compatibility_mode " +
-                                           DatabaseDescriptor.getStorageCompatibilityMode() + ": the node already " +
-                                           "ran without it; DSE 6 could not read these files after a rollback: " +
+                                           "cannot enter storage_compatibility_mode " + mode + ": the node " +
+                                           "already ran without it; " + DseCompatibilityConfig.dseRelease(mode) +
+                                           " could not read these files after a rollback: " +
                                            Joiner.on(", ").join(unreadableByDse) +
                                            ". Restore the node from its pre-upgrade snapshot");
         }
@@ -180,39 +182,39 @@ public final class DseStartupChecks
         @Override
         public void postAction(StartupChecksOptions options)
         {
-            if (DseCompat.enabled())
-                writeUpgradeMarker();
+            StorageCompatibilityMode mode = DatabaseDescriptor.getStorageCompatibilityMode();
+            if (mode.isDse())
+                writeUpgradeMarker(DseCompatibilityConfig.dseRelease(mode));
         }
     };
 
     /** Writes the upgrade marker if it is absent and logs the outcome; a failure is logged, not thrown. */
-    private static void writeUpgradeMarker()
+    private static void writeUpgradeMarker(String release)
     {
         try
         {
-            if (DseUpgradeMarker.writeIfAbsent())
-                logger.info("Wrote the DSE 6 upgrade marker {}", DseUpgradeMarker.path());
+            if (DseUpgradeMarker.writeIfAbsent(release))
+                logger.info("Wrote the {} upgrade marker {}", release, DseUpgradeMarker.path());
         }
         catch (IOException | RuntimeException | FSError e)
         {
             if (Files.exists(DseUpgradeMarker.path()))
-                logger.warn("Unable to write the content of the DSE 6 upgrade marker {}; the file exists, which " +
-                            "is all that matters", DseUpgradeMarker.path(), e);
+                logger.warn("Unable to write the content of the {} upgrade marker {}; the file exists, which " +
+                            "is all that matters", release, DseUpgradeMarker.path(), e);
             else
-                logger.error("Unable to write the DSE 6 upgrade marker {}: create it by hand, or a later start " +
-                             "without the DSE 6 mode is not refused", DseUpgradeMarker.path(), e);
+                logger.error("Unable to write the {} upgrade marker {}: create it by hand, or a later start " +
+                             "without the {} mode is not refused", release, DseUpgradeMarker.path(), release, e);
         }
     }
 
     /**
-     * Whether {@code fileName}, an sstable component name {@code <version>-<id>-<format>-<component>}, is one DSE 6
-     * could not read: one without a numeric generation, or of a format and version DSE 6 does not read
-     * ({@link #isSSTableVersionUnreadableByDse6}).
-     * A name that does not have the four parts, or whose version or identifier does not parse, is not classified
-     * here; {@link StartupChecks#checkSSTablesFormat} reports it.
+     * Whether {@code fileName}, an sstable component name {@code <version>-<id>-<format>-<component>}, is one the DSE
+     * {@code mode} never writes: one without a numeric generation, or of a format and version the mode does not write
+     * ({@link #isSSTableVersionRefused}). A name that does not parse is left to
+     * {@link StartupChecks#checkSSTablesFormat}.
      */
     @VisibleForTesting
-    static boolean isSSTableUnreadableByDse6(String fileName)
+    static boolean isSSTableRefused(String fileName, StorageCompatibilityMode mode)
     {
         List<String> tokens = Splitter.on(Descriptor.FILENAME_SEPARATOR).splitToList(fileName);
         if (tokens.size() != 4)
@@ -234,30 +236,29 @@ public final class DseStartupChecks
         if (!(id instanceof SequenceBasedSSTableId))
             return true;
 
-        return isSSTableVersionUnreadableByDse6(tokens.get(2), version);
+        return isSSTableVersionRefused(tokens.get(2), version, mode);
     }
 
     /**
-     * Whether DSE 6 could not read sstables of {@code format} at {@code version}: it reads trie up to {@code bb}, big
-     * up to {@code me}.
+     * Whether the DSE {@code mode} never writes sstables of {@code format} at {@code version}: in DSE 6 trie up to
+     * {@code bb}, big up to {@code me}; in DSE 5.1 big up to {@code oa}.
      */
-    public static boolean isSSTableVersionUnreadableByDse6(String format, String version)
+    public static boolean isSSTableVersionRefused(String format, String version, StorageCompatibilityMode mode)
     {
-        if (BtiFormat.NAME.equals(format))
-            return version.compareTo(DseCompatibilityConfig.DSE_6_TRIE_INDEX_FORMAT_VERSION) > 0;
         if (BigFormat.NAME.equals(format))
-            return version.compareTo(DSE_6_MAX_BIG_VERSION) > 0;
+            return version.compareTo(mode.isDse6() ? DSE_6_MAX_BIG_VERSION : DSE_5_1_MAX_BIG_VERSION) > 0;
+        if (BtiFormat.NAME.equals(format) && mode.isDse6())
+            return version.compareTo(DseCompatibilityConfig.DSE_6_TRIE_INDEX_FORMAT_VERSION) > 0;
         return true;
     }
 
     /**
-     * Whether {@code fileName} is a commit log segment written by a run without the DSE 6 mode: a version above the
-     * 4.0 line other than DSE's own. It is not a readability rule: DSE 6 cannot replay version 7 either, which is what
-     * this node writes in the mode. A name {@link CommitLogDescriptor} does not parse (a legacy segment without a
-     * version, a number out of range) is not classified here; the commit log replay reports it.
+     * Whether {@code fileName} is a commit log segment written without the DSE {@code mode}: a version above the 4.0
+     * line other than DSE 6's own in DSE 6. Not a readability rule: DSE cannot replay version 7, written in the mode.
+     * A name {@link CommitLogDescriptor} does not parse is left to the commit log replay.
      */
     @VisibleForTesting
-    static boolean isCommitLogSegmentWrittenWithoutDse6Mode(String fileName)
+    static boolean isCommitLogSegmentRefused(String fileName, StorageCompatibilityMode mode)
     {
         if (!CommitLogDescriptor.isValid(fileName))
             return false;
@@ -271,7 +272,8 @@ public final class DseStartupChecks
         {
             return false;
         }
-        return version > CommitLogDescriptor.VERSION_40 && version != CommitLogDescriptor.VERSION_DSE_68;
+        return version > CommitLogDescriptor.VERSION_40
+               && !(mode.isDse6() && version == CommitLogDescriptor.VERSION_DSE_68);
     }
 
     /**

@@ -31,12 +31,12 @@ import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.SyncUtil;
 
 /**
- * The file that says "this node is part of an in-place upgrade from DataStax Enterprise 6 that has not
- * been completed": {@code <metadata_directory>/dse-upgrade-in-progress}.
+ * The file that says "this node is part of an in-place upgrade from DataStax Enterprise that has not
+ * been completed": {@code <metadata_directory>/dse-upgrade-in-progress}; its content names the DSE release.
  * <p>
- * The node writes it on its first start in the DSE 6 compatibility mode. While it exists, a start outside the mode
- * is refused, because DSE peers may still be in the cluster and a node without the mode cannot talk to them. The
- * operator deletes it once every node of the cluster runs this software, before dropping the mode.
+ * The node writes it on its first start in a DSE mode. While it exists, a start outside the DSE modes is refused,
+ * because DSE peers may still be in the cluster and a node without the mode cannot talk to them. The operator deletes
+ * it once every node of the cluster runs this software, before dropping the mode.
  */
 public final class DseUpgradeMarker
 {
@@ -64,9 +64,9 @@ public final class DseUpgradeMarker
     /**
      * Creates the marker if it is absent and syncs it and its directory to disk; returns true if this call created it.
      * Only the existence of the file matters: when its content cannot be written, the file is kept and the failure
-     * is thrown. CREATE_NEW: of two concurrent callers only one creates it.
+     * is thrown. CREATE_NEW: of two concurrent callers only one creates it. Its content names {@code release}.
      */
-    public static boolean writeIfAbsent() throws IOException
+    public static boolean writeIfAbsent(String release) throws IOException
     {
         Path path = path();
         Files.createDirectories(path.getParent());
@@ -82,9 +82,9 @@ public final class DseUpgradeMarker
 
         try (FileChannel created = channel)
         {
-            String content = "DSE 6 in-place upgrade in progress on this node since " + FBUtilities.now() + " (" +
-                             FBUtilities.getBroadcastAddressAndPort() + "). Delete this file only after every node " +
-                             "of the cluster runs this software, before restarting with " +
+            String content = release + " in-place upgrade in progress on this node since " + FBUtilities.now() +
+                             " (" + FBUtilities.getBroadcastAddressAndPort() + "). Delete this file only after " +
+                             "every node of the cluster runs this software, before restarting with " +
                              "storage_compatibility_mode: UPGRADING.\n";
             ByteBuffer bytes = ByteBuffer.wrap(content.getBytes(StandardCharsets.UTF_8));
             while (bytes.hasRemaining())

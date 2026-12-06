@@ -90,7 +90,8 @@ public class Dse6PartialStreamTest extends CQLTester
         assertThat(BtiFormat.getInstance().getLatestVersion()).isEqualTo(bb);
         Version big = BigFormat.getInstance().getLatestVersion();
         // DSE 6 does not read the big version this software writes
-        assertThat(DseStartupChecks.isSSTableVersionUnreadableByDse6(BigFormat.NAME, big.version)).isTrue();
+        assertThat(DseStartupChecks.isSSTableVersionRefused(BigFormat.NAME, big.version,
+                                                             StorageCompatibilityMode.DSE_6_8)).isTrue();
         StorageCompatibilityMode modeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
         boolean streamEntireSSTables = DatabaseDescriptor.streamEntireSSTables();
         DatabaseDescriptor.setStreamEntireSSTables(false);
@@ -127,7 +128,7 @@ public class Dse6PartialStreamTest extends CQLTester
                     assertThat(DseStreamTestUtil.contentOf(received)).as("%s", mode)
                                                                      .isEqualTo(DseStreamTestUtil.contentOf(flushed));
                     if (mode.isDse6())
-                        DseStartupChecks.checkDse6Artefacts.execute(new StartupChecksOptions());
+                        DseStartupChecks.checkDseArtefacts.execute(new StartupChecksOptions());
                 }
                 finally
                 {

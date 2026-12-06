@@ -1,0 +1,275 @@
+/*
+ * Copyright IBM Corp.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.cassandra.service;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
+
+import org.junit.After;
+import org.junit.Before;
+import org.junit.BeforeClass;
+import org.junit.Test;
+import org.slf4j.LoggerFactory;
+
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.config.StartupChecksOptions;
+import org.apache.cassandra.dsecompat.Dse51Fixtures;
+import org.apache.cassandra.dsecompat.DseFixtures;
+import org.apache.cassandra.exceptions.StartupException;
+import org.apache.cassandra.io.sstable.Descriptor;
+import org.apache.cassandra.io.sstable.ULIDBasedSSTableId;
+import org.apache.cassandra.io.util.File;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
+
+import static org.apache.cassandra.service.DseStartupChecks.isCommitLogSegmentRefused;
+import static org.apache.cassandra.service.DseStartupChecks.isSSTableRefused;
+import static org.apache.cassandra.utils.StorageCompatibilityMode.DSE_5_1;
+import static org.apache.cassandra.utils.StorageCompatibilityMode.DSE_6_8;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+/**
+ * The startup checks with {@code storage_compatibility_mode: DSE_5_1}: what a start in the mode refuses to find on
+ * disk, the upgrade marker it writes, and the refusal of a start without a DSE mode while the marker exists. Every test
+ * works in data, commit log and metadata directories of its own.
+ */
+public class Dse51StartupChecksTest
+{
+    private static final StartupChecksOptions OPTIONS = new StartupChecksOptions();
+    private static final String REFUSAL = "cannot enter storage_compatibility_mode DSE_5_1: the node already ran " +
+                                          "without it; DSE 5.1 could not read these files after a rollback: ";
+
+    private File[] dataDirectoriesBefore;
+    private File commitLogBefore;
+    private File metadataBefore;
+    private StorageCompatibilityMode storageModeBefore;
+
+    private Path root;
+    private Path sstableDir;
+    private Path commitLogDir;
+
+    @BeforeClass
+    public static void init()
+    {
+        DatabaseDescriptor.daemonInitialization();
+    }
+
+    @Before
+    public void setUp() throws IOException
+    {
+        storageModeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
+        dataDirectoriesBefore = DatabaseDescriptor.getAllDataFileLocations();
+        commitLogBefore = DatabaseDescriptor.getCommitLogLocation();
+        metadataBefore = DatabaseDescriptor.getMetadataDirectory();
+
+        root = Files.createTempDirectory("dse51checks");
+        Path dataDir = Files.createDirectories(root.resolve("data"));
+        sstableDir = Files.createDirectories(dataDir.resolve("ks").resolve("t-269b3740b8d411f1acb39d12a1a4d70a"));
+        commitLogDir = Files.createDirectories(root.resolve("commitlog"));
+        DatabaseDescriptor.setDataDirectories(new File[]{ new File(dataDir) });
+        DatabaseDescriptor.setCommitLogLocation(new File(commitLogDir));
+        DatabaseDescriptor.setMetadataDirectory(new File(Files.createDirectories(root.resolve("metadata"))));
+        DatabaseDescriptor.setStorageCompatibilityMode(DSE_5_1);
+    }
+
+    @After
+    public void tearDown()
+    {
+        DatabaseDescriptor.setStorageCompatibilityMode(storageModeBefore);
+        DatabaseDescriptor.setDataDirectories(dataDirectoriesBefore);
+        DatabaseDescriptor.setCommitLogLocation(commitLogBefore);
+        DatabaseDescriptor.setMetadataDirectory(metadataBefore);
+        new File(root).deleteRecursive();
+    }
+
+    private static void touch(Path dir, String... names) throws IOException
+    {
+        for (String name : names)
+            Files.write(dir.resolve(name), new byte[0]);
+    }
+
+    /** Runs the artefact check and its post-action as {@link StartupChecks#verify} does; returns its INFO lines. */
+    private static List<String> verifyArtefacts() throws StartupException
+    {
+        Logger logger = (Logger) LoggerFactory.getLogger(DseStartupChecks.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try
+        {
+            new StartupChecks().withTest(DseStartupChecks.checkDseArtefacts).verify(OPTIONS);
+        }
+        finally
+        {
+            logger.detachAppender(appender);
+        }
+        List<String> infos = new ArrayList<>();
+        for (ILoggingEvent event : appender.list)
+        {
+            if (event.getLevel() == Level.INFO)
+                infos.add(event.getFormattedMessage());
+        }
+        return infos;
+    }
+
+    @Test
+    public void dse51AcceptsWhatItWritesAndWritesTheMarker() throws Exception
+    {
+        // big me as DSE 5.1 wrote it, nb as the node writes it, oa as tools write it; segments of DSE 5.1 and the node
+        touch(sstableDir, "me-1-big-Data.db", "me-1-big-TOC.txt", "mc-2-big-Data.db", "nb-4-big-Data.db",
+              "oa-5-big-Data.db");
+        touch(commitLogDir, "CommitLog-6-1.log", "CommitLog-7-2.log");
+
+        assertThat(verifyArtefacts()).containsExactly("Wrote the DSE 5.1 upgrade marker " + DseUpgradeMarker.path());
+        String content = Files.readString(DseUpgradeMarker.path());
+        assertThat(content).startsWith("DSE 5.1 in-place upgrade in progress on this node since ")
+                           .endsWith("). Delete this file only after every node of the cluster runs this software, " +
+                                     "before restarting with storage_compatibility_mode: UPGRADING.\n");
+
+        // idempotent: a second start keeps the marker as it is, and says nothing about it
+        assertThat(verifyArtefacts()).isEmpty();
+        assertThat(Files.readString(DseUpgradeMarker.path())).isEqualTo(content);
+    }
+
+    @Test
+    public void dse51RefusesWhatItDoesNotWrite() throws Exception
+    {
+        String ulid = ULIDBasedSSTableId.Builder.instance.generator(Stream.empty()).get().toString();
+        touch(sstableDir, "me-1-big-Data.db", "nb-2-big-Data.db", "pa-3-big-Data.db", "aa-4-bti-Data.db",
+              "bb-5-bti-Data.db", "me-6-xyz-Data.db", "me-" + ulid + "-big-Data.db");
+        touch(commitLogDir, "CommitLog-6-1.log", "CommitLog-7-2.log", "CommitLog-8-3.log", "CommitLog-680-5.log");
+        assertThatThrownBy(() -> DseStartupChecks.checkDseArtefacts.execute(OPTIONS))
+        .isInstanceOf(StartupException.class)
+        .hasMessageStartingWith(REFUSAL)
+        .hasMessageContaining("pa-3-big-Data.db")
+        .hasMessageContaining("aa-4-bti-Data.db")
+        .hasMessageContaining("bb-5-bti-Data.db")
+        .hasMessageContaining("me-6-xyz-Data.db")
+        .hasMessageContaining("me-" + ulid + "-big-Data.db")
+        .hasMessageContaining("CommitLog-8-3.log")
+        .hasMessageContaining("CommitLog-680-5.log")
+        .hasMessageNotContaining("me-1-big-Data.db")
+        .hasMessageNotContaining("nb-2-big-Data.db")
+        .hasMessageNotContaining("CommitLog-6-1.log")
+        .hasMessageNotContaining("CommitLog-7-2.log")
+        .hasMessageEndingWith(". Restore the node from its pre-upgrade snapshot")
+        .satisfies(e -> assertThat(((StartupException) e).returnCode).isEqualTo(StartupException.ERR_WRONG_DISK_STATE));
+        assertThat(DseUpgradeMarker.exists()).isFalse();
+    }
+
+    @Test
+    public void theRulesOfEachModeDiffer()
+    {
+        assertThat(isSSTableRefused("nb-1-big-Data.db", DSE_5_1)).isFalse();
+        assertThat(isSSTableRefused("nb-1-big-Data.db", DSE_6_8)).isTrue();
+        assertThat(isSSTableRefused("bb-1-bti-Data.db", DSE_5_1)).isTrue();
+        assertThat(isSSTableRefused("bb-1-bti-Data.db", DSE_6_8)).isFalse();
+        assertThat(isSSTableRefused("oa-1-big-Data.db", DSE_5_1)).isFalse();
+        assertThat(isSSTableRefused("pa-1-big-Data.db", DSE_5_1)).isTrue();
+        // names that do not parse are left to the other checks
+        assertThat(isSSTableRefused("ks-t-ka-1-Data.db", DSE_5_1)).isFalse();
+        assertThat(isSSTableRefused("me-not!an!id-big-Data.db", DSE_5_1)).isFalse();
+        // DSE 6's 680 is refused in DSE_5_1 only
+        assertThat(isCommitLogSegmentRefused("CommitLog-680-1.log", DSE_5_1)).isTrue();
+        assertThat(isCommitLogSegmentRefused("CommitLog-680-1.log", DSE_6_8)).isFalse();
+        assertThat(isCommitLogSegmentRefused("CommitLog-6-1.log", DSE_5_1)).isFalse();
+        assertThat(isCommitLogSegmentRefused("CommitLog-1234567890123.log", DSE_5_1)).isFalse();
+    }
+
+    /** No name of a file DSE 5.1.51 wrote is refused; the same names as trie sstables or DSE 6 segments are. */
+    @Test
+    public void theFilesDse51WroteAreNotFlagged() throws IOException
+    {
+        List<String> sstables;
+        List<String> segments;
+        try (Stream<Path> files = Files.walk(DseFixtures.ROOT))
+        {
+            List<String> names = files.filter(Files::isRegularFile)
+                                      .filter(Dse51Fixtures::isDse51Fixture)
+                                      .map(p -> p.getFileName().toString()).collect(Collectors.toList());
+            sstables = names.stream().filter(n -> Descriptor.isValidFile(new File(n))).collect(Collectors.toList());
+            // the fixtures keep the segments compressed
+            segments = names.stream().filter(n -> n.startsWith("CommitLog-")).map(n -> n.replaceFirst("\\.gz$", ""))
+                            .collect(Collectors.toList());
+        }
+        assertThat(sstables).isNotEmpty().allMatch(n -> n.startsWith(Dse51Fixtures.SSTABLE_VERSION + '-'));
+        assertThat(segments).isNotEmpty();
+        assertThat(sstables).noneMatch(n -> isSSTableRefused(n, DSE_5_1));
+        assertThat(segments).noneMatch(n -> isCommitLogSegmentRefused(n, DSE_5_1));
+        assertThat(sstables).allMatch(n -> isSSTableRefused(n.replace("-big-", "-bti-"), DSE_5_1));
+        assertThat(segments).allMatch(n -> isCommitLogSegmentRefused(
+            n.replaceFirst("^CommitLog-" + Dse51Fixtures.COMMIT_LOG_VERSION + '-', "CommitLog-680-"), DSE_5_1));
+    }
+
+    /** The marker of a DSE 6 upgrade does not refuse a start in DSE_5_1, which keeps it as it is. */
+    @Test
+    public void theMarkerOfADse6UpgradeDoesNotRefuseDse51() throws Exception
+    {
+        assertThat(DseUpgradeMarker.writeIfAbsent("DSE 6")).isTrue();
+        String content = Files.readString(DseUpgradeMarker.path());
+        DseStartupChecks.checkDsePeersWithoutFlag.execute(OPTIONS);
+        assertThat(verifyArtefacts()).isEmpty();
+        assertThat(Files.readString(DseUpgradeMarker.path())).isEqualTo(content).startsWith("DSE 6 in-place");
+    }
+
+    /** A marker that cannot be written is logged as an ERROR naming DSE 5.1, and the start goes on. */
+    @Test
+    public void aMarkerThatCannotBeWrittenIsLogged() throws Exception
+    {
+        // the metadata directory is a file: the marker's directory cannot be created
+        Path notADirectory = Files.createFile(root.resolve("not-a-directory"));
+        DatabaseDescriptor.setMetadataDirectory(new File(notADirectory));
+        Logger logger = (Logger) LoggerFactory.getLogger(DseStartupChecks.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try
+        {
+            new StartupChecks().withTest(DseStartupChecks.checkDseArtefacts).verify(OPTIONS);
+        }
+        finally
+        {
+            logger.detachAppender(appender);
+        }
+        assertThat(appender.list).filteredOn(e -> e.getLevel() == Level.ERROR)
+                                 .extracting(ILoggingEvent::getFormattedMessage)
+                                 .containsExactly("Unable to write the DSE 5.1 upgrade marker " +
+                                                  DseUpgradeMarker.path() + ": create it by hand, or a later start " +
+                                                  "without the DSE 5.1 mode is not refused");
+    }
+
+    @Test
+    public void upgradingIsRefusedWhileTheMarkerExists() throws Exception
+    {
+        assertThat(verifyArtefacts()).hasSize(1);
+        DseStartupChecks.checkDsePeersWithoutFlag.execute(OPTIONS);
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.UPGRADING);
+        assertThatThrownBy(() -> DseStartupChecks.checkDsePeersWithoutFlag.execute(OPTIONS))
+        .isInstanceOf(StartupException.class)
+        .hasMessageStartingWith("storage_compatibility_mode is UPGRADING but the DSE upgrade marker " +
+                                DseUpgradeMarker.path() + " exists or cannot be checked");
+    }
+}

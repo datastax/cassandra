@@ -59,12 +59,13 @@ import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_CO
 import static org.apache.cassandra.config.CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION;
 import static org.apache.cassandra.config.DseCompatibilityConfig.DSE_6_TRIE_INDEX_FORMAT_VERSION;
 import static org.apache.cassandra.service.DseStartupChecks.checkDsePeersWithoutFlag;
+import static org.apache.cassandra.utils.StorageCompatibilityMode.DSE_6_8;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * The startup checks of the DSE 6 compatibility mode: what {@code DSE_6} refuses to find on disk, the upgrade marker
- * it writes once every check has passed, the refusal of {@code NONE} (and {@code DSE_5_1}) while the marker exists,
+ * it writes once every check has passed, the refusal of the modes without DSE peers while the marker exists,
  * and the DSE version {@code DSE_6} gossips to DSE nodes (with the state it starts gossiping with).
  * <p>
  * The JVM of this class (unit tests fork per class) initialises the trie format at version {@code bb}, as
@@ -185,14 +186,14 @@ public class Dse6StartupChecksTest
     /** Runs the check and its post-action the way {@link StartupChecks#verify} does. */
     private static void verifyDse6Artefacts() throws StartupException
     {
-        new StartupChecks().withTest(DseStartupChecks.checkDse6Artefacts).verify(OPTIONS);
+        new StartupChecks().withTest(DseStartupChecks.checkDseArtefacts).verify(OPTIONS);
     }
 
     @Test
     public void artefactCheckRunsBeforeTheSSTableFormatCheck()
     {
         List<StartupCheck> checks = new StartupChecks().withDefaultTests().getPreFlightChecks();
-        assertThat(checks.indexOf(DseStartupChecks.checkDse6Artefacts))
+        assertThat(checks.indexOf(DseStartupChecks.checkDseArtefacts))
         .isNotNegative()
         .isLessThan(checks.indexOf(StartupChecks.checkSSTablesFormat));
         // the check of DSE peers without the mode runs before the commit log starts, so it is not among these
@@ -219,7 +220,7 @@ public class Dse6StartupChecksTest
         touch(sstableDir, "bb-1-bti-Data.db", "bb-1-bti-TOC.txt", "aa-2-bti-Data.db", "me-3-big-Data.db");
         touch(commitLogDir, "CommitLog-680-1.log", "CommitLog-7-1.log");
 
-        DseStartupChecks.checkDse6Artefacts.execute(OPTIONS);
+        DseStartupChecks.checkDseArtefacts.execute(OPTIONS);
         assertThat(DseUpgradeMarker.exists()).as("execute() must not write the marker").isFalse();
 
         assertThat(logsOf(Level.INFO, Dse6StartupChecksTest::verifyDse6Artefacts))
@@ -231,7 +232,7 @@ public class Dse6StartupChecksTest
         // idempotent: a second start keeps the marker as it is, and says nothing about it
         assertThat(logsOf(Level.INFO, Dse6StartupChecksTest::verifyDse6Artefacts)).isEmpty();
         assertThat(Files.readString(DseUpgradeMarker.path())).isEqualTo(content);
-        assertThat(DseUpgradeMarker.writeIfAbsent()).isFalse();
+        assertThat(DseUpgradeMarker.writeIfAbsent("DSE 6")).isFalse();
     }
 
     @Test
@@ -239,7 +240,7 @@ public class Dse6StartupChecksTest
     {
         dse6();
         touch(sstableDir, "bb-1-bti-Data.db", "cc-2-bti-Data.db", "cc-2-bti-TOC.txt");
-        assertThatThrownBy(() -> DseStartupChecks.checkDse6Artefacts.execute(OPTIONS))
+        assertThatThrownBy(() -> DseStartupChecks.checkDseArtefacts.execute(OPTIONS))
         .isInstanceOf(StartupException.class)
         .hasMessageContaining(DSE_REFUSAL)
         .hasMessageContaining("cc-2-bti-Data.db")
@@ -262,7 +263,7 @@ public class Dse6StartupChecksTest
         StartupChecks daemonOrder = new StartupChecks();
         for (StartupCheck check : new StartupChecks().withDefaultTests().getPreFlightChecks())
         {
-            if (check == DseStartupChecks.checkDse6Artefacts || check == StartupChecks.checkSSTablesFormat)
+            if (check == DseStartupChecks.checkDseArtefacts || check == StartupChecks.checkSSTablesFormat)
                 daemonOrder.withTest(check);
         }
         assertThatThrownBy(() -> daemonOrder.verify(OPTIONS))
@@ -278,7 +279,7 @@ public class Dse6StartupChecksTest
         dse6();
         touch(sstableDir, "me-1-big-Data.db", "nb-2-big-Data.db", "oa-3-big-Data.db", "bb-4-xyz-Data.db",
               "bb-3h43_18di_43ocw25niiw1m23p1r-bti-Data.db");
-        assertThatThrownBy(() -> DseStartupChecks.checkDse6Artefacts.execute(OPTIONS))
+        assertThatThrownBy(() -> DseStartupChecks.checkDseArtefacts.execute(OPTIONS))
         .isInstanceOf(StartupException.class)
         .hasMessageContaining(DSE_REFUSAL)
         .hasMessageContaining("nb-2-big-Data.db")
@@ -294,7 +295,7 @@ public class Dse6StartupChecksTest
         dse6();
         String ulid = ULIDBasedSSTableId.Builder.instance.generator(Stream.empty()).get().toString();
         touch(sstableDir, "bb-1-bti-Data.db", "bb-" + ulid + "-bti-Data.db");
-        assertThatThrownBy(() -> DseStartupChecks.checkDse6Artefacts.execute(OPTIONS))
+        assertThatThrownBy(() -> DseStartupChecks.checkDseArtefacts.execute(OPTIONS))
         .isInstanceOf(StartupException.class)
         .hasMessageContaining(DSE_REFUSAL)
         .hasMessageContaining("bb-" + ulid + "-bti-Data.db")
@@ -329,13 +330,13 @@ public class Dse6StartupChecksTest
     @Test
     public void namesThatDoNotParseAreLeftToTheSSTableFormatCheck()
     {
-        assertThat(DseStartupChecks.isSSTableUnreadableByDse6("ks-t-ka-1-Data.db")).isFalse();
-        assertThat(DseStartupChecks.isSSTableUnreadableByDse6("KeyCache-g.db")).isFalse();
-        assertThat(DseStartupChecks.isSSTableUnreadableByDse6("B1-1-bti-Data.db")).isFalse();
-        assertThat(DseStartupChecks.isSSTableUnreadableByDse6("bb-not!an!id-bti-Data.db")).isFalse();
-        assertThat(DseStartupChecks.isSSTableUnreadableByDse6("bb-99999999999-bti-Data.db")).isFalse();
-        assertThat(DseStartupChecks.isSSTableUnreadableByDse6("bb-1-bti-Data.db")).isFalse();
-        assertThat(DseStartupChecks.isSSTableUnreadableByDse6("ca-1-bti-Data.db")).isTrue();
+        assertThat(DseStartupChecks.isSSTableRefused("ks-t-ka-1-Data.db", DSE_6_8)).isFalse();
+        assertThat(DseStartupChecks.isSSTableRefused("KeyCache-g.db", DSE_6_8)).isFalse();
+        assertThat(DseStartupChecks.isSSTableRefused("B1-1-bti-Data.db", DSE_6_8)).isFalse();
+        assertThat(DseStartupChecks.isSSTableRefused("bb-not!an!id-bti-Data.db", DSE_6_8)).isFalse();
+        assertThat(DseStartupChecks.isSSTableRefused("bb-99999999999-bti-Data.db", DSE_6_8)).isFalse();
+        assertThat(DseStartupChecks.isSSTableRefused("bb-1-bti-Data.db", DSE_6_8)).isFalse();
+        assertThat(DseStartupChecks.isSSTableRefused("ca-1-bti-Data.db", DSE_6_8)).isTrue();
     }
 
     /**
@@ -359,8 +360,8 @@ public class Dse6StartupChecksTest
         }
         assertThat(sstables).anyMatch(n -> n.startsWith("bb-") && n.contains("-bti-")).anyMatch(n -> n.contains("SAI"));
         assertThat(segments).isNotEmpty().allMatch(n -> n.startsWith("CommitLog-680-"));
-        assertThat(sstables).noneMatch(DseStartupChecks::isSSTableUnreadableByDse6);
-        assertThat(segments).noneMatch(DseStartupChecks::isCommitLogSegmentWrittenWithoutDse6Mode);
+        assertThat(sstables).noneMatch(name -> DseStartupChecks.isSSTableRefused(name, DSE_6_8));
+        assertThat(segments).noneMatch(name -> DseStartupChecks.isCommitLogSegmentRefused(name, DSE_6_8));
     }
 
     /** NONE: the sstable format check walks the data directories as before, with the same log lines and skips. */
@@ -416,7 +417,7 @@ public class Dse6StartupChecksTest
     {
         dse6();
         touch(commitLogDir, "CommitLog-8-1.log", "CommitLog-7-2.log");
-        assertThatThrownBy(() -> DseStartupChecks.checkDse6Artefacts.execute(OPTIONS))
+        assertThatThrownBy(() -> DseStartupChecks.checkDseArtefacts.execute(OPTIONS))
         .isInstanceOf(StartupException.class)
         .hasMessageContaining(DSE_REFUSAL)
         .hasMessageContaining("CommitLog-8-1.log")
@@ -431,8 +432,8 @@ public class Dse6StartupChecksTest
         touch(commitLogDir, "CommitLog-1234567890123.log", "CommitLog-99999999999-1.log", "CommitLog-7-1.log");
         verifyDse6Artefacts();
         assertThat(DseUpgradeMarker.exists()).isTrue();
-        assertThat(DseStartupChecks.isCommitLogSegmentWrittenWithoutDse6Mode("CommitLog-1234567890123.log")).isFalse();
-        assertThat(DseStartupChecks.isCommitLogSegmentWrittenWithoutDse6Mode("CommitLog-99999999999-1.log")).isFalse();
+        assertThat(DseStartupChecks.isCommitLogSegmentRefused("CommitLog-1234567890123.log", DSE_6_8)).isFalse();
+        assertThat(DseStartupChecks.isCommitLogSegmentRefused("CommitLog-99999999999-1.log", DSE_6_8)).isFalse();
     }
 
     @Test
@@ -441,7 +442,7 @@ public class Dse6StartupChecksTest
         dse6();
         Path notADirectory = Files.write(root.resolve("commitlog-file"), new byte[0]);
         DatabaseDescriptor.setCommitLogLocation(new File(notADirectory));
-        assertThatThrownBy(() -> DseStartupChecks.checkDse6Artefacts.execute(OPTIONS))
+        assertThatThrownBy(() -> DseStartupChecks.checkDseArtefacts.execute(OPTIONS))
         .isInstanceOf(StartupException.class)
         .hasMessageContaining("Unable to verify commit log segments on disk: cannot list " + notADirectory);
     }
@@ -465,7 +466,7 @@ public class Dse6StartupChecksTest
         Path otherTable = Files.createDirectories(dataDir2.resolve("ks").resolve("u-369b3740b8d411f1acb39d12a1a4d70a"));
         touch(sstableDir, "bb-1-bti-Data.db");
         touch(otherTable, "cc-5-bti-Data.db");
-        assertThatThrownBy(() -> DseStartupChecks.checkDse6Artefacts.execute(OPTIONS))
+        assertThatThrownBy(() -> DseStartupChecks.checkDseArtefacts.execute(OPTIONS))
         .isInstanceOf(StartupException.class)
         .hasMessageContaining(DSE_REFUSAL)
         .hasMessageContaining(otherTable.resolve("cc-5-bti-Data.db").toString())
@@ -488,24 +489,27 @@ public class Dse6StartupChecksTest
     public void noneIsRefusedWhileTheMarkerExists() throws Exception
     {
         none();
-        assertThat(DseUpgradeMarker.writeIfAbsent()).isTrue();
+        assertThat(DseUpgradeMarker.writeIfAbsent("DSE 6")).isTrue();
         assertThatThrownBy(() -> checkDsePeersWithoutFlag.execute(OPTIONS))
         .isInstanceOf(StartupException.class)
-        .hasMessage("storage_compatibility_mode is UPGRADING but the DSE 6 upgrade marker " + DseUpgradeMarker.path() +
+        .hasMessage("storage_compatibility_mode is UPGRADING but the DSE upgrade marker " + DseUpgradeMarker.path() +
                     " exists or cannot be checked: check or delete it once every node runs this software, or set -D" +
                     STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS.getKey() + "=true")
         .satisfies(e -> assertThat(((StartupException) e).returnCode).isEqualTo(StartupException.ERR_WRONG_CONFIG));
     }
 
-    /** DSE_5_1 does not talk to DSE 6 peers either. */
+    /** The marker refuses the modes without DSE peers only. */
     @Test
-    public void dse51IsRefusedWhileTheMarkerExists() throws Exception
+    public void theDseModesAreNotRefusedByTheMarker() throws Exception
     {
-        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
-        assertThat(DseUpgradeMarker.writeIfAbsent()).isTrue();
-        assertThatThrownBy(() -> checkDsePeersWithoutFlag.execute(OPTIONS))
-        .isInstanceOf(StartupException.class)
-        .hasMessageStartingWith("storage_compatibility_mode is DSE_5_1 but the DSE 6 upgrade marker ");
+        assertThat(DseUpgradeMarker.writeIfAbsent("DSE 6")).isTrue();
+        for (StorageCompatibilityMode mode : StorageCompatibilityMode.values())
+        {
+            if (!mode.isDse())
+                continue;
+            DatabaseDescriptor.setStorageCompatibilityMode(mode);
+            checkDsePeersWithoutFlag.execute(OPTIONS);
+        }
     }
 
     @Test
@@ -523,8 +527,8 @@ public class Dse6StartupChecksTest
         try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS, true))
         {
             assertThat(logsOf(Level.WARN, () -> checkDsePeersWithoutFlag.execute(OPTIONS)))
-            .containsExactly("Ignoring the DSE 6 upgrade marker " + DseUpgradeMarker.path() + " (" +
-                             STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS.getKey() + "=true): DSE 6 peers, if any, are " +
+            .containsExactly("Ignoring the DSE upgrade marker " + DseUpgradeMarker.path() + " (" +
+                             STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS.getKey() + "=true): DSE peers, if any, are " +
                              "unreachable");
         }
     }
@@ -537,7 +541,7 @@ public class Dse6StartupChecksTest
         for (String content : new String[]{ "", "partial" })
         {
             Files.writeString(DseUpgradeMarker.path(), content);
-            assertThat(DseUpgradeMarker.writeIfAbsent()).isFalse();
+            assertThat(DseUpgradeMarker.writeIfAbsent("DSE 6")).isFalse();
             assertThat(Files.readString(DseUpgradeMarker.path())).isEqualTo(content);
             assertThatThrownBy(() -> checkDsePeersWithoutFlag.execute(OPTIONS))
             .isInstanceOf(StartupException.class)
@@ -571,12 +575,12 @@ public class Dse6StartupChecksTest
         none();
         assertThat(logsOf(Level.WARN, () -> checkDsePeersWithoutFlag.execute(OPTIONS))).isEmpty();
 
-        assertThat(DseUpgradeMarker.writeIfAbsent()).isTrue();
+        assertThat(DseUpgradeMarker.writeIfAbsent("DSE 6")).isTrue();
         try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS, true))
         {
             assertThat(logsOf(Level.WARN, () -> checkDsePeersWithoutFlag.execute(OPTIONS)))
-            .containsExactly("Ignoring the DSE 6 upgrade marker " + DseUpgradeMarker.path() + " (" +
-                             STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS.getKey() + "=true): DSE 6 peers, if any, are " +
+            .containsExactly("Ignoring the DSE upgrade marker " + DseUpgradeMarker.path() + " (" +
+                             STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS.getKey() + "=true): DSE peers, if any, are " +
                              "unreachable");
         }
 
@@ -595,7 +599,7 @@ public class Dse6StartupChecksTest
     public void dse6IsNotRefusedByTheMarker() throws Exception
     {
         dse6();
-        assertThat(DseUpgradeMarker.writeIfAbsent()).isTrue();
+        assertThat(DseUpgradeMarker.writeIfAbsent("DSE 6")).isTrue();
         String content = Files.readString(DseUpgradeMarker.path());
         assertThat(logsOf(Level.WARN, () -> checkDsePeersWithoutFlag.execute(OPTIONS))).isEmpty();
         assertThat(Files.readString(DseUpgradeMarker.path())).isEqualTo(content);

@@ -36,6 +36,7 @@ import org.apache.cassandra.exceptions.StartupException;
 import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 
+import static org.apache.cassandra.utils.StorageCompatibilityMode.DSE_6_8;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -118,9 +119,9 @@ public class Dse6StartupRefusalTest
         // refusal, its first segment would have been one of them
         DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.NONE);
         String segmentOfThisMode = new CommitLogDescriptor(1, null, null).fileName();
-        assertThat(DseStartupChecks.isCommitLogSegmentWrittenWithoutDse6Mode(segmentOfThisMode)).isTrue();
+        assertThat(DseStartupChecks.isCommitLogSegmentRefused(segmentOfThisMode, DSE_6_8)).isTrue();
 
-        assertThat(DseUpgradeMarker.writeIfAbsent()).isTrue();
+        assertThat(DseUpgradeMarker.writeIfAbsent("DSE 6")).isTrue();
         Map<String, String> before = content();
 
         // the check itself refuses, so that setup below stops at it rather than going through a whole start
@@ -131,7 +132,7 @@ public class Dse6StartupRefusalTest
         assertThatThrownBy(() -> new CassandraDaemon(true).setup())
         .isExactlyInstanceOf(RuntimeException.class)
         .hasNoCause()
-        .hasMessageStartingWith("storage_compatibility_mode is NONE but the DSE 6 upgrade marker " +
+        .hasMessageStartingWith("storage_compatibility_mode is NONE but the DSE upgrade marker " +
                                 DseUpgradeMarker.path() + " exists");
 
         assertThat(content()).isEqualTo(before);
@@ -139,6 +140,6 @@ public class Dse6StartupRefusalTest
 
         // a start in the DSE 6 mode finds nothing to refuse
         DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
-        DseStartupChecks.checkDse6Artefacts.execute(OPTIONS);
+        DseStartupChecks.checkDseArtefacts.execute(OPTIONS);
     }
 }

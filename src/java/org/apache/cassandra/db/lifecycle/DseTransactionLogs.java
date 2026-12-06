@@ -22,25 +22,29 @@ import org.apache.commons.lang3.StringUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import org.apache.cassandra.io.sstable.Component;
 import org.apache.cassandra.io.sstable.Descriptor;
 import org.apache.cassandra.io.sstable.format.SSTableFormat;
 import org.apache.cassandra.io.sstable.format.Version;
 import org.apache.cassandra.io.util.File;
+import org.apache.cassandra.io.util.PathUtils;
+import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.utils.TimeUUID;
 
 /**
- * DSE 6 compatibility: the names and the remove records of the transaction logs written while the node, or a tool,
- * writes the sstables DSE 6 reads, so that DSE 6, after a rollback, completes a transaction this software left
- * unfinished. DSE 6 reads a log only with the name {@code <version>_txn_<type>_<id>.log} and refuses to start on a type
+ * DSE compatibility: the names and the remove records of the transaction logs written while the node, or a tool,
+ * writes the sstables DSE 6 or DSE 5.1 reads, so that DSE, after a rollback, completes a transaction this software left
+ * unfinished. DSE reads a log only with the name {@code <version>_txn_<type>_<id>.log} and refuses to start on a type
  * it does not know, so the type is always {@code compaction}: the records alone say which files a start deletes. The
- * time of a remove record includes the stats file, as DSE 6 requires. After the mode such a record is accepted only
- * while its time is still the latest of the sstable's files: leave the mode on a drained node.
+ * time of a remove record includes the stats file, as DSE requires. After the mode such a record is accepted only
+ * while its time is still the latest of the sstable's files: leave the mode on a drained node. In {@code DSE_5_1} a
+ * record names the sstable by its absolute path, as DSE 5.1 does ({@link #recordPath}).
  */
 final class DseTransactionLogs
 {
     private static final Logger logger = LoggerFactory.getLogger(DseTransactionLogs.class);
 
-    /** The only type DSE 6 is given in a log name: it accepts it, and the type is only a label. */
+    /** The only type DSE is given in a log name: it accepts it, and the type is only a label. */
     private static final String DSE_TYPE = "compaction";
 
     private DseTransactionLogs()
@@ -61,7 +65,7 @@ final class DseTransactionLogs
      * writes: the latest time of the files with the stats file, or between the other files' latest and the stats
      * file's, the stats file having been rewritten since (CASSANDRA-18119). Other times, as restored files give, fail.
      */
-    static boolean isDse6RemoveRecord(LogRecord record, List<File> existingFiles)
+    static boolean isDseRemoveRecord(LogRecord record, List<File> existingFiles)
     {
         long others = 0;
         long stats = 0;
@@ -77,8 +81,8 @@ final class DseTransactionLogs
         long time = LogFile.truncateMillis(record.updateTime);
         if (time == LogFile.truncateMillis(Math.max(others, stats)))
         {
-            logger.debug("Found a log record {} with updateTime based on the stats file, as DSE 6, and this software in DSE 6 " +
-                         "compatibility mode, write it", record);
+            logger.debug("Found a log record {} with updateTime based on the stats file, as DSE and this software " +
+                         "in a DSE mode write it", record);
             return true;
         }
         if (LogFile.truncateMillis(others) < time && time < LogFile.truncateMillis(stats))
@@ -87,5 +91,23 @@ final class DseTransactionLogs
             return true;
         }
         return false;
+    }
+
+    /**
+     * The name a record gives an sstable of URI {@code uri}: in {@code DSE_5_1} its absolute path without the trailing
+     * separator, as DSE 5.1 writes it; otherwise the URI. The name still prefixes the files of that sstable only.
+     */
+    static String recordPath(String uri)
+    {
+        if (!DseCompat.writesForDse51() || !uri.startsWith("file:"))
+            return uri;
+        String path = PathUtils.getPath(uri).toString();
+        return path.endsWith(String.valueOf(Component.SEPARATOR)) ? path.substring(0, path.length() - 1) : path;
+    }
+
+    /** The URI by which {@link LogRecord#getExistingFiles(java.util.Set)} finds the files of a record path. */
+    static String uriOfRecordPath(String path)
+    {
+        return PathUtils.getPath(path).toUri().toString();
     }
 }

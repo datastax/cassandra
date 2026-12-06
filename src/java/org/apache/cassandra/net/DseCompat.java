@@ -136,6 +136,18 @@ public final class DseCompat
         return DatabaseDescriptor.getConfiguredStorageCompatibilityMode().isDse6();
     }
 
+    /** As {@link #writesForDse6()}, for DSE 6 or DSE 5.1: the files written stay readable by the configured release. */
+    public static boolean writesForDse()
+    {
+        return DatabaseDescriptor.getConfiguredStorageCompatibilityMode().isDse();
+    }
+
+    /** As {@link #writesForDse6()}, for DSE 5.1: {@code storage_compatibility_mode} {@code DSE_5_1}. */
+    public static boolean writesForDse51()
+    {
+        return DatabaseDescriptor.getConfiguredStorageCompatibilityMode().isDse51();
+    }
+
     /** True for the first handshake message DSE sends to a peer whose version it does not know yet. */
     public static boolean isDseFlaggedInitiate(int requestedVersion, int minVersion, int maxVersion)
     {

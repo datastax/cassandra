@@ -213,6 +213,10 @@ final class LogFile implements AutoCloseable
             {
                 String key = record.absolutePath.get();
                 existingFiles = recordFiles.getOrDefault(key, Collections.emptyList());
+                // DSE 5.1 compatibility: a record naming a path finds its files by the URI (DseTransactionLogs)
+                if (existingFiles.isEmpty() && !key.startsWith("file:") && DseCompat.writesForDse51())
+                    existingFiles = recordFiles.getOrDefault(DseTransactionLogs.uriOfRecordPath(key),
+                                                             Collections.emptyList());
             }
             LogFile.verifyRecord(record, existingFiles);
         }
@@ -293,8 +297,8 @@ final class LogFile implements AutoCloseable
         // we can have transaction files with mismatching updateTime resolutions due to switching between jdk8 and jdk11, truncate both to be consistent:
         if (truncateMillis(record.updateTime) != truncateMillis(record.status.onDiskRecord.updateTime) && record.status.onDiskRecord.updateTime > 0)
         {
-            // DSE 6 compatibility: the remove records written in this mode take the stats file's time (DseTransactionLogs)
-            if (DseCompat.writesForDse6() && DseTransactionLogs.isDse6RemoveRecord(record, existingFiles))
+            // DSE compatibility: remove records written in a DSE mode take the stats file's time (DseTransactionLogs)
+            if (DseCompat.writesForDse() && DseTransactionLogs.isDseRemoveRecord(record, existingFiles))
                 return;
 
             // handle the case where we have existing broken transaction file on disk, where the update time is
@@ -530,8 +534,8 @@ final class LogFile implements AutoCloseable
     {
         StringBuilder str = new StringBuilder();
         str.append('[');
-        // DSE 6 compatibility: the name on disk, which differs from getFileName() for a log written in another mode
-        str.append(DseCompat.writesForDse6() ? nameOnDisk() : getFileName());
+        // DSE compatibility: the name on disk, which differs from getFileName() for a log written in another mode
+        str.append(DseCompat.writesForDse() ? nameOnDisk() : getFileName());
         str.append(" in ");
         str.append(replicas.getDirectories());
         str.append(']');
@@ -572,8 +576,8 @@ final class LogFile implements AutoCloseable
     @VisibleForTesting
     static String fileName(Version version, OperationType type, TimeUUID id)
     {
-        // DSE 6 compatibility: while the node, or a tool, writes the sstables DSE 6 reads, the name DSE 6 reads too
-        if (DseCompat.writesForDse6())
+        // DSE compatibility: while the node, or a tool, writes the sstables DSE reads, the name DSE reads too
+        if (DseCompat.writesForDse())
             return DseTransactionLogs.fileName(version, id);
 
         // For pre-5.0 versions, only BigFormat is supported, and the file name includes only the version string.
