@@ -87,6 +87,9 @@ public final class PaxosRollbackReport
     public String generatedAt;
     @JsonProperty("hostname")
     public String hostname;
+    /** {@code DSE 5.1} for a node going back to DSE 5.1; absent for one going back to DSE 6 */
+    @JsonProperty("rollback_to")
+    public String rollbackTo;
     /** {@link #NOTHING_TO_READ}, {@link #READS_LISTED}, {@link #NO_READ_NEEDED} or {@link #NEEDS_ATTENTION} */
     @JsonProperty("result")
     public String result;
@@ -96,7 +99,7 @@ public final class PaxosRollbackReport
     /** where {@link #dataCenter} comes from */
     @JsonProperty("data_center_source")
     public String dataCenterSource;
-    /** whether nodes/local and nodes/peers name a single data center; null when they cannot tell */
+    /** whether the nodes files (DSE 5.1: the snapshot's system.local and peers) name one data center; else null */
     @JsonProperty("single_data_center")
     public Boolean singleDataCenter;
     @JsonProperty("data_directories")

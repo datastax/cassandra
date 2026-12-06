@@ -1,0 +1,719 @@
+/*
+ * Copyright IBM Corp.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.cassandra.tools.dsepreflight;
+
+import java.io.ByteArrayOutputStream;
+import java.io.DataOutputStream;
+import java.io.IOException;
+import java.io.PrintStream;
+import java.net.InetAddress;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.stream.Stream;
+import java.util.zip.CRC32;
+
+import org.junit.Assume;
+import org.junit.BeforeClass;
+import org.junit.Rule;
+import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
+
+import org.apache.cassandra.auth.CassandraAuthorizer;
+import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.config.DseCompatibilityConfig;
+import org.apache.cassandra.cql3.UntypedResultSet;
+import org.apache.cassandra.db.commitlog.CommitLogDescriptor;
+import org.apache.cassandra.distributed.shared.WithProperties;
+import org.apache.cassandra.dsecompat.Dse51Fixtures;
+import org.apache.cassandra.dsecompat.DseFixtures;
+import org.apache.cassandra.io.sstable.UUIDBasedSSTableId;
+import org.apache.cassandra.io.sstable.format.big.BigFormat;
+import org.apache.cassandra.io.util.File;
+import org.apache.cassandra.security.EncryptionContext;
+import org.apache.cassandra.service.DseUpgradeMarker;
+import org.apache.cassandra.utils.FBUtilities;
+import org.apache.cassandra.utils.TimeUUID;
+
+import static org.apache.cassandra.config.CassandraRelevantProperties.CLIENT_STORAGE_COMPATIBILITY_MODE;
+import static org.apache.cassandra.config.CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION;
+import static org.apache.cassandra.tools.dsepreflight.DseNodeFixture.row;
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * The rollback check ({@code --rollback-check}, {@link Dse51RollbackInspection}), through the command line, on node 1
+ * of the DSE 5.1.51 fixtures laid out as HCD 2.0 in {@code DSE_5_1} mode leaves it at its drain: DSE 5.1.51's files,
+ * a {@code pre-hcd-*} snapshot of {@code system} and {@code system_schema}, a big {@code me} sstable written after it,
+ * an empty commit log segment, a saved cache and the upgrade marker. Each refusal is made by one change to that node.
+ */
+public class Dse51RollbackInspectionTest
+{
+    private static final List<String> KEYSPACES_KEY = List.of("keyspace_name");
+    private static final UUID NODE_2 = Dse51Fixtures.HOST_IDS.get(1);
+    private static final UUID NODE_3 = Dse51Fixtures.HOST_IDS.get(2);
+    private static final String SEGMENT = "CommitLog-7-1793990000000.log";
+    private static final String TAG = Dse51PaxosRollbackTest.TAG;
+    /** The address of node 3 in node 1's system.peers. */
+    private static String node3Address;
+
+    @Rule
+    public TemporaryFolder temporaryFolder = new TemporaryFolder();
+
+    @BeforeClass
+    public static void initialise() throws IOException
+    {
+        // the sstables written here are big me, as a client in the DSE 5.1 mode writes them
+        try (WithProperties properties = new WithProperties().clear(TRIE_INDEX_FORMAT_VERSION)
+                                                             .set(CLIENT_STORAGE_COMPATIBILITY_MODE, "DSE_5_1"))
+        {
+            DatabaseDescriptor.clientInitialization();
+        }
+        assertThat(BigFormat.getInstance().getLatestVersion().version)
+        .isEqualTo(DseCompatibilityConfig.DSE_51_BIG_VERSION);
+        Path systemTables = DseFixtures.dse51().systemSSTables(true);
+        DseTableReader.TableRows peers = DseTableReader.readBig(List.of(new File(systemTables.getParent())),
+                                                                systemTables.getFileName().toString(), "peers",
+                                                                List.of("peer"), List.of());
+        for (UntypedResultSet.Row row : peers.rows)
+            if (row.has("host_id") && row.getUUID("host_id").equals(NODE_3))
+                node3Address = row.getInetAddress("peer").getHostAddress();
+        assertThat(node3Address).as("node 3 in node 1's system.peers").isNotNull();
+    }
+
+    // ---- runs ----
+
+    private DsePreflightTest.Run run(Dse51NodeFixture node, String... extra) throws IOException
+    {
+        Path json = temporaryFolder.getRoot().toPath().resolve("rollback-" + UUID.randomUUID() + ".json");
+        List<String> args = new ArrayList<>(List.of(node.rollbackCheckArgs()));
+        args.addAll(List.of(extra));
+        return DsePreflightTest.run(json, args.toArray(new String[0]));
+    }
+
+    /** The list {@code key} of the inputs of the report: {@code kept} or {@code to_remove}. */
+    private static List<String> listed(DsePreflightTest.Run run, String key)
+    {
+        List<String> listed = new ArrayList<>();
+        for (Object item : (List<?>) run.report.inputs.get(key))
+            listed.add(String.valueOf(item));
+        return listed;
+    }
+
+    private DsePreflightTest.Run assertReady(Dse51NodeFixture node, String... extra) throws IOException
+    {
+        DsePreflightTest.Run run = run(node, extra);
+        assertThat(run.exitCode).as("%s%s", run.out, run.err).isEqualTo(DsePreflight.EXIT_READY);
+        assertThat(run.report.result).isEqualTo(NodeReport.READY);
+        return run;
+    }
+
+    /** A run that blocks with {@code code} alone. */
+    private DsePreflightTest.Run assertBlocked(Dse51NodeFixture node, String code, String... extra) throws IOException
+    {
+        DsePreflightTest.Run run = run(node, extra);
+        assertThat(run.exitCode).as("%s%s", run.out, run.err).isEqualTo(DsePreflight.EXIT_BLOCKED);
+        assertThat(run.report.result).isEqualTo(NodeReport.BLOCKED);
+        assertThat(run.codes(Finding.Severity.BLOCKING)).containsExactly(code);
+        return run;
+    }
+
+    // ---- the node ----
+
+    /** Node 1 laid out as HCD 2.0 in DSE_5_1 mode leaves it at its drain, ready for its rollback. */
+    private Dse51NodeFixture node() throws IOException
+    {
+        Dse51NodeFixture node = Dse51NodeFixture.create(temporaryFolder.newFolder().toPath().toRealPath());
+        for (String keyspace : List.of("system", "system_schema"))
+            Dse51PaxosRollbackTest.snapshotKeyspace(node.data.resolve(keyspace), TAG);
+        // an sstable HCD 2.0 wrote in DSE_5_1 mode, after the snapshot
+        node.writeRows("system_schema", "keyspaces", KEYSPACES_KEY, List.of(),
+                       row("hcd_ks").with("durable_writes", true)
+                                    .with("replication", Map.of("class", "org.apache.cassandra.locator.SimpleStrategy",
+                                                                "replication_factor", "3")));
+        // the commit log a drain leaves: an empty segment of HCD 2.0's version
+        deleteTree(node.commitLog);
+        Files.createDirectories(node.commitLog);
+        emptySegment(node.commitLog, CommitLogDescriptor.VERSION_40, 1793990000000L);
+        Files.write(Files.createDirectories(savedCaches(node)).resolve("KeyCache-g.db"), new byte[]{ 1, 2, 3 });
+        Files.write(node.metadata.resolve(DseUpgradeMarker.FILE_NAME), new byte[0]);
+        return node;
+    }
+
+    private static Path savedCaches(Dse51NodeFixture node)
+    {
+        // the saved_caches_directory of the captured cassandra.yaml, under the node's directory
+        return node.root.resolve("var").resolve("saved_caches");
+    }
+
+    private static Path hints(Dse51NodeFixture node) throws IOException
+    {
+        return node.hints.resolve(DseFixtures.dse51().hintsFile().getFileName());
+    }
+
+    /** A commit log segment holding its header only, then zeros: no sync section, no mutation. */
+    /**
+     * DSE 5.1.51's segment holding writes (to {@code system.peers} among others) moved to {@code directory} under the
+     * name of a segment of this software, unpacked through {@code scratch}.
+     */
+    static Path segmentWithMutations(Path directory, Path scratch) throws IOException
+    {
+        Dse51Fixtures fixtures = DseFixtures.dse51();
+        Path dse = fixtures.unpackCommitLogSegments(fixtures.killedCommitLogDirectory(), scratch).get(0);
+        String name = dse.getFileName().toString().replace("CommitLog-6-", "CommitLog-7-");
+        return Files.move(dse, directory.resolve(name));
+    }
+
+    private static void emptySegment(Path directory, int version, long id) throws IOException
+    {
+        CommitLogDescriptor descriptor = new CommitLogDescriptor(version, id, null, new EncryptionContext());
+        ByteBuffer buffer = ByteBuffer.allocate(4096);
+        CommitLogDescriptor.writeHeader(buffer, descriptor);
+        Files.write(directory.resolve(descriptor.fileName()), buffer.array());
+    }
+
+    /** A hints file of the version given, its descriptor only, as {@code HintsDescriptor} lays it out. */
+    private static void hintsFile(Path file, int version, UUID hostId) throws IOException
+    {
+        byte[] json = "{}".getBytes(StandardCharsets.UTF_8);
+        CRC32 crc = new CRC32();
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (DataOutputStream out = new DataOutputStream(bytes))
+        {
+            out.writeInt(version);
+            FBUtilities.updateChecksumInt(crc, version);
+            long[] values = { 1793990000000L, hostId.getMostSignificantBits(), hostId.getLeastSignificantBits() };
+            for (long value : values)
+            {
+                out.writeLong(value);
+                FBUtilities.updateChecksumInt(crc, (int) (value & 0xFFFFFFFFL));
+                FBUtilities.updateChecksumInt(crc, (int) (value >>> 32));
+            }
+            out.writeInt(json.length);
+            FBUtilities.updateChecksumInt(crc, json.length);
+            out.writeInt((int) crc.getValue());
+            out.write(json);
+            crc.update(json, 0, json.length);
+            out.writeInt((int) crc.getValue());
+        }
+        Files.write(file, bytes.toByteArray());
+    }
+
+    private static Path tableDirectory(Dse51NodeFixture node, String keyspace, String table) throws IOException
+    {
+        return DseFixtures.dse51().tableDirectory(node.data.resolve(keyspace), table);
+    }
+
+    static void deleteTree(Path root) throws IOException
+    {
+        try (Stream<Path> paths = Files.walk(root))
+        {
+            for (Path path : (Iterable<Path>) paths.sorted(Comparator.reverseOrder())::iterator)
+                Files.delete(path);
+        }
+    }
+
+    /** Runs {@code check} with {@code directory} at {@code permissions}; skipped where they do not apply. */
+    private static void withPermissions(Path directory, String permissions, IORunnable check) throws IOException
+    {
+        Files.setPosixFilePermissions(directory, PosixFilePermissions.fromString(permissions));
+        try
+        {
+            Assume.assumeFalse("the permissions do not apply to this user", Files.isExecutable(directory));
+            check.run();
+        }
+        finally
+        {
+            Files.setPosixFilePermissions(directory, PosixFilePermissions.fromString("rwx------"));
+        }
+    }
+
+    private interface IORunnable
+    {
+        void run() throws IOException;
+    }
+
+    // ---- the tests ----
+
+    /**
+     * The node as HCD 2.0 in DSE_5_1 mode leaves it at its drain can go back: DSE 5.1.51's hints file is kept, as are
+     * the marker and the snapshot; the commit log and the saved caches are removed; nothing of the node is written.
+     */
+    @Test
+    public void aNodeWrittenByHcdInDse51ModeIsReady() throws IOException
+    {
+        Dse51NodeFixture node = node();
+        Map<String, String> before = node.fingerprint();
+        Set<String> scratchBefore = Dse51PreflightTest.scratchDirectories();
+        DsePreflightTest.Run run = assertReady(node);
+        assertThat(node.fingerprint()).as("the node's files after the run").isEqualTo(before);
+        assertThat(Dse51PreflightTest.scratchDirectories()).isEqualTo(scratchBefore);
+        assertThat(run.report.kind).isEqualTo(NodeReport.ROLLBACK_CHECK);
+        assertThat(run.report.source).isEqualTo(NodeReport.DSE_51);
+        assertThat(run.codes(Finding.Severity.WARNING)).isEmpty();
+
+        String target = NODE_3 + " (" + node3Address + ", release " + Dse51Fixtures.RELEASE_VERSION + ')';
+        assertThat(run.messages("HINTS")).isEqualTo("hints files of version 1, kept: " + target + ": 1 file(s)");
+        Path marker = node.metadata.resolve(DseUpgradeMarker.FILE_NAME);
+        assertThat(run.messages("MIXED_PHASE_MARKER")).isEqualTo("the upgrade marker " + marker +
+                                                                 ", kept by the rollback");
+        assertThat(run.messages("SNAPSHOT")).isEqualTo("the restore of system and system_schema takes the snapshot " +
+                                                       TAG);
+        assertThat(listed(run, "kept"))
+        .containsExactly("the snapshot " + TAG + " of system and system_schema", hints(node).toString(),
+                         marker.toString());
+        assertThat(listed(run, "to_remove"))
+        .containsExactly(node.commitLog.resolve(SEGMENT).toString(),
+                         savedCaches(node).resolve("KeyCache-g.db").toString());
+        assertThat(run.messages("ROLLBACK_REMOVES")).contains(node.commitLog.resolve(SEGMENT).toString());
+        assertThat(run.messages("ROLLBACK_KEEPS")).startsWith("kept by the rollback: the snapshot " + TAG);
+        assertThat(run.out).startsWith("DSE 5.1 rollback check of this node")
+                           .contains("Result: READY (0 blocking, 0 warnings, ");
+    }
+
+    /** An sstable DSE 5.1.51 cannot start on refuses the rollback, by kind. */
+    @Test
+    public void refusesTheSSTablesDse51CannotRead() throws IOException
+    {
+        Dse51NodeFixture node = node();
+        Path table = tableDirectory(node, "system_schema", "keyspaces");
+        Files.write(table.resolve("nb-900100-big-Data.db"), new byte[0]);
+        Files.write(table.resolve("nb-900100-big-TOC.txt"), new byte[0]);
+        assertThat(assertBlocked(node, "SSTABLE_FORMAT").messages("SSTABLE_FORMAT"))
+        .isEqualTo(NodeInspector.NEWER_BIG + ": system_schema.keyspaces: 1 (nb-900100-big-Data.db)");
+        Files.delete(table.resolve("nb-900100-big-Data.db"));
+        Files.delete(table.resolve("nb-900100-big-TOC.txt"));
+
+        String id = new UUIDBasedSSTableId(TimeUUID.Generator.nextTimeUUID()).toString();
+        Files.write(table.resolve("me-" + id + "-big-Data.db"), new byte[0]);
+        Files.write(table.resolve("me-" + id + "-big-TOC.txt"), new byte[0]);
+        assertThat(assertBlocked(node, "SSTABLE_FORMAT").messages("SSTABLE_FORMAT"))
+        .startsWith(NodeInspector.NON_NUMERIC_ID + ": system_schema.keyspaces: 1 (me-" + id);
+        Files.delete(table.resolve("me-" + id + "-big-Data.db"));
+        Files.delete(table.resolve("me-" + id + "-big-TOC.txt"));
+
+        Files.write(table.resolve("bb-900101-bti-Data.db"), new byte[0]);
+        Files.write(table.resolve("bb-900101-bti-TOC.txt"), new byte[0]);
+        assertThat(assertBlocked(node, "SSTABLE_FORMAT").messages("SSTABLE_FORMAT"))
+        .isEqualTo(NodeInspector.TRIE_FORMAT + ": system_schema.keyspaces: 1 (bb-900101-bti-Data.db)");
+        Files.delete(table.resolve("bb-900101-bti-Data.db"));
+        Files.delete(table.resolve("bb-900101-bti-TOC.txt"));
+
+        Files.write(table.resolve("me-900102-big-Data.db"), new byte[0]);
+        DsePreflightTest.Run withoutToc = assertBlocked(node, "SSTABLE_WITHOUT_TOC");
+        assertThat(withoutToc.codes(Finding.Severity.BLOCKING)).containsExactly("SSTABLE_WITHOUT_TOC");
+        assertThat(withoutToc.messages("SSTABLE_WITHOUT_TOC"))
+        .isEqualTo(NodeInspector.WITHOUT_TOC + ": system_schema.keyspaces: 1 (me-900102-big-Data.db)");
+    }
+
+    /** A transaction log left in a table directory, and SAI files, which DSE 5.1.51 ignores. */
+    @Test
+    public void refusesATransactionLogAndWarnsAboutSaiFiles() throws IOException
+    {
+        Dse51NodeFixture node = node();
+        Path tables = tableDirectory(node, "system_schema", "tables");
+        Path sai = tables.resolve("me-1-big-SAI+ca+t_v+TermsData.db");
+        Path saiAa = tables.resolve("me-1-big-SAI_t_v_Meta.db");
+        Files.write(sai, new byte[0]);
+        Files.write(saiAa, new byte[0]);
+        DsePreflightTest.Run withSai = assertReady(node);
+        assertThat(withSai.codes(Finding.Severity.WARNING)).containsExactly("SAI_FILES");
+        assertThat(withSai.messages("SAI_FILES"))
+        .isEqualTo("SAI component files, which DSE 5.1.51 ignores: " + sai + ", " + saiAa);
+
+        Path log = DseFixtures.dse51().transactionLog(false);
+        Path copy = tables.resolve(log.getFileName());
+        Files.copy(log, copy);
+        assertThat(assertBlocked(node, "TRANSACTION_LOG").messages("TRANSACTION_LOG"))
+        .isEqualTo("transaction logs of an operation HCD 2.0 did not finish, which DSE 5.1.51 would replay: " + copy);
+    }
+
+    /**
+     * Commit log segments: DSE 5.1.51's own, kept for DSE 5.1 to replay even with mutations (those of a node killed
+     * before its upgrade, left by a start refused before the replay); one that cannot be read; a directory missing or
+     * not listed. Which entries of this software's segments count: {@link Dse51RollbackCommitLogTest}.
+     */
+    @Test
+    public void checksTheCommitLog() throws IOException
+    {
+        Dse51NodeFixture node = node();
+        Dse51Fixtures fixtures = DseFixtures.dse51();
+        List<Path> segments = fixtures.unpackCommitLogSegments(fixtures.killedCommitLogDirectory(), node.commitLog);
+        DsePreflightTest.Run withDseSegments = assertReady(node);
+        assertThat(withDseSegments.findings("COMMITLOG_UNFLUSHED")).isEmpty();
+        for (Path segment : segments)
+            assertThat(listed(withDseSegments, "kept")).contains(segment.toString());
+        assertThat(listed(withDseSegments, "to_remove")).contains(node.commitLog.resolve(SEGMENT).toString())
+                                                       .doesNotContainAnyElementsOf(listed(withDseSegments, "kept"));
+        for (Path segment : segments)
+            Files.delete(segment);
+
+        Path ours = segmentWithMutations(node.commitLog, temporaryFolder.newFolder().toPath());
+        int entries = Dse51RollbackInspection.countEntries(new File(ours), new ArrayList<>());
+        assertThat(entries).isPositive();
+        assertThat(assertBlocked(node, "COMMITLOG_UNFLUSHED").messages("COMMITLOG_UNFLUSHED"))
+        .isEqualTo("commit log segments holding mutations the restore does not replace (count), so the node was not " +
+                   "drained after they were written: " + ours.getFileName() + " (" + entries + ')');
+        Files.delete(ours);
+
+        Files.write(node.commitLog.resolve("CommitLog-7-1793990000001.log"), new byte[]{ 0, 0, 0, 7 });
+        assertThat(assertBlocked(node, "COMMITLOG_UNREADABLE").messages("COMMITLOG_UNREADABLE"))
+        .startsWith("commit log segments that cannot be read to their end: CommitLog-7-1793990000001.log (");
+        Files.delete(node.commitLog.resolve("CommitLog-7-1793990000001.log"));
+
+        withPermissions(node.commitLog, "---------", () -> {
+            assertThat(assertBlocked(node, "COMMITLOG_UNREADABLE").messages("COMMITLOG_UNREADABLE"))
+            .isEqualTo("cannot list the commit log directory " + node.commitLog);
+        });
+
+        deleteTree(node.commitLog);
+        DsePreflightTest.Run missing = assertReady(node);
+        assertThat(missing.codes(Finding.Severity.WARNING)).containsExactly("COMMITLOG_DIRECTORY_MISSING");
+        assertThat(missing.messages("COMMITLOG_DIRECTORY_MISSING"))
+        .isEqualTo("no commit log directory at " + node.commitLog);
+    }
+
+    /**
+     * A hints file of another version than 1, by its name or by its descriptor, or whose descriptor is empty or
+     * damaged, refuses the rollback; a file is taken by the host its descriptor names.
+     */
+    @Test
+    public void refusesHintsFilesOfAnotherVersionOrADamagedDescriptor() throws IOException
+    {
+        Dse51NodeFixture node = node();
+        Path byName = node.hints.resolve(NODE_2 + "-1793990000000-2.hints");
+        hintsFile(byName, 2, NODE_2);
+        assertThat(assertBlocked(node, "HINTS_VERSION").messages("HINTS_VERSION"))
+        .isEqualTo("hints files of a version DSE 5.1.51 never delivers: " + byName.getFileName() +
+                   " (version 2 by its name)");
+        Files.delete(byName);
+        Path dse6 = node.hints.resolve(NODE_2 + "-1793990000000-v1.hints");
+        hintsFile(dse6, 1, NODE_2);
+        assertThat(assertBlocked(node, "HINTS_VERSION").messages("HINTS_VERSION"))
+        .contains(dse6.getFileName() + " (version v1 by its name)");
+        Files.delete(dse6);
+
+        Path byDescriptor = node.hints.resolve(NODE_2 + "-1793990000000-1.hints");
+        hintsFile(byDescriptor, 2, NODE_2);
+        assertThat(assertBlocked(node, "HINTS_VERSION").messages("HINTS_VERSION"))
+        .contains(byDescriptor.getFileName() + " (version 2 by its descriptor)");
+
+        Files.write(byDescriptor, new byte[0]);
+        assertThat(assertBlocked(node, "HINTS_DESCRIPTOR_UNREADABLE").messages("HINTS_DESCRIPTOR_UNREADABLE"))
+        .isEqualTo("hints files whose descriptor is empty or cannot be read: " + byDescriptor.getFileName() +
+                   " (empty)");
+        hintsFile(byDescriptor, 1, NODE_2);
+        byte[] damaged = Files.readAllBytes(byDescriptor);
+        damaged[30] ^= 1;
+        Files.write(byDescriptor, damaged);
+        assertThat(assertBlocked(node, "HINTS_DESCRIPTOR_UNREADABLE").messages("HINTS_DESCRIPTOR_UNREADABLE"))
+        .startsWith("hints files whose descriptor is empty or cannot be read: " + byDescriptor.getFileName() + " (");
+
+        // a file named for node 2 whose descriptor names node 3 is node 3's
+        hintsFile(byDescriptor, 1, NODE_3);
+        assertThat(assertReady(node).messages("HINTS"))
+        .isEqualTo("hints files of version 1, kept: " + NODE_3 + " (" + node3Address + ", release " +
+                   Dse51Fixtures.RELEASE_VERSION + "): 2 file(s)");
+    }
+
+    /** The companions of a hints file of version 1 are kept with it; a hints directory missing or not listed. */
+    @Test
+    public void checksTheHintsDirectory() throws IOException
+    {
+        Dse51NodeFixture node = node();
+        Path hints = hints(node);
+        String base = hints.getFileName().toString().replace(".hints", "");
+        Path crc = Files.write(node.hints.resolve(base + ".crc32"), "0".getBytes(StandardCharsets.UTF_8));
+        Path statistics = Files.write(node.hints.resolve(base + "-Statistics.hints"), new byte[8]);
+        assertThat(listed(assertReady(node), "kept"))
+        .containsSubsequence(hints.toString(), crc.toString(), statistics.toString());
+
+        withPermissions(node.hints, "---------", () -> {
+            assertThat(assertBlocked(node, "HINTS_UNREADABLE").messages("HINTS_UNREADABLE"))
+            .isEqualTo("cannot list the hints directory " + node.hints);
+        });
+
+        deleteTree(node.hints);
+        DsePreflightTest.Run missing = assertReady(node);
+        assertThat(missing.codes(Finding.Severity.WARNING)).containsExactly("HINTS_DIRECTORY_MISSING");
+        assertThat(missing.messages("HINTS_DIRECTORY_MISSING")).isEqualTo("no hints directory at " + node.hints);
+    }
+
+    /** The hints DSE 5.1.51 does not deliver: for a node of HCD 2.0, or no release, for a host left; targets unread. */
+    @Test
+    public void warnsAboutHintsDse51DoesNotDeliver() throws IOException
+    {
+        Dse51NodeFixture node = node();
+        String release = FBUtilities.getReleaseVersionString();
+        node.writeRows("system", "peers", List.of("peer"), List.of(),
+                       row(InetAddress.getByName(node3Address)).with("release_version", release));
+        DsePreflightTest.Run forHcd = assertReady(node);
+        assertThat(forHcd.codes(Finding.Severity.WARNING)).containsExactly("HINTS_FOR_HCD");
+        assertThat(forHcd.messages("HINTS_FOR_HCD"))
+        .startsWith("hints files for targets system.peers does not show running DSE 5.1, which DSE 5.1.51 does not " +
+                    "deliver to: " + NODE_3 + " (" + node3Address + ", release ");
+
+        node.writeRows("system", "peers", List.of("peer"), List.of(),
+                       row(InetAddress.getByName(node3Address)).with("release_version", null));
+        DsePreflightTest.Run noRelease = assertReady(node);
+        assertThat(noRelease.messages("HINTS_FOR_HCD"))
+        .endsWith(NODE_3 + " (" + node3Address + ", release not recorded): 1 file(s)");
+
+        node.deleteRows("system", "peers", List.of("peer"), List.of(), row(InetAddress.getByName(node3Address)));
+        DsePreflightTest.Run unknown = assertReady(node);
+        assertThat(unknown.codes(Finding.Severity.WARNING)).containsExactly("HINTS_FOR_UNKNOWN_TARGET");
+        assertThat(unknown.messages("HINTS_FOR_UNKNOWN_TARGET"))
+        .isEqualTo("hints files for host ids in neither system.local nor system.peers, which DSE 5.1.51 never " +
+                   "delivers nor removes: " + NODE_3 + " (unknown): 1 file(s)");
+
+        try (Stream<Path> files = Files.list(tableDirectory(node, "system", "peers")))
+        {
+            for (Path file : (Iterable<Path>) files::iterator)
+                if (file.getFileName().toString().endsWith("-Statistics.db"))
+                    Files.write(file, new byte[]{ 1, 2, 3 });
+        }
+        DsePreflightTest.Run notChecked = assertReady(node);
+        assertThat(notChecked.codes(Finding.Severity.WARNING)).containsExactly("HINTS_TARGETS_UNKNOWN");
+        assertThat(notChecked.messages("HINTS_TARGETS_UNKNOWN"))
+        .startsWith("cannot read system.local and system.peers of the data directories: ");
+        assertThat(notChecked.messages("HINTS")).endsWith(NODE_3 + " (not checked): 1 file(s)");
+    }
+
+    /**
+     * Without a complete snapshot of system and system_schema there is nothing to restore; with several pre-hcd-*
+     * ones, complete or not, as for --paxos-rollback, the one the restore takes is named with --snapshot, any tag.
+     */
+    @Test
+    public void checksTheSnapshotOfTheSystemTables() throws IOException
+    {
+        Dse51NodeFixture node = node();
+        String later = "pre-hcd-20261108T100000Z";
+        for (String keyspace : List.of("system", "system_schema"))
+            Dse51PaxosRollbackTest.snapshotKeyspace(node.data.resolve(keyspace), later);
+        assertThat(assertBlocked(node, "SNAPSHOT_AMBIGUOUS").messages("SNAPSHOT_AMBIGUOUS"))
+        .isEqualTo("several pre-hcd-* snapshots: " + TAG + ", " + later);
+        assertThat(assertReady(node, "--snapshot", later).messages("SNAPSHOT"))
+        .isEqualTo("the restore of system and system_schema takes the snapshot " + later);
+        assertThat(assertBlocked(node, "SNAPSHOT_MISSING", "--snapshot", "pre-hcd-other").messages("SNAPSHOT_MISSING"))
+        .startsWith("the snapshot pre-hcd-other lacks system.local, system.peers, system_schema.keyspaces")
+        .endsWith(", system_schema.indexes");
+        DsePreflightTest.Run path = run(node, "--snapshot", "a/b");
+        assertThat(path.exitCode).isEqualTo(DsePreflight.EXIT_ERROR);
+        assertThat(path.err).isEqualTo("--snapshot takes the tag of a snapshot, not a path: a/b\n");
+
+        for (String keyspace : List.of("system", "system_schema"))
+            Dse51PaxosRollbackTest.snapshotKeyspace(node.data.resolve(keyspace), "before-upgrade");
+        assertThat(assertReady(node, "--snapshot", "before-upgrade").messages("SNAPSHOT"))
+        .endsWith(" the snapshot before-upgrade");
+        // a copy of system.local without its sstables is no snapshot of it
+        deleteTree(tableDirectory(node, "system", "local").resolve("snapshots").resolve("before-upgrade"));
+        Files.createDirectories(tableDirectory(node, "system", "local").resolve("snapshots").resolve("before-upgrade"));
+        assertThat(assertBlocked(node, "SNAPSHOT_MISSING", "--snapshot", "before-upgrade").messages("SNAPSHOT_MISSING"))
+        .isEqualTo("the snapshot before-upgrade lacks system.local");
+        // nor is a copy of system_schema.keyspaces without its sstables
+        Path keyspaces = tableDirectory(node, "system_schema", "keyspaces").resolve("snapshots").resolve(later);
+        deleteTree(keyspaces);
+        Files.createDirectories(keyspaces);
+        assertThat(assertBlocked(node, "SNAPSHOT_MISSING", "--snapshot", later).messages("SNAPSHOT_MISSING"))
+        .isEqualTo("the snapshot " + later + " lacks system_schema.keyspaces");
+        // an incomplete pre-hcd-* snapshot still makes the default ambiguous
+        assertThat(assertBlocked(node, "SNAPSHOT_AMBIGUOUS").messages("SNAPSHOT_AMBIGUOUS"))
+        .isEqualTo("several pre-hcd-* snapshots: " + TAG + ", " + later);
+
+        for (String keyspace : List.of("system", "system_schema"))
+            try (Stream<Path> tables = Files.list(node.data.resolve(keyspace)))
+            {
+                for (Path table : (Iterable<Path>) tables::iterator)
+                    if (Files.exists(table.resolve("snapshots")))
+                        deleteTree(table.resolve("snapshots"));
+            }
+        assertThat(assertBlocked(node, "SNAPSHOT_MISSING").messages("SNAPSHOT_MISSING"))
+        .isEqualTo("no pre-hcd-* snapshot of system.local, system.peers and DSE 5.1's system_schema tables");
+    }
+
+    /** With two data directories, a table held with sstables in one and as an empty copy in the other is held. */
+    @Test
+    public void readsTheSnapshotOfSeveralDataDirectories() throws IOException
+    {
+        Dse51NodeFixture node = node();
+        Path second = node.root.resolve("var").resolve("data2");
+        Path local = tableDirectory(node, "system", "local");
+        Files.createDirectories(second.resolve("system").resolve(local.getFileName()).resolve("snapshots")
+                                      .resolve(TAG));
+        String[] dataDirectories = { "--data-dir", node.data.toString(), "--data-dir", second.toString() };
+        assertThat(assertReady(node, dataDirectories).messages("SNAPSHOT")).endsWith(" the snapshot " + TAG);
+        deleteTree(tableDirectory(node, "system_schema", "views").resolve("snapshots"));
+        assertThat(assertBlocked(node, "SNAPSHOT_MISSING", dataDirectories).messages("SNAPSHOT_MISSING"))
+        .isEqualTo("the snapshot " + TAG + " lacks system_schema.views");
+    }
+
+    /**
+     * The marker HCD 2.0 writes at its first start in the mode: without it, or without the metadata directory, the
+     * directory read may not be HCD 2.0's; one that can be listed but not searched is read by the names listed. The
+     * file that owes the fill of the reverse index is kept with it.
+     */
+    @Test
+    public void checksTheMarker() throws IOException
+    {
+        Dse51NodeFixture node = node();
+        Path marker = node.metadata.resolve(DseUpgradeMarker.FILE_NAME);
+        withPermissions(node.metadata, "r--------", () -> {
+            assertThat(listed(assertReady(node), "kept")).contains(marker.toString());
+        });
+        withPermissions(node.metadata, "---------", () -> {
+            assertThat(assertBlocked(node, "METADATA_UNREADABLE").messages("METADATA_UNREADABLE"))
+            .isEqualTo("cannot list the metadata directory " + node.metadata);
+        });
+        Path fillOwed = node.metadata.resolve(CassandraAuthorizer.RESOURCE_INDEX_FILL_OWED);
+        Files.write(fillOwed, new byte[0]);
+        assertThat(listed(assertReady(node), "kept")).endsWith(marker.toString(), fillOwed.toString());
+        Files.delete(fillOwed);
+        Files.delete(marker);
+        assertThat(assertBlocked(node, "MARKER_NOT_FOUND").messages("MARKER_NOT_FOUND"))
+        .isEqualTo("no " + DseUpgradeMarker.FILE_NAME + " in the metadata directory " + node.metadata);
+        deleteTree(node.metadata);
+        assertThat(assertBlocked(node, "MARKER_NOT_FOUND").messages("MARKER_NOT_FOUND"))
+        .isEqualTo("the metadata directory " + node.metadata + " does not exist");
+    }
+
+    /**
+     * The inputs: a data directory that does not exist, a table directory that cannot be listed, DSE's cassandra.yaml
+     * that cannot be read, the default of the saved caches directory.
+     */
+    @Test
+    public void checksTheInputs() throws IOException
+    {
+        Dse51NodeFixture node = node();
+        Path missing = node.root.resolve("no-such-data");
+        assertThat(assertBlocked(node, "UNREADABLE_INPUT", "--data-dir", missing.toString(), "--data-dir",
+                                 node.data.toString()).messages("UNREADABLE_INPUT"))
+        .isEqualTo("the data directory " + missing + " does not exist or is not a directory");
+
+        Path table = tableDirectory(node, "system_auth", "role_permissions");
+        withPermissions(table, "---------", () -> {
+            assertThat(assertBlocked(node, "UNREADABLE_INPUT").messages("UNREADABLE_INPUT"))
+            .startsWith("cannot list the table directory " + table + ": ");
+        });
+
+        node.replace(NodeLayout.CASSANDRA_YAML, "saved_caches_directory: ", "# saved_caches_directory: ");
+        DsePreflightTest.Run defaults = assertReady(node);
+        assertThat(defaults.messages("DEFAULTS_ASSUMED"))
+        .isEqualTo("DSE's cassandra.yaml does not set these directories, DSE's defaults are assumed: " +
+                   "saved_caches_directory: " + Dse51RollbackInspection.DEFAULT_SAVED_CACHES);
+        assertThat(defaults.report.inputs)
+        .containsEntry("saved_caches_directory", Dse51RollbackInspection.DEFAULT_SAVED_CACHES.toString());
+        // an empty one is unset
+        node.replace(NodeLayout.CASSANDRA_YAML, "# saved_caches_directory: ", "saved_caches_directory: \"\"\n# ");
+        assertThat(assertReady(node).messages("DEFAULTS_ASSUMED")).isEqualTo(defaults.messages("DEFAULTS_ASSUMED"));
+        // one set but missing removes nothing, without a warning: it may never have been created
+        Path missingCaches = node.root.resolve("no-caches");
+        node.replace(NodeLayout.CASSANDRA_YAML, "saved_caches_directory: \"\"", "saved_caches_directory: " +
+                                                                                  missingCaches);
+        DsePreflightTest.Run noCaches = assertReady(node);
+        assertThat(noCaches.codes(Finding.Severity.WARNING)).isEmpty();
+        assertThat(noCaches.report.inputs).containsEntry("saved_caches_directory", missingCaches.toString());
+        assertThat(listed(noCaches, "to_remove")).containsExactly(node.commitLog.resolve(SEGMENT).toString());
+
+        Files.write(node.conf.resolve(NodeLayout.CASSANDRA_YAML), "[not, a, map".getBytes(StandardCharsets.UTF_8));
+        DsePreflightTest.Run yaml = run(node, "--data-dir", node.data.toString(), "--commitlog-dir",
+                                        node.commitLog.toString(), "--hints-dir", node.hints.toString());
+        assertThat(yaml.exitCode).as("%s%s", yaml.out, yaml.err).isEqualTo(DsePreflight.EXIT_BLOCKED);
+        assertThat(yaml.codes(Finding.Severity.BLOCKING)).containsExactly("UNREADABLE_INPUT");
+        assertThat(yaml.messages("UNREADABLE_INPUT")).startsWith("cannot read cassandra.yaml");
+    }
+
+    /**
+     * The saved caches directory of --saved-caches-dir, where HCD 2.0's cassandra.yaml sets another one: its files
+     * listed for removal; a directory given that is missing or cannot be listed is said; the option is the check's.
+     */
+    @Test
+    public void takesTheSavedCachesDirectoryOfTheOption() throws IOException
+    {
+        Dse51NodeFixture node = node();
+        Path hcdCaches = Files.createDirectories(node.root.resolve("hcd-saved-caches"));
+        Path cache = Files.write(hcdCaches.resolve("RowCache-h.db"), new byte[]{ 4, 5, 6 });
+        DsePreflightTest.Run run = assertReady(node, "--saved-caches-dir", hcdCaches.toString());
+        assertThat(run.report.inputs).containsEntry("saved_caches_directory", hcdCaches.toString());
+        assertThat(listed(run, "to_remove"))
+        .contains(cache.toString()).doesNotContain(savedCaches(node).resolve("KeyCache-g.db").toString());
+
+        withPermissions(hcdCaches, "---------", () -> {
+            DsePreflightTest.Run unlisted = assertReady(node, "--saved-caches-dir", hcdCaches.toString());
+            assertThat(unlisted.codes(Finding.Severity.WARNING)).containsExactly("SAVED_CACHES_UNREADABLE");
+            assertThat(unlisted.messages("SAVED_CACHES_UNREADABLE"))
+            .isEqualTo("cannot list the saved caches directory " + hcdCaches);
+        });
+
+        Path missing = node.root.resolve("no-saved-caches");
+        DsePreflightTest.Run noDirectory = assertReady(node, "--saved-caches-dir", missing.toString());
+        assertThat(noDirectory.codes(Finding.Severity.WARNING)).containsExactly("SAVED_CACHES_DIRECTORY_MISSING");
+        assertThat(noDirectory.messages("SAVED_CACHES_DIRECTORY_MISSING"))
+        .isEqualTo("no saved caches directory at " + missing);
+
+        Path json = temporaryFolder.getRoot().toPath().resolve("misuse.json");
+        DsePreflightTest.Run inspection = DsePreflightTest.run(json, node.args("--saved-caches-dir",
+                                                                               hcdCaches.toString()));
+        assertThat(inspection.exitCode).isEqualTo(DsePreflight.EXIT_ERROR);
+        assertThat(inspection.err).startsWith("--saved-caches-dir applies only to --rollback-check");
+        DsePreflightTest.Run paxos = DsePreflightTest.run(json, node.args("--paxos-rollback", "--saved-caches-dir",
+                                                                          hcdCaches.toString()));
+        assertThat(paxos.exitCode).isEqualTo(DsePreflight.EXIT_ERROR);
+        assertThat(paxos.err).startsWith("--saved-caches-dir does not apply to --paxos-rollback");
+    }
+
+    /** The aggregate takes no report of the check: it is unreadable as a node report. */
+    @Test
+    public void theAggregateRefusesTheReportOfTheCheck() throws IOException
+    {
+        Dse51NodeFixture node = node();
+        Path reports = temporaryFolder.newFolder("reports").toPath();
+        String[] args = node.rollbackCheckArgs("--json", reports.resolve("rollback.json").toString());
+        assertThat(DsePreflight.run(args, new PrintStream(new ByteArrayOutputStream()),
+                                    new PrintStream(new ByteArrayOutputStream())))
+        .isEqualTo(DsePreflight.EXIT_READY);
+        ClusterAggregate.AggregateReport aggregate = ClusterAggregate.aggregate(reports);
+        assertThat(aggregate.result).isEqualTo(NodeReport.BLOCKED);
+        assertThat(aggregate.findings).filteredOn(f -> f.code.equals("UNREADABLE_REPORT"))
+                                      .singleElement()
+                                      .satisfies(f -> assertThat(f.message).contains("rollback.json (not a node " +
+                                                                                     "report"));
+        assertThat(aggregate.reportsRead).isZero();
+    }
+
+    /** The check is for a node going back to DSE 5.1: on a DSE 6 node it is a usage error. */
+    @Test
+    public void refusesADse6Node() throws IOException
+    {
+        DseNodeFixture node = DseNodeFixture.create(temporaryFolder.newFolder().toPath());
+        DsePreflightTest.Run run = DsePreflightTest.run(temporaryFolder.getRoot().toPath().resolve("dse6.json"),
+                                                        "--rollback-check", "--dse-home", node.dseHome.toString(),
+                                                        "--metadata-dir", node.metadata.toString(),
+                                                        "--data-dir", node.data.toString());
+        assertThat(run.exitCode).isEqualTo(DsePreflight.EXIT_ERROR);
+        assertThat(run.err).isEqualTo("--rollback-check applies to nodes rolled back to DSE 5.1 only, and this node " +
+                                      "is inspected as a DSE 6 node\n");
+        assertThat(run.out).isEmpty();
+        assertThat(run.report).isNull();
+    }
+}

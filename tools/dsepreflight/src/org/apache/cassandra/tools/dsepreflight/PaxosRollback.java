@@ -74,8 +74,9 @@ import org.apache.cassandra.utils.TimeUUID;
  * A row is open when its proposal ballot is live and later than its commit, or its commit expires first within
  * {@link #COMMIT_EXPIRY_MARGIN_SECONDS}. It also lists the partitions whose commit in the data directories the snapshot
  * does not hold, or holds at an earlier ballot: the restore drops it, and Paxos v1 replays a proposal another replica
- * accepted before that commit unless a replica of the prepare quorum reports a later one. Read-only: it opens trie
- * sstables only, without validation, and writes only the files of {@code --json} and {@code --cql}.
+ * accepted before that commit unless a replica of the prepare quorum reports a later one. Read-only on the node: DSE 6
+ * trie sstables are opened in place, DSE 5.1 big ones ({@link Options#dse51}) from scratch copies, and the data centers
+ * of DSE 5.1 come from the snapshot.
  * <p>
  * Paxos counts the replicas that exist, so a replication factor above the nodes of the nodes files counts as those
  * nodes. Where no quorum can be formed without this node (2 replicas) the read runs through this node once DSE runs on
@@ -85,12 +86,15 @@ import org.apache.cassandra.utils.TimeUUID;
  */
 final class PaxosRollback
 {
-    private static final String SNAPSHOT_PREFIX = "pre-hcd-";
+    static final String SNAPSHOT_PREFIX = "pre-hcd-";
     static final String SERIAL = "SERIAL";
     static final String LOCAL_SERIAL = "LOCAL_SERIAL";
     private static final String DATA_DIRECTORY = "data directory";
     private static final String HCD = "HCD 2.0";
     private static final String DSE = "DSE";
+    private static final String DSE_51 = NodeReport.DSE_51;
+    private static final String NODES_FILES = "the nodes files";
+    private static final String SNAPSHOT_SYSTEM_TABLES = "the system tables of the snapshot";
     /** The end of a problem with the nodes files. */
     private static final String DATA_CENTERS_UNKNOWN = ": the data centers are unknown";
     /** The key of {@code --serial-consistency} for every keyspace not named. */
@@ -132,6 +136,8 @@ final class PaxosRollback
     /** What the operator gave on the command line, and the layout of the node. */
     static final class Options
     {
+        /** whether the node goes back to DSE 5.1 rather than to DSE 6 */
+        boolean dse51;
         List<File> dataDirectories = new ArrayList<>();
         File metadataDirectory;
         /** the data center of DSE's {@code cassandra-rackdc.properties}, the last source of it */
@@ -267,15 +273,23 @@ final class PaxosRollback
      * sstables of the snapshot that could be read whole; a commit whose ballot is not a time UUID is left out.
      */
     private final Map<String, TimeUUID> snapshotCommits = new HashMap<>();
-    /** the number of nodes in each data center by the nodes files; null when they cannot tell */
+    /** the number of nodes in each data center by {@link #nodesSource}; null when they cannot tell */
     @Nullable
     private Map<String, Integer> nodesByDataCenter;
     /** the time of the run, in seconds: the expiry of a commit is compared with it */
     private final long nowInSeconds = FBUtilities.nowInSeconds();
+    /** what tells the data centers of the cluster */
+    private final String nodesSource;
 
     PaxosRollback(Options options)
     {
         this.options = options;
+        this.nodesSource = nodesSource(options.dse51);
+    }
+
+    private static String nodesSource(boolean dse51)
+    {
+        return dse51 ? SNAPSHOT_SYSTEM_TABLES : NODES_FILES;
     }
 
     /**
@@ -288,6 +302,7 @@ final class PaxosRollback
         report.softwareVersion = options.softwareVersion;
         report.generatedAt = options.generatedAt;
         report.hostname = options.hostname;
+        report.rollbackTo = options.dse51 ? DSE_51 : null;
         for (File dataDirectory : options.dataDirectories)
             report.dataDirectories.add(dataDirectory.toString());
         report.defaultsAssumed.addAll(options.defaultsAssumed);
@@ -306,7 +321,10 @@ final class PaxosRollback
         String snapshot = snapshot();
         checkNotRestored(snapshot);
         report.snapshot = snapshot;
-        readDataCenters();
+        if (options.dse51)
+            readDse51DataCenters(snapshot);
+        else
+            readDataCenters();
         readSchema(snapshot);
         checkDataCenter();
         checkSerialConsistencies();
@@ -347,8 +365,9 @@ final class PaxosRollback
     private String snapshot() throws UsageException
     {
         String given = options.snapshot;
-        if (given != null && (given.isEmpty() || given.equals(".") || given.equals("..") || given.contains("/")))
-            throw new UsageException("--snapshot takes the tag of a snapshot, not a path: " + given);
+        String notATag = notASnapshotTag(given);
+        if (notATag != null)
+            throw new UsageException(notATag);
         Set<String> tags = new TreeSet<>();
         for (File dataDirectory : options.dataDirectories)
             for (String keyspace : List.of(SchemaConstants.SYSTEM_KEYSPACE_NAME, SchemaConstants.SCHEMA_KEYSPACE_NAME))
@@ -373,6 +392,16 @@ final class PaxosRollback
             throw new UsageException("several " + SNAPSHOT_PREFIX + "<timestamp> snapshots in the data directories: " +
                                      String.join(", ", tags) + "; pass --snapshot <tag>");
         return tags.iterator().next();
+    }
+
+    /** Why a value of {@code --snapshot} is not the tag of a snapshot; null when it is one, or none is given. */
+    @Nullable
+    static String notASnapshotTag(@Nullable String snapshot)
+    {
+        if (snapshot != null && (snapshot.isEmpty() || snapshot.equals(".") || snapshot.equals("..") ||
+                                 snapshot.contains("/")))
+            return "--snapshot takes the tag of a snapshot, not a path: " + snapshot;
+        return null;
     }
 
     /**
@@ -529,7 +558,85 @@ final class PaxosRollback
         report.singleDataCenter = counts.size() == 1;
     }
 
-    /** That this node's data center is one the nodes files or the replication of some keyspace name. */
+    /**
+     * This node's data center, and the nodes of each data center, on a node going back to DSE 5.1: from the options
+     * and the {@code system.local} and {@code system.peers} of the snapshot, what DSE 5.1 recorded.
+     */
+    private void readDse51DataCenters(String snapshot)
+    {
+        String localSource = "system.local of the snapshot " + snapshot;
+        String peersSource = "system.peers of the snapshot " + snapshot;
+        String localDataCenter = null;
+        try
+        {
+            List<NodesEntry> local = NodesEntry.readSystemTable(options.dataDirectories, snapshot, false);
+            if (local.isEmpty())
+                report.problems.add("no row in " + localSource + DATA_CENTERS_UNKNOWN);
+            else
+                localDataCenter = local.get(0).dataCenter;
+        }
+        catch (IOException | RuntimeException | AssertionError | FSError e) // a damaged big sstable
+        {
+            report.problems.add(NodeInspector.cannotRead(localSource) + NodeInspector.rootCause(e) +
+                                DATA_CENTERS_UNKNOWN);
+        }
+        List<String> peerDataCenters = null;
+        try
+        {
+            DseTableReader.TableRows peers = DseTableReader.read(options.dataDirectories, snapshot, "system", "peers",
+                                                                 List.of("peer"), List.of(), true);
+            // a snapshot holds a directory of every table, with sstables or not
+            if (!peers.found)
+            {
+                report.problems.add("no directory of " + peersSource + DATA_CENTERS_UNKNOWN);
+            }
+            else
+            {
+                peerDataCenters = new ArrayList<>();
+                for (UntypedResultSet.Row row : peers.rows)
+                    peerDataCenters.add(row.has("data_center") ? row.getString("data_center") : null);
+            }
+        }
+        catch (IOException | RuntimeException | AssertionError | FSError e)
+        {
+            report.problems.add(NodeInspector.cannotRead(peersSource) + NodeInspector.rootCause(e) +
+                                DATA_CENTERS_UNKNOWN);
+        }
+        if (options.dataCenter != null)
+        {
+            report.dataCenter = options.dataCenter;
+            report.dataCenterSource = "--dc";
+            if (localDataCenter != null && !localDataCenter.equals(options.dataCenter))
+                report.problems.add("--dc " + options.dataCenter + " but " + localSource + " records data center " +
+                                    localDataCenter);
+        }
+        else if (localDataCenter != null)
+        {
+            report.dataCenter = localDataCenter;
+            report.dataCenterSource = localSource;
+        }
+        else if (options.rackdcDataCenter != null)
+        {
+            report.dataCenter = options.rackdcDataCenter;
+            report.dataCenterSource = "cassandra-rackdc.properties";
+        }
+        if (report.dataCenter == null)
+            report.problems.add("this node's data center is unknown: neither --dc, nor " + localSource + ", nor " +
+                                "cassandra-rackdc.properties name it" +
+                                (options.rackdcUnreadable == null ? ""
+                                                                  : " (cannot read cassandra-rackdc.properties " +
+                                                                    options.rackdcUnreadable + ')'));
+        if (localDataCenter == null || peerDataCenters == null || peerDataCenters.contains(null))
+            return;
+        Map<String, Integer> counts = new TreeMap<>();
+        counts.merge(localDataCenter, 1, Integer::sum);
+        for (String dataCenter : peerDataCenters)
+            counts.merge(dataCenter, 1, Integer::sum);
+        nodesByDataCenter = counts;
+        report.singleDataCenter = counts.size() == 1;
+    }
+
+    /** That this node's data center is one {@link #nodesSource} or the replication of some keyspace name. */
     private void checkDataCenter()
     {
         if (report.dataCenter == null)
@@ -544,7 +651,7 @@ final class PaxosRollback
                         known.add(key);
         if (!known.isEmpty() && !known.contains(report.dataCenter))
             report.problems.add("data center " + report.dataCenter + " (" + report.dataCenterSource + ") is neither " +
-                                "in the nodes files nor in the replication of any keyspace (" +
+                                "in " + nodesSource + " nor in the replication of any keyspace (" +
                                 String.join(", ", known) + ')');
     }
 
@@ -659,7 +766,7 @@ final class PaxosRollback
     throws IOException
     {
         return DseTableReader.read(options.dataDirectories, snapshot, SchemaConstants.SCHEMA_KEYSPACE_NAME, table,
-                                   List.of("keyspace_name"), clustering);
+                                   List.of("keyspace_name"), clustering, options.dse51);
     }
 
     private static Table table(String keyspace, String table, List<UntypedResultSet.Row> keyColumnRows, Types types,
@@ -722,7 +829,7 @@ final class PaxosRollback
             try
             {
                 // streamed: only the rows listed, and the snapshot's commits, are kept
-                DseTableReader.readSSTable(descriptor, PAXOS_KEY, PAXOS_CLUSTERING, (row, cells) -> {
+                DseTableReader.readSSTable(descriptor, options.dse51, PAXOS_KEY, PAXOS_CLUSTERING, (row, cells) -> {
                     sstable.rows++;
                     UUID cfId = row.getUUID("cf_id");
                     String rowKey = ByteBufferUtil.bytesToHex(row.getBytes("row_key"));
@@ -730,7 +837,7 @@ final class PaxosRollback
                     if (source.snapshot)
                         recordCommit(row, key, commits);
                     PaxosRollbackReport.ListedRow listed = openRow(row, cells, nowInSeconds, source.label,
-                                                                   descriptor.baseFile().name());
+                                                                   descriptor.baseFile().name(), options.dse51);
                     if (listed == null && !source.snapshot)
                         listed = commitNotInSnapshot(row, snapshotCommits.get(key), source.label,
                                                      descriptor.baseFile().name());
@@ -815,7 +922,7 @@ final class PaxosRollback
      */
     @Nullable
     private static PaxosRollbackReport.ListedRow openRow(UntypedResultSet.Row row, Row cells, long nowInSeconds,
-                                                         String source, String sstable)
+                                                         String source, String sstable, boolean dse51)
     {
         if (!row.has("proposal_ballot"))
             return null;
@@ -846,17 +953,19 @@ final class PaxosRollback
         open.mostRecentCommitAt = commit == null ? null : commit.toString();
         Integer proposalVersion = row.has("proposal_version") ? row.getInt("proposal_version") : null;
         open.version = proposalVersion;
-        open.writtenBy = writtenBy(proposalVersion);
+        int decodingVersion = proposalVersion == null ? -1 : decodingVersion(proposalVersion, dse51);
+        open.writtenBy = dse51 ? (decodingVersion < 0 ? "unknown"
+                                  : proposalVersion < MessagingService.VERSION_40 ? DSE_51 : HCD)
+                         : writtenBy(proposalVersion);
         ByteBuffer update = row.has("proposal") ? row.getBytes("proposal") : null;
-        int decodingVersion = proposalVersion == null ? -1 : decodingVersion(proposalVersion);
         if (update == null || !update.hasRemaining() || proposalVersion == null)
         {
             notes.add("the proposal or its version is missing");
         }
         else if (decodingVersion < 0)
         {
-            notes.add("proposal_version " + proposalVersion + " is not a known DSE 6 or HCD 2.0 version: whether " +
-                      "the proposal is empty is unknown");
+            notes.add("proposal_version " + proposalVersion + " is not a known " + (dse51 ? DSE_51 : "DSE 6") +
+                      " or HCD 2.0 version: whether the proposal is empty is unknown");
         }
         else
         {
@@ -875,10 +984,14 @@ final class PaxosRollback
         return open;
     }
 
-    /** The version to decode a proposal stored at {@code storedVersion}; -1 when neither DSE 6 nor HCD 2.0 wrote it. */
-    private static int decodingVersion(int storedVersion)
+    /**
+     * The version to decode a proposal stored at {@code storedVersion}; -1 when neither the DSE release the node goes
+     * back to ({@code dse51}: 10 and 11, else DSE 6's) nor HCD 2.0 wrote it.
+     */
+    private static int decodingVersion(int storedVersion, boolean dse51)
     {
-        if (storedVersion < MessagingService.VERSION_40)
+        if (dse51 ? storedVersion < MessagingService.VERSION_30 || storedVersion >= DseCompat.DSE_60_VERSION
+                  : storedVersion < MessagingService.VERSION_40)
             return -1;
         try
         {
@@ -1024,8 +1137,8 @@ final class PaxosRollback
     }
 
     /**
-     * The replication of a keyspace, from its schema row, this node's data center and the nodes files; a factor above
-     * the nodes the nodes files list (in a data center for {@code NetworkTopologyStrategy}) counts as those nodes.
+     * The replication of a keyspace, from its schema row, this node's data center and {@link #nodesSource}; a factor
+     * above the nodes it lists (in a data center for {@code NetworkTopologyStrategy}) counts as those nodes.
      */
     private Replication replication(String keyspace)
     {
@@ -1063,7 +1176,7 @@ final class PaxosRollback
                         return new Replication(description, replicas, replicas, factor, factor, null, true, false);
                     return new Replication(description, replicas, null, factor, null,
                                            dataCenter == null ? dataCenterUnknown
-                                                              : "the nodes files do not show a single data center",
+                                                              : nodesSource + " do not show a single data center",
                                            false, false);
                 }
                 case NETWORK_TOPOLOGY_STRATEGY:
@@ -1114,13 +1227,13 @@ final class PaxosRollback
                     String description = prefix + "EverywhereStrategy";
                     if (nodesByDataCenter == null || dataCenter == null)
                         return new Replication(description, null, null, null, null,
-                                               "the nodes files do not tell how many nodes each data center has",
+                                               nodesSource + " do not tell how many nodes each data center has",
                                                false, false);
                     int total = 0;
                     for (int nodes : nodesByDataCenter.values())
                         total += nodes;
                     int local = nodesByDataCenter.getOrDefault(dataCenter, 0);
-                    return new Replication(description + " (" + total + " nodes in the nodes files, " + local +
+                    return new Replication(description + " (" + total + " nodes in " + nodesSource + ", " + local +
                                            " in data center " + dataCenter + ')',
                                            total, local, total, total, true, null, local == total, false);
                 }
@@ -1451,17 +1564,19 @@ final class PaxosRollback
      */
     static void print(PaxosRollbackReport report, PrintStream out)
     {
-        out.println("DSE 6 rollback: open Paxos rounds of this node and the commits the restore drops (" +
-                    NodeReport.TOOL + ' ' + report.softwareVersion + ')');
+        boolean dse51 = DSE_51.equals(report.rollbackTo);
+        String nodesSource = nodesSource(dse51);
+        out.println((dse51 ? DSE_51 : "DSE 6") + " rollback: open Paxos rounds of this node and the commits the " +
+                    "restore drops (" + NodeReport.TOOL + ' ' + report.softwareVersion + ')');
         out.println("Precondition, not verified by the tool: HCD 2.0 stopped after a successful drain, " +
                     "DSE not started.");
         out.println(validity(report));
         out.println("Host: " + report.hostname + "; data center: " +
                     (report.dataCenter == null ? "unknown" : report.dataCenter + " (" + report.dataCenterSource + ')') +
-                    (report.singleDataCenter == null ? "; the nodes files do not tell whether the cluster has one " +
-                                                       "data center"
-                     : report.singleDataCenter ? "; one data center in the nodes files"
-                     : "; several data centers in the nodes files"));
+                    (report.singleDataCenter == null ? "; " + nodesSource + " do not tell whether the cluster has " +
+                                                       "one data center"
+                     : report.singleDataCenter ? "; one data center in " + nodesSource
+                     : "; several data centers in " + nodesSource));
         out.println("Data directories: " + String.join(", ", report.dataDirectories) +
                     (report.defaultsAssumed.isEmpty() ? ""
                                                       : " (DSE's defaults assumed: " +
