@@ -2074,7 +2074,9 @@ public class DsePreflightTest
         assertThat(refused).contains("dse-home", "data-dir");
         Run help = run(json, "--help");
         assertThat(help.exitCode).isEqualTo(DsePreflight.EXIT_READY);
-        assertThat(help.out).contains("--aggregate").contains("With --aggregate, checks the JSON reports of the");
+        assertThat(help.out).contains("--aggregate");
+        assertThat(help.out.replaceAll("\\s+", " "))
+            .contains("Inspects a DSE 6.8/6.9 or DSE 5.1.51 node").contains("With --aggregate, checks the JSON reports of the");
         assertThat(help.out.replaceAll("\\s+", " "))
             .contains("Exit codes: 0 ready (warnings allowed), 1 blocking findings or cluster not ready, 2 usage or inspection error.");
         assertThat(help.out.lines()).anyMatch(l -> l.matches("^ +--paxos-rollback .*"));

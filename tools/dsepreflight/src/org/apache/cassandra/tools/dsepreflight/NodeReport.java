@@ -58,6 +58,9 @@ public final class NodeReport
     /** the host name the tool ran on */
     @JsonProperty("hostname")
     public String hostname;
+    /** the release inspected: {@code DSE 6} or {@code DSE 5.1} */
+    @JsonProperty("source")
+    public String source;
     /** {@link #READY} or {@link #BLOCKED}, as {@link #resultOfFindings()} gives it */
     @JsonProperty("result")
     public String result;
@@ -67,14 +70,14 @@ public final class NodeReport
     public List<Peer> peers = new ArrayList<>();
     @JsonProperty("findings")
     public List<Finding> findings = new ArrayList<>();
-    /** {@code DSE_6_8} or {@code DSE_6_9}; null for another release */
+    /** {@code DSE_6_8}, {@code DSE_6_9} or {@code DSE_5_1}; null for another release */
     @JsonProperty("storage_compatibility_mode")
     public String storageCompatibilityMode;
     /** the files and directories read, by role, and what the inspection measured in them */
     @JsonProperty("inputs")
     public Map<String, Object> inputs = new LinkedHashMap<>();
 
-    /** This node, from DSE's {@code nodes/local}, {@code ds_version.txt} and {@code cassandra.yaml}. */
+    /** This node, from DSE's {@code nodes/local} (DSE 5.1: {@code system.local}), {@code ds_version.txt} and yaml. */
     @JsonIgnoreProperties(ignoreUnknown = true)
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public static final class Node
@@ -113,7 +116,7 @@ public final class NodeReport
         public String internodeEncryption;
     }
 
-    /** A peer as DSE recorded it in {@code nodes/peers}. */
+    /** A peer as DSE recorded it in {@code nodes/peers} (DSE 5.1: {@code system.peers}). */
     @JsonIgnoreProperties(ignoreUnknown = true)
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public static final class Peer

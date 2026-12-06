@@ -24,6 +24,7 @@ import java.net.InetAddress;
 import java.nio.file.DirectoryStream;
 import java.nio.file.FileStore;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
@@ -83,7 +84,10 @@ import static org.apache.cassandra.tools.dsepreflight.NodeLayout.isTrue;
 /**
  * The preflight inspection of one DSE node: reads its files ({@link NodeLayout}), runs every check and fills the
  * {@link NodeReport}. Nothing is written: the files are opened for reading only, the sstables without validation (see
- * {@link DseTableReader}), and the directories are only listed.
+ * {@link DseTableReader}), and the directories are only listed. A DSE 6 node records its identity in
+ * {@code nodes/local} and {@code nodes/peers}, a DSE 5.1.51 node in {@code system.local} and {@code system.peers}; the
+ * releases also differ in their sstable, commit log and hints file versions, and DSE 5.1 has Thrift and
+ * {@code jvm.options}.
  */
 final class NodeInspector
 {
@@ -112,7 +116,21 @@ final class NodeInspector
     static final List<String> SYSTEM_INFO_ENCRYPTED_TABLES =
         List.of("system.batches", "system.paxos",
                 "system_backups.backup_configurations", "system_backups.backup_stores");
+    /** The only DSE 5.1 release upgraded in place, as {@code system.local} records it. */
+    static final String DSE51_RELEASE = "3.11.3.5151";
+    static final String DSE51_VERSION = "5.1.51";
+    /** The commit log version of DSE 5.1, the one a node in {@code DSE_5_1} replays. */
+    static final int DSE51_COMMITLOG_VERSION = CommitLogDescriptor.VERSION_30;
+    /** The version in the name of DSE 5.1's hints files, {@code <host id>-<timestamp>-1.hints}. */
+    static final String DSE51_HINTS_VERSION = "1";
+    /** The JVM options DSE 5.1 must not run with set to true: HCD 2.0 refuses their dialect and gossip state. */
+    static final List<String> REFUSED_JVM_PROPERTIES = List.of("cassandra.force_3_0_protocol_version",
+                                                               "enable-old-dse-state");
     private final NodeLayout layout;
+    /** whether the node is a DSE 5.1 node */
+    private final boolean dse51;
+    private final String localSource;
+    private final String peersSource;
     private final NodeReport report = new NodeReport();
     private final List<Finding> findings = report.findings;
 
@@ -150,9 +168,12 @@ final class NodeInspector
         }
     }
 
-    NodeInspector(NodeLayout layout)
+    NodeInspector(NodeLayout layout, boolean dse51)
     {
         this.layout = layout;
+        this.dse51 = dse51;
+        localSource = dse51 ? "system.local" : "nodes/local";
+        peersSource = dse51 ? "system.peers" : "nodes/peers";
     }
 
     NodeReport inspect(String hostname)
@@ -160,10 +181,11 @@ final class NodeInspector
         report.softwareVersion = FBUtilities.getReleaseVersionString();
         report.generatedAt = FBUtilities.now().toString();
         report.hostname = hostname;
+        report.source = dse51 ? "DSE 5.1" : "DSE 6";
         guarded("the inputs", this::recordInputs);
         String snitch = dseSnitch();
         boolean rackdcUsed = snitch != null && (snitch.endsWith(GOSSIPING_PROPERTY_FILE_SNITCH) || isEc2Snitch(snitch));
-        boolean simpleSnitch = getString(layout.cassandraConf, "endpoint_snitch") == null &&
+        boolean simpleSnitch = !dse51 && getString(layout.cassandraConf, "endpoint_snitch") == null &&
                                !layout.unreadable.containsKey(NodeLayout.CASSANDRA_YAML);
         String rackdcReader = snitch != null ? snitch : simpleSnitch ? DSE_SIMPLE_SNITCH : null;
         layout.unreadable.forEach((what, why) -> {
@@ -179,12 +201,36 @@ final class NodeInspector
                 findings.add(info("UNREADABLE_INPUT", cannotRead(what) + why + ", which the snitch " + rackdcReader +
                                                       " does not read"));
         });
-        if (!layout.defaultsAssumed.isEmpty())
+        List<String> assumed = new ArrayList<>();
+        for (String directory : layout.defaultsAssumed)
+            if (!dse51 || !directory.startsWith("metadata_directory:")) // DSE 5.1 has none
+                assumed.add(directory);
+        if (!assumed.isEmpty())
             findings.add(info("DEFAULTS_ASSUMED", "DSE's cassandra.yaml does not set these directories, DSE's " +
-                                                  "defaults are assumed: " + list(layout.defaultsAssumed)));
+                                                  "defaults are assumed: " + list(assumed)));
 
-        guarded("nodes/local and nodes/peers", this::inspectNodesFiles);
+        guarded(localSource + " and " + peersSource, this::inspectNodesFiles);
         guarded("cassandra.yaml and dse.yaml", this::inspectConfiguration);
+        if (dse51)
+            guarded(NodeLayout.JVM_OPTIONS, this::inspectJvmOptions);
+        else
+            inspectSchema();
+        guarded("the data directories", this::inspectDataDirectories);
+        guarded("the sstables system_info_encryption encrypts", this::inspectSystemInfoEncryptedSSTables);
+        guarded("the hints directory", this::inspectHints);
+        guarded("the commit log directory", this::inspectCommitLog);
+        String readTables = dse51 ? "system.local and system.peers are" : "system_schema and system_auth are";
+        findings.add(info("SSTABLES_ONLY",
+                          readTables + " read from their sstables, without what DSE has not flushed"));
+        guarded("the metadata directory", this::inspectMetadataDirectory);
+
+        findings.sort(Comparator.comparing(f -> f.severity));
+        report.result = report.resultOfFindings();
+        return report;
+    }
+
+    private void inspectSchema()
+    {
         SchemaInspector schema = new SchemaInspector(layout.dataDirectories, dsefsKeyspace(), partitioner(),
                                                      isTrue(get(layout.dseConf, "system_info_encryption", "enabled")),
                                                      nodesByDataCenter(),
@@ -200,19 +246,6 @@ final class NodeInspector
             summary.put("keyspace_names", schema.keyspaceNames());
             report.inputs.put("schema", summary);
         }
-
-        guarded("the data directories", this::inspectDataDirectories);
-        guarded("the sstables system_info_encryption encrypts", this::inspectSystemInfoEncryptedSSTables);
-        guarded("the hints directory", this::inspectHints);
-        guarded("the commit log directory", this::inspectCommitLog);
-        findings.add(info("SSTABLES_ONLY",
-                          "system_schema and system_auth are read from their sstables, without what DSE has not " +
-                          "flushed"));
-        guarded("the metadata directory", this::inspectMetadataDirectory);
-
-        findings.sort(Comparator.comparing(f -> f.severity));
-        report.result = report.resultOfFindings();
-        return report;
     }
 
     /** An unexpected error is a blocking finding: the other parts still run and the node is never ready unchecked. */
@@ -249,6 +282,8 @@ final class NodeInspector
         report.inputs.put("metadata_directory", layout.metadataDirectory.toString());
         report.inputs.put("commitlog_directory", layout.commitLogDirectory.toString());
         report.inputs.put("hints_directory", layout.hintsDirectory.toString());
+        if (dse51)
+            report.inputs.put("jvm_options", layout.jvmOptions.toString());
     }
 
     // ---- nodes/local, nodes/peers, releases, workloads ----
@@ -264,6 +299,48 @@ final class NodeInspector
     }
 
     private void inspectNodesFiles()
+    {
+        if (dse51)
+            readSystemTables();
+        else
+            readNodesFiles();
+        String installed = null;
+        try
+        {
+            installed = layout.installedDseVersion();
+            if (installed == null && local != null && layout.dseHome != null)
+                findings.add(warning("INSTALLED_RELEASE_UNKNOWN", "no ds_version.txt in " + layout.dseHome));
+            else if (installed == null && local != null)
+                findings.add(warning("INSTALLED_RELEASE_UNKNOWN", "no DSE installation found (" +
+                                                                  noInstallationPlaces() + ')'));
+        }
+        catch (IOException e)
+        {
+            findings.add(warning("INSTALLED_RELEASE_UNKNOWN", "cannot read ds_version.txt: " + e.getMessage()));
+        }
+        report.node.installedDseVersion = installed;
+
+        if (local != null)
+        {
+            report.node.hostId = string(local.hostId);
+            report.node.broadcastAddress = address(local.broadcastAddress);
+            report.node.listenAddress = address(local.listenAddress);
+            report.node.clusterName = local.clusterName;
+            report.node.dataCenter = local.dataCenter;
+            report.node.rack = local.rack;
+            report.node.releaseVersion = local.releaseVersion;
+            report.node.dseVersion = local.dseVersion;
+            report.node.schemaVersion = string(local.schemaVersion);
+            checkLocalRelease(installed);
+            List<String> nonCore = DseNonCoreTraces.nonCore(local.workloads());
+            if (!nonCore.isEmpty())
+                findings.add(blocking("NON_CORE_WORKLOAD", "this node (" + localSource + ") records DSE workloads " +
+                                                           "other than Cassandra: " + String.join(", ", nonCore)));
+        }
+        checkPeers();
+    }
+
+    private void readNodesFiles()
     {
         Path nodes = layout.metadataDirectory.toPath().resolve("nodes");
         // DSE, and the import of HCD 2.0, put a nodes/local.old or nodes/peers.old back in place of the file
@@ -305,41 +382,32 @@ final class NodeInspector
                 findings.add(blocking("UNREADABLE_INPUT", cannotRead("nodes/peers") + e.getMessage()));
             }
         }
+    }
 
-        String installed = null;
+    private void readSystemTables()
+    {
         try
         {
-            installed = layout.installedDseVersion();
-            if (installed == null && local != null && layout.dseHome != null)
-                findings.add(warning("INSTALLED_RELEASE_UNKNOWN", "no ds_version.txt in " + layout.dseHome));
-            else if (installed == null && local != null)
-                findings.add(warning("INSTALLED_RELEASE_UNKNOWN", "no DSE installation found (" +
-                                                                  noInstallationPlaces() + ')'));
+            List<NodesEntry> rows = NodesEntry.readSystemTable(layout.dataDirectories, false);
+            local = rows.isEmpty() ? null : rows.get(0);
+            if (local == null)
+                findings.add(blocking("NOT_A_DSE_NODE", "no row of system.local in " + layout.dataDirectories));
         }
-        catch (IOException e)
+        catch (IOException | RuntimeException e)
         {
-            findings.add(warning("INSTALLED_RELEASE_UNKNOWN", "cannot read ds_version.txt: " + e.getMessage()));
+            findings.add(blocking("UNREADABLE_INPUT", cannotRead("system.local") + rootCause(e)));
         }
-        report.node.installedDseVersion = installed;
-
-        if (local != null)
+        try
         {
-            report.node.hostId = string(local.hostId);
-            report.node.broadcastAddress = address(local.broadcastAddress);
-            report.node.listenAddress = address(local.listenAddress);
-            report.node.clusterName = local.clusterName;
-            report.node.dataCenter = local.dataCenter;
-            report.node.rack = local.rack;
-            report.node.releaseVersion = local.releaseVersion;
-            report.node.dseVersion = local.dseVersion;
-            report.node.schemaVersion = string(local.schemaVersion);
-            checkLocalRelease(installed);
-            List<String> nonCore = DseNonCoreTraces.nonCore(local.workloads());
-            if (!nonCore.isEmpty())
-                findings.add(blocking("NON_CORE_WORKLOAD", "this node (nodes/local) records DSE workloads other than " +
-                                                           "Cassandra: " + String.join(", ", nonCore)));
+            peers = NodesEntry.readSystemTable(layout.dataDirectories, true);
+            peersRead = true;
+            if (peers.isEmpty() && local != null)
+                findings.add(info("NO_PEERS", "system.peers records no peer: this node is counted as a single node"));
         }
-        checkPeers();
+        catch (IOException | RuntimeException e)
+        {
+            findings.add(blocking("UNREADABLE_INPUT", cannotRead("system.peers") + rootCause(e)));
+        }
     }
 
     /**
@@ -359,9 +427,16 @@ final class NodeInspector
     private void checkLocalRelease(@Nullable String installed)
     {
         localRelease = parse(local.releaseVersion);
-        StorageCompatibilityMode storageMode = dse6StorageMode(localRelease);
+        StorageCompatibilityMode storageMode = dse51 ? (isDse51551(local.releaseVersion, local.dseVersion)
+                                                        ? StorageCompatibilityMode.DSE_5_1 : null)
+                                                     : dse6StorageMode(localRelease);
         report.storageCompatibilityMode = storageMode == null ? null : storageMode.name();
-        if (!DseCompat.isDse6ReleaseVersion(localRelease))
+        if (dse51 && storageMode == null)
+            findings.add(blocking("DSE_RELEASE", "system.local records " + recorded(local) + ", not DSE " +
+                                                 DSE51_VERSION));
+        else if (dse51)
+            findings.add(info("DSE_RELEASE", "DSE " + DSE51_VERSION + " is accepted"));
+        else if (!DseCompat.isDse6ReleaseVersion(localRelease))
             findings.add(blocking("DSE_RELEASE", "nodes/local records the release " + local.releaseVersion +
                                                  ", not a DSE 6 release"));
         else if (storageMode == null)
@@ -376,9 +451,37 @@ final class NodeInspector
                                                               : installed;
             if (!installedRelease.equals(local.dseVersion))
                 findings.add(blocking("INSTALLED_RELEASE_MISMATCH", "the DSE installation " + layout.dseHome + " is " +
-                                                                    installed + " but nodes/local records DSE " +
+                                                                    installed + " but " + localSource +
+                                                                    " records DSE " +
                                                                     local.dseVersion));
         }
+    }
+
+    /** The release and {@code dse_version} an entry records, the missing ones left out. */
+    private static String recorded(NodesEntry entry)
+    {
+        if (entry.releaseVersion == null && entry.dseVersion == null)
+            return "neither release_version nor dse_version";
+        if (entry.releaseVersion == null)
+            return "dse_version " + entry.dseVersion;
+        return "the release " + entry.releaseVersion + (entry.dseVersion == null ? "" : " and dse_version " +
+                                                                                        entry.dseVersion);
+    }
+
+    /** Whether {@code release} and {@code dse_version}, either null but not both, say DSE 5.1.51. */
+    @VisibleForTesting
+    static boolean isDse51551(@Nullable String release, @Nullable String dseVersion)
+    {
+        return (release != null || dseVersion != null) && (release == null || DSE51_RELEASE.equals(release)) &&
+               (dseVersion == null || DSE51_VERSION.equals(dseVersion));
+    }
+
+    /** Whether a recorded release is of the source release: DSE 6's {@code 4.0.0.x}, DSE 5.1's {@code 3.11.3.x}. */
+    private boolean isSourceRelease(CassandraVersion release)
+    {
+        if (!dse51)
+            return DseCompat.isDse6ReleaseVersion(release);
+        return release.major == 3 && release.minor == 11 && release.patch == 3 && release.hotfix >= 0;
     }
 
     /** The places looked in for a DSE installation, for the finding that none was found. */
@@ -399,7 +502,7 @@ final class NodeInspector
     {
         List<String> otherReleases = new ArrayList<>();
         List<String> upgraded = new ArrayList<>();
-        List<String> notDse6 = new ArrayList<>();
+        List<String> notSource = new ArrayList<>();
         List<String> unknown = new ArrayList<>();
         for (NodesEntry peer : peers)
         {
@@ -414,7 +517,11 @@ final class NodeInspector
             entry.dseVersion = peer.dseVersion;
             entry.schemaVersion = string(peer.schemaVersion);
             CassandraVersion release = parse(peer.releaseVersion);
-            if (release == null)
+            if (release == null && dse51 && peer.dseVersion != null && !isDse51551(null, peer.dseVersion))
+            {
+                otherReleases.add(address + " (DSE " + peer.dseVersion + ')');
+            }
+            else if (release == null)
             {
                 unknown.add(peer.releaseVersion == null ? address
                                                         : address + " (release \"" + peer.releaseVersion + "\")");
@@ -424,11 +531,12 @@ final class NodeInspector
                 entry.upgraded = true;
                 upgraded.add(address + " (release " + peer.releaseVersion + ')');
             }
-            else if (!DseCompat.isDse6ReleaseVersion(release))
+            else if (!isSourceRelease(release))
             {
-                notDse6.add(address + " (release " + peer.releaseVersion + ')');
+                notSource.add(address + " (release " + peer.releaseVersion + ')');
             }
-            else if (localRelease != null && !release.equals(localRelease))
+            else if (dse51 ? !isDse51551(peer.releaseVersion, peer.dseVersion)
+                           : localRelease != null && !release.equals(localRelease))
             {
                 otherReleases.add(address + ' ' + peer.releaseVersion +
                                   (peer.dseVersion == null ? "" : " (DSE " + peer.dseVersion + ')'));
@@ -436,21 +544,22 @@ final class NodeInspector
             report.peers.add(entry);
             List<String> nonCore = DseNonCoreTraces.nonCore(peer.workloads());
             if (!nonCore.isEmpty())
-                findings.add(blocking("NON_CORE_WORKLOAD", "peer " + address + " (nodes/peers) records DSE workloads " +
-                                                           "other than Cassandra: " + String.join(", ", nonCore)));
+                findings.add(blocking("NON_CORE_WORKLOAD", "peer " + address + " (" + peersSource + ") records DSE " +
+                                                           "workloads other than Cassandra: " +
+                                                           String.join(", ", nonCore)));
         }
         if (!otherReleases.isEmpty())
             findings.add(blocking("MIXED_RELEASES", "this node runs " + local.releaseVersion +
-                                                    ", peers (nodes/peers) " + list(otherReleases)));
-        if (!notDse6.isEmpty())
-            findings.add(blocking("PEER_RELEASE", "peers recorded with a release that is neither DSE 6 nor HCD 2.0: " +
-                                                  list(notDse6)));
+                                                    ", peers (" + peersSource + ") " + list(otherReleases)));
+        if (!notSource.isEmpty())
+            findings.add(blocking("PEER_RELEASE", "peers recorded with a release that is neither " + report.source +
+                                                  " nor HCD 2.0: " + list(notSource)));
         if (!upgraded.isEmpty())
             findings.add(info("UPGRADED_PEERS", "peers already running HCD 2.0 (the cluster is in the mixed " +
                                                 "phase): " + list(upgraded)));
         if (!unknown.isEmpty())
-            findings.add(warning("PEER_RELEASE_UNKNOWN", "peers whose release nodes/peers does not record or that " +
-                                                         "is not a version: " + list(unknown)));
+            findings.add(warning("PEER_RELEASE_UNKNOWN", "peers whose release " + peersSource + " does not record " +
+                                                         "or that is not a version: " + list(unknown)));
     }
 
     /**
@@ -491,18 +600,22 @@ final class NodeInspector
         report.node.internodeEncryption = encryption == null ? null : encryption.trim();
         Object nodesync = get(yaml, "nodesync", "enabled");
         boolean nodesyncDisabledInYaml = nodesync != null && NodeLayout.isFalse(nodesync);
-        if (!yaml.isEmpty() && !nodesyncDisabledInYaml)
+        if (!dse51 && !yaml.isEmpty() && !nodesyncDisabledInYaml)
             findings.add(warning("NODESYNC", nodesync == null ? "DSE's cassandra.yaml does not set nodesync.enabled"
                                                               : "DSE's cassandra.yaml sets nodesync.enabled: " +
                                                                 nodesync));
 
         if (!yaml.isEmpty())
             checkAuthentication(yaml, dse);
+        // DSE 5.1: HCD 2.0 refuses restricted tables and rows/ grants, not the setting
+        String rlac = "authorization_options.allow_row_level_security is true in dse.yaml";
         if (isTrue(get(dse, "authorization_options", "allow_row_level_security")))
-            findings.add(blocking("ROW_LEVEL_ACCESS",
-                                  "authorization_options.allow_row_level_security is true in dse.yaml"));
+            findings.add(dse51 ? warning("ROW_LEVEL_ACCESS", rlac) : blocking("ROW_LEVEL_ACCESS", rlac));
         checkSnitch(yaml, dse);
-        checkInternodeTls(yaml);
+        if (dse51)
+            checkNativePorts(yaml);
+        else
+            checkInternodeTls(yaml);
         String partitioner = getString(yaml, "partitioner");
         if (partitioner != null)
         {
@@ -545,9 +658,22 @@ final class NodeInspector
             findings.add(blocking("TIERED_STORAGE", "dse.yaml sets tiered_storage_options " +
                                                     ((Map<?, ?>) tiered).keySet()));
         String solrDataDir = getString(dse, "solr_data_dir");
-        if (solrDataDir != null && Files.exists(Path.of(solrDataDir)))
+        if (solrDataDir != null && exists(solrDataDir))
             findings.add(blocking("SOLR_DATA", "the DSE Search data directory " + solrDataDir +
                                                " (solr_data_dir in dse.yaml) exists"));
+    }
+
+    /** Whether the file a setting names exists; false for a value that is no path. */
+    private static boolean exists(String path)
+    {
+        try
+        {
+            return !path.isEmpty() && Files.exists(Path.of(path));
+        }
+        catch (InvalidPathException e)
+        {
+            return false;
+        }
     }
 
     /** DSE's partitioner, {@code Murmur3Partitioner} when unset or not in this build (reported by the config check). */
@@ -658,7 +784,8 @@ final class NodeInspector
     private String dseSnitch()
     {
         String snitch = getString(layout.cassandraConf, "endpoint_snitch");
-        if (snitch != null && snitch.endsWith(DSE_DELEGATE_SNITCH))
+        // DSE 5.1 has no delegated_snitch
+        if (!dse51 && snitch != null && snitch.endsWith(DSE_DELEGATE_SNITCH))
             return getString(layout.dseConf, "delegated_snitch"); // null when dse.yaml names none
         return snitch;
     }
@@ -680,9 +807,9 @@ final class NodeInspector
         String configured = getString(yaml, "endpoint_snitch");
         String snitch = dseSnitch();
         String target = targetSnitch();
-        String dcAndRack = local == null ? "the dc and rack of nodes/local"
+        String dcAndRack = local == null ? "the dc and rack of " + localSource
                                          : "dc=" + local.dataCenter + ", rack=" + local.rack;
-        String runs = configured == null ? DSE_SIMPLE_SNITCH + " (no endpoint_snitch)"
+        String runs = configured == null ? (dse51 ? "of DSE" : DSE_SIMPLE_SNITCH) + " (no endpoint_snitch)"
                     : !configured.endsWith(DSE_DELEGATE_SNITCH) ? configured
                     : configured + " delegating to " + (snitch == null ? "an unknown snitch" : snitch);
         if (target.equals(snitch) && !loadable(snitch, LOCATOR_PACKAGE))
@@ -697,8 +824,8 @@ final class NodeInspector
             if ((dc != null && !dc.trim().equals(local.dataCenter)) ||
                 (rack != null && !rack.trim().equals(local.rack)))
                 findings.add(warning("IDENTITY_MISMATCH", "cassandra-rackdc.properties says dc=" + dc + ", rack=" +
-                                                          rack + " but nodes/local records " + local.dataCenter + '/' +
-                                                          local.rack));
+                                                          rack + " but " + localSource + " records " +
+                                                          local.dataCenter + '/' + local.rack));
         }
         if (isEc2Snitch(snitch))
         {
@@ -711,12 +838,63 @@ final class NodeInspector
         String clusterName = getString(yaml, "cluster_name");
         if (local != null && clusterName != null && local.clusterName != null && !clusterName.equals(local.clusterName))
             findings.add(warning("IDENTITY_MISMATCH", "DSE's cassandra.yaml says cluster_name " + clusterName +
-                                                      " but nodes/local records " + local.clusterName));
+                                                      " but " + localSource + " records " + local.clusterName));
         Object numTokens = yaml.get("num_tokens");
         Integer tokens = local == null ? null : local.tokenCount();
         if (tokens != null && numTokens != null && !numTokens.toString().trim().equals(tokens.toString()))
             findings.add(warning("IDENTITY_MISMATCH", "DSE's cassandra.yaml says num_tokens " + numTokens +
-                                                      " but nodes/local records " + tokens + " tokens"));
+                                                      " but " + localSource + " records " + tokens + " tokens"));
+    }
+
+    /** DSE 5.1 publishes no native port of a node: drivers use one port for every node, so two ports block. */
+    private void checkNativePorts(Map<String, Object> yaml)
+    {
+        Object port = yaml.get("native_transport_port");
+        Object sslPort = yaml.get("native_transport_port_ssl");
+        String plain = port == null ? "9042" : port.toString().trim();
+        if (sslPort != null && !sslPort.toString().trim().equals(plain))
+            findings.add(blocking("NATIVE_PORTS", "DSE's cassandra.yaml sets native_transport_port " + plain +
+                                                  " and native_transport_port_ssl " + sslPort.toString().trim()));
+    }
+
+    /** DSE 5.1's {@code jvm.options}: Thrift, the options HCD 2.0 refuses, a DSE Search data directory. */
+    private void inspectJvmOptions()
+    {
+        Map<String, String> properties;
+        try
+        {
+            properties = layout.readJvmProperties();
+        }
+        catch (IOException | RuntimeException e)
+        {
+            findings.add(blocking("UNREADABLE_INPUT", cannotRead(NodeLayout.JVM_OPTIONS) + layout.jvmOptions + " (" +
+                                                      NodeLayout.reason(e) + ')'));
+            return;
+        }
+        // the JVM option decides alone when it is set (Boolean.parseBoolean, as DSE reads it), else cassandra.yaml
+        String startRpcOption = properties.get("cassandra.start_rpc");
+        Object startRpc = layout.cassandraConf.get("start_rpc");
+        if (startRpcOption != null ? Boolean.parseBoolean(startRpcOption)
+                                   : !layout.unreadable.containsKey(NodeLayout.CASSANDRA_YAML) &&
+                                     !NodeLayout.isFalse(startRpc))
+            findings.add(blocking("THRIFT", "Thrift starts with DSE (" +
+                                            (startRpcOption != null ? "-Dcassandra.start_rpc=" + startRpcOption +
+                                                                      " in " + layout.jvmOptions
+                                                                    : "start_rpc " + (startRpc == null ? "unset"
+                                                                                                       : startRpc) +
+                                                                      " in DSE's cassandra.yaml") + ')'));
+        List<String> refused = new ArrayList<>();
+        for (String property : REFUSED_JVM_PROPERTIES)
+            if (Boolean.parseBoolean(properties.get(property)))
+                refused.add("-D" + property + '=' + properties.get(property));
+        if (!refused.isEmpty())
+            findings.add(blocking("JVM_OPTIONS", layout.jvmOptions + " sets " + String.join(" and ", refused)));
+        String solrDataDir = properties.get("dse.solr.data.dir");
+        // the directory of dse.yaml has its own finding
+        if (solrDataDir != null && !solrDataDir.equals(getString(layout.dseConf, "solr_data_dir")) &&
+            exists(solrDataDir))
+            findings.add(blocking("SOLR_DATA", "the DSE Search data directory " + solrDataDir +
+                                               " (-Ddse.solr.data.dir in " + layout.jvmOptions + ") exists"));
     }
 
     /** {@code server_encryption_options.internode_encryption}, {@code none} when unset. */
@@ -970,7 +1148,7 @@ final class NodeInspector
         for (File file : committed)
         {
             String name = file.name();
-            String problem = sstableProblem(name);
+            String problem = sstableProblem(name, dse51);
             if (problem != null)
                 problems.computeIfAbsent(problem, p -> new TreeMap<>())
                         .computeIfAbsent(table, t -> new ArrayList<>())
@@ -1008,6 +1186,10 @@ final class NodeInspector
     static final String LISTED_WITHOUT_LOGS = "the sstables of their directory checked for their format only, " +
                                               "those without a TOC.txt named in each entry: ";
     static final String BIG_FORMAT = "big sstables, which DSE 6 does not write";
+    static final String OLDER_BIG = "big sstables older than me";
+    static final String TRIE_FORMAT = "trie sstables, which DSE 5.1 does not write";
+    /** The version in an sstable name of Cassandra 2.1 and older, such as {@code ka} in {@code ks-t-ka-1-Data.db}. */
+    private static final Pattern LEGACY_VERSION = Pattern.compile("[a-z]{2}");
     static final String NEWER_BIG = "big sstables newer than me";
     static final String NEWER_TRIE = "trie sstables newer than bb";
     static final String OLDER_TRIE = "trie sstables older than bb";
@@ -1019,21 +1201,37 @@ final class NodeInspector
 
     /**
      * What is wrong with a {@code -Data.db} file name of a DSE node's data directory, or null when it is a {@code bb}
-     * sstable; {@link #OLDER_TRIE} is a note, not a problem.
+     * sstable (DSE 5.1: a big {@code me} one); {@link #OLDER_TRIE} is a note, not a problem.
      */
     @Nullable
-    static String sstableProblem(String fileName)
+    static String sstableProblem(String fileName, boolean dse51)
     {
         List<String> tokens = Splitter.on('-').splitToList(fileName);
+        // <keyspace>-<table>-<version>-<generation>-Data.db: a name before Cassandra 2.2, which DSE 5.1 still reads
+        if (dse51 && tokens.size() == 5 && LEGACY_VERSION.matcher(tokens.get(2)).matches() &&
+            tokens.get(2).compareTo("ma") < 0)
+            return OLDER_BIG;
         if (tokens.size() != 4)
             return UNKNOWN_NAME;
         SSTableFormat<?, ?> format = DatabaseDescriptor.getSSTableFormats().get(tokens.get(2));
         if (format == null || !Version.validate(tokens.get(0)))
             return UNKNOWN_NAME;
-        if (format instanceof BigFormat)
+        if (format instanceof BigFormat && !dse51)
             return tokens.get(0).compareTo(DSE_6_MAX_BIG_VERSION) > 0 ? NEWER_BIG : BIG_FORMAT;
-        if (!(format instanceof BtiFormat))
+        if (format instanceof BigFormat)
+        {
+            int order = tokens.get(0).compareTo(DseCompatibilityConfig.DSE_51_BIG_VERSION);
+            if (order != 0)
+                return order < 0 ? OLDER_BIG : NEWER_BIG;
+        }
+        else if (!(format instanceof BtiFormat))
+        {
             return UNKNOWN_NAME;
+        }
+        else if (dse51)
+        {
+            return TRIE_FORMAT;
+        }
         SSTableId id;
         try
         {
@@ -1045,6 +1243,8 @@ final class NodeInspector
         }
         if (!(id instanceof SequenceBasedSSTableId))
             return NON_NUMERIC_ID;
+        if (dse51)
+            return null;
         if (tokens.get(0).compareTo(DseCompatibilityConfig.DSE_6_TRIE_INDEX_FORMAT_VERSION) > 0)
             return NEWER_TRIE;
         if (tokens.get(0).compareTo(DseCompatibilityConfig.DSE_6_TRIE_INDEX_FORMAT_VERSION) < 0)
@@ -1207,7 +1407,10 @@ final class NodeInspector
                 if (!matcher.matches())
                     continue;
                 String hostId = matcher.group(1);
-                if (matcher.group(3).isEmpty())
+                // DSE 6 names its files v<version>, DSE 5.1 with its version 1 alone
+                boolean dseFile = dse51 ? matcher.group(3).isEmpty() && DSE51_HINTS_VERSION.equals(matcher.group(4))
+                                        : !matcher.group(3).isEmpty();
+                if (!dseFile)
                 {
                     notDse.add(file.name());
                     continue;
@@ -1247,15 +1450,17 @@ final class NodeInspector
         {
             List<String> items = new ArrayList<>();
             notInRing.forEach((hostId, files) -> items.add(hostId + ": " + files + " file(s)"));
-            // without nodes/local and nodes/peers a host id may be of a peer or of this node: an info, not a warning
+            // without the local and peers entries a host id may be of a peer or of this node: an info, not a warning
             if (local != null && peersRead)
                 findings.add(warning("PENDING_HINTS",
-                                     "DSE hints files for host ids neither in nodes/local nor in nodes/peers: " +
+                                     "DSE hints files for host ids neither in " + localSource + " nor in " +
+                                     peersSource + ": " +
                                      list(items) +
                                      (peersFileMissing ? "; nodes/peers is missing (NO_PEERS_FILE)" : "")));
             else
                 findings.add(info("PENDING_HINTS",
-                                  "DSE hints files for host ids not checked, nodes/local or nodes/peers not read: " +
+                                  "DSE hints files for host ids not checked, " + localSource + " or " + peersSource +
+                                  " not read: " +
                                   list(items)));
         }
         if (!compressed.isEmpty())
@@ -1263,8 +1468,10 @@ final class NodeInspector
         if (!unreadableHeaders.isEmpty())
             findings.add(warning("HINTS_UNREADABLE", "DSE hints files whose header cannot be read: " +
                                                      list(unreadableHeaders)));
+        // DSE 5.1 never delivers another version and blocks the later files of the target
+        String notDseFiles = "hints files DSE did not write: " + list(notDse);
         if (!notDse.isEmpty())
-            findings.add(warning("NON_DSE_HINTS", "hints files DSE did not write: " + list(notDse)));
+            findings.add(dse51 ? blocking("NON_DSE_HINTS", notDseFiles) : warning("NON_DSE_HINTS", notDseFiles));
     }
 
     /**
@@ -1381,11 +1588,14 @@ final class NodeInspector
             return;
         }
         report.inputs.put("commitlog_segments_by_version", versions);
+        int dseVersion = dse51 ? DSE51_COMMITLOG_VERSION : DSE_COMMITLOG_VERSION;
         Map<Integer, Integer> others = new TreeMap<>(versions);
-        others.remove(DSE_COMMITLOG_VERSION);
+        others.remove(dseVersion);
+        String message = "commit log segments of versions other than DSE's " + dseVersion + " (version: count): " +
+                         others;
+        // DSE 5.1 refuses to replay them
         if (!others.isEmpty())
-            findings.add(warning("COMMITLOG_VERSION", "commit log segments of versions other than DSE's " +
-                                                      DSE_COMMITLOG_VERSION + " (version: count): " + others));
+            findings.add(dse51 ? blocking("COMMITLOG_VERSION", message) : warning("COMMITLOG_VERSION", message));
     }
 
     private void inspectMetadataDirectory()

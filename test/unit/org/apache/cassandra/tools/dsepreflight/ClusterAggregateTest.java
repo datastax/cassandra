@@ -233,9 +233,9 @@ public class ClusterAggregateTest
         Aggregate aggregate = aggregate(reports);
         assertThat(aggregate.exitCode).isEqualTo(DsePreflight.EXIT_BLOCKED);
         assertThat(aggregate.codes("BLOCKING")).containsExactlyInAnyOrder("MIXED_RELEASES", "SCHEMA_DISAGREEMENT", "CLUSTER_NAMES");
-        assertThat(aggregate.messages("MIXED_RELEASES")).isEqualTo("the nodes record different release_version in nodes/local: " +
+        assertThat(aggregate.messages("MIXED_RELEASES")).isEqualTo("the nodes record different release_version: " +
                                                                    RELEASE + " on 10.0.0.2, 10.0.0.3; 4.0.0.6926 on 10.0.0.1");
-        assertThat(aggregate.messages("SCHEMA_DISAGREEMENT")).isEqualTo("the nodes record different schema versions in nodes/local: " +
+        assertThat(aggregate.messages("SCHEMA_DISAGREEMENT")).isEqualTo("the nodes record different schema versions: " +
                                                                         "42be62c3-6cac-39ac-8412-42c8cbd3485c on 10.0.0.2; " +
                                                                         SCHEMA + " on 10.0.0.1, 10.0.0.3");
         assertThat(aggregate.messages("CLUSTER_NAMES")).startsWith("the reports come from more than one cluster: ")

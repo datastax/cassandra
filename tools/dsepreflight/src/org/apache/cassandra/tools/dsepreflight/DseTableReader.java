@@ -18,6 +18,11 @@ package org.apache.cassandra.tools.dsepreflight;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.nio.file.FileVisitResult;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.SimpleFileVisitor;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -28,6 +33,8 @@ import java.util.regex.Pattern;
 import javax.annotation.Nullable;
 
 import com.google.common.annotations.VisibleForTesting;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import org.apache.cassandra.cql3.ColumnIdentifier;
 import org.apache.cassandra.cql3.UntypedResultSet;
@@ -49,6 +56,7 @@ import org.apache.cassandra.io.sstable.format.SSTableFormat.Components;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.io.sstable.format.StatsComponent;
 import org.apache.cassandra.io.sstable.format.TOCComponent;
+import org.apache.cassandra.io.sstable.format.big.BigFormat;
 import org.apache.cassandra.io.sstable.format.bti.BtiFormat;
 import org.apache.cassandra.io.sstable.metadata.MetadataType;
 import org.apache.cassandra.io.util.File;
@@ -61,15 +69,24 @@ import org.apache.cassandra.utils.FBUtilities;
  * Reads the rows of one table from a node's sstables, offline and read-only: those of the data directories or of a
  * snapshot, or one sstable on its own ({@link #readSSTable}). Only trie sstables of committed transactions
  * ({@link LifecycleTransaction#getFiles}) are opened, without validation, which neither rebuilds nor saves any
- * component. The table is described by the serialization headers of its sstables (the union of their columns, with the
- * types they were written with), so that a column DSE has and this software does not, such as the {@code restricted}
- * set of DSE's {@code system_auth.role_permissions}, is read too; the primary key columns are named by the caller.
+ * component; the big sstables of a DSE 5.1 node are opened from scratch copies ({@link #readBig}). The table is
+ * described by the serialization headers of its sstables (the union of their columns, with the types they were
+ * written with), so that a column DSE has and this software does not, such as the {@code restricted} set of DSE's
+ * {@code system_auth.role_permissions}, is read too; the primary key columns are named by the caller.
  * Sstables read together are merged as a node merges them, so rows deleted later are not returned.
  */
 final class DseTableReader
 {
+    private static final Logger logger = LoggerFactory.getLogger(DseTableReader.class);
+
     /** The table id at the end of the name of a table directory. */
     private static final Pattern TABLE_ID = Pattern.compile("[0-9a-f]{32}");
+    /** The components of a big sstable a scratch copy copies; the others it links. */
+    private static final List<Component> COPIED = List.of(Components.TOC, Components.STATS,
+                                                          BigFormat.Components.SUMMARY, Components.FILTER,
+                                                          Components.COMPRESSION_INFO, Components.DIGEST,
+                                                          Components.CRC);
+    private static final List<Component> LINKED = List.of(Components.DATA, BigFormat.Components.PRIMARY_INDEX);
 
     private DseTableReader()
     {
@@ -110,6 +127,22 @@ final class DseTableReader
     static TableRows read(List<File> dataDirectories, @Nullable String snapshot, String keyspace, String table,
                           List<String> partitionKey, List<String> clustering) throws IOException
     {
+        return read(dataDirectories, snapshot, keyspace, table, partitionKey, clustering, false);
+    }
+
+    /**
+     * As {@link #read(List, String, String, List, List)}, from the big sstables of a DSE 5.1 node: each is opened from
+     * a scratch copy ({@link #scratchCopy}), deleted once read; an sstable of another format is refused.
+     */
+    static TableRows readBig(List<File> dataDirectories, String keyspace, String table, List<String> partitionKey,
+                             List<String> clustering) throws IOException
+    {
+        return read(dataDirectories, null, keyspace, table, partitionKey, clustering, true);
+    }
+
+    private static TableRows read(List<File> dataDirectories, @Nullable String snapshot, String keyspace, String table,
+                                  List<String> partitionKey, List<String> clustering, boolean big) throws IOException
+    {
         List<Descriptor> descriptors = new ArrayList<>();
         boolean found = descriptors(dataDirectories, snapshot, keyspace, table, descriptors);
         List<String> names = new ArrayList<>(descriptors.size());
@@ -117,13 +150,90 @@ final class DseTableReader
             names.add(descriptor.baseFile().toString());
         if (descriptors.isEmpty())
             return new TableRows(List.of(), names, found);
-        for (Descriptor descriptor : descriptors)
-            checkTrieFormat(descriptor);
+        Path scratch = null;
+        try
+        {
+            List<Descriptor> readable = new ArrayList<>(descriptors.size());
+            for (Descriptor descriptor : descriptors)
+            {
+                if (!big)
+                {
+                    checkTrieFormat(descriptor);
+                    readable.add(descriptor);
+                    continue;
+                }
+                if (!BigFormat.is(descriptor.version.format))
+                    throw new IOException(descriptor.baseFile() + " is in the " + descriptor.version.format.name() +
+                                          " format, which DSE 5.1 does not write");
+                if (scratch == null)
+                    scratch = Files.createTempDirectory("dsepreflight-");
+                readable.add(scratchCopy(descriptor, scratch.resolve(Integer.toString(readable.size()))));
+            }
+            TableMetadata metadata = metadataFromHeaders(keyspace, table, readable, partitionKey, clustering);
+            List<UntypedResultSet.Row> rows = new ArrayList<>();
+            rows(readable, metadata, (row, cells) -> rows.add(row));
+            return new TableRows(rows, names, found);
+        }
+        finally
+        {
+            if (scratch != null)
+                deleteScratch(scratch);
+        }
+    }
 
-        TableMetadata metadata = metadataFromHeaders(keyspace, table, descriptors, partitionKey, clustering);
-        List<UntypedResultSet.Row> rows = new ArrayList<>();
-        rows(descriptors, metadata, (row, cells) -> rows.add(row));
-        return new TableRows(rows, names, found);
+    /** Deletes a scratch directory without following its links; what is left is logged, the rows are kept. */
+    private static void deleteScratch(Path scratch)
+    {
+        // the readers released are tidied asynchronously, and the tidy opens their files
+        LifecycleTransaction.waitForDeletions();
+        try
+        {
+            Files.walkFileTree(scratch, new SimpleFileVisitor<>()
+            {
+                @Override
+                public FileVisitResult visitFile(Path file, BasicFileAttributes attributes) throws IOException
+                {
+                    Files.delete(file);
+                    return FileVisitResult.CONTINUE;
+                }
+
+                @Override
+                public FileVisitResult postVisitDirectory(Path directory, IOException e) throws IOException
+                {
+                    Files.delete(directory);
+                    return FileVisitResult.CONTINUE;
+                }
+            });
+        }
+        catch (IOException | RuntimeException e)
+        {
+            logger.warn("Could not delete the scratch directory {}: {}", scratch, e.toString());
+        }
+    }
+
+    /**
+     * A copy of a big sstable in {@code directory}: opening one in place can delete its {@code Summary.db} or write
+     * its {@code TOC.txt}. The small components are copied, {@code Data.db} and {@code Index.db} linked.
+     */
+    private static Descriptor scratchCopy(Descriptor descriptor, Path directory) throws IOException
+    {
+        Path tableDirectory = Files.createDirectories(directory.resolve(descriptor.ksname)
+                                                               .resolve(descriptor.directory.name()));
+        Descriptor copy = new Descriptor(descriptor.version, new File(tableDirectory), descriptor.ksname,
+                                         descriptor.cfname, descriptor.id);
+        for (Component component : COPIED)
+        {
+            Path source = descriptor.fileFor(component).toPath();
+            if (Files.isRegularFile(source))
+                Files.copy(source, copy.fileFor(component).toPath());
+        }
+        for (Component component : LINKED)
+        {
+            Path source = descriptor.fileFor(component).toPath();
+            if (Files.isRegularFile(source))
+                Files.createSymbolicLink(copy.fileFor(component).toPath(), source.toAbsolutePath());
+        }
+        return copy;
     }
 
     /**
@@ -141,7 +251,7 @@ final class DseTableReader
         rows(List.of(descriptor), metadata, consumer);
     }
 
-    /** Only trie sstables are opened: opening a big one may delete its Summary.db or rewrite its TOC.txt. */
+    /** Only trie sstables are opened in place: opening a big one may delete its Summary.db or rewrite its TOC.txt. */
     private static void checkTrieFormat(Descriptor descriptor) throws IOException
     {
         if (!(descriptor.version.format instanceof BtiFormat))

@@ -43,16 +43,19 @@ import org.apache.commons.cli.Options;
 import org.apache.commons.cli.ParseException;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.io.sstable.format.big.BigSSTableReaderLoadingBuilder;
 import org.apache.cassandra.io.sstable.metadata.StatsMetadata;
+import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.JsonUtils;
 import org.apache.cassandra.utils.logging.LoggingSupportFactory;
 
 /**
- * {@code dsepreflight}: the preflight inspection of a DataStax Enterprise 6.8/6.9 node before its in-place upgrade to
- * HCD 2.0. Run on every DSE node, DSE running or stopped, from the unpacked HCD 2.0 tarball; it reads the node's files
- * and never writes to them. It reports whether the node can be upgraded, and exits with {@value #EXIT_BLOCKED}
- * when it finds a feature that forbids the upgrade. The aggregate mode checks the reports of every node together.
+ * {@code dsepreflight}: the preflight inspection of a DataStax Enterprise 6.8/6.9 or 5.1.51 node before its in-place
+ * upgrade to HCD 2.0. Run on every DSE node, DSE running or stopped, from the unpacked HCD 2.0 tarball; it reads the
+ * node's files and never writes to them. It reports whether the node can be upgraded, and exits with
+ * {@value #EXIT_BLOCKED} when it finds a feature that forbids the upgrade. The aggregate mode checks the reports of
+ * every node together.
  * <p>
  * Exit codes: {@value #EXIT_READY} ready (warnings allowed), {@value #EXIT_BLOCKED} blocking findings or a cluster not
  * ready, {@value #EXIT_ERROR} wrong usage or an error that stopped the inspection.
@@ -63,7 +66,7 @@ public final class DsePreflight
     public static final int EXIT_BLOCKED = 1;
     public static final int EXIT_ERROR = 2;
 
-    static final String USAGE = "dsepreflight [options]   inspect this DSE node\n" +
+    static final String USAGE = "dsepreflight [options]   inspect this DSE 6 or DSE 5.1 node\n" +
                                 "       dsepreflight --aggregate <directory> [--json <file>]   " +
                                 "check the reports of a cluster\n" +
                                 "       dsepreflight --paxos-rollback [options]   " +
@@ -71,7 +74,8 @@ public final class DsePreflight
     /** The options of the Paxos rollback mode only. */
     static final List<String> PAXOS_ROLLBACK_ONLY = List.of("snapshot", "dc", "serial-consistency", "cql");
     /** The options the Paxos rollback mode does not take. */
-    static final List<String> PAXOS_ROLLBACK_EXCLUDED = List.of("aggregate", "commitlog-dir", "hints-dir");
+    static final List<String> PAXOS_ROLLBACK_EXCLUDED = List.of("aggregate", "commitlog-dir", "hints-dir",
+                                                                "jvm-options");
     /** The options the aggregate mode takes; it refuses every other, so that none is silently ignored. */
     static final Set<String> AGGREGATE_OPTIONS = Set.of("aggregate", "json");
 
@@ -86,14 +90,12 @@ public final class DsePreflight
         System.exit(exitCode);
     }
 
-    /**
-     * An unreadable transaction log is a finding; its log message would print the whole directory listing. A DSE
-     * sstable's histogram beyond this build's largest bucket is logged as a warning while it is read for the schema.
-     */
+    /** Library warnings on what the findings report: transaction logs, DSE histograms, big sstables read offline. */
     private static void quietLibraryWarnings()
     {
         quiet(StatsMetadata.class.getName(), "ERROR");
         quiet("org.apache.cassandra.db.lifecycle", "OFF");
+        quiet(BigSSTableReaderLoadingBuilder.class.getName(), "ERROR");
     }
 
     private static void quiet(String logger, String level)
@@ -158,7 +160,7 @@ public final class DsePreflight
                 return aggregate(cmd, out, err);
             if (cmd.hasOption("paxos-rollback"))
                 return paxosRollback(cmd, out, err);
-            return inspect(cmd, out);
+            return inspect(cmd, out, err);
         }
         catch (OutOfMemoryError e)
         {
@@ -183,6 +185,7 @@ public final class DsePreflight
         layoutOptions.cassandraYaml = path(cmd, "cassandra-yaml");
         layoutOptions.dseYaml = path(cmd, "dse-yaml");
         layoutOptions.rackdc = path(cmd, "rackdc");
+        layoutOptions.jvmOptions = path(cmd, "jvm-options");
         if (cmd.hasOption("data-dir"))
             for (String dataDirectory : cmd.getOptionValues("data-dir"))
                 layoutOptions.dataDirectories.add(Path.of(dataDirectory));
@@ -192,9 +195,16 @@ public final class DsePreflight
         return new NodeLayout(layoutOptions);
     }
 
-    private static int inspect(CommandLine cmd, PrintStream out) throws IOException
+    private static int inspect(CommandLine cmd, PrintStream out, PrintStream err) throws IOException
     {
-        NodeReport report = new NodeInspector(layout(cmd)).inspect(hostname());
+        NodeLayout layout = layout(cmd);
+        boolean dse51 = isDse51Node(layout);
+        if (!dse51 && cmd.hasOption("jvm-options"))
+        {
+            err.println("--jvm-options applies to DSE 5.1 nodes only, and this node is inspected as a DSE 6 node");
+            return EXIT_ERROR;
+        }
+        NodeReport report = new NodeInspector(layout, dse51).inspect(hostname());
         // printed first, so that a report that cannot be written as JSON still leaves the findings with the operator
         printNodeReport(report, out);
         if (cmd.hasOption("json"))
@@ -207,6 +217,44 @@ public final class DsePreflight
     static int exitCode(NodeReport report)
     {
         return NodeReport.READY.equals(report.result) ? EXIT_READY : EXIT_BLOCKED;
+    }
+
+    /**
+     * No {@code nodes/local} (or {@code local.old}), and {@code ds_version.txt} before DSE 6 or, without one, a
+     * {@code system.local} in big {@code m*} sstables and in no trie one; any other node is inspected as DSE 6.
+     */
+    private static boolean isDse51Node(NodeLayout layout)
+    {
+        Path nodes = layout.metadataDirectory.toPath().resolve("nodes");
+        if (Files.exists(nodes.resolve("local")) || Files.exists(nodes.resolve("local.old")))
+            return false;
+        try
+        {
+            String installed = layout.installedDseVersion();
+            if (installed != null)
+                return installed.trim().matches("[0-5]\\..*");
+        }
+        catch (IOException | RuntimeException e)
+        {
+            // decided by the sstables
+        }
+        boolean big = false;
+        for (File dataDirectory : layout.dataDirectories)
+        {
+            File system = new File(dataDirectory, "system");
+            File[] tables = system.tryList(f -> DseTableReader.isDirectoryOf(f.name(), "local") ||
+                                                f.name().equals("local"));
+            for (File table : tables == null ? new File[0] : tables)
+            {
+                // a trie sstable: DSE 6 wrote this system.local, beside big ones left by its own upgrade
+                File[] trie = table.tryList(f -> f.name().endsWith("-bti-Data.db"));
+                if (trie != null && trie.length > 0)
+                    return false;
+                File[] bigData = table.tryList(f -> f.name().startsWith("m") && f.name().endsWith("-big-Data.db"));
+                big |= bigData != null && bigData.length > 0;
+            }
+        }
+        return big;
     }
 
     /** Why the options given do not go together; null when they do. */
@@ -323,7 +371,7 @@ public final class DsePreflight
 
     static void printAggregate(ClusterAggregate.AggregateReport aggregate, PrintStream out)
     {
-        out.println("DSE 6 preflight inspection, cluster aggregate (" + NodeReport.TOOL + ' ' +
+        out.println("DSE preflight inspection, cluster aggregate (" + NodeReport.TOOL + ' ' +
                     aggregate.softwareVersion + ')');
         out.println("Reports read: " + aggregate.reportsRead);
         for (Map<String, Object> node : aggregate.nodes)
@@ -344,7 +392,7 @@ public final class DsePreflight
     static void printNodeReport(NodeReport report, PrintStream out)
     {
         NodeReport.Node node = report.node;
-        out.println("DSE 6 preflight inspection for the upgrade to HCD 2.0 (" + NodeReport.TOOL + ' ' +
+        out.println(report.source + " preflight inspection for the upgrade to HCD 2.0 (" + NodeReport.TOOL + ' ' +
                     report.softwareVersion + ')');
         out.println("Node: " + (node.broadcastAddress != null ? node.broadcastAddress : report.hostname) +
                     " (host " + report.hostname + ", host id " + node.hostId + ", data center " + node.dataCenter +
@@ -354,7 +402,8 @@ public final class DsePreflight
         String release = node.releaseVersion == null ? "unknown"
                                                      : dse + "(release " + node.releaseVersion + installation + ')';
         out.println("DSE release: " + release);
-        out.println("Peers in nodes/peers: " + peersSummary(report));
+        boolean dse51 = "DSE 5.1".equals(report.source);
+        out.println("Peers in " + (dse51 ? "system.peers: " : "nodes/peers: ") + peersSummary(report, dse51));
         out.println();
         out.println("Result: " + report.result + " (" + report.count(Finding.Severity.BLOCKING) + " blocking, " +
                     report.count(Finding.Severity.WARNING) + " warnings, " + report.count(Finding.Severity.INFO) +
@@ -366,10 +415,10 @@ public final class DsePreflight
                                                               : report.storageCompatibilityMode));
     }
 
-    /** The peers line of the summary: by NO_PEERS_FILE or the UNREADABLE_INPUT of nodes/peers, else the count. */
-    private static String peersSummary(NodeReport report)
+    /** The peers line of the summary: by NO_PEERS_FILE or the UNREADABLE_INPUT of the peers, else the count. */
+    private static String peersSummary(NodeReport report, boolean dse51)
     {
-        String peersUnreadable = NodeInspector.cannotRead("nodes/peers");
+        String peersUnreadable = NodeInspector.cannotRead(dse51 ? "system.peers" : "nodes/peers");
         for (Finding finding : report.findings)
         {
             if ("NO_PEERS_FILE".equals(finding.code))
@@ -491,6 +540,9 @@ public final class DsePreflight
                                       "<dse home>/resources/dse/conf/dse.yaml").build());
         options.addOption(Option.builder().longOpt("rackdc").hasArg().argName("file")
                                 .desc("DSE's cassandra-rackdc.properties; default next to cassandra.yaml").build());
+        options.addOption(Option.builder().longOpt("jvm-options").hasArg().argName("file")
+                                .desc("DSE 5.1's jvm.options, on a DSE 5.1 node only; default next to cassandra.yaml")
+                                .build());
         options.addOption(Option.builder().longOpt("data-dir").hasArg().argName("dir")
                                 .desc("a data directory, instead of data_file_directories of cassandra.yaml (repeat " +
                                       "for each)").build());
@@ -534,7 +586,8 @@ public final class DsePreflight
     {
         PrintWriter writer = new PrintWriter(new OutputStreamWriter(stream, StandardCharsets.UTF_8));
         new HelpFormatter().printHelp(writer, 120, USAGE,
-                                      "\nInspects a DSE 6.8/6.9 node, read-only, before its upgrade to HCD 2.0. " +
+                                      "\nInspects a DSE 6.8/6.9 or DSE 5.1.51 node, read-only, before its upgrade to " +
+                                      "HCD 2.0. " +
                                       "With --aggregate, checks the JSON reports of the nodes of a cluster " +
                                       "together. With --paxos-rollback, lists the open Paxos rounds of a node to " +
                                       "roll back to DSE and the commits its restore drops, and writes their serial " +
