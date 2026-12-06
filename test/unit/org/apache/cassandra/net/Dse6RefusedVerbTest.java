@@ -58,7 +58,7 @@ import static org.junit.Assert.assertTrue;
 public class Dse6RefusedVerbTest
 {
     private static final SocketFactory factory = new SocketFactory();
-    private static final String PING_REFUSAL = "verb PING_REQ to a DSE 6 peer";
+    private static final String PING_REFUSAL = "verb PING_REQ to a DSE peer";
 
     private StorageCompatibilityMode modeBefore;
 

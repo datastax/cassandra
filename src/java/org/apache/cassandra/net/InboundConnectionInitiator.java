@@ -413,7 +413,7 @@ public class InboundConnectionInitiator
             if (initiate.type.isStreaming())
             {
                 logger.warn("peer {} attempted a pre-4.0 streaming connection (requested version {}): streaming with " +
-                            "DSE 6 peers is not supported in storage_compatibility_mode {}",
+                            "DSE peers is not supported in storage_compatibility_mode {}",
                             remote, requested, DatabaseDescriptor.getStorageCompatibilityMode());
                 failHandshake(ctx);
                 return;

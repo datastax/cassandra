@@ -124,7 +124,7 @@ public class ReadCommandVerbHandler implements IVerbHandler<ReadCommand>
         try (ReadExecutionController controller = command.executionController(message.trackRepairedData());
              UnfilteredPartitionIterator iterator = command.executeLocally(controller))
         {
-            // DSE 6 compatibility mode: the data for a pre-4.0 coordinator is built at its version
+            // DSE compatibility mode: the data for a pre-4.0 coordinator is built at its version
             int version = DseCompat.enabled() && !command.isDigestQuery()
                           ? MessagingService.instance().versions.get(message.from())
                           : MessagingService.current_version;

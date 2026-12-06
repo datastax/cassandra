@@ -17,11 +17,13 @@
 package org.apache.cassandra.schema;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
 import com.google.common.annotations.VisibleForTesting;
 
+import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.exceptions.StartupException;
 import org.apache.cassandra.io.compress.DeflateCompressor;
 import org.apache.cassandra.io.compress.ICompressor;
@@ -35,7 +37,8 @@ import static org.apache.cassandra.net.DseCompatRefusals.Reason.ROLLBACK_UNREADA
 /**
  * In {@code storage_compatibility_mode: DSE_5_1}, refuses the start while a table is compressed with a compressor
  * DSE 5.1 does not read, or encrypted: the node flushes and compacts with each table's compressor, and a
- * DSE 5.1 node reports such an sstable as corrupt. Runs once the schema is loaded, before the keyspaces are opened.
+ * DSE 5.1 node reports such an sstable as corrupt. Runs once the schema is loaded, before the keyspaces are opened;
+ * a schema statement is checked when it runs.
  */
 public final class Dse51Compressors
 {
@@ -59,6 +62,27 @@ public final class Dse51Compressors
             throw new StartupException(StartupException.ERR_WRONG_CONFIG,
                                        DseCompatRefusals.refuse("starting with compressors DSE 5.1 does not read",
                                                                 ROLLBACK_UNREADABLE, unreadable));
+    }
+
+    /**
+     * In the DSE 5.1 mode, refuses a schema change that makes a table DSE 5.1 could read unreadable to it, with a
+     * compressor it does not read or encrypted, even under {@code allow_ddl}.
+     * @throws InvalidRequestException naming those tables
+     */
+    public static void checkSchemaChange(Keyspaces before, Keyspaces after)
+    {
+        if (!DseCompat.isDse51())
+            return;
+        Set<String> unreadableBefore = new HashSet<>();
+        for (String table : unreadable(before))
+            unreadableBefore.add(table.substring(0, table.indexOf(' ')));
+        List<String> refused = new ArrayList<>();
+        for (String table : unreadable(after))
+            if (!unreadableBefore.contains(table.substring(0, table.indexOf(' '))))
+                refused.add(table);
+        if (!refused.isEmpty())
+            throw new InvalidRequestException(DseCompatRefusals.refuse("compressors DSE 5.1 does not read",
+                                                                       ROLLBACK_UNREADABLE, refused));
     }
 
     /**

@@ -89,8 +89,8 @@ public class PartitionDenylist
     private static final Logger logger = LoggerFactory.getLogger(PartitionDenylist.class);
     private static final NoSpamLogger AVAILABILITY_LOGGER = NoSpamLogger.getLogger(logger, 1, TimeUnit.MINUTES);
 
-    /** What is refused in the DSE 6 mode, where the denylist table is missing: DSE 6 has no partition denylist. */
-    public static final String REFUSED_IN_DSE6 = "partition denylist";
+    /** What is refused in a DSE mode, where the denylist table is missing: DSE has no partition denylist. */
+    public static final String REFUSED_IN_DSE_MODES = "partition denylist";
 
     private final ExecutorService executor = executorFactory().pooled("DenylistCache", 2);
 
@@ -122,11 +122,11 @@ public class PartitionDenylist
     /** synchronized on this */
     private int loadSuccesses = 0;
 
-    // a load, adding or removing a key is refused in the DSE 6 mode
-    private static void refuseInDse6()
+    // a load, adding or removing a key is refused in a DSE mode
+    private static void refuseInDseMode()
     {
         if (DseCompat.enabled())
-            throw new IllegalStateException(DseCompatRefusals.refuse(REFUSED_IN_DSE6, UPGRADE_IN_PROGRESS));
+            throw new IllegalStateException(DseCompatRefusals.refuse(REFUSED_IN_DSE_MODES, UPGRADE_IN_PROGRESS));
     }
 
     public synchronized int getLoadAttempts()
@@ -241,7 +241,7 @@ public class PartitionDenylist
      */
     public void load()
     {
-        refuseInDse6();
+        refuseInDseMode();
         final long start = currentTimeMillis();
 
         final Map<TableId, DenylistEntry> allDenylists = getDenylistForAllTablesFromCQL();
@@ -265,7 +265,7 @@ public class PartitionDenylist
      */
     public boolean addKeyToDenylist(final String keyspace, final String table, final ByteBuffer key)
     {
-        refuseInDse6();
+        refuseInDseMode();
         if (!canDenylistKeyspace(keyspace))
             return false;
 
@@ -289,7 +289,7 @@ public class PartitionDenylist
      */
     public boolean removeKeyFromDenylist(final String keyspace, final String table, final ByteBuffer key)
     {
-        refuseInDse6();
+        refuseInDseMode();
         final String delete = String.format("DELETE FROM system_distributed.partition_denylist " +
                                             "WHERE ks_name = '%s' " +
                                             "AND table_name = '%s' " +

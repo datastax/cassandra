@@ -153,8 +153,23 @@ public class DseCompatTest
         assertThat(DseCompat.DSE_DIALECT).isEqualTo(MessagingService.VERSION_3014);
     }
 
+    /** The versions 10 and 11 DSE 5.1 stores at are decoded at 4.0, but in the DSE 6 mode, where they are DSE 6's. */
     @Test
-    public void thePre40LayoutOnlyInDse6Mode()
+    public void storedVersionsOfDse51AreDecodedAt40OutsideTheDse6Mode()
+    {
+        for (StorageCompatibilityMode mode : new StorageCompatibilityMode[]{ StorageCompatibilityMode.NONE,
+                                                                             StorageCompatibilityMode.DSE_5_1,
+                                                                             StorageCompatibilityMode.DSE_6_8 })
+        {
+            DatabaseDescriptor.setStorageCompatibilityMode(mode);
+            for (int version : new int[]{ MessagingService.VERSION_30, MessagingService.VERSION_3014 })
+                assertThat(DseCompat.storedDecodingVersion(version)).as("%s at %d", mode, version)
+                .isEqualTo(mode.isDse6() ? version : MessagingService.VERSION_40);
+        }
+    }
+
+    @Test
+    public void thePre40LayoutOnlyInTheDseModes()
     {
         DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
         assertThat(DseCompat.enabled()).isFalse();
@@ -162,11 +177,16 @@ public class DseCompatTest
         assertThatThrownBy(() -> DseCompat.checkPre40Layout(MessagingService.VERSION_3014)).isInstanceOf(AssertionError.class)
                                                                                          .hasMessage("pre-4.0 serialization version 11");
 
-        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
-        assertThat(DseCompat.enabled()).isTrue();
-        assertThat(DseCompat.isPre40Layout(MessagingService.VERSION_3014)).isTrue();
-        assertThat(DseCompat.isPre40Layout(MessagingService.VERSION_40)).isFalse();
-        DseCompat.checkPre40Layout(MessagingService.VERSION_3014);
+        for (StorageCompatibilityMode mode : new StorageCompatibilityMode[]{ StorageCompatibilityMode.DSE_6_8,
+                                                                             StorageCompatibilityMode.DSE_5_1 })
+        {
+            DatabaseDescriptor.setStorageCompatibilityMode(mode);
+            assertThat(DseCompat.enabled()).isTrue();
+            assertThat(DseCompat.isDse6()).isEqualTo(mode.isDse6());
+            assertThat(DseCompat.isPre40Layout(MessagingService.VERSION_3014)).isTrue();
+            assertThat(DseCompat.isPre40Layout(MessagingService.VERSION_40)).isFalse();
+            DseCompat.checkPre40Layout(MessagingService.VERSION_3014);
+        }
     }
 
     @Test
@@ -197,6 +217,6 @@ public class DseCompatTest
     @Test
     public void refusedVerbReason()
     {
-        assertThat(DseCompat.refusedVerb(Verb.PING_REQ)).isEqualTo("verb PING_REQ to a DSE 6 peer");
+        assertThat(DseCompat.refusedVerb(Verb.PING_REQ)).isEqualTo("verb PING_REQ to a DSE peer");
     }
 }

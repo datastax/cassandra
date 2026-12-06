@@ -24,14 +24,19 @@ import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.exceptions.ConfigurationException;
 import org.apache.cassandra.gms.ApplicationState;
 import org.apache.cassandra.gms.VersionedValue;
+import org.apache.cassandra.io.IVersionedSerializer;
+import org.apache.cassandra.io.util.DataInputPlus;
+import org.apache.cassandra.io.util.DataOutputPlus;
+import org.apache.cassandra.net.DseCompatRefusals.Reason;
 import org.apache.cassandra.utils.CassandraVersion;
 
 /**
- * The facts about DataStax Enterprise 6's internode protocol and releases that the DSE 6 compatibility mode relies on.
+ * The facts about the internode protocol and releases of DataStax Enterprise that the DSE modes rely on.
  * <p>
  * DSE talks to a non-DSE peer in the pre-4.0 dialect of Cassandra 3.0.14, messaging version 11. Its own first
  * handshake message has {@code 0xFF} in the version byte and DSE's relative version (4 = 6.8.1+, 5 = 6.9.0–6.9.6,
  * 6 = 6.9.7+) in the top byte; a 4-byte second message of 256 or more is such a relative version shifted left by 8.
+ * DSE 5.1 speaks the Apache Cassandra 3.11 dialect, messaging version 11, with no DSE flag in its handshake.
  * Recorded examples are under {@code test/data/dse-compat}.
  */
 public final class DseCompat
@@ -73,6 +78,32 @@ public final class DseCompat
     /** The DSE version a node may gossip: below 6.8.2, which sends index range reads with a verb only DSE knows. */
     private static final String GOSSIPED_DSE_VERSION = "6.8.1";
 
+    /** The {@code compatstatus} key of the refused reads of Thrift clients that DSE 5.1 nodes forward. */
+    public static final String REFUSED_DSE51_THRIFT_READ = "Thrift read from a DSE 5.1 peer";
+
+    /** The {@code compatstatus} key of the refused repair messages of DSE 5.1 nodes. */
+    public static final String REFUSED_DSE51_REPAIR_MESSAGE = "repair message from a DSE 5.1 peer";
+
+    /** The payload of Cassandra 3.x's {@code REPAIR_MESSAGE}, which DSE 5.1 sends: refused when read. */
+    static final IVersionedSerializer<Object> DSE51_REPAIR_SERIALIZER = new IVersionedSerializer<>()
+    {
+        public void serialize(Object t, DataOutputPlus out, int version)
+        {
+            throw new UnsupportedOperationException("_DSE51_REPAIR is never sent");
+        }
+
+        public Object deserialize(DataInputPlus in, int version)
+        {
+            String refusal = DseCompatRefusals.refuse(REFUSED_DSE51_REPAIR_MESSAGE, Reason.UPGRADE_IN_PROGRESS);
+            throw new DseRefusedMessageException(refusal);
+        }
+
+        public long serializedSize(Object t, int version)
+        {
+            throw new UnsupportedOperationException("_DSE51_REPAIR is never sent");
+        }
+    };
+
     private DseCompat()
     {
     }
@@ -84,7 +115,7 @@ public final class DseCompat
     public static void addDseState(Map<ApplicationState, VersionedValue> appStates,
                                    VersionedValue.VersionedValueFactory valueFactory)
     {
-        if (!enabled())
+        if (!isDse6())
             return;
         String dseVersion = gossipedDseVersion();
         if (dseVersion != null)
@@ -110,11 +141,18 @@ public final class DseCompat
     }
 
     /**
-     * True while the node runs in {@code storage_compatibility_mode} {@code DSE_6_8} or {@code DSE_6_9}, and so
-     * accepts DSE 6 peers: the guard of every DSE-specific code path. Never for tools and clients, which run with the
-     * storage mode {@code NONE}; for what they write see {@link #writesForDse6()}.
+     * True while the node runs in a DSE mode, {@code DSE_6_8}, {@code DSE_6_9} or {@code DSE_5_1}, and so accepts DSE
+     * peers: the guard of every DSE-specific code path; what only DSE 6 needs is guarded by {@link #isDse6()}. Never
+     * for tools and clients, which run with the storage mode {@code NONE}; for what they write see
+     * {@link #writesForDse()}.
      */
     public static boolean enabled()
+    {
+        return DatabaseDescriptor.getStorageCompatibilityMode().isDse();
+    }
+
+    /** True while the node runs in {@code storage_compatibility_mode} {@code DSE_6_8} or {@code DSE_6_9}. */
+    public static boolean isDse6()
     {
         return DatabaseDescriptor.getStorageCompatibilityMode().isDse6();
     }
@@ -183,8 +221,8 @@ public final class DseCompat
     }
 
     /**
-     * True when a payload serializer must use the pre-4.0 layout: a messaging version below 4.0 in DSE 6 compatibility
-     * mode. With the mode off such a version keeps its former layout byte for byte.
+     * True when a payload serializer must use the pre-4.0 layout: a messaging version below 4.0 in a DSE mode. With
+     * the mode off such a version keeps its former layout byte for byte.
      */
     public static boolean isPre40Layout(int version)
     {
@@ -203,12 +241,16 @@ public final class DseCompat
 
     /**
      * The messaging version to decode bytes stored in {@code system.paxos} or {@code system.batches} next to their
-     * messaging version: this software's versions as they are, DSE 6's mapped to the layout DSE wrote, in every mode.
-     * DSE writes at its WRITES version: OSS_30 for 6.0 and 6.0.3, decoded at 4.0, and DSE_68 from 6.8 on.
+     * messaging version: DSE 6's mapped to the layout DSE wrote (6.0 and 6.0.3 at 4.0), DSE 5.1's 10 and 11 at 4.0
+     * outside the DSE 6 mode, which keeps its pre-4.0 path for them; this software's as they are.
      * @throws IllegalArgumentException for a version of 256 or more that is none of DSE 6's
      */
     public static int storedDecodingVersion(int storedVersion)
     {
+        // DSE 5.1 stores at 10 or 11 in the 3.0 layout, which decodes at 4.0
+        boolean dse51 = storedVersion == MessagingService.VERSION_30 || storedVersion == MessagingService.VERSION_3014;
+        if (dse51 && !isDse6())
+            return MessagingService.VERSION_40;
         if (storedVersion < DSE_60_VERSION)
             return storedVersion;
 
@@ -227,10 +269,17 @@ public final class DseCompat
         }
     }
 
+    /** Counts a Thrift read forwarded by a DSE 5.1 peer and returns its refusal; {@code found} is its Thrift part. */
+    public static DseRefusedMessageException refuseDse51ThriftRead(String found)
+    {
+        String refusal = DseCompatRefusals.refuse(REFUSED_DSE51_THRIFT_READ, Reason.THRIFT, found);
+        return new DseRefusedMessageException(refusal);
+    }
+
     /** The {@code compatstatus} refusal reason of a request whose verb does not exist in the pre-4.0 dialect. */
     public static String refusedVerb(Verb verb)
     {
-        return "verb " + verb + " to a DSE 6 peer";
+        return "verb " + verb + " to a DSE peer";
     }
 
     /**
@@ -240,6 +289,15 @@ public final class DseCompat
     public static boolean isDse6ReleaseVersion(@Nullable CassandraVersion version)
     {
         return version != null && version.major == 4 && version.minor == 0 && version.patch == 0 && version.hotfix >= 0;
+    }
+
+    /** True for a release DSE of the mode stores: DSE 6's in the DSE 6 mode, DSE 5.1's {@code 3.11.3.<build>} else. */
+    static boolean isDseReleaseVersion(@Nullable CassandraVersion version)
+    {
+        if (isDse6())
+            return isDse6ReleaseVersion(version);
+        return version != null && version.major == 3 && version.minor == 11 && version.patch == 3
+               && version.hotfix >= 0;
     }
 
     /**

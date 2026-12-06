@@ -294,8 +294,8 @@ public final class DseCompatibilityConfig
         {
             SSTableFormat<?, ?> format = getSelectedSSTableFormat();
             logger.warn("Running in storage_compatibility_mode {}: the node writes {} {} sstables with numeric " +
-                        "generations", getStorageCompatibilityMode(), format.name(),
-                        format.getLatestVersion().version);
+                        "generations and speaks the pre-4.0 dialect with DSE 5.1 peers", getStorageCompatibilityMode(),
+                        format.name(), format.getLatestVersion().version);
             return;
         }
         checkDse6TrieVersion();

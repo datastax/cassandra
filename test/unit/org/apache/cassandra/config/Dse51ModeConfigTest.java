@@ -35,6 +35,7 @@ import org.apache.cassandra.exceptions.ConfigurationException;
 import org.apache.cassandra.io.sstable.format.SSTableFormat;
 import org.apache.cassandra.io.sstable.format.big.BigFormat;
 import org.apache.cassandra.net.DseCompat;
+import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.schema.DefaultCompressionSelector;
 import org.apache.cassandra.service.StorageProxy;
 import org.apache.cassandra.service.paxos.Paxos;
@@ -100,9 +101,11 @@ public class Dse51ModeConfigTest
         DseCompatibilityConfig.apply(config);
         assertThat(DSE_5_1.isDse()).isTrue();
         assertThat(DSE_5_1.isDse6()).isFalse();
-        // nothing of the DSE 6 mode: no trie version, no pre-4.0 dialect
+        // nothing of the DSE 6 mode but the pre-4.0 dialect: no trie version
         assertThat(TRIE_INDEX_FORMAT_VERSION.isPresent()).isFalse();
-        assertThat(DseCompat.enabled()).isFalse();
+        assertThat(DseCompat.enabled()).isTrue();
+        assertThat(DseCompat.isDse6()).isFalse();
+        assertThat(DseCompat.isPre40Layout(MessagingService.VERSION_3014)).isTrue();
         assertThat(DseCompat.writesForDse6()).isFalse();
         // the transaction logs and histograms of DSE_5_1
         assertThat(DseCompat.writesForDse()).isTrue();
@@ -119,7 +122,7 @@ public class Dse51ModeConfigTest
         {
             assertThat(logs(DseCompatibilityConfig::verifySSTableFormat))
             .containsExactly("WARN Running in storage_compatibility_mode DSE_5_1: the node writes big nb sstables " +
-                             "with numeric generations");
+                             "with numeric generations and speaks the pre-4.0 dialect with DSE 5.1 peers");
         }
         finally
         {
@@ -163,8 +166,12 @@ public class Dse51ModeConfigTest
             config.paxos_variant = variant;
             assertThatThrownBy(() -> DseCompatibilityConfig.apply(config)).hasMessage(refusal);
             assertThatThrownBy(() -> Paxos.setPaxosVariant(variant)).hasMessage(refusal);
-            // the MBean operation: the guards of the upgrade are not active in this mode, the check of the variant is
-            assertThatThrownBy(() -> StorageProxy.instance.setPaxosVariant(variant.name())).hasMessage(refusal);
+            // the MBean operation: the guards of the upgrade refuse the Paxos v2 variants first
+            String mbeanRefusal = variant.name().startsWith("v2")
+                                  ? "storage_compatibility_mode DSE_5_1 refuses changing paxos_variant to " + variant +
+                                    ": it is not available while the upgrade from DSE is in progress"
+                                  : refusal;
+            assertThatThrownBy(() -> StorageProxy.instance.setPaxosVariant(variant.name())).hasMessage(mbeanRefusal);
             assertThat(Paxos.getPaxosVariant()).isEqualTo(Config.PaxosVariant.v1);
         }
         StorageProxy.instance.setPaxosVariant(Config.PaxosVariant.v1.name());

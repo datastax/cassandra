@@ -319,11 +319,10 @@ public class MessagingServiceMBeanImpl implements MessagingServiceMBean
             // a DSE node that left or was removed stays in gossip for days: it is not a peer any more
             if (peer.equals(self) || DsePeers.hasLeftTheRing(state))
                 continue;
-            int version = DsePeers.gossipedDseVersion(state);
-            // a peer at a DSE peer's version whose NET_VERSION is not known yet (after a restart) is listed too
-            Integer recorded = versions.getRawIfKnown(peer);
-            if (version < 0 && (state.getApplicationState(ApplicationState.NET_VERSION) != null
-                                || recorded == null || !DsePeers.isDseVersion(recorded)))
+            int version = DsePeers.gossipedNetVersion(state);
+            // a peer at the dialect is listed whatever its pre-4.0 NET_VERSION (DSE 5.1's), or before it is known
+            if (version < DseCompat.DSE_HANDSHAKE_MIN
+                && (version >= MessagingService.VERSION_40 || !DseDialectVersions.isPre40(versions, peer)))
                 continue;
             VersionedValue release = state.getApplicationState(ApplicationState.RELEASE_VERSION);
             StringBuilder description = new StringBuilder("release ").append(release == null ? "unknown" : release.value)

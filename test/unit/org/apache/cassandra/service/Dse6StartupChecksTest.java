@@ -507,14 +507,14 @@ public class Dse6StartupChecksTest
         .satisfies(e -> assertThat(((StartupException) e).returnCode).isEqualTo(StartupException.ERR_WRONG_CONFIG));
     }
 
-    /** The marker refuses the modes without DSE peers only. */
+    /** The marker of a DSE 6 upgrade does not refuse the DSE 6 modes (DSE_5_1: Dse51StartupChecksTest). */
     @Test
-    public void theDseModesAreNotRefusedByTheMarker() throws Exception
+    public void theDse6ModesAreNotRefusedByTheMarker() throws Exception
     {
         assertThat(DseUpgradeMarker.writeIfAbsent("DSE 6")).isTrue();
         for (StorageCompatibilityMode mode : StorageCompatibilityMode.values())
         {
-            if (!mode.isDse())
+            if (!mode.isDse6())
                 continue;
             DatabaseDescriptor.setStorageCompatibilityMode(mode);
             checkDsePeersWithoutFlag.execute(OPTIONS);

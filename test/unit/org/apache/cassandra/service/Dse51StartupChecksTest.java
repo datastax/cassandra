@@ -226,15 +226,41 @@ public class Dse51StartupChecksTest
             n.replaceFirst("^CommitLog-" + Dse51Fixtures.COMMIT_LOG_VERSION + '-', "CommitLog-680-"), DSE_5_1));
     }
 
-    /** The marker of a DSE 6 upgrade does not refuse a start in DSE_5_1, which keeps it as it is. */
+    /**
+     * The marker of a DSE 6 upgrade refuses a start in DSE_5_1, whose dialect DSE 6 nodes do not speak, and the marker
+     * of a DSE 5.1 upgrade a start in DSE_6_8; each mode starts with its own marker.
+     */
     @Test
-    public void theMarkerOfADse6UpgradeDoesNotRefuseDse51() throws Exception
+    public void theMarkerOfTheOtherReleaseRefusesTheStart() throws Exception
     {
+        String refusal = "The DSE upgrade marker " + DseUpgradeMarker.path() + " is not of %s: set the " +
+                         "storage_compatibility_mode of the release it names";
         assertThat(DseUpgradeMarker.writeIfAbsent("DSE 6")).isTrue();
-        String content = Files.readString(DseUpgradeMarker.path());
+        assertThatThrownBy(() -> DseStartupChecks.checkDsePeersWithoutFlag.execute(OPTIONS))
+        .isInstanceOf(StartupException.class)
+        .hasMessage(String.format(refusal, "DSE 5.1"));
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         DseStartupChecks.checkDsePeersWithoutFlag.execute(OPTIONS);
-        assertThat(verifyArtefacts()).isEmpty();
-        assertThat(Files.readString(DseUpgradeMarker.path())).isEqualTo(content).startsWith("DSE 6 in-place");
+
+        Files.delete(DseUpgradeMarker.path());
+        assertThat(DseUpgradeMarker.writeIfAbsent("DSE 5.1")).isTrue();
+        assertThatThrownBy(() -> DseStartupChecks.checkDsePeersWithoutFlag.execute(OPTIONS))
+        .isInstanceOf(StartupException.class)
+        .hasMessage(String.format(refusal, "DSE 6"));
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
+        DseStartupChecks.checkDsePeersWithoutFlag.execute(OPTIONS);
+
+        // an empty or hand-written marker names no release: no mode is refused
+        for (String content : new String[]{ "", "upgrade\n" })
+        {
+            Files.writeString(DseUpgradeMarker.path(), content);
+            for (StorageCompatibilityMode mode : new StorageCompatibilityMode[]{ StorageCompatibilityMode.DSE_5_1,
+                                                                                 StorageCompatibilityMode.DSE_6_8 })
+            {
+                DatabaseDescriptor.setStorageCompatibilityMode(mode);
+                DseStartupChecks.checkDsePeersWithoutFlag.execute(OPTIONS);
+            }
+        }
     }
 
     /** A marker that cannot be written is logged as an ERROR naming DSE 5.1, and the start goes on. */

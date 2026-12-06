@@ -155,11 +155,10 @@ public class CompatStatusTest extends CQLTester
     }
 
     /**
-     * The attribute itself: in DSE_6 mode a DSE node gossiping its DSE version is listed even without a release or a
-     * DSE version in its {@code DSE_GOSSIP_STATE}, and so is a node at the pre-4.0 version without a gossiped version,
-     * while the DSE nodes that left the ring (decommissioned or removed), the nodes gossiping a version below 256 and
-     * the nodes at 4.0 or later without a gossiped version are not; without the mode only the node gossiping its DSE
-     * version is listed.
+     * The attribute itself, in the DSE modes and without them: a DSE node gossiping its DSE version is listed even
+     * without a release or a DSE version in its {@code DSE_GOSSIP_STATE}, and so is a node at the pre-4.0 version,
+     * gossiping a pre-4.0 version (DSE 5.1's 11) or none, while the DSE nodes that left the ring (decommissioned or
+     * removed) and the nodes at 4.0 or later, gossiping their version or not, are not.
      */
     @Test
     public void dsePeersAttributeLeavesOutNodesThatLeftTheRing() throws Exception
@@ -167,37 +166,47 @@ public class CompatStatusTest extends CQLTester
         InetAddressAndPort bare = InetAddressAndPort.getByName("127.0.0.48:7000");
         InetAddressAndPort left = InetAddressAndPort.getByName("127.0.0.49:7000");
         InetAddressAndPort removed = InetAddressAndPort.getByName("127.0.0.50:7000");
-        InetAddressAndPort hcd = InetAddressAndPort.getByName("127.0.0.51:7000");
+        InetAddressAndPort dse51 = InetAddressAndPort.getByName("127.0.0.51:7000");
         InetAddressAndPort atTheDialect = InetAddressAndPort.getByName("127.0.0.52:7000");
         InetAddressAndPort upgraded = InetAddressAndPort.getByName("127.0.0.53:7000");
+        InetAddressAndPort current = InetAddressAndPort.getByName("127.0.0.54:7000");
+        InetAddressAndPort[] peers = { bare, left, removed, dse51, atTheDialect, upgraded, current };
         gossip(bare, Map.of(ApplicationState.NET_VERSION, "1536", ApplicationState.X_11_PADDING, "{\"workload\":\"Cassandra\"}"));
         gossip(left, Map.of(ApplicationState.NET_VERSION, "1536", ApplicationState.STATUS_WITH_PORT, VersionedValue.STATUS_LEFT + ",0,0"));
         gossip(removed, Map.of(ApplicationState.NET_VERSION, "1024", ApplicationState.STATUS_WITH_PORT, VersionedValue.REMOVED_TOKEN + ",0,0"));
-        gossip(hcd, Map.of(ApplicationState.NET_VERSION, String.valueOf(MessagingService.VERSION_3014)));
+        gossip(dse51, Map.of(ApplicationState.NET_VERSION, String.valueOf(MessagingService.VERSION_3014)));
         gossip(atTheDialect, Map.of(ApplicationState.RELEASE_VERSION, "4.0.0.6865"));
         gossip(upgraded, Map.of(ApplicationState.RELEASE_VERSION, "5.0.7.0"));
+        gossip(current, Map.of(ApplicationState.NET_VERSION, String.valueOf(MessagingService.current_version)));
         int minClusterVersionBefore = MessagingService.instance().versions.minClusterVersion;
-        MessagingService.instance().versions.set(hcd, MessagingService.VERSION_3014);
+        MessagingService.instance().versions.set(dse51, MessagingService.VERSION_3014);
         MessagingService.instance().versions.set(atTheDialect, MessagingService.VERSION_3014);
         MessagingService.instance().versions.set(upgraded, MessagingService.current_version);
+        MessagingService.instance().versions.set(current, MessagingService.current_version);
         StorageCompatibilityMode modeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
         try
         {
-            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
             MessagingService.instance().versions.set(left, MessagingService.VERSION_3014);
-            assertThat(MessagingService.instance().getDsePeers())
-            .containsExactlyInAnyOrderEntriesOf(Map.of("127.0.0.48:7000", "release unknown, NET_VERSION 1536",
-                                                       "127.0.0.52:7000", "release 4.0.0.6865, NET_VERSION unknown"));
+            Map<String, String> listed = Map.of("127.0.0.48:7000", "release unknown, NET_VERSION 1536",
+                                                "127.0.0.51:7000", "release unknown, NET_VERSION 11",
+                                                "127.0.0.52:7000", "release 4.0.0.6865, NET_VERSION unknown");
+            for (StorageCompatibilityMode mode : List.of(StorageCompatibilityMode.DSE_6_8,
+                                                         StorageCompatibilityMode.DSE_5_1))
+            {
+                DatabaseDescriptor.setStorageCompatibilityMode(mode);
+                assertThat(MessagingService.instance().getDsePeers()).as(mode.name())
+                                                                     .containsExactlyInAnyOrderEntriesOf(listed);
+            }
 
-            // without the mode only DSE's own NET_VERSION counts, not the dialect
+            // the same without a DSE mode, where these peers keep the upgrade in progress too
             DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.NONE);
             assertThat(MessagingService.instance().getDsePeers())
-            .containsOnlyKeys("127.0.0.48:7000");
+            .containsOnlyKeys("127.0.0.48:7000", "127.0.0.51:7000", "127.0.0.52:7000");
         }
         finally
         {
             DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
-            for (InetAddressAndPort peer : new InetAddressAndPort[]{ bare, left, removed, hcd, atTheDialect, upgraded })
+            for (InetAddressAndPort peer : peers)
             {
                 MessagingService.instance().versions.reset(peer);
                 Gossiper.instance.endpointStateMap.remove(peer);

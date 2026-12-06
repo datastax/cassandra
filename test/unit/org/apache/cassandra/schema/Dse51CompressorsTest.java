@@ -27,20 +27,25 @@ import org.junit.Test;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.CQLTester;
+import org.apache.cassandra.distributed.shared.WithProperties;
+import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.exceptions.StartupException;
 import org.apache.cassandra.io.compress.BufferType;
 import org.apache.cassandra.io.compress.EncryptorTest;
 import org.apache.cassandra.io.compress.ICompressor;
+import org.apache.cassandra.net.DseCompatRefusals;
+import org.apache.cassandra.net.DseCompatRefusalsCounters;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 
+import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_ALLOW_DDL;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * In {@code storage_compatibility_mode: DSE_5_1} the node refuses to start while a table is compressed with a
- * compressor DSE 5.1 does not read, or encrypted; LZ4, Snappy, Deflate and no compression are accepted, and the
- * other modes check nothing.
+ * compressor DSE 5.1 does not read, or encrypted, and a schema change making one; LZ4, Snappy, Deflate and no
+ * compression are accepted, and the other modes check nothing.
  */
 public class Dse51CompressorsTest extends CQLTester
 {
@@ -56,6 +61,7 @@ public class Dse51CompressorsTest extends CQLTester
     public void restoreMode()
     {
         DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
+        DseCompatRefusalsCounters.clear();
     }
 
     private List<String> unreadable()
@@ -107,9 +113,54 @@ public class Dse51CompressorsTest extends CQLTester
         .satisfies(e -> assertThat(((StartupException) e).returnCode).isEqualTo(StartupException.ERR_WRONG_CONFIG));
 
         // altered to a compressor DSE 5.1 reads, or dropped: the start is accepted
-        execute(String.format("ALTER TABLE %s.%s WITH compression = {'class': 'SnappyCompressor'}", KEYSPACE, zstd));
-        execute(String.format("DROP TABLE %s.%s", KEYSPACE, noop));
+        try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true))
+        {
+            execute(String.format("ALTER TABLE %s.%s WITH compression = {'class': 'SnappyCompressor'}",
+                                  KEYSPACE, zstd));
+            execute(String.format("DROP TABLE %s.%s", KEYSPACE, noop));
+        }
         assertThatCode(Dse51Compressors::verifyAtStartup).doesNotThrowAnyException();
+    }
+
+    /**
+     * In the DSE 5.1 mode a schema change that compresses a table with a compressor DSE 5.1 does not read is refused,
+     * even with {@code allow_ddl}; a change to a table already so compressed is not, nor any change in another mode.
+     */
+    @Test
+    public void aSchemaChangeToACompressorDse51DoesNotReadIsRefused() throws Throwable
+    {
+        String unreadable = createTableCompressedWith("{'class': 'ZstdCompressor'}");
+        String table = createTableCompressedWith("{'class': 'LZ4Compressor'}");
+        String refused = "storage_compatibility_mode DSE_5_1 refuses compressors DSE 5.1 does not read: DSE could " +
+                         "not read what it writes after a rollback; found: ";
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
+        try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true))
+        {
+            assertThatThrownBy(() -> execute("ALTER TABLE %s WITH compression = {'class': 'ZstdCompressor'}"))
+            .isInstanceOf(InvalidRequestException.class)
+            .hasMessage(refused + '[' + KEYSPACE + '.' + table + " (ZstdCompressor)]");
+            assertThatThrownBy(() -> execute("CREATE TABLE " + KEYSPACE + ".dse51_noop (k int PRIMARY KEY) " +
+                                             "WITH compression = {'class': 'NoopCompressor'}"))
+            .isInstanceOf(InvalidRequestException.class)
+            .hasMessage(refused + '[' + KEYSPACE + ".dse51_noop (NoopCompressor)]");
+            assertThat(DseCompatRefusals.count("compressors DSE 5.1 does not read")).isEqualTo(2);
+            execute(String.format("ALTER TABLE %s.%s WITH comment = 'kept'", KEYSPACE, unreadable));
+            // a table DSE 5.1 cannot read already may change compressor, or be encrypted
+            execute(String.format("ALTER TABLE %s.%s WITH compression = {'class': 'NoopCompressor'}",
+                                  KEYSPACE, unreadable));
+            String encrypted = "{'class': 'Encryptor', 'cipher_algorithm': 'AES/ECB/PKCS5Padding', " +
+                               "'secret_key_strength': 128, 'key_provider': '" +
+                               EncryptorTest.KeyProviderFactoryStub.class.getName() + "'}";
+            execute(String.format("ALTER TABLE %s.%s WITH compression = %s", KEYSPACE, unreadable, encrypted));
+            assertThatThrownBy(() -> execute("ALTER TABLE %s WITH compression = " + encrypted))
+            .isInstanceOf(InvalidRequestException.class)
+            .hasMessage(refused + '[' + KEYSPACE + '.' + table + " (Encryptor, encrypted)]");
+            assertThat(DseCompatRefusals.count("compressors DSE 5.1 does not read")).isEqualTo(3);
+
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
+            execute("ALTER TABLE %s WITH compression = {'class': 'ZstdCompressor'}");
+        }
+        assertThat(unreadable()).hasSize(2);
     }
 
     /** A compressor class of another package is named in full, so that it is not taken for one DSE 5.1 reads. */

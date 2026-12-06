@@ -66,7 +66,8 @@ import org.apache.cassandra.utils.StorageCompatibilityMode;
  * The startup checks of the upgrade from DSE, in the order the daemon runs them:
  * <ol>
  *     <li>before the commit log starts ({@link #beforeCommitLogStart}): outside the DSE modes, refuse the start while
- *     DSE peers may remain ({@link #checkDsePeersWithoutFlag});</li>
+ *     DSE peers may remain, and in a DSE mode with the marker of the other release
+ *     ({@link #checkDsePeersWithoutFlag});</li>
  *     <li>in the default list of {@link StartupChecks}, before the sstables are checked: in a DSE mode, refuse files
  *     the node wrote without it and write the upgrade marker ({@link #checkDseArtefacts}).</li>
  * </ol>
@@ -95,16 +96,21 @@ public final class DseStartupChecks
     }
 
     /**
-     * Outside the DSE modes, refuses to start while the upgrade marker is known to exist; a marker whose presence
-     * cannot be determined (the metadata directory cannot be searched) only gets a warning.
+     * Outside the DSE modes, refuses to start while the upgrade marker is known to exist (a marker whose presence
+     * cannot be determined, the metadata directory cannot be searched, only gets a warning); in a DSE mode, refuses a
+     * marker that names the other DSE release.
      */
     public static final StartupCheck checkDsePeersWithoutFlag = new StartupCheck()
     {
         @Override
         public void execute(StartupChecksOptions options) throws StartupException
         {
-            if (DatabaseDescriptor.getStorageCompatibilityMode().isDse())
+            StorageCompatibilityMode mode = DatabaseDescriptor.getStorageCompatibilityMode();
+            if (mode.isDse())
+            {
+                checkMarkerRelease(DseCompatibilityConfig.dseRelease(mode));
                 return;
+            }
             // Files.exists and Files.notExists are both false when the lookup fails
             if (Files.notExists(DseUpgradeMarker.path()))
                 return;
@@ -130,13 +136,32 @@ public final class DseStartupChecks
         }
     };
 
+    /** Refuses a marker whose content names another release than {@code release}; an unreadable one is not checked. */
+    private static void checkMarkerRelease(String release) throws StartupException
+    {
+        String content;
+        try
+        {
+            content = Files.readString(DseUpgradeMarker.path());
+        }
+        catch (IOException | RuntimeException e)
+        {
+            return;
+        }
+        if (content.startsWith("DSE ") && !content.startsWith(release + ' '))
+            throw new StartupException(StartupException.ERR_WRONG_CONFIG,
+                                       String.format("The DSE upgrade marker %s is not of %s: set the " +
+                                                     "storage_compatibility_mode of the release it names",
+                                                     DseUpgradeMarker.path(), release));
+    }
+
     /** In the DSE 6 mode, refuses a DSE version this node may not gossip ({@link DseCompat#gossipedDseVersion}). */
     public static final StartupCheck checkDse6GossipedDseVersion = new StartupCheck()
     {
         @Override
         public void execute(StartupChecksOptions options) throws StartupException
         {
-            if (!DseCompat.enabled())
+            if (!DseCompat.isDse6())
                 return;
             String dseVersion;
             try

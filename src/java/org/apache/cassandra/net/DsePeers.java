@@ -83,10 +83,10 @@ public final class DsePeers
         }
     }
 
-    /** Warns once per peer that gossips a pre-4.0 {@code NET_VERSION} (10 or 11): only DSE 6 peers may be below 4.0. */
+    /** In the DSE 6 mode, warns once per peer gossiping a pre-4.0 {@code NET_VERSION}: only DSE 6 peers may be. */
     static void warnIfNotDse6(InetAddressAndPort peer, int netVersion)
     {
-        if (netVersion < MessagingService.VERSION_40 && WARNED_PRE40.add(peer))
+        if (DseCompat.isDse6() && netVersion < MessagingService.VERSION_40 && WARNED_PRE40.add(peer))
             logger.warn("Peer {} gossips NET_VERSION {}: it is not a DSE 6 node, the only kind of peer " +
                         "supported below messaging version 4.0 in storage_compatibility_mode {}",
                         peer, netVersion, DatabaseDescriptor.getStorageCompatibilityMode());
@@ -109,11 +109,11 @@ public final class DsePeers
                                    : version >= DseCompat.DSE_HANDSHAKE_MIN;
     }
 
-    /** In the DSE 6 mode, at startup after gossip settles: warns when no DSE peer is known, as the mode may end. */
+    /** In a DSE mode, at startup after gossip settles: warns when no DSE peer is known, as the mode may end. */
     public static void warnIfNoneKnownAtStartup()
     {
         if (DseCompat.enabled() && knownDsePeers().isEmpty())
-            logger.warn("No DSE peers found: once every node runs this software, delete the DSE 6 upgrade marker {} " +
+            logger.warn("No DSE peers found: once every node runs this software, delete the DSE upgrade marker {} " +
                         "and restart the node with storage_compatibility_mode UPGRADING", DseUpgradeMarker.path());
     }
 

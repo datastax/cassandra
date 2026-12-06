@@ -32,6 +32,7 @@ import org.apache.cassandra.cql3.QueryOptions;
 import org.apache.cassandra.db.compaction.TimeWindowCompactionStrategy;
 import org.apache.cassandra.db.guardrails.Guardrails;
 import org.apache.cassandra.exceptions.InvalidRequestException;
+import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.schema.*;
 import org.apache.cassandra.schema.Keyspaces.KeyspacesDiff;
 import org.apache.cassandra.service.ClientState;
@@ -132,8 +133,8 @@ public abstract class AlterSchemaStatement implements CQLStatement.SingleKeyspac
 
         validateKeyspaceName(keyspaceName, AlterSchemaStatement::ire);
 
-        SchemaTransformation transformation = DseUpgradeGuards.schemaChangesFrozen() ? new FrozenSchemaStatement(this)
-                                                                                      : this;
+        SchemaTransformation transformation = DseUpgradeGuards.schemaChangesFrozen() || DseCompat.isDse51()
+                                              ? new DseSchemaStatement(this) : this;
         SchemaTransformationResult result = Schema.instance.transform(transformation, locally);
 
         clientWarnings(result.diff).forEach(ClientWarn.instance::warn);
@@ -156,16 +157,17 @@ public abstract class AlterSchemaStatement implements CQLStatement.SingleKeyspac
     }
 
     /**
-     * A schema statement under the schema freeze of the DSE 6 mode, client or internal: applied like the statement, by
-     * the same handler under the same lock, it refuses a result that differs from the schema, so a statement that
-     * changes nothing runs. The statement is applied in full first, so one that fails to apply fails with its own
-     * error. It holds no state: a handler may apply it more than once, and each application counts its refusal.
+     * A schema statement under the schema freeze of a DSE mode, or in the DSE 5.1 mode, client or internal: applied
+     * like the statement, by the same handler under the same lock, it refuses a frozen result that differs from the
+     * schema, so a statement that changes nothing runs, and a compressor DSE 5.1 does not read. The statement is
+     * applied in full first, so one that fails to apply fails with its own error. It holds no state: a handler may
+     * apply it more than once, and each application counts its refusal.
      */
-    private static final class FrozenSchemaStatement implements SchemaTransformation
+    private static final class DseSchemaStatement implements SchemaTransformation
     {
         private final AlterSchemaStatement statement;
 
-        private FrozenSchemaStatement(AlterSchemaStatement statement)
+        private DseSchemaStatement(AlterSchemaStatement statement)
         {
             this.statement = statement;
         }
@@ -174,8 +176,9 @@ public abstract class AlterSchemaStatement implements CQLStatement.SingleKeyspac
         public Keyspaces apply(Keyspaces schema)
         {
             Keyspaces after = statement.apply(schema);
-            if (!Keyspaces.diff(schema, after).isEmpty())
+            if (DseUpgradeGuards.schemaChangesFrozen() && !Keyspaces.diff(schema, after).isEmpty())
                 DseUpgradeGuards.refuseSchemaChange();
+            Dse51Compressors.checkSchemaChange(schema, after);
             return after;
         }
 
