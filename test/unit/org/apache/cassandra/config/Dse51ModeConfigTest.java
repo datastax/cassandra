@@ -41,6 +41,7 @@ import org.apache.cassandra.service.StorageProxy;
 import org.apache.cassandra.service.paxos.Paxos;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 
+import static org.apache.cassandra.config.CassandraRelevantProperties.SSTABLE_CHECKSUM_TYPE;
 import static org.apache.cassandra.config.CassandraRelevantProperties.SSTABLE_COMPRESSION_SELECTOR_CLASS;
 import static org.apache.cassandra.config.CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION;
 import static org.apache.cassandra.utils.StorageCompatibilityMode.DSE_5_1;
@@ -113,21 +114,71 @@ public class Dse51ModeConfigTest
         assertThat(config.sstable.selected_format).isEqualTo("big");
     }
 
+    /** This JVM loaded the big format outside the mode: the node refuses to start rather than write that version. */
     @Test
-    public void theModeIsAnnouncedWithTheVersionWritten()
+    public void aBigFormatLoadedBeforeTheModeIsRefused()
     {
         SSTableFormat<?, ?> formatBefore = DatabaseDescriptor.getSelectedSSTableFormat();
-        DatabaseDescriptor.setSelectedSSTableFormat(DatabaseDescriptor.getSSTableFormats().get(BigFormat.NAME));
+        SSTableFormat<?, ?> big = DatabaseDescriptor.getSSTableFormats().get(BigFormat.NAME);
+        String loaded = big.getLatestVersion().version;
+        assertThat(loaded).isNotEqualTo(DseCompatibilityConfig.DSE_51_BIG_VERSION);
+        DatabaseDescriptor.setSelectedSSTableFormat(big);
         try
         {
-            assertThat(logs(DseCompatibilityConfig::verifySSTableFormat))
-            .containsExactly("WARN Running in storage_compatibility_mode DSE_5_1: the node writes big nb sstables " +
-                             "with numeric generations and speaks the pre-4.0 dialect with DSE 5.1 peers");
+            assertThatThrownBy(DseCompatibilityConfig::verifySSTableFormat)
+            .isInstanceOf(ConfigurationException.class)
+            .hasMessage("storage_compatibility_mode DSE_5_1 requires sstable version me, but the format was already " +
+                        "initialised with " + loaded);
         }
         finally
         {
             DatabaseDescriptor.setSelectedSSTableFormat(formatBefore);
         }
+    }
+
+    /** The refusal of a checksum type other than CRC32, also asserted for tools by {@link Dse51ModeToolTest}. */
+    static String checksumTypeRefusal(String found)
+    {
+        return "storage_compatibility_mode DSE_5_1 requires the sstable checksum type CRC32, found " + found +
+               ": DSE 5.1 only reads the digest Digest.crc32";
+    }
+
+    @Test
+    public void dse51RequiresTheChecksumTypeCrc32()
+    {
+        for (String type : new String[]{ "CRC32C", "ADLER32" })
+        {
+            try (WithProperties properties = new WithProperties().set(SSTABLE_CHECKSUM_TYPE, type))
+            {
+                Config config = dse51Config();
+                config.uuid_sstable_identifiers_enabled = true;
+                assertThatThrownBy(() -> DseCompatibilityConfig.apply(config))
+                .as(type)
+                .isInstanceOf(ConfigurationException.class)
+                .hasMessage(checksumTypeRefusal(type));
+                // refused before anything of the configuration is changed
+                assertThat(config.uuid_sstable_identifiers_enabled).isTrue();
+            }
+        }
+        // the default, and CRC32 spelled in any case, as the writers read it
+        for (String type : new String[]{ "CRC32", "crc32" })
+        {
+            try (WithProperties properties = new WithProperties().set(SSTABLE_CHECKSUM_TYPE, type))
+            {
+                DseCompatibilityConfig.apply(dse51Config());
+            }
+        }
+    }
+
+    @Test
+    public void dse51RefusesTransientReplication()
+    {
+        Config config = dse51Config();
+        config.transient_replication_enabled = true;
+        assertThatThrownBy(() -> DseCompatibilityConfig.apply(config))
+        .isInstanceOf(ConfigurationException.class)
+        .hasMessage("storage_compatibility_mode DSE_5_1 refuses transient_replication_enabled: DSE could not read " +
+                    "what it writes after a rollback");
     }
 
     @Test

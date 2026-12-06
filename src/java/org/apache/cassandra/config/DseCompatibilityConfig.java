@@ -22,17 +22,20 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import org.apache.cassandra.exceptions.ConfigurationException;
-import org.apache.cassandra.io.sstable.format.SSTableFormat;
 import org.apache.cassandra.io.sstable.format.big.BigFormat;
 import org.apache.cassandra.io.sstable.format.bti.BtiFormat;
+import org.apache.cassandra.net.DseCompatRefusals;
+import org.apache.cassandra.utils.ChecksumType;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.CLIENT_STORAGE_COMPATIBILITY_MODE;
+import static org.apache.cassandra.config.CassandraRelevantProperties.SSTABLE_CHECKSUM_TYPE;
 import static org.apache.cassandra.config.DatabaseDescriptor.getConfiguredStorageCompatibilityMode;
 import static org.apache.cassandra.config.DatabaseDescriptor.getSelectedSSTableFormat;
 import static org.apache.cassandra.config.DatabaseDescriptor.getStorageCompatibilityMode;
 import static org.apache.cassandra.config.DatabaseDescriptor.isClientInitialized;
 import static org.apache.cassandra.config.DatabaseDescriptor.isClientOrToolInitialized;
+import static org.apache.cassandra.net.DseCompatRefusals.Reason.ROLLBACK_UNREADABLE;
 
 /**
  * The configuration of the DSE compatibility modes ({@code storage_compatibility_mode} {@code DSE_6_8},
@@ -45,6 +48,9 @@ public final class DseCompatibilityConfig
 
     /** The trie index format version written in the DSE 6 modes: DSE's own, which a rollback must read. */
     public static final String DSE_6_TRIE_INDEX_FORMAT_VERSION = "bb";
+
+    /** The big sstable version written in the DSE 5.1 mode: DSE 5.1's own, the newest it reads. */
+    public static final String DSE_51_BIG_VERSION = "me";
 
     private DseCompatibilityConfig()
     {
@@ -73,9 +79,9 @@ public final class DseCompatibilityConfig
     }
 
     /**
-     * In the DSE modes, checks (and for the sstable settings forces) what DSE needs to read this node's output
-     * after a rollback. Must run before {@code BtiFormat} initialises, as it reads the trie version once. Tools and
-     * clients inherit the on-disk half from their configured mode; a client, which reads no {@code cassandra.yaml},
+     * In the DSE modes, checks (and for the sstable settings forces) what DSE needs to read this node's output after a
+     * rollback. Must run before {@code BtiFormat} and {@code BigFormat} initialise: they read their version once. Tools
+     * and clients inherit the on-disk half from their configured mode; a client, which reads no {@code cassandra.yaml},
      * takes it from {@code cassandra.client.storage_compatibility_mode}.
      */
     static void apply(Config conf)
@@ -96,6 +102,10 @@ public final class DseCompatibilityConfig
             Config.PaxosVariant paxosVariant = conf == null ? Config.PaxosVariant.v1 : conf.paxos_variant;
             if (!isDsePaxosVariant(paxosVariant))
                 throw new ConfigurationException(dsePaxosVariantRefusal(storageMode, paxosVariant), false);
+            // a big me sstable cannot mark an sstable transient
+            if (storageMode.isDse51() && conf != null && conf.transient_replication_enabled)
+                throw new ConfigurationException(DseCompatRefusals.refuse("transient_replication_enabled",
+                                                                          ROLLBACK_UNREADABLE), false);
         }
         if (storageMode.isDse6())
             applyDse6SSTableOutput(conf, storageMode);
@@ -176,9 +186,17 @@ public final class DseCompatibilityConfig
         }
     }
 
-    /** The on-disk half of the DSE 5.1 mode: big format (selected for a client), generations, compressors. */
+    /**
+     * The on-disk half of the DSE 5.1 mode: big format (selected for a client), the checksum type CRC32 of the
+     * digest DSE 5.1 reads, generations, compressors.
+     */
     private static void applyDse51SSTableOutput(Config conf, StorageCompatibilityMode storageMode)
     {
+        String checksumType = SSTABLE_CHECKSUM_TYPE.getString();
+        if (!ChecksumType.CRC32.name().equalsIgnoreCase(checksumType))
+            throw new ConfigurationException(String.format("storage_compatibility_mode %s requires the sstable " +
+                                                           "checksum type CRC32, found %s: DSE 5.1 only reads the " +
+                                                           "digest Digest.crc32", storageMode, checksumType), false);
         String selectedFormat = selectedFormat(conf);
         if (!BigFormat.NAME.equals(selectedFormat))
         {
@@ -243,7 +261,7 @@ public final class DseCompatibilityConfig
 
     /**
      * The checks of a DSE storage mode on the JVM options of a tool or client (the compression selector and the trie
-     * version property) and on the trie version its format was initialised with, made where it builds the writer of
+     * version property) and on the sstable version its format was initialised with, made where it builds the writer of
      * a data file rather than at its initialization: {@code nodetool} and the tools that only read sstables initialise
      * as tools too, with JVM options of their own. The node makes them at startup.
      */
@@ -254,10 +272,8 @@ public final class DseCompatibilityConfig
             return;
         checkDseCompressionSelector(storageMode);
         if (storageMode.isDse6())
-        {
             checkDse6TrieVersionProperty(storageMode);
-            checkDse6TrieVersion();
-        }
+        checkLatestVersion(storageMode);
     }
 
     /** The compressor of what is flushed and compacted must stay one DSE reads, as the tables' own are. */
@@ -281,40 +297,39 @@ public final class DseCompatibilityConfig
     }
 
     /**
-     * Runs once the sstable formats are loaded: {@code BtiFormat} reads the trie version property when its class
-     * initialises, so if that happened before {@link #apply(Config)} set the property, the node would write a version
-     * DSE cannot read. Refuse rather than write it. Once the version is verified, this is also where a DSE mode is
+     * Runs once the sstable formats are loaded: {@code BtiFormat} and {@code BigFormat} fix their version when their
+     * class initialises, so if that happened before {@link #apply(Config)}, the node would write a version DSE cannot
+     * read. Refuse rather than write it. Once the version is verified, this is also where a DSE mode is
      * announced with a WARN. Tools and clients make the check when they write ({@link #checkToolSSTableOutput()}).
      */
     static void verifySSTableFormat()
     {
         if (isClientOrToolInitialized() || !getStorageCompatibilityMode().isDse())
             return;
-        if (getStorageCompatibilityMode().isDse51())
-        {
-            SSTableFormat<?, ?> format = getSelectedSSTableFormat();
-            logger.warn("Running in storage_compatibility_mode {}: the node writes {} {} sstables with numeric " +
-                        "generations and speaks the pre-4.0 dialect with DSE 5.1 peers", getStorageCompatibilityMode(),
-                        format.name(), format.getLatestVersion().version);
-            return;
-        }
-        checkDse6TrieVersion();
+        StorageCompatibilityMode storageMode = getStorageCompatibilityMode();
+        checkLatestVersion(storageMode);
         // logged once the version is known to be the one written
-        logger.warn("Running in storage_compatibility_mode {}: the node writes trie {} sstables with numeric " +
-                    "generations and speaks the pre-4.0 dialect with DSE 6 peers",
-                    getStorageCompatibilityMode(), DSE_6_TRIE_INDEX_FORMAT_VERSION);
+        String written = storageMode.isDse6() ? "trie " + DSE_6_TRIE_INDEX_FORMAT_VERSION
+                                              : BigFormat.NAME + ' ' + DSE_51_BIG_VERSION;
+        logger.warn("Running in storage_compatibility_mode {}: the node writes {} sstables with numeric generations " +
+                    "and speaks the pre-4.0 dialect with {} peers", storageMode, written, dseRelease(storageMode));
     }
 
-    private static void checkDse6TrieVersion()
+    /** The version the selected format writes must be the one of the mode: a format initialised too early is not. */
+    private static void checkLatestVersion(StorageCompatibilityMode storageMode)
     {
-        String trieVersion = DSE_6_TRIE_INDEX_FORMAT_VERSION;
+        boolean dse6 = storageMode.isDse6();
+        String expected = dse6 ? DSE_6_TRIE_INDEX_FORMAT_VERSION : DSE_51_BIG_VERSION;
         String effective = getSelectedSSTableFormat().getLatestVersion().version;
-        if (!trieVersion.equals(effective))
+        if (!expected.equals(effective))
         {
-            String message = String.format("storage_compatibility_mode %s requires trie index format version %s, " +
-                                           "but the format was already initialised with %s; start with -D%s=%s",
-                                           getConfiguredStorageCompatibilityMode(), trieVersion, effective,
-                                           CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION.getKey(), trieVersion);
+            String remedy = dse6 ? "; start with -D" + CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION.getKey() +
+                                   '=' + expected
+                                 : "";
+            String message = String.format("storage_compatibility_mode %s requires %s %s, but the format was already " +
+                                           "initialised with %s%s", storageMode,
+                                           dse6 ? "trie index format version" : "sstable version", expected,
+                                           effective, remedy);
             throw new ConfigurationException(message, false);
         }
     }

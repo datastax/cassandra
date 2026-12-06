@@ -181,4 +181,14 @@ public abstract class Version
      * See <a href="https://github.com/riptano/cndb/issues/8696">this</a> for reference.
      */
     public abstract boolean hasImplicitlyFrozenTuples();
+
+    /**
+     * A version of Cassandra 3.x (big {@code m*}; {@code me} is written in the DSE 5.1 mode), written in the 3.x
+     * layout for its 32-bit readers: LIVE deletion times, compression info and ratio, no pending repair. The type
+     * names and the tombstone histogram also need the mode, as the statistics of a me sstable are rewritten outside it.
+     */
+    public boolean hasPre40Encoding()
+    {
+        return false;
+    }
 }

@@ -23,6 +23,7 @@ import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
+import org.apache.cassandra.db.rows.CellData;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.io.sstable.format.big.BigFormat;
 import org.apache.cassandra.net.DseCompat;
@@ -72,6 +73,12 @@ public class Dse51ModeClientTest
             assertThat(TRIE_INDEX_FORMAT_VERSION.isPresent()).isFalse();
             assertThat(DatabaseDescriptor.getSelectedSSTableFormat().name()).isEqualTo(BigFormat.NAME);
             assertThat(DatabaseDescriptor.isUUIDSSTableIdentifiersEnabled()).isFalse();
+            // a client writes big me (CQLSSTableWriter, for sstableloader), its deletion times capped in 2038
+            assertThat(DatabaseDescriptor.getSelectedSSTableFormat().getLatestVersion().version)
+            .isEqualTo(DseCompatibilityConfig.DSE_51_BIG_VERSION);
+            assertThat(CellData.getVersionedMaxDeletiontionTime())
+            .isEqualTo((long) CellData.MAX_DELETION_TIME_2038_LEGACY_CAP);
+            DseCompatibilityConfig.checkToolSSTableOutput();
         }
     }
 }

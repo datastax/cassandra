@@ -77,7 +77,7 @@ public class DseTransactionLogsTest
     /** The trie version DSE 6 reads, and that the node writes in DSE_6 mode. */
     private static final Version BTI_BB = new BtiFormat(null).getVersion("bb");
     /** The big version the node writes in DSE_5_1 mode. */
-    private static final Version BIG_NB = new BigFormat(null).getVersion("nb");
+    private static final Version BIG_ME = new BigFormat(null).getVersion("me");
     private static final long SECOND = 1000;
     private static final int STATS_WRITTEN_AGAIN = 1;
     private static final int OTHER_FILES_RESTORED = 2;
@@ -148,7 +148,7 @@ public class DseTransactionLogsTest
         TimeUUID id = TimeUUID.Generator.nextTimeUUID();
         DatabaseDescriptor.setStorageCompatibilityMode(DSE_5_1);
         for (OperationType type : OperationType.values())
-            assertThat(LogFile.fileName(BIG_NB, type, id)).isEqualTo("nb_txn_compaction_" + id + ".log");
+            assertThat(LogFile.fileName(BIG_ME, type, id)).isEqualTo("me_txn_compaction_" + id + ".log");
     }
 
     @Test
