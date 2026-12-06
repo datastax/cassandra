@@ -53,6 +53,9 @@ public enum StorageCompatibilityMode
     /** As {@link #HCD_1}, for a node upgraded in place from DSE 6.9: SAI indexes in DSE 6.9's version {@code ca}. */
     DSE_6_9(4),
 
+    /** As {@link #HCD_1}, for a node upgraded in place from DSE 5.1.51: big sstables, compressors DSE 5.1 reads. */
+    DSE_5_1(4),
+
     /**
      * Use the storage formats of the current version, but disabling features that are not compatible with any
      * not-upgraded nodes in the cluster. Use this during rolling upgrades to a new major Cassandra version. Once all
@@ -100,6 +103,18 @@ public enum StorageCompatibilityMode
         return this == DSE_6_8 || this == DSE_6_9;
     }
 
+    /** Whether this is the mode of a node upgraded in place from DSE 5.1: {@link #DSE_5_1}. */
+    public boolean isDse51()
+    {
+        return this == DSE_5_1;
+    }
+
+    /** Whether this is the mode of a node upgraded in place from DSE: {@link #isDse6()} or {@link #isDse51()}. */
+    public boolean isDse()
+    {
+        return isDse6() || isDse51();
+    }
+
     public void validateSstableFormat(SSTableFormat<?, ?> selectedFormat)
     {
         if (selectedFormat.name().equals(BtiFormat.NAME) && this == StorageCompatibilityMode.CASSANDRA_4)
@@ -123,6 +138,7 @@ public enum StorageCompatibilityMode
             case HCD_1:
             case DSE_6_8:
             case DSE_6_9:
+            case DSE_5_1:
                 return MessagingService.VERSION_40;
             case UPGRADING:
             case NONE:

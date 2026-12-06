@@ -64,6 +64,7 @@ import org.apache.cassandra.metrics.DefaultNameFactory;
 import org.apache.cassandra.net.DsePeers;
 import org.apache.cassandra.net.StartupClusterConnectivityChecker;
 import org.apache.cassandra.nodes.Nodes;
+import org.apache.cassandra.schema.Dse51Compressors;
 import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.SchemaConstants;
 import org.apache.cassandra.schema.TableMetadata;
@@ -303,10 +304,11 @@ public class CassandraDaemon
             throw e;
         }
 
-        // before the keyspaces are opened, so that no sstable of a DSE feature is read
+        // before the keyspaces are opened, so that nothing DSE cannot read or does not support is read or written
         try
         {
             DseNonCoreTraces.verifyAtStartup();
+            Dse51Compressors.verifyAtStartup();
         }
         catch (StartupException e)
         {

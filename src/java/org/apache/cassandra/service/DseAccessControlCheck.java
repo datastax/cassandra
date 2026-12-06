@@ -26,13 +26,13 @@ import org.slf4j.LoggerFactory;
 
 import org.apache.cassandra.auth.AuthKeyspace;
 import org.apache.cassandra.config.CassandraRelevantProperties;
+import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.ColumnIdentifier;
 import org.apache.cassandra.cql3.PageSize;
 import org.apache.cassandra.cql3.QueryProcessor;
 import org.apache.cassandra.cql3.UntypedResultSet;
 import org.apache.cassandra.db.marshal.UTF8Type;
 import org.apache.cassandra.exceptions.StartupException;
-import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.net.DseCompatRefusals;
 import org.apache.cassandra.schema.KeyspaceMetadata;
 import org.apache.cassandra.schema.Schema;
@@ -75,7 +75,7 @@ public final class DseAccessControlCheck
      */
     public static void verifyAtStartup() throws StartupException
     {
-        if (!DseCompat.enabled())
+        if (!DatabaseDescriptor.getStorageCompatibilityMode().isDse())
             return;
         List<String> found = new ArrayList<>();
         List<String> delegations = new ArrayList<>();
