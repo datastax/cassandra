@@ -294,7 +294,7 @@ public class Dse6ResourceIndexFillTest extends TestBaseImpl
                             table + '\'');
     }
 
-    /** The tables DSE lacks that this software creates in every storage mode. */
+    /** The tables DSE lacks that this software creates in every storage mode outside the DSE ones. */
     private static List<String> tablesDseLacks()
     {
         List<String> tables = new ArrayList<>();
