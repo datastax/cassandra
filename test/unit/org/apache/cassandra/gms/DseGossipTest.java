@@ -17,12 +17,15 @@
 package org.apache.cassandra.gms;
 
 import java.io.IOException;
+import java.net.UnknownHostException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.EnumMap;
+import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 import com.google.common.net.InetAddresses;
@@ -146,9 +149,68 @@ public class DseGossipTest
                                                     .isEqualTo("12");
         none();
         assertThat(factory().networkVersion().value).isEqualTo(String.valueOf(MessagingService.current_version));
+        // DSE 5.1 parses any number there
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
+        assertThat(factory().networkVersion().value).isEqualTo(String.valueOf(MessagingService.current_version));
         // the explicit-version variant used by tests is not affected by the mode
         dse6();
         assertThat(factory().networkVersion(1536).value).isEqualTo("1536");
+    }
+
+    /**
+     * In DSE_5_1 the legacy states (STATUS, INTERNAL_IP, RPC_ADDRESS) of the peers are kept once every node runs this
+     * software: a node rolled back to DSE 5.1 learns the other upgraded nodes from them.
+     */
+    @Test
+    public void theLegacyStatesStayWhileEveryNodeIsUpgradedInDse51Mode() throws UnknownHostException
+    {
+        IClusterVersionProvider upgraded = new IClusterVersionProvider()
+        {
+            public CassandraVersion getMinClusterVersion()
+            {
+                return new CassandraVersion(FBUtilities.getReleaseVersionString());
+            }
+
+            public void reset() {}
+
+            public boolean isUpgradeInProgress()
+            {
+                return false;
+            }
+        };
+        Gossiper gossiper = new Gossiper(false, upgraded);
+        assertThat(legacyStatesKept(gossiper, "127.0.6.1")).isEmpty();
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
+        assertThat(legacyStatesKept(gossiper, "127.0.6.2")).containsExactlyInAnyOrder(ApplicationState.STATUS,
+                                                                                      ApplicationState.INTERNAL_IP,
+                                                                                      ApplicationState.RPC_ADDRESS);
+        dse6();
+        assertThat(gossiper.hasMajorVersion3OrUnknownNodes()).isFalse();
+    }
+
+    /** The legacy states left of a peer's state, with their 4.0 counterparts, once {@code gossiper} applied it. */
+    private static Set<ApplicationState> legacyStatesKept(Gossiper gossiper, String address)
+    throws UnknownHostException
+    {
+        InetAddressAndPort peer = InetAddressAndPort.getByName(address);
+        String status = VersionedValue.HIBERNATE + VersionedValue.DELIMITER + "true";
+        Map<ApplicationState, VersionedValue> states = new EnumMap<>(ApplicationState.class);
+        states.put(ApplicationState.STATUS, VersionedValue.unsafeMakeVersionedValue(status, 1));
+        states.put(ApplicationState.STATUS_WITH_PORT, VersionedValue.unsafeMakeVersionedValue(status, 2));
+        states.put(ApplicationState.INTERNAL_IP, VersionedValue.unsafeMakeVersionedValue(address, 3));
+        states.put(ApplicationState.INTERNAL_ADDRESS_AND_PORT,
+                   VersionedValue.unsafeMakeVersionedValue(peer.getHostAddressAndPort(), 4));
+        states.put(ApplicationState.RPC_ADDRESS, VersionedValue.unsafeMakeVersionedValue(address, 5));
+        states.put(ApplicationState.NATIVE_ADDRESS_AND_PORT,
+                   VersionedValue.unsafeMakeVersionedValue(address + ":9042", 6));
+        EndpointState state = new EndpointState(new HeartBeatState(1, 1), states);
+        gossiper.applyStateLocally(Map.of(peer, state));
+        Set<ApplicationState> kept = EnumSet.noneOf(ApplicationState.class);
+        for (ApplicationState legacy : List.of(ApplicationState.STATUS, ApplicationState.INTERNAL_IP,
+                                               ApplicationState.RPC_ADDRESS))
+            if (gossiper.getEndpointStateForEndpoint(peer).getApplicationState(legacy) != null)
+                kept.add(legacy);
+        return kept;
     }
 
     /*

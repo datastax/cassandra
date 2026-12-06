@@ -21,6 +21,7 @@ import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.EOFException;
 import java.io.IOException;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
@@ -63,6 +64,7 @@ import io.netty.util.concurrent.Future; // checkstyle: permit this import
 import org.apache.cassandra.Util;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.EncryptionOptions.ServerEncryptionOptions;
+import org.apache.cassandra.dsecompat.Dse51Fixtures;
 import org.apache.cassandra.dsecompat.DseFixtures;
 import org.apache.cassandra.dsecompat.DseFixtures.DseVersion;
 import org.apache.cassandra.dsecompat.DseFixtures.Handshake;
@@ -2078,6 +2080,110 @@ public class DseHandshakeTest
                 String as = "received " + Arrays.deepToString(received) + ", peer closes: " + peerCloses;
                 assertQuietTimeoutWithoutAFirstMessage(timeOutAfter(peerCloses, received), as);
             }
+        }
+    }
+
+    // ---- DSE_5_1 mode: the handshake of DSE 5.1.51 nodes ----
+
+    /**
+     * The handshakes captured between DSE 5.1.51 nodes, replayed against our inbound side in DSE_5_1 mode: the first
+     * message at 11 is answered with the second message DSE 5.1.51 answered; the third message completes the handshake
+     * at 11, and the message sent with it reaches the messaging pipeline.
+     */
+    @Test
+    public void theCapturedDse51HandshakesCompleteAt11() throws Exception
+    {
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
+        InboundSockets inbound = openInbound();
+        try
+        {
+            InetAddressAndPort endpoint = bindAddress(inbound);
+            for (Dse51Fixtures.Handshake captured : DseFixtures.dse51().handshakes())
+            {
+                // the third message names the client by its address only: recorded with the default storage port
+                InetAddress clientAddress = InetAddressAndPort.getByName(captured.client).getAddress();
+                InetAddressAndPort client = InetAddressAndPort.getByAddress(clientAddress);
+                assertThat(captured.msg1).containsExactly(0xCA, 0x55, 0x2D, 0xFA, 0x00, 0x00, 0x0B, 0x00);
+                CountDownLatch delivered = new CountDownLatch(1);
+                Predicate<Message<?>> sink = message -> {
+                    if (message.verb() != Verb.GOSSIP_DIGEST_SYN || !message.from().equals(client))
+                        return true;
+                    delivered.countDown();
+                    return false;
+                };
+                MessagingService.instance().inboundSink.add(sink);
+                try (Socket socket = new Socket(endpoint.getAddress(), endpoint.getPort()))
+                {
+                    socket.setSoTimeout(10_000);
+                    DataOutputStream out = new DataOutputStream(socket.getOutputStream());
+                    out.write(captured.msg1);
+                    out.flush();
+                    byte[] reply = new byte[4];
+                    new DataInputStream(socket.getInputStream()).readFully(reply);
+                    assertThat(reply).as(captured.client).containsExactly(captured.msg2);
+                    out.write(concat(captured.msg3, captured.message1));
+                    out.flush();
+                    awaitKnown(client);
+                    assertThat(MessagingService.instance().versions.getRaw(client)).isEqualTo(DseCompat.DSE_DIALECT);
+                    assertThat(delivered.await(10, TimeUnit.SECONDS)).as("the message sent with the third message")
+                                                                     .isTrue();
+                }
+                finally
+                {
+                    MessagingService.instance().inboundSink.remove(sink);
+                    MessagingService.instance().versions.reset(client);
+                }
+            }
+        }
+        finally
+        {
+            inbound.close().await(1L, TimeUnit.SECONDS);
+        }
+    }
+
+    /**
+     * Our side of the handshake with a DSE 5.1.51 node, which answers with its own version, 11: the 8-byte first
+     * message at 11 (the captured one, but for the connection type bits, which DSE 5.1 ignores), then the third message
+     * as DSE 5.1.51 sends it.
+     */
+    @Test
+    public void weConnectToADse51NodeAsDse51NodesDo() throws Exception
+    {
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
+        Dse51Fixtures.Handshake captured = DseFixtures.dse51().handshakes().get(0);
+        try (FakeDse dse51 = new FakeDse(1, DseCompat.DSE_DIALECT))
+        {
+            OutboundConnectionSettings settings = settings(dse51.endpoint());
+            Result<MessagingSuccess> result = connect(dse51.endpoint(), DseCompat.DSE_DIALECT)
+                                              .get(20, TimeUnit.SECONDS);
+            assertThat(result.outcome).isEqualTo(Result.Outcome.SUCCESS);
+            assertThat(result.success().messagingVersion).isEqualTo(DseCompat.DSE_DIALECT);
+            byte[] sent = dse51.firstMessages.get(0);
+            assertThat(sent).hasSameSizeAs(captured.msg1);
+            assertThat(Arrays.copyOf(sent, 7)).containsExactly(Arrays.copyOf(captured.msg1, 7));
+            // the compression and streaming bits, the only flag bits Apache Cassandra 3.11 reads
+            assertThat(sent[7] & 0x0C).isEqualTo(captured.msg1[7] & 0x0C);
+            result.success().channel.close();
+            dse51.thread.join(10_000);
+            byte[] expected = concat(new byte[]{ 0, 0, 0, 11, 4 }, settings.from.getAddress().getAddress());
+            assertThat(dse51.thirdMessages).singleElement()
+                                           .satisfies(third -> assertThat(third).containsExactly(expected));
+        }
+    }
+
+    /**
+     * A DSE 5.1 node started with -Dcassandra.force_3_0_protocol_version=true gossips and answers 10: in DSE_5_1 mode a
+     * request at 10 goes out at 11, and the answer 10 is incompatible.
+     */
+    @Test
+    public void aDse51NodeAt10IsRefused() throws Exception
+    {
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
+        try (FakeDse dse51 = new FakeDse(1, VERSION_30))
+        {
+            Result<MessagingSuccess> result = connect(dse51.endpoint(), VERSION_30).get(20, TimeUnit.SECONDS);
+            assertThat(result.outcome).isEqualTo(Result.Outcome.INCOMPATIBLE);
+            assertThat((dse51.firstMessages.get(0)[6] & 0xFF)).isEqualTo(DseCompat.DSE_DIALECT);
         }
     }
 }
