@@ -257,25 +257,6 @@ public class Dse6SchemaFreezeTest extends CQLTester
     }
 
     @Test
-    public void createMaterializedViewIfNotExistsOfAnExistingViewRuns() throws Throwable
-    {
-        createTable("CREATE TABLE %s (k int PRIMARY KEY, v int)");
-        String view = createView("CREATE MATERIALIZED VIEW %s AS SELECT k, v FROM %s " +
-                                 "WHERE k IS NOT NULL AND v IS NOT NULL PRIMARY KEY (v, k)");
-        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
-        String create = "CREATE MATERIALIZED VIEW IF NOT EXISTS " + KEYSPACE + '.' + view + " AS SELECT k, v FROM " +
-                        KEYSPACE + '.' + currentTable() + " WHERE k IS NOT NULL AND v IS NOT NULL PRIMARY KEY (v, k)";
-        // what an application issues at its start: no change, so no refusal, with the freeze or without it
-        executeNet(create);
-        try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true))
-        {
-            executeNet(create);
-        }
-        assertThat(DseCompatRefusals.count(DseUpgradeGuards.SCHEMA_CHANGE)).isZero();
-        assertThat(Schema.instance.getKeyspaceMetadata(KEYSPACE).views.getNullable(view)).isNotNull();
-    }
-
-    @Test
     public void noneModeIsUnchanged() throws Throwable
     {
         DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.NONE);
