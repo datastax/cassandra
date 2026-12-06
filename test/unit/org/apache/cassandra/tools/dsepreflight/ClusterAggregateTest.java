@@ -39,6 +39,7 @@ import org.junit.rules.TemporaryFolder;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.dsecompat.DseFixtures;
+import org.apache.cassandra.tools.ToolRunner;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.JsonUtils;
 
@@ -613,6 +614,19 @@ public class ClusterAggregateTest
         {
             assertThat(files.map(f -> f.getFileName().toString())).containsExactlyInAnyOrder("node1.json", "node2.json");
         }
+    }
+
+    /** The launcher run with DSE_HOME exported, as on a DSE node: it does not pass --dse-home to --aggregate. */
+    @Test
+    public void theLauncherAggregatesWithDseHomeExported() throws IOException
+    {
+        Path reports = cluster(2);
+        ToolRunner.ToolResult tool = ToolRunner.invoke(Map.of("DSE_HOME", temporaryFolder.getRoot().toString()),
+                                                       List.of("tools/bin/dsepreflight", "--aggregate",
+                                                               reports.toString()));
+        assertThat(tool.getExitCode()).as("%s%s", tool.getStdout(), tool.getStderr())
+                                      .isEqualTo(DsePreflight.EXIT_READY);
+        assertThat(tool.getStdout()).contains("Result: READY");
     }
 
     /** A --json that cannot be written fails the run, after the findings are printed. */
