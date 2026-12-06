@@ -945,13 +945,14 @@ public abstract class SSTableReader extends SSTable implements UnfilteredSource,
     }
 
     /**
-     * Return an [offset,end) pair that covers the whole file. This could be null if the sstable's moved start has
-     * made the sstable effectively empty.
+     * Return an [offset,end) pair that covers the whole data of the sstable (for a zero-copy slice, from its data
+     * start). This could be null if the sstable's moved start has made the sstable effectively empty.
      */
     public PartitionPositionBounds getPositionsForFullRange()
     {
+        // the data of a zero-copy slice starts at the position of its first partition in the original file
         if (openReason != OpenReason.MOVED_START)
-            return new PartitionPositionBounds(0, uncompressedLength());
+            return new PartitionPositionBounds(getDataFileSliceDescriptor().dataStart, uncompressedLength());
         else
         {
             // query a full range, so that the required adjustments can be applied
