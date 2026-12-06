@@ -16,7 +16,6 @@
 
 package org.apache.cassandra.hints;
 
-import java.io.DataOutputStream;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -177,7 +176,7 @@ public class DseHintsFileTest
         assertDescriptorIsDsesOwn(DseVersion.DSE_6_9_26);
     }
 
-    /** The catalog load logs nothing about DSE files in either mode. */
+    /** The catalog load logs nothing about DSE files in either mode, which have no statistics companion. */
     @Test
     public void catalogLoadIsSilentInBothModes() throws IOException
     {
@@ -192,9 +191,7 @@ public class DseHintsFileTest
             assertThat(loadAndCollectEvents(directory, mode, stores)).as("log of the catalog load in " + mode)
                                                                      .isEmpty();
             assertThat(list(directory)).containsExactlyInAnyOrder(dseFile.getFileName().toString(),
-                                                                  statistics(dseFile).getFileName().toString(),
-                                                                  second.getFileName().toString(),
-                                                                  statistics(second).getFileName().toString());
+                                                                  second.getFileName().toString());
         }
     }
 
@@ -202,10 +199,8 @@ public class DseHintsFileTest
     public void dse6ModeIgnoresDseCompanionFilesAndLoadsItsOwnHints() throws IOException
     {
         File directory = new File(folder.newFolder());
-        // DSE's companion files of a hints file are not hints files
-        String dseBase = UUID.randomUUID() + "-1790335633208-v1";
-        Files.createFile(directory.toPath().resolve(dseBase + "-Statistics.hints"));
-        Files.createFile(directory.toPath().resolve(dseBase + ".crc32"));
+        // DSE's companion file of a hints file is not a hints file
+        Files.createFile(directory.toPath().resolve(UUID.randomUUID() + "-1790335633208-v1.crc32"));
         // a hints file of this software, version 2 as written with storage_compatibility_mode HCD_1
         HintsDescriptor own = new HintsDescriptor(UUID.randomUUID(), HintsDescriptor.VERSION_40,
                                                   Clock.Global.currentTimeMillis(), ImmutableMap.of());
@@ -223,8 +218,7 @@ public class DseHintsFileTest
         loadAndCollectWarnings(directory, mode, 0);
 
         assertThat(Files.readAllBytes(dseFile)).isEqualTo(before);
-        assertThat(list(directory)).containsExactlyInAnyOrder(dseFile.getFileName().toString(),
-                                                              statistics(dseFile).getFileName().toString());
+        assertThat(list(directory)).containsExactly(dseFile.getFileName().toString());
     }
 
     private void assertDseFileLoaded(DseVersion version) throws IOException
@@ -274,21 +268,10 @@ public class DseHintsFileTest
         assertThat(descriptor.messagingVersion()).isEqualTo(MessagingService.VERSION_DSE_68);
     }
 
-    /** Copies the fixture file of a version, with the statistics companion DSE writes when it closes a file. */
     private static Path install(File directory, DseVersion version) throws IOException
     {
         Path source = DseFixtures.hintsFile(version);
-        Path file = Files.copy(source, directory.toPath().resolve(source.getFileName().toString()));
-        try (DataOutputStream out = new DataOutputStream(Files.newOutputStream(statistics(file))))
-        {
-            out.writeLong(DseFixtures.hintsRecords(file).size());
-        }
-        return file;
-    }
-
-    private static Path statistics(Path dseFile)
-    {
-        return dseFile.resolveSibling(dseFile.getFileName().toString().replace(".hints", "-Statistics.hints"));
+        return Files.copy(source, directory.toPath().resolve(source.getFileName().toString()));
     }
 
     private static List<String> list(File directory) throws IOException

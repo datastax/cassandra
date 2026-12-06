@@ -16,7 +16,6 @@
 
 package org.apache.cassandra.hints;
 
-import java.io.DataOutputStream;
 import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -113,6 +112,7 @@ public class DseHintsInPlaceTest extends CQLTester
         appender.start();
         logger(HintsDispatcher.class).addAppender(appender);
         logger(HintsDispatchExecutor.class).addAppender(appender);
+        logger(HintsDescriptor.class).addAppender(appender);
     }
 
     @After
@@ -120,6 +120,7 @@ public class DseHintsInPlaceTest extends CQLTester
     {
         logger(HintsDispatcher.class).detachAppender(appender);
         logger(HintsDispatchExecutor.class).detachAppender(appender);
+        logger(HintsDescriptor.class).detachAppender(appender);
         MockMessagingService.cleanup();
         HintsService.instance.shutdownBlocking();
         HintsService.instance.deleteAllHints();
@@ -336,7 +337,6 @@ public class DseHintsInPlaceTest extends CQLTester
     {
         Files.delete(dseFile);
         Files.delete(companion(dseFile, ".crc32"));
-        Files.delete(companion(dseFile, "-Statistics.hints"));
     }
 
     private void assertMarkedCorruptAndKept(HintsStore store, Path dseFile, byte[] bytes, String cause) throws Exception
@@ -352,7 +352,6 @@ public class DseHintsInPlaceTest extends CQLTester
     private static void assertCompanionsKept(Path dseFile)
     {
         assertThat(companion(dseFile, ".crc32")).exists();
-        assertThat(companion(dseFile, "-Statistics.hints")).exists();
     }
 
     /**
@@ -364,7 +363,6 @@ public class DseHintsInPlaceTest extends CQLTester
         createFixtureSchema(version);
         Path dseFile = writeDseFile(version);
         Path crc = companion(dseFile, ".crc32");
-        Path stats = companion(dseFile, "-Statistics.hints");
         List<byte[]> records = DseFixtures.hintsRecords(dseFile);
         int expected = 0;
         for (byte[] record : records)
@@ -377,7 +375,6 @@ public class DseHintsInPlaceTest extends CQLTester
         HintsDescriptor descriptor = store.poll();
         assertThat(descriptor.version).isEqualTo(HintsDescriptor.VERSION_DSE_6);
         assertThat(descriptor.fileName()).isEqualTo(dseFile.getFileName().toString());
-        assertThat(descriptor.statistics().totalCount()).isEqualTo(records.size());
         store.offerFirst(descriptor);
 
         Set<TableId> tables = new HashSet<>();
@@ -403,7 +400,7 @@ public class DseHintsInPlaceTest extends CQLTester
         assertThat(store.hasFiles()).isFalse();
         assertThat(dseFile).doesNotExist();
         assertThat(crc).doesNotExist();
-        assertThat(stats).doesNotExist();
+        assertThat(appender.list).extracting(ILoggingEvent::getLevel).doesNotContain(Level.ERROR);
         int unknownTables = records.size() - expected;
         if (unknownTables == 0)
             assertThat(warnings()).isEmpty();
@@ -441,17 +438,13 @@ public class DseHintsInPlaceTest extends CQLTester
         return store;
     }
 
-    /** The fixture hints for the test's host, created now, with the two companions DSE writes when it closes a file. */
+    /** The fixture hints for the test's host, created now, with the .crc32 companion DSE writes when closing it. */
     private Path writeDseFile(DseVersion version) throws Exception
     {
         long now = currentTimeMillis();
         Path directory = DatabaseDescriptor.getHintsDirectory().toPath();
         Path file = DseFixtures.writeDseHintsFile(version, directory, hostId, now, now);
         Files.write(companion(file, ".crc32"), "00000000".getBytes());
-        try (DataOutputStream out = new DataOutputStream(Files.newOutputStream(companion(file, "-Statistics.hints"))))
-        {
-            out.writeLong(DseFixtures.hintsRecords(file).size());
-        }
         return file;
     }
 
