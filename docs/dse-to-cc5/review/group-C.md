@@ -20,283 +20,132 @@ Part of the [reviewer triage guide](README.md), which explains the tiers, the re
 
 ## P08 — DSE's commit log segments and hints files at the first start (#2744)
 
-**Review state:** changes requested in review (2026-12-02); the answer is one more commit, and this brief describes the
-patch with it: a DSE segment read by the startup replay is deleted after the flush instead of being renamed
-`<name>.replayed` and kept, and the listing of DSE hints files moves from `HintsCatalog` to `DseHintsConverter`. After
-the end of the upgrade moved to `UPGRADING`: unchanged; P42 rewords its WARN of hints not acknowledged by a DSE 6 node
-("the repair after the switch to storage_compatibility_mode UPGRADING").
+**Tier:** 1 — deletes DSE's commit log segments after the startup replay, and loads, dispatches and deletes DSE's hints
+files through the stock hints path. **Without DSE:** minor — the DSE branches are keyed on the mode or on descriptor
+version -1; two always-on fixes change only how a malformed UDT or tuple value is rendered.
+**Size:** production +167 / −6 lines (`src/java`, `tools/dsepreflight/src`), tests +1831 / −3; 14 files.
+**Base:** feature branch.
 
-**Rebuilt:** after the P09 review: the texts of the converter say "once storage_compatibility_mode is changed", the
-unacknowledged-hints WARN of `HintsDispatcher` says "after the switch to storage_compatibility_mode HCD_1", and the
-javadocs name the DSE 6 compatibility mode; `DseCommitLogReplayTest` runs the mode with `DSE_6_8` / `DSE_6_9` and sets
-`cassandra.storage_compatibility_mode.allow_ddl`, and `DseHintsConversionTest` asserts the new texts; no change in
-behaviour.
+**What it does**
+* `CommitLog.recoverSegmentsOnDiskNoArchive`: in the DSE 6 mode, a segment of version 680 read by the startup replay
+  without failed mutations goes to the segment handler as fully replayed, its skipped-mutations flag ignored, so the
+  default handler deletes it after the flush; one INFO line when the file is gone.
+* `HintsDescriptor`: in the mode, DSE's `<host id>-<ts>-v1.hints` files are loaded as they are; descriptor version -1
+  maps to `VERSION_DSE_68`, and `v1` stays in the names of the file, its `.crc32` and `-Statistics.hints`.
+* The stock dispatcher re-encodes each hint at the peer's version; a fully delivered DSE file is deleted with its
+  companions. This software never writes into a DSE file.
+* `HintsDispatcher` skips hints of unknown tables and columns in a DSE file and logs one WARN per file and dispatch
+  (at most once a minute); a read error marks the DSE file corrupt and leaves it in place, never through the disk
+  failure policy (`HintsDispatchExecutor`).
+* A DSE file whose header fails its checksum, is cut, compressed, encrypted or has another version under a `-v1` name
+  is left in place at load with one WARN; a file for a host not in the ring stays (`truncatehints` removes it).
+* A WARN, at most every ten minutes per node, for a page a pre-4.0 peer leaves unacknowledged (inactive until P11).
+* `AbstractCell.toString` renders one field of a non-frozen UDT cell; `TupleType.getString` refuses a field length past
+  the end of the value instead of slicing it (an allocation of about 1 GB from a malformed length).
 
-**Tier:** 1 — it deletes DSE's commit log segments after the startup replay and converts, writes and deletes hints
-files on disk during the node start, on the thread that starts hints dispatch.
+**Look at first**
+* `db/commitlog/CommitLog.java` — `isReplayedDseSegmentToDelete`: true for a 680 segment in the mode whatever mutations
+  of unknown tables it skipped (gives up the keep-the-segment rule of CNDB-15916 for DSE segments); only
+  `FlushReason.STARTUP`. Does any custom `CommitLogSegmentHandler` rely on the invalid flag? (P44c shortens the INFO.)
+* `hints/HintsDescriptor.java` — `readFromFileQuietly`, `isDispatchable`, `skipDse6File`: every failure on a `-v1` name
+  is a WARN and `Optional.empty()`; an empty `-v1` file still goes through `handleDescriptorIOE`. Outside the mode a
+  version -1 header under this software's name is loaded (`DseHintsFileTest` asserts it) and then takes the DSE
+  branches of the dispatcher.
+* `hints/HintsDispatcher.java` — `sendHints`: the `RuntimeException | IOError` catch for DSE files only;
+  `isUnknownColumn` matches `RuntimeException` by class and the message prefix `Unknown column ` of
+  `Columns.Serializer`, a string match that a later change of that text breaks silently.
+* `hints/HintsDispatchExecutor.java` — the `FSReadError` branch for version -1 (`cleanUp`, `markCorrupted`, `continue`)
+  and `dropOrConvert` returning early for DSE files of a host not in the ring, also during a hints transfer.
+* `db/rows/AbstractCell.toString`, `db/marshal/TupleType.getString` — always on; output of log and debug strings only.
 
-**Size and shape:** production: one new file (`DseHintsConverter`, ~1000 lines) and ~75 added lines in five existing
-files (`CommitLog`, `HintsCatalog`, `HintsDescriptor`, `HintsDispatcher`, `HintsService`), 2 deleted lines. Tests:
-~2960 added lines in six files (five new, one existing file extended). No new fixture files (the tests use the
-DSE 6.8.65 and 6.9.26 fixtures already in the tree through `DseFixtures`). The log-message-heavy parts of
-`DseHintsConverter` (`warnDropped`, `reason`, `appendReason`, `deleteOrphanCompanions` logging), the
-`HintsDescriptor` regex refactor and the `HintsCatalog.getHintsDirectory` accessor can be skimmed.
+**Removed in the simplification**
+* `DseHintsConverter` (conversion into this software's files at dispatch start, about 870 lines), its
+  `JVMStabilityInspector` helper, the `HintsCatalog` accessor and the test seams — delivery in place; the rollback now
+  finds DSE's file whole (duplicates at most): RUNBOOK-REFERENCE.md section 4.
+* The conversion INFO and WARN lines — the stock `Finished hinted handoff of file ...` and `Deleted hint file ...`, and
+  the three DSE WARNs above; RUNBOOK-REFERENCE.md appendix A.10.
+* Deletion of DSE files for hosts not in the ring, and the all-or-nothing rule for a cut file — the file stays; a file
+  cut in its last record is delivered up to the cut; check P7 of RUNBOOK-REFERENCE.md section 3a.
+* The remedy in the WARN of unacknowledged hints — RUNBOOK-REFERENCE.md section 3b, "Hints to DSE nodes".
+* `DseHintsConversionTest` (1,682 lines) — `DseHintsInPlaceTest`.
 
-**Gating:** `DatabaseDescriptor.isDse6CompatibilityMode()` (`storage_compatibility_mode` `DSE_6_8` or `DSE_6_9`) for
-both the segment deletion (`CommitLog.isReplayedDseSegmentToDelete`, called only for `FlushReason.STARTUP`, and true
-only for segments without failed mutations whose file name carries version 680) and the hints conversion
-(`DseHintsConverter.convertIfDse6`). The unacknowledged-hints WARN in `HintsDispatcher` is gated on the peer's messaging
-version (`DseCompat.isPre40Layout`). For a cluster that never had DSE: no behaviour change; always-on code paths are a
-mode check in `HintsService.startDispatch`, a mode check per segment read by the startup replay in
-`CommitLog.recoverSegmentsOnDiskNoArchive`, a version check on page failure in `HintsDispatcher.sendHintsAndAwait`, and
-the `HintsDescriptor.pattern` regex rebuilt from the new `HOST_ID_REGEX` constant (same expression).
+**Tests**
+* `DseCommitLogReplayTest`: replays the captured DSE 6.8.65 and 6.9.26 segments (real files) in both modes and asserts
+  their deletion. `DseReplayedSegmentTest`: the selection by file name only.
+* `DseHintsInPlaceTest`: DSE hints content from the captured fixtures, under a header rebuilt by
+  `DseFixtures.writeDseHintsFile`, delivered to a mocked peer of this software (version 4.0); unknown tables and
+  columns, a damaged record, a hint that does not decode, a host not in the ring, `NONE`. `DseHintsFileTest`: loading
+  and the WARNs of every refused header. `DseHintsContentTest`: decoding of the captured files.
+* Added only: `CommitLogSegmentManagerCDCTest` (one test), `CellTest` (two tests). No existing assertion changed.
+* Not covered here: delivery to a DSE 6 node (needs the pre-4.0 codec of P10 and P11); the unacknowledged-hints WARN;
+  a custom segment handler.
 
-**Where to look**
-* `src/java/org/apache/cassandra/hints/DseHintsConverter.java` — `convert`: per-file all-or-nothing conversion with
-  the commit point at `dseFileDeleter.delete(dseFile)`. Confirm the ordering new file fsync -> directory sync (best
-  effort, `SyncUtil.trySyncDir`) -> DSE file delete -> hand-over `catalog.get(hostId).offerLast(descriptor)` is
-  crash-safe, and that the `catch (Throwable t)` branch never deletes the new file once `dseFileDeleted` is true.
-* `DseHintsConverter.convert` — the per-hint drop rules: host not in the ring (`isPeerInRing`: token metadata or
-  `system.peers`, own host id excluded), `UnknownTableException`, unknown column, TTL via
-  `Hint.isLive(hint.creationTime, now, hint.ttl())`. Is dropping silently (with a WARN) correct for a host that is
-  temporarily absent from both token metadata and `system.peers` at this point of the start?
-* `DseHintsConverter.isUnknownColumn` — classifies a decode failure by `e.getClass() == RuntimeException.class` and
-  the message text `"Unknown column ... during deserialization of ..."` thrown by `Columns.Serializer` (added by
-  d4c5b46fc9d, 2025, CNDB-13403). Should this be a typed exception rather than a string match that a later change
-  of the message would silently turn into "file kept forever"?
-* `DseHintsConverter.convert` — decodes every record with `Hint.serializer.deserialize(in, VERSION_DSE_68)` for both
-  6.8 and 6.9 files and rejects any non-empty descriptor `parameters` (compression or encryption). Is a DSE 6 node
-  with compressed or encrypted hints a supported starting point, and does the operator learn it before the switch?
-* `src/java/org/apache/cassandra/hints/HintsService.java` — `startDispatch`: the conversion runs inside this
-  `synchronized` method before `isDispatchPaused.set(false)`, so it delays the node start by the conversion time.
-  Is a large hints directory (many GB) acceptable on this path, and can live hint writes for the same host race
-  `freeDescriptor` (name chosen from the DSE file's timestamp, retried on `FileAlreadyExistsException`)?
-* `src/java/org/apache/cassandra/db/commitlog/CommitLog.java` — `recoverSegmentsOnDiskNoArchive` and
-  `isReplayedDseSegmentToDelete`: a version-680 segment without failed mutations goes to
-  `segmentManager.handleReplayedSegment` after the replay flush as fully replayed (`hasInvalidMutations` false, even
-  when mutations of unknown tables were skipped in it), so the default `CommitLogSegmentHandler` deletes it and the CDC
-  segment manager deletes its untracked `cdc_raw` link (stock code). The INFO line is logged only when the file is
-  gone afterwards (`!f.exists()`), so a handler installed through `setCommitLogSegmentHandler` that keeps the segment
-  gets no line. Does any custom handler (for example the one a downstream project installs) rely on the invalid flag
-  of a DSE segment?
-* `src/java/org/apache/cassandra/hints/HintsDispatcher.java` — `warnUnacknowledgedByDse6`: WARN only, no change to
-  the `Action.ABORT` outcome. The patch states that DSE 6.9 does not acknowledge a hint it drops and assumes the same
-  of 6.8, so one such hint blocks the file and later files for that peer until expiry. Is a WARN enough, or should
-  the page be skipped?
-
-**Modified or deleted existing code**
-* `src/java/org/apache/cassandra/db/commitlog/CommitLog.java` — `recoverSegmentsOnDiskNoArchive`: the per-file
-  `segmentManager.handleReplayedSegment(...)` call always runs; for a DSE segment to delete it gets
-  `hasInvalidMutations` cleared, and the INFO line follows the deletion. — History: 2b3fe1cc69b (2024, commit subject
-  `cassandra-8773`) and 496fa97caec (2025, CNDB-15916 / CNDB-11565) introduced the invalid/failed-mutation flags so
-  that segments with skipped mutations of unknown tables are kept for a later replay and not replayed over and over.
-  Invariant at risk: a kept segment is the only copy of its unapplied mutations; the patch deliberately discards that
-  for DSE-only tables (the deleted segment is not replayed again).
-* `src/java/org/apache/cassandra/hints/HintsDescriptor.java` — `pattern`: rebuilt from `HOST_ID_REGEX`, same
-  expression. — History: not needed (pure refactor).
-* `src/java/org/apache/cassandra/hints/HintsDispatcher.java` — `sendHintsAndAwait`: added a WARN before
-  `return Action.ABORT`; return value unchanged.
-* `src/java/org/apache/cassandra/hints/HintsService.java` — `startDispatch`: a call to
-  `DseHintsConverter.convertAtDispatchStart(catalog)` before dispatch is unpaused (a no-op outside the DSE 6 mode). —
-  History: not needed.
-
-**Failure and rollback risks**
-* Rollback to DSE after the first start: the DSE hints files are deleted once converted, and the new files carry
-  this software's name and descriptor, which (per the patch's own log text) DSE does not read; hints not yet
-  dispatched at rollback time are lost and need a repair.
-* Commit log: a DSE segment is deleted after the flush of what it replayed; its writes to DSE-only tables that DSE had
-  not flushed are lost with it, at the first start. P08's javadoc does not say so; the class comment of P13's
-  `Dse6RollbackArtefactsTest` does. The class comment of `DseCommitLogReplayTest` states that only a DSE node not
-  drained before the switch leaves a segment behind.
-* Crash between the new file and the DSE file deletion: documented as "delivered twice, never lost", which depends
-  on the best-effort `SyncUtil.trySyncDir` before the commit point holding; a lost directory sync after the DSE file
-  delete reached disk would lose the hints. Not tested (cannot be, in a unit test).
-* A DSE file that cannot be converted (checksum, cut record, unknown layout) stays in place and fails identically
-  at every start, with a WARN each time; nothing escalates it. The node starts.
-* Commit log: the deletion ignores `hasInvalidMutations`; a DSE segment whose mutations of tables that do exist here
-  were skipped for another reason (not an unknown table) is still deleted. Not established whether such a case exists.
-* Commit log: a failed deletion is the stock handler's (`FileUtils.deleteWithConfirm` throws), as for any segment of
-  this software.
-* Hints dispatch: `DseHintsConverter` returns `null` without doing anything outside the mode, so a node switched from
-  DSE straight to `HCD_1` keeps the DSE files forever, unread.
-
-**Test integrity**
-* Existing tests changed: `test/unit/org/apache/cassandra/db/commitlog/CommitLogSegmentManagerCDCTest.java` — one
-  test added (`testStartupReplayInDse6ModeDeletesTheDseSegmentAndItsCdcLink`); no existing assertion changed or
-  removed.
-* New tests: `DseCommitLogReplayTest` replays the captured DSE 6.8.65 and 6.9.26 segments (real files) in both modes.
-  `DseHintsContentTest` decodes the captured hints files. `DseHintsConversionTest` (~60 cases) converts hints files
-  written by `DseFixtures.writeDseHintsFile`, which rebuilds the descriptor header (host id, timestamp, version,
-  parameters) around content taken from the captured fixtures; failure cases inject faults through the
-  `DseHintsFileLister`, `HintsWriterOpener` and `dseFileDeleter` test seams and through hand-cut or bit-flipped bytes.
-  `DseHintsFileTest` checks that the catalog ignores DSE file names. `DseReplayedSegmentTest` checks the selection
-  of `isReplayedDseSegmentToDelete` only (file names, no file); the replay of the captured segments in
-  `DseCommitLogReplayTest` goes through `recoverSegmentsOnDiskNoArchive` and asserts their deletion; the INFO line is
-  asserted for the 6.8.65 segment and a header-only DSE segment (`dse6ModeDeletesEveryDseSegmentOfTheStartupReplay`).
-  `dse6ModeConvertsWhenTheHintsDispatchStarts` runs the real `HintsService.startDispatch` call site with a "never
-  alive" endpoint, so nothing is dispatched.
-* Not covered by any test in the patch: delivery of a converted hints file to a live peer (no in-JVM cluster test);
-  `HintsDispatcher.warnUnacknowledgedByDse6` (no test references it); a real node restart after the segment deletion
-  (stated by the `DseCommitLogReplayTest` class comment; P13's in-JVM `Dse6RollbackArtefactsTest` covers it);
-  interaction with a custom `CommitLogSegmentHandler`.
-
-**Suggested reviewer questions**
-* Deleting DSE segments regardless of `hasInvalidMutations` gives up the keep-segment logic of CNDB-15916 for DSE's
-  segments: is the loss of the writes to DSE-only tables that DSE had not flushed acceptable without a drain?
-* Should the hints conversion be moved off the startup path (or bounded), given it runs synchronously inside
-  `HintsService.startDispatch` before the node finishes starting?
-* Is the string match in `DseHintsConverter.isUnknownColumn` acceptable, or should `Columns.Serializer` throw a typed
-  exception that the converter can catch?
-* For a DSE 6 peer that does not acknowledge dropped hints, should the dispatcher skip the page (and count it)
-  instead of retrying it until the hint expires?
-* Are compressed or encrypted DSE hints files ruled out by the preflight tool, since the converter only keeps them in
-  place with a WARN?
-* Rule R3 (arguable): `DseHintsConverter` rewrites DSE's hints files in this software's format and deletes the DSE
-  files, which, the patch states, a node rolled back to DSE does not read, so the hints not yet delivered are lost on a
-  rollback. Could the dispatcher read DSE's files in place until the switch to `HCD_1`, and convert them only then?
+**Questions**
+* A `-v1` file still pending when the node leaves the mode is no longer loaded, without any WARN; the runbook checks
+  for it by hand before the switch. Should the first start outside the mode warn or refuse?
+* Should the version -1 branches also require the mode, so that no version -1 file is dispatched outside it?
 
 ## P19 — batchlog and Paxos state stored by DSE (#2753)
 
-**Review state:** approved in review on 2026-12-03, with three comments; the answer is one more commit, and this brief
-describes the patch with it: the batches kept because they cannot be decoded are a set of ids (`undecodableBatches`, a
-`LinkedHashSet`, in the order they were met), so the periodic WARN lists ids without their versions (each batch's ERROR
-names its version); every ERROR carries the stack trace of its decoding failure, where only the first of each exception
-class did; and the cap of ten ERRORs counts the batches kept at once (`undecodableBatches.size()`), where a counter was
-reset only when the set emptied, so that once the periodic check forgets deleted rows the ERRORs resume and the notice
-of the cap can be logged again.
+**Tier:** 1 — changes how `system.batches` and `system.paxos` rows are decoded, in every mode. **Without DSE:** yes —
+a `system.paxos` row with no ballot yields no key state; rows stored by this software decode as before.
+**Size:** production +22 / −8 lines (`src/java`, `tools/dsepreflight/src`), tests +1686 / −1; 12 files.
+**Base:** P13 (parallel to P14).
 
-**Rebuilt:** after the P09 review: the in-JVM tests start their upgraded nodes with
-`storage_compatibility_mode: DSE_6_8` and no SAI version property, and the javadocs of `DseBatchlogReplayTest` and
-`DsePaxosRowsTest` say "with and without the DSE 6 compatibility mode"; no production change. After the end of the
-upgrade moved to `UPGRADING`: no change of its own. After materialized views were dropped from the upgrade (P07, P20 and
-P26 removed): one more commit: the javadoc of `DseBatchlogReplayTest.dseBatchNamingAnUnknownColumnIsKept` no longer
-gives the hidden column of a DSE view as its example. Test only.
+**What it does**
+* `BatchlogManager.ReplayingBatch.addMutations` decodes the mutations at `DseCompat.storedDecodingVersion(version)`,
+  in every mode: 256 and 512 at `VERSION_40`, 768 to 1536 at `VERSION_DSE_68`, below 256 unchanged.
+* `PaxosRows.getUpdate` (accepted proposal and commit) and `proposalIsEmpty` decode at the same mapped version.
+* `PartitionUpdate.isEmpty(..., int version)` skips DSE's maximum timestamp at `VERSION_DSE_68`; the three-argument
+  form stays, at the current version.
+* `PaxosRows.getCommitState` returns null for a row without any ballot (three lines identical to the fix
+  `PaxosRows: no key state for a system.paxos row without any ballot` on main, with its `PaxosRowsTest` case).
+* A stored version of 256 or more that is none of DSE 6's throws `IllegalArgumentException: Not a DSE 6 messaging
+  version: <n>`; the unused `DseCompat.DSE_STORED_VERSIONS_TEXT` (P02) is removed.
 
-**Tier:** 1 — it changes the batchlog replay loop and the decoding of `system.paxos` rows for every cluster, including
-ones that never ran DSE.
+**Look at first**
+* `service/paxos/uncommitted/PaxosRows.java` — `proposalIsEmpty` and `getUpdate`: the exception for an unknown DSE
+  version fails every read of the row: the LWTs of its partition, the flush of `system.paxos`, the startup rebuild and
+  Paxos repair. Is a failing flush of a system table acceptable for a row no supported DSE release writes?
+* `PaxosRows.getCommitState` — the new `return null`; both callers (`PaxosMemtableToKeyStateIterator.computeNext`,
+  `PaxosStateTracker`) already skip null. Confirm no other consumer needs a key state for such a row.
+* `db/partitions/PartitionUpdate.java` — `isEmpty` with a version: the extra 8 bytes must match the skip in the
+  `VERSION_DSE_68` deserializer.
+* `batchlog/BatchlogManager.java` — `addMutations`: an `IOException` (a table unknown here) still drops the batch with
+  the base WARN; any other failure, the unknown-version exception included, aborts the replay cycle at every replay.
 
-**Size and shape:** production: ~330 added and 29 removed lines in four existing files (`BatchlogManager` ~275,
-`PaxosRows` ~40, `PartitionUpdate` 15, `SystemKeyspace` 1); no new production files. Tests: ~2465 added lines in
-seven files (six new; `BatchlogManagerInterceptorTest` extended). The log-message construction in
-`BatchlogManager.keepUndecodableBatch`/`warnAboutUndecodableBatches` and the `getAccepted` overload plumbing can be
-skimmed.
+**Removed in the simplification**
+* Keeping an undecodable batch (`undecodableBatches`, the ERROR per batch, its cap, the periodic WARN,
+  `UndecodableBatchException`, the handling of a batch awaiting its interceptor) — the fix `BatchlogManager: keep a
+  batch that cannot be decoded and replay the others` on main; until then RUNBOOK-REFERENCE.md section 6, "A batch of
+  `system.batches` that cannot be decoded".
+* Special handling of batches without mutations or without a version — gone: base behaviour.
+* The WARN naming the tables of a skipped DSE batch — the base `Skipped batch replay of <id> due to <reason>`;
+  RUNBOOK-REFERENCE.md appendix A.10.
+* The Paxos unknown-version case (an error naming the key and the remedy, the `getAccepted` overload and its use in
+  `SystemKeyspace`, such a proposal counted as in progress) — `Not a DSE 6 messaging version: <n>`;
+  RUNBOOK-REFERENCE.md section 6, "`Not a DSE 6 messaging version: <n>`".
+* The test accessors of `BatchlogManager`; `BatchlogManagerInterceptorTest` is no longer touched.
 
-**Gating:** none for the decoding. The stored-version mapping (`DseCompat.storedDecodingVersion`,
-`DseCompat.isUnknownStoredDseVersion`, added by P02) is applied in every mode, by design ("the rows outlive the
-mode"); `isDse6CompatibilityMode()` only changes a phrase of the ERROR text. Always-on changes for a cluster that never
-had DSE:
-* a batch whose mutations fail to decode with a `RuntimeException` or `AssertionError` is now kept in
-  `system.batches` and skipped until the next start, instead of the exception leaving the replay loop;
-* a batch whose `version` cell is missing or not 4 bytes is kept instead of failing in `row.getInt("version")`;
-* a batch with an empty or null `mutations` list is removed as replayed instead of reaching `ReplayingBatch`;
-* a batch stored at a version below `VERSION_40` that fails to decode with an `IOException` is now kept instead of
-  dropped (the drop is preserved only for `VERSION_40 <= version < DSE_60_VERSION`);
-* `PaxosRows.getCommitState` returns `null` for a row with neither an in-progress nor a committed ballot;
-* `PaxosRows.proposalIsEmpty` now passes the mapped version to `PartitionUpdate.isEmpty`, which skips 8 extra bytes
-  at `VERSION_DSE_68`.
+**Tests**
+* `DsePaxosRowsTest` and in-JVM `DsePaxosStateTest`: the real DSE 6.8.65 `system.paxos` rows and the real DSE 6.9.26
+  `system.paxos` sstable, both modes, LWTs over them, the refusal of an unknown version and the state after the row is
+  deleted. `MixedModePaxosV1Test`: LWTs between HCD 1.2 nodes and nodes of this software (`jvm-dtest-dse`).
+* `DseBatchlogReplayTest`, in-JVM `DseBatchlogStateTest`, `MixedModeDseBatchlogTest`: `system.batches` rows built by
+  hand from the mutations of the hints fixtures, tagged with versions chosen by the test (256/512, 1024, 1536); no row
+  written by DSE was captured.
+* Changed: `DseCompatTest` (the assert of the removed constant). Added: `PaxosRowsTest.testRowWithoutBallot`.
 
-**Where to look**
-* `src/java/org/apache/cassandra/batchlog/BatchlogManager.java` — `processBatchlogEntries`: new
-  `undecodableBatches` skip and the restructured `try`. Settle whether keeping a batch (row never deleted, skipped
-  until the next start because the scan bound `token(id) > token(lastReplayedUuid)` moves past it) is acceptable for
-  clusters that never ran DSE, compared with the old behaviour of the cycle aborting on such a row.
-* `BatchlogManager.ReplayingBatch.addMutations` — the IOException split: `VERSION_40 <= version < DSE_60_VERSION`
-  keeps the drop, everything else becomes `UndecodableBatchException`; `UnknownTableException` is rethrown first and
-  still dropped. Is the version range right, and is dropping a DSE batch that writes to a table unknown here (the
-  `IOException` branch with the DSE-specific WARN) intended when some of its other mutations target known tables?
-* `BatchlogManager.retryBatchesAwaitingInterceptor` — the new `UndecodableBatchException` catch: wrapped
-  `IOException` drops the interceptor callbacks and deletes the row, anything else is retried. Check this keeps the
-  semantics of a132f1c2669 (2026, HCD-438) for batches written by this software.
-* `BatchlogManager.warnAboutUndecodableBatches` — a point read per kept batch every 10 minutes on the batchlog thread;
-  `undecodableBatches` is an unbounded set of batch ids accessed from that thread only. `keepUndecodableBatch` logs a
-  batch at ERROR while at most ten are kept, counting it, then one ERROR on the cap and DEBUG lines; the cap follows the
-  size of the set, so it applies again once deleted rows are forgotten. Any concern with many corrupt rows?
-* `src/java/org/apache/cassandra/service/paxos/uncommitted/PaxosRows.java` — `getUpdate`: an unknown DSE-range
-  version throws `IllegalStateException`, which fails every LWT on the partition until the row expires or is deleted.
-  Is failing the LWT (rather than ignoring the row) the right choice?
-* `PaxosRows.proposalIsEmpty` — an unknown DSE-range proposal version returns `false` (in progress), so that the key
-  is not taken for committed. Confirm Paxos repair and `PaxosStateTracker` behave as the comment states.
-* `PaxosRows.getCommitState` — new `return null` for a row without any ballot. Both callers
-  (`PaxosMemtableToKeyStateIterator.computeNext`, `PaxosStateTracker`) already `continue` on `null`; confirm no other
-  consumer relies on a key state for such a row.
-* `src/java/org/apache/cassandra/db/partitions/PartitionUpdate.java` — `isEmpty(ByteBuffer, Flag, DecoratedKey, int)`:
-  offset +8 at `VERSION_DSE_68`. Check it matches the deserializer's skip of DSE's maximum timestamp.
-
-**Modified or deleted existing code**
-* `src/java/org/apache/cassandra/batchlog/BatchlogManager.java` — `processBatchlogEntries`: `int version =
-  row.getInt("version")` replaced by `storedVersion(row)`; `new ReplayingBatch(...)` wrapped with empty-mutation and
-  null-version handling; new `catch (UndecodableBatchException)`. — History: the loop and its `catch (IOException)`
-  drop come from 92c38c0e6a5 (2014, CASSANDRA-6134, asynchronous replay), 53a177a9150 (2015, CASSANDRA-9673) and
-  762db474273 (2015, CASSANDRA-7237, scan from `lastReplayedUuid`); ba87ab4e954 (2017) for the log line. Invariant:
-  a processed batch is either deleted or replayed, and the scan never revisits rows behind the bound; kept batches are
-  a new class of live rows behind the bound.
-* `BatchlogManager.ReplayingBatch.addMutations` — decoding now at `DseCompat.storedDecodingVersion(version)` with
-  three catch blocks. — History: 53a177a9150 (2015, CASSANDRA-9673) and 87097066e7c (2014, CASSANDRA-6999,
-  truncation records). Invariant: an `IOException` drops the batch; now only for the `VERSION_40`..`DSE_60_VERSION`
-  range.
-* `BatchlogManager.retryBatchesAwaitingInterceptor` — `catch (IOException)` and `catch (Throwable)` bodies extracted
-  into `dropInterceptorCallbacks` and `retryInterceptorRead`, plus the new catch. — History: a132f1c2669 (2026,
-  HCD-438, interceptor hook). Invariant: an unclassified error never deletes the batch.
-* `src/java/org/apache/cassandra/service/paxos/uncommitted/PaxosRows.java` — `getUpdate`, `getAccepted`,
-  `getCommitted`, `proposalIsEmpty`, `getCommitState`. — History: d2923275e36 (2020, CASSANDRA-17164, CEP-14 Paxos
-  improvements); the `VERSION_40` default reads from 4bbfd64fcd7 (2023, CASSANDRA-18314). Invariant: `getCommitState`
-  always returned a key state for a row of the target table.
-* `src/java/org/apache/cassandra/db/partitions/PartitionUpdate.java` — `isEmpty(ByteBuffer, Flag, DecoratedKey)` now
-  delegates to a new versioned overload. — History: not established for these lines (blame spans several commits,
-  including aa4a63314fd from 2022, STAR-1042).
-* `src/java/org/apache/cassandra/db/SystemKeyspace.java` — `loadPaxosState`: passes the partition key to
-  `PaxosRows.getAccepted` (for the error message only).
-
-**Failure and rollback risks**
-* Always-on: a corrupt batch that previously aborted every replay cycle (and so was noticed) is now kept with an ERROR
-  once per start (at DEBUG beyond ten batches kept at once) and a WARN every 10 minutes; its mutations may stay missing
-  on some replicas until an operator acts. This is a semantics change for clusters that never ran DSE.
-* Kept batches are never deleted automatically, even past `gc_grace_seconds`; the ERROR tells the operator to save,
-  delete and repair by hand.
-* The DSE 6.0 / 6.0.3 mapping to `VERSION_40` and the batchlog mapping as a whole are inferred: per the `DseCompat`
-  comment from P02, no `system.batches` row written by DSE was captured; only DSE 6.8.65 and 6.9.26 Paxos rows are
-  real fixtures.
-* LWT on a partition holding a Paxos row of an unknown DSE version fails until the row expires (TTL from the table's
-  `gc_grace_seconds`) or a superuser deletes it on every replica.
-* Materialized views: the upgrade does not support them, so the views are dropped on DSE before it. A batch DSE stored
-  that still writes to a dropped view is dropped whole through the `UnknownTableException` path, its mutations of known
-  tables included (`dseBatchOfAnUnknownTableIsDroppedInNoneMode`, `...InDse6Mode`); nothing in this patch decodes view
-  updates.
-* Rollback to DSE: DSE batches replayed by this software are deleted from `system.batches`, after their mutations
-  were applied; no row is rewritten. Whether DSE reads the `system.paxos` rows this software writes after the switch
-  is not decided by this patch (not established here).
-
-**Test integrity**
-* Existing tests changed: `test/unit/org/apache/cassandra/batchlog/BatchlogManagerInterceptorTest.java` — one test
-  added (`testBatchAwaitingInterceptorThatNoLongerDecodes`); no existing assertion changed or removed.
-* New tests: `DsePaxosRowsTest` and `DsePaxosStateTest` (in-JVM cluster) read the real DSE 6.8.65 `system.paxos`
-  rows and a real DSE 6.9.26 `system.paxos` sstable. `MixedModePaxosV1Test` runs LWTs between real HCD 1.2 nodes and
-  nodes of this software. The batchlog tests (`DseBatchlogReplayTest`, `DseBatchlogStateTest`,
-  `MixedModeDseBatchlogTest`) build `system.batches` rows by hand: mutations taken from the DSE hints fixtures, tagged
-  with versions 1024 and 1536 chosen by the test, not rows DSE wrote. Corrupt-row cases use hand-cut bytes.
-* Not covered by any test in the patch: DSE 6.0 / 6.0.3 stored versions (256, 512) with real bytes; the always-on
-  change for a corrupt batch of this software's own version raising a `RuntimeException` is covered only by
-  hand-built rows; behaviour of a kept batch across a node restart in an in-JVM cluster is not established.
-
-**Suggested reviewer questions**
-* Should keeping undecodable batches be limited to DSE-range versions, leaving the old behaviour for batches stored
-  by this software and HCD?
-* Is it correct that a pre-4.0 version with an `IOException` is now kept while `VERSION_40`..`DSE_60_VERSION` is still
-  dropped? Can such rows exist on a node of this software?
-* For a DSE batch where one mutation targets an unknown (DSE-only) table, the whole batch is dropped through the
-  `UnknownTableException` path; should the mutations to known tables still be replayed?
-* Is failing every LWT on a partition with an unknown DSE Paxos version preferable to treating the row as absent?
-* Is the inference that DSE stores its messaging version in `system.batches.version` enough without a captured row?
+**Questions**
+* Is the mapping of `system.batches.version` right without a captured DSE batch row?
 
 ## Group notes
-* P08 and P19 share the DSE hints fixtures: the P19 batchlog tests reuse the mutations of the hints fixtures that P08
-  converts, so both rely on the same `VERSION_DSE_68` mutation decoding (`PartitionUpdate` / `Mutation` serializers,
-  already in the base before P08).
-* P08 is gated on the DSE 6 mode while P19 decodes DSE-stored rows in every mode; reviewers should check that the two
-  policies are intended (a node switched straight to `HCD_1` replays DSE batches and Paxos state but never converts
-  DSE hints and replays DSE segments at every start if they hold unknown-table mutations).
-* Both patches choose "keep and warn" for undecodable DSE data (unconvertible hints files left in place, undecodable
-  batches kept), with operator remediation by hand followed by a repair after the switch to `HCD_1`.
-* P19 depends on `DseCompat.storedDecodingVersion` / `isUnknownStoredDseVersion` from P02 and on the dtest harness
-  `DseDialectTestBase` from P13 (its base); P08 depends on `CommitLogDescriptor.VERSION_DSE_68` and the startup check
-  that lets version-680 segments through (outside this group).
+* P08 and P19 share the DSE hints fixtures: P19's batches carry the mutations P08 delivers, decoded at the same
+  `VERSION_DSE_68` layout.
+* P08 acts only in the DSE 6 mode; P19 decodes DSE rows in every mode, because the rows outlive the mode. A node that
+  leaves the mode with a DSE hints file left ignores it; it still replays DSE batches and reads DSE Paxos rows.
+* Both patches now leave undecodable DSE data to the base code or to the operator: DSE hints files stay in place, a
+  batch that cannot be decoded aborts the replay cycle until the batchlog fix is on main.
+* P19 depends on `DseCompat.storedDecodingVersion` (P02) and the in-JVM harness (P13); P08 on
+  `CommitLogDescriptor.VERSION_DSE_68` and the startup check that lets version-680 segments through.
+* The pre-4.0 delivery of DSE hints files is tested with the message codec (P10) and the handshake (P11), not here.
