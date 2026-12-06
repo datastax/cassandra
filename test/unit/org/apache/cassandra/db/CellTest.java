@@ -249,7 +249,7 @@ public class CellTest
                      BufferCell.tombstone(c, 0, 4, CellPath.create(bbs(1))).toString());
         assertEquals("[c.f1=1 ts=0 ttl=4 ldt=8]",
                      BufferCell.expiring(c, 0, 4, 4, bb(1), CellPath.create(bbs(0))).toString());
-        // an array cell: rendered with the UDT type, the length read from "Aven" made its slice allocate about 1.1 GB
+        // an array cell
         assertEquals("[c.f2=Avenue25 ts=0]",
                      new ArrayCell(c, 0, Cell.NO_TTL, Cell.NO_DELETION_TIME, ByteBufferUtil.getArray(bb("Avenue25")),
                                    CellPath.create(bbs(1))).toString());

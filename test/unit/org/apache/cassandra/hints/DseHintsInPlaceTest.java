@@ -18,10 +18,10 @@ package org.apache.cassandra.hints;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
@@ -296,7 +296,7 @@ public class DseHintsInPlaceTest extends CQLTester
         assertThat(descriptor.fileName()).isEqualTo(dseFile.getFileName().toString());
         store.offerFirst(descriptor);
 
-        Set<TableId> tables = new HashSet<>();
+        Set<TableId> tables = ConcurrentHashMap.newKeySet();
         MockMessagingSpy spy = MockMessagingService.when(verb(HINT_REQ)).respond((request, to) -> {
             try
             {
