@@ -16,6 +16,7 @@
 
 package org.apache.cassandra.tools.dsepreflight;
 
+import java.io.IOException;
 import java.lang.invoke.MethodHandles;
 import java.lang.reflect.Modifier;
 import java.nio.ByteBuffer;
@@ -28,6 +29,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.UUID;
 import javax.annotation.Nullable;
 
 import org.apache.cassandra.auth.AuthKeyspace;
@@ -43,11 +45,14 @@ import org.apache.cassandra.db.marshal.UTF8Type;
 import org.apache.cassandra.dht.IPartitioner;
 import org.apache.cassandra.index.Index;
 import org.apache.cassandra.index.TargetParser;
+import org.apache.cassandra.io.FSError;
 import org.apache.cassandra.io.util.File;
+import org.apache.cassandra.locator.LocalStrategy;
 import org.apache.cassandra.schema.CQLTypeParser;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.CompactionParams;
 import org.apache.cassandra.schema.CompressionParams;
+import org.apache.cassandra.schema.Dse51ColumnTypes;
 import org.apache.cassandra.schema.IndexMetadata;
 import org.apache.cassandra.schema.KeyspaceParams;
 import org.apache.cassandra.schema.SchemaConstants;
@@ -72,9 +77,9 @@ import static org.apache.cassandra.tools.dsepreflight.NodeInspector.list;
  * ({@code system_auth.role_permissions}), both read offline from the sstables of this node ({@link DseTableReader}).
  * The schema rows are turned into this software's metadata with the parsers of its own schema load (table parameters by
  * {@link SchemaKeyspace#createTableParamsFromRow}, types by {@link CQLTypeParser}, replication by
- * {@link KeyspaceParams#create}), so that what an upgraded node would fail to load is found here first. The rules on
- * DSE features are those of the startup checks of the DSE 6 compatibility mode ({@link DseNonCoreTraces},
- * {@link DseAccessControlCheck}), which refuse the same things on the first start of an upgraded node.
+ * {@link KeyspaceParams#create}), so that what an upgraded node would fail to load is found here first. Most rules on
+ * DSE features are those the startup checks of the DSE modes refuse ({@link DseNonCoreTraces},
+ * {@link DseAccessControlCheck}); a DSE 5.1 node's are read from big sstables, its local keyspaces left out.
  */
 final class SchemaInspector
 {
@@ -93,10 +98,17 @@ final class SchemaInspector
                                                             "solr_admin", "system_backups");
     /** The code of the finding on the materialized views ({@link #checkViews}). */
     static final String MATERIALIZED_VIEW = "MATERIALIZED_VIEW";
+    /** The code of the finding on the columns of a type DSE 5.1 does not read ({@link #checkColumnTypes}). */
+    static final String COLUMN_TYPE = "COLUMN_TYPE";
     /** The code of the finding on the tables with vector columns ({@link #checkVectorColumns}). */
     static final String VECTOR_COLUMN = "VECTOR_COLUMN";
     /** The option of a vector SAI index that names its similarity function. */
     private static final String SIMILARITY_FUNCTION_OPTION = "similarity_function";
+    /** The suffix of the private keyspace of a DSE 5.1 graph, on {@code LocalStrategy}. */
+    private static final String DSE51_GRAPH_PRIVATE_SUFFIX = "_pvt";
+
+    /** whether the node runs DSE 5.1: big sstables, its local keyspaces left out */
+    private final boolean dse51;
 
     private final List<File> dataDirectories;
     /** the DSEFS keyspace named in {@code dse.yaml}, when it is not DSE's default */
@@ -132,11 +144,12 @@ final class SchemaInspector
     int tableCount;
     int viewCount;
 
-    SchemaInspector(List<File> dataDirectories, @Nullable String dsefsKeyspace, IPartitioner partitioner,
+    SchemaInspector(boolean dse51, List<File> dataDirectories, @Nullable String dsefsKeyspace, IPartitioner partitioner,
                     boolean systemInfoEncryption,
                     Map<String, Integer> nodesByDataCenter, int nodesWithoutDataCenter, boolean nodesFilesRead,
                     List<Finding> findings)
     {
+        this.dse51 = dse51;
         this.dataDirectories = dataDirectories;
         this.dsefsKeyspace = dsefsKeyspace;
         this.partitioner = partitioner;
@@ -152,12 +165,17 @@ final class SchemaInspector
         schemaRead = readSchema();
         if (schemaRead)
         {
+            if (dse51)
+                checkViewTableRows();
             checkKeyspaces();
             Map<String, Types> typesByKeyspace = checkTypes();
             checkTables(typesByKeyspace);
+            if (dse51)
+                checkColumnTypes();
             checkIndexes();
             checkViews();
-            checkVectorColumns();
+            if (!dse51)
+                checkVectorColumns();
             checkDroppedColumns();
             checkFunctions();
             checkTriggers();
@@ -197,8 +215,9 @@ final class SchemaInspector
         DseTableReader.TableRows droppedRows = read(SchemaKeyspaceTables.DROPPED_COLUMNS, List.of("keyspace_name"),
                                                     List.of("table_name", "column_name"), unreadable, missing, false);
         List<DseTableReader.TableRows> graphRows = new ArrayList<>();
-        for (String graphTable : GRAPH_SCHEMA_TABLES)
-            graphRows.add(read(graphTable, List.of("keyspace_name"), List.of(), unreadable, missing, false));
+        if (!dse51) // DSE 5.1 has no such tables
+            for (String graphTable : GRAPH_SCHEMA_TABLES)
+                graphRows.add(read(graphTable, List.of("keyspace_name"), List.of(), unreadable, missing, false));
 
         if (!missing.isEmpty())
             findings.add(blocking("UNREADABLE_SCHEMA",
@@ -217,30 +236,24 @@ final class SchemaInspector
             return false;
         }
 
-        for (UntypedResultSet.Row row : keyspaceRows.rows)
+        for (UntypedResultSet.Row row : schemaRows(keyspaceRows))
             keyspaces.put(row.getString("keyspace_name"), row);
-        for (UntypedResultSet.Row row : tableRows.rows)
+        for (UntypedResultSet.Row row : schemaRows(tableRows))
             tables.computeIfAbsent(row.getString("keyspace_name"),
                                    k -> new TreeMap<>()).put(row.getString("table_name"), row);
-        for (UntypedResultSet.Row row : columnRows.rows)
+        for (UntypedResultSet.Row row : schemaRows(columnRows))
             columns.computeIfAbsent(row.getString("keyspace_name"),
                                     k -> new HashMap<>()).computeIfAbsent(row.getString("table_name"),
                                                                           k -> new ArrayList<>()).add(row);
-        if (viewRows != null)
-            for (UntypedResultSet.Row row : viewRows.rows)
-                views.computeIfAbsent(row.getString("keyspace_name"),
-                                      k -> new TreeMap<>()).put(row.getString("view_name"), row);
-        if (typeRows != null)
-            for (UntypedResultSet.Row row : typeRows.rows)
-                types.computeIfAbsent(row.getString("keyspace_name"), k -> new ArrayList<>()).add(row);
-        if (indexRows != null)
-            indexes.addAll(indexRows.rows);
-        if (functionRows != null)
-            functions.addAll(functionRows.rows);
-        if (triggerRows != null)
-            triggers.addAll(triggerRows.rows);
-        if (droppedRows != null)
-            droppedColumns.addAll(droppedRows.rows);
+        for (UntypedResultSet.Row row : schemaRows(viewRows))
+            views.computeIfAbsent(row.getString("keyspace_name"),
+                                  k -> new TreeMap<>()).put(row.getString("view_name"), row);
+        for (UntypedResultSet.Row row : schemaRows(typeRows))
+            types.computeIfAbsent(row.getString("keyspace_name"), k -> new ArrayList<>()).add(row);
+        indexes.addAll(schemaRows(indexRows));
+        functions.addAll(schemaRows(functionRows));
+        triggers.addAll(schemaRows(triggerRows));
+        droppedColumns.addAll(schemaRows(droppedRows));
         for (DseTableReader.TableRows rows : graphRows)
             if (rows != null)
                 for (UntypedResultSet.Row row : rows.rows)
@@ -253,6 +266,23 @@ final class SchemaInspector
         return true;
     }
 
+    /**
+     * The rows read; none when not read. DSE 5.1 lists {@code system} and {@code system_schema} too, which HCD 2.0
+     * defines itself: left out.
+     */
+    private List<UntypedResultSet.Row> schemaRows(@Nullable DseTableReader.TableRows rows)
+    {
+        if (rows == null)
+            return List.of();
+        if (!dse51)
+            return rows.rows;
+        List<UntypedResultSet.Row> kept = new ArrayList<>(rows.rows.size());
+        for (UntypedResultSet.Row row : rows.rows)
+            if (!SchemaConstants.LOCAL_SYSTEM_KEYSPACE_NAMES.contains(row.getString("keyspace_name")))
+                kept.add(row);
+        return kept;
+    }
+
     /** Reads a table of {@code system_schema}; null when it cannot be read, or when it is required and absent. */
     @Nullable
     private DseTableReader.TableRows read(String table, List<String> partitionKey, List<String> clustering,
@@ -260,8 +290,7 @@ final class SchemaInspector
     {
         try
         {
-            DseTableReader.TableRows rows = DseTableReader.read(dataDirectories, SCHEMA, table, partitionKey,
-                                                                clustering);
+            DseTableReader.TableRows rows = readTable(SCHEMA, table, partitionKey, clustering);
             if (required && !rows.found)
             {
                 missing.add(SCHEMA + '.' + table);
@@ -274,6 +303,21 @@ final class SchemaInspector
             unreadable.add(SCHEMA + '.' + table + " (" + e + ')');
             return null;
         }
+        catch (AssertionError | FSError e)
+        {
+            // a damaged big sstable can fail its reader so
+            if (!dse51)
+                throw e;
+            unreadable.add(SCHEMA + '.' + table + " (" + e + ')');
+            return null;
+        }
+    }
+
+    private DseTableReader.TableRows readTable(String keyspace, String table, List<String> partitionKey,
+                                               List<String> clustering) throws IOException
+    {
+        return dse51 ? DseTableReader.readBig(dataDirectories, keyspace, table, partitionKey, clustering)
+                     : DseTableReader.read(dataDirectories, keyspace, table, partitionKey, clustering);
     }
 
     // ---- keyspaces ----
@@ -290,10 +334,17 @@ final class SchemaInspector
             String feature = nonCoreKeyspaceFeature(name);
             if (feature == null && name.equals(dsefsKeyspace))
                 feature = nonCoreKeyspaceFeature("dsefs");
+            if (feature == null && dse51 && DseNonCoreTraces.DSE51_NON_CORE_KEYSPACES.contains(name))
+                feature = "DSE Analytics and Search";
             if (feature != null)
                 nonCore.computeIfAbsent(feature, f -> new ArrayList<>()).add(name);
             if (row.has("graph_engine"))
                 graph.add(name + " (graph_engine " + safe(row.getString("graph_engine")) + ')');
+            else if (dse51 && keyspaces.containsKey(name + "_system") &&
+                     keyspaces.containsKey(name + DSE51_GRAPH_PRIVATE_SUFFIX))
+                graph.add(name + " (with " + name + "_system and " + name + DSE51_GRAPH_PRIVATE_SUFFIX + ')');
+            else if (dse51 && name.endsWith(DSE51_GRAPH_PRIVATE_SUFFIX) && isLocalStrategy(row))
+                graph.add(name + " (LocalStrategy)");
             try
             {
                 KeyspaceParams.create(!row.has("durable_writes") || row.getBoolean("durable_writes"),
@@ -317,6 +368,20 @@ final class SchemaInspector
         if (!unloadable.isEmpty())
             findings.add(blocking("UNLOADABLE_KEYSPACE",
                                   "keyspaces whose replication HCD 2.0 cannot load: " + list(unloadable)));
+    }
+
+    /** Whether the keyspace of {@code row} is on {@code LocalStrategy}, as DSE 5.1's Graph creates its private one. */
+    private static boolean isLocalStrategy(UntypedResultSet.Row row)
+    {
+        try
+        {
+            String className = row.has("replication") ? row.getFrozenTextMap("replication").get("class") : null;
+            return LocalStrategy.class.getName().equals(className) || "LocalStrategy".equals(className);
+        }
+        catch (RuntimeException e)
+        {
+            return false; // UNLOADABLE_KEYSPACE
+        }
     }
 
     /**
@@ -562,6 +627,23 @@ final class SchemaInspector
                                   "legacy authentication tables: " + list(legacyAuth)));
     }
 
+    /** DSE 5.1: blocks on the columns of a type HCD 2.0 does not write for DSE 5.1, which refuse an upgraded start. */
+    private void checkColumnTypes()
+    {
+        List<String> found = new ArrayList<>();
+        for (Map.Entry<String, TableMetadata> table : new TreeMap<>(built).entrySet())
+        {
+            for (ColumnMetadata column : table.getValue().columns())
+            {
+                String unreadable = Dse51ColumnTypes.unreadable(column.type);
+                if (unreadable != null)
+                    found.add(table.getKey() + '.' + safe(column.name.toString()) + " (" + safe(unreadable) + ')');
+            }
+        }
+        if (!found.isEmpty())
+            findings.add(blocking(COLUMN_TYPE, "columns of a type DSE 5.1 does not read: " + list(found)));
+    }
+
     /**
      * The parameters of a table row, as the schema load of an upgraded node reads them; the compaction and
      * compression classes are checked first, so that the finding names them. Null when they cannot be loaded.
@@ -772,6 +854,37 @@ final class SchemaInspector
                                   "materialized views: " + list(found)));
     }
 
+    /**
+     * DSE 5.1: blocks on a row of {@code system_schema.tables} with the name or id of a materialized view, which a
+     * failed {@code UNRESTRICT ROWS} on the view leaves and no node starts with; a row with the name is no table.
+     */
+    private void checkViewTableRows()
+    {
+        List<String> found = new ArrayList<>();
+        for (Map.Entry<String, Map<String, UntypedResultSet.Row>> keyspace : views.entrySet())
+        {
+            Map<String, UntypedResultSet.Row> keyspaceTables = tables.getOrDefault(keyspace.getKey(), Map.of());
+            for (Map.Entry<String, UntypedResultSet.Row> view : keyspace.getValue().entrySet())
+            {
+                UUID viewId = view.getValue().has("id") ? view.getValue().getUUID("id") : null;
+                for (Map.Entry<String, UntypedResultSet.Row> entry : keyspaceTables.entrySet())
+                    if (entry.getKey().equals(view.getKey()) ||
+                        viewId != null && entry.getValue().has("id") && viewId.equals(entry.getValue().getUUID("id")))
+                        found.add(qualified(keyspace.getKey(), entry.getKey()) + " (view " +
+                                  qualified(keyspace.getKey(), view.getKey()) + ')');
+                // a row with the view's id only is still checked as a table
+                if (keyspaceTables.containsKey(view.getKey()))
+                {
+                    keyspaceTables.remove(view.getKey());
+                    tableCount--;
+                }
+            }
+        }
+        if (!found.isEmpty())
+            findings.add(blocking("VIEW_TABLE_ROW", "rows of system_schema.tables of a materialized view: " +
+                                                    list(found)));
+    }
+
     // ---- vector columns ----
 
     /**
@@ -977,11 +1090,19 @@ final class SchemaInspector
         DseTableReader.TableRows rows;
         try
         {
-            rows = DseTableReader.read(dataDirectories, SchemaConstants.AUTH_KEYSPACE_NAME,
-                                       AuthKeyspace.ROLE_PERMISSIONS, List.of("role"), List.of("resource"));
+            rows = readTable(SchemaConstants.AUTH_KEYSPACE_NAME, AuthKeyspace.ROLE_PERMISSIONS, List.of("role"),
+                             List.of("resource"));
         }
         catch (Exception e)
         {
+            findings.add(blocking("UNREADABLE_SCHEMA",
+                                  "cannot read system_auth." + AuthKeyspace.ROLE_PERMISSIONS + " (" + e + ')'));
+            return;
+        }
+        catch (AssertionError | FSError e)
+        {
+            if (!dse51)
+                throw e;
             findings.add(blocking("UNREADABLE_SCHEMA",
                                   "cannot read system_auth." + AuthKeyspace.ROLE_PERMISSIONS + " (" + e + ')'));
             return;
@@ -1150,6 +1271,12 @@ final class SchemaInspector
         if (!DseNonCoreTraces.NON_CORE_KEYSPACES.contains(keyspace))
             return null;
         return keyspace.equals("dse_advrep") ? "DSE Advanced Replication" : "DSE Analytics, DSEFS and CFS";
+    }
+
+    /** {@code keyspace.name}, quoted where CQL needs it. */
+    private static String qualified(String keyspace, String name)
+    {
+        return ColumnIdentifier.maybeQuote(safe(keyspace)) + '.' + ColumnIdentifier.maybeQuote(safe(name));
     }
 
     private static String viewTrace(String keyspace, String view, @Nullable String baseTable)

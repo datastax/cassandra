@@ -2088,6 +2088,38 @@ public class DsePreflightTest
         assertThat(json).doesNotExist();
     }
 
+    /** A column of a type DSE 5.1 does not read is no finding of a DSE 6 node. */
+    @Test
+    public void aColumnTypeDse51DoesNotReadIsNoFindingOfADse6Node() throws IOException
+    {
+        DseNodeFixture node = node();
+        node.writeRows("system_schema", "columns", KEYSPACES_KEY, COLUMNS_KEY,
+                       column("lab", "wide", "custom", "regular", -1,
+                              "'org.apache.cassandra.db.marshal.LegacyTimeUUIDType'"));
+        assertReady(run(node));
+    }
+
+    /** DSE 5.1's keyspace checks and the check of a table row named after a view do not run on a DSE 6 node. */
+    @Test
+    public void theDse51ChecksOfKeyspacesAndViewRowsDoNotRunOnADse6Node() throws IOException
+    {
+        DseNodeFixture node = DseNodeFixture.create(temporaryFolder.newFolder().toPath(), true);
+        Object tables = ((Map<?, ?>) run(node).report.inputs.get("schema")).get("tables");
+        Map<String, String> local = Map.of("class", "org.apache.cassandra.locator.LocalStrategy");
+        node.writeRows("system_schema", "keyspaces", KEYSPACES_KEY, List.of(),
+                       row("spark_system").with("durable_writes", true).with("replication", simpleStrategy()),
+                       row("g").with("durable_writes", true).with("replication", simpleStrategy()),
+                       row("g_system").with("durable_writes", true).with("replication", simpleStrategy()),
+                       row("g_pvt").with("durable_writes", true).with("replication", local));
+        node.writeRows("system_schema", "tables", KEYSPACES_KEY, TABLES_KEY,
+                       withTableOptions(row("lab", "wide_by_v"), stcs(), lz4()).with("flags", Set.of("compound")));
+        Run run = run(node);
+        assertThat(run.report.findings).noneMatch(f -> List.of("GRAPH_KEYSPACE", "NON_CORE_KEYSPACE",
+                                                               "VIEW_TABLE_ROW").contains(f.code));
+        // the row named after the view is a table of DSE 6's schema
+        assertThat(((Map<?, ?>) run.report.inputs.get("schema")).get("tables")).isEqualTo((Integer) tables + 1);
+    }
+
     @Test
     public void anSSTableOfTheBigFormatIsNotOpened() throws IOException
     {

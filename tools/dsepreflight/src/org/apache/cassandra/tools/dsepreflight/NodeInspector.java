@@ -212,13 +212,12 @@ final class NodeInspector
         guarded("cassandra.yaml and dse.yaml", this::inspectConfiguration);
         if (dse51)
             guarded(NodeLayout.JVM_OPTIONS, this::inspectJvmOptions);
-        else
-            inspectSchema();
+        inspectSchema();
         guarded("the data directories", this::inspectDataDirectories);
         guarded("the sstables system_info_encryption encrypts", this::inspectSystemInfoEncryptedSSTables);
         guarded("the hints directory", this::inspectHints);
         guarded("the commit log directory", this::inspectCommitLog);
-        String readTables = dse51 ? "system.local and system.peers are" : "system_schema and system_auth are";
+        String readTables = (dse51 ? "system.local, system.peers, " : "") + "system_schema and system_auth are";
         findings.add(info("SSTABLES_ONLY",
                           readTables + " read from their sstables, without what DSE has not flushed"));
         guarded("the metadata directory", this::inspectMetadataDirectory);
@@ -230,7 +229,7 @@ final class NodeInspector
 
     private void inspectSchema()
     {
-        SchemaInspector schema = new SchemaInspector(layout.dataDirectories, dsefsKeyspace(), partitioner(),
+        SchemaInspector schema = new SchemaInspector(dse51, layout.dataDirectories, dsefsKeyspace(), partitioner(),
                                                      isTrue(get(layout.dseConf, "system_info_encryption", "enabled")),
                                                      nodesByDataCenter(),
                                                      nodesWithoutDataCenter(), local != null && peersRead, findings);

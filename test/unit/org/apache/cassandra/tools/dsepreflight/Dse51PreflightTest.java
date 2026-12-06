@@ -20,9 +20,11 @@ import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.net.InetAddress;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -45,15 +47,21 @@ import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.DseCompatibilityConfig;
+import org.apache.cassandra.cql3.UntypedResultSet;
 import org.apache.cassandra.db.lifecycle.LifecycleTransaction;
+import org.apache.cassandra.db.marshal.FloatType;
+import org.apache.cassandra.db.marshal.LegacyTimeUUIDType;
+import org.apache.cassandra.db.marshal.VectorType;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.dsecompat.Dse51Fixtures;
 import org.apache.cassandra.dsecompat.DseFixtures;
 import org.apache.cassandra.io.sstable.SSTableTxnWriter;
 import org.apache.cassandra.io.sstable.format.big.BigFormat;
 import org.apache.cassandra.io.util.File;
+import org.apache.cassandra.schema.Dse51ColumnTypes;
 import org.apache.cassandra.service.DseUpgradeMarker;
 import org.apache.cassandra.tools.ToolRunner;
+import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.JsonUtils;
 
@@ -73,6 +81,10 @@ import static org.assertj.core.api.Assertions.entry;
 public class Dse51PreflightTest
 {
     private static final String SCRATCH_PREFIX = "dsepreflight-";
+    private static final String SCHEMA = "system_schema";
+    private static final List<String> KEYSPACES_KEY = List.of("keyspace_name");
+    private static final Map<String, String> SIMPLE_1 = Map.of("class", "org.apache.cassandra.locator.SimpleStrategy",
+                                                               "replication_factor", "1");
 
     @Rule
     public TemporaryFolder temporaryFolder = new TemporaryFolder();
@@ -90,14 +102,115 @@ public class Dse51PreflightTest
         .isEqualTo(DseCompatibilityConfig.DSE_51_BIG_VERSION);
     }
 
+    /** Node 1 as it ran, with the changes of its schema the upgrade requires made ({@link #schemaChangesMade}). */
     private Dse51NodeFixture node() throws IOException
     {
-        return Dse51NodeFixture.create(temporaryFolder.newFolder().toPath());
+        return schemaChangesMade(Dse51NodeFixture.create(temporaryFolder.newFolder().toPath()));
     }
 
     private Dse51NodeFixture node(boolean running, Path systemTables) throws IOException
     {
-        return Dse51NodeFixture.create(temporaryFolder.newFolder().toPath(), running, systemTables);
+        return schemaChangesMade(Dse51NodeFixture.create(temporaryFolder.newFolder().toPath(), running,
+                                                         systemTables));
+    }
+
+    /** Thrift off, with the schema of system_schema and system_auth as DSE 5.1.51 left them. */
+    private Dse51NodeFixture schemaAsCaptured() throws IOException
+    {
+        Dse51NodeFixture node = Dse51NodeFixture.create(temporaryFolder.newFolder().toPath());
+        node.replace(NodeLayout.CASSANDRA_YAML, "start_rpc: true", "start_rpc: false");
+        return node;
+    }
+
+    /**
+     * Node 1 once the changes its schema needs are made on DSE 5.1, written over what DSE wrote: the compact tables and
+     * the SASI index dropped, the restriction of rlac to rows removed, the row of system_schema.tables a failed
+     * UNRESTRICT ROWS on the view rlac_by_v left removed, and the two views dropped.
+     */
+    private static Dse51NodeFixture schemaChangesMade(Dse51NodeFixture node) throws IOException
+    {
+        dropTable(node, "compact_dense");
+        dropTable(node, "compact_static");
+        node.deleteRows(SCHEMA, "indexes", KEYSPACES_KEY, List.of("table_name", "index_name"),
+                        row("test_ks", "sasi_t", "sasi_t_v"));
+        node.writeRows(SCHEMA, "tables", KEYSPACES_KEY, List.of("table_name"),
+                       row("test_ks", "rlac").with("extensions", Map.of()));
+        node.deleteRows(SCHEMA, "tables", KEYSPACES_KEY, List.of("table_name"), row("test_ks", "rlac_by_v"));
+        node.deleteRows(SCHEMA, "views", KEYSPACES_KEY, List.of("view_name"),
+                        row("test_ks", "rlac_by_v"), row("test_ks", "wide_by_v"));
+        return node;
+    }
+
+    /** The table {@code test_ks.<table>} dropped: its row of system_schema.tables and those of its columns deleted. */
+    private static void dropTable(Dse51NodeFixture node, String table) throws IOException
+    {
+        List<String> columnsKey = List.of("table_name", "column_name");
+        DseTableReader.TableRows columns = DseTableReader.readBig(List.of(new File(node.data)), SCHEMA, "columns",
+                                                                  KEYSPACES_KEY, columnsKey);
+        List<DseNodeFixture.SchemaRow> rows = new ArrayList<>();
+        for (UntypedResultSet.Row r : columns.rows)
+            if (r.getString("keyspace_name").equals("test_ks") && r.getString("table_name").equals(table))
+                rows.add(row("test_ks", table, r.getString("column_name")));
+        assertThat(rows).as("columns of test_ks.%s", table).isNotEmpty();
+        node.deleteRows(SCHEMA, "columns", KEYSPACES_KEY, columnsKey, rows.toArray(new DseNodeFixture.SchemaRow[0]));
+        node.deleteRows(SCHEMA, "tables", KEYSPACES_KEY, List.of("table_name"), row("test_ks", table));
+    }
+
+    /** A table {@code test_ks.<table> (id int PRIMARY KEY)} with {@code compaction}, as DSE 5.1 writes its rows. */
+    private static void writeTable(Dse51NodeFixture node, String table, Map<String, String> compaction)
+    throws IOException
+    {
+        node.writeRows(SCHEMA, "tables", KEYSPACES_KEY, List.of("table_name"),
+                       row("test_ks", table).with("id", UUID.nameUUIDFromBytes(table.getBytes(StandardCharsets.UTF_8)))
+                                            .with("flags", Set.of("compound"))
+                                            .with("compaction", compaction));
+        node.writeRows(SCHEMA, "columns", KEYSPACES_KEY, List.of("table_name", "column_name"),
+                       row("test_ks", table, "id").with("clustering_order", "none")
+                                                  .with("column_name_bytes", ByteBufferUtil.bytes("id"))
+                                                  .with("kind", "partition_key")
+                                                  .with("position", 0)
+                                                  .with("type", "int"));
+    }
+
+    /** A regular column {@code test_ks.<table>.<column>} of {@code type}, as DSE 5.1 writes its row. */
+    private static void writeColumn(Dse51NodeFixture node, String table, String column, String type)
+    throws IOException
+    {
+        node.writeRows(SCHEMA, "columns", KEYSPACES_KEY, List.of("table_name", "column_name"),
+                       row("test_ks", table, column).with("clustering_order", "none")
+                                                    .with("column_name_bytes", ByteBufferUtil.bytes(column))
+                                                    .with("kind", "regular")
+                                                    .with("position", -1)
+                                                    .with("type", type));
+    }
+
+    private static DseNodeFixture.SchemaRow customIndex(String name, String className)
+    {
+        return row("test_ks", "sasi_t", name).with("kind", "CUSTOM")
+                                             .with("options", Map.of("class_name", className, "target", "v"));
+    }
+
+    private static void writeKeyspace(Dse51NodeFixture node, String keyspace, Map<String, String> replication)
+    throws IOException
+    {
+        node.writeRows(SCHEMA, "keyspaces", KEYSPACES_KEY, List.of(),
+                       row(keyspace).with("durable_writes", true).with("replication", replication));
+    }
+
+    /** The rows of system_schema.tables outside system and system_schema, as the schema summary counts tables. */
+    private static int userTableRows(Dse51NodeFixture node) throws IOException
+    {
+        int count = 0;
+        for (UntypedResultSet.Row r : DseTableReader.readBig(List.of(new File(node.data)), SCHEMA, "tables",
+                                                             KEYSPACES_KEY, List.of("table_name")).rows)
+            if (!List.of("system", SCHEMA).contains(r.getString("keyspace_name")))
+                count++;
+        return count;
+    }
+
+    private static Object schemaSummary(DsePreflightTest.Run run, String key)
+    {
+        return ((Map<?, ?>) run.report.inputs.get("schema")).get(key);
     }
 
     /** The node as it ran, with Thrift turned off in its cassandra.yaml. */
@@ -181,7 +294,8 @@ public class Dse51PreflightTest
         .isEqualTo("authorization_options.allow_row_level_security is true in dse.yaml");
         Set<String> warnings = new HashSet<>(run.codes(Finding.Severity.WARNING));
         warnings.remove("LOW_DISK_SPACE"); // depends on the machine
-        assertThat(warnings).containsExactlyInAnyOrder("ROW_LEVEL_ACCESS", "SNITCH", "PENDING_HINTS",
+        // DSE granted the proxy permissions on the roles it created to their creator
+        assertThat(warnings).containsExactlyInAnyOrder("ROW_LEVEL_ACCESS", "SNITCH", "PENDING_HINTS", "PROXY_GRANT",
                                                        "AUTH_CONFIG_CHANGE");
         assertThat(run.findings("NO_PEERS")).isEmpty();
         assertThat(run.findings("NODESYNC")).isEmpty();
@@ -191,7 +305,11 @@ public class Dse51PreflightTest
         assertThat(run.messages("PENDING_HINTS"))
         .contains(Dse51Fixtures.HOST_IDS.get(2) + " (127.0.51.13, DSE): 1 file(s)");
         assertThat(report.inputs.get("commitlog_segments_by_version")).isEqualTo(Map.of("6", 1));
-        assertThat(run.messages("SSTABLES_ONLY")).startsWith("system.local and system.peers are read");
+        assertThat(run.messages("SSTABLES_ONLY")).startsWith("system.local, system.peers, system_schema and " +
+                                                             "system_auth are read");
+        // system and system_schema, which DSE 5.1 lists in its schema, are left out
+        List<Object> keyspaceNames = new ArrayList<>((List<?>) schemaSummary(run, "keyspace_names"));
+        assertThat(keyspaceNames).doesNotContain("system", "system_schema").contains("system_auth", "test_ks");
     }
 
     /** The scratch copies are deleted once the readers of their sstables are tidied: an inspection logs no ERROR. */
@@ -379,7 +497,8 @@ public class Dse51PreflightTest
 
         Dse51NodeFixture node = thriftOff();
         // a table this tool does not read: only its file names are checked
-        Path table = node.data.resolve("system_auth").resolve("role_permissions-3afbe79f219431a7add7f5ab90d8ec9c");
+        String id = Dse51Fixtures.FIXTURE_TABLE_ID.toString().replace("-", "");
+        Path table = Files.createDirectories(node.data.resolve("test_ks").resolve("t-" + id));
         Files.write(table.resolve("mc-800-big-Data.db"), new byte[0]);
         Map<String, String> before = node.fingerprint();
         DsePreflightTest.Run run = assertBlocked(run(node), "SSTABLE_FORMAT");
@@ -387,7 +506,7 @@ public class Dse51PreflightTest
         assertThat(run.codes(Finding.Severity.BLOCKING)).containsExactlyInAnyOrder("SSTABLE_FORMAT",
                                                                                  "SSTABLE_WITHOUT_TOC");
         assertThat(run.messages("SSTABLE_FORMAT"))
-        .isEqualTo(NodeInspector.OLDER_BIG + ": system_auth.role_permissions: 1 (mc-800-big-Data.db)");
+        .isEqualTo(NodeInspector.OLDER_BIG + ": test_ks.t: 1 (mc-800-big-Data.db)");
         assertThat(run.messages("SSTABLE_WITHOUT_TOC")).contains("mc-800-big-Data.db");
 
         // a name of Cassandra 2.1 and older, found on disk
@@ -732,5 +851,222 @@ public class Dse51PreflightTest
             out.write(info, nameEnd, info.length - nameEnd);
         }
         Files.write(compressionInfo, encrypted.toByteArray());
+    }
+
+    /**
+     * Node 1's schema as DSE 5.1.51 left it: its two compact tables, its SASI index, its table restricted to rows, its
+     * two views and the row of system_schema.tables a failed UNRESTRICT ROWS on a view left there, each blocking.
+     */
+    @Test
+    public void theSchemaAsDseLeftItBlocks() throws IOException
+    {
+        Dse51NodeFixture node = schemaAsCaptured();
+        Map<String, String> before = node.fingerprint();
+        DsePreflightTest.Run run = assertBlocked(run(node), SchemaInspector.MATERIALIZED_VIEW);
+        assertThat(node.fingerprint()).isEqualTo(before);
+        assertThat(run.codes(Finding.Severity.BLOCKING))
+        .containsExactlyInAnyOrder("COMPACT_STORAGE", "UNLOADABLE_CLASS", "ROW_LEVEL_ACCESS",
+                                   SchemaInspector.MATERIALIZED_VIEW, "VIEW_TABLE_ROW");
+        // DSE's own compact tables of the system keyspace are left out
+        assertThat(run.messages("COMPACT_STORAGE"))
+        .isEqualTo("tables with COMPACT STORAGE: test_ks.compact_dense (flags [dense]), test_ks.compact_static " +
+                   "(flags [])");
+        assertThat(run.messages("UNLOADABLE_CLASS")).startsWith("indexes of a class HCD 2.0 cannot load: " +
+                                                                "test_ks.sasi_t.sasi_t_v (");
+        assertThat(run.report.findings).filteredOn(f -> f.code.equals("ROW_LEVEL_ACCESS") &&
+                                                        f.severity == Finding.Severity.BLOCKING)
+                                       .extracting(f -> f.message)
+                                       .containsExactly("tables restricted to rows by DSE row-level access control " +
+                                                        "(DSE_RLACA): test_ks.rlac");
+        assertThat(run.messages(SchemaInspector.MATERIALIZED_VIEW))
+        .isEqualTo("materialized views: test_ks.rlac_by_v (base table test_ks.rlac), test_ks.wide_by_v (base table " +
+                   "test_ks.wide)");
+        assertThat(run.messages("VIEW_TABLE_ROW"))
+        .isEqualTo("rows of system_schema.tables of a materialized view: test_ks.rlac_by_v (view test_ks.rlac_by_v)");
+        // the row is not counted nor checked as a table
+        assertThat(schemaSummary(run, "tables")).isEqualTo(userTableRows(node) - 1);
+        assertThat(schemaSummary(run, "views")).isEqualTo(2);
+        // DSE granted the proxy permissions on the roles it created to their creator
+        assertThat(run.messages("PROXY_GRANT")).contains("role 'cassandra' on roles/reader: [PROXY.EXECUTE, " +
+                                                         "PROXY.LOGIN]");
+    }
+
+    /**
+     * A row of system_schema.tables with the id of a view, not its name, blocks too, and is still checked as a table:
+     * rlac keeps its restriction to rows.
+     */
+    @Test
+    public void aTableRowWithTheIdOfAViewBlocks() throws IOException
+    {
+        Dse51NodeFixture node = schemaAsCaptured();
+        node.writeRows(SCHEMA, "views", KEYSPACES_KEY, List.of("view_name"),
+                       row("test_ks", "rlac_by_id").with("id", Dse51Fixtures.RLAC_TABLE_ID)
+                                                   .with("base_table_id", Dse51Fixtures.RLAC_TABLE_ID)
+                                                   .with("base_table_name", "rlac"));
+        DsePreflightTest.Run run = assertBlocked(run(node), "VIEW_TABLE_ROW");
+        assertThat(run.messages("VIEW_TABLE_ROW"))
+        .isEqualTo("rows of system_schema.tables of a materialized view: test_ks.rlac (view test_ks.rlac_by_id), " +
+                   "test_ks.rlac_by_v (view test_ks.rlac_by_v)");
+        assertBlocked(run, SchemaInspector.MATERIALIZED_VIEW);
+        assertThat(run.report.findings).filteredOn(f -> f.code.equals("ROW_LEVEL_ACCESS") &&
+                                                        f.severity == Finding.Severity.BLOCKING)
+                                       .extracting(f -> f.message)
+                                       .containsExactly("tables restricted to rows by DSE row-level access control " +
+                                                        "(DSE_RLACA): test_ks.rlac");
+        assertThat(schemaSummary(run, "tables")).isEqualTo(userTableRows(node) - 1);
+    }
+
+    /** The rows/ grants of system_auth.role_permissions block, which UNRESTRICT ROWS leaves. */
+    @Test
+    public void theRowGrantsBlock() throws IOException
+    {
+        Dse51NodeFixture node = thriftOff();
+        node.writeRows("system_auth", "role_permissions", List.of("role"), List.of("resource"),
+                       row("reader", "rows/EU/data/test_ks/rlac").with("permissions", Set.of("SELECT")));
+        DsePreflightTest.Run run = assertBlocked(run(node), "ROW_LEVEL_ACCESS");
+        assertThat(run.codes(Finding.Severity.BLOCKING)).containsExactly("ROW_LEVEL_ACCESS");
+        assertThat(run.report.findings).filteredOn(f -> f.code.equals("ROW_LEVEL_ACCESS") &&
+                                                        f.severity == Finding.Severity.BLOCKING)
+                                       .extracting(f -> f.message)
+                                       .containsExactly("DSE row-level access control grants in " +
+                                                        "system_auth.role_permissions: role 'reader' on " +
+                                                        "rows/EU/data/test_ks/rlac: [SELECT]");
+    }
+
+    /**
+     * The keyspaces of the DSE features of DSE 5.1: its Analytics and Search keyspaces, a graph (its three
+     * keyspaces, the private one on LocalStrategy), a private graph keyspace on LocalStrategy alone, and the DSEFS
+     * keyspace dse.yaml names; not two keyspaces of a graph without the third, nor a _pvt keyspace of another strategy.
+     */
+    @Test
+    public void theKeyspacesOfDse51FeaturesBlock() throws IOException
+    {
+        Dse51NodeFixture node = thriftOff();
+        node.append(NodeLayout.DSE_YAML, "dsefs_options:", "    keyspace_name: myfs");
+        Map<String, String> local = Map.of("class", "org.apache.cassandra.locator.LocalStrategy");
+        for (String keyspace : List.of("spark_system", "solr_admin", "dse_advrep", "myfs", "g", "g_system", "h",
+                                       "h_system", "simple_pvt"))
+            writeKeyspace(node, keyspace, SIMPLE_1);
+        writeKeyspace(node, "g_pvt", local);
+        writeKeyspace(node, "other_pvt", local);
+        // no class: not LocalStrategy, and a keyspace HCD 2.0 cannot load
+        writeKeyspace(node, "broken_pvt", Map.of("replication_factor", "1"));
+        DsePreflightTest.Run run = assertBlocked(run(node), "NON_CORE_KEYSPACE");
+        assertThat(run.codes(Finding.Severity.BLOCKING)).containsExactlyInAnyOrder("NON_CORE_KEYSPACE",
+                                                                                   "GRAPH_KEYSPACE",
+                                                                                   "UNLOADABLE_KEYSPACE");
+        assertThat(run.messages("UNLOADABLE_KEYSPACE")).startsWith("keyspaces whose replication HCD 2.0 cannot " +
+                                                                   "load: broken_pvt: ");
+        assertThat(run.report.findings).filteredOn(f -> f.code.equals("NON_CORE_KEYSPACE"))
+                                       .extracting(f -> f.message)
+                                       .containsExactlyInAnyOrder("DSE Advanced Replication keyspaces: dse_advrep",
+                                                                  "DSE Analytics and Search keyspaces: " +
+                                                                  "solr_admin, spark_system",
+                                                                  "DSE Analytics, DSEFS and CFS keyspaces: myfs");
+        assertThat(run.messages("GRAPH_KEYSPACE"))
+        .isEqualTo("DSE Graph keyspaces: g (with g_system and g_pvt), g_pvt (LocalStrategy), " +
+                   "other_pvt (LocalStrategy)");
+    }
+
+    /** A search index, a custom index of a class HCD 2.0 cannot load, a SASI index; tables on removed classes. */
+    @Test
+    public void theIndexesAndTheCompactionsHcd20CannotLoadBlock() throws IOException
+    {
+        Dse51NodeFixture node = thriftOff();
+        node.writeRows(SCHEMA, "indexes", KEYSPACES_KEY, List.of("table_name", "index_name"),
+                       customIndex("search", "com.datastax.bdp.search.solr.Cql3SolrSecondaryIndex"),
+                       customIndex("missing_index", "com.example.MissingIndex"),
+                       customIndex("sasi", "org.apache.cassandra.index.sasi.SASIIndex"));
+        writeTable(node, "dtcs", Map.of("class", "org.apache.cassandra.db.compaction.DateTieredCompactionStrategy"));
+        writeTable(node, "tiered", Map.of("class", SchemaInspector.TIERED_COMPACTION_STRATEGY));
+        DsePreflightTest.Run run = assertBlocked(run(node), "SEARCH_INDEX");
+        assertThat(run.codes(Finding.Severity.BLOCKING)).containsExactlyInAnyOrder("SEARCH_INDEX", "UNLOADABLE_CLASS",
+                                                                                   "TIERED_STORAGE");
+        assertThat(run.messages("SEARCH_INDEX")).contains("test_ks.sasi_t.search (");
+        assertThat(run.messages("UNLOADABLE_CLASS")).contains("test_ks.sasi_t.missing_index (")
+                                                    .contains("test_ks.sasi_t.sasi (")
+                                                    .contains("test_ks.dtcs: compaction class ");
+        assertThat(run.messages("TIERED_STORAGE")).contains("test_ks.tiered");
+    }
+
+    /** DSE 5.1's in-memory tables and encrypted tables block, as on DSE 6. */
+    @Test
+    public void theInMemoryAndTheEncryptedTablesBlock() throws IOException
+    {
+        Dse51NodeFixture node = thriftOff();
+        writeTable(node, "in_memory", Map.of("class", "org.apache.cassandra.db.compaction.MemoryOnlyStrategy"));
+        writeTable(node, "secret", Map.of("class", "SizeTieredCompactionStrategy"));
+        node.writeRows(SCHEMA, "tables", KEYSPACES_KEY, List.of("table_name"),
+                       row("test_ks", "secret").with("compression",
+                                                     Map.of("class", "org.apache.cassandra.io.compress." +
+                                                                     "EncryptingLZ4Compressor",
+                                                            "chunk_length_in_kb", "64")));
+        DsePreflightTest.Run run = assertBlocked(run(node), "TDE_TABLE");
+        assertThat(run.codes(Finding.Severity.BLOCKING)).containsExactlyInAnyOrder("TDE_TABLE", "UNLOADABLE_CLASS");
+        assertThat(run.messages("TDE_TABLE")).contains("test_ks.secret (compression class org.apache.cassandra.io." +
+                                                       "compress.EncryptingLZ4Compressor)");
+        assertThat(run.messages("UNLOADABLE_CLASS")).contains("test_ks.in_memory: compaction class ");
+    }
+
+    /** An sstable of system_schema that cannot be read is no all-clear: the schema is unreadable, the node blocked. */
+    @Test
+    public void aDamagedSchemaSSTableBlocks() throws IOException
+    {
+        Dse51NodeFixture node = thriftOff();
+        Path keyspaces = DseFixtures.dse51().tableDirectory(node.data.resolve(SCHEMA), "keyspaces");
+        Path data;
+        try (Stream<Path> files = Files.list(keyspaces))
+        {
+            data = files.filter(f -> f.getFileName().toString().endsWith("-big-Data.db")).findFirst().orElseThrow();
+        }
+        byte[] bytes = Files.readAllBytes(data);
+        Files.write(data, Arrays.copyOf(bytes, bytes.length / 2));
+        DsePreflightTest.Run run = assertBlocked(run(node), "UNREADABLE_SCHEMA");
+        assertThat(run.messages("UNREADABLE_SCHEMA")).startsWith("cannot read system_schema.keyspaces (");
+        assertThat(run.report.inputs).doesNotContainKey("schema");
+    }
+
+    /** DSE 5.1's geospatial and date range types load; a type DSE 5.1 does not read blocks, a vector as well. */
+    @Test
+    public void theColumnTypesAreChecked() throws IOException
+    {
+        Dse51NodeFixture node = thriftOff();
+        for (String type : List.of("PointType", "LineStringType", "PolygonType", "DateRangeType"))
+            writeColumn(node, "t", type.toLowerCase(), "'org.apache.cassandra.db.marshal." + type + '\'');
+        assertReady(run(node));
+
+        String custom = LegacyTimeUUIDType.class.getName();
+        writeColumn(node, "t", "custom", '\'' + custom + '\'');
+        writeColumn(node, "t", "v", "vector<float, 2>");
+        DsePreflightTest.Run run = assertBlocked(run(node), SchemaInspector.COLUMN_TYPE);
+        assertThat(run.codes(Finding.Severity.BLOCKING)).containsExactly(SchemaInspector.COLUMN_TYPE);
+        assertThat(run.messages(SchemaInspector.COLUMN_TYPE))
+        .isEqualTo("columns of a type DSE 5.1 does not read: test_ks.t.custom (" + custom + "), test_ks.t.v (" +
+                   Dse51ColumnTypes.unreadable(VectorType.getInstance(FloatType.instance, 2)) + ')');
+        assertThat(run.findings(SchemaInspector.VECTOR_COLUMN)).isEmpty();
+
+        // a type HCD 2.0 does not have makes the table one it cannot load
+        writeColumn(node, "t", "bad", "'org.apache.cassandra.db.marshal.NoSuchType'");
+        assertThat(assertBlocked(run(node), "UNLOADABLE_TABLE").messages("UNLOADABLE_TABLE"))
+        .startsWith("tables HCD 2.0 cannot load: test_ks.t: ");
+    }
+
+    /** The LOCAL_QUORUM of system_auth is checked against the data centers of system.local and system.peers. */
+    @Test
+    public void theReplicationOfSystemAuthIsChecked() throws IOException
+    {
+        // the node as it ran, in one data center of three nodes
+        Dse51NodeFixture node = thriftOff();
+        assertThat(assertReady(run(node)).findings("SYSTEM_AUTH_REPLICATION")).isEmpty();
+
+        // a peer in a second data center, where system_auth has no replica
+        node.writeRows("system", "peers", List.of("peer"), List.of(),
+                       row(InetAddress.getByName("127.0.51.14")).with("data_center", "DC2")
+                                                                .with("rack", "rack1")
+                                                                .with("host_id", UUID.randomUUID())
+                                                                .with("release_version", Dse51Fixtures.RELEASE_VERSION)
+                                                                .with("dse_version", Dse51Fixtures.DSE_VERSION));
+        DsePreflightTest.Run run = assertBlocked(run(node), "SYSTEM_AUTH_REPLICATION");
+        assertThat(run.messages("SYSTEM_AUTH_REPLICATION")).contains("DC2");
     }
 }
