@@ -755,10 +755,9 @@ final class NodeInspector
             String message = problem.getKey() + ": " + list(items);
             if (problem.getKey().equals(OLDER_TRIE))
                 findings.add(info("OLDER_TRIE", message));
-            else if (problem.getKey().equals(WITHOUT_TOC))
-                findings.add(warning("SSTABLE_WITHOUT_TOC", message));
             else
-                findings.add(blocking("SSTABLE_FORMAT", message));
+                findings.add(blocking(problem.getKey().equals(WITHOUT_TOC) ? "SSTABLE_WITHOUT_TOC" : "SSTABLE_FORMAT",
+                                      message));
         }
         if (!unreadableTransactionLogs.isEmpty())
             findings.add(warning("TXN_LOG_UNREADABLE",

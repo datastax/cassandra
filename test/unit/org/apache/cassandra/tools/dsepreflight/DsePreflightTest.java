@@ -278,7 +278,7 @@ public class DsePreflightTest
         assertThat(report.node.internodeEncryption).isEqualTo("none");
         // LOW_DISK_SPACE depends on the file system of the temporary directory, so it is not asserted either way
         assertThat(run.codes(Finding.Severity.WARNING)).contains("AUTH_CONFIG_CHANGE")
-                                                       .doesNotContain("NODESYNC", "SNITCH", "IDENTITY_MISMATCH", "PENDING_HINTS", "SSTABLE_WITHOUT_TOC");
+                                                       .doesNotContain("NODESYNC", "SNITCH", "IDENTITY_MISMATCH", "PENDING_HINTS");
         assertThat(run.messages("DSE_RELEASE")).isEqualTo("DSE 6.8.65 is accepted");
         assertThat(run.out).contains("Result: READY").contains("storage_compatibility_mode to set: DSE_6_8")
                            .contains("DSE release: DSE 6.8.65 (release 4.0.0.6865, installation 6.8.65-4a7b9eb)");
@@ -910,8 +910,9 @@ public class DsePreflightTest
         .contains(NodeInspector.NEWER_BIG + ": lab.wide: 1 (oa-1-big-Data.db)");
     }
 
+    /** An sstable without its TOC.txt, as DSE's zero-copy streaming leaves one, crashes the first start. */
     @Test
-    public void sstablesWithoutTocWarnWithTheirCountPerTable() throws IOException
+    public void sstablesWithoutTocBlockWithTheirCountPerTable() throws IOException
     {
         DseNodeFixture node = node();
         Path legacy = Files.createDirectories(node.data.resolve("lab").resolve("legacy"));
@@ -919,7 +920,7 @@ public class DsePreflightTest
         Path table = Files.createDirectories(node.data.resolve("lab").resolve("wide-a6472ef0b80b11f1acb39d12a1a4d70a"));
         Files.write(table.resolve("bb-3-bti-Data.db"), new byte[0]);
         Files.write(table.resolve("bb-6-bti-Data.db"), new byte[0]);
-        Run run = assertBlocked(run(node), "SSTABLE_FORMAT");
+        Run run = assertBlocked(run(node), "SSTABLE_WITHOUT_TOC");
         assertThat(run.findings("SSTABLE_WITHOUT_TOC")).hasSize(1);
         assertThat(run.messages("SSTABLE_WITHOUT_TOC")).startsWith(NodeInspector.WITHOUT_TOC + ": ")
                                                        .contains("lab.legacy: 1 (mc-1-big-Data.db)")
@@ -1071,14 +1072,14 @@ public class DsePreflightTest
     }
 
     @Test
-    public void bigSstablesWithTheirTocBlockWithoutATocWarning() throws IOException
+    public void bigSstablesWithTheirTocBlockWithoutATocFinding() throws IOException
     {
         DseNodeFixture node = node();
         Path table = Files.createDirectories(node.data.resolve("lab").resolve("wide-a6472ef0b80b11f1acb39d12a1a4d70a"));
         Files.write(table.resolve("mc-1-big-Data.db"), new byte[0]);
         Files.write(table.resolve("mc-1-big-TOC.txt"), new byte[0]);
         Run run = assertBlocked(run(node), "SSTABLE_FORMAT");
-        assertThat(run.codes(Finding.Severity.WARNING)).doesNotContain("SSTABLE_WITHOUT_TOC");
+        assertThat(run.findings("SSTABLE_WITHOUT_TOC")).isEmpty();
     }
 
     @Test
@@ -1097,8 +1098,7 @@ public class DsePreflightTest
             }
             assertThat(inProgress).as("the sstable being written").anyMatch(p -> p.toString().endsWith("-Data.db"))
                                   .noneMatch(p -> p.toString().endsWith("-TOC.txt"));
-            Run run = assertReady(run(node));
-            assertThat(run.codes(Finding.Severity.WARNING)).doesNotContain("SSTABLE_WITHOUT_TOC");
+            assertReady(run(node));
             writer.abort();
         }
     }
