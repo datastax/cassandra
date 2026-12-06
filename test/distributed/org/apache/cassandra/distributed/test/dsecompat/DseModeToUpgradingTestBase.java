@@ -44,15 +44,17 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * The end of an in-place upgrade from DSE: the nodes leave the DSE mode for {@code storage_compatibility_mode:
  * UPGRADING} one at a time, then switch to {@code NONE} one at a time. At every step each node coordinates writes and
- * reads at ALL and lightweight transactions. Once every node runs UPGRADING, a table created through one node reaches
- * the others. Right after the first node starts outside the mode, the startup check of the DSE mode refuses
- * its files: the node cannot enter the mode again. The restarts do not drain, as after a crash (the harness cannot stop
- * an instance after a drain).
+ * reads at ALL and lightweight transactions, and each restarted node reads from its own files a row flushed in the
+ * DSE mode. Once every node runs UPGRADING, a table created through one node reaches the others. Right after the
+ * first node starts outside the mode, the startup check of the DSE mode refuses its files: the node cannot enter the
+ * mode again. The restarts do not drain, as after a crash (the harness cannot stop an instance after a drain).
  */
 public abstract class DseModeToUpgradingTestBase extends TestBaseImpl
 {
     static final int NODES = 3;
     private static final long SCHEMA_AGREEMENT_SECONDS = 60;
+    /** The key of the row written and flushed while every node runs the DSE mode. */
+    private static final int FLUSHED_IN_THE_MODE = 0;
 
     /** The tables {@link #rollToUpgradingThenNone} writes to, created before the nodes enter the mode. */
     static void createTables(Cluster cluster)
@@ -71,7 +73,11 @@ public abstract class DseModeToUpgradingTestBase extends TestBaseImpl
                                         String dseMode, String systemLocalData)
     throws Exception
     {
-        int[] key = { 0 };
+        cluster.coordinator(1).execute(withKeyspace("INSERT INTO %s.t (k, v) VALUES (?, ?)"), ConsistencyLevel.ALL,
+                                       FLUSHED_IN_THE_MODE, FLUSHED_IN_THE_MODE);
+        for (IInvokableInstance instance : cluster)
+            instance.flush(KEYSPACE);
+        int[] key = { FLUSHED_IN_THE_MODE };
         check(cluster, key);
         for (int node = 1; node <= NODES; node++)
         {
@@ -81,6 +87,7 @@ public abstract class DseModeToUpgradingTestBase extends TestBaseImpl
             for (String file : files)
                 Files.deleteIfExists(Paths.get(file));
             restartStopped(instance, "UPGRADING");
+            assertFlushedRowRead(instance);
             if (node == 1)
                 assertReturnToTheModeRefused(instance, dseMode, systemLocalData);
             check(cluster, key);
@@ -89,6 +96,7 @@ public abstract class DseModeToUpgradingTestBase extends TestBaseImpl
         for (int node = 1; node <= NODES; node++)
         {
             restart(cluster.get(node), "NONE");
+            assertFlushedRowRead(cluster.get(node));
             check(cluster, key);
         }
     }
@@ -140,6 +148,13 @@ public abstract class DseModeToUpgradingTestBase extends TestBaseImpl
                                        "ran without it")
                            .contains("/CommitLog-110-")
                            .containsPattern("/system/local-[0-9a-f]+/" + systemLocalData);
+    }
+
+    /** Reads the row flushed in the DSE mode on {@code instance} alone, which no read at ALL has repaired. */
+    private static void assertFlushedRowRead(IInvokableInstance instance)
+    {
+        assertThat(instance.executeInternal(withKeyspace("SELECT v FROM %s.t WHERE k = ?"), FLUSHED_IN_THE_MODE))
+        .isDeepEqualTo(new Object[][]{ { FLUSHED_IN_THE_MODE } });
     }
 
     /** Writes and reads at ALL and lightweight transactions through every node, once the schema agrees. */
