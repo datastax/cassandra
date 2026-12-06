@@ -17,6 +17,7 @@
 package org.apache.cassandra.dsecompat;
 
 import java.io.IOException;
+import java.net.InetAddress;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -48,11 +49,13 @@ import org.slf4j.LoggerFactory;
 import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.CQLTester;
+import org.apache.cassandra.cql3.UntypedResultSet;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.DecoratedKey;
 import org.apache.cassandra.db.Keyspace;
 import org.apache.cassandra.db.Mutation;
 import org.apache.cassandra.db.RowUpdateBuilder;
+import org.apache.cassandra.db.SystemKeyspace;
 import org.apache.cassandra.db.commitlog.CommitLog;
 import org.apache.cassandra.db.commitlog.CommitLogDescriptor;
 import org.apache.cassandra.db.commitlog.CommitLogReadHandler;
@@ -99,10 +102,10 @@ import static org.assertj.core.api.Assertions.assertThat;
  * at messaging version 10. The segments DSE 5.1.51 wrote with entries (the active one,
  * {@link Dse51Fixtures#commitLogSegmentGz()}, and the older one of {@link Dse51Fixtures#killedCommitLogDirectory()},
  * which continues it) hold, beside the collection table's mutations, the writes of DSE's endpoint state persister
- * to {@code system.local} and {@code system.peers}, which name columns those tables do not have here, so that their
- * replay stops on them: their headers are checked against the one built here, and the tests of {@code DSE_5_1}
- * replay a segment of version 6 built here ({@code segment}), holding mutations this software serializes at
- * version 12.
+ * to {@code system.local} and {@code system.peers}, naming the columns DSE 5.1 adds, which both tables record as
+ * dropped: the killed node's segments are replayed with those cells skipped. Their headers are checked against the one
+ * built here; the other tests of {@code DSE_5_1} replay a segment of version 6 built here ({@code segment}), holding
+ * mutations this software serializes at version 12.
  */
 public class DseCommitLogReplayTest extends CQLTester
 {
@@ -530,6 +533,56 @@ public class DseCommitLogReplayTest extends CQLTester
         });
         assertKept(segment);
         assertRows(execute("SELECT count(*) FROM " + DSE_51_TABLE), row((long) DSE_51_ROWS));
+    }
+
+    /**
+     * The segments of a DSE 5.1.51 node killed without a drain, whose writes to {@code system.peers} name the columns
+     * DSE 5.1 adds, are replayed in every mode, those cells skipped; in {@code DSE_5_1} the older one is then deleted.
+     * The node's own row of {@code system.local} keeps its host id, cluster name and tokens.
+     */
+    @Test
+    public void theSegmentsOfAKilledDse51NodeAreReplayedWithoutTheColumnsDse51Adds() throws Throwable
+    {
+        String local = "SELECT host_id, cluster_name, tokens FROM system.local WHERE key = 'local'";
+        UntypedResultSet.Row before = execute(local).one();
+        for (StorageCompatibilityMode mode : List.of(StorageCompatibilityMode.DSE_5_1, StorageCompatibilityMode.NONE))
+        {
+            execute("DROP KEYSPACE IF EXISTS " + FIXTURE_KEYSPACE);
+            for (String statement : DseFixtures.dse51().fixtureSchema())
+                execute(statement);
+            // a TRUNCATE of system.peers leaves a record at a position after every position of the DSE segments
+            SystemKeyspace.removeTruncationRecord(SystemKeyspace.LegacyPeers.id);
+            Dse51Fixtures dse51 = DseFixtures.dse51();
+            List<Path> segments = dse51.unpackCommitLogSegments(dse51.killedCommitLogDirectory(),
+                                                                folder.newFolder().toPath());
+            File[] files = new File[segments.size()];
+            for (int i = 0; i < files.length; i++)
+                files[i] = new File(segments.get(i));
+            withMode(mode, () -> {
+                Map<Keyspace, Integer> replayed = CommitLog.instance.recoverSegmentsOnDiskNoArchive(
+                    ColumnFamilyStore.FlushReason.STARTUP, files);
+                assertThat(replayed.get(Keyspace.open(FIXTURE_KEYSPACE))).as("%s", mode).isEqualTo(FIXTURE_MUTATIONS);
+            });
+            // the newer segment, its header only, is deleted as empty in every mode
+            assertThat(segments).hasSize(2);
+            assertThat(Files.exists(segments.get(0))).as("%s", mode).isEqualTo(!mode.isDse51());
+            assertThat(Files.exists(segments.get(1))).as("%s", mode).isFalse();
+            try
+            {
+                for (int node = 2; node <= Dse51Fixtures.CLUSTER_NODES; node++)
+                {
+                    assertRows(execute("SELECT host_id, release_version FROM system.peers WHERE peer = ?",
+                                       InetAddress.getByName("127.0.51.1" + node)),
+                               row(Dse51Fixtures.HOST_IDS.get(node - 1), Dse51Fixtures.RELEASE_VERSION));
+                }
+                assertRows(execute(local), row(before.getUUID("host_id"), before.getString("cluster_name"),
+                                               before.getSet("tokens", UTF8Type.instance)));
+            }
+            finally
+            {
+                execute("TRUNCATE system.peers");
+            }
+        }
     }
 
     /** Replays the segment through the start-up path: {@link #DSE_51_ROWS} updates of the fixture keyspace. */

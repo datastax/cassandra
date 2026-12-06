@@ -40,8 +40,10 @@ import org.apache.cassandra.cql3.ColumnIdentifier;
 import org.apache.cassandra.db.compaction.OperationType;
 import org.apache.cassandra.db.lifecycle.LifecycleTransaction;
 import org.apache.cassandra.db.marshal.AbstractType;
+import org.apache.cassandra.db.marshal.BooleanType;
 import org.apache.cassandra.db.marshal.Int32Type;
 import org.apache.cassandra.db.marshal.TupleType;
+import org.apache.cassandra.db.marshal.UTF8Type;
 import org.apache.cassandra.db.partitions.PartitionUpdate;
 import org.apache.cassandra.db.rows.BTreeRow;
 import org.apache.cassandra.db.rows.BufferCell;
@@ -57,6 +59,7 @@ import org.apache.cassandra.io.sstable.format.SSTableFormat;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.io.sstable.format.SSTableWriter;
 import org.apache.cassandra.io.sstable.format.Version;
+import org.apache.cassandra.io.sstable.format.big.BigFormat;
 import org.apache.cassandra.io.sstable.format.bti.BtiFormat;
 import org.apache.cassandra.io.sstable.metadata.MetadataCollector;
 import org.apache.cassandra.io.util.DataInputBuffer;
@@ -441,6 +444,121 @@ public class SerializationHeaderTest
             header.writeDeletionTime(deletionTime, out);
             assertThat(header.deletionTimeSerializedSize(deletionTime)).isEqualTo(out.getLength());
             return out.toByteArray();
+        }
+    }
+
+    /**
+     * The header of an sstable of {@code system.peers} or {@code system.local} that names the five columns DSE 5.1
+     * adds is read, the five as dropped regular columns of their types; another unknown column is refused, and so are
+     * the five for a table without their record.
+     */
+    @Test
+    public void theColumnsDse51AddsToTheLocalAndPeersTablesAreReadAsDropped() throws UnknownColumnException
+    {
+        Version version = BigFormat.getInstance().getLatestVersion();
+        for (TableMetadata table : Arrays.asList(SystemKeyspace.LegacyPeers, SystemKeyspace.Local))
+        {
+            TableMetadata withDse51Columns = withDse51Columns(table);
+            SerializationHeader.Component written = SerializationHeader.makeWithoutStats(withDse51Columns)
+                                                                       .toComponent();
+            SerializationHeader read = written.toHeader("dse51", table, version, false);
+            for (Map.Entry<String, AbstractType<?>> column : Dse51SystemTables.COLUMNS.entrySet())
+            {
+                ColumnMetadata dropped = named(read.columns().regulars, column.getKey());
+                assertThat(dropped).as("%s in %s", column.getKey(), table).isNotNull();
+                assertThat(dropped.isDropped()).isTrue();
+                assertThat(dropped.type).isEqualTo(column.getValue());
+            }
+            assertThat(read.columns().regulars.size()).isEqualTo(withDse51Columns.regularColumns().size());
+
+            SerializationHeader.Component other = SerializationHeader.makeWithoutStats(userTable(withDse51Columns))
+                                                                     .toComponent();
+            assertThatThrownBy(() -> other.toHeader("other", userTable(table), version, false))
+            .isInstanceOf(UnknownColumnException.class)
+            .hasMessageMatching("Unknown column (workload|workloads|graph|dse_version|server_id) " +
+                                "during deserialization");
+
+            SerializationHeader.Component unknown = SerializationHeader.makeWithoutStats(withColumnFoo(table))
+                                                                       .toComponent();
+            assertThatThrownBy(() -> unknown.toHeader("unknown", table, version, false))
+            .isInstanceOf(UnknownColumnException.class)
+            .hasMessage("Unknown column foo during deserialization");
+        }
+    }
+
+    /**
+     * The columns of an update of {@code system.peers} naming a column DSE 5.1 adds are read, that column as dropped;
+     * another unknown column is refused. {@code DseCommitLogReplayTest} replays the updates DSE 5.1.51 wrote.
+     */
+    @Test
+    public void anUpdateNamingAColumnDse51AddsIsRead() throws IOException
+    {
+        TableMetadata peers = SystemKeyspace.LegacyPeers;
+        TableMetadata withDse51Columns = withDse51Columns(peers);
+        ByteBuffer dataCenter = UTF8Type.instance.decompose("data_center");
+        Columns written = Columns.from(Arrays.asList(withDse51Columns.getColumn(dataCenter),
+                                                     withDse51Columns.getColumn(UTF8Type.instance.decompose("graph"))));
+        Columns unknown = Columns.of(withColumnFoo(peers).getColumn(UTF8Type.instance.decompose("foo")));
+        Columns read = deserializeColumns(written, peers);
+        assertThat(named(read, "data_center")).isEqualTo(peers.getColumn(dataCenter));
+        assertThat(named(read, "graph").isDropped()).isTrue();
+        assertThat(named(read, "graph").type).isEqualTo(BooleanType.instance);
+        assertThatThrownBy(() -> deserializeColumns(unknown, peers))
+        .hasMessage("Unknown column foo during deserialization of system.peers");
+    }
+
+    /** {@code table} with the five columns DSE 5.1 adds as regular columns, as DSE 5.1 defines it. */
+    private static TableMetadata withDse51Columns(TableMetadata table)
+    {
+        TableMetadata.Builder builder = table.unbuild().droppedColumns(Collections.emptyMap());
+        for (Map.Entry<String, AbstractType<?>> column : Dse51SystemTables.COLUMNS.entrySet())
+            builder.addRegularColumn(column.getKey(), column.getValue());
+        return builder.build();
+    }
+
+    /** The column named {@code name} in {@code columns}, null if none. */
+    private static ColumnMetadata named(Columns columns, String name)
+    {
+        for (ColumnMetadata column : columns)
+        {
+            if (column.name.toString().equals(name))
+                return column;
+        }
+        return null;
+    }
+
+    /** A table of the keyspace of this test with the name and the columns of {@code source}. */
+    private static TableMetadata userTable(TableMetadata source)
+    {
+        TableMetadata.Builder builder = TableMetadata.builder(KEYSPACE, source.name);
+        for (ColumnMetadata column : source.partitionKeyColumns())
+            builder.addPartitionKeyColumn(column.name, column.type);
+        for (ColumnMetadata column : source.clusteringColumns())
+            builder.addClusteringColumn(column.name, column.type);
+        for (ColumnMetadata column : source.regularColumns())
+            builder.addRegularColumn(column.name, column.type);
+        return builder.build();
+    }
+
+    /** {@code table} with a regular column {@code foo}, unknown to {@code table}, and no dropped column. */
+    private static TableMetadata withColumnFoo(TableMetadata table)
+    {
+        return table.unbuild()
+                    .droppedColumns(Collections.emptyMap())
+                    .addRegularColumn("foo", UTF8Type.instance)
+                    .build();
+    }
+
+    /** {@code columns} written as an update writes them, read back with {@code metadata}. */
+    private static Columns deserializeColumns(Columns columns, TableMetadata metadata) throws IOException
+    {
+        try (DataOutputBuffer out = new DataOutputBuffer())
+        {
+            Columns.serializer.serialize(columns, out);
+            try (DataInputBuffer in = new DataInputBuffer(out.getData(), 0, out.getLength()))
+            {
+                return Columns.serializer.deserialize(in, metadata);
+            }
         }
     }
 }

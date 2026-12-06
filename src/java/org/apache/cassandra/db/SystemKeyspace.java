@@ -295,6 +295,7 @@ public final class SystemKeyspace
                 + "truncated_at map<uuid, blob>,"
                 + "PRIMARY KEY ((key)))"
                 ).recordDeprecatedSystemColumn("thrift_version", UTF8Type.instance)
+                .recordDeprecatedSystemColumns(Dse51SystemTables.COLUMNS)
                 .build();
 
     // Used by CNDB
@@ -513,6 +514,7 @@ public final class SystemKeyspace
             + "schema_version uuid,"
             + "tokens set<varchar>,"
             + "PRIMARY KEY ((peer)))")
+            .recordDeprecatedSystemColumns(Dse51SystemTables.COLUMNS)
             .build();
 
     /** @deprecated See CASSANDRA-7544 */
