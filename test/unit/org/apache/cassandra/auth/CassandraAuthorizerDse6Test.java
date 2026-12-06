@@ -16,6 +16,8 @@
 
 package org.apache.cassandra.auth;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
@@ -235,6 +237,54 @@ public class CassandraAuthorizerDse6Test extends CQLTester
         }
     }
 
+    /**
+     * DSE 5.1 has no reverse index: with the file a node writes in the DSE 5.1 mode, the grants DSE 5.1 made are found
+     * by filtering the permissions until the index is filled, which happens once the mode ends.
+     */
+    @Test
+    public void indexIsFilledAfterTheDse51Mode() throws Throwable
+    {
+        String role = "dse51_index_filled";
+        String resource = "data/" + KEYSPACE + "/dse51_grant";
+        List<String> dropped = List.of("dse51_dropped_in_mode", "dse51_dropped_after");
+        insertSelectGrant(role, resource);
+        for (String table : dropped)
+            insertSelectGrant(role, "data/" + KEYSPACE + '/' + table);
+        Path owed = CassandraAuthorizer.resourceIndexFillOwed();
+        try
+        {
+            assertThat(CassandraAuthorizer.resourceIndexFillPending()).isFalse();
+            Files.createDirectories(owed.getParent());
+            Files.createFile(owed);
+            assertThat(CassandraAuthorizer.resourceIndexFillPending()).isTrue();
+            // until the fill, a dropped resource finds the grants of DSE 5.1, in the mode and after it
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
+            assertThat(CassandraAuthorizer.fillsResourceIndex()).isFalse();
+            assertThat(DatabaseDescriptor.getAuthorizer().revokeAllOn(DataResource.table(KEYSPACE, dropped.get(0))))
+            .containsExactly(RoleResource.role(role));
+            DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
+            assertThat(CassandraAuthorizer.fillsResourceIndex()).isTrue();
+            assertThat(DatabaseDescriptor.getAuthorizer().revokeAllOn(DataResource.table(KEYSPACE, dropped.get(1))))
+            .containsExactly(RoleResource.role(role));
+            assertThat(execute(format("SELECT resource FROM system_auth.role_permissions WHERE role = '%s'", role)))
+            .hasSize(1);
+            assertThat(indexedRoles(resource)).isEmpty();
+            assertThat(CassandraAuthorizer.fillResourceIndex()).isTrue();
+            assertThat(CassandraAuthorizer.resourceIndexFillPending()).isFalse();
+            assertThat(indexedRoles(resource)).containsExactly(role);
+            assertThat(DatabaseDescriptor.getAuthorizer().revokeAllOn(DataResource.table(KEYSPACE, "dse51_grant")))
+            .containsExactly(RoleResource.role(role));
+        }
+        finally
+        {
+            DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
+            Files.deleteIfExists(owed);
+            execute(format("DELETE FROM system_auth.role_permissions WHERE role = '%s'", role));
+            execute("DELETE FROM system_auth.resource_role_permissons_index WHERE resource = ?", resource);
+            SystemKeyspace.setIndexRemoved(SchemaConstants.AUTH_KEYSPACE_NAME, AuthKeyspace.RESOURCE_ROLE_INDEX);
+        }
+    }
+
     @Test
     public void indexFillReadsEveryPage() throws Throwable
     {
@@ -442,7 +492,7 @@ public class CassandraAuthorizerDse6Test extends CQLTester
     private static String notGranted(String role, String resource)
     {
         return "UNMASK and SELECT_MASKED not granted to role '" + role + "' on " + resource + ": " +
-               "storage_compatibility_mode DSE_6_8 writes only the permissions DSE 6 has";
+               "storage_compatibility_mode DSE_6_8 writes only the permissions DSE has";
     }
 
     /** GRANT, REVOKE, the hook of a dropped resource and DROP ROLE keep the index up to date in the given mode. */

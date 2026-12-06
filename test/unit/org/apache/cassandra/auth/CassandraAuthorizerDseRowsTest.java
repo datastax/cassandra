@@ -16,12 +16,14 @@
 
 package org.apache.cassandra.auth;
 
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.EnumSet;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -801,6 +803,94 @@ public class CassandraAuthorizerDseRowsTest extends CQLTester
             else
                 assertThatThrownBy(() -> executeNet(statement)).as(statement).isInstanceOf(UnauthorizedException.class);
         }
+    }
+
+    /**
+     * The rows of {@code system_auth.role_permissions} DSE 5.1.51 wrote: node 1's replica (the role {@code cassandra}
+     * only) as its sstable holds them, and every row as {@code cqlsh} read them across the cluster
+     * ({@code select-system-auth.txt}), given to the authorizer in DSE_5_1. DSE 5.1 writes {@code MODIFY} as one name
+     * and no {@code UPDATE} or {@code TRUNCATE}; its {@code PROXY.*} names and its {@code rows/} grants grant nothing
+     * here (the latter refuse the start, see {@code DseAccessControlCheckDse51Test}).
+     */
+    @Test
+    public void rowsWrittenByDse5151() throws Throwable
+    {
+        useSuperUser();
+        // DSE 5.1's definition of role_permissions, without restricted and grantables, under another name
+        createTable("CREATE TABLE %s (role text, resource text, permissions set<text>, PRIMARY KEY (role, resource))");
+        Path fixture = DseFixtures.dse51().schemaDataDirectory().resolve("system_auth")
+                                  .resolve("role_permissions-3afbe79f219431a7add7f5ab90d8ec9c");
+        Path temp = Files.createTempDirectory("dse51-role-permissions");
+        PathUtils.deleteRecursiveOnExit(temp);
+        Path copy = Files.createDirectories(temp.resolve(KEYSPACE).resolve(currentTable()));
+        try (Stream<Path> files = Files.list(fixture))
+        {
+            for (Path file : (Iterable<Path>) files::iterator)
+                Files.copy(file, copy.resolve(file.getFileName()));
+        }
+        assertThat(getCurrentColumnFamilyStore().importNewSSTables(Set.of(copy.toString()), false, false, false, false,
+                                                                   false, false, false)).isEmpty();
+        UntypedResultSet replica = execute("SELECT role, resource, permissions FROM %s");
+        Map<Pair<String, String>, Set<String>> rows = selectedRolePermissions();
+        assertThat(replica.size()).isEqualTo(3);
+        assertThat(rows).hasSize(7);
+        for (UntypedResultSet.Row row : replica)
+            assertThat(row.getSet("permissions", UTF8Type.instance)).as(row.getString("resource"))
+            .isEqualTo(rows.get(Pair.create(row.getString("role"), row.getString("resource"))));
+        Set<String> unknown = new HashSet<>();
+        for (Map.Entry<Pair<String, String>, Set<String>> row : rows.entrySet())
+        {
+            assertThat(row.getValue()).as(row.getKey().right).doesNotContain("UPDATE", "TRUNCATE");
+            unknown.addAll(CassandraAuthorizer.unknownPermissionNames(row.getKey().right, row.getValue()));
+        }
+        assertThat(unknown).containsExactlyInAnyOrder("PROXY.EXECUTE", "PROXY.LOGIN");
+
+        for (String role : List.of("reader", "writer"))
+            executeNet(format("CREATE ROLE %s WITH login = true AND password = '%s'", role, PASSWORD));
+        for (Map.Entry<Pair<String, String>, Set<String>> row : rows.entrySet())
+            execute("INSERT INTO system_auth.role_permissions (role, resource, permissions) VALUES (?, ?, ?)",
+                    row.getKey().left, row.getKey().right, row.getValue());
+        try
+        {
+            withMode(StorageCompatibilityMode.DSE_5_1, () -> {
+                IAuthorizer authorizer = DatabaseDescriptor.getAuthorizer();
+                AuthenticatedUser writer = new AuthenticatedUser("writer");
+                assertThat(authorizer.authorize(writer, DataResource.table("test_ks", "t")))
+                .containsExactly(Permission.MODIFY);
+                assertThat(authorizer.authorize(writer, DataResource.keyspace("test_ks")))
+                .containsExactly(Permission.SELECT);
+                AuthenticatedUser reader = new AuthenticatedUser("reader");
+                assertThat(authorizer.authorize(reader, DataResource.table("test_ks", "rlac"))).isEmpty();
+                assertThat(authorizer.authorize(reader, DataResource.table("test_ks", "rlac_by_v"))).isEmpty();
+            });
+        }
+        finally
+        {
+            for (Pair<String, String> row : rows.keySet())
+                execute("DELETE FROM system_auth.role_permissions WHERE role = ? AND resource = ?",
+                        row.left, row.right);
+            for (String role : List.of("reader", "writer"))
+                executeNet(format("DROP ROLE %s", role));
+        }
+    }
+
+    /** The first table of {@code select-system-auth.txt}, role_permissions, as (role, resource) to permissions. */
+    private static Map<Pair<String, String>, Set<String>> selectedRolePermissions() throws IOException
+    {
+        Map<Pair<String, String>, Set<String>> rows = new LinkedHashMap<>();
+        for (String line : Files.readAllLines(DseFixtures.dse51().schemaFile("select-system-auth.txt")))
+        {
+            String[] columns = line.split("\\|");
+            if (columns.length != 3 || !columns[2].trim().startsWith("{"))
+            {
+                if (!rows.isEmpty())
+                    break;
+                continue;
+            }
+            Set<String> permissions = new HashSet<>(List.of(columns[2].trim().replaceAll("[{}' ]", "").split(",")));
+            rows.put(Pair.create(columns[0].trim(), columns[1].trim()), permissions);
+        }
+        return rows;
     }
 
     private static void withMode(StorageCompatibilityMode mode, ThrowingRunnable test) throws Throwable
