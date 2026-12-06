@@ -21,6 +21,7 @@ import java.nio.ByteBuffer;
 import java.util.*;
 import java.util.concurrent.ExecutionException;
 
+import com.google.common.base.Throwables;
 import com.google.common.collect.Lists;
 
 import org.junit.*;
@@ -39,6 +40,7 @@ import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.SchemaConstants;
+import org.apache.cassandra.schema.SchemaTestUtil;
 import org.apache.cassandra.cql3.UntypedResultSet;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.DecoratedKey;
@@ -47,6 +49,7 @@ import org.apache.cassandra.db.Mutation;
 import org.apache.cassandra.db.RowUpdateBuilder;
 import org.apache.cassandra.db.SystemKeyspace;
 import org.apache.cassandra.db.commitlog.CommitLogPosition;
+import org.apache.cassandra.db.marshal.AsciiType;
 import org.apache.cassandra.db.marshal.BytesType;
 import org.apache.cassandra.db.partitions.PartitionUpdate;
 import org.apache.cassandra.db.rows.Row;
@@ -75,6 +78,7 @@ public class BatchlogManagerTest
     private static final String CF_STANDARD3 = "Standard3";
     private static final String CF_STANDARD4 = "Standard4";
     private static final String CF_STANDARD5 = "Standard5";
+    private static final String CF_STANDARD6 = "Standard6";
 
     static PartitionerSwitcher sw;
 
@@ -90,7 +94,8 @@ public class BatchlogManagerTest
                                     SchemaLoader.standardCFMD(KEYSPACE1, CF_STANDARD2, 1, BytesType.instance),
                                     SchemaLoader.standardCFMD(KEYSPACE1, CF_STANDARD3, 1, BytesType.instance),
                                     SchemaLoader.standardCFMD(KEYSPACE1, CF_STANDARD4, 1, BytesType.instance),
-                                    SchemaLoader.standardCFMD(KEYSPACE1, CF_STANDARD5, 1, BytesType.instance));
+                                    SchemaLoader.standardCFMD(KEYSPACE1, CF_STANDARD5, 1, BytesType.instance),
+                                    SchemaLoader.standardCFMD(KEYSPACE1, CF_STANDARD6, 1, BytesType.instance));
     }
 
     @AfterClass
@@ -593,5 +598,39 @@ public class BatchlogManagerTest
         assertFalse(executeInternal("SELECT id FROM system.batches WHERE id = ?", undecodable).isEmpty());
         String count = String.format("SELECT count(*) FROM \"%s\".\"%s\"", KEYSPACE1, CF_STANDARD4);
         assertEquals(9, executeInternal(count).one().getLong("count"));
+    }
+
+    @Test
+    public void testBatchWithUnknownColumnIsReplayedOnceColumnIsAdded() throws Exception
+    {
+        TableMetadata cfm = Keyspace.open(KEYSPACE1).getColumnFamilyStore(CF_STANDARD6).metadata();
+        TableMetadata withAdded = cfm.unbuild().addRegularColumn("added", AsciiType.instance).build();
+        long timestamp = currentTimeMillis() - BatchlogManager.getBatchlogTimeout();
+        Mutation mutation = new RowUpdateBuilder(withAdded, timestamp * 1000, ByteBufferUtil.bytes(0))
+                            .clustering("name")
+                            .add("added", "value")
+                            .build();
+        TimeUUID id = atUnixMillis(timestamp, 0);
+        BatchlogManager.store(Batch.createLocal(id, timestamp * 1000, Collections.singletonList(mutation)));
+
+        // the column is not in this node's schema yet
+        try
+        {
+            BatchlogManager.instance.startBatchlogReplay().get();
+            fail("Expected the replay to fail");
+        }
+        catch (ExecutionException e)
+        {
+            String message = Throwables.getRootCause(e).getMessage();
+            assertTrue(message, message.startsWith("Unknown column added during deserialization"));
+        }
+        assertFalse(executeInternal("SELECT id FROM system.batches WHERE id = ?", id).isEmpty());
+
+        SchemaTestUtil.announceTableUpdate(withAdded);
+        BatchlogManager.instance.startBatchlogReplay().get();
+
+        assertTrue(executeInternal("SELECT id FROM system.batches WHERE id = ?", id).isEmpty());
+        String select = String.format("SELECT added FROM \"%s\".\"%s\"", KEYSPACE1, CF_STANDARD6);
+        assertEquals("value", executeInternal(select).one().getString("added"));
     }
 }

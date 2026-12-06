@@ -281,6 +281,16 @@ public class BatchlogManager implements BatchlogManagerMBean
         logger.trace("Finished replayFailedBatches");
     }
 
+    private static boolean isSupportedVersion(int version)
+    {
+        if (version < MessagingService.minimum_version || version > MessagingService.maximum_version)
+            return false;
+        for (MessagingService.Version v : MessagingService.Version.values())
+            if (v.value == version)
+                return true;
+        return false;
+    }
+
     /**
      * Sets the rate for the current rate limiter. When {@code throttleInKB} is 0, this sets the rate to
      * {@link Double#MAX_VALUE} bytes per second.
@@ -348,6 +358,10 @@ public class BatchlogManager implements BatchlogManagerMBean
                 }
                 catch (RuntimeException | AssertionError e)
                 {
+                    // at a version this node decodes, the failure can go away (a column added by a schema change that
+                    // has not reached this node yet): fail the cycle, so that the next one decodes the batch again
+                    if (isSupportedVersion(version))
+                        throw e;
                     // keep the row: it may be the only complete copy of mutations that reached some replicas only
                     logger.error("Batch {} (messaging version {}) cannot be decoded; it is kept in system.batches " +
                                  "and not replayed", id, version, e);
