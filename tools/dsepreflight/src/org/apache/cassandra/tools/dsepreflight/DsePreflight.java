@@ -469,7 +469,8 @@ public final class DsePreflight
                                       "quorums; keyspace * for every keyspace not named (repeat for each)").build());
         options.addOption(Option.builder().longOpt("cql").hasArg().argName("file")
                                 .desc("with --paxos-rollback: write the SERIAL reads to this file and the " +
-                                      "LOCAL_SERIAL reads to <file>-local-serial.cql, for cqlsh -f").build());
+                                      "LOCAL_SERIAL reads to <file>-local-serial.cql, <file> without its .cql " +
+                                      "(--cql reads.cql: reads-local-serial.cql), for cqlsh -f").build());
         options.addOption(Option.builder("h").longOpt("help").desc("print this help").build());
         return options;
     }
