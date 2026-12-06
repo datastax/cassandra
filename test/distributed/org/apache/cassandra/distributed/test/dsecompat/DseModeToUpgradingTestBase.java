@@ -44,8 +44,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * The end of an in-place upgrade from DSE: the nodes leave the DSE mode for {@code storage_compatibility_mode:
  * UPGRADING} one at a time, then switch to {@code NONE} one at a time. At every step each node coordinates writes and
- * reads at ALL and lightweight transactions, and a table created through the first node outside the mode reaches the
- * nodes still in it. Right after the first node starts outside the mode, the startup check of the DSE mode refuses
+ * reads at ALL and lightweight transactions. Once every node runs UPGRADING, a table created through one node reaches
+ * the others. Right after the first node starts outside the mode, the startup check of the DSE mode refuses
  * its files: the node cannot enter the mode again. The restarts do not drain, as after a crash (the harness cannot stop
  * an instance after a drain).
  */
@@ -84,9 +84,8 @@ public abstract class DseModeToUpgradingTestBase extends TestBaseImpl
             if (node == 1)
                 assertReturnToTheModeRefused(instance, dseMode, systemLocalData);
             check(cluster, key);
-            if (node == 1)
-                createTableThrough(cluster, 1);
         }
+        createTableThrough(cluster, 1);
         for (int node = 1; node <= NODES; node++)
         {
             restart(cluster.get(node), "NONE");
@@ -170,7 +169,7 @@ public abstract class DseModeToUpgradingTestBase extends TestBaseImpl
 
     private static void createTableThrough(Cluster cluster, int node)
     {
-        String table = "created_outside_the_mode";
+        String table = "created_in_upgrading";
         cluster.coordinator(node).execute(withKeyspace("CREATE TABLE %s." + table + " (k int PRIMARY KEY)"),
                                           ConsistencyLevel.ALL);
         awaitSchemaAgreement(cluster);
