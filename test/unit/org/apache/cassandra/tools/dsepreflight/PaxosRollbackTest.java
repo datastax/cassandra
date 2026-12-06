@@ -1677,7 +1677,7 @@ public class PaxosRollbackTest
     }
 
     /**
-     * Restores the system tables of a data directory from the snapshot {@link #TAG}, as the runbook does: the files of a
+     * Restores the system tables of a data directory from the snapshot {@link #TAG}, as a rollback does: the files of a
      * table are replaced by those of its snapshot, and removed when it has none.
      */
     private static void restoreSystem(Path dataDirectory) throws IOException
