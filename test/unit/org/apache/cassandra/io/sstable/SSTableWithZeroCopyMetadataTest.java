@@ -19,12 +19,18 @@
 package org.apache.cassandra.io.sstable;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -52,9 +58,16 @@ import org.apache.cassandra.db.rows.Unfiltered;
 import org.apache.cassandra.db.rows.UnfilteredRowIterator;
 import org.apache.cassandra.dht.IPartitioner;
 import org.apache.cassandra.dht.Murmur3Partitioner;
+import org.apache.cassandra.dht.Range;
+import org.apache.cassandra.dht.Token;
+import org.apache.cassandra.distributed.shared.WithProperties;
+import org.apache.cassandra.io.sstable.compaction.SSTableCursor;
+import org.apache.cassandra.io.sstable.compaction.SortedStringTableCursor;
 import org.apache.cassandra.io.sstable.format.SSTableFormat.Components;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
+import org.apache.cassandra.io.sstable.format.SSTableReaderWithFilter;
 import org.apache.cassandra.io.sstable.format.StatsComponent;
+import org.apache.cassandra.io.sstable.format.TOCComponent;
 import org.apache.cassandra.io.sstable.format.bti.BtiTableReader;
 import org.apache.cassandra.io.sstable.format.bti.ScrubPartitionIterator;
 import org.apache.cassandra.io.sstable.metadata.ZeroCopyMetadata;
@@ -68,9 +81,11 @@ import org.apache.cassandra.schema.TableMetadataRef;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.FBUtilities;
+import org.apache.cassandra.utils.IFilter;
 import org.apache.cassandra.utils.OutputHandler;
 import org.apache.cassandra.utils.Pair;
 
+import static org.apache.cassandra.config.CassandraRelevantProperties.ALLOW_CURSOR_COMPACTION;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 
@@ -136,6 +151,8 @@ public class SSTableWithZeroCopyMetadataTest
     public void afterTest() throws IOException
     {
         realm.truncateBlockingWithoutSnapshot();
+        LifecycleTransaction.waitForDeletions();
+        FileUtils.deleteDirectory(dataDir.toFile());
     }
 
     @Test
@@ -249,6 +266,211 @@ public class SSTableWithZeroCopyMetadataTest
         });
         // at least one of the test sstables is a slice that does not cover its whole partition index
         assertThat(narrowed.get()).isPositive();
+    }
+
+    /**
+     * A partial sstable written by zero-copy streaming may have neither TOC nor bloom filter. Opening it rebuilds the
+     * filter from the keys of its slice, not from those of the whole partition index it shares with other slices.
+     */
+    @Test
+    public void testOpenWithoutFilterAndToc()
+    {
+        List<SSTableReader> sstables = openAll(true);
+        boolean handedOver = false;
+        try
+        {
+            Map<SSTableReader, Set<DecoratedKey>> keysBySSTable = new HashMap<>();
+            Set<DecoratedKey> allKeys = new HashSet<>();
+            for (SSTableReader sstable : sstables)
+            {
+                assertThat(sstable.getSSTableMetadata().zeroCopyMetadata.exists()).isTrue();
+                assertThat(sstable.descriptor.fileFor(Components.FILTER).exists()).isTrue();
+                assertThat(TOCComponent.loadTOC(sstable.descriptor)).containsAll(sstable.components());
+                assertThat(((SSTableReaderWithFilter) sstable).getFilter().isInformative()).isTrue();
+                List<DecoratedKey> keys = keys(sstable);
+                assertThat(keys).isNotEmpty();
+                assertThat(keys.get(0)).isEqualTo(sstable.getFirst());
+                assertThat(keys.get(keys.size() - 1)).isEqualTo(sstable.getLast());
+                keysBySSTable.put(sstable, new HashSet<>(keys));
+                allKeys.addAll(keys);
+            }
+
+            // the four sstables are two slices, each twice, sharing one partition index
+            for (SSTableReader sstable : sstables)
+            {
+                Set<DecoratedKey> keys = keysBySSTable.get(sstable);
+                IFilter filter = ((SSTableReaderWithFilter) sstable).getFilter();
+                int outside = 0;
+                int falsePositives = 0;
+                for (DecoratedKey key : allKeys)
+                {
+                    long position = sstable.getPosition(key, SSTableReader.Operator.EQ);
+                    if (keys.contains(key))
+                    {
+                        assertThat(filter.isPresent(key)).isTrue();
+                        assertThat(position).isGreaterThanOrEqualTo(0);
+                    }
+                    else
+                    {
+                        outside++;
+                        if (filter.isPresent(key))
+                            falsePositives++;
+                        assertThat(position).isEqualTo(-1);
+                    }
+                }
+                assertThat(outside).isPositive();
+                // the table's false positive chance is 0.01
+                assertThat((double) falsePositives / outside)
+                .describedAs("%d false positives out of %d keys", falsePositives, outside)
+                .isLessThan(0.05);
+            }
+
+            realm.addSSTables(sstables);
+            handedOver = true;
+            realm.forceMajorCompaction();
+            assertThat(liveKeys()).containsExactlyInAnyOrderElementsOf(allKeys);
+        }
+        catch (IOException e)
+        {
+            throw new UncheckedIOException(e);
+        }
+        finally
+        {
+            if (!handedOver)
+                sstables.forEach(sstable -> sstable.selfRef().release());
+        }
+    }
+
+    /**
+     * The full range of a slice, read by the full-range scanner and by compaction, starts at the first partition of the
+     * slice; an empty range does not seek outside the slice.
+     */
+    @Test
+    public void testFullRangeAndCompactionByIterators()
+    {
+        List<SSTableReader> sstables = openAll(false);
+        boolean handedOver = false;
+        try
+        {
+            Map<DecoratedKey, Integer> allRows = new HashMap<>();
+            for (SSTableReader sstable : sstables)
+            {
+                ZeroCopyMetadata zeroCopyMetadata = sstable.getSSTableMetadata().zeroCopyMetadata;
+                SSTableReader.PartitionPositionBounds bounds = sstable.getPositionsForFullRange();
+                assertThat(bounds.lowerPosition).isEqualTo(zeroCopyMetadata.dataStart);
+                assertThat(bounds.upperPosition).isEqualTo(zeroCopyMetadata.dataEnd);
+
+                Map<DecoratedKey, Integer> rows = rowsByKey(sstable);
+                assertThat(new ArrayList<>(rows.keySet())).isEqualTo(keys(sstable));
+                allRows.putAll(rows);
+
+                Token last = sstable.getLast().getToken();
+                Range<Token> afterLast = new Range<>(last, last.nextValidToken());
+                try (SSTableCursor cursor = new SortedStringTableCursor(sstable, afterLast))
+                {
+                    assertThat(cursor.advance()).isEqualTo(SSTableCursor.Type.EXHAUSTED);
+                }
+            }
+
+            realm.addSSTables(sstables);
+            handedOver = true;
+            try (WithProperties properties = new WithProperties().set(ALLOW_CURSOR_COMPACTION, false))
+            {
+                realm.forceMajorCompaction();
+            }
+            Map<DecoratedKey, Integer> compactedRows = new HashMap<>();
+            for (SSTableReader sstable : realm.getLiveSSTables())
+                compactedRows.putAll(rowsByKey(sstable));
+            assertThat(compactedRows).isEqualTo(allRows);
+        }
+        finally
+        {
+            if (!handedOver)
+                sstables.forEach(sstable -> sstable.selfRef().release());
+        }
+    }
+
+    /**
+     * Opens the test sstables online, after deleting their bloom filter and TOC if asked to.
+     */
+    private List<SSTableReader> openAll(boolean deleteFilterAndToc)
+    {
+        List<SSTableReader> sstables = new ArrayList<>();
+        try
+        {
+            LifecycleTransaction.getFiles(tableDataDir,
+                                          (f, type) -> Descriptor.fromFilenameWithComponent(f).right == Components.DATA,
+                                          Directories.OnTxnErr.THROW)
+                                .forEach(file -> {
+                                    Descriptor desc = Descriptor.fromFilename(file);
+                                    if (deleteFilterAndToc)
+                                    {
+                                        assertThat(desc.fileFor(Components.FILTER).tryDelete()).isTrue();
+                                        assertThat(desc.fileFor(Components.TOC).tryDelete()).isTrue();
+                                    }
+                                    sstables.add(desc.getFormat()
+                                                     .getReaderFactory()
+                                                     .loadingBuilder(desc, metadataRef, desc.discoverComponents())
+                                                     .build(realm, true, true));
+                                });
+            return sstables;
+        }
+        catch (RuntimeException | Error e)
+        {
+            sstables.forEach(sstable -> sstable.selfRef().release());
+            throw e;
+        }
+    }
+
+    /**
+     * The number of rows of each partition, read through the full-range scanner, in the order of the sstable.
+     */
+    private static Map<DecoratedKey, Integer> rowsByKey(SSTableReader sstable)
+    {
+        Map<DecoratedKey, Integer> rows = new LinkedHashMap<>();
+        try (ISSTableScanner scanner = sstable.getScanner())
+        {
+            while (scanner.hasNext())
+            {
+                try (UnfilteredRowIterator partition = scanner.next())
+                {
+                    int count = 0;
+                    while (partition.hasNext())
+                    {
+                        partition.next();
+                        count++;
+                    }
+                    rows.put(partition.partitionKey(), count);
+                }
+            }
+        }
+        return rows;
+    }
+
+    private List<DecoratedKey> liveKeys()
+    {
+        List<DecoratedKey> keys = new ArrayList<>();
+        for (SSTableReader sstable : realm.getLiveSSTables())
+            keys.addAll(keys(sstable));
+        return keys;
+    }
+
+    private static List<DecoratedKey> keys(SSTableReader sstable)
+    {
+        List<DecoratedKey> keys = new ArrayList<>();
+        try (KeyReader it = sstable.keyReader())
+        {
+            while (!it.isExhausted())
+            {
+                keys.add(sstable.decorateKey(it.key()));
+                it.advance();
+            }
+        }
+        catch (IOException e)
+        {
+            throw new UncheckedIOException(e);
+        }
+        return keys;
     }
 
     private void checkScrubber(SSTableReader sstable)
