@@ -853,6 +853,14 @@ public enum CassandraRelevantProperties
     SAI_HNSW_VECTOR_CACHE_BYTES("cassandra.sai.vector_search.vector_cache_bytes", String.valueOf(4 * 1024 * 1024)),
 
     /**
+     * If true, a non-initial SAI index build that is stopped always fails by throwing
+     * {@link org.apache.cassandra.db.compaction.CompactionInterruptedException}, instead of possibly returning
+     * normally as if it had completed. Set by processes that rely on a stopped index build failing in order to retry it,
+     * such as CNDB compactors.
+     */
+    SAI_INDEX_BUILD_FAIL_ON_STOP("cassandra.sai.index_build.fail_on_stop", "false"),
+
+    /**
      * Whether to enable SAI index metrics such as memtable flush metrics, compaction metrics, and disk usage metrics.
      * These metrics include timers, histograms, counters, and gauges for index operations.
      */
