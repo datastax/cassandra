@@ -35,9 +35,11 @@ import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import org.apache.cassandra.Util;
 import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.db.marshal.Redaction;
 import org.apache.cassandra.distributed.Cluster;
 import org.apache.cassandra.distributed.api.Feature;
 import org.apache.cassandra.distributed.api.IInvokableInstance;
+import org.apache.cassandra.exceptions.ExceptionCode;
 import org.apache.cassandra.metrics.CassandraMetricsRegistry;
 import org.apache.cassandra.service.QueryState;
 import org.apache.cassandra.transport.Dispatcher;
@@ -138,7 +140,8 @@ public class UnableToParseClientMessageTest extends TestBaseImpl
             // in pre-v5 the connection isn't closed, so use `false` to avoid waiting
             Message.Response response = client.execute(request, false);
             Assert.assertEquals(Message.Type.ERROR, response.type);
-            Assert.assertTrue(response.toString(), response.toString().contains(expectedError));
+            Assertions.assertThat(response.toString(Redaction.NONE)).contains(expectedError);
+            Assertions.assertThat(response.toString(Redaction.REDACT)).contains("ERROR " + ExceptionCode.PROTOCOL_ERROR);
 
             node.runOnInstance(() -> {
                 // channelRead throws then channelInactive throws after trying to read remaining bytes
