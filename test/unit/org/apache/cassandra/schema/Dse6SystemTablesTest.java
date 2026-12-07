@@ -126,13 +126,17 @@ public class Dse6SystemTablesTest extends CQLTester
     }
 
     @Test
-    public void schemaRowsOfLocalKeyspacesAreNotWrittenInTheDse6Mode()
+    public void schemaRowsOfLocalKeyspacesAreNotWrittenInTheDseModes()
     {
         String select = "SELECT keyspace_name FROM system_schema.keyspaces WHERE keyspace_name = 'system'";
-        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
-        executeInternal("DELETE FROM system_schema.keyspaces WHERE keyspace_name = 'system'");
-        SchemaKeyspace.saveSystemKeyspacesSchema();
-        assertThat(executeInternal(select).isEmpty()).isTrue();
+        for (StorageCompatibilityMode mode : new StorageCompatibilityMode[]{ StorageCompatibilityMode.DSE_6_8,
+                                                                            StorageCompatibilityMode.DSE_5_1 })
+        {
+            DatabaseDescriptor.setStorageCompatibilityMode(mode);
+            executeInternal("DELETE FROM system_schema.keyspaces WHERE keyspace_name = 'system'");
+            SchemaKeyspace.saveSystemKeyspacesSchema();
+            assertThat(executeInternal(select).isEmpty()).as(mode.name()).isTrue();
+        }
 
         DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.NONE);
         SchemaKeyspace.saveSystemKeyspacesSchema();
