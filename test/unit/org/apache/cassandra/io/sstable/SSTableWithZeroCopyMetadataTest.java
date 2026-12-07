@@ -81,6 +81,7 @@ import org.apache.cassandra.schema.TableMetadataRef;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.FBUtilities;
+import org.apache.cassandra.utils.FilterFactory;
 import org.apache.cassandra.utils.IFilter;
 import org.apache.cassandra.utils.OutputHandler;
 import org.apache.cassandra.utils.Pair;
@@ -286,7 +287,15 @@ public class SSTableWithZeroCopyMetadataTest
                 assertThat(sstable.getSSTableMetadata().zeroCopyMetadata.exists()).isTrue();
                 assertThat(sstable.descriptor.fileFor(Components.FILTER).exists()).isTrue();
                 assertThat(TOCComponent.loadTOC(sstable.descriptor)).containsAll(sstable.components());
-                assertThat(((SSTableReaderWithFilter) sstable).getFilter().isInformative()).isTrue();
+                IFilter filter = ((SSTableReaderWithFilter) sstable).getFilter();
+                assertThat(filter.isInformative()).isTrue();
+                // the filter is sized for the keys of the slice, not for the rows of the original sstable
+                long totalRows = sstable.getSSTableMetadata().totalRows;
+                long estimatedKeys = sstable.getSSTableMetadata().zeroCopyMetadata.estimatedKeys();
+                double fpChance = metadataRef.getLocal().params.bloomFilterFpChance;
+                assertThat(estimatedKeys).isPositive().isLessThan(totalRows);
+                assertThat(filter.offHeapSize()).isEqualTo(FilterFactory.getFilterOffHeapSize(estimatedKeys, fpChance))
+                                                .isLessThan(FilterFactory.getFilterOffHeapSize(totalRows, fpChance));
                 List<DecoratedKey> keys = keys(sstable);
                 assertThat(keys).isNotEmpty();
                 assertThat(keys.get(0)).isEqualTo(sstable.getFirst());
@@ -319,7 +328,7 @@ public class SSTableWithZeroCopyMetadataTest
                     }
                 }
                 assertThat(outside).isPositive();
-                // the table's false positive chance is 0.01
+                // the table's false positive chance is 0.01; the slice estimate undercounts the keys, hence the margin
                 assertThat((double) falsePositives / outside)
                 .describedAs("%d false positives out of %d keys", falsePositives, outside)
                 .isLessThan(0.05);

@@ -18,6 +18,7 @@
 
 package org.apache.cassandra.io.sstable.format.bti;
 
+import java.nio.ByteBuffer;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -30,7 +31,9 @@ import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.io.sstable.Descriptor;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
+import org.apache.cassandra.io.sstable.metadata.ZeroCopyMetadata;
 import org.apache.cassandra.io.util.File;
+import org.apache.cassandra.utils.ByteBufferUtil;
 import org.jboss.byteman.contrib.bmunit.BMRule;
 import org.jboss.byteman.contrib.bmunit.BMUnitRunner;
 
@@ -42,6 +45,18 @@ import static org.junit.Assert.assertTrue;
 public class LoadingBuilderTest extends CQLTester
 {
     public static Map<String, Boolean> preloadsMap = new ConcurrentHashMap<>();
+
+    @Test
+    public void testFilterKeys()
+    {
+        ByteBuffer key = ByteBufferUtil.bytes("k");
+        // not a zero-copy slice: the total rows
+        assertEquals(1000, BtiTableReaderLoadingBuilder.filterKeys(ZeroCopyMetadata.EMPTY, 1000));
+        assertEquals(1000, BtiTableReaderLoadingBuilder.filterKeys(new ZeroCopyMetadata(0, 0, 0, 42, key, key), 1000));
+        // a zero-copy slice: its key estimate, or the total rows if the estimate is not positive
+        assertEquals(42, BtiTableReaderLoadingBuilder.filterKeys(new ZeroCopyMetadata(10, 20, 0, 42, key, key), 1000));
+        assertEquals(1000, BtiTableReaderLoadingBuilder.filterKeys(new ZeroCopyMetadata(10, 20, 0, 0, key, key), 1000));
+    }
 
     @Test
     @BMRule(name = "Save preload argument of PartitionIndex initialization",
