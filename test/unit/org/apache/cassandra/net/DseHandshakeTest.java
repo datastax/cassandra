@@ -35,6 +35,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
@@ -54,6 +55,7 @@ import ch.qos.logback.core.read.ListAppender;
 import ch.qos.logback.core.spi.FilterReply;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
+import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.EventLoop;
 import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.util.concurrent.Future; // checkstyle: permit this import
@@ -63,6 +65,11 @@ import org.apache.cassandra.config.EncryptionOptions.ServerEncryptionOptions;
 import org.apache.cassandra.dsecompat.DseFixtures;
 import org.apache.cassandra.dsecompat.DseFixtures.DseVersion;
 import org.apache.cassandra.dsecompat.DseFixtures.Handshake;
+import org.apache.cassandra.inject.ActionBuilder;
+import org.apache.cassandra.inject.Expression;
+import org.apache.cassandra.inject.Injection;
+import org.apache.cassandra.inject.Injections;
+import org.apache.cassandra.inject.InvokePointBuilder;
 import org.apache.cassandra.io.util.DataInputBuffer;
 import org.apache.cassandra.io.util.DataOutputBuffer;
 import org.apache.cassandra.locator.InetAddressAndPort;
@@ -107,6 +114,9 @@ public class DseHandshakeTest
     /** DSE's first message for a streaming connection. */
     private static final byte[] DSE_FLAGGED_STREAMING = { (byte) 0xCA, 0x55, 0x2D, (byte) 0xFA, 3, 0, (byte) 0xFF, 8 };
 
+    /** The flagged version recorded for the peer when our answer was written, set by the injected rule. */
+    private static final AtomicInteger flaggedVersionWhenAnswered = new AtomicInteger();
+
     private static StorageCompatibilityMode modeBefore;
     private int minClusterVersionBefore;
 
@@ -135,6 +145,7 @@ public class DseHandshakeTest
     {
         DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
         MessagingService.instance().versions.minClusterVersion = minClusterVersionBefore;
+        DseDialectVersions.forgetFlaggedFirstMessages();
     }
 
     private static void dse6()
@@ -619,7 +630,14 @@ public class DseHandshakeTest
     /** A pre-4.0 handshake with our inbound side: the given first message, our answer, then the third message naming {@code peer}. */
     private static void pre40HandshakeFrom(InetAddressAndPort endpoint, byte[] firstMessage, InetAddressAndPort peer) throws Exception
     {
-        try (Socket socket = new Socket(endpoint.getAddress(), endpoint.getPort()))
+        pre40HandshakeFrom(endpoint, firstMessage, peer, peer);
+    }
+
+    /** As {@link #pre40HandshakeFrom(InetAddressAndPort, byte[], InetAddressAndPort)}, from {@code source}'s address. */
+    private static void pre40HandshakeFrom(InetAddressAndPort endpoint, byte[] firstMessage, InetAddressAndPort source,
+                                           InetAddressAndPort peer) throws Exception
+    {
+        try (Socket socket = new Socket(endpoint.getAddress(), endpoint.getPort(), source.getAddress(), 0))
         {
             socket.setSoTimeout(10_000);
             DataOutputStream out = new DataOutputStream(socket.getOutputStream());
@@ -676,7 +694,8 @@ public class DseHandshakeTest
 
     /**
      * What DSE 6.8.65 does: its flagged first message, our answer 11, and the socket closed without a third message;
-     * then a new socket with a plain first message at 11, which completes at the dialect.
+     * then a new socket with a plain first message at 11, which completes at the dialect. The DSE version of the flagged
+     * message is kept for the address it came from, not for another one.
      */
     @Test
     public void dseNodeReconnectingAt11IsRecordedAtTheDialect() throws Exception
@@ -684,23 +703,97 @@ public class DseHandshakeTest
         dse6();
         InboundSockets inbound = openInbound();
         InetAddressAndPort dseNode = withDefaultPort("127.0.0.84");
+        InetAddressAndPort hcd = withDefaultPort("127.0.0.85");
         try
         {
             InetAddressAndPort endpoint = bindAddress(inbound);
-            try (Socket socket = new Socket(endpoint.getAddress(), endpoint.getPort()))
-            {
-                socket.setSoTimeout(10_000);
-                socket.getOutputStream().write(flaggedMsg1(DseVersion.DSE_6_8_65));
-                socket.getOutputStream().flush();
-                assertThat(new DataInputStream(socket.getInputStream()).readInt()).isEqualTo(DseCompat.DSE_DIALECT);
-            }
+            flaggedFirstMessageAbandoned(endpoint, dseNode);
+            pre40HandshakeFrom(endpoint, plainFirstMessage(DseCompat.DSE_DIALECT), hcd);
+            assertThat(DseDialectVersions.flaggedDseVersion(hcd)).isEqualTo(-1);
             pre40HandshakeFrom(endpoint, plainFirstMessage(DseCompat.DSE_DIALECT), dseNode);
             assertThat(MessagingService.instance().versions.getRaw(dseNode)).isEqualTo(DseCompat.DSE_DIALECT);
+            assertThat(DseDialectVersions.flaggedDseVersion(dseNode)).isEqualTo(DseVersion.DSE_6_8_65.relativeMessagingVersion << 8);
         }
         finally
         {
             inbound.close().await(1L, TimeUnit.SECONDS);
             MessagingService.instance().versions.reset(dseNode);
+            MessagingService.instance().versions.reset(hcd);
+        }
+    }
+
+    /**
+     * DSE 6.8.65 connecting from an address other than the broadcast address its third message names, as with
+     * Ec2MultiRegionSnitch within a region: the DSE version of its flagged message moves to the named peer.
+     */
+    @Test
+    public void dseNodeReconnectingAt11FromAnotherAddressKeepsItsFlaggedMessageUnderItsBroadcastAddress() throws Exception
+    {
+        dse6();
+        InboundSockets inbound = openInbound();
+        InetAddressAndPort source = withDefaultPort("127.0.0.87");
+        InetAddressAndPort dseNode = withDefaultPort("127.0.0.88");
+        try
+        {
+            InetAddressAndPort endpoint = bindAddress(inbound);
+            flaggedFirstMessageAbandoned(endpoint, source);
+            pre40HandshakeFrom(endpoint, plainFirstMessage(DseCompat.DSE_DIALECT), source, dseNode);
+            assertThat(DseDialectVersions.flaggedDseVersion(dseNode)).isEqualTo(DseVersion.DSE_6_8_65.relativeMessagingVersion << 8);
+            assertThat(DseDialectVersions.flaggedDseVersion(source)).isEqualTo(-1);
+        }
+        finally
+        {
+            inbound.close().await(1L, TimeUnit.SECONDS);
+            MessagingService.instance().versions.reset(dseNode);
+        }
+    }
+
+    /**
+     * A DSE-flagged first message is recorded before it is answered: DSE 6.8.65 reconnects at 11 as soon as it reads the
+     * answer.
+     */
+    @Test
+    public void flaggedFirstMessageIsRecordedBeforeItIsAnswered() throws Throwable
+    {
+        dse6();
+        InboundSockets inbound = openInbound();
+        InetAddressAndPort dseNode = withDefaultPort("127.0.0.86");
+        Injection whenAnswered = Injections.newCustom("flagged_version_when_pre40_first_message_answered")
+                                           .add(InvokePointBuilder.newInvokePoint().onClass(InboundConnectionInitiator.class, "Handler")
+                                                                  .onMethod("initiatePre40").atInvoke("AsyncChannelPromise.writeAndFlush"))
+                                           .add(ActionBuilder.newActionBuilder().actions()
+                                                             .doAction(Expression.expr(DseHandshakeTest.class.getName()).method("recordFlaggedVersionWhenAnswered").args(Expression.arg(1))))
+                                           .build();
+        flaggedVersionWhenAnswered.set(Integer.MIN_VALUE);
+        try
+        {
+            Injections.inject(whenAnswered);
+            flaggedFirstMessageAbandoned(bindAddress(inbound), dseNode);
+            assertThat(flaggedVersionWhenAnswered.get()).isEqualTo(DseVersion.DSE_6_8_65.relativeMessagingVersion << 8);
+        }
+        finally
+        {
+            Injections.deleteAll();
+            inbound.close().await(1L, TimeUnit.SECONDS);
+        }
+    }
+
+    /** Called by the injected rule as the answer to a pre-4.0 first message is written. */
+    public static void recordFlaggedVersionWhenAnswered(ChannelHandlerContext ctx)
+    {
+        InetSocketAddress remote = (InetSocketAddress) ctx.channel().remoteAddress();
+        flaggedVersionWhenAnswered.set(DseDialectVersions.flaggedDseVersion(InetAddressAndPort.getByAddress(remote.getAddress())));
+    }
+
+    /** DSE 6.8.65's flagged first message from {@code source}'s address, our answer 11, and the socket closed. */
+    private static void flaggedFirstMessageAbandoned(InetAddressAndPort endpoint, InetAddressAndPort source) throws Exception
+    {
+        try (Socket socket = new Socket(endpoint.getAddress(), endpoint.getPort(), source.getAddress(), 0))
+        {
+            socket.setSoTimeout(10_000);
+            socket.getOutputStream().write(flaggedMsg1(DseVersion.DSE_6_8_65));
+            socket.getOutputStream().flush();
+            assertThat(new DataInputStream(socket.getInputStream()).readInt()).isEqualTo(DseCompat.DSE_DIALECT);
         }
     }
 

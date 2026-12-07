@@ -120,20 +120,23 @@ public final class DseTlsPorts
     }
 
     /**
-     * Whether {@code peer} listens with TLS on {@code storage_port} (DSE 6.9.7 or later), by its gossiped
-     * {@code NET_VERSION}, else by the release stored for it; null when the one read names no DSE 6 release.
+     * Whether {@code peer} listens with TLS on {@code storage_port} (DSE 6.9.7 or later), by the DSE version of its
+     * gossiped {@code NET_VERSION}, else by the last DSE-flagged first message from its address (a node rolled back to
+     * DSE whose gossip state is still the stale one of this software), else, without a gossiped {@code NET_VERSION}, by
+     * the release stored for it; null when the one read names no DSE 6 release.
      */
     @VisibleForTesting
     @Nullable
     static Boolean listensTlsOnStoragePort(InetAddressAndPort peer)
     {
         EndpointState state = Gossiper.instance.getEndpointStateForEndpoint(peer);
-        if (state != null && state.getApplicationState(ApplicationState.NET_VERSION) != null)
-        {
-            int version = DsePeers.gossipedDseVersion(state);
-            return version < 0 ? null : version >= DseCompat.DSE_697_VERSION;
-        }
-        return isDse697OrLater(SystemKeyspace.getReleaseVersion(peer));
+        boolean gossipsNetVersion = state != null && state.getApplicationState(ApplicationState.NET_VERSION) != null;
+        int version = gossipsNetVersion ? DsePeers.gossipedDseVersion(state) : -1;
+        if (version < 0)
+            version = DseDialectVersions.flaggedDseVersion(peer);
+        if (version >= 0)
+            return version >= DseCompat.DSE_697_VERSION;
+        return gossipsNetVersion ? null : isDse697OrLater(SystemKeyspace.getReleaseVersion(peer));
     }
 
     /** Whether a DSE 6 release is 6.9.7 or later; null for any other release. */
