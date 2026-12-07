@@ -34,8 +34,8 @@ import org.apache.cassandra.service.DseUpgradeMarker;
 import org.apache.cassandra.utils.FBUtilities;
 
 /**
- * Gossip helpers that tell DSE peers apart, where a DSE peer is a peer the node knows at a pre-4.0 messaging version
- * ({@link DseDialectVersions#isPre40}) or one gossiping a DSE {@code NET_VERSION}.
+ * Gossip helpers that tell DSE peers apart, where a DSE peer is a peer the node knows at a version of a DSE peer
+ * ({@link #isDseVersion}) or one gossiping a DSE {@code NET_VERSION}.
  */
 public final class DsePeers
 {
@@ -98,6 +98,17 @@ public final class DsePeers
         WARNED_PRE40.remove(peer);
     }
 
+    /**
+     * True for a recorded messaging version, or a gossiped {@code NET_VERSION}, of a DSE 6 peer: in the DSE 6 mode one
+     * below 4.0 (DSE's own maps to the dialect); without it only DSE's own (256 or more), since a node of this software
+     * started with {@code -Dds.current_messaging_version} at 10 or 11 gossips that value.
+     */
+    public static boolean isDseVersion(int version)
+    {
+        return DseCompat.enabled() ? DseCompat.dialectFor(version) < MessagingService.VERSION_40
+                                   : version >= DseCompat.DSE_HANDSHAKE_MIN;
+    }
+
     /** In the DSE 6 mode, at startup after gossip settles: warns when no DSE peer is known, as the mode may end. */
     public static void warnIfNoneKnownAtStartup()
     {
@@ -107,8 +118,9 @@ public final class DsePeers
     }
 
     /**
-     * The DSE peers this node knows, sorted: those at the pre-4.0 dialect (a DSE peer that is down is seeded there from
-     * its stored release) and those gossiping a DSE {@code NET_VERSION}, unless they left the ring. None in a tool.
+     * The DSE peers this node knows, sorted: those at a version of a DSE peer ({@link #isDseVersion}; in the DSE 6 mode
+     * a DSE peer that is down is seeded at the pre-4.0 dialect from its stored release) and those gossiping a DSE
+     * {@code NET_VERSION}, unless they left the ring. None in a tool.
      */
     public static Set<InetAddressAndPort> knownDsePeers()
     {
@@ -118,8 +130,11 @@ public final class DsePeers
             return peers;
         EndpointMessagingVersions versions = MessagingService.instance().versions;
         for (InetAddressAndPort peer : versions.endpoints())
-            if (DseDialectVersions.isPre40(versions, peer))
+        {
+            Integer version = versions.getRawIfKnown(peer);
+            if (version != null && isDseVersion(version))
                 peers.add(peer);
+        }
         for (Map.Entry<InetAddressAndPort, EndpointState> e : Gossiper.instance.endpointStateMap.entrySet())
             if (gossipedDseVersion(e.getValue()) >= 0)
                 peers.add(e.getKey());
