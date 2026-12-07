@@ -100,7 +100,7 @@ final class DseGossipStates
     /** The {@code ApplicationState} whose ordinal is the given DSE ordinal, for writing a state at that ordinal. */
     private static ApplicationState atDseOrdinal(int dseOrdinal)
     {
-        return ApplicationState.values()[dseOrdinal];
+        return Gossiper.STATES[dseOrdinal];
     }
 
     /**
@@ -143,12 +143,11 @@ final class DseGossipStates
     /** The states of an endpoint as a DSE node reads them: at DSE's ordinals, each at most once. */
     static Map<ApplicationState, VersionedValue> toDse(Set<Map.Entry<ApplicationState, VersionedValue>> states)
     {
-        Map<ApplicationState, VersionedValue> byState = new EnumMap<>(ApplicationState.class);
-        for (Map.Entry<ApplicationState, VersionedValue> state : states)
-            byState.put(state.getKey(), state.getValue());
-
+        VersionedValue statusWithPort = null;
+        VersionedValue internalAddressAndPort = null;
+        VersionedValue nativeAddressAndPort = null;
         Map<ApplicationState, VersionedValue> out = new EnumMap<>(ApplicationState.class);
-        for (Map.Entry<ApplicationState, VersionedValue> state : byState.entrySet())
+        for (Map.Entry<ApplicationState, VersionedValue> state : states)
         {
             VersionedValue value = state.getValue();
             Integer dseOrdinal = SLOT_TO_DSE_ORDINAL.get(state.getKey());
@@ -160,10 +159,7 @@ final class DseGossipStates
             switch (state.getKey())
             {
                 case STATUS_WITH_PORT:
-                    // STATUS carries the value DSE expects at ordinal 0; this one only stands in when it is missing
-                    if (!byState.containsKey(ApplicationState.STATUS))
-                        out.put(atDseOrdinal(DSE_STATUS),
-                                VersionedValue.unsafeMakeVersionedValue(withoutPorts(value.value), value.version));
+                    statusWithPort = value;
                     break;
                 case INTERNAL_IP:
                     out.put(atDseOrdinal(DSE_INTERNAL_IP), value);
@@ -172,16 +168,10 @@ final class DseGossipStates
                     out.put(atDseOrdinal(DSE_NATIVE_TRANSPORT_ADDRESS), value);
                     break;
                 case INTERNAL_ADDRESS_AND_PORT:
-                    putAddressAndPort(value,
-                                      byState.containsKey(ApplicationState.INTERNAL_IP) ? -1 : DSE_INTERNAL_IP,
-                                      byState.containsKey(STORAGE_PORT_SLOT) ? -1 : DSE_STORAGE_PORT, out);
+                    internalAddressAndPort = value;
                     break;
                 case NATIVE_ADDRESS_AND_PORT:
-                    putAddressAndPort(value,
-                                      byState.containsKey(ApplicationState.RPC_ADDRESS)
-                                      ? -1 : DSE_NATIVE_TRANSPORT_ADDRESS,
-                                      byState.containsKey(NATIVE_TRANSPORT_PORT_SLOT) ? -1 : DSE_NATIVE_TRANSPORT_PORT,
-                                      out);
+                    nativeAddressAndPort = value;
                     break;
                 case DISK_USAGE:
                     out.put(atDseOrdinal(DSE_DISK_USAGE), value);
@@ -196,17 +186,31 @@ final class DseGossipStates
                         out.put(state.getKey(), value);
             }
         }
+        // STATUS carries the value DSE expects at ordinal 0; this one only stands in when it is missing
+        if (statusWithPort != null && !out.containsKey(atDseOrdinal(DSE_STATUS)))
+        {
+            String status = withoutPorts(statusWithPort.value);
+            out.put(atDseOrdinal(DSE_STATUS), VersionedValue.unsafeMakeVersionedValue(status, statusWithPort.version));
+        }
+        if (internalAddressAndPort != null)
+            putAddressAndPort(internalAddressAndPort, DSE_INTERNAL_IP, DSE_STORAGE_PORT, out);
+        if (nativeAddressAndPort != null)
+            putAddressAndPort(nativeAddressAndPort, DSE_NATIVE_TRANSPORT_ADDRESS, DSE_NATIVE_TRANSPORT_PORT, out);
         return out;
     }
 
     /**
-     * Writes an {@code address:port} value as DSE's address and port states (an ordinal below 0 skips that piece);
+     * Writes an {@code address:port} value as DSE's address and port states, each unless {@code out} has it already:
      * a piece the endpoint also has in a legacy state or a DSE port slot is written from there, with its version.
      */
     private static void putAddressAndPort(VersionedValue value, int dseAddressOrdinal, int dsePortOrdinal,
                                           Map<ApplicationState, VersionedValue> out)
     {
-        if (dseAddressOrdinal < 0 && dsePortOrdinal < 0)
+        ApplicationState addressSlot = atDseOrdinal(dseAddressOrdinal);
+        ApplicationState portSlot = atDseOrdinal(dsePortOrdinal);
+        boolean needsAddress = !out.containsKey(addressSlot);
+        boolean needsPort = !out.containsKey(portSlot);
+        if (!needsAddress && !needsPort)
             return;
         InetAddressAndPort parsed = parseLiteral(value.value);
         if (parsed == null)
@@ -215,15 +219,15 @@ final class DseGossipStates
                               value.value);
             return;
         }
-        if (dseAddressOrdinal >= 0)
+        if (needsAddress)
         {
             String address = parsed.getAddress().getHostAddress();
-            out.put(atDseOrdinal(dseAddressOrdinal), VersionedValue.unsafeMakeVersionedValue(address, value.version));
+            out.put(addressSlot, VersionedValue.unsafeMakeVersionedValue(address, value.version));
         }
-        if (dsePortOrdinal >= 0 && hasPort(value.value))
+        if (needsPort && hasPort(value.value))
         {
             String port = String.valueOf(parsed.getPort());
-            out.put(atDseOrdinal(dsePortOrdinal), VersionedValue.unsafeMakeVersionedValue(port, value.version));
+            out.put(portSlot, VersionedValue.unsafeMakeVersionedValue(port, value.version));
         }
     }
 
@@ -263,8 +267,6 @@ final class DseGossipStates
         try
         {
             HostAndPort hap = HostAndPort.fromString(value);
-            if (!InetAddresses.isInetAddress(hap.getHost()))
-                return null;
             InetAddress address = InetAddresses.forString(hap.getHost());
             Integer port = hap.hasPort() ? Integer.valueOf(hap.getPort()) : null;
             return InetAddressAndPort.getByAddressOverrideDefaults(address, port);
@@ -278,12 +280,16 @@ final class DseGossipStates
     /**
      * Adds to a state received for {@code endpoint} the address-and-port states of this software that its DSE address
      * and port states describe, taking the piece a gossip delta does not carry from what this node already stores
-     * ({@code stored}, null for an endpoint seen for the first time). Called by the gossiper for every received
-     * endpoint state in DSE 6 compatibility mode; a state without DSE port slots is left alone.
+     * ({@code stored}, null for an endpoint seen for the first time; ignored when it is of another generation). Called
+     * by the gossiper for every received endpoint state in DSE 6 compatibility mode; a state without DSE port slots is
+     * left alone.
      */
     static void deriveAddressesAndPorts(InetAddressAndPort endpoint, EndpointState received,
                                         @Nullable EndpointState stored)
     {
+        int generation = received.getHeartBeatState().getGeneration();
+        if (stored != null && stored.getHeartBeatState().getGeneration() != generation)
+            stored = null;
         derive(endpoint, received, stored, ApplicationState.RPC_ADDRESS, NATIVE_TRANSPORT_PORT_SLOT,
                ApplicationState.NATIVE_ADDRESS_AND_PORT);
         derive(endpoint, received, stored, ApplicationState.INTERNAL_IP, STORAGE_PORT_SLOT,

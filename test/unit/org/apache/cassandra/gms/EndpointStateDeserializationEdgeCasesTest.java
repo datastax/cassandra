@@ -31,7 +31,7 @@ import static org.junit.Assert.assertFalse;
 
 /**
  * Address, port and status values written to a DSE 6 node at a pre-4.0 version
- * ({@code DseGossipStates.toDse}, which replaced the HCD-241 translation) when they do not have
+ * ({@code DseGossipStates.toDse}) when they do not have
  * the expected shape. None of them may fail the serialization, and none may put a non-numeric value into a
  * DSE port state: DSE parses its port states with {@code Integer.parseInt} and drops the whole gossip message
  * when that fails. The translation, which does not read the mode, is called on its own, without the mode.

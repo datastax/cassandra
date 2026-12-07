@@ -574,6 +574,42 @@ public class DseGossipTest
     }
 
     @Test
+    public void addressAndPortOfAnotherGenerationAreNotCombined() throws Exception
+    {
+        InetAddressAndPort peer = InetAddressAndPort.getByName("127.0.0.211:7000");
+        int generation = (int) (FBUtilities.now().getEpochSecond()) - 100;
+        try
+        {
+            dse6();
+            // a DSE node restarts and its first state of the new generation has the address only
+            Gossiper.instance.applyStateLocally(Collections.singletonMap(peer, dseShaped(generation, 5000, "10.0.0.8", "9043")));
+            Gossiper.instance.applyStateLocally(Collections.singletonMap(peer, dseShaped(generation + 1, 3, "10.0.0.8", null)));
+            EndpointState state = Gossiper.instance.getEndpointStateForEndpoint(peer);
+            assertThat(state.getApplicationState(ApplicationState.NATIVE_ADDRESS_AND_PORT)).isNull();
+            assertThat(Gossiper.getMaxEndpointStateVersion(state)).isEqualTo(3);
+            // the later states of the new generation are applied
+            Gossiper.instance.applyStateLocally(Collections.singletonMap(peer, dseShaped(generation + 1, 10, "10.0.0.9", "9044")));
+            state = Gossiper.instance.getEndpointStateForEndpoint(peer);
+            assertThat(state.getApplicationState(ApplicationState.NATIVE_ADDRESS_AND_PORT).value).isEqualTo("10.0.0.9:9044");
+            assertThat(state.getHeartBeatState().getHeartBeatVersion()).isEqualTo(10);
+
+            // a DSE node restarted as this software gossips its own address and port, and no port slot
+            Map<ApplicationState, VersionedValue> states = new EnumMap<>(ApplicationState.class);
+            states.put(ApplicationState.RPC_ADDRESS, VersionedValue.unsafeMakeVersionedValue("10.0.0.9", 3));
+            states.put(ApplicationState.NATIVE_ADDRESS_AND_PORT, VersionedValue.unsafeMakeVersionedValue("10.0.0.9:9042", 4));
+            Gossiper.instance.applyStateLocally(Collections.singletonMap(peer, new EndpointState(new HeartBeatState(generation + 2, 4), states)));
+            state = Gossiper.instance.getEndpointStateForEndpoint(peer);
+            assertThat(state.getApplicationState(ApplicationState.NATIVE_ADDRESS_AND_PORT).value).isEqualTo("10.0.0.9:9042");
+            assertThat(state.getApplicationState(ApplicationState.NATIVE_ADDRESS_AND_PORT).version).isEqualTo(4);
+        }
+        finally
+        {
+            Gossiper.instance.endpointStateMap.remove(peer);
+            Gossiper.instance.liveEndpoints.remove(peer);
+        }
+    }
+
+    @Test
     public void addressWithoutOrWithUnusablePortStaysAnAddress() throws IOException
     {
         dse6();
