@@ -143,7 +143,6 @@ public class DatabaseDescriptorRefTest
     "org.apache.cassandra.db.commitlog.CommitLogSegmentManagerStandard",
     "org.apache.cassandra.db.compaction.unified.Reservations$Type",
     "org.apache.cassandra.db.guardrails.GuardrailsConfig",
-    "org.apache.cassandra.db.marshal.RedactionUtil$WithRedactedMessage",
     "org.apache.cassandra.dht.IPartitioner",
     "org.apache.cassandra.exceptions.CassandraException",
     "org.apache.cassandra.exceptions.ConfigurationException",
@@ -224,6 +223,7 @@ public class DatabaseDescriptorRefTest
     "org.apache.cassandra.utils.concurrent.Ref",
     "org.apache.cassandra.utils.concurrent.RefCounted",
     "org.apache.cassandra.utils.concurrent.UncheckedInterruptedException",
+    "org.apache.cassandra.utils.redaction.RedactionUtil$WithRedactedMessage",
     };
 
     static final Set<String> checkedClasses = new HashSet<>(Arrays.asList(validClasses));

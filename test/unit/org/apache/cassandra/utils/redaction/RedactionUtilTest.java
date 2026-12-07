@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-package org.apache.cassandra.db.marshal;
+package org.apache.cassandra.utils.redaction;
 
 import java.nio.ByteBuffer;
 import java.util.Locale;

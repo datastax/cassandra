@@ -24,7 +24,6 @@ import java.util.StringJoiner;
 import java.util.function.BiFunction;
 
 import org.apache.cassandra.db.marshal.CompositeType;
-import org.apache.cassandra.db.marshal.Redaction;
 import org.apache.cassandra.dht.IPartitioner;
 import org.apache.cassandra.dht.Token;
 import org.apache.cassandra.dht.Token.KeyBound;
@@ -37,6 +36,7 @@ import org.apache.cassandra.utils.bytecomparable.ByteComparable;
 import org.apache.cassandra.utils.bytecomparable.ByteSource;
 import org.apache.cassandra.utils.bytecomparable.ByteSourceInverse;
 import org.apache.cassandra.utils.memory.HeapCloner;
+import org.apache.cassandra.utils.redaction.Redaction;
 
 /**
  * Represents a decorated key, handy for certain operations

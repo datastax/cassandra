@@ -58,6 +58,8 @@ import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.bytecomparable.ByteComparable;
 import org.apache.cassandra.utils.bytecomparable.ByteSource;
 import org.apache.cassandra.utils.bytecomparable.ByteSourceInverse;
+import org.apache.cassandra.utils.redaction.Redaction;
+import org.apache.cassandra.utils.redaction.RedactionUtil;
 import org.github.jamm.Unmetered;
 
 import static com.google.common.collect.Iterables.transform;

@@ -19,8 +19,8 @@ package org.apache.cassandra.exceptions;
 
 import javax.annotation.Nullable;
 
-import org.apache.cassandra.db.marshal.RedactionUtil;
 import org.apache.cassandra.utils.Shared;
+import org.apache.cassandra.utils.redaction.RedactionUtil;
 
 import static org.apache.cassandra.utils.Shared.Scope.SIMULATION;
 
@@ -63,7 +63,7 @@ public abstract class CassandraException extends RuntimeException implements Tra
 
     /**
      * @return the message without sensitive data, safe to be written to logs, or {@code null} if there isn't any.
-     * @see org.apache.cassandra.db.marshal.RedactionUtil#redact(Throwable)
+     * @see RedactionUtil#redact(Throwable)
      */
     @Override
     @Nullable

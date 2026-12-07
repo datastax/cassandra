@@ -31,8 +31,9 @@ import com.google.common.collect.ListMultimap;
 import com.google.common.collect.Multimap;
 import com.google.common.collect.Sets;
 
-import org.apache.cassandra.db.marshal.Redaction;
 import org.apache.cassandra.utils.ByteBufferUtil;
+import org.apache.cassandra.utils.redaction.Redaction;
+
 import org.junit.After;
 import org.junit.Assert;
 import org.junit.Before;
