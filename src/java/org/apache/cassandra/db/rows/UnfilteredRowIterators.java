@@ -226,7 +226,7 @@ public abstract class UnfilteredRowIterators
         // (since again, the columns could be different without the information represented by the iterator being
         // different), but removing them entirely is stricly speaking a breaking change (it would create mismatches on
         // upgrade) so we can only do on the next protocol version bump.
-        if (iterator.staticRow() != Rows.EMPTY_STATIC_ROW)
+        if (digest.digestsAsDse6() ? !iterator.staticRow().isEmpty() : iterator.staticRow() != Rows.EMPTY_STATIC_ROW)
             iterator.columns().statics.digest(digest);
         digest.updateWithBoolean(iterator.isReverseOrder());
         iterator.staticRow().digest(digest);

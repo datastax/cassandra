@@ -26,12 +26,14 @@ import com.google.common.hash.Hashing;
 import org.apache.cassandra.db.context.CounterContext;
 import org.apache.cassandra.db.marshal.ValueAccessor;
 import org.apache.cassandra.utils.FastByteOperations;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 public class Digest
 {
     private static final ThreadLocal<byte[]> localBuffer = ThreadLocal.withInitial(() -> new byte[4096]);
 
     private final Hasher hasher;
+    private final boolean digestsAsDse6;
     private long inputBytes = 0;
 
     @SuppressWarnings("deprecation")
@@ -42,7 +44,7 @@ public class Digest
 
     public static Digest forReadResponse()
     {
-        return new Digest(md5());
+        return new Digest(md5(), StorageCompatibilityMode.current().isDse6());
     }
 
     public static Digest forSchema()
@@ -84,7 +86,22 @@ public class Digest
 
     Digest(Hasher hasher)
     {
+        this(hasher, false);
+    }
+
+    private Digest(Hasher hasher, boolean digestsAsDse6)
+    {
         this.hasher = hasher;
+        this.digestsAsDse6 = digestsAsDse6;
+    }
+
+    /**
+     * Whether this digest follows DSE 6.8 and 6.9: it leaves out partitions without a deletion, static row or rows, and
+     * digests the static column names only for a static row that isn't empty.
+     */
+    public boolean digestsAsDse6()
+    {
+        return digestsAsDse6;
     }
 
     public Digest update(byte[] input, int offset, int len)
