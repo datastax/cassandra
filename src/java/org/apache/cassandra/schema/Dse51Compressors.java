@@ -17,7 +17,6 @@
 package org.apache.cassandra.schema;
 
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
@@ -65,21 +64,15 @@ public final class Dse51Compressors
     }
 
     /**
-     * In the DSE 5.1 mode, refuses a schema change that makes a table DSE 5.1 could read unreadable to it, with a
-     * compressor it does not read or encrypted, even under {@code allow_ddl}.
+     * In the DSE 5.1 mode, refuses a schema change after which a table is compressed with a compressor DSE 5.1 does
+     * not read, or encrypted, even under {@code allow_ddl}.
      * @throws InvalidRequestException naming those tables
      */
-    public static void checkSchemaChange(Keyspaces before, Keyspaces after)
+    public static void checkSchemaChange(Keyspaces after)
     {
         if (!DseCompat.isDse51())
             return;
-        Set<String> unreadableBefore = new HashSet<>();
-        for (String table : unreadable(before))
-            unreadableBefore.add(table.substring(0, table.indexOf(' ')));
-        List<String> refused = new ArrayList<>();
-        for (String table : unreadable(after))
-            if (!unreadableBefore.contains(table.substring(0, table.indexOf(' '))))
-                refused.add(table);
+        List<String> refused = unreadable(after);
         if (!refused.isEmpty())
             throw new InvalidRequestException(DseCompatRefusals.refuse("compressors DSE 5.1 does not read",
                                                                        ROLLBACK_UNREADABLE, refused));

@@ -178,7 +178,7 @@ public abstract class AlterSchemaStatement implements CQLStatement.SingleKeyspac
             Keyspaces after = statement.apply(schema);
             // a frozen schema refuses every change, so the compressors are checked only under allow_ddl
             if (!DseUpgradeGuards.schemaChangesFrozen())
-                Dse51Compressors.checkSchemaChange(schema, after);
+                Dse51Compressors.checkSchemaChange(after);
             else if (!Keyspaces.diff(schema, after).isEmpty())
                 DseUpgradeGuards.refuseSchemaChange();
             return after;
