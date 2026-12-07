@@ -220,6 +220,11 @@ public class Dse6UpgradeGuardsTest
     public void storageServiceOperationsAreNotGuardedInNoneMode()
     {
         withoutTheMode();
+        assertStorageServiceOperationsNotGuarded();
+    }
+
+    private static void assertStorageServiceOperationsNotGuarded()
+    {
         StorageService ss = StorageService.instance;
         // these fail for their usual reasons on a node that never joined a ring, or do nothing; never with the
         // guard's text
@@ -346,15 +351,48 @@ public class Dse6UpgradeGuardsTest
         dse6();
         assertThatThrownBy(() -> DseUpgradeGuards.refuseJoinWithDsePeersInGossip(states, null, "replacing a node"))
         .hasMessage(REFUSED + "replacing a node" + REASON);
-        // a node gossiping the dialect itself (HCD 1.2 at 11, the stand-in of the test harness) counts too: a new node
-        // cannot speak it either, and unlike the listing of DSE peers the refusal does not tell it from a DSE node
-        withoutTheMode();
+        // in the mode a node gossiping the dialect itself (HCD 1.2 at 11, the stand-in of the test harness) counts too
         InetAddressAndPort atTheDialect = InetAddressAndPort.getByName("127.0.0.58:7000");
         Map<InetAddressAndPort, EndpointState> dialectOnly = new HashMap<>();
         dialectOnly.put(atTheDialect, stateWithNetVersion(MessagingService.VERSION_3014));
         assertThatThrownBy(() -> DseUpgradeGuards.refuseJoinWithDsePeersInGossip(dialectOnly, null, BOOTSTRAP))
         .isInstanceOf(ConfigurationException.class)
         .hasMessageContaining("refuses bootstrapping a new node");
+    }
+
+    /**
+     * Without the mode, the versions the existing modes record or gossip are not those of a DSE peer: 10 and 11 (a node
+     * started with -Dds.current_messaging_version), Apache 4.0 and 5.0, HCD 1.x, this software and 168.
+     */
+    @Test
+    public void guardsAreInertWithoutTheModeWithPeersAtTheVersionsOfOtherModes() throws Exception
+    {
+        try
+        {
+            for (StorageCompatibilityMode mode : new StorageCompatibilityMode[]{ StorageCompatibilityMode.NONE, StorageCompatibilityMode.UPGRADING })
+            {
+                DatabaseDescriptor.setStorageCompatibilityMode(mode);
+                for (int version : new int[]{ MessagingService.VERSION_30, MessagingService.VERSION_3014, MessagingService.VERSION_40,
+                                              MessagingService.VERSION_50, MessagingService.VERSION_DS_10, MessagingService.VERSION_DS_11,
+                                              MessagingService.VERSION_DS_12, MessagingService.VERSION_DS_20, MessagingService.VERSION_DSE_68 })
+                {
+                    String as = mode + ", version " + version;
+                    MessagingService.instance().versions.set(dsePeer, version);
+                    Gossiper.instance.endpointStateMap.put(dsePeer, stateWithNetVersion(version));
+                    assertThat(DsePeers.knownDsePeers()).as(as).isEmpty();
+                    assertThat(DseUpgradeGuards.upgradeInProgress()).as(as).isFalse();
+                    Map<InetAddressAndPort, EndpointState> states = Collections.singletonMap(dsePeer, stateWithNetVersion(version));
+                    DseUpgradeGuards.refuseJoinWithDsePeersInGossip(states, null, BOOTSTRAP);
+                    DseUpgradeGuards.refuseJoinWithDsePeersInGossip(states, null, "replacing a node");
+                    assertThat(DseUpgradeGuards.refusalWhileUpgrading(DseUpgradeGuards.BULK_LOAD)).as(as).isNull();
+                    assertStorageServiceOperationsNotGuarded();
+                }
+            }
+        }
+        finally
+        {
+            Gossiper.instance.endpointStateMap.remove(dsePeer);
+        }
     }
 
     @Test

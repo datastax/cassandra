@@ -29,7 +29,6 @@ import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.net.DseCompatRefusals;
 import org.apache.cassandra.net.DsePeers;
-import org.apache.cassandra.net.MessagingService;
 
 import static org.apache.cassandra.net.DseCompatRefusals.Reason.UPGRADE_IN_PROGRESS;
 
@@ -102,7 +101,7 @@ public final class DseUpgradeGuards
 
     /**
      * Refuses a new or replacement node, in any mode, whose shadow round shows a node that has not left the ring and
-     * gossips a {@code NET_VERSION} below 4.0 (DSE's own, or the pre-4.0 dialect), other than the node it replaces.
+     * gossips a {@code NET_VERSION} of a DSE peer ({@link DsePeers#isDseVersion}), other than the node it replaces.
      */
     public static void refuseJoinWithDsePeersInGossip(Map<InetAddressAndPort, EndpointState> states,
                                                       InetAddressAndPort replaced,
@@ -110,14 +109,14 @@ public final class DseUpgradeGuards
     {
         for (Map.Entry<InetAddressAndPort, EndpointState> e : states.entrySet())
             if (!e.getKey().equals(replaced) && !DsePeers.hasLeftTheRing(e.getValue())
-                && gossipsPre40Version(e.getValue()))
+                && gossipsDseVersion(e.getValue()))
                 throw new ConfigurationException(DseCompatRefusals.refuse(operation, UPGRADE_IN_PROGRESS), false);
     }
 
-    private static boolean gossipsPre40Version(EndpointState state)
+    private static boolean gossipsDseVersion(EndpointState state)
     {
         int netVersion = DsePeers.gossipedNetVersion(state);
-        return netVersion >= 0 && DseCompat.dialectFor(netVersion) < MessagingService.VERSION_40;
+        return netVersion >= 0 && DsePeers.isDseVersion(netVersion);
     }
 
     /** True in the DSE 6 mode unless {@code cassandra.storage_compatibility_mode.allow_ddl} is set. */

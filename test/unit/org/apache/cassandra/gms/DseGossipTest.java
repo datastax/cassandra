@@ -882,10 +882,10 @@ public class DseGossipTest
             .containsEntry("127.0.0.209:7000", "release unknown, NET_VERSION unknown")
             .hasSize(2);
 
-            // the same without the mode
+            // without the mode only DSE's own NET_VERSION counts, not the dialect
             none();
             assertThat(MessagingService.instance().getDsePeers())
-            .containsOnlyKeys("127.0.0.203:7000", "127.0.0.209:7000");
+            .containsOnlyKeys("127.0.0.203:7000");
         }
         finally
         {
