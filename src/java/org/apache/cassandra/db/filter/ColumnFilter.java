@@ -38,6 +38,7 @@ import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.utils.CassandraVersion;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 /**
  * Represents which (non-PK) columns (and optionally which sub-part of a column for complex columns) are selected
@@ -227,10 +228,29 @@ public abstract class ColumnFilter
                                          RegularAndStaticColumns queried,
                                          boolean returnStaticContentOnPartitionWithNoRows)
     {
-        if (!returnStaticContentOnPartitionWithNoRows && !isUpgradingFromVersionLowerThan50())
-            return SelectionColumnFilter.newInstance(FetchingStrategy.ALL_REGULARS_AND_QUERIED_STATICS_COLUMNS, metadata, queried, null);
+        return fetchingAllRegulars(metadata, queried, null, returnStaticContentOnPartitionWithNoRows);
+    }
 
-        return SelectionColumnFilter.newInstance(FetchingStrategy.ALL_COLUMNS, metadata, queried, null);
+    /**
+     * A filter that fetches all regular columns and queries {@code queried}. In the DSE 6 modes it is the filter DSE
+     * coordinators send: DSE 6.8 and 6.9 replicas read the static columns that a filter fetching every column doesn't
+     * query from memtables only, so a read that returns static content queries them all, and another fetches only the
+     * queried ones unless it queries them all: it then fetches every column, as such a filter reads back at version 11.
+     */
+    private static ColumnFilter fetchingAllRegulars(TableMetadata metadata,
+                                                    RegularAndStaticColumns queried,
+                                                    SortedSetMultimap<ColumnIdentifier, ColumnSubselection> subSelections,
+                                                    boolean returnStaticContentOnPartitionWithNoRows)
+    {
+        boolean dse6 = StorageCompatibilityMode.current().isDse6();
+        if (!returnStaticContentOnPartitionWithNoRows
+            && (dse6 ? !queried.statics.containsAll(metadata.staticColumns()) : !isUpgradingFromVersionLowerThan50()))
+            return SelectionColumnFilter.newInstance(FetchingStrategy.ALL_REGULARS_AND_QUERIED_STATICS_COLUMNS,
+                                                     metadata, queried, subSelections);
+
+        if (dse6)
+            queried = new RegularAndStaticColumns(queried.statics.mergeTo(metadata.staticColumns()), queried.regulars);
+        return SelectionColumnFilter.newInstance(FetchingStrategy.ALL_COLUMNS, metadata, queried, subSelections);
     }
 
     /**
@@ -506,10 +526,7 @@ public abstract class ColumnFilter
                 if (queried == null)
                     return new WildCardColumnFilter(metadata.regularAndStaticColumns());
 
-                if (!returnStaticContentOnPartitionWithNoRows && !isUpgradingFromVersionLowerThan50())
-                    return SelectionColumnFilter.newInstance(FetchingStrategy.ALL_REGULARS_AND_QUERIED_STATICS_COLUMNS, metadata, queried, s);
-
-                return SelectionColumnFilter.newInstance(FetchingStrategy.ALL_COLUMNS, metadata, queried, s);
+                return fetchingAllRegulars(metadata, queried, s, returnStaticContentOnPartitionWithNoRows);
             }
 
             return SelectionColumnFilter.newInstance(FetchingStrategy.ONLY_QUERIED_COLUMNS, (TableMetadata) null, queried, s);
@@ -973,8 +990,9 @@ public abstract class ColumnFilter
                     return new WildCardColumnFilter(fetched);
 
                 // pre-4.0 (CASSANDRA-12768), and so in the DSE 6 dialect, fetching all regular columns fetched all
-                // static columns too; the sender does not have a FETCH_ALL_STATICS bit to say so
-                if (DseCompat.isPre40Layout(version))
+                // static columns too; the sender does not have a FETCH_ALL_STATICS bit to say so, but from version 11
+                // lists the fetched static columns, which DSE 6 coordinators limit to the queried ones
+                if (DseCompat.isPre40Layout(version) && fetched.statics.containsAll(metadata.staticColumns()))
                     return new SelectionColumnFilter(FetchingStrategy.ALL_COLUMNS, queried, fetched, subSelections);
 
                 if (!isFetchAllStatics)

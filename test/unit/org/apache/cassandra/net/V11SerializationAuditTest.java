@@ -429,7 +429,8 @@ public class V11SerializationAuditTest extends CQLTester
 
     /**
      * The column filter at 11 has no FETCH_ALL_STATICS bit (0x08), and a filter read at 11 that fetches all regular columns
-     * fetches all static columns too, as in Cassandra 3.0 (ColumnFilterTest has the other layouts).
+     * fetches all static columns too, as in Cassandra 3.0, unless it lists only some of them as fetched (ColumnFilterTest
+     * has the other layouts).
      */
     @Test
     public void columnFilterAtVersion11() throws Throwable
@@ -457,7 +458,7 @@ public class V11SerializationAuditTest extends CQLTester
         ReadCommand read = PartitionRangeReadCommand.create(metadata, FBUtilities.nowInSeconds(), partial, RowFilter.none(),
                                                             DataLimits.NONE, DataRange.allData(metadata.partitioner));
         Message<?> received = roundTrip(Message.out(Verb.RANGE_REQ, read), Verb.RANGE_REQ.id);
-        assertTrue(((ReadCommand) received.payload).columnFilter().fetchesAllColumns(true));
+        assertEquals(partial, ((ReadCommand) received.payload).columnFilter());
     }
 
     /** A data response at 11 has no repaired-data digest and no conclusive flag: only the digest and the data. */
