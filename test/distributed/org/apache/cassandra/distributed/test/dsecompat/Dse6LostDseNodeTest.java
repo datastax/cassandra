@@ -33,8 +33,6 @@ import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.dht.Murmur3Partitioner;
 import org.apache.cassandra.dht.Token;
 import org.apache.cassandra.distributed.Cluster;
-import org.apache.cassandra.distributed.api.Feature;
-import org.apache.cassandra.distributed.api.IInstanceConfig;
 import org.apache.cassandra.distributed.api.IInvokableInstance;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.distributed.test.TestBaseImpl;
@@ -46,11 +44,7 @@ import org.apache.cassandra.gms.VersionedValue;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.service.StorageService;
 
-import static org.apache.cassandra.config.CassandraRelevantProperties.REPLACE_ADDRESS;
 import static org.apache.cassandra.config.CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION;
-import static org.apache.cassandra.distributed.api.TokenSupplier.evenlyDistributedTokens;
-import static org.apache.cassandra.distributed.shared.NetworkTopology.singleDcNetworkTopology;
-import static org.apache.cassandra.distributed.test.dsecompat.Dse6GuardsTest.SUBNET;
 import static org.apache.cassandra.distributed.test.dsecompat.Dse6GuardsTest.assertRefused;
 import static org.apache.cassandra.distributed.test.dsecompat.Dse6GuardsTest.formerDseNodes;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -59,7 +53,7 @@ import static org.awaitility.Awaitility.await;
 /**
  * A DSE 6 node lost for good during the upgrade, a gossip state injected on node 1 as a ring member that is down (the
  * in-JVM nodes of HCD 1.2 run without gossip): in {@code DSE_6} mode removenode stays refused and assassinate removes
- * it; once every node runs without the mode, a node without the mode replaces it.
+ * it.
  */
 public class Dse6LostDseNodeTest extends TestBaseImpl
 {
@@ -91,7 +85,7 @@ public class Dse6LostDseNodeTest extends TestBaseImpl
         {
             IInvokableInstance node = cluster.get(1);
             String hostId = UUID.randomUUID().toString();
-            node.runOnInstance(() -> injectRingMember(LOST_DSE_NODE, hostId, 0L));
+            node.runOnInstance(() -> injectRingMember(LOST_DSE_NODE, hostId));
             awaitStatus(node, "DN", address(LOST_DSE_NODE));
             String listed = "(?m)^  /?" + Pattern.quote(LOST_DSE_NODE) + " ";
             assertThat(node.nodetoolResult("compatstatus").getStdout()).containsPattern(listed);
@@ -111,59 +105,16 @@ public class Dse6LostDseNodeTest extends TestBaseImpl
     }
 
     /**
-     * Once every node runs without the mode, a node without the mode replaces a DSE 6 node lost for good (its gossip
-     * state injected on node 1 as a ring member that is down, which keeps the upgrade in progress there): its shadow
-     * round does not count the replaced node, and no other DSE 6 node is in gossip, so it takes over the tokens of the
-     * lost node and streams their data from node 1.
-     */
-    @Test
-    public void aNodeWithoutTheModeReplacesALostDseNode() throws Throwable
-    {
-        // the storage port of every node, the one of the lost node too (a replacement names the replaced node by its
-        // address, at its own storage port)
-        try (Cluster cluster = init(Cluster.build(1).withSubnet(SUBNET)
-                                           .withTokenSupplier(evenlyDistributedTokens(4, 1))
-                                           .withNodeIdTopology(singleDcNetworkTopology(4, "dc0", "rack0"))
-                                           .withConfig(c -> c.with(Feature.NETWORK, Feature.GOSSIP)
-                                                             .set("storage_compatibility_mode", "UPGRADING"))
-                                           .start()))
-        {
-            IInvokableInstance node = cluster.get(1);
-            String hostId = UUID.randomUUID().toString();
-            node.runOnInstance(() -> injectRingMember(LOST_DSE_NODE, hostId, 12345L));
-            awaitStatus(node, "DN", address(LOST_DSE_NODE));
-            // the upgrade is in progress on node 1, without the mode, because of the lost DSE 6 node
-            assertRefused(node.nodetoolResult("move", "1"),
-                          "storage_compatibility_mode UPGRADING refuses move: it is not available while the " +
-                          "upgrade from DSE is in progress");
-
-            IInstanceConfig replacement = cluster.newInstanceConfig();
-            replacement.set("auto_bootstrap", true);
-            IInvokableInstance replacing = cluster.bootstrap(replacement);
-            try (WithProperties properties = new WithProperties().set(REPLACE_ADDRESS, LOST_DSE_NODE))
-            {
-                replacing.startup(cluster);
-            }
-            String address = replacing.broadcastAddress().getAddress().getHostAddress();
-            awaitStatus(node, "UN", address);
-            await().atMost(1, TimeUnit.MINUTES).pollInterval(1, TimeUnit.SECONDS)
-                   .until(() -> !node.nodetoolResult("status").getStdout().contains(address(LOST_DSE_NODE)));
-            assertThat(replacing.callOnInstance(() -> StorageService.instance.getTokens().toString()))
-            .isEqualTo("[12345]");
-        }
-    }
-
-    /**
      * Adds a DSE 6.8 node to the gossip state of this instance as a ring member that never answers (its address has no
      * node), marked down as the failure detector marks a node lost for good.
      */
-    private static void injectRingMember(String address, String hostId, long token)
+    private static void injectRingMember(String address, String hostId)
     {
         try
         {
             InetAddressAndPort endpoint = InetAddressAndPort.getByName(address);
             VersionedValue.VersionedValueFactory values = StorageService.instance.valueFactory;
-            Collection<Token> tokens = Collections.singleton(new Murmur3Partitioner.LongToken(token));
+            Collection<Token> tokens = Collections.singleton(new Murmur3Partitioner.LongToken(0L));
             Map<ApplicationState, VersionedValue> states = new EnumMap<>(ApplicationState.class);
             states.put(ApplicationState.NET_VERSION, values.networkVersion(DSE_NET_VERSION));
             states.put(ApplicationState.HOST_ID, values.hostId(UUID.fromString(hostId)));
