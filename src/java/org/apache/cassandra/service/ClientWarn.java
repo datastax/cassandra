@@ -23,6 +23,7 @@ import java.util.List;
 import java.util.Set;
 
 import org.apache.cassandra.concurrent.ExecutorLocals;
+import org.apache.cassandra.transport.CBUtil;
 import org.apache.cassandra.utils.FBUtilities;
 
 public class ClientWarn extends ExecutorLocals.Impl
@@ -109,8 +110,8 @@ public class ClientWarn extends ExecutorLocals.Impl
 
         private static String maybeTruncate(String warning)
         {
-            return warning.length() > FBUtilities.MAX_UNSIGNED_SHORT
-                   ? warning.substring(0, FBUtilities.MAX_UNSIGNED_SHORT - TRUNCATED.length()) + TRUNCATED
+            return CBUtil.encodedUTF8Length(warning) > FBUtilities.MAX_UNSIGNED_SHORT
+                   ? CBUtil.truncateString(warning, FBUtilities.MAX_UNSIGNED_SHORT - TRUNCATED.length()) + TRUNCATED
                    : warning;
         }
     }

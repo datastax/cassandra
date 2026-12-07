@@ -591,10 +591,20 @@ public class Dispatcher implements CQLMessageHandler.MessageConsumer<Message.Req
                                            final ProtocolVersion version,
                                            final FrameEncoder.PayloadAllocator allocator)
     {
-        return eventMessage -> flush(new FlushItem.Framed(channel,
-                                                          eventMessage.encode(version, EventMessage.EVENT_MESSAGE_STREAM_ID), // -1 was set in EventMessage previously
-                                                          null,
-                                                          allocator,
-                                                          f -> f.responseEnvelope.release()));
+        return eventMessage -> {
+            Envelope envelope;
+            try
+            {
+                envelope = eventMessage.encode(version, EventMessage.EVENT_MESSAGE_STREAM_ID); // -1 was set in EventMessage previously
+            }
+            catch (Throwable t)
+            {
+                // dropped: throwing would stop the delivery to the remaining channels and fail the notifier
+                JVMStabilityInspector.inspectThrowable(t);
+                NoSpamLogger.log(logger, NoSpamLogger.Level.ERROR, 1, TimeUnit.MINUTES, "Failed to encode a {} event", eventMessage.event.type, t);
+                return;
+            }
+            flush(new FlushItem.Framed(channel, envelope, null, allocator, f -> f.responseEnvelope.release()));
+        };
     }
 }
