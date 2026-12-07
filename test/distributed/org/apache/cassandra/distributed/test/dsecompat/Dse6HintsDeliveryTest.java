@@ -40,7 +40,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * A node upgraded in place finds a hints file DataStax Enterprise 6 wrote for a peer that is still DSE (the HCD 1.2
  * stand-in at messaging version 11; HCD 1.2 writes hints files in its own format, so the file is the 6.8.65 fixture
  * written for the peer's host id, with its hints created now so that they are live). In the DSE 6 mode the file is
- * dispatched as it is: its hints reach the peer at 11, which applies them, and the file and its companions are
+ * dispatched as it is: its hints reach the peer at 11, which applies them, and the file and its {@code .crc32} are
  * deleted once delivered; while the hints do not reach the peer, the file stays as DSE wrote it. The in-JVM nodes run
  * without gossip, so the dispatch is started by reflection ({@link #startHintsDispatch}).
  */
@@ -116,7 +116,9 @@ public class Dse6HintsDeliveryTest extends DseDialectTestBase
                });
     }
 
-    /** The hints directory holds the DSE file and its companions only, byte for byte as written before the start. */
+    /**
+     * The hints directory holds the DSE file and its {@code .crc32} only, byte for byte as written before the start.
+     */
     private static void assertUntouched(UpgradeableCluster cluster, int node, Map<Path, byte[]> dseFiles)
     {
         List<String> expected = new ArrayList<>();

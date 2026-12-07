@@ -72,7 +72,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  *     (version 2 of {@code HCD_1}), which DSE does not read: delete. While this software runs it delivers them to
  *     a DSE peer that is up (at 11, each hint counted as delivered once DSE acknowledges it); the writes of the hints
  *     still pending at the rollback reach the peer only by a repair once every node runs the same product again.
- *     DSE's own {@code <host id>-<ts>-v1.hints} files and their companions are delivered in place and stay byte for
+ *     DSE's own {@code <host id>-<ts>-v1.hints} files and their {@code .crc32} are delivered in place and stay byte for
  *     byte as DSE wrote them until delivered: keep. Here every hint stays pending: the peer stays down, and the
  *     in-JVM instances never start the hints dispatch (no gossip, see {@link #startHintsDispatch});</li>
  * <li>metadata: {@code nodes/local} and {@code nodes/peers} byte-for-byte unchanged by the upgrade: keep; the import

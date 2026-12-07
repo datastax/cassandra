@@ -16,7 +16,6 @@
 
 package org.apache.cassandra.distributed.test.dsecompat;
 
-import java.io.DataOutputStream;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.lang.reflect.Field;
@@ -514,8 +513,8 @@ public abstract class DseDialectTestBase extends UpgradeTestBase
     }
 
     /**
-     * Writes the DSE 6.8.65 fixture hints for {@code hostId} into {@code directory}, created now, with placeholders for
-     * the two companions DSE writes when it closes a file. Returns the file, its {@code .crc32} and its statistics.
+     * Writes the DSE 6.8.65 fixture hints for {@code hostId} into {@code directory}, created now, with a placeholder
+     * for the {@code .crc32} DSE writes when it closes a file. Returns the file and its {@code .crc32}.
      */
     protected static List<Path> writeDseHintsFile(Path directory, UUID hostId)
     {
@@ -525,13 +524,8 @@ public abstract class DseDialectTestBase extends UpgradeTestBase
             Path file = DseFixtures.writeDseHintsFile(DseVersion.DSE_6_8_65, directory, hostId, now, now);
             String prefix = file.getFileName().toString().replace(".hints", "");
             Path crc = file.resolveSibling(prefix + ".crc32");
-            Path statistics = file.resolveSibling(prefix + "-Statistics.hints");
             Files.write(crc, "00000000".getBytes(StandardCharsets.UTF_8));
-            try (DataOutputStream out = new DataOutputStream(Files.newOutputStream(statistics)))
-            {
-                out.writeLong(DseFixtures.hintsRecords(file).size());
-            }
-            return List.of(file, crc, statistics);
+            return List.of(file, crc);
         }
         catch (IOException e)
         {
