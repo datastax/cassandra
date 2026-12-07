@@ -78,7 +78,7 @@ public class Dse6SystemKeyspacesTest extends DseDialectTestBase
             assertThat(tablesBefore).contains("system_auth.roles", "system_distributed.repair_history", "system_traces.sessions");
         })
         .runAfterNodeUpgrade((cluster, node) -> {
-            // the upgraded node kept the definitions it loaded, and says what it defers to the NONE start
+            // the upgraded node kept the definitions it loaded, and says what it defers to the UPGRADING start
             assertThat(tables(cluster.get(node))).isEqualTo(tablesBefore);
             assertThat(columns(cluster.get(node))).isEqualTo(columnsBefore);
             for (String keyspace : new String[]{ "system_auth", "system_distributed", "system_traces" })
@@ -119,7 +119,8 @@ public class Dse6SystemKeyspacesTest extends DseDialectTestBase
                 cluster.get(node).startup();
             }
             assertThat(tables(cluster.get(node))).containsAll(tablesBefore).contains(DEFERRED_TABLE);
-            // the one addition HCD 1.2 lacks is that table (the lists logged in the DSE 6 mode): no column is deferred
+            // HCD 1.2 lacks that table (the lists logged in the DSE 6 mode) and the CIDR and identity tables of a 5.0
+            // storage mode: no column is deferred
             assertThat(columns(cluster.get(node))).containsAll(columnsBefore);
         })
         .run();
