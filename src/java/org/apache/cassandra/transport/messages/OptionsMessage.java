@@ -30,7 +30,6 @@ import io.netty.buffer.ByteBuf;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.PageSize;
 import org.apache.cassandra.cql3.QueryProcessor;
-import org.apache.cassandra.db.marshal.Redaction;
 import org.apache.cassandra.service.QueryState;
 import org.apache.cassandra.transport.Compressor;
 import org.apache.cassandra.transport.Dispatcher;
@@ -40,6 +39,7 @@ import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.ProductType;
 import org.apache.cassandra.utils.concurrent.Future;
 import org.apache.cassandra.utils.concurrent.ImmediateFuture;
+import org.apache.cassandra.utils.redaction.Redaction;
 
 /**
  * Message to indicate that the server is ready to receive requests.

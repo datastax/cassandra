@@ -25,13 +25,13 @@ import com.google.common.annotations.VisibleForTesting;
 import io.netty.buffer.ByteBuf;
 import org.apache.cassandra.cql3.Constants;
 import org.apache.cassandra.cql3.ResultSet;
-import org.apache.cassandra.db.marshal.Redaction;
 import org.apache.cassandra.transport.CBUtil;
 import org.apache.cassandra.transport.Event;
 import org.apache.cassandra.transport.Message;
 import org.apache.cassandra.transport.ProtocolException;
 import org.apache.cassandra.transport.ProtocolVersion;
 import org.apache.cassandra.utils.MD5Digest;
+import org.apache.cassandra.utils.redaction.Redaction;
 
 public abstract class ResultMessage<T extends ResultMessage<T>> extends Message.Response
 {
