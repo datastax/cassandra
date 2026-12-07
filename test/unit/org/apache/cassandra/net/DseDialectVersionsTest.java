@@ -520,6 +520,38 @@ public class DseDialectVersionsTest
     }
 
     /**
+     * A plain pre-4.0 handshake at 11 from the address of a DSE-flagged first message lowers the version of a peer
+     * gossiping 4.0 or later, as DSE 6.8.65 reconnects once rolled back; a 4.0-style handshake from the peer forgets the
+     * flagged message.
+     */
+    @Test
+    public void pre40HandshakeAfterAFlaggedFirstMessageFromTheSameAddressLowersThePeer() throws Exception
+    {
+        dse6();
+        InetAddressAndPort rolledBack = InetAddressAndPort.getByName("127.0.0.226:7000");
+        EndpointMessagingVersions versions = MessagingService.instance().versions;
+        Gossiper.instance.initializeNodeUnsafe(rolledBack, UUID.randomUUID(), VERSION_40, 1);
+        try
+        {
+            versions.set(rolledBack, current_version);
+            DseDialectVersions.flaggedFirstMessage(rolledBack.getAddress(), DseCompat.DSE_681_VERSION);
+            DseDialectVersions.recordHandshakeVersion(rolledBack, DSE_DIALECT, DSE_DIALECT);
+            assertThat(versions.getRaw(rolledBack)).isEqualTo(DSE_DIALECT);
+
+            DseDialectVersions.recordHandshakeVersion(rolledBack, current_version, current_version);
+            assertThat(DseDialectVersions.flaggedDseVersion(rolledBack)).isEqualTo(-1);
+            DseDialectVersions.recordHandshakeVersion(rolledBack, DSE_DIALECT, DSE_DIALECT);
+            assertThat(versions.getRaw(rolledBack)).isEqualTo(current_version);
+        }
+        finally
+        {
+            Gossiper.instance.unsafeAnnulEndpoint(rolledBack);
+            versions.reset(rolledBack);
+            DseDialectVersions.forgetFlaggedFirstMessages();
+        }
+    }
+
+    /**
      * A node of this software taken for a DSE node (a stale stored release) is connected to at the dialect, which this
      * software accepts; its version of 4.0 or later, learnt from its gossiped NET_VERSION 12 or from a 4.0-style
      * handshake it makes, closes that connection, and the next one is made with the 4.0-style handshake, at the current

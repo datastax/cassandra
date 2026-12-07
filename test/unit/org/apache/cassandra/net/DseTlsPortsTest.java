@@ -16,6 +16,9 @@
 
 package org.apache.cassandra.net;
 
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+import java.net.Socket;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
@@ -39,6 +42,7 @@ import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.EncryptionOptions.ServerEncryptionOptions.InternodeEncryption;
 import org.apache.cassandra.config.EncryptionOptions.ServerEncryptionOptions;
 import org.apache.cassandra.distributed.shared.WithProperties;
+import org.apache.cassandra.dsecompat.DseFixtures;
 import org.apache.cassandra.dsecompat.DseFixtures.DseVersion;
 import org.apache.cassandra.gms.Gossiper;
 import org.apache.cassandra.locator.AbstractNetworkTopologySnitch;
@@ -435,6 +439,72 @@ public class DseTlsPortsTest
         int ssl = DatabaseDescriptor.getSSLStoragePort();
         connectsOnPort(InetAddressAndPort.getByName("127.0.0.243:" + storage), DseCompat.DSE_681_VERSION, ssl);
         connectsOnPort(InetAddressAndPort.getByName("127.0.0.244:" + storage), DseCompat.DSE_697_VERSION, storage);
+    }
+
+    /**
+     * A node rolled back to DSE 6.8.65 with internode_encryption all, of which this node still has the gossip state and
+     * the version of a node of this software, and no other node relays its new state: its flagged first message, given
+     * up, then its plain one at 11 with the third message, make this node connect to it at the dialect on
+     * ssl_storage_port, the only port it listens on.
+     */
+    @Test
+    public void aNodeRolledBackToDse68IsDialledOnSslStoragePort() throws Throwable
+    {
+        int storage = DatabaseDescriptor.getStoragePort();
+        int ssl = DatabaseDescriptor.getSSLStoragePort();
+        InetAddressAndPort rolledBack = InetAddressAndPort.getByName("127.0.0.245:" + storage);
+        InetAddressAndPort local = InetAddressAndPort.getByName("127.0.0.246:" + storage);
+        EndpointMessagingVersions versions = MessagingService.instance().versions;
+        mode(StorageCompatibilityMode.NONE);
+        InboundSockets dse = new InboundSockets(List.of(new InboundConnectionSettings().withBindAddress(rolledBack.withPort(ssl))
+                                                                                        .withEncryption(DseTlsFallbackTest.optionalTls().withOptional(false))));
+        InboundSockets inbound = new InboundSockets(List.of(new InboundConnectionSettings().withBindAddress(local)
+                                                                                            .withEncryption(new ServerEncryptionOptions().withInternodeEncryption(InternodeEncryption.none))));
+        mode(StorageCompatibilityMode.DSE_6_8);
+        OutboundConnection connection = null;
+        try
+        {
+            dse.open().sync();
+            inbound.open().sync();
+            Gossiper.instance.initializeNodeUnsafe(rolledBack, UUID.randomUUID(), VERSION_40, 1);
+            Nodes.peers().update(rolledBack, p -> p.setReleaseVersion(new CassandraVersion("5.0.7.0")), true);
+            versions.set(rolledBack, current_version);
+
+            try (Socket socket = new Socket(local.getAddress(), local.getPort(), rolledBack.getAddress(), 0))
+            {
+                socket.setSoTimeout(10_000);
+                socket.getOutputStream().write(DseFixtures.handshakes(DseVersion.DSE_6_8_65).get(0).msg1);
+                assertThat(new DataInputStream(socket.getInputStream()).readInt()).isEqualTo(DSE_DIALECT);
+            }
+            try (Socket socket = new Socket(local.getAddress(), local.getPort(), rolledBack.getAddress(), 0))
+            {
+                socket.setSoTimeout(10_000);
+                DataOutputStream out = new DataOutputStream(socket.getOutputStream());
+                out.write(new byte[]{ (byte) 0xCA, 0x55, 0x2D, (byte) 0xFA, 0, 0, (byte) DSE_DIALECT, 2 });
+                assertThat(new DataInputStream(socket.getInputStream()).readInt()).isEqualTo(DSE_DIALECT);
+                out.writeInt(DSE_DIALECT);
+                out.writeByte(4);
+                out.write(rolledBack.getAddress().getAddress());
+                out.flush();
+                Util.spinAssertEquals("recorded at the dialect", DSE_DIALECT, () -> versions.getRaw(rolledBack), 10, TimeUnit.SECONDS);
+            }
+
+            connection = DseTlsFallbackTest.initiateOutbound(rolledBack);
+            Util.spinAssertEquals("connected to ssl_storage_port", true, connection::isConnected, 30, TimeUnit.SECONDS);
+            assertThat(connection.messagingVersion()).isEqualTo(DSE_DIALECT);
+        }
+        finally
+        {
+            if (connection != null)
+                connection.close(false).get(10, TimeUnit.SECONDS);
+            inbound.close().await(10, TimeUnit.SECONDS);
+            dse.close().await(10, TimeUnit.SECONDS);
+            Gossiper.instance.unsafeAnnulEndpoint(rolledBack);
+            Nodes.peers().remove(rolledBack, true, true);
+            versions.reset(rolledBack);
+            versions.reset(FBUtilities.getBroadcastAddressAndPort());
+            DseDialectVersions.forgetFlaggedFirstMessages();
+        }
     }
 
     private static void connectsOnPort(InetAddressAndPort peer, int gossipedDseVersion, int port) throws Throwable
