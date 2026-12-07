@@ -114,7 +114,7 @@ public final class DseUpgradeGuards
     private static boolean gossipsDseVersion(EndpointState state)
     {
         int netVersion = DsePeers.gossipedNetVersion(state);
-        return netVersion >= 0 && DsePeers.isDseVersion(netVersion);
+        return netVersion >= 0 && DsePeers.isDseVersion(netVersion, state);
     }
 
     /** True in a DSE mode unless {@code cassandra.storage_compatibility_mode.allow_ddl} is set. */

@@ -17,6 +17,7 @@
 package org.apache.cassandra.net;
 
 import java.util.Map;
+import java.util.regex.Pattern;
 import javax.annotation.Nullable;
 
 import org.apache.cassandra.config.CassandraRelevantProperties;
@@ -77,6 +78,9 @@ public final class DseCompat
 
     /** The DSE version a node may gossip: below 6.8.2, which sends index range reads with a verb only DSE knows. */
     private static final String GOSSIPED_DSE_VERSION = "6.8.1";
+
+    /** A {@code dse_version} of DSE 5.1 ({@link #isDse51DseVersion}). */
+    private static final Pattern DSE51_DSE_VERSION = Pattern.compile("5\\.1\\.(0|[1-9]\\d?)");
 
     /** The {@code compatstatus} key of the refused reads of Thrift clients that DSE 5.1 nodes forward. */
     public static final String REFUSED_DSE51_THRIFT_READ = "Thrift read from a DSE 5.1 peer";
@@ -293,13 +297,26 @@ public final class DseCompat
         return version != null && version.major == 4 && version.minor == 0 && version.patch == 0 && version.hotfix >= 0;
     }
 
-    /** True for a release DSE of the mode stores: DSE 6's in the DSE 6 mode, DSE 5.1's {@code 3.11.3.<build>} else. */
+    /** True for a release DSE of the mode stores: DSE 6's in the DSE 6 mode, DSE 5.1's else. */
     static boolean isDseReleaseVersion(@Nullable CassandraVersion version)
     {
-        if (isDse6())
-            return isDse6ReleaseVersion(version);
+        return isDse6() ? isDse6ReleaseVersion(version) : isDse51ReleaseVersion(version);
+    }
+
+    /**
+     * True for the release a DSE 5.1 node reports: {@code 3.11.3.<build>}, e.g. {@code 3.11.3.5151} for 5.1.51. Apache
+     * Cassandra 3.11 reports three components.
+     */
+    public static boolean isDse51ReleaseVersion(@Nullable CassandraVersion version)
+    {
         return version != null && version.major == 3 && version.minor == 11 && version.patch == 3
                && version.hotfix >= 0;
+    }
+
+    /** True for a {@code dse_version} of DSE 5.1, {@code 5.1.<patch>}, as DSE 5.1 gossips it ({@code 5.1.51}). */
+    public static boolean isDse51DseVersion(@Nullable String dseVersion)
+    {
+        return dseVersion != null && DSE51_DSE_VERSION.matcher(dseVersion).matches();
     }
 
     /**

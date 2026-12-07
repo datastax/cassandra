@@ -35,25 +35,31 @@ import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.dsecompat.Dse51Fixtures;
 import org.apache.cassandra.dsecompat.DseFixtures;
 import org.apache.cassandra.dsecompat.DseFixtures.GossipState;
+import org.apache.cassandra.exceptions.ConfigurationException;
 import org.apache.cassandra.gms.ApplicationState;
 import org.apache.cassandra.gms.EndpointState;
 import org.apache.cassandra.gms.Gossiper;
 import org.apache.cassandra.gms.HeartBeatState;
 import org.apache.cassandra.gms.VersionedValue;
 import org.apache.cassandra.locator.InetAddressAndPort;
+import org.apache.cassandra.service.DseUpgradeGuards;
 import org.apache.cassandra.service.DseUpgradeMarker;
+import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * The DSE 5.1 peers in the DSE 5.1 compatibility mode: a peer gossiping the {@code NET_VERSION} 11 of DSE 5.1 is
  * recorded at that version and is a known DSE peer, without the WARN the DSE 6 mode logs for a pre-4.0 peer; one
- * gossiping 4.0 or later is not. The states are those DSE 5.1.51 nodes gossiped ({@link Dse51Fixtures#gossipInfo}).
+ * gossiping 4.0 or later is not. Without a DSE mode a peer at 10 or 11 is one only when its gossip shows a DSE 5.1
+ * release. The states are those DSE 5.1.51 nodes gossiped ({@link Dse51Fixtures#gossipInfo}).
  */
 public class Dse51PeersTest
 {
     private static final Dse51Fixtures DSE51 = DseFixtures.dse51();
+    private static final String BOOTSTRAP = "bootstrapping a new node";
     private static InetAddressAndPort node1;
     private static InetAddressAndPort node2;
 
@@ -121,6 +127,62 @@ public class Dse51PeersTest
         MessagingService.instance().versions.set(node1, MessagingService.VERSION_3014);
         DsePeers.warnIfNoneKnownAtStartup();
         assertThat(warnings()).isEmpty();
+    }
+
+    /**
+     * Without a DSE mode a peer at 10 or 11 is a DSE peer, for the guards and compatstatus, only when its gossip shows
+     * a DSE 5.1 release, a {@code RELEASE_VERSION} 3.11.3.x or a {@code dse_version} 5.1.x: a node of this software
+     * started with {@code -Dds.current_messaging_version} at 10 or 11 gossips that version too.
+     */
+    @Test
+    public void withoutTheModeAPeerAt11IsADsePeerOnlyWithADse51Release() throws Exception
+    {
+        EndpointState captured = capturedState(node1);
+        VersionedValue dse51Release = captured.getApplicationState(ApplicationState.RELEASE_VERSION);
+        VersionedValue dse51State = captured.getApplicationState(ApplicationState.X_11_PADDING);
+        VersionedValue ownRelease = VersionedValue.unsafeMakeVersionedValue(FBUtilities.getReleaseVersionString(), 4);
+        for (StorageCompatibilityMode mode : List.of(StorageCompatibilityMode.NONE,
+                                                     StorageCompatibilityMode.UPGRADING))
+        {
+            DatabaseDescriptor.setStorageCompatibilityMode(mode);
+            for (int version : new int[]{ MessagingService.VERSION_30, MessagingService.VERSION_3014 })
+            {
+                String as = mode + ", version " + version;
+                MessagingService.instance().versions.set(node1, version);
+
+                EndpointState thisSoftware = stateAt(version, ApplicationState.RELEASE_VERSION, ownRelease);
+                Gossiper.instance.endpointStateMap.put(node1, thisSoftware);
+                assertThat(DsePeers.knownDsePeers()).as(as).isEmpty();
+                assertThat(DseUpgradeGuards.refusalWhileUpgrading(DseUpgradeGuards.BULK_LOAD)).as(as).isNull();
+                assertThat(MessagingService.instance().getDsePeers()).as(as).isEmpty();
+                DseUpgradeGuards.refuseJoinWithDsePeersInGossip(Map.of(node1, thisSoftware), BOOTSTRAP);
+
+                for (EndpointState dse51 : List.of(stateAt(version, ApplicationState.RELEASE_VERSION, dse51Release),
+                                                   stateAt(version, ApplicationState.X_11_PADDING, dse51State)))
+                {
+                    Gossiper.instance.endpointStateMap.put(node1, dse51);
+                    assertThat(DsePeers.knownDsePeers()).as(as).containsExactly(node1);
+                    assertThat(DseUpgradeGuards.refusalWhileUpgrading(DseUpgradeGuards.BULK_LOAD)).as(as).isNotNull();
+                    assertThat(MessagingService.instance().getDsePeers())
+                    .as(as)
+                    .containsOnlyKeys(node1.getHostAddressAndPort());
+                    assertThatThrownBy(() -> DseUpgradeGuards.refuseJoinWithDsePeersInGossip(Map.of(node1, dse51), BOOTSTRAP))
+                    .as(as)
+                    .isInstanceOf(ConfigurationException.class)
+                    .hasMessageContaining("refuses " + BOOTSTRAP);
+                }
+            }
+        }
+    }
+
+    /** A peer gossiping {@code NET_VERSION} {@code version} and {@code state} as {@code value}. */
+    private static EndpointState stateAt(int version, ApplicationState state, VersionedValue value)
+    {
+        EndpointState endpointState = new EndpointState(new HeartBeatState(1, 1));
+        endpointState.addApplicationState(ApplicationState.NET_VERSION,
+                                          VersionedValue.unsafeMakeVersionedValue(String.valueOf(version), 1));
+        endpointState.addApplicationState(state, value);
+        return endpointState;
     }
 
     /** The endpoint state a DSE 5.1.51 node gossiped, as node 1 printed it, but its tokens, which it hides. */

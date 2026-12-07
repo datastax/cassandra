@@ -155,10 +155,10 @@ public class CompatStatusTest extends CQLTester
     }
 
     /**
-     * The attribute itself, in the DSE modes and without them: a DSE node gossiping its DSE version is listed even
-     * without a release or a DSE version in its {@code DSE_GOSSIP_STATE}, and so is a node at the pre-4.0 version,
-     * gossiping a pre-4.0 version (DSE 5.1's 11) or none, while the DSE nodes that left the ring (decommissioned or
-     * removed) and the nodes at 4.0 or later, gossiping their version or not, are not.
+     * The attribute itself: a DSE node gossiping its DSE version is listed even without a release or a DSE version in
+     * its {@code DSE_GOSSIP_STATE}, and so is, in the DSE modes, a node at the pre-4.0 version, gossiping a pre-4.0
+     * version (DSE 5.1's 11) or none, while the DSE nodes that left the ring (decommissioned or removed) and the nodes
+     * at 4.0 or later, gossiping their version or not, are not.
      */
     @Test
     public void dsePeersAttributeLeavesOutNodesThatLeftTheRing() throws Exception
@@ -198,10 +198,10 @@ public class CompatStatusTest extends CQLTester
                                                                      .containsExactlyInAnyOrderEntriesOf(listed);
             }
 
-            // the same without a DSE mode, where these peers keep the upgrade in progress too
+            // without a DSE mode only DSE's own NET_VERSION counts, and 10 or 11 with a DSE 5.1 release
             DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.NONE);
             assertThat(MessagingService.instance().getDsePeers())
-            .containsOnlyKeys("127.0.0.48:7000", "127.0.0.51:7000", "127.0.0.52:7000");
+            .containsOnlyKeys("127.0.0.48:7000");
         }
         finally
         {

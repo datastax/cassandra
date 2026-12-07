@@ -22,8 +22,6 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.gms.ApplicationState;
@@ -304,9 +302,6 @@ public class MessagingServiceMBeanImpl implements MessagingServiceMBean
         return DatabaseDescriptor.getStorageCompatibilityMode().name();
     }
 
-    /** The {@code dse_version} entry of the JSON DSE gossips as {@code DSE_GOSSIP_STATE}. */
-    private static final Pattern DSE_VERSION_IN_GOSSIP_STATE = Pattern.compile("\"dse_version\"\\s*:\\s*\"([^\"]+)\"");
-
     @Override
     public Map<String, String> getDsePeers()
     {
@@ -320,22 +315,19 @@ public class MessagingServiceMBeanImpl implements MessagingServiceMBean
             if (peer.equals(self) || DsePeers.hasLeftTheRing(state))
                 continue;
             int version = DsePeers.gossipedNetVersion(state);
-            // a peer at the dialect is listed whatever its pre-4.0 NET_VERSION (DSE 5.1's), or before it is known
-            if (version < DseCompat.DSE_HANDSHAKE_MIN
-                && (version >= MessagingService.VERSION_40 || !DseDialectVersions.isPre40(versions, peer)))
+            // a peer at a DSE peer's version is listed whatever its pre-4.0 NET_VERSION (DSE 5.1's), or before it is
+            // known
+            Integer recorded = versions.getRawIfKnown(peer);
+            if (version < DseCompat.DSE_HANDSHAKE_MIN && (version >= MessagingService.VERSION_40 || recorded == null
+                                                          || !DsePeers.isDseVersion(recorded, state)))
                 continue;
             VersionedValue release = state.getApplicationState(ApplicationState.RELEASE_VERSION);
             StringBuilder description = new StringBuilder("release ").append(release == null ? "unknown" : release.value)
                                                                      .append(", NET_VERSION ")
                                                                      .append(version < 0 ? "unknown" : version);
-            // DSE gossips its DSE_GOSSIP_STATE at the ordinal of this software's X_11_PADDING
-            VersionedValue dseState = state.getApplicationState(ApplicationState.X_11_PADDING);
-            if (dseState != null)
-            {
-                Matcher dseVersion = DSE_VERSION_IN_GOSSIP_STATE.matcher(dseState.value);
-                if (dseVersion.find())
-                    description.append(", DSE ").append(dseVersion.group(1));
-            }
+            String dseVersion = DsePeers.gossipedDseRelease(state);
+            if (dseVersion != null)
+                description.append(", DSE ").append(dseVersion);
             result.put(peer.getHostAddressAndPort(), description.toString());
         }
         return result;
