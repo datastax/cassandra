@@ -112,6 +112,23 @@ statements above too (the static row of partition 3 holds `s = 30` in both sets)
 `v = 'val4'` for `ck2`, and the cell `v` of `ck1` (`'val3'`) deleted, as listed.
 `DseSaiFormatCompatibilityTest` reads both sets with the index served in place.
 
+## `sstables/dse-6.8.66-t100/`
+
+One flush of a table with an SAI index on long text values, written on 2026-12-06 by a single node of the
+`docker.io/datastax/dse-server:6.8.66` image (`RELEASE_VERSION` `4.0.0.6866`), as run with `cqlsh`:
+
+```
+CREATE KEYSPACE ks WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 1};
+CREATE TABLE ks.t100 (k int PRIMARY KEY, v text);
+CREATE CUSTOM INDEX t100_v_idx ON ks.t100 (v) USING 'StorageAttachedIndex';
+-- for k in 0..99, v = the first 200 hex digits of SHA-256('<k>-0'), SHA-256('<k>-1'), ... concatenated:
+INSERT INTO ks.t100 (k, v) VALUES (<k>, '<v>');
+```
+
+followed by `nodetool flush ks`. Trie format `bb`, numeric generation 1, SAI in the `aa` naming. The footer checksum
+of `SAI_t100_v_idx_TermsData.db` (`84dabb94`) isn't the CRC32 of the bytes before it (`fbc37e2b`); those of the other
+SAI files are. `DseSaiFormatCompatibilityTest` verifies the sstable.
+
 ## `sstables/dse-6.8.65-mv/`
 
 The sstables of a DSE 6.8.65 materialized view (`wide_by_v/`) and of its base table (`wide/`); the

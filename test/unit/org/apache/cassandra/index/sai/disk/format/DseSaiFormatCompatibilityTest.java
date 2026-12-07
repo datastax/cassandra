@@ -40,6 +40,7 @@ import java.util.TreeSet;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+import java.util.zip.CRC32;
 
 import com.google.common.collect.Iterables;
 import org.junit.After;
@@ -77,6 +78,7 @@ import org.apache.cassandra.index.sai.utils.SAICodecUtils;
 import org.apache.cassandra.inject.Injections;
 import org.apache.cassandra.io.sstable.Component;
 import org.apache.cassandra.io.sstable.Descriptor;
+import org.apache.cassandra.io.sstable.IVerifier;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.io.sstable.format.bti.BtiFormat;
 import org.apache.cassandra.io.util.FileHandle;
@@ -87,14 +89,17 @@ import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.CassandraVersion;
 import org.apache.cassandra.utils.Hex;
+import org.apache.cassandra.utils.OutputHandler;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 import org.apache.cassandra.utils.bytecomparable.ByteComparable;
 import org.apache.cassandra.utils.bytecomparable.ByteSourceInverse;
 import org.apache.lucene.codecs.CodecUtil;
+import org.apache.lucene.index.CorruptIndexException;
 import org.apache.lucene.store.IndexInput;
 
 import static org.apache.cassandra.config.DseCompatibilityConfig.DSE_6_TRIE_INDEX_FORMAT_VERSION;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * The SAI on-disk formats of DSE 6.8 ({@code aa}) and DSE 6.9 ({@code ca}), which a node upgraded from DSE writes
@@ -115,6 +120,9 @@ import static org.assertj.core.api.Assertions.assertThat;
  * <p>
  * Only that text index is compared: the fixtures hold no numeric index written by DSE.
  * <p>
+ * Verifying: DSE 6.8 can write the terms of an index on long values with a footer checksum that doesn't match them
+ * ({@link DseFixtures#longTermsSSTableDirectory}).
+ * <p>
  * The node is not run in DSE 6 compatibility mode: the SAI version is the one the storage mode of the release of the
  * fixture selects, set with {@link SAIUtil#setCurrentVersion}, the trie version {@code bb} that the mode sets is set by
  * {@link #TRIE_VERSION}, and the sstables flushed here keep the identifiers of the test configuration, not the numeric
@@ -128,6 +136,10 @@ public class DseSaiFormatCompatibilityTest extends CQLTester
     private static final String KEYSPACE_NAME = "test_ks";
     private static final String TABLE_NAME = "t";
     private static final String INDEX_NAME = "t_v_sai";
+    /** The table and index of {@link DseFixtures#longTermsSSTableDirectory}, whose {@code v} is {@link #longTerm}. */
+    private static final String LONG_TERMS_TABLE = "t100";
+    private static final String LONG_TERMS_INDEX = "t100_v_idx";
+    private static final int LONG_TERMS_ROWS = 100;
 
     /**
      * The trie index version a node in DSE 6 compatibility mode writes, {@code bb} as DSE 6 does, set before the
@@ -307,6 +319,59 @@ public class DseSaiFormatCompatibilityTest extends CQLTester
     public void writesDse69IndexFormat() throws Throwable
     {
         writesDseIndexFormat(DseVersion.DSE_6_9_26);
+    }
+
+    /**
+     * {@code nodetool verify} without {@code --quick} checks only the structure of the {@code aa} terms, whose checksum
+     * DSE 6.8 can write wrong: DSE's files are kept as they are and served without a build.
+     */
+    @Test
+    public void verifiesDse68LongTerms() throws Throwable
+    {
+        Path fixture = DseFixtures.longTermsSSTableDirectory();
+        byte[] terms = Files.readAllBytes(fixture.resolve(FIXTURE_PREFIX + "SAI_" + LONG_TERMS_INDEX +
+                                                          "_TermsData.db"));
+        CRC32 crc = new CRC32();
+        crc.update(terms, 0, terms.length - Long.BYTES);
+        assertThat(ByteBuffer.wrap(terms, terms.length - Long.BYTES, Long.BYTES).getLong())
+        .isNotEqualTo(crc.getValue());
+
+        Map<String, String> before = digests(fixture);
+        List<Path> files;
+        try (Stream<Path> s = Files.list(fixture))
+        {
+            files = s.sorted().collect(Collectors.toList());
+        }
+        ColumnFamilyStore cfs = startWithFiles(createLongTermsSchema(), LONG_TERMS_INDEX, files, directory -> {});
+        SSTableReader sstable = Iterables.getOnlyElement(cfs.getLiveSSTables());
+
+        verify(cfs, sstable);
+        assertThat(digests(cfs.getDirectories().getDirectoryForNewSSTables().toPath())).isEqualTo(before);
+        for (int k = 0; k < LONG_TERMS_ROWS; k++)
+            assertRows(execute("SELECT k FROM test_ks." + LONG_TERMS_TABLE + " WHERE v = ?", longTerm(k)), row(k));
+        assertThat(SAIUtil.INDEX_BUILD_COUNTER.get()).as("index builds submitted").isZero();
+    }
+
+    /** At the other versions verify still checks the checksum of the terms. */
+    @Test
+    public void verifyChecksTheTermsAtTheDefaultVersion() throws Throwable
+    {
+        ColumnFamilyStore cfs = createLongTermsSchema();
+        for (int k = 0; k < LONG_TERMS_ROWS; k++)
+            execute("INSERT INTO test_ks." + LONG_TERMS_TABLE + " (k, v) VALUES (?, ?)", k, longTerm(k));
+        flush(KEYSPACE_NAME, LONG_TERMS_TABLE);
+        SSTableReader sstable = Iterables.getOnlyElement(cfs.getLiveSSTables());
+        IndexContext context = index(cfs, LONG_TERMS_INDEX).getIndexContext();
+        IndexComponents.ForRead perIndex = IndexDescriptor.load(sstable, Set.of(context)).perIndexComponents(context);
+        assertThat(perIndex.version()).isEqualTo(DEFAULT_SAI_VERSION);
+        verify(cfs, sstable);
+
+        // one byte of the terms, between the header and the footer, so that only the checksum tells
+        Path file = perIndex.get(IndexComponentType.TERMS_DATA).file().toPath();
+        byte[] bytes = Files.readAllBytes(file);
+        bytes[bytes.length / 2] ^= 0x01;
+        Files.write(file, bytes);
+        assertThatThrownBy(() -> verify(cfs, sstable)).hasRootCauseInstanceOf(CorruptIndexException.class);
     }
 
     private void readsDseIndexAtTheDefaultVersion(DseVersion fixture) throws Throwable
@@ -868,6 +933,39 @@ public class DseSaiFormatCompatibilityTest extends CQLTester
         return rows;
     }
 
+    private ColumnFamilyStore createLongTermsSchema()
+    {
+        schemaChange("CREATE KEYSPACE " + KEYSPACE_NAME +
+                     " WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 1}");
+        schemaChange("CREATE TABLE test_ks." + LONG_TERMS_TABLE + " (k int PRIMARY KEY, v text)");
+        schemaChange("CREATE CUSTOM INDEX " + LONG_TERMS_INDEX + " ON test_ks." + LONG_TERMS_TABLE +
+                     " (v) USING 'StorageAttachedIndex'");
+        waitForIndexQueryable(KEYSPACE_NAME, LONG_TERMS_INDEX);
+        ColumnFamilyStore cfs = Keyspace.open(KEYSPACE_NAME).getColumnFamilyStore(LONG_TERMS_TABLE);
+        cfs.disableAutoCompaction();
+        return cfs;
+    }
+
+    /** The first 200 hex digits of the SHA-256 of {@code "<k>-0"}, then of {@code "<k>-1"}, and so on. */
+    private static String longTerm(int k) throws NoSuchAlgorithmException
+    {
+        MessageDigest sha256 = MessageDigest.getInstance("SHA-256");
+        StringBuilder term = new StringBuilder();
+        for (int i = 0; term.length() < 200; i++)
+            term.append(Hex.bytesToHex(sha256.digest((k + "-" + i).getBytes(StandardCharsets.UTF_8))));
+        return term.substring(0, 200);
+    }
+
+    /** Verifies the sstable as {@code nodetool verify} does without {@code --quick}. */
+    private static void verify(ColumnFamilyStore cfs, SSTableReader sstable)
+    {
+        try (IVerifier verifier = sstable.getVerifier(cfs, new OutputHandler.LogOutput(), false,
+                                                      IVerifier.options().build()))
+        {
+            verifier.verify();
+        }
+    }
+
     // ---------------------------------------------------------------------------------------------------------------
     // a node start over DSE's files
 
@@ -895,14 +993,23 @@ public class DseSaiFormatCompatibilityTest extends CQLTester
     private ColumnFamilyStore startWithFixture(DseVersion fixture, FileChange change)
     throws Exception
     {
-        ColumnFamilyStore cfs = createFixtureSchema();
+        return startWithFiles(createFixtureSchema(), INDEX_NAME, DseFixtures.sstableComponents(fixture), change);
+    }
+
+    /** As {@link #startWithFixture}, for the empty table {@code cfs}, its index {@code indexName} and {@code files}. */
+    private ColumnFamilyStore startWithFiles(ColumnFamilyStore cfs,
+                                             String indexName,
+                                             List<Path> files,
+                                             FileChange change)
+    throws Exception
+    {
         assertThat(cfs.getLiveSSTables()).isEmpty();
-        IndexMetadata indexMetadata = cfs.metadata().indexes.get(INDEX_NAME).orElseThrow();
+        IndexMetadata indexMetadata = cfs.metadata().indexes.get(indexName).orElseThrow();
         // the index the schema holds is registered again below, as at start; until then the table has none
-        cfs.indexManager.removeIndex(INDEX_NAME);
+        cfs.indexManager.removeIndex(indexName);
 
         Path directory = cfs.getDirectories().getDirectoryForNewSSTables().toPath();
-        for (Path file : DseFixtures.sstableComponents(fixture))
+        for (Path file : files)
             Files.copy(file, directory.resolve(file.getFileName()));
         change.apply(directory);
 
@@ -930,7 +1037,7 @@ public class DseSaiFormatCompatibilityTest extends CQLTester
             else
                 StorageService.instance.setNormalModeUnsafe();
         }
-        waitForIndexQueryable(KEYSPACE_NAME, INDEX_NAME);
+        waitForIndexQueryable(KEYSPACE_NAME, indexName);
         return cfs;
     }
 
@@ -1334,6 +1441,11 @@ public class DseSaiFormatCompatibilityTest extends CQLTester
 
     private static StorageAttachedIndex index(ColumnFamilyStore cfs)
     {
-        return (StorageAttachedIndex) cfs.indexManager.getIndexByName(INDEX_NAME);
+        return index(cfs, INDEX_NAME);
+    }
+
+    private static StorageAttachedIndex index(ColumnFamilyStore cfs, String name)
+    {
+        return (StorageAttachedIndex) cfs.indexManager.getIndexByName(name);
     }
 }

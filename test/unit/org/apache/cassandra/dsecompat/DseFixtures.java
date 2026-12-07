@@ -156,6 +156,17 @@ public final class DseFixtures
     }
 
     /**
+     * Directory holding one complete trie ({@code bb}) sstable that DSE 6.8.66 flushed for
+     * {@code ks.t100 (k int PRIMARY KEY, v text)} with the SAI index {@code t100_v_idx} on {@code v}, in the {@code aa}
+     * naming: 100 rows of 200-character values ({@code test/data/dse-compat/README.md}). The footer checksum of the
+     * index's {@code TermsData} isn't the CRC32 of the bytes before it.
+     */
+    public static Path longTermsSSTableDirectory()
+    {
+        return existing(ROOT.resolve("sstables").resolve("dse-6.8.66-t100"));
+    }
+
+    /**
      * Directory holding one complete trie ({@code bb}) sstable of the DSE 6.8.65 materialized view
      * {@code lab.wide_by_v (v text, pk int, ck int, PRIMARY KEY (v, pk, ck))} over
      * {@code lab.wide (pk int, ck int, v text, PRIMARY KEY (pk, ck))}: 5000 rows, each with the primary key
