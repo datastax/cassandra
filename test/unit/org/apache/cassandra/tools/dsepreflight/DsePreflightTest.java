@@ -53,6 +53,7 @@ import org.apache.cassandra.io.sstable.SSTableTxnWriter;
 import org.apache.cassandra.io.sstable.UUIDBasedSSTableId;
 import org.apache.cassandra.io.sstable.format.bti.BtiFormat;
 import org.apache.cassandra.net.DseCompat;
+import org.apache.cassandra.schema.TableId;
 import org.apache.cassandra.service.DseUpgradeMarker;
 import org.apache.cassandra.tools.ToolRunner;
 import org.apache.cassandra.utils.CassandraVersion;
@@ -394,6 +395,41 @@ public class DsePreflightTest
         Run run = assertBlocked(run(node), "TDE_TABLE");
         assertThat(run.findings("TDE_TABLE")).hasSize(1);
         assertThat(run.messages("TDE_TABLE")).isEqualTo("system_info_encryption.enabled is true in dse.yaml");
+    }
+
+    /** A system.paxos sstable still encrypted by system_info_encryption blocks while the setting is off. */
+    @Test
+    public void systemInfoEncryptedSSTablesBlockWithTheSettingOff() throws IOException
+    {
+        DseNodeFixture node = node();
+        Path paxos = Files.createDirectories(node.data.resolve("system").resolve("paxos-" + TableId.forSystemTable("system", "paxos").toHexString()));
+        Files.write(paxos.resolve("bb-1-bti-Data.db"), new byte[0]);
+        Files.write(paxos.resolve("bb-1-bti-TOC.txt"), new byte[0]);
+        writeCompressionInfo(paxos.resolve("bb-1-bti-CompressionInfo.db"), "org.apache.cassandra.io.compress.LZ4Compressor");
+        assertReady(run(node));
+
+        writeCompressionInfo(paxos.resolve("bb-1-bti-CompressionInfo.db"), "org.apache.cassandra.io.compress.EncryptingLZ4Compressor");
+        Run run = assertBlocked(run(node), "TDE_TABLE");
+        assertThat(run.messages("TDE_TABLE"))
+        .isEqualTo("sstables of system.batches and system.paxos still encrypted by system_info_encryption, which is " +
+                   "off in dse.yaml (or dse.yaml could not be read): system.paxos: bb-1-bti-CompressionInfo.db " +
+                   "(EncryptingLZ4Compressor)");
+
+        // a table created before Cassandra 2.1 keeps its directory without an id
+        Files.move(paxos, node.data.resolve("system").resolve("paxos"));
+        assertThat(assertBlocked(run(node), "TDE_TABLE").messages("TDE_TABLE"))
+        .contains("system.paxos: bb-1-bti-CompressionInfo.db (EncryptingLZ4Compressor)");
+    }
+
+    /** A {@code CompressionInfo.db} that holds only the compressor's class name, as its first field. */
+    private static void writeCompressionInfo(Path file, String compressor) throws IOException
+    {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (DataOutputStream out = new DataOutputStream(bytes))
+        {
+            out.writeUTF(compressor);
+        }
+        Files.write(file, bytes.toByteArray());
     }
 
     // ---- access controls and authentication ----

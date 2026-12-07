@@ -104,6 +104,12 @@ final class NodeInspector
     static final int HCD_20_MAJOR = 5;
     /** The longest parameters the header of a DSE hints file is taken to hold; a longer length is a damaged header. */
     static final int MAX_HINTS_PARAMETERS_BYTES = 64 * 1024;
+    /** The tables DSE encrypts while system_info_encryption is enabled in dse.yaml. */
+    static final List<String> SYSTEM_INFO_ENCRYPTED_TABLES = List.of("system.batches", "system.paxos");
+    /** The encrypting compressors of DSE ({@code org.apache.cassandra.io.compress} in DSE), which HCD 2.0 lacks. */
+    static final Set<String> ENCRYPTING_COMPRESSORS = Set.of("EncryptingLZ4Compressor",
+                                                             "EncryptingSnappyCompressor",
+                                                             "EncryptingDeflateCompressor");
     private final NodeLayout layout;
     private final NodeReport report = new NodeReport();
     private final List<Finding> findings = report.findings;
@@ -154,6 +160,7 @@ final class NodeInspector
         guarded("nodes/local and nodes/peers", this::inspectNodesFiles);
         guarded("cassandra.yaml and dse.yaml", this::inspectConfiguration);
         guarded("the data directories", this::inspectDataDirectories);
+        guarded("the sstables of system.batches and system.paxos", this::inspectSystemInfoEncryptedSSTables);
         guarded("the hints directory", this::inspectHints);
         guarded("the commit log directory", this::inspectCommitLog);
         guarded("the metadata directory", this::inspectMetadataDirectory);
@@ -805,9 +812,7 @@ final class NodeInspector
         boolean listedThroughLogs = true;
         try
         {
-            committed = LifecycleTransaction.getFiles(directory.toPath(),
-                                                      (file, type) -> type == Directories.FileType.FINAL && file.name().endsWith("-Data.db"),
-                                                      Directories.OnTxnErr.THROW);
+            committed = committedDataFiles(directory);
         }
         catch (RuntimeException e)
         {
@@ -917,6 +922,89 @@ final class NodeInspector
             }
         }
         report.inputs.put("disk_space", space);
+    }
+
+    /** The {@code -Data.db} files of the committed transactions of a table directory; throws for a log it cannot use. */
+    private static List<File> committedDataFiles(File directory)
+    {
+        return LifecycleTransaction.getFiles(directory.toPath(),
+                                             (file, type) -> type == Directories.FileType.FINAL && file.name().endsWith("-Data.db"),
+                                             Directories.OnTxnErr.THROW);
+    }
+
+    /**
+     * The sstables of {@link #SYSTEM_INFO_ENCRYPTED_TABLES} whose {@code CompressionInfo.db} still names one of
+     * {@link #ENCRYPTING_COMPRESSORS} while {@code system_info_encryption} is off in dse.yaml (it has its own finding
+     * while on): they stay encrypted until they are rewritten, and HCD 2.0 leaves out an sstable whose compressor it
+     * does not have. Only the sstables of committed transactions are read: DSE deletes those a committed rewrite
+     * replaced in the background.
+     */
+    private void inspectSystemInfoEncryptedSSTables()
+    {
+        if (isTrue(get(layout.dseConf, "system_info_encryption", "enabled")))
+            return;
+        List<String> encrypted = new ArrayList<>();
+        for (File dataDirectory : layout.dataDirectories)
+        {
+            for (String name : SYSTEM_INFO_ENCRYPTED_TABLES)
+            {
+                List<String> keyspaceAndTable = Splitter.on('.').splitToList(name);
+                File keyspace = new File(dataDirectory, keyspaceAndTable.get(0));
+                if (!keyspace.isDirectory())
+                    continue;
+                String tableName = keyspaceAndTable.get(1);
+                // <table>-<id>, or <table> for a table created before Cassandra 2.1
+                for (File table : keyspace.listUnchecked(d -> d.isDirectory() &&
+                                                              (DseTableReader.isDirectoryOf(d.name(), tableName) ||
+                                                               d.name().equals(tableName))))
+                {
+                    List<File> dataFiles;
+                    try
+                    {
+                        dataFiles = committedDataFiles(table);
+                    }
+                    catch (RuntimeException e)
+                    {
+                        // the scan of the data directories reports the log
+                        dataFiles = List.of(table.listUnchecked(f -> f.isFile() && f.name().endsWith("-Data.db")));
+                    }
+                    for (File data : dataFiles)
+                    {
+                        String compressionInfo = data.name().substring(0, data.name().length() - "Data.db".length()) +
+                                                 "CompressionInfo.db";
+                        String compressor = sstableCompressor(table.toPath().resolve(compressionInfo));
+                        if (compressor != null && ENCRYPTING_COMPRESSORS.contains(compressor))
+                            encrypted.add(name + ": " + compressionInfo + " (" + compressor + ')');
+                    }
+                }
+            }
+        }
+        if (!encrypted.isEmpty())
+            findings.add(blocking("TDE_TABLE", "sstables of system.batches and system.paxos still encrypted by " +
+                                               "system_info_encryption, which is off in dse.yaml (or dse.yaml could " +
+                                               "not be read): " + list(encrypted)));
+    }
+
+    /**
+     * The simple class name of the compressor a {@code CompressionInfo.db} file names first; nothing else of the file
+     * is read. Null when there is no such file: an uncompressed sstable, or one a compaction removed since the listing.
+     */
+    @Nullable
+    private static String sstableCompressor(Path file)
+    {
+        try (DataInputStream in = new DataInputStream(Files.newInputStream(file)))
+        {
+            String name = in.readUTF();
+            return name.substring(name.lastIndexOf('.') + 1);
+        }
+        catch (NoSuchFileException e)
+        {
+            return null;
+        }
+        catch (IOException e)
+        {
+            throw new UncheckedIOException("cannot read the compressor of " + file + ": " + e, e);
+        }
     }
 
     // ---- hints, commit log, metadata ----
