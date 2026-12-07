@@ -815,7 +815,7 @@ public class QueryProcessor implements QueryHandler
      *   clients, but they will be able to continue using the old prepared statement id after that exception since we
      *   store the query both with and without keyspace.
      * <p>
-     * In storage_compatibility_mode DSE_6_8 and DSE_6_9 we prepare as DSE does, see {@link #prepareAsDse}.
+     * In storage_compatibility_mode DSE_6_8, DSE_6_9 and DSE_5_1 we prepare as DSE does, see {@link #prepareAsDse}.
      */
     public ResultMessage.Prepared prepare(String queryString, ClientState clientState)
     {
@@ -884,9 +884,9 @@ public class QueryProcessor implements QueryHandler
     }
 
     /**
-     * As DSE 6.8 and 6.9 do, looks up, stores and returns only hash 1/3 (2 without a keyspace), whatever the versions
-     * of the other nodes, and refuses an unqualified statement prepared without a keyspace (it is never cached under
-     * hash 4 in these modes).
+     * As DSE 6.8, 6.9 and 5.1 do, looks up, stores and returns only hash 1/3 (2 without a keyspace), whatever
+     * the versions of the other nodes, and refuses an unqualified statement prepared without a keyspace (it is
+     * never cached under hash 4 in these modes).
      */
     private static ResultMessage.Prepared prepareAsDse(String queryString, ClientState clientState)
     {
