@@ -29,6 +29,7 @@ import org.junit.Test;
 import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.Keyspace;
+import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.index.sai.SAITester;
 import org.apache.cassandra.index.sai.StorageAttachedIndex;
 import org.apache.cassandra.index.sai.StorageAttachedIndexGroup;
@@ -61,18 +62,22 @@ public class RebuildWithImmutableComponentsPerKeyspaceTest extends SAITester
         }
     }
 
+    private static WithProperties properties;
+
     @BeforeClass
     public static void setUpConfigProvider()
     {
         // The provider is loaded once per JVM (unit tests are forked per test class), so this must be set before
         // ImmutableSAIComponentsConfigProvider is initialized by the first SAI index build.
-        CassandraRelevantProperties.IMMUTABLE_SAI_COMPONENTS_CONFIG_PROVIDER_CLASS.setString(PerKeyspaceConfigProvider.class.getName());
+        properties = new WithProperties().set(CassandraRelevantProperties.IMMUTABLE_SAI_COMPONENTS_CONFIG_PROVIDER_CLASS,
+                                             PerKeyspaceConfigProvider.class.getName());
     }
 
     @AfterClass
     public static void tearDownConfigProvider()
     {
-        CassandraRelevantProperties.IMMUTABLE_SAI_COMPONENTS_CONFIG_PROVIDER_CLASS.clearValue();
+        if (properties != null)
+            properties.close();
     }
 
     @After
