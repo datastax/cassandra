@@ -231,7 +231,7 @@ public class QueryMessage extends Message.Request
     public String toString(Redaction redaction)
     {
         return String.format("QUERY %s [pageSize = %s] at consistency %s",
-                             redaction == Redaction.REDACT ? RedactionUtil.redactUnparsedCQL(query) : query,
+                             redaction.shouldRedact() ? RedactionUtil.redactUnparsedCQL(query) : query,
                              options.getPageSize(), options.getConsistency());
     }
 }

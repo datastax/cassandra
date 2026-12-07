@@ -149,6 +149,6 @@ public class PrepareMessage extends Message.Request
     @Override
     public String toString(Redaction redaction)
     {
-        return "PREPARE " + (redaction == Redaction.REDACT ? RedactionUtil.redactUnparsedCQL(query) : query);
+        return "PREPARE " + (redaction.shouldRedact() ? RedactionUtil.redactUnparsedCQL(query) : query);
     }
 }

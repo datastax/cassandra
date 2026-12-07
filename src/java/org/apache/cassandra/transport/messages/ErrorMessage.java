@@ -468,7 +468,7 @@ public class ErrorMessage extends Message.Response
     public String toString(Redaction redaction)
     {
         String result = "ERROR " + error.code();
-        if (redaction == Redaction.NONE)
+        if (!redaction.shouldRedact())
             result += ": " + error.getMessage();
         return result;
     }

@@ -189,7 +189,7 @@ public class Orderer
 
     public String getVectorTermAsString(Redaction redaction)
     {
-        return redaction == Redaction.REDACT
+        return redaction.shouldRedact()
                ? RedactionUtil.redact(0)
                : Arrays.toString(getRawVectorTerm());
     }

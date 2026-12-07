@@ -236,7 +236,7 @@ public abstract class Message
         }
 
         /**
-         * Returns a string representation of this request. Requests that can contain sensitive data, such as the
+         * Returns a string representation of this request. Implementations that can contain sensitive data, such as the
          * values in a CQL query, should redact it when asked to do so. Redaction should be applied when the
          * representation is written to logs, and it shouldn't be applied when it is meant for authorized users.
          *

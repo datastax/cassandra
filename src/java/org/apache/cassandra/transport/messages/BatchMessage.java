@@ -329,7 +329,7 @@ public class BatchMessage extends Message.Request
         {
             if (i > 0) sb.append(", ");
             Object queryOrId = queryOrIdList.get(i);
-            sb.append(queryOrId instanceof String && redaction == Redaction.REDACT
+            sb.append(queryOrId instanceof String && redaction.shouldRedact()
                       ? RedactionUtil.redactUnparsedCQL((String) queryOrId)
                       : queryOrId)
               .append(" with ").append(values.get(i).size()).append(" values");

@@ -212,7 +212,7 @@ public abstract class AbstractType<T> implements Comparator<ByteBuffer>, Assignm
      */
     public String toCQLString(ByteBuffer bytes, Redaction redaction)
     {
-        if (redaction == Redaction.REDACT)
+        if (redaction.shouldRedact())
             return RedactionUtil.redact(bytes, isValueLengthFixed());
 
         if (bytes == null)
@@ -240,7 +240,7 @@ public abstract class AbstractType<T> implements Comparator<ByteBuffer>, Assignm
 
     public final String getString(ByteBuffer bytes, Redaction redaction)
     {
-        if (redaction == Redaction.REDACT)
+        if (redaction.shouldRedact())
             return RedactionUtil.redact(bytes, isValueLengthFixed());
 
         return getString(bytes, ByteBufferAccessor.instance);

@@ -1936,7 +1936,7 @@ public class RowFilter
 
         private String likeToCQLString(String pattern, AbstractType<?> type, Redaction redaction, boolean literal)
         {
-            if (redaction == Redaction.REDACT)
+            if (redaction.shouldRedact())
                 return String.format("%s LIKE ?", column.name.toCQLString());
 
             String term = type.getString(value);
@@ -2364,7 +2364,7 @@ public class RowFilter
         @Override
         public String toCQLString(Redaction redaction)
         {
-            return toCQLString(redaction == Redaction.REDACT);
+            return toCQLString(redaction.shouldRedact());
         }
         private static final class DeserializerRegistry
         {

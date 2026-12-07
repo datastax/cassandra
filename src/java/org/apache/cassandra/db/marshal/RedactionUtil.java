@@ -18,6 +18,8 @@ package org.apache.cassandra.db.marshal;
 
 import java.nio.ByteBuffer;
 import java.util.Locale;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import javax.annotation.Nullable;
 
 import org.apache.commons.lang3.StringUtils;
@@ -68,6 +70,8 @@ public final class RedactionUtil
     private static final int MIB_10 = 10 * MIB;
     private static final int MIB_100 = 100 * MIB;
     private static final int GIB = 1024 * MIB;
+
+    private static final Pattern WORD = Pattern.compile("[^\\p{javaWhitespace}]+");
 
     private RedactionUtil()
     {
@@ -157,25 +161,14 @@ public final class RedactionUtil
             return StringUtils.EMPTY;
 
         StringBuilder redacted = new StringBuilder();
-        int length = cql.length();
-        int i = 0;
-        while (true)
+        Matcher words = WORD.matcher(cql);
+        boolean reserved = true;
+        while (reserved && words.find())
         {
-            while (i < length && Character.isWhitespace(cql.charAt(i)))
-                i++;
-
-            int start = i;
-            while (i < length && !Character.isWhitespace(cql.charAt(i)))
-                i++;
-
-            if (start == i)
-                break; // no more words
-
-            String word = cql.substring(start, i).toUpperCase(Locale.ROOT);
-            if (!ReservedKeywords.isReserved(word))
-                break;
-
-            redacted.append(word).append(' ');
+            String word = words.group().toUpperCase(Locale.ROOT);
+            reserved = ReservedKeywords.isReserved(word);
+            if (reserved)
+                redacted.append(word).append(' ');
         }
 
         return redacted.append("...").toString();

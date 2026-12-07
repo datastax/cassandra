@@ -445,6 +445,25 @@ public abstract class Tracing extends ExecutorLocals.Impl
     }
 
     /**
+     * Traces a message that contains sensitive data, such as user-provided values.
+     * <p>
+     * The {@code sensitiveMessage} is the one recorded in the trace events sent to the client.
+     * The {@code redactedMessage} is the one that can be written to the server logs, so it shouldn't contain sensitive
+     * data.
+     *
+     * @param sensitiveMessage the message sent to the client, containing sensitive data
+     * @param redactedMessage the message sent to the client, without any sensitive data
+     */
+    public static void traceSensitive(String sensitiveMessage, String redactedMessage)
+    {
+        final TraceState state = instance.get();
+        if (state == null) // inline isTracing to avoid implicit two calls to state.get()
+            return;
+
+        state.traceSensitive(sensitiveMessage, redactedMessage);
+    }
+
+    /**
      * Called for non-local traces (traces that are not initiated by local node == coordinator).
      */
     public abstract void trace(ClientState clientState, ByteBuffer sessionId, String message, int ttl);

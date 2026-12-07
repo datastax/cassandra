@@ -953,7 +953,7 @@ abstract public class Plan
             if (predicate != null)
             {
                 sb.append("predicate: ");
-                sb.append(predicate.toString(redaction == Redaction.REDACT));
+                sb.append(predicate.toString(redaction.shouldRedact()));
                 sb.append('\n');
             }
             if (ordering != null)
