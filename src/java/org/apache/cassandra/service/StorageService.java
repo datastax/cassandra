@@ -765,7 +765,7 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
         InetAddressAndPort replaceAddress = DatabaseDescriptor.getReplaceAddress();
         logger.info("Gathering node replacement information for {}", replaceAddress);
         Map<InetAddressAndPort, EndpointState> epStates = Gossiper.instance.doShadowRound();
-        DseUpgradeGuards.refuseJoinWithDsePeersInGossip(epStates, replaceAddress, "replacing a node");
+        DseUpgradeGuards.refuseJoinWithDsePeersInGossip(epStates, "replacing a node");
         // as we've completed the shadow round of gossip, we should be able to find the node we're replacing
         EndpointState state = epStates.get(replaceAddress);
         if (state == null)
@@ -887,7 +887,7 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
         logger.debug("Starting shadow gossip round to check for endpoint collision");
         Map<InetAddressAndPort, EndpointState> epStates = Gossiper.instance.doShadowRound(peers);
         if (!SystemKeyspace.bootstrapComplete())
-            DseUpgradeGuards.refuseJoinWithDsePeersInGossip(epStates, null, "bootstrapping a new node");
+            DseUpgradeGuards.refuseJoinWithDsePeersInGossip(epStates, "bootstrapping a new node");
 
         if (epStates.isEmpty() && DatabaseDescriptor.getSeeds().contains(FBUtilities.getBroadcastAddressAndPort()))
             logger.info("Unable to gossip with any peers but continuing anyway since node is in its own seed list. Broadcast address: {}, seeds: {}", FBUtilities.getBroadcastAddressAndPort(), DatabaseDescriptor.getSeeds());

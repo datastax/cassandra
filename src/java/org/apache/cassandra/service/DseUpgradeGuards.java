@@ -101,15 +101,13 @@ public final class DseUpgradeGuards
 
     /**
      * Refuses a new or replacement node, in any mode, whose shadow round shows a node that has not left the ring and
-     * gossips a {@code NET_VERSION} of a DSE peer ({@link DsePeers#isDseVersion}), other than the node it replaces.
+     * gossips a {@code NET_VERSION} of a DSE peer ({@link DsePeers#isDseVersion}).
      */
     public static void refuseJoinWithDsePeersInGossip(Map<InetAddressAndPort, EndpointState> states,
-                                                      InetAddressAndPort replaced,
                                                       String operation) throws ConfigurationException
     {
-        for (Map.Entry<InetAddressAndPort, EndpointState> e : states.entrySet())
-            if (!e.getKey().equals(replaced) && !DsePeers.hasLeftTheRing(e.getValue())
-                && gossipsDseVersion(e.getValue()))
+        for (EndpointState state : states.values())
+            if (!DsePeers.hasLeftTheRing(state) && gossipsDseVersion(state))
                 throw new ConfigurationException(DseCompatRefusals.refuse(operation, UPGRADE_IN_PROGRESS), false);
     }
 
