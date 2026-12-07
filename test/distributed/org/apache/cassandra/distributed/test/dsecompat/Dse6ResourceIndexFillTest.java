@@ -16,6 +16,9 @@
 
 package org.apache.cassandra.distributed.test.dsecompat;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
@@ -41,17 +44,20 @@ import org.apache.cassandra.db.marshal.SetType;
 import org.apache.cassandra.db.marshal.UTF8Type;
 import org.apache.cassandra.distributed.Cluster;
 import org.apache.cassandra.distributed.api.IInvokableInstance;
+import org.apache.cassandra.distributed.api.IMessageFilters;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.distributed.test.TestBaseImpl;
+import org.apache.cassandra.net.Verb;
 import org.apache.cassandra.schema.KeyspaceMetadata;
+import org.apache.cassandra.schema.MigrationCoordinator;
 import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.SchemaConstants;
 import org.apache.cassandra.schema.TableMetadata;
+import org.apache.cassandra.service.DseUpgradeMarker;
 import org.apache.cassandra.utils.Shared;
 
 import static net.bytebuddy.matcher.ElementMatchers.named;
 import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_ALLOW_DDL;
-import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS;
 import static org.apache.cassandra.config.CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION;
 import static org.apache.cassandra.config.DseCompatibilityConfig.DSE_6_TRIE_INDEX_FORMAT_VERSION;
 import static org.apache.cassandra.distributed.api.ConsistencyLevel.ALL;
@@ -138,7 +144,11 @@ public class Dse6ResourceIndexFillTest extends TestBaseImpl
         try (WithProperties properties = new WithProperties().clear(TRIE_INDEX_FORMAT_VERSION)
                                                              .set(STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true);
              Cluster cluster = Cluster.build(3)
-                                      .withInstanceInitializer(DseSystemAuth::install)
+                                      .withInstanceInitializer((cl, node) -> {
+                                          DseSystemAuth.install(cl, node);
+                                          if (node > 1)
+                                              HeldSchemaPulls.install(cl);
+                                      })
                                       .withConfig(c -> c.with(NETWORK, GOSSIP)
                                                         .set("authenticator", "PasswordAuthenticator")
                                                         .set("authorizer", "CassandraAuthorizer")
@@ -165,7 +175,7 @@ public class Dse6ResourceIndexFillTest extends TestBaseImpl
                 cluster.schemaChange(withKeyspace("CREATE TABLE %s." + table + " (k int PRIMARY KEY)"));
 
             // a restart in the mode, with this software's definition, keeps DSE's tables and columns
-            restart(cluster, "DSE_6_8");
+            restartInTheMode(cluster);
             for (IInvokableInstance instance : cluster)
             {
                 assertThat(instance.callOnInstance(Dse6ResourceIndexFillTest::tablesDseLacks)).isEmpty();
@@ -189,16 +199,39 @@ public class Dse6ResourceIndexFillTest extends TestBaseImpl
             }
             assertThat(fillThreadAlive()).isFalse();
 
-            // the first start without the mode creates the tables DSE lacks and fills the index, keeping DSE's
-            // columns. The upgrade marker the mode wrote is ignored through
-            // cassandra.storage_compatibility_mode.ignore_dse_peers; DSE_6 sets
+            // the rolling restart out of the mode: the first node creates the tables DSE lacks, keeping DSE's columns,
+            // and fills the index only once the live nodes agree on the schema. Its peers still in the mode lack the
+            // table until they pull its schema, held here with its push. The mode sets
             // cassandra.trie_index_format_version, which a start without the mode does not need
-            try (WithProperties none = new WithProperties().clear(TRIE_INDEX_FORMAT_VERSION)
-                                                           .set(STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS, true))
+            IMessageFilters.Filter heldSchemaPush = cluster.filters().verbs(Verb.SCHEMA_PUSH_REQ.id).from(1).drop();
+            try (WithProperties upgrading = new WithProperties().clear(TRIE_INDEX_FORMAT_VERSION))
             {
-                restart(cluster, "UPGRADING");
+                HeldSchemaPulls.State.held = true;
+                restartOutOfTheMode(cluster.get(1));
+                await().atMost(1, TimeUnit.MINUTES)
+                       .until(() -> !cluster.get(1).logs().grep("Filling system_auth.resource_role_permissons_index " +
+                                                                "waits for the live nodes to agree on the schema").getResult().isEmpty());
+                assertThat(filled(cluster.get(1))).isFalse();
+                for (int i = 2; i <= 3; i++)
+                    assertThat(cluster.get(i).callOnInstance(Dse6ResourceIndexFillTest::tablesDseLacks)).isEmpty();
+
+                // the peers pull it on their next periodic pull, every minute
+                heldSchemaPush.off();
+                HeldSchemaPulls.State.held = false;
+                await().atMost(3, TimeUnit.MINUTES).until(() -> filled(cluster.get(1)));
+                for (int i = 2; i <= 3; i++)
+                    assertThat(cluster.get(i).callOnInstance(Dse6ResourceIndexFillTest::tablesDseLacks))
+                    .containsExactlyInAnyOrder(AuthKeyspace.RESOURCE_ROLE_INDEX, AuthKeyspace.NETWORK_PERMISSIONS);
+
+                restartOutOfTheMode(cluster.get(2));
+                restartOutOfTheMode(cluster.get(3));
                 await().atMost(2, TimeUnit.MINUTES)
                        .until(() -> cluster.stream().allMatch(Dse6ResourceIndexFillTest::filled));
+            }
+            finally
+            {
+                heldSchemaPush.off();
+                HeldSchemaPulls.State.held = false;
             }
             String filled = "Filled system_auth.resource_role_permissons_index with an entry for each of the 2 rows " +
                             "of role_permissions";
@@ -223,14 +256,35 @@ public class Dse6ResourceIndexFillTest extends TestBaseImpl
         }
     }
 
-    private static void restart(Cluster cluster, String mode) throws Exception
+    private static void restartInTheMode(Cluster cluster) throws Exception
     {
         for (int i = 3; i >= 1; i--)
             cluster.get(i).shutdown().get();
         for (IInvokableInstance instance : cluster)
         {
-            instance.config().set("storage_compatibility_mode", mode);
+            instance.config().set("storage_compatibility_mode", "DSE_6_8");
             instance.startup();
+        }
+    }
+
+    /** Restarts {@code instance} in {@code UPGRADING} with the upgrade marker deleted, as every node runs this software. */
+    private static void restartOutOfTheMode(IInvokableInstance instance) throws Exception
+    {
+        assertThat(instance.callOnInstance(Dse6ResourceIndexFillTest::deleteUpgradeMarker)).isTrue();
+        instance.shutdown().get();
+        instance.config().set("storage_compatibility_mode", "UPGRADING");
+        instance.startup();
+    }
+
+    private static boolean deleteUpgradeMarker()
+    {
+        try
+        {
+            return Files.deleteIfExists(DseUpgradeMarker.path());
+        }
+        catch (IOException e)
+        {
+            throw new UncheckedIOException(e);
         }
     }
 
@@ -325,6 +379,30 @@ public class Dse6ResourceIndexFillTest extends TestBaseImpl
         public static class State
         {
             public static volatile boolean enabled;
+        }
+    }
+
+    /** While held, the node pulls no schema from its peers, so a peer's newer schema version stays unreceived. */
+    public static class HeldSchemaPulls
+    {
+        static void install(ClassLoader cl)
+        {
+            new ByteBuddy().rebase(MigrationCoordinator.class)
+                           .method(named("shouldPullFromEndpoint")).intercept(MethodDelegation.to(HeldSchemaPulls.class))
+                           .make()
+                           .load(cl, ClassLoadingStrategy.Default.INJECTION);
+        }
+
+        @SuppressWarnings("unused")
+        public static boolean shouldPullFromEndpoint(@SuperCall Callable<Boolean> real) throws Exception
+        {
+            return !State.held && real.call();
+        }
+
+        @Shared
+        public static class State
+        {
+            public static volatile boolean held;
         }
     }
 
