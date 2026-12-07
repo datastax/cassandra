@@ -431,6 +431,18 @@ public abstract class ReadCommand extends AbstractReadQuery
         return createResponse(iterator, rdi, MessagingService.current_version);
     }
 
+    /**
+     * The response of the coordinator's own read, see {@link ReadResponse#createLocalDataResponse}.
+     */
+    public ReadResponse createLocalResponse(UnfilteredPartitionIterator iterator, RepairedDataInfo rdi)
+    {
+        if (isDigestQuery() || !isSinglePartitionRead())
+            return createResponse(iterator, rdi);
+
+        iterator = RTBoundValidator.validate(iterator, Stage.PROCESSED, true);
+        return ReadResponse.createLocalDataResponse(iterator, this, rdi);
+    }
+
     ReadResponse createResponse(UnfilteredPartitionIterator iterator, RepairedDataInfo rdi, int version)
     {
         // validate that the sequence of RT markers is correct: open is followed by close, deletion times for both

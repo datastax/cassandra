@@ -213,6 +213,20 @@ public abstract class UnfilteredRowIterators
      */
     public static void digest(UnfilteredRowIterator iterator, Digest digest, int version)
     {
+        digestBeforeRows(iterator, digest);
+
+        while (iterator.hasNext())
+        {
+            Unfiltered unfiltered = iterator.next();
+            unfiltered.digest(digest);
+        }
+    }
+
+    /**
+     * Digests what {@link #digest} digests of the partition before its rows.
+     */
+    public static void digestBeforeRows(UnfilteredRowIterator iterator, Digest digest)
+    {
         digest.update(iterator.partitionKey().getKey());
         iterator.partitionLevelDeletion().digest(digest);
         iterator.columns().regulars.digest(digest);
@@ -230,12 +244,6 @@ public abstract class UnfilteredRowIterators
             iterator.columns().statics.digest(digest);
         digest.updateWithBoolean(iterator.isReverseOrder());
         iterator.staticRow().digest(digest);
-
-        while (iterator.hasNext())
-        {
-            Unfiltered unfiltered = iterator.next();
-            unfiltered.digest(digest);
-        }
     }
 
     /**

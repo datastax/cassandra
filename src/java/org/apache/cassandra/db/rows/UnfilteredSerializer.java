@@ -696,7 +696,9 @@ public class UnfilteredSerializer
     {
         if (helper.includes(column))
         {
-            Cell<byte[]> cell = Cell.serializer.deserialize(in, rowLiveness, column, header, helper, ByteArrayAccessor.instance);
+            // DSE 6.8 and 6.9 digest a frozen UDT value read from an sstable with the type its header records
+            Cell<byte[]> cell = Cell.serializer.deserialize(in, rowLiveness, header.columnAsWritten(column), header, helper,
+                                                            ByteArrayAccessor.instance);
             if (helper.includes(cell, rowLiveness) && !helper.isDropped(cell, false))
                 builder.addCell(cell);
         }

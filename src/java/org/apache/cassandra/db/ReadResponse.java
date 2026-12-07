@@ -20,11 +20,14 @@ package org.apache.cassandra.db;
 import java.io.*;
 import java.nio.ByteBuffer;
 
+import javax.annotation.Nullable;
+
 import com.google.common.annotations.VisibleForTesting;
 
 import org.apache.cassandra.db.filter.ColumnFilter;
 import org.apache.cassandra.db.partitions.*;
 import org.apache.cassandra.db.rows.*;
+import org.apache.cassandra.db.transform.Transformation;
 import org.apache.cassandra.io.IVersionedSerializer;
 import org.apache.cassandra.io.util.DataInputBuffer;
 import org.apache.cassandra.io.util.DataInputPlus;
@@ -32,8 +35,10 @@ import org.apache.cassandra.io.util.DataOutputBuffer;
 import org.apache.cassandra.io.util.DataOutputPlus;
 import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.net.MessagingService;
+import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.utils.ByteBufferUtil;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 public abstract class ReadResponse
 {
@@ -55,6 +60,63 @@ public abstract class ReadResponse
                                            int version)
     {
         return new LocalDataResponse(data, command, rdi, version);
+    }
+
+    /**
+     * The data response of a coordinator's own single partition read. DSE 6.8 and 6.9 digest a coordinator's own data
+     * as read, with the type each cell was read with (see SerializationHeader#columnAsWritten), which the data built
+     * from it doesn't keep, so in the DSE 6 modes the response of a table with a frozen UDT column keeps that digest.
+     */
+    static ReadResponse createLocalDataResponse(UnfilteredPartitionIterator data, ReadCommand command, RepairedDataInfo rdi)
+    {
+        if (!StorageCompatibilityMode.current().isDse6() || !hasFrozenUdtColumn(command.metadata()))
+            return createDataResponse(data, command, rdi);
+
+        Digest digest = Digest.forReadResponse();
+        return new LocalDataResponse(digesting(data, digest), command, rdi, MessagingService.current_version, digest);
+    }
+
+    private static boolean hasFrozenUdtColumn(TableMetadata metadata)
+    {
+        for (ColumnMetadata column : metadata.regularAndStaticColumns())
+        {
+            if (column.type.isUDT() && !column.type.isMultiCell())
+                return true;
+        }
+        return false;
+    }
+
+    /**
+     * {@code iterator}, digesting its partitions into {@code digest} as they are read, as
+     * {@link UnfilteredPartitionIterators#digest} does in the DSE 6 modes.
+     */
+    private static UnfilteredPartitionIterator digesting(UnfilteredPartitionIterator iterator, Digest digest)
+    {
+        return Transformation.apply(iterator, new Transformation<UnfilteredRowIterator>()
+        {
+            @Override
+            protected UnfilteredRowIterator applyToPartition(UnfilteredRowIterator partition)
+            {
+                if (partition.isEmpty())
+                    return partition;
+                UnfilteredRowIterators.digestBeforeRows(partition, digest);
+                return Transformation.apply(partition, this);
+            }
+
+            @Override
+            protected Row applyToRow(Row row)
+            {
+                row.digest(digest);
+                return row;
+            }
+
+            @Override
+            protected RangeTombstoneMarker applyToMarker(RangeTombstoneMarker marker)
+            {
+                marker.digest(digest);
+                return marker;
+            }
+        });
     }
 
     public static ReadResponse createSimpleDataResponse(UnfilteredPartitionIterator data, ColumnFilter selection)
@@ -208,12 +270,25 @@ public abstract class ReadResponse
          */
         private final Pre40Data pre40;
 
+        // the digest of the data as read, if made then
+        @Nullable
+        private final ByteBuffer digest;
+
         private LocalDataResponse(UnfilteredPartitionIterator iter,
                                   ReadCommand command,
                                   RepairedDataInfo rdi,
                                   int version)
         {
-            // the repaired data digest is complete only once build() has consumed the iterator
+            this(iter, command, rdi, version, null);
+        }
+
+        private LocalDataResponse(UnfilteredPartitionIterator iter,
+                                  ReadCommand command,
+                                  RepairedDataInfo rdi,
+                                  int version,
+                                  @Nullable Digest digest)
+        {
+            // the repaired data digest and the digest are complete only once build() has consumed the iterator
             super(build(iter, command.columnFilter(), version),
                   rdi.getDigest(), rdi.isConclusive(),
                   version,
@@ -221,6 +296,7 @@ public abstract class ReadResponse
             // data built at a pre-4.0 version is sent as built at every version: readDeletionTime reads LIVE from the
             // timestamp alone
             pre40 = version < MessagingService.VERSION_40 ? null : newPre40Data(iter, command.columnFilter());
+            this.digest = digest == null ? null : ByteBuffer.wrap(digest.digest());
         }
 
         private LocalDataResponse(UnfilteredPartitionIterator iter, ColumnFilter selection)
@@ -228,6 +304,13 @@ public abstract class ReadResponse
             super(build(iter, selection), null, false, MessagingService.current_version,
                   DeserializationHelper.Flag.LOCAL);
             pre40 = newPre40Data(iter, selection);
+            digest = null;
+        }
+
+        @Override
+        public ByteBuffer digest(ReadCommand command)
+        {
+            return digest == null ? super.digest(command) : digest;
         }
 
         private static Pre40Data newPre40Data(UnfilteredPartitionIterator iter, ColumnFilter selection)

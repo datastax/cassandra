@@ -96,8 +96,9 @@ public class Digest
     }
 
     /**
-     * Whether this digest follows DSE 6.8 and 6.9: it leaves out partitions without a deletion, static row or rows, and
-     * digests the static column names only for a static row that isn't empty.
+     * Whether this digest follows DSE 6.8 and 6.9: it leaves out partitions without a deletion, static row or rows,
+     * digests the static column names only for a static row that isn't empty, and pads frozen UDT values with fewer
+     * fields than their type (see UserType#padWithNullFields).
      */
     public boolean digestsAsDse6()
     {

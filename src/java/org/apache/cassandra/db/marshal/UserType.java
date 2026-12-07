@@ -145,6 +145,36 @@ public class UserType extends TupleType implements SchemaElement
         return false;
     }
 
+    /**
+     * {@code value} with null fields added up to the fields of this type, as DSE 6.8 and 6.9 digest a frozen value
+     * with fewer fields; {@code value} itself if it has them all or doesn't split into fields of this type.
+     */
+    public <V> V padWithNullFields(V value, ValueAccessor<V> accessor)
+    {
+        int length = accessor.size(value);
+        int position = 0;
+        int fields = 0;
+        while (position < length)
+        {
+            if (fields == size() || length - position < 4)
+                return value;
+            int fieldLength = accessor.getInt(value, position);
+            position += 4;
+            if (fieldLength > length - position)
+                return value;
+            position += Math.max(fieldLength, 0);
+            fields++;
+        }
+        if (fields == size())
+            return value;
+
+        V padded = accessor.allocate(length + 4 * (size() - fields));
+        int offset = accessor.copyTo(value, 0, padded, accessor, 0, length);
+        for (; fields < size(); fields++)
+            offset += accessor.putInt(padded, offset, -1);
+        return padded;
+    }
+
     public AbstractType<?> fieldType(int i)
     {
         return type(i);

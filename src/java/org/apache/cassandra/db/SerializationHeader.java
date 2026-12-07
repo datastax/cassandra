@@ -28,6 +28,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.stream.Collectors;
 
+import javax.annotation.Nullable;
+
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.Iterables;
 import org.slf4j.Logger;
@@ -39,6 +41,7 @@ import org.apache.cassandra.db.filter.ColumnFilter;
 import org.apache.cassandra.db.marshal.AbstractType;
 import org.apache.cassandra.db.marshal.CompositeType;
 import org.apache.cassandra.db.marshal.UTF8Type;
+import org.apache.cassandra.db.marshal.UserType;
 import org.apache.cassandra.db.rows.Cell;
 import org.apache.cassandra.db.rows.CellData;
 import org.apache.cassandra.db.rows.EncodingStats;
@@ -58,6 +61,7 @@ import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.serializers.AbstractTypeSerializer;
 import org.apache.cassandra.utils.ByteBufferUtil;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 public class SerializationHeader
 {
@@ -75,6 +79,10 @@ public class SerializationHeader
 
     private final Map<ByteBuffer, AbstractType<?>> typeMap;
 
+    // the columns whose type in an sstable's header is a frozen UDT with fewer fields than the schema's, with that type
+    @Nullable
+    private final Map<ByteBuffer, ColumnMetadata> udtColumnsAsWritten;
+
     private SerializationHeader(boolean isForSSTable,
                                 AbstractType<?> keyType,
                                 List<AbstractType<?>> clusteringTypes,
@@ -82,12 +90,24 @@ public class SerializationHeader
                                 EncodingStats stats,
                                 Map<ByteBuffer, AbstractType<?>> typeMap)
     {
+        this(isForSSTable, keyType, clusteringTypes, columns, stats, typeMap, null);
+    }
+
+    private SerializationHeader(boolean isForSSTable,
+                                AbstractType<?> keyType,
+                                List<AbstractType<?>> clusteringTypes,
+                                RegularAndStaticColumns columns,
+                                EncodingStats stats,
+                                Map<ByteBuffer, AbstractType<?>> typeMap,
+                                @Nullable Map<ByteBuffer, ColumnMetadata> udtColumnsAsWritten)
+    {
         this.isForSSTable = isForSSTable;
         this.keyType = keyType;
         this.clusteringTypes = clusteringTypes;
         this.columns = columns;
         this.stats = stats;
         this.typeMap = typeMap;
+        this.udtColumnsAsWritten = udtColumnsAsWritten;
     }
 
     public static SerializationHeader makeWithoutStats(TableMetadata metadata)
@@ -196,6 +216,18 @@ public class SerializationHeader
     public AbstractType<?> getType(ColumnMetadata column)
     {
         return typeMap == null ? column.type : typeMap.get(column.name.bytes);
+    }
+
+    /**
+     * In the DSE 6 modes, {@code column} with the type this sstable header records for it if that is a frozen UDT with
+     * fewer fields than the schema's; {@code column} itself otherwise, and for a dropped column.
+     */
+    public ColumnMetadata columnAsWritten(ColumnMetadata column)
+    {
+        if (udtColumnsAsWritten == null || column.isDropped())
+            return column;
+        ColumnMetadata asWritten = udtColumnsAsWritten.get(column.name.bytes);
+        return asWritten == null || asWritten.kind != column.kind ? column : asWritten;
     }
 
     public void writeTimestamp(long timestamp, DataOutputPlus out) throws IOException
@@ -629,6 +661,7 @@ public class SerializationHeader
         public SerializationHeader toHeader(String descriptor, TableMetadata metadata, Version sstableVersion, boolean isForOfflineTool) throws UnknownColumnException
         {
             Map<ByteBuffer, AbstractType<?>> typeMap = new HashMap<>(staticColumns.size() + regularColumns.size());
+            Map<ByteBuffer, ColumnMetadata> udtColumnsAsWritten = null;
 
             RegularAndStaticColumns.Builder builder = RegularAndStaticColumns.builder();
             for (Map<ByteBuffer, AbstractType<?>> map : ImmutableList.of(staticColumns, regularColumns))
@@ -673,6 +706,12 @@ public class SerializationHeader
                                                               droppedColumn.kind,
                                                               droppedColumn.getMask());
                     }
+                    else if (StorageCompatibilityMode.current().isDse6() && isFrozenUdtWithFewerFields(type, column.type))
+                    {
+                        if (udtColumnsAsWritten == null)
+                            udtColumnsAsWritten = new HashMap<>();
+                        udtColumnsAsWritten.put(name, column.withNewType(type));
+                    }
                     builder.add(column);
                 }
             }
@@ -685,7 +724,14 @@ public class SerializationHeader
                                                                                sstableVersion.hasImplicitlyFrozenTuples(),
                                                                                isForOfflineTool);
 
-            return new SerializationHeader(true, keyType, clusteringTypes, builder.build(), stats, typeMap);
+            return new SerializationHeader(true, keyType, clusteringTypes, builder.build(), stats, typeMap,
+                                           udtColumnsAsWritten);
+        }
+
+        private static boolean isFrozenUdtWithFewerFields(AbstractType<?> written, AbstractType<?> type)
+        {
+            return written.isUDT() && !written.isMultiCell() && type.isUDT() && !type.isMultiCell()
+                   && ((UserType) written).size() < ((UserType) type).size();
         }
 
         @Override
