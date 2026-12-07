@@ -24,6 +24,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 
 import io.netty.util.concurrent.FastThreadLocal;
 import org.apache.cassandra.concurrent.ExecutorLocal;
+import org.apache.cassandra.transport.CBUtil;
 import org.apache.cassandra.utils.FBUtilities;
 
 public class ClientWarn implements ExecutorLocal<ClientWarn.State>
@@ -110,8 +111,8 @@ public class ClientWarn implements ExecutorLocal<ClientWarn.State>
 
         private static String maybeTruncate(String warning)
         {
-            return warning.length() > FBUtilities.MAX_UNSIGNED_SHORT
-                   ? warning.substring(0, FBUtilities.MAX_UNSIGNED_SHORT - TRUNCATED.length()) + TRUNCATED
+            return CBUtil.encodedUTF8Length(warning) > FBUtilities.MAX_UNSIGNED_SHORT
+                   ? CBUtil.truncateString(warning, FBUtilities.MAX_UNSIGNED_SHORT - TRUNCATED.length()) + TRUNCATED
                    : warning;
         }
 

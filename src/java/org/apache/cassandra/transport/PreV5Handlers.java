@@ -19,6 +19,7 @@
 package org.apache.cassandra.transport;
 
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.transport.ClientResourceLimits.Overload;
@@ -39,7 +40,9 @@ import org.apache.cassandra.exceptions.OverloadedException;
 import org.apache.cassandra.metrics.ClientMetrics;
 import org.apache.cassandra.net.ResourceLimits;
 import org.apache.cassandra.transport.messages.ErrorMessage;
+import org.apache.cassandra.transport.messages.EventMessage;
 import org.apache.cassandra.utils.JVMStabilityInspector;
+import org.apache.cassandra.utils.NoSpamLogger;
 import org.apache.cassandra.utils.Throwables;
 
 import static org.apache.cassandra.transport.CQLMessageHandler.RATE_LIMITER_DELAY_UNIT;
@@ -284,10 +287,26 @@ public class PreV5Handlers
     {
         public static final ProtocolEncoder instance = new ProtocolEncoder();
         private ProtocolEncoder(){}
+        private static final Logger logger = LoggerFactory.getLogger(ProtocolEncoder.class);
+
         public void encode(ChannelHandlerContext ctx, Message source, List<Object> results)
         {
             ProtocolVersion version = getConnectionVersion(ctx);
-            results.add(source.encode(version));
+            try
+            {
+                results.add(source.encode(version));
+            }
+            catch (Throwable t)
+            {
+                // a response that can't be encoded is answered with a server error, as Dispatcher does for v5
+                if (!(source instanceof Message.Response) || source instanceof EventMessage)
+                    throw t;
+                JVMStabilityInspector.inspectThrowable(t);
+                NoSpamLogger.log(logger, NoSpamLogger.Level.ERROR, 1, TimeUnit.MINUTES, "Failed to encode a {} response", source.type, t);
+                ErrorMessage error = ErrorMessage.fromException(new ServerError("Failed to encode the response"));
+                error.setStreamId(source.getStreamId());
+                results.add(error.encode(version));
+            }
         }
     }
 

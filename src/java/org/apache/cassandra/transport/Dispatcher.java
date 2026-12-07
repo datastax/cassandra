@@ -249,10 +249,20 @@ public class Dispatcher
                                            final ProtocolVersion version,
                                            final FrameEncoder.PayloadAllocator allocator)
     {
-        return eventMessage -> flush(new FlushItem.Framed(channel,
-                                                          eventMessage.encode(version),
-                                                          null,
-                                                          allocator,
-                                                          f -> f.response.release()));
+        return eventMessage -> {
+            Envelope envelope;
+            try
+            {
+                envelope = eventMessage.encode(version);
+            }
+            catch (Throwable t)
+            {
+                // dropped: throwing would stop the delivery to the remaining channels and fail the notifier
+                JVMStabilityInspector.inspectThrowable(t);
+                NoSpamLogger.log(logger, NoSpamLogger.Level.ERROR, 1, TimeUnit.MINUTES, "Failed to encode a {} event", eventMessage.event.type, t);
+                return;
+            }
+            flush(new FlushItem.Framed(channel, envelope, null, allocator, f -> f.response.release()));
+        };
     }
 }

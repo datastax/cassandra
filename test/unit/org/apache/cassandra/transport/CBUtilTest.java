@@ -18,6 +18,7 @@
 
 package org.apache.cassandra.transport;
 
+import com.google.common.base.Strings;
 import org.junit.After;
 import org.junit.Assert;
 import org.junit.Test;
@@ -25,6 +26,7 @@ import org.junit.Test;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.ByteBufAllocator;
 import io.netty.buffer.PooledByteBufAllocator;
+import org.apache.cassandra.utils.FBUtilities;
 import org.assertj.core.api.Assertions;
 import org.quicktheories.generators.SourceDSL;
 
@@ -69,6 +71,18 @@ public class CBUtilTest
         Assert.assertEquals(0, buf.readerIndex());
         Assert.assertEquals(text, CBUtil.readString(buf));
         Assert.assertEquals(buf.writerIndex(), buf.readerIndex());
+    }
+
+    @Test
+    public void writeStringOverMaxLength()
+    {
+        String text = Strings.repeat("a", FBUtilities.MAX_UNSIGNED_SHORT);
+        buf = allocator.heapBuffer(CBUtil.sizeOfString(text));
+        CBUtil.writeString(text, buf);
+        Assert.assertEquals(text, CBUtil.readString(buf));
+
+        buf.clear();
+        Assertions.assertThatThrownBy(() -> CBUtil.writeString(text + 'a', buf)).isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test

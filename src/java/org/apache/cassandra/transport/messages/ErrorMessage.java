@@ -36,6 +36,7 @@ import org.apache.cassandra.db.WriteType;
 import org.apache.cassandra.exceptions.*;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.transport.*;
+import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.MD5Digest;
 
 /**
@@ -196,8 +197,7 @@ public class ErrorMessage extends Message.Response
         {
             final TransportException err = getBackwardsCompatibleException(msg, version);
             dest.writeInt(err.code().value);
-            String errorString = err.getMessage() == null ? "" : err.getMessage();
-            CBUtil.writeString(errorString, dest);
+            CBUtil.writeString(errorString(err), dest);
 
             switch (err.code())
             {
@@ -279,8 +279,7 @@ public class ErrorMessage extends Message.Response
         public int encodedSize(ErrorMessage msg, ProtocolVersion version)
         {
             TransportException err = getBackwardsCompatibleException(msg, version);
-            String errorString = err.getMessage() == null ? "" : err.getMessage();
-            int size = 4 + CBUtil.sizeOfString(errorString);
+            int size = 4 + CBUtil.sizeOfString(errorString(err));
             switch (err.code())
             {
                 case UNAVAILABLE:
@@ -346,6 +345,15 @@ public class ErrorMessage extends Message.Response
             return size;
         }
     };
+
+    /**
+     * The error's message, cut to a prefix that {@link CBUtil#writeString} accepts.
+     */
+    private static String errorString(TransportException err)
+    {
+        String message = err.getMessage();
+        return message == null ? "" : CBUtil.truncateString(message, FBUtilities.MAX_UNSIGNED_SHORT);
+    }
 
     private static TransportException getBackwardsCompatibleException(ErrorMessage msg, ProtocolVersion version)
     {
