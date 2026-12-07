@@ -169,7 +169,7 @@ public class Gossiper implements IFailureDetectionEventListener, GossiperMBean, 
     final Set<InetAddressAndPort> liveEndpoints = new ConcurrentSkipListSet<>();
 
     /* Inflight echo requests. */
-    private final Map<InetAddressAndPort, EndpointState> inflightEcho = new ConcurrentHashMap<>();
+    private final Map<InetAddressAndPort, InflightEcho> inflightEcho = new ConcurrentHashMap<>();
 
     /* unreachable member set */
     private final Map<InetAddressAndPort, Long> unreachableEndpoints = new ConcurrentHashMap<>();
@@ -1626,8 +1626,11 @@ public class Gossiper implements IFailureDetectionEventListener, GossiperMBean, 
     {
         localState.markDead();
 
-        EndpointState prevState = inflightEcho.put(addr, localState);
-        boolean sendEcho = !localState.equals(prevState);
+        InflightEcho echo = new InflightEcho(localState);
+        // an echo already pending for this state stays in place, so that its own failure still removes it
+        InflightEcho pending = inflightEcho.compute(addr, (ep, prev) ->
+                                                    prev != null && localState.equals(prev.state) ? prev : echo);
+        boolean sendEcho = pending == echo;
         if (sendEcho)
         {
             Message<NoPayload> echoMessage = Message.out(ECHO_REQ, noPayload);
@@ -1638,9 +1641,9 @@ public class Gossiper implements IFailureDetectionEventListener, GossiperMBean, 
                 public void onResponse(Message msg)
                 {
                     runInGossipStageBlocking(() -> {
-                        EndpointState epState = inflightEcho.remove(addr);
-                        if (epState != null)
-                            realMarkAlive(addr, epState);
+                        InflightEcho inflight = inflightEcho.remove(addr);
+                        if (inflight != null)
+                            realMarkAlive(addr, inflight.state);
                     });
                 }
 
@@ -1654,7 +1657,8 @@ public class Gossiper implements IFailureDetectionEventListener, GossiperMBean, 
                 public void onFailure(InetAddressAndPort from, RequestFailureReason failureReason)
                 {
                     logger.trace("ECHO_REQ to {} failed ({})", addr, failureReason);
-                    inflightEcho.remove(addr);
+                    // a late failure must not remove the entry of a newer echo
+                    inflightEcho.remove(addr, echo);
                 }
             };
             MessagingService.instance().sendWithCallback(echoMessage, addr, echoHandler);
@@ -1663,6 +1667,17 @@ public class Gossiper implements IFailureDetectionEventListener, GossiperMBean, 
             logger.trace("Skipping ECHO_REQ to {} since it is already inflight", addr);
 
         GossiperDiagnostics.markedAlive(this, addr, localState);
+    }
+
+    /** A pending ECHO_REQ; compared by identity, one instance per request sent. */
+    private static final class InflightEcho
+    {
+        private final EndpointState state;
+
+        private InflightEcho(EndpointState state)
+        {
+            this.state = state;
+        }
     }
 
     @VisibleForTesting
