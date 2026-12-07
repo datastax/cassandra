@@ -1951,6 +1951,22 @@ public class DsePreflightTest
         assertThat(run.messages("NOT_A_DSE_NODE")).contains("but a nodes/local.old");
     }
 
+    @Test
+    public void anInterruptedRewriteOfNodesPeersBlocks() throws IOException
+    {
+        DseNodeFixture node = node();
+        Path nodes = node.metadata.resolve("nodes");
+        Files.move(nodes.resolve("peers"), nodes.resolve("peers.old"));
+        Run run = assertBlocked(run(node), "UNREADABLE_INPUT");
+        assertThat(run.messages("UNREADABLE_INPUT"))
+        .isEqualTo("cannot read nodes/peers: a nodes/peers.old is left in " + nodes + ": an interrupted rewrite");
+        assertThat(run.findings("NO_PEERS_FILE")).isEmpty();
+
+        // beside nodes/peers too: DSE puts nodes/peers.old back in its place
+        Files.copy(nodes.resolve("peers.old"), nodes.resolve("peers"));
+        assertThat(assertBlocked(run(node), "UNREADABLE_INPUT").messages("UNREADABLE_INPUT")).contains("a nodes/peers.old is left");
+    }
+
     // ---- more warnings ----
 
     @Test

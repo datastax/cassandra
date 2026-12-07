@@ -269,19 +269,28 @@ final class NodeInspector
         {
             findings.add(blocking("UNREADABLE_INPUT", cannotRead("nodes/local") + e.getMessage()));
         }
-        try
+        // DSE, and the import of HCD 2.0, put it back in place of nodes/peers
+        if (Files.exists(nodes.resolve("peers.old")))
         {
-            peers = NodesEntry.readPeers(nodes);
-            peersRead = true;
-            // a DSE 6.9.26 node that never had a peer writes no nodes/peers; uncounted without a local data center
-            peersFileMissing = !Files.exists(nodes.resolve("peers")) && local != null && local.dataCenter != null;
-            if (peersFileMissing)
-                findings.add(info("NO_PEERS_FILE",
-                                  "no nodes/peers in " + nodes + ": this node is counted as a single node"));
+            findings.add(blocking("UNREADABLE_INPUT", cannotRead("nodes/peers") + "a nodes/peers.old is left in " +
+                                                      nodes + ": an interrupted rewrite"));
         }
-        catch (RuntimeException e)
+        else
         {
-            findings.add(blocking("UNREADABLE_INPUT", cannotRead("nodes/peers") + e.getMessage()));
+            try
+            {
+                peers = NodesEntry.readPeers(nodes);
+                peersRead = true;
+                // a DSE 6.9.26 node that never had a peer writes no nodes/peers; uncounted without a local data center
+                peersFileMissing = !Files.exists(nodes.resolve("peers")) && local != null && local.dataCenter != null;
+                if (peersFileMissing)
+                    findings.add(info("NO_PEERS_FILE",
+                                      "no nodes/peers in " + nodes + ": this node is counted as a single node"));
+            }
+            catch (RuntimeException e)
+            {
+                findings.add(blocking("UNREADABLE_INPUT", cannotRead("nodes/peers") + e.getMessage()));
+            }
         }
 
         String installed = null;
