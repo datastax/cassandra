@@ -47,6 +47,7 @@ import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.FBUtilities;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
@@ -1035,6 +1036,53 @@ public class ColumnFilterRowTest
         assertNull(filtered.getCell(v1));
         assertEquals(0, filtered.getCell(v2, cellPath(2)).buffer().remaining());
         assertEquals(1, filtered.getComplexColumnData(v2).cellsCount());
+    }
+
+    @Test
+    public void testFilterKeepsOlderCellsOfFetchedNotQueriedComplexColumnInDse6Modes()
+    {
+        // In the DSE 6 modes, as sstable reads and DSE do, the cells of a fetched but not queried complex column older
+        // than the row's primary key liveness are kept with a skipped value. Older cells of a simple column, and those
+        // a subselection doesn't query, are skipped in every mode.
+        Row.Builder builder = newBuilder(clustering);
+        builder.newRow(clustering);
+        builder.addPrimaryKeyLivenessInfo(LivenessInfo.create(TIMESTAMP, FBUtilities.nowInSeconds()));
+        builder.addCell(cell(v1, 100, TIMESTAMP - 1));
+        builder.addCell(cell(v2, cellPath(0), 200, TIMESTAMP - 1));
+        builder.addCell(cell(v2, cellPath(1), 201, TIMESTAMP + 1));
+        Row row = builder.build();
+
+        StorageCompatibilityMode before = DatabaseDescriptor.getStorageCompatibilityMode();
+        try
+        {
+            for (StorageCompatibilityMode mode : StorageCompatibilityMode.values())
+            {
+                DatabaseDescriptor.setStorageCompatibilityMode(mode);
+                Row filtered = row.filter(ColumnFilter.allRegularColumnsBuilder(metadata, false).add(s1).build(), metadata);
+                assertNotNull(filtered);
+                assertNull(filtered.getCell(v1));
+                assertEquals(0, filtered.getCell(v2, cellPath(1)).buffer().remaining());
+                if (mode.isDse6())
+                {
+                    assertEquals(0, filtered.getCell(v2, cellPath(0)).buffer().remaining());
+                    assertEquals(2, filtered.getComplexColumnData(v2).cellsCount());
+                }
+                else
+                {
+                    assertNull(filtered.getCell(v2, cellPath(0)));
+                    assertEquals(1, filtered.getComplexColumnData(v2).cellsCount());
+                }
+
+                filtered = row.filter(ColumnFilter.allRegularColumnsBuilder(metadata, false).select(v2, cellPath(1)).build(), metadata);
+                assertNotNull(filtered);
+                assertNull(filtered.getCell(v2, cellPath(0)));
+                assertEquals(201, ByteBufferUtil.toInt(filtered.getCell(v2, cellPath(1)).buffer()));
+            }
+        }
+        finally
+        {
+            DatabaseDescriptor.setStorageCompatibilityMode(before);
+        }
     }
 
     @Test
