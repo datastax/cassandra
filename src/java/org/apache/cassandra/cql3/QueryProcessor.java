@@ -212,7 +212,7 @@ public class QueryProcessor implements QueryHandler
                 preparedStatements.put(id, prepared);
 
                 // Preload `null` statement for non-fully qualified statements, since it can't be parsed if loaded from cache and will be dropped
-                if (!prepared.fullyQualified)
+                if (!prepared.fullyQualified && !DatabaseDescriptor.getStorageCompatibilityMode().isDse6())
                     preparedStatements.get(computeId(query, null), (ignored_) -> prepared);
                 return prepared;
             }
@@ -804,9 +804,14 @@ public class QueryProcessor implements QueryHandler
      * - Once fully upgraded we start returning hash 2/3, this will cause a prepared statement id mismatch for existing
      *   clients, but they will be able to continue using the old prepared statement id after that exception since we
      *   store the query both with and without keyspace.
+     * <p>
+     * In storage_compatibility_mode DSE_6_8 and DSE_6_9 we prepare as DSE does, see {@link #prepareAsDse}.
      */
     public ResultMessage.Prepared prepare(String queryString, ClientState clientState)
     {
+        if (DatabaseDescriptor.getStorageCompatibilityMode().isDse6())
+            return prepareAsDse(queryString, clientState);
+
         boolean useNewPreparedStatementBehaviour = useNewPreparedStatementBehaviour();
         MD5Digest hashWithoutKeyspace = computeId(queryString, null);
         MD5Digest hashWithKeyspace = computeId(queryString, clientState.getRawKeyspace());
@@ -861,6 +866,29 @@ public class QueryProcessor implements QueryHandler
 
             return nonQualifiedWithKeyspace;
         }
+    }
+
+    /**
+     * As DSE 6.8 and 6.9 do, looks up, stores and returns only hash 1/3 (2 without a keyspace), whatever the versions of
+     * the other nodes, and refuses an unqualified statement prepared without a keyspace.
+     */
+    private static ResultMessage.Prepared prepareAsDse(String queryString, ClientState clientState)
+    {
+        String keyspace = clientState.getRawKeyspace();
+        MD5Digest statementId = computeId(queryString, keyspace);
+        Prepared cached = preparedStatements.getIfPresent(statementId);
+        // DSE refuses an unqualified statement without a keyspace, also when another mode cached it under hash 4
+        if (cached != null && (keyspace != null || cached.fullyQualified))
+            return createResultMessage(statementId, cached);
+
+        Prepared prepared = parseAndPrepare(queryString, clientState, false);
+        int boundTerms = prepared.statement.getBindVariables().size();
+        if (boundTerms > FBUtilities.MAX_UNSIGNED_SHORT)
+            throw new InvalidRequestException(String.format("Too many markers(?). %d markers exceed the allowed maximum of %d", boundTerms, FBUtilities.MAX_UNSIGNED_SHORT));
+
+        if (!prepared.fullyQualified)
+            clientState.warnAboutUseWithPreparedStatements(statementId, keyspace);
+        return storePreparedStatement(queryString, keyspace, prepared);
     }
 
     private static MD5Digest computeId(String queryString, String keyspace)
