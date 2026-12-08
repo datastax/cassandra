@@ -1125,7 +1125,7 @@ public class PaxosRollbackTest
 
     /**
      * Many partitions listed: the output counts them by table and leaves the reads to the files of --cql, which hold
-     * every one.
+     * every one; a partition that needs a decision, in no file, is still printed.
      */
     @Test
     public void manyPartitionsAreCountedByTableAndTheirReadsWrittenToFiles() throws IOException
@@ -1136,23 +1136,32 @@ public class PaxosRollbackTest
         List<PartitionUpdate> commits = new ArrayList<>();
         for (int id = 0; id < partitions; id++)
             commits.add(commit(paxos, intKey(id), RF3, timeUuid(base), update(id, 1, HCD_VERSION), HCD_VERSION));
+        // this node the whole quorum: no read protects the round
+        commits.add(accept(paxos, intKey(7), RF1, timeUuid(base), update(7, 1, HCD_VERSION), HCD_VERSION));
         writeSSTable(paxosDirectory(node), paxos, BtiFormat.getInstance(), commits);
 
-        Run run = assertExit(run(node), DsePreflight.EXIT_READY);
-        assertThat(run.report.partitions).hasSize(partitions);
-        assertThat(run.out).contains("Partitions listed, counted by table (" + partitions + " partitions, more than " +
-                                     PaxosRollback.PRINTED_PARTITIONS + "; the JSON report of --json lists each " +
-                                     "one):\n" +
-                                     "  rf3.px: READ at SERIAL: " + partitions + "\n")
+        Run run = assertExit(run(node), DsePreflight.EXIT_BLOCKED);
+        assertThat(run.report.partitions).hasSize(partitions + 1);
+        assertThat(run.out).contains("Partitions listed, counted by table (" + (partitions + 1) + " partitions, " +
+                                     "more than " + PaxosRollback.PRINTED_PARTITIONS + "; the JSON report of --json " +
+                                     "lists each one):\n" +
+                                     "  rf1.t: CANNOT BE PROTECTED")
+                           .contains("  rf3.px: READ at SERIAL: " + partitions + "\n")
+                           .contains("Partitions that need a decision, by table (what to do, then the rows " +
+                                     "listed):\n  rf1.t\n")
                            .contains(partitions + " reads are listed, too many to print: --cql <file> writes them to " +
                                      "files.")
-                           .doesNotContain("SELECT ");
+                           .doesNotContain("SELECT ")
+                           .doesNotContain("rf3.px\n");
         assertThat(run.out.length()).isLessThan(10_000);
 
         Path cql = temporaryFolder.getRoot().toPath().resolve("many.cql");
-        Run written = assertExit(run(node, "--cql", cql.toString()), DsePreflight.EXIT_READY);
+        Run written = assertExit(run(node, "--cql", cql.toString()), DsePreflight.EXIT_BLOCKED);
         assertThat(written.out.length()).isLessThan(10_000);
-        assertThat(Files.readAllLines(cql)).filteredOn(line -> line.startsWith("SELECT ")).hasSize(partitions);
+        List<String> lines = Files.readAllLines(cql);
+        assertThat(lines).filteredOn(line -> line.startsWith("SELECT ")).hasSize(partitions);
+        assertThat(lines).contains("-- The reads protect the commits this node holds alone only if they were made " +
+                                   "at QUORUM or LOCAL_QUORUM: a commit at ONE or ANY may exist on this node only.");
         assertThat(written.out).contains("cqlsh input written to " + cql.toAbsolutePath() + " (" + partitions +
                                          " reads at SERIAL)");
     }

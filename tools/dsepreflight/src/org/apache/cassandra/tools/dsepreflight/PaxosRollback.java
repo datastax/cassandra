@@ -101,6 +101,10 @@ final class PaxosRollback
     private static final String NETWORK_TOPOLOGY_STRATEGY = "NetworkTopologyStrategy";
     private static final String LOCAL_STRATEGY = "LocalStrategy";
     private static final String EVERYWHERE_STRATEGY = "EverywhereStrategy";
+    /** What the reads cannot protect, in the output and the header of each cqlsh file. */
+    private static final String QUORUM_CAVEAT = "-- The reads protect the commits this node holds alone only if " +
+                                                "they were made at QUORUM or LOCAL_QUORUM: a commit at ONE or ANY " +
+                                                "may exist on this node only.\n";
     /** The most partitions printed one by one; more are counted by table. */
     static final int PRINTED_PARTITIONS = 1000;
     /** The most reads whose cqlsh input is printed when {@code --cql} is not given. */
@@ -1271,6 +1275,7 @@ final class PaxosRollback
            .append("and before\n")
            .append("-- another replica of these keyspaces is rolled back: cqlsh <this node> -f <this file>.\n");
         out.append("-- Run it again until no statement fails.\n");
+        out.append(QUORUM_CAVEAT);
         append(writer, out.toString());
         List<PaxosRollbackReport.Partition> serial = readAfterStart(report, SERIAL);
         List<PaxosRollbackReport.Partition> localSerial = readAfterStart(report, LOCAL_SERIAL);
@@ -1345,6 +1350,7 @@ final class PaxosRollback
                .append(", with every other replica of these partitions in that data center up: ")
                .append("cqlsh <node> -f <this file>.\n");
         out.append("-- Run it again until no statement fails. Do not start DSE before every read has succeeded.\n");
+        out.append(QUORUM_CAVEAT);
         List<PaxosRollbackReport.Partition> partitions = readAt(report, consistency);
         if (partitions.isEmpty())
         {
@@ -1480,50 +1486,25 @@ final class PaxosRollback
             out.println("  PROBLEM: " + problem);
 
         if (report.partitions.size() > PRINTED_PARTITIONS)
+        {
             printTableCounts(report, out);
+            // those that need a decision are in no cqlsh file: printed whatever their number
+            List<PaxosRollbackReport.Partition> undecided = new ArrayList<>();
+            for (PaxosRollbackReport.Partition partition : report.partitions)
+                if (needsDecision(partition))
+                    undecided.add(partition);
+            if (!undecided.isEmpty())
+            {
+                out.println();
+                out.println("Partitions that need a decision, by table (what to do, then the rows listed):");
+                printPartitions(undecided, out);
+            }
+        }
         else if (!report.partitions.isEmpty())
         {
             out.println();
             out.println("Partitions listed, by table (what to do, then the rows listed):");
-            String table = null;
-            List<PaxosRollbackReport.Read> tableReads = List.of();
-            for (PaxosRollbackReport.Partition partition : report.partitions)
-            {
-                String name = partition.keyspace == null ? "table " + partition.cfId + " (in no schema read)"
-                                                          : partition.keyspace + '.' + partition.table;
-                if (!name.equals(table))
-                {
-                    // the reads of a table are those of all its partitions but those to handle by hand
-                    table = name;
-                    out.println("  " + name);
-                    tableReads = hasManualRead(partition) ? List.of() : partition.reads;
-                    for (PaxosRollbackReport.Read read : tableReads)
-                        out.println("    " + describe(read));
-                }
-                boolean asTable = sameReads(partition.reads, tableReads);
-                List<String> reads = new ArrayList<>();
-                for (PaxosRollbackReport.Read read : partition.reads)
-                    reads.add(asTable ? actionName(read) : describe(read));
-                out.println("    " + (partition.where != null ? partition.where : "row_key 0x" + partition.rowKey) +
-                            ": " + String.join("; ", reads));
-                for (String note : partition.notes)
-                    out.println("      note: " + note);
-                for (PaxosRollbackReport.OpenRow row : partition.rowsListed)
-                {
-                    String writer = row.source + ", " + row.sstable + ", written by " + row.writtenBy +
-                                    (row.version == null ? "" : " (version " + row.version + ')');
-                    if (Boolean.TRUE.equals(row.commitNotInSnapshot))
-                        out.println("      commit in " + writer + ": " + row.mostRecentCommitAt +
-                                    ", which the snapshot does not hold" + (row.note == null ? "" : "; " + row.note));
-                    else
-                        out.println("      open in " + writer + ": " +
-                                    (Boolean.TRUE.equals(row.emptyProposal) ? "empty proposal " : "proposal ") +
-                                    row.proposalBallot +
-                                    (row.mostRecentCommitAt == null ? ", no commit"
-                                                                    : " after commit " + row.mostRecentCommitAt) +
-                                    (row.note == null ? "" : "; " + row.note));
-                }
-            }
+            printPartitions(report.partitions, out);
         }
         if (counts.containsKey(Action.CANNOT_PROTECT))
         {
@@ -1536,8 +1517,7 @@ final class PaxosRollback
         int localSerial = readAt(report, LOCAL_SERIAL).size();
         int afterStart = readAfterStart(report, SERIAL).size() + readAfterStart(report, LOCAL_SERIAL).size();
         if (serial + localSerial + afterStart > 0)
-            out.println("The reads protect the commits this node holds alone only if they were made at QUORUM or " +
-                        "LOCAL_QUORUM: a commit at ONE or ANY may exist on this node only.");
+            out.println(QUORUM_CAVEAT.substring("-- ".length(), QUORUM_CAVEAT.length() - 1));
         if (report.cqlFile != null)
         {
             out.println("cqlsh input written to " + report.cqlFile + " (" + count(serial, "read", "reads") +
@@ -1565,6 +1545,59 @@ final class PaxosRollback
             out.println("cqlsh input of the reads once DSE runs on this node (written to a third file with --cql):");
             writeCqlAfterStart(report, out);
         }
+    }
+
+    /** Prints partitions one by one, grouped by table, with their reads and the rows listed. */
+    private static void printPartitions(List<PaxosRollbackReport.Partition> partitions, PrintStream out)
+    {
+        String table = null;
+        List<PaxosRollbackReport.Read> tableReads = List.of();
+        for (PaxosRollbackReport.Partition partition : partitions)
+        {
+            String name = partition.keyspace == null ? "table " + partition.cfId + " (in no schema read)"
+                                                      : partition.keyspace + '.' + partition.table;
+            if (!name.equals(table))
+            {
+                // the reads of a table are those of all its partitions but those to handle by hand
+                table = name;
+                out.println("  " + name);
+                tableReads = hasManualRead(partition) ? List.of() : partition.reads;
+                for (PaxosRollbackReport.Read read : tableReads)
+                    out.println("    " + describe(read));
+            }
+            boolean asTable = sameReads(partition.reads, tableReads);
+            List<String> reads = new ArrayList<>();
+            for (PaxosRollbackReport.Read read : partition.reads)
+                reads.add(asTable ? actionName(read) : describe(read));
+            out.println("    " + (partition.where != null ? partition.where : "row_key 0x" + partition.rowKey) +
+                        ": " + String.join("; ", reads));
+            for (String note : partition.notes)
+                out.println("      note: " + note);
+            for (PaxosRollbackReport.OpenRow row : partition.rowsListed)
+            {
+                String writer = row.source + ", " + row.sstable + ", written by " + row.writtenBy +
+                                (row.version == null ? "" : " (version " + row.version + ')');
+                if (Boolean.TRUE.equals(row.commitNotInSnapshot))
+                    out.println("      commit in " + writer + ": " + row.mostRecentCommitAt +
+                                ", which the snapshot does not hold" + (row.note == null ? "" : "; " + row.note));
+                else
+                    out.println("      open in " + writer + ": " +
+                                (Boolean.TRUE.equals(row.emptyProposal) ? "empty proposal " : "proposal ") +
+                                row.proposalBallot +
+                                (row.mostRecentCommitAt == null ? ", no commit"
+                                                                : " after commit " + row.mostRecentCommitAt) +
+                                (row.note == null ? "" : "; " + row.note));
+            }
+        }
+    }
+
+    /** Whether a read of the partition is left to the operator: no cqlsh file holds it. */
+    private static boolean needsDecision(PaxosRollbackReport.Partition partition)
+    {
+        for (PaxosRollbackReport.Read read : partition.reads)
+            if (read.action == Action.CHOOSE || read.action == Action.MANUAL || read.action == Action.CANNOT_PROTECT)
+                return true;
+        return false;
     }
 
     /** The partitions listed, counted by table and by what to do. */
