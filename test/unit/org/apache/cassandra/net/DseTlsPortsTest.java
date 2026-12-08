@@ -18,13 +18,19 @@ package org.apache.cassandra.net;
 
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
+import java.io.InputStream;
 import java.net.Socket;
+import java.nio.file.Files;
+import java.nio.file.Paths;
+import java.security.KeyStore;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 import javax.annotation.Nullable;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.TrustManagerFactory;
 
 import org.junit.After;
 import org.junit.Before;
@@ -61,17 +67,20 @@ import static org.apache.cassandra.net.MessagingService.current_version;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * The internode TLS ports of the DSE 6 compatibility mode ({@link DseTlsPorts}): with internode encryption on, a node in
- * {@code DSE_6} mode also listens, TLS only, on {@code ssl_storage_port} when {@code legacy_ssl_storage_port_enabled}
- * is false, because DSE 6 nodes dial an upgraded node there for the connections they encrypt (DSE 6.8 and 6.9 before
- * 6.9.7 always, DSE 6.9.7+ once it has stored a messaging version below DSE 6.9.7's for the node); it dials a DSE 6
- * peer on {@code ssl_storage_port} below DSE 6.9.7 and on {@code storage_port} from 6.9.7 on, by the DSE version gossip
- * or the stored release gives, and by {@code legacy_ssl_storage_port_enabled} when neither does. With {@code NONE} the
- * sockets and the ports are the upstream ones.
+ * The internode TLS ports of the DSE 6 compatibility mode ({@link DseTlsPorts}): with internode encryption on, a node
+ * in {@code DSE_6_8} or {@code DSE_6_9} also listens, TLS only, on {@code ssl_storage_port} when
+ * {@code legacy_ssl_storage_port_enabled} is false, because DSE 6 nodes dial an upgraded node there for the connections
+ * they encrypt (DSE 6.8 and 6.9 before 6.9.7 always, DSE 6.9.7+ once it has stored a messaging version below DSE
+ * 6.9.7's for the node); it dials a DSE 6 peer on {@code ssl_storage_port} below DSE 6.9.7 and on {@code storage_port}
+ * from 6.9.7 on, by the DSE version gossip, a DSE-flagged first message or the stored release gives, and by
+ * {@code legacy_ssl_storage_port_enabled} when none does. With {@code NONE} the sockets and the ports are the upstream
+ * ones.
  */
 public class DseTlsPortsTest
 {
     private static final int DSE_DIALECT = DseCompat.DSE_DIALECT;
+    private static final CassandraVersion DSE_68_RELEASE = new CassandraVersion(DseVersion.DSE_6_8_65.releaseVersion);
+    private static final CassandraVersion DSE_69_RELEASE = new CassandraVersion(DseVersion.DSE_6_9_26.releaseVersion);
     /** The values of {@code optional} the socket tests run with: unset, false and true. */
     private static final Boolean[] OPTIONAL = { null, false, true };
     private static final String INFO_PREFIX = "DSE 6 compatibility mode: also listening with TLS only on ";
@@ -180,10 +189,13 @@ public class DseTlsPortsTest
             for (Boolean optional : OPTIONAL)
             {
                 String as = internodeEncryption + ", optional " + optional;
-                InboundSockets sockets = new InboundSockets(new InboundConnectionSettings().withEncryption(encryption(internodeEncryption, false, optional)));
-                List<InboundSockets.InboundSocket> ssl = sockets.sockets().stream()
-                                                                .filter(s -> s.settings.bindAddress.getPort() == DatabaseDescriptor.getSSLStoragePort())
-                                                                .collect(Collectors.toList());
+                ServerEncryptionOptions options = encryption(internodeEncryption, false, optional);
+                InboundSockets sockets = new InboundSockets(new InboundConnectionSettings().withEncryption(options));
+                int sslPort = DatabaseDescriptor.getSSLStoragePort();
+                List<InboundSockets.InboundSocket> ssl =
+                    sockets.sockets().stream()
+                           .filter(s -> s.settings.bindAddress.getPort() == sslPort)
+                           .collect(Collectors.toList());
                 assertThat(ssl).as(as).hasSize(1);
                 assertThat(ssl.get(0).settings.encryption.internode_encryption).as(as)
                                                                               .isEqualTo(InternodeEncryption.all);
@@ -310,9 +322,10 @@ public class DseTlsPortsTest
     }
 
     /**
-     * The outbound port in DSE_6 mode: gossip's NET_VERSION first (a DSE one, or one below 256 that is no DSE node's),
-     * then the stored release (no gossip state, or one without NET_VERSION, as right after a restart), then the setting;
-     * never for an unencrypted connection or a peer at 4.0 or later, never with NONE.
+     * The outbound port in the DSE 6 mode: gossip's NET_VERSION first (a DSE one, or one below 256 that is no DSE
+     * node's), then the DSE version of a DSE-flagged first message from the peer's address, then the stored release
+     * (no gossip state, or one without NET_VERSION, as right after a restart), then the setting; never for an
+     * unencrypted connection or a peer at 4.0 or later, never with NONE.
      */
     @Test
     public void theOutboundPortOfADsePeer() throws Exception
@@ -327,6 +340,13 @@ public class DseTlsPortsTest
         InetAddressAndPort unknown = InetAddressAndPort.getByName("127.0.0.236:" + storage);
         InetAddressAndPort dse68SavedState = InetAddressAndPort.getByName("127.0.0.237:" + storage);
         InetAddressAndPort hcd12AtTheDialect = InetAddressAndPort.getByName("127.0.0.238:" + storage);
+        // nodes rolled back to DSE whose gossip state is still the stale one of this software: the DSE version of the
+        // flagged first message from their address picks the port
+        InetAddressAndPort rolledBackTo69 = InetAddressAndPort.getByName("127.0.0.247:" + storage);
+        InetAddressAndPort rolledBackTo697 = InetAddressAndPort.getByName("127.0.0.248:" + storage);
+        // a gossiped DSE version beats the flagged message; the flagged message beats the stored release
+        InetAddressAndPort dse68GossipedFlagged697 = InetAddressAndPort.getByName("127.0.0.249:" + storage);
+        InetAddressAndPort dse68StoredFlagged697 = InetAddressAndPort.getByName("127.0.0.250:" + storage);
         try
         {
             Gossiper.instance.initializeNodeUnsafe(dse697Gossiped, UUID.randomUUID(), DseCompat.DSE_697_VERSION, 1);
@@ -335,14 +355,23 @@ public class DseTlsPortsTest
             // HCD 1.2 gossips its own current version, 101 by default, whatever version it speaks with this node: no
             // DSE node, whatever a stale stored release says
             Gossiper.instance.initializeNodeUnsafe(hcd12AtTheDialect, UUID.randomUUID(), VERSION_DS_11, 1);
-            Nodes.peers().update(dse68SavedState, p -> p.setReleaseVersion(new CassandraVersion(DseVersion.DSE_6_8_65.releaseVersion)), true);
-            Nodes.peers().update(hcd12AtTheDialect, p -> p.setReleaseVersion(new CassandraVersion(DseVersion.DSE_6_8_65.releaseVersion)), true);
+            Nodes.peers().update(dse68SavedState, p -> p.setReleaseVersion(DSE_68_RELEASE), true);
+            Nodes.peers().update(hcd12AtTheDialect, p -> p.setReleaseVersion(DSE_68_RELEASE), true);
             Gossiper.instance.initializeNodeUnsafe(dse68Gossiped, UUID.randomUUID(), DseCompat.DSE_681_VERSION, 1);
             Gossiper.instance.initializeNodeUnsafe(upgradedGossiped, UUID.randomUUID(), VERSION_40, 1);
-            Nodes.peers().update(dse69Stored, p -> p.setReleaseVersion(new CassandraVersion(DseVersion.DSE_6_9_26.releaseVersion)), true);
-            Nodes.peers().update(dse68Stored, p -> p.setReleaseVersion(new CassandraVersion(DseVersion.DSE_6_8_65.releaseVersion)), true);
+            Nodes.peers().update(dse69Stored, p -> p.setReleaseVersion(DSE_69_RELEASE), true);
+            Nodes.peers().update(dse68Stored, p -> p.setReleaseVersion(DSE_68_RELEASE), true);
             // gossip has the last word: a stale stored release of an upgraded node is not read
-            Nodes.peers().update(upgradedGossiped, p -> p.setReleaseVersion(new CassandraVersion(DseVersion.DSE_6_8_65.releaseVersion)), true);
+            Nodes.peers().update(upgradedGossiped, p -> p.setReleaseVersion(DSE_68_RELEASE), true);
+            Gossiper.instance.initializeNodeUnsafe(rolledBackTo69, UUID.randomUUID(), VERSION_40, 1);
+            DseDialectVersions.flaggedFirstMessage(rolledBackTo69.getAddress(), DseCompat.DSE_69_VERSION);
+            Gossiper.instance.initializeNodeUnsafe(rolledBackTo697, UUID.randomUUID(), VERSION_40, 1);
+            DseDialectVersions.flaggedFirstMessage(rolledBackTo697.getAddress(), DseCompat.DSE_697_VERSION);
+            Gossiper.instance.initializeNodeUnsafe(dse68GossipedFlagged697, UUID.randomUUID(),
+                                                   DseCompat.DSE_681_VERSION, 1);
+            DseDialectVersions.flaggedFirstMessage(dse68GossipedFlagged697.getAddress(), DseCompat.DSE_697_VERSION);
+            Nodes.peers().update(dse68StoredFlagged697, p -> p.setReleaseVersion(DSE_68_RELEASE), true);
+            DseDialectVersions.flaggedFirstMessage(dse68StoredFlagged697.getAddress(), DseCompat.DSE_697_VERSION);
 
             mode(StorageCompatibilityMode.DSE_6_8);
             assertThat(DseTlsPorts.listensTlsOnStoragePort(dse697Gossiped)).isTrue();
@@ -354,6 +383,10 @@ public class DseTlsPortsTest
             assertThat(Gossiper.instance.getEndpointStateForEndpoint(dse68SavedState)).isNotNull();
             assertThat(DseTlsPorts.listensTlsOnStoragePort(dse68SavedState)).isFalse();
             assertThat(DseTlsPorts.listensTlsOnStoragePort(hcd12AtTheDialect)).isNull();
+            assertThat(DseTlsPorts.listensTlsOnStoragePort(rolledBackTo69)).isFalse();
+            assertThat(DseTlsPorts.listensTlsOnStoragePort(rolledBackTo697)).isTrue();
+            assertThat(DseTlsPorts.listensTlsOnStoragePort(dse68GossipedFlagged697)).isFalse();
+            assertThat(DseTlsPorts.listensTlsOnStoragePort(dse68StoredFlagged697)).isTrue();
 
             for (boolean legacyPort : new boolean[]{ false, true })
             {
@@ -366,6 +399,10 @@ public class DseTlsPortsTest
                 assertThat(port(unknown, options, DSE_DIALECT)).isEqualTo(legacyPort ? ssl : storage);
                 assertThat(port(dse68SavedState, options, DSE_DIALECT)).isEqualTo(ssl);
                 assertThat(port(hcd12AtTheDialect, options, DSE_DIALECT)).isEqualTo(legacyPort ? ssl : storage);
+                assertThat(port(rolledBackTo69, options, DSE_DIALECT)).isEqualTo(ssl);
+                assertThat(port(rolledBackTo697, options, DSE_DIALECT)).isEqualTo(storage);
+                assertThat(port(dse68GossipedFlagged697, options, DSE_DIALECT)).isEqualTo(ssl);
+                assertThat(port(dse68StoredFlagged697, options, DSE_DIALECT)).isEqualTo(storage);
                 // a peer at 4.0 or later is always dialled on storage_port
                 assertThat(port(dse68Gossiped, options, current_version)).isEqualTo(storage);
                 assertThat(port(dse68Gossiped, options, VERSION_40)).isEqualTo(storage);
@@ -385,10 +422,14 @@ public class DseTlsPortsTest
         }
         finally
         {
-            for (InetAddressAndPort peer : Set.of(dse697Gossiped, dse68Gossiped, upgradedGossiped, dse68SavedState, hcd12AtTheDialect))
+            for (InetAddressAndPort peer : Set.of(dse697Gossiped, dse68Gossiped, upgradedGossiped, dse68SavedState,
+                                                  hcd12AtTheDialect, rolledBackTo69, rolledBackTo697,
+                                                  dse68GossipedFlagged697))
                 Gossiper.instance.unsafeAnnulEndpoint(peer);
-            for (InetAddressAndPort peer : Set.of(dse69Stored, dse68Stored, upgradedGossiped, dse68SavedState, hcd12AtTheDialect))
+            for (InetAddressAndPort peer : Set.of(dse69Stored, dse68Stored, upgradedGossiped, dse68SavedState,
+                                                  hcd12AtTheDialect, dse68StoredFlagged697))
                 Nodes.peers().remove(peer, true, true);
+            DseDialectVersions.forgetFlaggedFirstMessages();
         }
     }
 
@@ -424,7 +465,7 @@ public class DseTlsPortsTest
             });
             DatabaseDescriptor.setInternodeMessagingEncyptionOptions(encryption(InternodeEncryption.dc, false));
             for (InetAddressAndPort peer : List.of(sameDc, otherDc))
-                Nodes.peers().update(peer, p -> p.setReleaseVersion(new CassandraVersion(DseVersion.DSE_6_8_65.releaseVersion)), true);
+                Nodes.peers().update(peer, p -> p.setReleaseVersion(DSE_68_RELEASE), true);
             mode(StorageCompatibilityMode.DSE_6_8);
 
             OutboundConnectionSettings local = new OutboundConnectionSettings(sameDc)
@@ -463,10 +504,11 @@ public class DseTlsPortsTest
     }
 
     /**
-     * A node rolled back to DSE 6.8.65 with internode_encryption all, of which this node still has the gossip state and
-     * the version of a node of this software, and no other node relays its new state: its flagged first message, given
-     * up, then its plain one at 11 with the third message, make this node connect to it at the dialect on
-     * ssl_storage_port, the only port it listens on.
+     * A node rolled back to DSE 6.8.65 with internode_encryption all, of which this node still has the gossip state
+     * and the version of a node of this software, and no other node relays its new state: its flagged first message,
+     * given up, then its plain one at 11 with the third message, both with TLS on this node's ssl_storage_port (the
+     * extra socket of the mode), make this node connect to it at the dialect on ssl_storage_port, the only port it
+     * listens on.
      */
     @Test
     public void aNodeRolledBackToDse68IsDialledOnSslStoragePort() throws Throwable
@@ -476,12 +518,16 @@ public class DseTlsPortsTest
         InetAddressAndPort rolledBack = InetAddressAndPort.getByName("127.0.0.245:" + storage);
         InetAddressAndPort local = InetAddressAndPort.getByName("127.0.0.246:" + storage);
         EndpointMessagingVersions versions = MessagingService.instance().versions;
+        ServerEncryptionOptions tlsOnly = DseTlsFallbackTest.optionalTls().withOptional(false);
         mode(StorageCompatibilityMode.NONE);
-        InboundSockets dse = new InboundSockets(List.of(new InboundConnectionSettings().withBindAddress(rolledBack.withPort(ssl))
-                                                                                        .withEncryption(DseTlsFallbackTest.optionalTls().withOptional(false))));
-        InboundSockets inbound = new InboundSockets(List.of(new InboundConnectionSettings().withBindAddress(local)
-                                                                                            .withEncryption(new ServerEncryptionOptions().withInternodeEncryption(InternodeEncryption.none))));
+        InboundSockets dse = new InboundSockets(List.of(new InboundConnectionSettings()
+                                                        .withBindAddress(rolledBack.withPort(ssl))
+                                                        .withEncryption(tlsOnly)));
         mode(StorageCompatibilityMode.DSE_6_8);
+        // TLS only on storage_port and, through the extra socket of the mode, on ssl_storage_port
+        InboundSockets inbound = new InboundSockets(List.of(new InboundConnectionSettings().withBindAddress(local)
+                                                                                            .withEncryption(tlsOnly)));
+        assertThat(inbound.sockets()).hasSize(2);
         OutboundConnection connection = null;
         try
         {
@@ -491,21 +537,21 @@ public class DseTlsPortsTest
             Nodes.peers().update(rolledBack, p -> p.setReleaseVersion(new CassandraVersion("5.0.7.0")), true);
             versions.set(rolledBack, current_version);
 
-            try (Socket socket = new Socket(local.getAddress(), local.getPort(), rolledBack.getAddress(), 0))
+            InetAddressAndPort localSsl = local.withPort(ssl);
+            try (Socket socket = tlsSocket(localSsl, rolledBack))
             {
                 socket.setSoTimeout(10_000);
                 socket.getOutputStream().write(DseFixtures.handshakes(DseVersion.DSE_6_8_65).get(0).msg1);
                 assertThat(new DataInputStream(socket.getInputStream()).readInt()).isEqualTo(DSE_DIALECT);
             }
-            try (Socket socket = new Socket(local.getAddress(), local.getPort(), rolledBack.getAddress(), 0))
+            try (Socket socket = tlsSocket(localSsl, rolledBack))
             {
                 socket.setSoTimeout(10_000);
                 DataOutputStream out = new DataOutputStream(socket.getOutputStream());
-                out.write(new byte[]{ (byte) 0xCA, 0x55, 0x2D, (byte) 0xFA, 0, 0, (byte) DSE_DIALECT, 2 });
+                out.write(DseHandshakeTest.plainFirstMessage(DSE_DIALECT));
                 assertThat(new DataInputStream(socket.getInputStream()).readInt()).isEqualTo(DSE_DIALECT);
-                out.writeInt(DSE_DIALECT);
-                out.writeByte(4);
-                out.write(rolledBack.getAddress().getAddress());
+                out.write(DseHandshakeTest.bytes(new HandshakeProtocol.ConfirmOutboundPre40(DSE_DIALECT, rolledBack)
+                                                 .encode()));
                 out.flush();
                 Util.spinAssertEquals("recorded at the dialect", DSE_DIALECT, () -> versions.getRaw(rolledBack),
                                       10, TimeUnit.SECONDS);
@@ -527,6 +573,23 @@ public class DseTlsPortsTest
             versions.reset(FBUtilities.getBroadcastAddressAndPort());
             DseDialectVersions.forgetFlaggedFirstMessages();
         }
+    }
+
+    /** A client socket with TLS, trusting the test certificates, from {@code from}'s address to {@code to}. */
+    private static Socket tlsSocket(InetAddressAndPort to, InetAddressAndPort from) throws Exception
+    {
+        // the truststore of the inbound settings
+        ServerEncryptionOptions tls = DseTlsFallbackTest.optionalTls();
+        KeyStore trusted = KeyStore.getInstance("JKS");
+        try (InputStream in = Files.newInputStream(Paths.get(tls.truststore)))
+        {
+            trusted.load(in, tls.truststore_password.toCharArray());
+        }
+        TrustManagerFactory trust = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
+        trust.init(trusted);
+        SSLContext context = SSLContext.getInstance("TLS");
+        context.init(null, trust.getTrustManagers(), null);
+        return context.getSocketFactory().createSocket(to.getAddress(), to.getPort(), from.getAddress(), 0);
     }
 
     private static void connectsOnPort(InetAddressAndPort peer, int gossipedDseVersion, int port) throws Throwable
