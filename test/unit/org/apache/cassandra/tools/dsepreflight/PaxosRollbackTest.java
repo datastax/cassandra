@@ -1477,6 +1477,8 @@ public class PaxosRollbackTest
         assertThat(run.report.singleDataCenter).isNull();
         assertThat(run.reads(RF3, intKey(1))).containsExactly("null CHOOSE");
         assertThat(run.reads(DC1_ONLY, intKey(1))).containsExactly("SERIAL READ");
+        assertThat(only(run.partition(DC1_ONLY, hex(intKey(1)))).reason)
+        .contains("(the node counts are unknown: a factor above the nodes is not detected)");
         assertThat(run.reads(EVERYWHERE, intKey(1))).containsExactly("null CHOOSE");
         assertThat(only(run.partition(EVERYWHERE, hex(intKey(1)))).reason)
         .contains("the nodes files do not tell how many nodes each data center has");

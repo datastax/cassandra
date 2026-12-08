@@ -1023,6 +1023,10 @@ final class PaxosRollback
         boolean singleDataCenter = nodesByDataCenter != null && nodesByDataCenter.size() == 1;
         String dataCenterUnknown = "this node's data center is unknown";
         String prefix = "keyspace " + keyspace + ": ";
+        // without the nodes files the schema's factors are taken as the replicas
+        String nodesUnknown = nodesByDataCenter == null ? " (the node counts are unknown: a factor above the " +
+                                                          "nodes is not detected)"
+                                                        : "";
         try
         {
             switch (simpleName(className))
@@ -1030,7 +1034,7 @@ final class PaxosRollback
                 case SIMPLE_STRATEGY:
                 {
                     int factor = ReplicationFactor.fromString(options.get("replication_factor")).allReplicas;
-                    String description = prefix + "SimpleStrategy, replication factor " + factor;
+                    String description = prefix + "SimpleStrategy, replication factor " + factor + nodesUnknown;
                     int replicas = factor;
                     if (nodesByDataCenter != null)
                     {
@@ -1060,7 +1064,7 @@ final class PaxosRollback
                             continue;
                         factors.put(entry.getKey(), ReplicationFactor.fromString(entry.getValue()).allReplicas);
                     }
-                    String description = prefix + "NetworkTopologyStrategy " + factors;
+                    String description = prefix + "NetworkTopologyStrategy " + factors + nodesUnknown;
                     Map<String, Integer> byDataCenter = new TreeMap<>(factors);
                     if (nodesByDataCenter != null)
                     {
