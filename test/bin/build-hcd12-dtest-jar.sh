@@ -28,6 +28,8 @@
 # commit, whose jar is then reused; build/hcd12-dtest-jar/hcd12-dtest-jar.source records the ref and the commit the
 # jar was built from. The jar must carry the version of the build.xml property dse.compat.hcd12.dtest.jar.version.
 # `ant realclean` in this checkout deletes build/: run the script again, which then copies the jar it already built.
+# With the default ref and the jar of that commit already in build/hcd12-dtest-jar/, it returns at once, with no
+# JDK 11, zip or git needed.
 #
 # Environment:
 #   JAVA11_HOME     the JDK 11 to build with; without it, JAVA_HOME if set, else the java on the PATH, must be a JDK 11
@@ -45,6 +47,27 @@ REF=${1:-$HCD12_COMMIT}
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 WORK=${HCD12_WORKTREE:-$ROOT/build-hcd12}
 REMOTE=${HCD12_REMOTE:-origin}
+
+EXPECTED_VERSION=$(sed -n 's/.*name="dse\.compat\.hcd12\.dtest\.jar\.version" value="\([^"]*\)".*/\1/p' \
+                   "$ROOT/build.xml")
+if [ -z "$EXPECTED_VERSION" ]; then
+  echo "No dse.compat.hcd12.dtest.jar.version property in $ROOT/build.xml" >&2
+  exit 1
+fi
+
+DEST=$ROOT/build/hcd12-dtest-jar
+# a jar in build/ with build/hcd12-dtest-jar.source would be taken as the 4.0 jar by the upgrade tests: remove it
+if [ -f "$ROOT/build/hcd12-dtest-jar.source" ]; then
+  rm -f "$ROOT/build/hcd12-dtest-jar.source" "$ROOT/build/dtest-$EXPECTED_VERSION.jar"
+  echo "==> removed build/dtest-$EXPECTED_VERSION.jar, an HCD 1.2 dtest jar the upgrade tests would take for 4.0"
+fi
+
+# the jar of the pinned commit is already in place: nothing to check or build
+if [ "$REF" = "$HCD12_COMMIT" ] && [ -f "$DEST/dtest-$EXPECTED_VERSION.jar" ] &&
+   grep -qx "commit=$HCD12_COMMIT" "$DEST/hcd12-dtest-jar.source" 2> /dev/null; then
+  echo "==> dtest-$EXPECTED_VERSION.jar of $HCD12_COMMIT already in $DEST/"
+  exit 0
+fi
 
 # ant runs on JAVA_HOME when it is set, so that is the JDK to check
 if [ -n "${JAVA11_HOME:-}" ]; then
@@ -67,13 +90,6 @@ case "$JAVA_VERSION" in
 esac
 
 command -v zip > /dev/null || { echo "zip is required (it removes the signature files from the jar)" >&2; exit 1; }
-
-EXPECTED_VERSION=$(sed -n 's/.*name="dse\.compat\.hcd12\.dtest\.jar\.version" value="\([^"]*\)".*/\1/p' \
-                   "$ROOT/build.xml")
-if [ -z "$EXPECTED_VERSION" ]; then
-  echo "No dse.compat.hcd12.dtest.jar.version property in $ROOT/build.xml" >&2
-  exit 1
-fi
 
 # the repository to fetch into and resolve the ref in: the worktree's own when it exists (HCD12_WORKTREE may point
 # to a separate clone), this checkout's otherwise
@@ -127,13 +143,7 @@ if [ "$NAME" != "dtest-$EXPECTED_VERSION.jar" ]; then
   echo "$REF built $NAME, but build.xml expects dtest-$EXPECTED_VERSION.jar (dse.compat.hcd12.dtest.jar.version)" >&2
   exit 1
 fi
-DEST=$ROOT/build/hcd12-dtest-jar
 mkdir -p "$DEST"
-# an earlier version of this script put the jar into build/, where the upgrade tests take it for their 4.0 jar
-if [ -f "$ROOT/build/hcd12-dtest-jar.source" ]; then
-  rm -f "$ROOT/build/hcd12-dtest-jar.source" "$ROOT/build/dtest-$EXPECTED_VERSION.jar"
-  echo "==> removed build/dtest-$EXPECTED_VERSION.jar, the HCD 1.2 dtest jar an earlier version of this script left"
-fi
 
 # The HCD 1.2 dtest jar merges a signed dependency (META-INF/ECLIPSE_.SF/.RSA); the JDK then refuses every class
 # in the jar ("Invalid signature file digest"). Drop the signature files from a copy, as this build's own dtest jar

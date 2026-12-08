@@ -421,13 +421,13 @@ _main() {
       _run_testlist "distributed" "testclasslist" "${test_name_regexp}" "" "$(_timeout_for 'test.distributed.timeout')" "${repeat_count}"
       ;;
     "jvm-dtest-dse")
-      # needs the HCD 1.2 dtest jar, built or checked here with test/bin/build-hcd12-dtest-jar.sh (with
-      # JAVA11_HOME, or the JDK in use, which must then be 11; HCD12_REMOTE names the git remote of hcd-1.2.3);
+      # needs the HCD 1.2 dtest jar, built here with test/bin/build-hcd12-dtest-jar.sh when it is not in place
+      # (with JAVA11_HOME, or the JDK in use, which must then be 11; HCD12_REMOTE names the git remote of hcd-1.2.3);
       # -t takes a simple class name (a file name pattern under dsecompat/, without .java), the target fails when
       # nothing matches; the target rebuilds the dtest jar, and with it the tests, whatever -Dno-build-test says
       [[ ${test_target} == *"-repeat" ]] && error 1 "Target ${target} does not support repeats."
       [[ -z "${chunk}" || "1/1" == "${chunk}" ]] || error 1 "Target ${target} does not support splits."
-      # cheap when the jar of the pinned commit is already built; checks its version
+      # returns at once when the jar of the pinned commit is in place; builds it otherwise
       test/bin/build-hcd12-dtest-jar.sh || error 1 "Cannot build the HCD 1.2 dtest jar"
       ant test-jvm-dtest-dse ${ANT_TEST_OPTS} ${test_name_regexp:+"-Dtest.name=${test_name_regexp}"} \
         || echo "failed ${target}"
