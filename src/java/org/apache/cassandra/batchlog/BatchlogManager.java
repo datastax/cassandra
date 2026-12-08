@@ -132,9 +132,11 @@ public class BatchlogManager implements BatchlogManagerMBean
                                            "running the software version that wrote it and restart that node, whose " +
                                            "first replay after a start replays it, before the smallest " +
                                            "gc_grace_seconds of the tables of the batch has passed since it was " +
-                                           "written (a replay drops an older batch); then delete the row on this " +
-                                           "node (DELETE FROM system.batches WHERE id = <id>). A repair restores " +
-                                           "only the mutations that reached at least one replica";
+                                           "written (a replay drops an older batch, and one naming a table that " +
+                                           "node does not have). Delete the row on this node (DELETE FROM " +
+                                           "system.batches WHERE id = <id>) only once its mutations are found on " +
+                                           "their replicas, or their loss is accepted: a repair restores only the " +
+                                           "mutations that reached at least one replica";
 
     // Single-thread executor service for scheduling and serializing log replay.
     private final ScheduledExecutorPlus batchlogTasks;
