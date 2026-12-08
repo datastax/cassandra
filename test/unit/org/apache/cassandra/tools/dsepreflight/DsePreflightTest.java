@@ -89,6 +89,9 @@ public class DsePreflightTest
     @Rule
     public TemporaryFolder temporaryFolder = new TemporaryFolder();
 
+    /** The directory of the table lab.wide of the fixtures. */
+    private static final String WIDE = "wide-a6472ef0b80b11f1acb39d12a1a4d70a";
+
     @BeforeClass
     public static void initialise()
     {
@@ -438,12 +441,17 @@ public class DsePreflightTest
         .contains("system_backups.backup_configurations: " + configurations.resolve("bb-4-bti-CompressionInfo.db") +
                   " (cannot be read: EOFException)");
 
-        // the transaction log of the directory cannot be used: every sstable is read, which the entry says
-        Files.write(stores.resolve("bb_txn_dsenodesync_" + TimeUUID.Generator.nextTimeUUID() + ".log"),
-                    "ADD:[x,0,1][2]\n".getBytes(StandardCharsets.UTF_8));
-        assertThat(assertBlocked(run(others), "TDE_TABLE").messages("TDE_TABLE"))
+        // the transaction log of the directory cannot be used: every sstable is read, which the entry says; one
+        // without a TOC.txt, maybe still being written, is named by the log's entry only
+        writeLog(stores, "bb_txn_dsenodesync_" + TimeUUID.Generator.nextTimeUUID() + ".log", "ADD:[x,0,1][2]\n");
+        Files.write(stores.resolve("bb-5-bti-Data.db"), new byte[0]);
+        Files.write(stores.resolve("bb-5-bti-CompressionInfo.db"), new byte[]{ 0, 40, 'o' });
+        Run fallback = assertBlocked(run(others), "TDE_TABLE");
+        assertThat(fallback.messages("TDE_TABLE"))
         .contains(stores.resolve("bb-3-bti-CompressionInfo.db") +
-                  " (EncryptingLZ4Compressor, listed without the transaction logs)");
+                  " (EncryptingLZ4Compressor, listed without the transaction logs)")
+        .doesNotContain("bb-5-bti");
+        assertThat(fallback.messages("TXN_LOG_UNREADABLE")).endsWith("; without a TOC.txt: bb-5-bti-Data.db)");
 
         // dse.yaml cannot be read
         Files.write(others.conf.resolve(NodeLayout.DSE_YAML), "[not a map".getBytes(StandardCharsets.UTF_8));
@@ -502,6 +510,11 @@ public class DsePreflightTest
         Files.write(directory.resolve(sstable + "-TOC.txt"), new byte[0]);
         writeCompressionInfo(directory.resolve(sstable + "-CompressionInfo.db"), compressor);
         return directory;
+    }
+
+    private static void writeLog(Path table, String name, String content) throws IOException
+    {
+        Files.write(table.resolve(name), content.getBytes(StandardCharsets.UTF_8));
     }
 
     /** A transaction log record, with its checksum as {@code LogRecord} computes it. */
@@ -606,7 +619,7 @@ public class DsePreflightTest
     public void sstablesDse6DoesNotWriteBlock() throws IOException
     {
         DseNodeFixture node = node();
-        Path table = Files.createDirectories(node.data.resolve("lab").resolve("wide-a6472ef0b80b11f1acb39d12a1a4d70a"));
+        Path table = Files.createDirectories(node.data.resolve("lab").resolve(WIDE));
         String uuid = new UUIDBasedSSTableId(TimeUUID.Generator.nextTimeUUID()).toString();
         for (String name : List.of("mc-1-big-Data.db", "ca-2-bti-Data.db", "bb-" + uuid + "-bti-Data.db", "lab-wide-ka-4-Data.db", "bb-5-bti-Data.db"))
             Files.write(table.resolve(name), new byte[0]);
@@ -1064,7 +1077,7 @@ public class DsePreflightTest
         DseNodeFixture node = node();
         Path legacy = Files.createDirectories(node.data.resolve("lab").resolve("legacy"));
         Files.write(legacy.resolve("mc-1-big-Data.db"), new byte[0]);
-        Path table = Files.createDirectories(node.data.resolve("lab").resolve("wide-a6472ef0b80b11f1acb39d12a1a4d70a"));
+        Path table = Files.createDirectories(node.data.resolve("lab").resolve(WIDE));
         Files.write(table.resolve("nb-2-big-Data.db"), new byte[0]);
         Files.write(table.resolve("ad-3-bti-Data.db"), new byte[0]);
         Run run = assertBlocked(run(node), "SSTABLE_FORMAT");
@@ -1075,7 +1088,7 @@ public class DsePreflightTest
         assertThat(run.messages("SSTABLE_WITHOUT_TOC")).contains("lab.legacy: 1 (mc-1-big-Data.db)");
 
         DseNodeFixture foreign = node();
-        Path foreignTable = Files.createDirectories(foreign.data.resolve("lab").resolve("wide-a6472ef0b80b11f1acb39d12a1a4d70a"));
+        Path foreignTable = Files.createDirectories(foreign.data.resolve("lab").resolve(WIDE));
         Files.write(foreignTable.resolve("oa-1-big-Data.db"), new byte[0]);
         assertThat(assertBlocked(run(foreign), "SSTABLE_FORMAT").messages("SSTABLE_FORMAT"))
         .contains(NodeInspector.NEWER_BIG + ": lab.wide: 1 (oa-1-big-Data.db)");
@@ -1088,7 +1101,7 @@ public class DsePreflightTest
         DseNodeFixture node = node();
         Path legacy = Files.createDirectories(node.data.resolve("lab").resolve("legacy"));
         Files.write(legacy.resolve("mc-1-big-Data.db"), new byte[0]);
-        Path table = Files.createDirectories(node.data.resolve("lab").resolve("wide-a6472ef0b80b11f1acb39d12a1a4d70a"));
+        Path table = Files.createDirectories(node.data.resolve("lab").resolve(WIDE));
         Files.write(table.resolve("bb-3-bti-Data.db"), new byte[0]);
         Files.write(table.resolve("bb-6-bti-Data.db"), new byte[0]);
         Run run = assertBlocked(run(node), "SSTABLE_WITHOUT_TOC");
@@ -1246,7 +1259,7 @@ public class DsePreflightTest
     public void bigSstablesWithTheirTocBlockWithoutATocFinding() throws IOException
     {
         DseNodeFixture node = node();
-        Path table = Files.createDirectories(node.data.resolve("lab").resolve("wide-a6472ef0b80b11f1acb39d12a1a4d70a"));
+        Path table = Files.createDirectories(node.data.resolve("lab").resolve(WIDE));
         Files.write(table.resolve("mc-1-big-Data.db"), new byte[0]);
         Files.write(table.resolve("mc-1-big-TOC.txt"), new byte[0]);
         Run run = assertBlocked(run(node), "SSTABLE_FORMAT");
@@ -1310,7 +1323,7 @@ public class DsePreflightTest
         Run unknownRun = assertReady(run(unknown));
         assertThat(unknownRun.messages("TXN_LOG_UNREADABLE"))
         .startsWith("transaction logs that cannot be read, the sstables of their directory checked for their format " +
-                    "only, those without a TOC.txt named: " + unknownTable + " (")
+                    "only, those without a TOC.txt named in each entry: " + unknownTable + " (")
         .endsWith("; without a TOC.txt: bb-1-bti-Data.db)");
         assertThat(unknownRun.findings("SSTABLE_WITHOUT_TOC")).isEmpty();
 
@@ -1348,13 +1361,6 @@ public class DsePreflightTest
         Run duplicatedRun = assertBlocked(run(duplicated), "TXN_LOG_INVALID");
         assertThat(duplicatedRun.messages("TXN_LOG_INVALID"))
         .contains(duplicatedTable + " (" + duplicatedLog + ": Duplicated record)");
-    }
-
-    private static final String WIDE = "wide-a6472ef0b80b11f1acb39d12a1a4d70a";
-
-    private static void writeLog(Path table, String name, String content) throws IOException
-    {
-        Files.write(table.resolve(name), content.getBytes(StandardCharsets.UTF_8));
     }
 
     @Test

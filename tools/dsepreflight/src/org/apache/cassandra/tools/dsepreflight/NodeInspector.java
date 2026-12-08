@@ -904,7 +904,7 @@ final class NodeInspector
 
     /** What the findings of a transaction log that cannot be used say about the sstables of its directory. */
     static final String LISTED_WITHOUT_LOGS = "the sstables of their directory checked for their format only, " +
-                                              "those without a TOC.txt named: ";
+                                              "those without a TOC.txt named in each entry: ";
     static final String BIG_FORMAT = "big sstables, which DSE 6 does not write";
     static final String NEWER_BIG = "big sstables newer than me";
     static final String NEWER_TRIE = "trie sstables newer than bb";
@@ -1036,8 +1036,11 @@ final class NodeInspector
                 }
                 catch (IOException e)
                 {
-                    encrypted.add(listing.table + ": " + compressionInfo + " (cannot be read: " +
-                                  e.getClass().getSimpleName() + withoutLogs + ')');
+                    // listed without the logs, an sstable without a TOC.txt may still be being written: the entry of
+                    // its transaction log names it
+                    if (listing.throughLogs || hasToc(data))
+                        encrypted.add(listing.table + ": " + compressionInfo + " (cannot be read: " + rootCause(e) +
+                                      withoutLogs + ')');
                 }
             }
         }
@@ -1322,7 +1325,7 @@ final class NodeInspector
     private static String rootCause(Throwable e)
     {
         Throwable root = Throwables.getRootCause(e);
-        return root.getClass().getSimpleName() + ": " + root.getMessage();
+        return root.getClass().getSimpleName() + (root.getMessage() == null ? "" : ": " + root.getMessage());
     }
 
     @Nullable
