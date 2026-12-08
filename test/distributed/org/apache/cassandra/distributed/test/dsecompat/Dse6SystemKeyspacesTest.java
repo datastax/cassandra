@@ -31,24 +31,24 @@ import java.util.concurrent.TimeUnit;
 
 import org.junit.Test;
 
-import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.distributed.api.IInstance;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.schema.DefaultSchemaUpdateHandler;
 
+import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * An upgraded node in {@code DSE_6} mode leaves the replicated system keyspaces ({@code system_auth},
+ * An upgraded node in the DSE 6 mode leaves the replicated system keyspaces ({@code system_auth},
  * {@code system_distributed}, {@code system_traces}) as the old nodes defined them, and the HCD 1.2 peer's schema does
  * not gain this software's tables (HCD 1.2 is a 4.0 line with system tables of its own, so the lists are compared
  * before and after the upgrade).
  * <p>
  * With DSE 6.8.65 the failure comes from DSE pulling the upgraded node's schema and merging it. HCD 1.2 does not
  * pull the schema of a peer of another major version by itself, and the harness runs without gossip (see
- * {@code Dse6GossipTest}), so the test makes the HCD 1.2 node do what DSE did: send a schema pull to the upgraded node at
- * the DSE dialect and merge the answer through the path of its migration coordinator, and push a schema change to the
- * upgraded node, which ignores it. At the end the upgraded node restarts with storage_compatibility_mode
+ * {@code Dse6GossipTest}), so the test makes the HCD 1.2 node do what DSE did: send a schema pull to the upgraded node
+ * at the DSE dialect and merge the answer through the path of its migration coordinator, and push a schema change to
+ * the upgraded node, which ignores it. At the end the upgraded node restarts with storage_compatibility_mode
  * {@code UPGRADING} and makes the additions it deferred.
  */
 public class Dse6SystemKeyspacesTest extends DseDialectTestBase
@@ -75,7 +75,8 @@ public class Dse6SystemKeyspacesTest extends DseDialectTestBase
             hcdSchemaBefore = hcdSchemaVersion(cluster.get(HCD));
             // both HCD 1.2 nodes have the same definitions to begin with
             assertThat(tables(cluster.get(1))).isEqualTo(tablesBefore);
-            assertThat(tablesBefore).contains("system_auth.roles", "system_distributed.repair_history", "system_traces.sessions");
+            assertThat(tablesBefore).contains("system_auth.roles", "system_distributed.repair_history",
+                                              "system_traces.sessions");
         })
         .runAfterNodeUpgrade((cluster, node) -> {
             // the upgraded node kept the definitions it loaded, and says what it defers to the UPGRADING start
@@ -102,10 +103,12 @@ public class Dse6SystemKeyspacesTest extends DseDialectTestBase
             // a schema change pushed by the HCD 1.2 node at the DSE dialect is ignored, and counted
             hcdPushesKeyspaceTo(cluster.get(node).broadcastAddress());
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
-            while (!compatStatus(cluster, node).contains(DefaultSchemaUpdateHandler.SCHEMA_PUSH_IGNORED) && System.nanoTime() < deadline)
+            while (!compatStatus(cluster, node).contains(DefaultSchemaUpdateHandler.SCHEMA_PUSH_IGNORED)
+                   && System.nanoTime() < deadline)
                 TimeUnit.MILLISECONDS.sleep(200);
             assertThat(compatStatus(cluster, node)).contains(DefaultSchemaUpdateHandler.SCHEMA_PUSH_IGNORED);
-            assertThat(cluster.get(node).executeInternal("SELECT keyspace_name FROM system_schema.keyspaces WHERE keyspace_name = ?", PUSHED_KEYSPACE))
+            assertThat(cluster.get(node).executeInternal("SELECT keyspace_name FROM system_schema.keyspaces " +
+                                                         "WHERE keyspace_name = ?", PUSHED_KEYSPACE))
             .as("the keyspace pushed by the HCD 1.2 node").isEmpty();
 
             // the first start with UPGRADING makes the additions deferred in the DSE 6 mode, dropped once no old node
@@ -114,7 +117,8 @@ public class Dse6SystemKeyspacesTest extends DseDialectTestBase
             cluster.get(HCD).shutdown().get();
             cluster.get(node).shutdown().get();
             cluster.get(node).config().set("storage_compatibility_mode", "UPGRADING");
-            try (WithProperties properties = new WithProperties().set(CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS, true))
+            try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS,
+                                                                      true))
             {
                 cluster.get(node).startup();
             }
@@ -122,7 +126,8 @@ public class Dse6SystemKeyspacesTest extends DseDialectTestBase
             // which a pre-5.0 storage mode leaves out: no column is deferred
             assertThat(tables(cluster.get(node))).containsAll(tablesBefore)
                                                  .contains(DEFERRED_TABLE, "system_auth.cidr_groups",
-                                                           "system_auth.cidr_permissions", "system_auth.identity_to_role");
+                                                           "system_auth.cidr_permissions",
+                                                           "system_auth.identity_to_role");
             assertThat(columns(cluster.get(node))).containsAll(columnsBefore);
         })
         .run();
@@ -141,26 +146,31 @@ public class Dse6SystemKeyspacesTest extends DseDialectTestBase
         Class<?> paramsClass = Class.forName("org.apache.cassandra.schema.KeyspaceParams", true, classLoader);
         Class<?> keyspaceClass = Class.forName("org.apache.cassandra.schema.KeyspaceMetadata", true, classLoader);
         Object keyspace = keyspaceClass.getMethod("create", String.class, paramsClass)
-                                       .invoke(null, PUSHED_KEYSPACE, paramsClass.getMethod("simple", int.class).invoke(null, 1));
+                                       .invoke(null, PUSHED_KEYSPACE,
+                                               paramsClass.getMethod("simple", int.class).invoke(null, 1));
         Method makeCreate = Class.forName("org.apache.cassandra.schema.SchemaKeyspace", true, classLoader)
                                  .getDeclaredMethod("makeCreateKeyspaceMutation", keyspaceClass, long.class);
         makeCreate.setAccessible(true);
-        long timestamp = (long) Class.forName("org.apache.cassandra.utils.FBUtilities", true, classLoader).getMethod("timestampMicros").invoke(null);
+        long timestamp = (long) Class.forName("org.apache.cassandra.utils.FBUtilities", true, classLoader)
+                                     .getMethod("timestampMicros").invoke(null);
         Object builder = makeCreate.invoke(null, keyspace, timestamp);
-        Object mutation = Class.forName("org.apache.cassandra.db.Mutation$SimpleBuilder", true, classLoader).getMethod("build").invoke(builder);
+        Object mutation = Class.forName("org.apache.cassandra.db.Mutation$SimpleBuilder", true, classLoader)
+                               .getMethod("build").invoke(builder);
 
         Class<?> verbClass = Class.forName("org.apache.cassandra.net.Verb", true, classLoader);
         Class<?> messageClass = Class.forName("org.apache.cassandra.net.Message", true, classLoader);
         Object push = messageClass.getMethod("out", verbClass, Object.class)
-                                  .invoke(null, verbClass.getField("SCHEMA_PUSH_REQ").get(null), Collections.singletonList(mutation));
-        Object messaging = Class.forName("org.apache.cassandra.net.MessagingService", true, classLoader).getMethod("instance").invoke(null);
+                                  .invoke(null, verbClass.getField("SCHEMA_PUSH_REQ").get(null),
+                                          Collections.singletonList(mutation));
+        Object messaging = Class.forName("org.apache.cassandra.net.MessagingService", true, classLoader)
+                                .getMethod("instance").invoke(null);
         messaging.getClass().getMethod("send", messageClass, addressClass).invoke(messaging, push, address);
     }
 
     /**
-     * Runs inside the HCD 1.2 node, by reflection (test classes are not shared with the instances of this harness): sends a
-     * schema pull to the upgraded node, waits for the answer and merges it as the HCD 1.2 migration coordinator merges the
-     * answer to its own pulls. Returns the number of schema mutations the answer carried.
+     * Runs inside the HCD 1.2 node, by reflection (test classes are not shared with the instances of this harness):
+     * sends a schema pull to the upgraded node, waits for the answer and merges it as the HCD 1.2 migration coordinator
+     * merges the answer to its own pulls. Returns the number of schema mutations the answer carried.
      */
     private static int hcdPullsAndMergesSchemaOf(InetSocketAddress upgraded) throws Exception
     {
@@ -172,7 +182,8 @@ public class Dse6SystemKeyspacesTest extends DseDialectTestBase
         Class<?> messageClass = Class.forName("org.apache.cassandra.net.Message", true, classLoader);
         Object request = messageClass.getMethod("out", verbClass, Object.class)
                                      .invoke(null, verbClass.getField("SCHEMA_PULL_REQ").get(null),
-                                             Class.forName("org.apache.cassandra.net.NoPayload", true, classLoader).getField("noPayload").get(null));
+                                             Class.forName("org.apache.cassandra.net.NoPayload", true, classLoader)
+                                                  .getField("noPayload").get(null));
 
         CompletableFuture<Collection<?>> answer = new CompletableFuture<>();
         Class<?> callbackClass = Class.forName("org.apache.cassandra.net.RequestCallback", true, classLoader);
@@ -203,13 +214,16 @@ public class Dse6SystemKeyspacesTest extends DseDialectTestBase
             }
         };
         Object callback = Proxy.newProxyInstance(classLoader, new Class<?>[]{ callbackClass }, handler);
-        Object messaging = Class.forName("org.apache.cassandra.net.MessagingService", true, classLoader).getMethod("instance").invoke(null);
-        messaging.getClass().getMethod("sendWithCallback", messageClass, addressClass, callbackClass).invoke(messaging, request, address, callback);
+        Object messaging = Class.forName("org.apache.cassandra.net.MessagingService", true, classLoader)
+                                .getMethod("instance").invoke(null);
+        messaging.getClass().getMethod("sendWithCallback", messageClass, addressClass, callbackClass)
+                 .invoke(messaging, request, address, callback);
         Collection<?> mutations = answer.get(30, TimeUnit.SECONDS);
 
         Class<?> schemaClass = Class.forName("org.apache.cassandra.schema.Schema", true, classLoader);
         Object updateHandler = schemaClass.getField("updateHandler").get(schemaClass.getField("instance").get(null));
-        Method merge = updateHandler.getClass().getDeclaredMethod("applyMutationsFromCoordinator", addressClass, Collection.class);
+        Method merge = updateHandler.getClass().getDeclaredMethod("applyMutationsFromCoordinator", addressClass,
+                                                                  Collection.class);
         merge.setAccessible(true);
         merge.invoke(updateHandler, address, mutations);
         return mutations.size();
@@ -218,7 +232,8 @@ public class Dse6SystemKeyspacesTest extends DseDialectTestBase
     private static Set<String> tables(IInstance instance)
     {
         Set<String> tables = new TreeSet<>();
-        for (Object[] row : instance.executeInternal("SELECT keyspace_name, table_name FROM system_schema.tables WHERE keyspace_name IN (" + REPLICATED_SYSTEM_KEYSPACES + ')'))
+        for (Object[] row : instance.executeInternal("SELECT keyspace_name, table_name FROM system_schema.tables " +
+                                                     "WHERE keyspace_name IN (" + REPLICATED_SYSTEM_KEYSPACES + ')'))
             tables.add(row[0] + "." + row[1]);
         return tables;
     }
@@ -226,7 +241,9 @@ public class Dse6SystemKeyspacesTest extends DseDialectTestBase
     private static Set<String> columns(IInstance instance)
     {
         Set<String> columns = new TreeSet<>();
-        for (Object[] row : instance.executeInternal("SELECT keyspace_name, table_name, column_name FROM system_schema.columns WHERE keyspace_name IN (" + REPLICATED_SYSTEM_KEYSPACES + ')'))
+        for (Object[] row : instance.executeInternal("SELECT keyspace_name, table_name, column_name " +
+                                                     "FROM system_schema.columns " +
+                                                     "WHERE keyspace_name IN (" + REPLICATED_SYSTEM_KEYSPACES + ')'))
             columns.add(row[0] + "." + row[1] + '.' + row[2]);
         return columns;
     }

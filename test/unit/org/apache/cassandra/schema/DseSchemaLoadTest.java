@@ -441,7 +441,7 @@ public class DseSchemaLoadTest extends CQLTester
     {
         Map<String, KeyspaceMetadata> keyspaces = new HashMap<>();
         for (String keyspace : SchemaConstants.REPLICATED_SYSTEM_KEYSPACE_NAMES)
-            keyspaces.put(keyspace, Schema.instance.getKeyspaceMetadata(keyspace));
+            keyspaces.put(keyspace, keyspace(keyspace));
         return keyspaces;
     }
 
