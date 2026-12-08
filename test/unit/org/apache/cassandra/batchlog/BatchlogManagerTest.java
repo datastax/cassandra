@@ -80,6 +80,7 @@ public class BatchlogManagerTest
     private static final String CF_STANDARD4 = "Standard4";
     private static final String CF_STANDARD5 = "Standard5";
     private static final String CF_STANDARD6 = "Standard6";
+    private static final String CF_STANDARD7 = "Standard7";
 
     static PartitionerSwitcher sw;
 
@@ -96,7 +97,8 @@ public class BatchlogManagerTest
                                     SchemaLoader.standardCFMD(KEYSPACE1, CF_STANDARD3, 1, BytesType.instance),
                                     SchemaLoader.standardCFMD(KEYSPACE1, CF_STANDARD4, 1, BytesType.instance),
                                     SchemaLoader.standardCFMD(KEYSPACE1, CF_STANDARD5, 1, BytesType.instance),
-                                    SchemaLoader.standardCFMD(KEYSPACE1, CF_STANDARD6, 1, BytesType.instance));
+                                    SchemaLoader.standardCFMD(KEYSPACE1, CF_STANDARD6, 1, BytesType.instance),
+                                    SchemaLoader.standardCFMD(KEYSPACE1, CF_STANDARD7, 1, BytesType.instance));
     }
 
     @AfterClass
@@ -644,7 +646,42 @@ public class BatchlogManagerTest
             serialized = ByteBuffer.wrap(out.toByteArray());
         }
         executeInternal("INSERT INTO system.batches (id, mutations, version) VALUES (?, ?, ?)",
-                        id, Collections.singletonList(serialized), MessagingService.VERSION_3014);
+                        id, Collections.singletonList(serialized), MessagingService.VERSION_30);
+    }
+
+    @Test
+    public void testBatchesAtEveryDecodedVersionAreReplayed() throws Exception
+    {
+        TableMetadata cfm = Keyspace.open(KEYSPACE1).getColumnFamilyStore(CF_STANDARD7).metadata();
+        long timestamp = currentTimeMillis() - BatchlogManager.getBatchlogTimeout();
+        List<TimeUUID> ids = new ArrayList<>();
+        for (MessagingService.Version version : MessagingService.Version.values())
+        {
+            if (version.value < MessagingService.minimum_version)
+                continue;
+            // every version the serializers decode is replayed, including those this node does not write
+            assertTrue(version.toString(), BatchlogManager.isSupportedVersion(version.value));
+            if (version.value > MessagingService.maximum_version)
+                continue;
+            Mutation mutation = new RowUpdateBuilder(cfm, timestamp * 1000, ByteBufferUtil.bytes(version.value))
+                                .clustering("name")
+                                .add("val", "val" + version.value)
+                                .build();
+            ByteBuffer serialized;
+            try (DataOutputBuffer out = new DataOutputBuffer())
+            {
+                Mutation.serializer.serialize(mutation, out, version.value);
+                serialized = ByteBuffer.wrap(out.toByteArray());
+            }
+            TimeUUID id = atUnixMillis(timestamp, ids.size());
+            executeInternal("INSERT INTO system.batches (id, mutations, version) VALUES (?, ?, ?)",
+                            id, Collections.singletonList(serialized), version.value);
+            ids.add(id);
+        }
+
+        BatchlogManager.instance.startBatchlogReplay().get();
+        for (TimeUUID id : ids)
+            assertTrue(id.toString(), executeInternal("SELECT id FROM system.batches WHERE id = ?", id).isEmpty());
     }
 
     /** The message of the failure of the check, which must fail because batches are kept. */

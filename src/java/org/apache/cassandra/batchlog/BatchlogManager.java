@@ -127,11 +127,12 @@ public class BatchlogManager implements BatchlogManagerMBean
 
     // What an operator can do with a batch this node cannot replay
     private static final String RECOVERY = "Deleting a batch drops its mutations, which may not have reached every " +
-                                           "replica. To keep them, save the row (SELECT id, mutations, version FROM " +
-                                           "system.batches WHERE id = <id>) and insert it into system.batches of a " +
-                                           "node running the software version that wrote it, which replays it, or " +
-                                           "repair the tables the batch writes to; then delete the row on this node " +
-                                           "(DELETE FROM system.batches WHERE id = <id>)";
+                                           "replica. To keep them, repair the keyspaces written by logged batches, " +
+                                           "or save the row (SELECT id, mutations, version FROM system.batches WHERE " +
+                                           "id = <id>), insert it into system.batches of a node running the software " +
+                                           "version that wrote it and restart that node, whose first replay after a " +
+                                           "start replays it; then delete the row on this node (DELETE FROM " +
+                                           "system.batches WHERE id = <id>)";
 
     // Single-thread executor service for scheduling and serializing log replay.
     private final ScheduledExecutorPlus batchlogTasks;
@@ -339,9 +340,11 @@ public class BatchlogManager implements BatchlogManagerMBean
         logger.trace("Finished replayFailedBatches");
     }
 
-    private static boolean isSupportedVersion(int version)
+    /** Whether the serializers of this node decode a mutation at {@code version}. */
+    @VisibleForTesting
+    static boolean isSupportedVersion(int version)
     {
-        if (version < MessagingService.minimum_version || version > MessagingService.maximum_version)
+        if (version < MessagingService.minimum_version)
             return false;
         for (MessagingService.Version v : MessagingService.Version.values())
             if (v.value == version)
@@ -411,10 +414,10 @@ public class BatchlogManager implements BatchlogManagerMBean
             // replicas only
             if (!isSupportedVersion(version))
             {
-                logger.error("Batch {} of system.batches was written by another version of the software, at " +
-                             "messaging version {} that this node does not decode; it is kept and not replayed. {}",
-                             id, version, RECOVERY);
-                keptBatches.add(id);
+                if (keptBatches.add(id))
+                    logger.error("Batch {} of system.batches was written by another version of the software, at " +
+                                 "messaging version {} that this node does not decode; it is kept and not replayed. {}",
+                                 id, version, RECOVERY.replace("<id>", id.toString()));
                 continue;
             }
 
@@ -429,13 +432,14 @@ public class BatchlogManager implements BatchlogManagerMBean
                 {
                     // the failure can go away (a column added by a schema change that has not reached this node yet):
                     // fail the cycle, so that the next one decodes the batch again
-                    throw new IllegalStateException(String.format("Batch %s of system.batches (messaging version %d) " +
-                                                                  "cannot be decoded; the replay stops at it and " +
-                                                                  "tries again at its next run. If it keeps failing, " +
-                                                                  "the row is corrupt: repair the tables the batch " +
-                                                                  "writes to, then delete the row on this node " +
-                                                                  "(DELETE FROM system.batches WHERE id = %s)",
-                                                                  id, version, id), e);
+                    String message = String.format("Batch %s of system.batches (messaging version %d) cannot be " +
+                                                   "decoded; the replay stops at it and tries again at its next " +
+                                                   "run. If it keeps failing, check the schema agreement (nodetool " +
+                                                   "describecluster); if the schema agrees, the row is corrupt: " +
+                                                   "repair the keyspaces written by logged batches, then delete " +
+                                                   "the row on this node (DELETE FROM system.batches WHERE id = %s)",
+                                                   id, version, id);
+                    throw new IllegalStateException(message, e);
                 }
                 if (batch.replay(rateLimiter) > 0)
                 {
