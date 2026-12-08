@@ -1029,6 +1029,9 @@ public enum CassandraRelevantProperties
     // read from the memtable's stored cells on trie memtables. Read when each memtable index is created, so a change
     // applies from the next memtable. Flushed segments are written the same way whatever the memtable index used.
     SAI_VECTOR_LIVE_INDEX("cassandra.sai.vector.live_index", "aint8"),
+    // Whether a compressed memtable index that never fixed its model fixes it at flush from the vectors it has, so the
+    // next memtable index starts from it; off by default (a flush trains no live index model)
+    SAI_VECTOR_LIVE_INDEX_FINISH_MODEL_AT_FLUSH("cassandra.sai.vector.live_index_finish_model_at_flush", "false"),
     // Vectors a compressed memtable index records, and searches exactly, before it fixes its model (for Affine INT8,
     // the mean it centers on) when it has none to start from; 0 uses JVector's default for the index kind
     SAI_VECTOR_LIVE_INDEX_TRAINING_VECTORS("cassandra.sai.vector.live_index_training_vectors", "0"),
