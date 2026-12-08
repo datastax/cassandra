@@ -268,6 +268,35 @@ public class DseHintsInPlaceTest extends CQLTester
         assertMarkedCorruptAndKept(store, dseFile, bytes, "java.io.IOException: Digest mismatch");
     }
 
+    /** For a host not in the ring the DSE file stays as DSE wrote it: not delivered, not rewritten for other hosts. */
+    @Test
+    public void theDseFileOfAHostNotInTheRingStays() throws Throwable
+    {
+        createFixtureSchema(DseVersion.DSE_6_8_65);
+        Path dseFile = writeDseFile(DseVersion.DSE_6_8_65);
+        byte[] before = Files.readAllBytes(dseFile);
+        HintsStore store = startService();
+        StorageService.instance.getTokenMetadata().removeEndpoint(peer);
+        MockMessagingSpy spy = MockMessagingService.when(verb(HINT_REQ))
+                                                   .respond(Message.internalResponse(HINT_RSP, NoPayload.noPayload));
+
+        try
+        {
+            HintsService.instance.dispatcherExecutor().dispatch(store).get(60, TimeUnit.SECONDS);
+
+            assertThat(spy.messagesIntercepted()).isZero();
+            assertThat(Files.readAllBytes(dseFile)).isEqualTo(before);
+            assertCompanionsKept(dseFile);
+            assertThat(warnings()).isEmpty();
+        }
+        finally
+        {
+            Files.deleteIfExists(dseFile);
+            Files.deleteIfExists(companion(dseFile, ".crc32"));
+            Files.deleteIfExists(companion(dseFile, "-Statistics.hints"));
+        }
+    }
+
     private void assertMarkedCorruptAndKept(HintsStore store, Path dseFile, byte[] bytes, String cause) throws Exception
     {
         assertThat(store.getCorruptedFilesNum()).isEqualTo(1);
