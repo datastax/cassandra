@@ -638,6 +638,40 @@ public class DsePreflightTest
         assertThat(run.messages("COMMITLOG_VERSION")).contains("{7=1}");
     }
 
+    /**
+     * A hints path that is a file, or that the tool may not look at, warns as a hints directory that cannot be listed;
+     * only a path known not to exist is a note.
+     */
+    @Test
+    public void aHintsPathThatCannotBeListedWarns() throws IOException
+    {
+        DseNodeFixture node = node();
+        Path missing = node.root.resolve("no-hints");
+        assertThat(assertReady(run(node, "--hints-dir", missing.toString())).messages("HINTS"))
+        .isEqualTo("no hints directory at " + missing);
+
+        Path file = Files.write(node.root.resolve("hints-file"), new byte[0]);
+        Run fileRun = assertReady(run(node, "--hints-dir", file.toString()));
+        assertThat(fileRun.findings("HINTS")).isEmpty();
+        assertThat(fileRun.messages("PENDING_HINTS")).startsWith("cannot list the hints directory " + file + ": ");
+
+        Path locked = Files.createDirectories(node.root.resolve("locked"));
+        Path hints = Files.createDirectories(locked.resolve("hints"));
+        Files.setPosixFilePermissions(locked, PosixFilePermissions.fromString("-w-------"));
+        try
+        {
+            Assume.assumeFalse("the directory is still readable (the tests run as root)", Files.isReadable(hints));
+            Run lockedRun = assertReady(run(node, "--hints-dir", hints.toString()));
+            assertThat(lockedRun.findings("HINTS")).isEmpty();
+            assertThat(lockedRun.messages("PENDING_HINTS"))
+            .startsWith("cannot list the hints directory " + hints + ": ");
+        }
+        finally
+        {
+            Files.setPosixFilePermissions(locked, PosixFilePermissions.fromString("rwx------"));
+        }
+    }
+
     @Test
     public void moreWarningsAndNotesCarryTheirValues() throws IOException
     {
@@ -916,8 +950,9 @@ public class DsePreflightTest
         assertThat(assertReady(run(cut)).messages("HINTS_UNREADABLE")).contains(damaged + " (IOException: the checksum of its header does not match)");
         // parameters that are not JSON: the message does not quote them
         writeDseHintsHeader(flipped, "{\"compression\": s3cr3t}");
-        assertThat(assertReady(run(cut)).messages("HINTS_UNREADABLE")).contains(damaged + " (IOException: its parameters are not valid JSON)")
-                                                                      .doesNotContain("s3cr3t");
+        assertThat(assertReady(run(cut)).messages("HINTS_UNREADABLE"))
+        .contains(damaged + " (IOException: its parameters are not valid JSON)")
+        .doesNotContain("s3cr3t");
     }
 
     /** The header of a DSE hints file, as DSE writes it: version -1, a timestamp, a host id and the parameters given as JSON. */
