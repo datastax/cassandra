@@ -49,10 +49,10 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * <p>
  * Only the inbound side is tested here. No DSE node takes part, and no in-JVM node chooses its port the way DSE does:
  * the two nodes of this software talk at a 4.0 or later version, so the port this node dials a DSE node on
- * ({@code DseTlsPorts.withDsePort}) is covered by {@code DseTlsPortsTest}. Both nodes start in {@code HCD_1}, a mode
- * without the DSE 6 compatibility, for the storage settings DSE reads. Node 1 is then restarted in {@code DSE_6_8}, as
- * an upgraded DSE 6.8 node starts; node 2 stays in {@code HCD_1}, a node of this software outside the DSE 6 mode, and
- * does not listen there.
+ * ({@code DseTlsPorts.withDsePort}) is covered by {@code DseTlsPortsTest}. The first start stands for DSE 6: both
+ * nodes start without the mode, on the storage settings DSE reads. Node 1 is then upgraded, restarted in
+ * {@code DSE_6_8} as an upgraded DSE 6.8 node starts; node 2, a node of this software without the mode, does not
+ * listen there.
  */
 public class Dse6InternodeTlsPortTest extends AbstractEncryptionOptionsImpl
 {
@@ -67,7 +67,7 @@ public class Dse6InternodeTlsPortTest extends AbstractEncryptionOptionsImpl
         try (WithProperties properties = new WithProperties().clear(TRIE_INDEX_FORMAT_VERSION);
              Cluster cluster = builder().withNodes(2).withConfig(c -> {
                  c.with(Feature.NETWORK, Feature.GOSSIP)
-                  // DSE 6's storage settings, without the DSE 6 mode: node 2 stays in HCD_1 all along
+                  // the storage settings DSE reads, for the first start that stands for DSE 6
                   .set("storage_compatibility_mode", "HCD_1")
                   .set("uuid_sstable_identifiers_enabled", false)
                   .set("storage_port", 7012) // must match in-jvm dtest assigned ports
