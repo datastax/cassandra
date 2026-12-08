@@ -46,6 +46,7 @@ import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotEquals;
 
 public class SSTableAndMemTableDigestMatchTest extends CQLTester
 {
@@ -148,9 +149,10 @@ public class SSTableAndMemTableDigestMatchTest extends CQLTester
     @Test
     public void testSelectColumnOfRowWithOlderComplexCellsInDse6Modes() throws Throwable
     {
-        for (String memtable : new String[]{ "skiplist", "trie" })
+        for (String memtable : new String[]{ "skiplist", "trie", "trie_stage1", "trie_stage2", "trie_stage3" })
         {
-            createTable("CREATE TABLE %s (k int, c int, v1 int, m map<int, int>, PRIMARY KEY (k, c)) WITH memtable = '" + memtable + "'");
+            createTable("CREATE TABLE %s (k int, c int, v1 int, m map<int, int>, PRIMARY KEY (k, c)) " +
+                        "WITH memtable = '" + memtable + '\'');
             // the map's cells are older than the row's primary key liveness
             execute("UPDATE %s USING TIMESTAMP ? SET m = m + {1: 10} WHERE k = 1 AND c = 1", writeTime - 1);
             execute("INSERT INTO %s (k, c, v1) VALUES (1, 1, 2) USING TIMESTAMP ?", writeTime);
@@ -168,6 +170,9 @@ public class SSTableAndMemTableDigestMatchTest extends CQLTester
                     for (ReadCommand command : commands)
                         inMemtable.add(getDigest(command));
                 }
+                DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.NONE);
+                String noneInMemtable = getDigest(commands[0]);
+                assertEquals(memtable, noneInMemtable, getDigest(commands[1]));
                 flush();
                 Iterator<String> expected = inMemtable.iterator();
                 for (StorageCompatibilityMode mode : modes)
@@ -178,6 +183,12 @@ public class SSTableAndMemTableDigestMatchTest extends CQLTester
                     for (ReadCommand command : commands)
                         assertEquals(memtable + ' ' + command, expected.next(), getDigest(command));
                 }
+
+                // outside the DSE 6 modes the memtable and the read by name drop the older cells, the slice read of
+                // the sstable keeps them
+                DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.NONE);
+                assertEquals(memtable, noneInMemtable, getDigest(commands[1]));
+                assertNotEquals(memtable, noneInMemtable, getDigest(commands[0]));
             }
             finally
             {
@@ -191,7 +202,8 @@ public class SSTableAndMemTableDigestMatchTest extends CQLTester
         try (ReadExecutionController controller = command.executionController();
              UnfilteredPartitionIterator iterator = command.executeLocally(controller))
         {
-            return ByteBufferUtil.bytesToHex(command.createResponse(iterator, controller.getRepairedDataInfo()).digest(command));
+            ReadResponse response = command.createResponse(iterator, controller.getRepairedDataInfo());
+            return ByteBufferUtil.bytesToHex(response.digest(command));
         }
     }
 

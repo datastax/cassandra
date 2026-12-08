@@ -593,6 +593,12 @@ public class ColumnFilterTest
         assertEquals("*/[s1]", modeOff.toString());
         assertThat(serialize(modeOff, MessagingService.VERSION_3014)).isEqualTo(serialize(modeOff, MessagingService.VERSION_40));
         assertThat(serialize(modeOff, MessagingService.VERSION_3014)[0]).isEqualTo((byte) 0x0b);
+        // a read that returns static content keeps the queried columns
+        ColumnFilter staticContentModeOff = ColumnFilter.selection(metadata, RegularAndStaticColumns.of(v1), true);
+        assertEquals("*/[v1]", staticContentModeOff.toString());
+        assertThat(serialize(staticContentModeOff, MessagingService.VERSION_3014))
+        .isEqualTo(serialize(staticContentModeOff, MessagingService.VERSION_40));
+        assertThat(serialize(staticContentModeOff, MessagingService.VERSION_3014)[0]).isEqualTo((byte) 0x0b);
 
         StorageCompatibilityMode storageModeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
         InternodeCompatibilityMode before = DatabaseDescriptor.getInternodeCompatibilityMode();
