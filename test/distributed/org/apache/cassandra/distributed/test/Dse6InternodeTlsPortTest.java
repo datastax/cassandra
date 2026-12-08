@@ -43,16 +43,16 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 /**
  * Internode TLS in the DSE 6 compatibility mode: DSE 6 nodes dial an upgraded node's {@code ssl_storage_port} for the
  * connections they encrypt (DSE 6.8 and 6.9 before 6.9.7 always, DSE 6.9.7+ once it has stored a messaging version
- * below DSE 6.9.7's for the node), so a node in the mode with internode encryption on listens there, TLS only, although
- * {@code legacy_ssl_storage_port_enabled} is false, and logs why at INFO; a node without the mode does not (upstream).
- * The extra socket refuses a plain connection. The two nodes keep talking over TLS on {@code storage_port}.
+ * below DSE 6.9.7's for the node), so a node in the mode with internode encryption on listens there, TLS only,
+ * although {@code legacy_ssl_storage_port_enabled} is false, and logs why at INFO; a node without the mode does not
+ * (upstream). The extra socket refuses a plain connection. The two nodes keep talking over TLS on {@code storage_port}.
  * <p>
  * Only the inbound side is tested here. No DSE node takes part, and no in-JVM node chooses its port the way DSE does:
  * the two nodes of this software talk at a 4.0 or later version, so the port this node dials a DSE node on
- * ({@code DseTlsPorts.withDsePort}) is covered by {@code DseTlsPortsTest}. The first start stands for DSE 6: both
- * nodes start without the mode, on the storage settings DSE reads. Node 1 is then upgraded, restarted in
- * {@code DSE_6_8} as an upgraded DSE 6.8 node starts; node 2, a node of this software without the mode, does not
- * listen there.
+ * ({@code DseTlsPorts.withDsePort}) is covered by {@code DseTlsPortsTest}. Both nodes start in {@code HCD_1}, a mode
+ * without the DSE 6 compatibility, for the storage settings DSE reads. Node 1 is then restarted in {@code DSE_6_8}, as
+ * an upgraded DSE 6.8 node starts; node 2 stays in {@code HCD_1}, a node of this software outside the DSE 6 mode, and
+ * does not listen there.
  */
 public class Dse6InternodeTlsPortTest extends AbstractEncryptionOptionsImpl
 {
@@ -67,6 +67,7 @@ public class Dse6InternodeTlsPortTest extends AbstractEncryptionOptionsImpl
         try (WithProperties properties = new WithProperties().clear(TRIE_INDEX_FORMAT_VERSION);
              Cluster cluster = builder().withNodes(2).withConfig(c -> {
                  c.with(Feature.NETWORK, Feature.GOSSIP)
+                  // DSE 6's storage settings, without the DSE 6 mode: node 2 stays in HCD_1 all along
                   .set("storage_compatibility_mode", "HCD_1")
                   .set("uuid_sstable_identifiers_enabled", false)
                   .set("storage_port", 7012) // must match in-jvm dtest assigned ports
@@ -79,7 +80,8 @@ public class Dse6InternodeTlsPortTest extends AbstractEncryptionOptionsImpl
                                    .build());
              }).createWithoutStarting())
         {
-            try (WithProperties bb = new WithProperties().set(TRIE_INDEX_FORMAT_VERSION, DseCompatibilityConfig.DSE_6_TRIE_INDEX_FORMAT_VERSION))
+            try (WithProperties bb = new WithProperties().set(TRIE_INDEX_FORMAT_VERSION,
+                                                              DseCompatibilityConfig.DSE_6_TRIE_INDEX_FORMAT_VERSION))
             {
                 cluster.startup();
                 init(cluster);
@@ -95,26 +97,31 @@ public class Dse6InternodeTlsPortTest extends AbstractEncryptionOptionsImpl
             upgraded.startup();
 
             assertThat(new TlsConnection(host(upgraded), SSL_STORAGE_PORT).connect()).isEqualTo(NEGOTIATED);
-            // DSE's pre-4.0 first messages (at 11, at 12, and flagged with 255 as DSE 6.8.65 sends it), sent here without
-            // TLS: no reply
+            // DSE's pre-4.0 first messages (at 11, at 12, and flagged with 255 as DSE 6.8.65 sends it), sent here
+            // without TLS: no reply
             for (byte version : new byte[]{ 11, 12 })
-                assertPlainConnectionRefused(host(upgraded), new byte[]{ (byte) 0xCA, 0x55, 0x2D, (byte) 0xFA, 0, 0, version, 0 });
-            assertPlainConnectionRefused(host(upgraded), new byte[]{ (byte) 0xCA, 0x55, 0x2D, (byte) 0xFA, 4, 0, (byte) DseCompat.DSE_VERSION_BYTE, 0 });
+                assertPlainConnectionRefused(host(upgraded),
+                                             new byte[]{ (byte) 0xCA, 0x55, 0x2D, (byte) 0xFA, 0, 0, version, 0 });
+            assertPlainConnectionRefused(host(upgraded), new byte[]{ (byte) 0xCA, 0x55, 0x2D, (byte) 0xFA, 4, 0,
+                                                                     (byte) DseCompat.DSE_VERSION_BYTE, 0 });
             assertThat(upgraded.logs().grep(EXTRA_SOCKET_LOG).getResult()).hasSize(1);
             assertNotListening(cluster.get(2));
             assertThat(cluster.get(2).logs().grep(EXTRA_SOCKET_LOG).getResult()).isEmpty();
 
             // the two nodes of this software still reach each other with TLS on storage_port, in both directions
             for (int i = 0; i < 10; i++)
-                cluster.coordinator(1 + i % 2).execute(withKeyspace("INSERT INTO %s.t (id, v) VALUES (?, ?)"), ConsistencyLevel.ALL, i, i);
+                cluster.coordinator(1 + i % 2).execute(withKeyspace("INSERT INTO %s.t (id, v) VALUES (?, ?)"),
+                                                       ConsistencyLevel.ALL, i, i);
             for (int node = 1; node <= 2; node++)
-                assertThat(cluster.coordinator(node).execute(withKeyspace("SELECT count(*) FROM %s.t"), ConsistencyLevel.ALL)[0][0]).isEqualTo(10L);
+                assertThat(cluster.coordinator(node).execute(withKeyspace("SELECT count(*) FROM %s.t"),
+                                                             ConsistencyLevel.ALL)[0][0]).isEqualTo(10L);
         }
     }
 
     private void assertNotListening(IInvokableInstance node)
     {
-        assertThatThrownBy(() -> new TlsConnection(host(node), SSL_STORAGE_PORT).connect()).isInstanceOf(ConnectException.class);
+        assertThatThrownBy(() -> new TlsConnection(host(node), SSL_STORAGE_PORT).connect())
+        .isInstanceOf(ConnectException.class);
     }
 
     /**
