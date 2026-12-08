@@ -16,6 +16,7 @@
 
 package org.apache.cassandra.hints;
 
+import java.io.DataOutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -140,6 +141,13 @@ public class DseHintsInPlaceTest extends CQLTester
     public void dse6926HintsAreDeliveredToAnUpgradedPeer() throws Throwable
     {
         assertDelivered(DseVersion.DSE_6_9_26, MessagingService.VERSION_40);
+    }
+
+    /** A file DSE was still writing when it stopped has no statistics companion: delivered all the same, silently. */
+    @Test
+    public void aDseFileWithoutItsStatisticsIsDelivered() throws Throwable
+    {
+        assertDelivered(DseVersion.DSE_6_8_65, MessagingService.VERSION_40, false);
     }
 
     /** Not acknowledged: the DSE file stays, byte for byte, as DSE wrote it (a rollback finds it whole). */
@@ -273,17 +281,24 @@ public class DseHintsInPlaceTest extends CQLTester
     private static void assertCompanionsKept(Path dseFile)
     {
         assertThat(companion(dseFile, ".crc32")).exists();
+        assertThat(companion(dseFile, "-Statistics.hints")).exists();
+    }
+
+    private void assertDelivered(DseVersion version, int targetVersion) throws Throwable
+    {
+        assertDelivered(version, targetVersion, true);
     }
 
     /**
      * Every hint of a table known here reaches the peer, each read back from its message at the target's version; the
      * hints of the tables unknown here are counted in one WARN; the file and its companions go once delivered.
      */
-    private void assertDelivered(DseVersion version, int targetVersion) throws Throwable
+    private void assertDelivered(DseVersion version, int targetVersion, boolean closed) throws Throwable
     {
         createFixtureSchema(version);
-        Path dseFile = writeDseFile(version);
+        Path dseFile = writeDseFile(version, closed);
         Path crc = companion(dseFile, ".crc32");
+        Path stats = companion(dseFile, "-Statistics.hints");
         List<byte[]> records = DseFixtures.hintsRecords(dseFile);
         int expected = 0;
         for (byte[] record : records)
@@ -296,6 +311,7 @@ public class DseHintsInPlaceTest extends CQLTester
         HintsDescriptor descriptor = store.poll();
         assertThat(descriptor.version).isEqualTo(HintsDescriptor.VERSION_DSE_6);
         assertThat(descriptor.fileName()).isEqualTo(dseFile.getFileName().toString());
+        assertThat(descriptor.statistics().totalCount()).isEqualTo(closed ? records.size() : 0);
         store.offerFirst(descriptor);
 
         Set<TableId> tables = ConcurrentHashMap.newKeySet();
@@ -321,6 +337,7 @@ public class DseHintsInPlaceTest extends CQLTester
         assertThat(store.hasFiles()).isFalse();
         assertThat(dseFile).doesNotExist();
         assertThat(crc).doesNotExist();
+        assertThat(stats).doesNotExist();
         assertThat(appender.list).extracting(ILoggingEvent::getLevel).doesNotContain(Level.ERROR);
         int unknownTables = records.size() - expected;
         if (unknownTables == 0)
@@ -359,13 +376,27 @@ public class DseHintsInPlaceTest extends CQLTester
         return store;
     }
 
-    /** The fixture hints for the test's host, created now, with the .crc32 companion DSE writes when closing it. */
+    /** The fixture hints for the test's host, created now, with the two companions DSE writes when it closes a file. */
     private Path writeDseFile(DseVersion version) throws Exception
+    {
+        return writeDseFile(version, true);
+    }
+
+    /** As {@link #writeDseFile(DseVersion)}; not {@code closed}, without the statistics companion. */
+    private Path writeDseFile(DseVersion version, boolean closed) throws Exception
     {
         long now = currentTimeMillis();
         Path directory = DatabaseDescriptor.getHintsDirectory().toPath();
         Path file = DseFixtures.writeDseHintsFile(version, directory, hostId, now, now);
         Files.write(companion(file, ".crc32"), "00000000".getBytes());
+        if (closed)
+        {
+            Path stats = companion(file, "-Statistics.hints");
+            try (DataOutputStream out = new DataOutputStream(Files.newOutputStream(stats)))
+            {
+                out.writeLong(DseFixtures.hintsRecords(file).size());
+            }
+        }
         return file;
     }
 

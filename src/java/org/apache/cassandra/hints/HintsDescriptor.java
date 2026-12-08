@@ -625,10 +625,13 @@ final class HintsDescriptor
     @VisibleForTesting
     void loadStatsComponent(Path hintsDirectory)
     {
-        // DSE 6 writes no stats component
-        if (version == VERSION_DSE_6)
-            return;
         Path file = hintsDirectory.resolve(statisticsFileName());
+        // a DSE 6 file DSE was still writing when it stopped has no stats component
+        if (version == VERSION_DSE_6 && !Files.exists(file))
+        {
+            this.statistics = EMPTY_STATS;
+            return;
+        }
         try (InputStream inputStream = Files.newInputStream(file);
              DataInputStream statsFile = new DataInputStream(inputStream))
         {
