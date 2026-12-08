@@ -140,7 +140,9 @@ public class Dse51ModeConfigTest
     static String checksumTypeRefusal(String found)
     {
         return "storage_compatibility_mode DSE_5_1 requires the sstable checksum type CRC32, found " + found +
-               ": DSE 5.1 only reads the digest Digest.crc32";
+               ": DSE 5.1 only reads the digest Digest.crc32; remove -D" + SSTABLE_CHECKSUM_TYPE.getKey() +
+               " from the JVM options (conf/jvm-server.options or JVM_EXTRA_OPTS for the node, " +
+               "conf/jvm-clients.options or JVM_OPTS for a tool), then restart the node or run the tool again";
     }
 
     @Test

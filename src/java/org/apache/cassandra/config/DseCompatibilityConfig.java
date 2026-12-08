@@ -218,7 +218,12 @@ public final class DseCompatibilityConfig
         if (!ChecksumType.CRC32.name().equalsIgnoreCase(checksumType))
             throw new ConfigurationException(String.format("storage_compatibility_mode %s requires the sstable " +
                                                            "checksum type CRC32, found %s: DSE 5.1 only reads the " +
-                                                           "digest Digest.crc32", storageMode, checksumType), false);
+                                                           "digest Digest.crc32; remove -D%s from the JVM options " +
+                                                           "(conf/jvm-server.options or JVM_EXTRA_OPTS for the " +
+                                                           "node, conf/jvm-clients.options or JVM_OPTS for a tool), " +
+                                                           "then restart the node or run the tool again",
+                                                           storageMode, checksumType, SSTABLE_CHECKSUM_TYPE.getKey()),
+                                             false);
     }
 
     /** Refuses the flush compressors DSE cannot read, checks the node's selector and forces numeric generations. */
@@ -281,7 +286,7 @@ public final class DseCompatibilityConfig
         checkDseCompressionSelector(storageMode);
         if (storageMode.isDse6())
             checkDse6TrieVersionProperty(storageMode);
-        else
+        else if (storageMode.isDse51())
             checkDse51ChecksumType(storageMode);
         checkLatestVersion(storageMode);
     }

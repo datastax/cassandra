@@ -193,7 +193,8 @@ public final class Dse51ColumnTypes
 
     /**
      * In the DSE 5.1 mode, refuses a schema change that gives a column a type DSE 5.1 does not read, even under
-     * {@code allow_ddl}.
+     * {@code allow_ddl}. Columns unreadable before the change do not refuse it: a schema change pulled from a node
+     * outside the mode can give this running node such a column, which only its next start in the mode refuses.
      * @throws InvalidRequestException naming those columns
      */
     public static void checkSchemaChange(Keyspaces before, Keyspaces after)

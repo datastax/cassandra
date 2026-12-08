@@ -40,9 +40,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * Offline tools reading a cassandra.yaml that says {@code storage_compatibility_mode: DSE_5_1} run with the storage
- * mode {@code NONE} and inherit the checks of its on-disk settings: the big format, the compression selector and
- * the checksum type (when they write) and {@code flush_compression}, and numeric generations. In a class of its own:
- * {@code toolInitialization} happens once per JVM.
+ * mode {@code NONE} and inherit the checks of its on-disk settings: the big format, {@code flush_compression} and
+ * numeric generations at initialization; the compression selector and the checksum type where they write. In a class
+ * of its own: {@code toolInitialization} happens once per JVM.
  */
 public class Dse51ModeToolTest
 {
