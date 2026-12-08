@@ -74,6 +74,7 @@ public class MixedModeMultiDcPaxosTest extends DseDialectTestBase
     private static final String KS = "ks_lwt";
     private static final String TABLE = KS + ".t";
     private static final String SELECT = "SELECT v FROM " + TABLE + " WHERE k = ?";
+    private static final String SELECT_K = "SELECT v FROM " + TABLE + " WHERE k = ";
 
     @Test
     public void lightweightTransactionsAcrossDataCenters() throws Throwable
@@ -131,7 +132,7 @@ public class MixedModeMultiDcPaxosTest extends DseDialectTestBase
             for (int remote : remoteNodes(coordinator))
                 assertThat(local.commits).as("LOCAL_SERIAL commit of node %s", coordinator)
                                          .contains(route(coordinator, remote));
-            assertOnEveryReplica(cluster, "SELECT v FROM " + TABLE + " WHERE k = " + k, row(1));
+            assertOnEveryReplica(cluster, SELECT_K + k, row(1));
 
             Rounds serial = new Rounds(cluster);
             try
@@ -152,7 +153,7 @@ public class MixedModeMultiDcPaxosTest extends DseDialectTestBase
             for (int remote : remoteNodes(coordinator))
                 assertThat(serial.commits).as("SERIAL commit of node %s", coordinator)
                                           .contains(route(coordinator, remote));
-            assertOnEveryReplica(cluster, "SELECT v FROM " + TABLE + " WHERE k = " + k, row(2));
+            assertOnEveryReplica(cluster, SELECT_K + k, row(2));
             return null;
         });
     }
@@ -223,9 +224,9 @@ public class MixedModeMultiDcPaxosTest extends DseDialectTestBase
                                 .isNotEmpty());
 
         cluster.get(down).startup();
-        // node 2 does not dispatch its hint: the in-JVM nodes run without gossip, which would start the dispatch,
-        // and HCD 1.2 dispatches only to a peer whose gossiped schema version matches its own, so only the read at
-        // ALL below can bring the row
+        // HCD 1.2 dispatches a hint only to a peer its failure detector sees alive and whose gossiped schema version
+        // matches its own; the in-JVM nodes run without gossip, so node 2 never dispatches it and only the read at
+        // ALL below brings the row
         assertRows(cluster.get(down).executeInternal(SELECT, k));
         assertRows(cluster.coordinator(down).execute(SELECT, ALL, k), row(1));
         assertRows(cluster.get(down).executeInternal(SELECT, k), row(1));
