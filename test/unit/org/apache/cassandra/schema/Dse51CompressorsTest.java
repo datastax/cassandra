@@ -88,6 +88,11 @@ public class Dse51CompressorsTest extends CQLTester
         assertThatCode(Dse51Compressors::verifyAtStartup).doesNotThrowAnyException();
     }
 
+    /**
+     * A table compressed with a compressor DSE 5.1 does not read refuses the start in DSE_5_1 only. The tables are made
+     * readable again without the mode: in DSE_5_1 every schema change is refused while a table is unreadable, a state
+     * the start refuses, so fixing such a table under allow_ddl in the mode is not tested.
+     */
     @Test
     public void anotherCompressorRefusesTheStartInDse51ModeOnly() throws Throwable
     {
