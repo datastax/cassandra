@@ -187,7 +187,9 @@ public class Dse6RefusedVerbTest
         InboundSockets inbound = new InboundSockets(new InboundConnectionSettings().withAcceptMessaging(null));
         inbound.open().sync();
         InetAddressAndPort endpoint = inbound.sockets().stream().map(s -> s.settings.bindAddress).findFirst().get();
-        MessagingService.instance().versions.set(endpoint, VERSION_3014);
+        MessagingService messaging = MessagingService.instance();
+        int minClusterVersionBefore = messaging.versions.minClusterVersion;
+        messaging.versions.set(endpoint, VERSION_3014);
         CountDownLatch delivered = new CountDownLatch(1);
         Supplier<? extends IVerbHandler<?>> echoHandler =
             Verb.ECHO_REQ.unsafeSetHandler(() -> message -> delivered.countDown());
@@ -218,7 +220,7 @@ public class Dse6RefusedVerbTest
             inbound.close().get(30, TimeUnit.SECONDS);
             Verb.ECHO_REQ.unsafeSetSerializer(echoSerializer);
             Verb.ECHO_REQ.unsafeSetHandler(echoHandler);
-            MessagingService.instance().versions.reset(endpoint);
+            forget(messaging, endpoint, minClusterVersionBefore);
         }
     }
 
@@ -272,6 +274,7 @@ public class Dse6RefusedVerbTest
         InboundSockets inbound = new InboundSockets(new InboundConnectionSettings().withAcceptMessaging(null));
         inbound.open().sync();
         InetAddressAndPort endpoint = inbound.sockets().stream().map(s -> s.settings.bindAddress).findFirst().get();
+        int minClusterVersionBefore = MessagingService.instance().versions.minClusterVersion;
         MessagingService.instance().versions.set(endpoint, VERSION_3014);
         CountDownLatch delivered = new CountDownLatch(1);
         Supplier<? extends IVerbHandler<?>> echoHandler =
@@ -309,7 +312,7 @@ public class Dse6RefusedVerbTest
             outbound.close(false).get(30, TimeUnit.SECONDS);
             inbound.close().get(30, TimeUnit.SECONDS);
             Verb.ECHO_REQ.unsafeSetHandler(echoHandler);
-            MessagingService.instance().versions.reset(endpoint);
+            forget(MessagingService.instance(), endpoint, minClusterVersionBefore);
             DseCompatRefusalsCounters.clear();
         }
     }
