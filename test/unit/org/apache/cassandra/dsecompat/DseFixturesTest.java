@@ -1251,10 +1251,10 @@ public class DseFixturesTest
         Dse51Fixtures f = DseFixtures.dse51();
         List<Map<String, String>> batches = expandedRows(f.batchesSelect());
         assertEquals(2, batches.size());
+        String batchTableId = Hex.bytesToHex(UUIDGen.decompose(Dse51Fixtures.BATCH_TABLE_ID));
         for (Map<String, String> row : batches)
         {
             assertEquals("11", row.get("version"));
-            String batchTableId = Hex.bytesToHex(UUIDGen.decompose(Dse51Fixtures.BATCH_TABLE_ID));
             assertTrue(row.get("mutations"), row.get("mutations").contains(batchTableId));
         }
         List<Map<String, String>> paxos = expandedRows(f.paxosSelect());
