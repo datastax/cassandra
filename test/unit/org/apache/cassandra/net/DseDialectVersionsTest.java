@@ -528,8 +528,10 @@ public class DseDialectVersionsTest
 
     /**
      * A plain pre-4.0 handshake at 11 from the address of a DSE-flagged first message lowers the version of a peer
-     * gossiping 4.0 or later, as DSE 6.8.65 reconnects once rolled back; a 4.0-style handshake from the peer forgets the
-     * flagged message.
+     * gossiping 4.0 or later, as DSE 6.8.65 reconnects once rolled back. Upgraded again, the peer may still send a
+     * plain message at 11 from a stale version of this node, recorded at the dialect while the flagged message is
+     * known; its first 4.0-style handshake raises it to 4.0 or later and forgets the flagged message, so that a later
+     * plain message at 11 no longer lowers it.
      */
     @Test
     public void pre40HandshakeAfterAFlaggedFirstMessageFromTheSameAddressLowersThePeer() throws Exception
@@ -545,7 +547,11 @@ public class DseDialectVersionsTest
             DseDialectVersions.recordHandshakeVersion(rolledBack, DSE_DIALECT, DSE_DIALECT);
             assertThat(versions.getRaw(rolledBack)).isEqualTo(DSE_DIALECT);
 
+            // upgraded again: a plain message at 11 from a stale version of this node, then the 4.0-style handshake
+            DseDialectVersions.recordHandshakeVersion(rolledBack, DSE_DIALECT, DSE_DIALECT);
+            assertThat(versions.getRaw(rolledBack)).isEqualTo(DSE_DIALECT);
             DseDialectVersions.recordHandshakeVersion(rolledBack, current_version, current_version);
+            assertThat(versions.getRaw(rolledBack)).isEqualTo(current_version);
             assertThat(DseDialectVersions.flaggedDseVersion(rolledBack)).isEqualTo(-1);
             DseDialectVersions.recordHandshakeVersion(rolledBack, DSE_DIALECT, DSE_DIALECT);
             assertThat(versions.getRaw(rolledBack)).isEqualTo(current_version);
@@ -766,9 +772,9 @@ public class DseDialectVersionsTest
     }
 
     /**
-     * A connection whose own copy of the versions has the dialect for a peer the node knows at 4.0 or later corrects its
-     * copy before connecting in DSE_6 mode, and only then: with the mode off it keeps the version it had. The peer does
-     * not listen, so the copy is observed without a handshake overwriting it.
+     * A connection whose own copy of the versions has the dialect for a peer the node knows at 4.0 or later corrects
+     * its copy before connecting in the DSE 6 mode, and only then: with the mode off it keeps the version it had. The
+     * peer does not listen, so the copy is observed without a handshake overwriting it.
      */
     @Test
     public void aStaleDialectIsCorrectedBeforeConnectingOnlyInDse6Mode() throws Throwable
@@ -792,10 +798,14 @@ public class DseDialectVersionsTest
     {
         EndpointMessagingVersions versions = MessagingService.instance().versions;
         versions.set(endpoint, DSE_DIALECT);
-        OutboundConnectionSettings template = new OutboundConnectionSettings(endpoint).withDefaultReserveLimits()
-                                                                                      .withDefaults(ConnectionCategory.MESSAGING);
-        ResourceLimits.EndpointAndGlobal reserve = new ResourceLimits.EndpointAndGlobal(new ResourceLimits.Concurrent(template.applicationSendQueueReserveEndpointCapacityInBytes),
-                                                                                         template.applicationSendQueueReserveGlobalCapacityInBytes);
+        OutboundConnectionSettings template = new OutboundConnectionSettings(endpoint)
+                                              .withDefaultReserveLimits()
+                                              .withDefaults(ConnectionCategory.MESSAGING);
+        ResourceLimits.Concurrent endpointReserve =
+            new ResourceLimits.Concurrent(template.applicationSendQueueReserveEndpointCapacityInBytes);
+        ResourceLimits.EndpointAndGlobal reserve =
+            new ResourceLimits.EndpointAndGlobal(endpointReserve,
+                                                 template.applicationSendQueueReserveGlobalCapacityInBytes);
         OutboundConnection outbound = new OutboundConnection(ConnectionType.SMALL_MESSAGES, template, reserve);
         try
         {

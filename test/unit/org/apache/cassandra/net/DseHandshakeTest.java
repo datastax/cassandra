@@ -31,6 +31,7 @@ import java.nio.channels.ClosedChannelException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
@@ -65,6 +66,7 @@ import org.apache.cassandra.config.EncryptionOptions.ServerEncryptionOptions;
 import org.apache.cassandra.dsecompat.DseFixtures;
 import org.apache.cassandra.dsecompat.DseFixtures.DseVersion;
 import org.apache.cassandra.dsecompat.DseFixtures.Handshake;
+import org.apache.cassandra.gms.Gossiper;
 import org.apache.cassandra.inject.ActionBuilder;
 import org.apache.cassandra.inject.Expression;
 import org.apache.cassandra.inject.Injection;
@@ -111,8 +113,16 @@ public class DseHandshakeTest
     private static final int DSE_697_HANDSHAKE_VERSION = 6 << 8;
     /** Flags bits 0-7 of a small-messages connection: category 2, framing CRC (id 2, bit 4). */
     private static final int SMALL_CRC_FLAGS = 0x12;
+    /** The flags of our 4.0-style first message at the current version, accepting 4.0 to the current version. */
+    private static final int CURRENT_FLAGS = SMALL_CRC_FLAGS | current_version << 8 | VERSION_40 << 16
+                                             | current_version << 24;
+    /** As {@link #CURRENT_FLAGS}, with 4.0 in the legacy byte. */
+    private static final int VERSION_40_FLAGS = SMALL_CRC_FLAGS | VERSION_40 << 8 | VERSION_40 << 16
+                                                | current_version << 24;
     /** DSE's first message for a streaming connection. */
     private static final byte[] DSE_FLAGGED_STREAMING = { (byte) 0xCA, 0x55, 0x2D, (byte) 0xFA, 3, 0, (byte) 0xFF, 8 };
+    /** The method the injected rule calls as the answer to a pre-4.0 first message is written. */
+    private static final String RECORD_WHEN_ANSWERED = "recordFlaggedVersionWhenAnswered";
 
     /** The flagged version recorded for the peer when our answer was written, set by the injected rule. */
     private static final AtomicInteger flaggedVersionWhenAnswered = new AtomicInteger();
@@ -158,7 +168,7 @@ public class DseHandshakeTest
         DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
     }
 
-    private static byte[] bytes(ByteBuf buf)
+    static byte[] bytes(ByteBuf buf)
     {
         byte[] out = new byte[buf.readableBytes()];
         buf.getBytes(buf.readerIndex(), out);
@@ -246,7 +256,8 @@ public class DseHandshakeTest
     public void dseFlaggedFirstMessageFlags() throws Exception
     {
         dse6();
-        Initiate compressed = Initiate.maybeDecode(Unpooled.wrappedBuffer(new byte[]{ (byte) 0xCA, 0x55, 0x2D, (byte) 0xFA, 6, 0, (byte) 0xFF, 4 }));
+        byte[] firstMessage = { (byte) 0xCA, 0x55, 0x2D, (byte) 0xFA, 6, 0, (byte) 0xFF, 4 };
+        Initiate compressed = Initiate.maybeDecode(Unpooled.wrappedBuffer(firstMessage));
         assertThat(compressed.isPre40()).isTrue();
         assertThat(compressed.framing).isEqualTo(Framing.LZ4);
         assertThat(compressed.type).isEqualTo(ConnectionType.LEGACY_MESSAGES);
@@ -264,7 +275,7 @@ public class DseHandshakeTest
     {
         for (int version = VERSION_30; version <= VERSION_40; version++)
         {
-            byte[] encoded = { (byte) 0xCA, 0x55, 0x2D, (byte) 0xFA, 0, 0, (byte) version, 2 };
+            byte[] encoded = plainFirstMessage(version);
             dse6();
             Initiate decoded = Initiate.maybeDecode(Unpooled.wrappedBuffer(encoded));
             assertThat(decoded.isPre40()).as("version " + version).isTrue();
@@ -297,7 +308,7 @@ public class DseHandshakeTest
     public void unencryptedPre40ConnectionsAreRefusedWhereEncryptionIsRequired() throws Exception
     {
         dse6();
-        InetAddressAndPort namedPeer = InetAddressAndPort.getByAddress(InetAddressAndPort.getByName("127.0.0.13").getAddress());
+        InetAddressAndPort namedPeer = withDefaultPort("127.0.0.13");
         byte[] third = bytes(new ConfirmOutboundPre40(DseCompat.DSE_DIALECT, namedPeer).encode());
 
         // every peer must encrypt: refused before any answer
@@ -358,8 +369,10 @@ public class DseHandshakeTest
         }
 
         // a truncated message: not complete yet, nothing decided
-        byte[] whole = bytes(new ConfirmOutboundPre40(DseCompat.DSE_DIALECT, InetAddressAndPort.getByName("127.0.0.14")).encode());
-        assertThat(ConfirmOutboundPre40.maybeDecode(Unpooled.wrappedBuffer(Arrays.copyOf(whole, whole.length - 1)))).isNull();
+        byte[] whole = bytes(new ConfirmOutboundPre40(DseCompat.DSE_DIALECT,
+                                                      InetAddressAndPort.getByName("127.0.0.14")).encode());
+        byte[] cut = Arrays.copyOf(whole, whole.length - 1);
+        assertThat(ConfirmOutboundPre40.maybeDecode(Unpooled.wrappedBuffer(cut))).isNull();
         assertThat(ConfirmOutboundPre40.maybeDecode(Unpooled.wrappedBuffer(Arrays.copyOf(whole, 4)))).isNull();
     }
 
@@ -433,7 +446,7 @@ public class DseHandshakeTest
         dse6();
         Initiate dse = new Initiate(current_version, accept, SMALL_MESSAGES, Framing.CRC, from);
         byte[] dseBytes = bytes(dse.encode());
-        assertThat(dseBytes).containsExactly(expected40StyleInitiate(SMALL_CRC_FLAGS | current_version << 8 | VERSION_40 << 16 | current_version << 24, from));
+        assertThat(dseBytes).containsExactly(expected40StyleInitiate(CURRENT_FLAGS, from));
         // what a 4.0+ node of this software makes of it: the same message, the legacy byte kept
         Initiate decoded = Initiate.maybeDecode(Unpooled.wrappedBuffer(dseBytes));
         assertThat(decoded).isEqualTo(dse);
@@ -443,7 +456,7 @@ public class DseHandshakeTest
 
         // NONE: the byte is acceptVersions.min
         Initiate plain = new Initiate(accept, SMALL_MESSAGES, Framing.CRC, from);
-        assertThat(bytes(plain.encode())).containsExactly(expected40StyleInitiate(SMALL_CRC_FLAGS | VERSION_40 << 8 | VERSION_40 << 16 | current_version << 24, from));
+        assertThat(bytes(plain.encode())).containsExactly(expected40StyleInitiate(VERSION_40_FLAGS, from));
     }
 
     @Test
@@ -596,7 +609,7 @@ public class DseHandshakeTest
         dse6();
         InboundSockets inbound = openInbound();
         // the third message carries the address only: the peer is recorded with the default storage port
-        InetAddressAndPort dsePeer = InetAddressAndPort.getByAddress(InetAddressAndPort.getByName("127.0.0.77").getAddress());
+        InetAddressAndPort dsePeer = withDefaultPort("127.0.0.77");
         CountDownLatch delivered = new CountDownLatch(1);
         Predicate<Message<?>> sink = message -> {
             if (message.verb() != Verb.ECHO_REQ || !message.from().equals(dsePeer))
@@ -676,7 +689,10 @@ public class DseHandshakeTest
             assertThat(new DataInputStream(socket.getInputStream()).readInt()).isEqualTo(DseCompat.DSE_DIALECT);
             out.write(bytes(new ConfirmOutboundPre40(DseCompat.DSE_DIALECT, peer).encode()));
             out.flush();
-            awaitKnown(peer);
+            // the pipeline is set up after the version is recorded, or kept
+            Util.spinAssertEquals("pipeline set up for " + peer, true,
+                                  () -> MessagingService.instance().messageHandlers.containsKey(peer),
+                                  10, TimeUnit.SECONDS);
         }
     }
 
@@ -686,7 +702,8 @@ public class DseHandshakeTest
         return InetAddressAndPort.getByAddress(InetAddressAndPort.getByName(ip).getAddress());
     }
 
-    private static byte[] plainFirstMessage(int version)
+    /** A plain pre-4.0 first message at {@code version}, as our own pre-4.0 encoder writes it (small messages). */
+    static byte[] plainFirstMessage(int version)
     {
         return new byte[]{ (byte) 0xCA, 0x55, 0x2D, (byte) 0xFA, 0, 0, (byte) version, 2 };
     }
@@ -736,10 +753,17 @@ public class DseHandshakeTest
         InetAddressAndPort hcd = withDefaultPort("127.0.0.85");
         try
         {
+            // both gossip the version of a node of this software: only the flagged message lowers one to the dialect
+            for (InetAddressAndPort peer : List.of(dseNode, hcd))
+            {
+                Gossiper.instance.initializeNodeUnsafe(peer, UUID.randomUUID(), VERSION_40, 1);
+                MessagingService.instance().versions.set(peer, current_version);
+            }
             InetAddressAndPort endpoint = bindAddress(inbound);
             flaggedFirstMessageAbandoned(endpoint, dseNode);
             pre40HandshakeFrom(endpoint, plainFirstMessage(DseCompat.DSE_DIALECT), hcd);
             assertThat(DseDialectVersions.flaggedDseVersion(hcd)).isEqualTo(-1);
+            assertThat(MessagingService.instance().versions.getRaw(hcd)).isEqualTo(current_version);
             pre40HandshakeFrom(endpoint, plainFirstMessage(DseCompat.DSE_DIALECT), dseNode);
             assertThat(MessagingService.instance().versions.getRaw(dseNode)).isEqualTo(DseCompat.DSE_DIALECT);
             assertThat(DseDialectVersions.flaggedDseVersion(dseNode))
@@ -748,9 +772,20 @@ public class DseHandshakeTest
         finally
         {
             inbound.close().await(1L, TimeUnit.SECONDS);
+            DseDialectVersions.forgetFlaggedFirstMessages();
             MessagingService.instance().versions.reset(dseNode);
             MessagingService.instance().versions.reset(hcd);
+            annulEndpoints(dseNode, hcd);
         }
+    }
+
+    /** Removes the gossip states of {@code endpoints}, on the gossip stage as the gossiper requires. */
+    private static void annulEndpoints(InetAddressAndPort... endpoints)
+    {
+        Gossiper.runInGossipStageBlocking(() -> {
+            for (InetAddressAndPort endpoint : endpoints)
+                Gossiper.instance.unsafeAnnulEndpoint(endpoint);
+        });
     }
 
     /**
@@ -767,16 +802,23 @@ public class DseHandshakeTest
         InetAddressAndPort dseNode = withDefaultPort("127.0.0.88");
         try
         {
+            // its stale gossip state is that of a node of this software: only the moved flagged message lowers it
+            Gossiper.instance.initializeNodeUnsafe(dseNode, UUID.randomUUID(), VERSION_40, 1);
+            MessagingService.instance().versions.set(dseNode, current_version);
             InetAddressAndPort endpoint = bindAddress(inbound);
             flaggedFirstMessageAbandoned(endpoint, source);
             pre40HandshakeFrom(endpoint, plainFirstMessage(DseCompat.DSE_DIALECT), source, dseNode);
-            assertThat(DseDialectVersions.flaggedDseVersion(dseNode)).isEqualTo(DseVersion.DSE_6_8_65.relativeMessagingVersion << 8);
+            assertThat(MessagingService.instance().versions.getRaw(dseNode)).isEqualTo(DseCompat.DSE_DIALECT);
+            assertThat(DseDialectVersions.flaggedDseVersion(dseNode))
+            .isEqualTo(DseVersion.DSE_6_8_65.relativeMessagingVersion << 8);
             assertThat(DseDialectVersions.flaggedDseVersion(source)).isEqualTo(-1);
         }
         finally
         {
             inbound.close().await(1L, TimeUnit.SECONDS);
+            DseDialectVersions.forgetFlaggedFirstMessages();
             MessagingService.instance().versions.reset(dseNode);
+            annulEndpoints(dseNode);
         }
     }
 
@@ -796,7 +838,9 @@ public class DseHandshakeTest
                                                                   .onMethod("initiatePre40")
                                                                   .atInvoke("AsyncChannelPromise.writeAndFlush"))
                                            .add(ActionBuilder.newActionBuilder().actions()
-                                                             .doAction(Expression.expr(DseHandshakeTest.class.getName()).method("recordFlaggedVersionWhenAnswered").args(Expression.arg(1))))
+                                                             .doAction(Expression.expr(DseHandshakeTest.class.getName())
+                                                                                 .method(RECORD_WHEN_ANSWERED)
+                                                                                 .args(Expression.arg(1))))
                                            .build();
         flaggedVersionWhenAnswered.set(Integer.MIN_VALUE);
         try
@@ -816,7 +860,8 @@ public class DseHandshakeTest
     public static void recordFlaggedVersionWhenAnswered(ChannelHandlerContext ctx)
     {
         InetSocketAddress remote = (InetSocketAddress) ctx.channel().remoteAddress();
-        flaggedVersionWhenAnswered.set(DseDialectVersions.flaggedDseVersion(InetAddressAndPort.getByAddress(remote.getAddress())));
+        InetAddressAndPort peer = InetAddressAndPort.getByAddress(remote.getAddress());
+        flaggedVersionWhenAnswered.set(DseDialectVersions.flaggedDseVersion(peer));
     }
 
     /** DSE 6.8.65's flagged first message from {@code source}'s address, our answer 11, and the socket closed. */
@@ -846,7 +891,7 @@ public class DseHandshakeTest
                 try (Socket socket = new Socket(endpoint.getAddress(), endpoint.getPort()))
                 {
                     socket.setSoTimeout(10_000);
-                    socket.getOutputStream().write(new byte[]{ (byte) 0xCA, 0x55, 0x2D, (byte) 0xFA, 0, 0, (byte) version, 2 });
+                    socket.getOutputStream().write(plainFirstMessage(version));
                     socket.getOutputStream().flush();
                     assertThat(new DataInputStream(socket.getInputStream()).readInt()).as("version " + version)
                                                                                       .isEqualTo(DseCompat.DSE_DIALECT);
@@ -866,7 +911,7 @@ public class DseHandshakeTest
             try (Socket socket = new Socket(endpoint.getAddress(), endpoint.getPort()))
             {
                 socket.setSoTimeout(2_000);
-                socket.getOutputStream().write(new byte[]{ (byte) 0xCA, 0x55, 0x2D, (byte) 0xFA, 0, 0, (byte) VERSION_40, 2 });
+                socket.getOutputStream().write(plainFirstMessage(VERSION_40));
                 socket.getOutputStream().flush();
                 assertThatThrownBy(() -> socket.getInputStream().read()).isInstanceOf(SocketTimeoutException.class);
             }
@@ -885,7 +930,7 @@ public class DseHandshakeTest
     public void thirdMessageAtAnotherVersionIsRefused() throws Exception
     {
         dse6();
-        InetAddressAndPort dsePeer = InetAddressAndPort.getByAddress(InetAddressAndPort.getByName("127.0.0.78").getAddress());
+        InetAddressAndPort dsePeer = withDefaultPort("127.0.0.78");
         Handshake captured = DseFixtures.handshakes(DseVersion.DSE_6_9_26).get(0);
         for (int confirmed : new int[]{ VERSION_30, DSE_697_HANDSHAKE_VERSION })
         {
@@ -948,7 +993,7 @@ public class DseHandshakeTest
     {
         none();
         InboundSockets inbound = openInbound();
-        InetAddressAndPort dsePeer = InetAddressAndPort.getByAddress(InetAddressAndPort.getByName("127.0.0.79").getAddress());
+        InetAddressAndPort dsePeer = withDefaultPort("127.0.0.79");
         try
         {
             InetAddressAndPort endpoint = bindAddress(inbound);
@@ -960,7 +1005,8 @@ public class DseHandshakeTest
                 socket.getOutputStream().flush();
                 assertThatThrownBy(() -> socket.getInputStream().read()).as("no second message, socket still open")
                                                                         .isInstanceOf(SocketTimeoutException.class);
-                socket.getOutputStream().write(new byte[]{ 0, 0, 0, 11, 4, 127, 0, 0, 79 }); // DSE's third message at 11
+                // DSE's third message at 11
+                socket.getOutputStream().write(new byte[]{ 0, 0, 0, 11, 4, 127, 0, 0, 79 });
                 socket.getOutputStream().flush();
                 assertThatThrownBy(() -> socket.getInputStream().read()).as("still silent after a third message")
                                                                         .isInstanceOf(SocketTimeoutException.class);
@@ -1295,7 +1341,7 @@ public class DseHandshakeTest
             assertThat(first.retry().withMessagingVersion).isEqualTo(DseCompat.DSE_DIALECT);
 
             byte[] sent = dse.firstMessages.get(0);
-            assertThat(sent).containsExactly(expected40StyleInitiate(SMALL_CRC_FLAGS | current_version << 8 | VERSION_40 << 16 | current_version << 24, settings.from));
+            assertThat(sent).containsExactly(expected40StyleInitiate(CURRENT_FLAGS, settings.from));
             assertThat(sent[6] & 0xFF).as("the version byte DSE decodes").isEqualTo(current_version);
             assertThat(dse.answers.get(0)).isEqualTo(DSE_697_HANDSHAKE_VERSION);
 
@@ -1349,7 +1395,9 @@ public class DseHandshakeTest
             assertThat(result.outcome).isEqualTo(Result.Outcome.RETRY);
             assertThat(result.retry().withMessagingVersion).isEqualTo(DseCompat.DSE_DIALECT);
             int version50 = MessagingService.VERSION_50;
-            assertThat(dse.firstMessages.get(0)).containsExactly(expected40StyleInitiate(SMALL_CRC_FLAGS | version50 << 8 | VERSION_40 << 16 | current_version << 24, settings.from));
+            int version50Flags = SMALL_CRC_FLAGS | version50 << 8 | VERSION_40 << 16 | current_version << 24;
+            assertThat(dse.firstMessages.get(0))
+            .containsExactly(expected40StyleInitiate(version50Flags, settings.from));
             assertThat(dse.answers.get(0)).isEqualTo(DSE_697_HANDSHAKE_VERSION);
         }
     }
@@ -1438,9 +1486,11 @@ public class DseHandshakeTest
                 OutboundConnectionSettings settings = settings(dse.endpoint());
                 Future<Result<MessagingSuccess>> future = connect(dse.endpoint(), requested);
                 // 4 bytes of 12 are not an Accept: the handshake fails when DSE closes the socket
-                assertThatThrownBy(() -> future.get(20, TimeUnit.SECONDS)).isInstanceOf(ExecutionException.class)
-                                                                          .hasCauseInstanceOf(ClosedChannelException.class);
-                assertThat(dse.firstMessages.get(0)).containsExactly(expected40StyleInitiate(SMALL_CRC_FLAGS | VERSION_40 << 8 | VERSION_40 << 16 | current_version << 24, settings.from));
+                assertThatThrownBy(() -> future.get(20, TimeUnit.SECONDS))
+                .isInstanceOf(ExecutionException.class)
+                .hasCauseInstanceOf(ClosedChannelException.class);
+                assertThat(dse.firstMessages.get(0))
+                .containsExactly(expected40StyleInitiate(VERSION_40_FLAGS, settings.from));
                 assertThat(dse.answers.get(0)).isEqualTo(VERSION_40);
             }
         }
@@ -1455,12 +1505,16 @@ public class DseHandshakeTest
 
     private static OutboundConnection outbound(InetAddressAndPort endpoint, ConnectionType type)
     {
-        OutboundConnectionSettings template = new OutboundConnectionSettings(endpoint).withFraming(Framing.CRC)
-                                                                                      .withDefaultReserveLimits()
-                                                                                      .withSocketFactory(factory)
-                                                                                      .withDefaults(ConnectionCategory.MESSAGING);
-        ResourceLimits.EndpointAndGlobal reserve = new ResourceLimits.EndpointAndGlobal(new ResourceLimits.Concurrent(template.applicationSendQueueReserveEndpointCapacityInBytes),
-                                                                                         template.applicationSendQueueReserveGlobalCapacityInBytes);
+        OutboundConnectionSettings template = new OutboundConnectionSettings(endpoint)
+                                              .withFraming(Framing.CRC)
+                                              .withDefaultReserveLimits()
+                                              .withSocketFactory(factory)
+                                              .withDefaults(ConnectionCategory.MESSAGING);
+        ResourceLimits.Concurrent endpointReserve =
+            new ResourceLimits.Concurrent(template.applicationSendQueueReserveEndpointCapacityInBytes);
+        ResourceLimits.EndpointAndGlobal reserve =
+            new ResourceLimits.EndpointAndGlobal(endpointReserve,
+                                                 template.applicationSendQueueReserveGlobalCapacityInBytes);
         return new OutboundConnection(type, template, reserve);
     }
 
@@ -1551,10 +1605,11 @@ public class DseHandshakeTest
                     outbound.enqueue(Message.out(Verb.ECHO_REQ, noPayload));
                     dse.thread.join(20_000);
                     assertThat(dse.firstMessages).as("stale " + stale).hasSize(2);
-                    assertThat(dse.firstMessages.get(0)).hasSize(19)
-                                                       .containsExactly(expected40StyleInitiate(SMALL_CRC_FLAGS | current_version << 8 | VERSION_40 << 16 | current_version << 24,
-                                                                                                outbound.settings().from));
-                    assertThat(dse.firstMessages.get(1)).containsExactly(0xCA, 0x55, 0x2D, 0xFA, 0x00, 0x00, 0x0B, SMALL_CRC_FLAGS);
+                    assertThat(dse.firstMessages.get(0))
+                    .hasSize(19)
+                    .containsExactly(expected40StyleInitiate(CURRENT_FLAGS, outbound.settings().from));
+                    assertThat(dse.firstMessages.get(1)).containsExactly(0xCA, 0x55, 0x2D, 0xFA, 0x00, 0x00, 0x0B,
+                                                                         SMALL_CRC_FLAGS);
                     assertThat(dse.answers).containsExactly(DSE_697_HANDSHAKE_VERSION, DseCompat.DSE_DIALECT);
                     Util.spinAssertEquals(1L, outbound::successfulConnections, 10);
                     assertThat(outbound.connectionAttempts()).isEqualTo(2);
@@ -1595,8 +1650,8 @@ public class DseHandshakeTest
                 assertThat(dse.firstMessages).hasSize(3);
                 assertThat(dse.firstMessages.get(0)).containsExactly(pre40);
                 // the copy corrected to the node's version: the probe carries the current version in the legacy byte
-                assertThat(dse.firstMessages.get(1)).containsExactly(expected40StyleInitiate(SMALL_CRC_FLAGS | current_version << 8 | VERSION_40 << 16 | current_version << 24,
-                                                                                             outbound.settings().from));
+                assertThat(dse.firstMessages.get(1))
+                .containsExactly(expected40StyleInitiate(CURRENT_FLAGS, outbound.settings().from));
                 assertThat(dse.firstMessages.get(2)).containsExactly(pre40);
                 assertThat(dse.answers).containsExactly(DseCompat.DSE_DIALECT, DSE_697_HANDSHAKE_VERSION,
                                                         DseCompat.DSE_DIALECT);
@@ -1734,17 +1789,10 @@ public class DseHandshakeTest
 
     /** The remote end of the connection: an arbitrary peer address with an ephemeral source port. */
     private static final InetSocketAddress ABANDONING_PEER = new InetSocketAddress("127.0.0.12", 45265);
-    /** DSE's plain pre-4.0 first message once it stored 12 (our gossiped {@code NET_VERSION}) for us: version byte 12. */
-    private static final byte[] PLAIN_PRE40_AT_12 = plainPre40At(DseCompat.NET_VERSION_PUBLISHED);
-
     /**
-     * A plain pre-4.0 first message at the given version, in the layout of our own pre-4.0 encoder (small messages, no
-     * framing bits); DSE's own plain first message is not among the fixtures.
+     * DSE's plain pre-4.0 first message once it stored 12 (our gossiped {@code NET_VERSION}) for us: version byte 12.
      */
-    private static byte[] plainPre40At(int version)
-    {
-        return new byte[]{ (byte) 0xCA, 0x55, 0x2D, (byte) 0xFA, 0, 0, (byte) version, 2 };
-    }
+    private static final byte[] PLAIN_PRE40_AT_12 = plainFirstMessage(DseCompat.NET_VERSION_PUBLISHED);
 
     /** The settings of our storage port, completed as {@link InboundSockets} does. */
     private static InboundConnectionSettings inboundSettings()
@@ -1837,7 +1885,8 @@ public class DseHandshakeTest
             while ((reply = channel.readOutbound()) != null)
                 result.replies.add(bytes(reply)); // bytes() releases the reply
             if (peerCloses)
-                channel.unsafe().close(channel.voidPromise()); // not EmbeddedChannel.close(), which cancels scheduled tasks
+                // not EmbeddedChannel.close(), which cancels scheduled tasks
+                channel.unsafe().close(channel.voidPromise());
             result.openBeforeTimeout = channel.isOpen();
             result.logBeforeTimeout.addAll(appender.list);
             channel.advanceTimeBy(HandshakeProtocol.TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
@@ -1984,7 +2033,7 @@ public class DseHandshakeTest
         {
             for (int version : new int[]{ VERSION_30, DseCompat.DSE_DIALECT })
             {
-                TimedOut timedOut = timeOutAfter(peerCloses, plainPre40At(version));
+                TimedOut timedOut = timeOutAfter(peerCloses, plainFirstMessage(version));
                 String as = "version " + version + ", peer closes: " + peerCloses;
                 assertThat(timedOut.replies).as(as).hasSize(1);
                 assertThat(timedOut.replies.get(0)).as(as).containsExactly(0, 0, 0, DseCompat.DSE_DIALECT);
