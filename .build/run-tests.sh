@@ -415,7 +415,7 @@ _main() {
           [[ -z "${dropped_tests}" ]] || echo "Not running, run them with jvm-dtest-dse:" ${dropped_tests}
           selected_tests="${selected_tests}${kept_tests}"$'\n'
         done
-        # _run_testlist fails when nothing is left
+        [[ -n "${selected_tests}" ]] || error 1 "No tests found in test name regexp: ${test_name_regexp}"
         test_name_regexp="$( sort -u <<< "${selected_tests%$'\n'}" )"
       fi
       _run_testlist "distributed" "testclasslist" "${test_name_regexp}" "" "$(_timeout_for 'test.distributed.timeout')" "${repeat_count}"
