@@ -87,22 +87,30 @@ public class Dse6ResourceIndexFillTest extends TestBaseImpl
                                                              .set("authorizer", "CassandraAuthorizer"))
                                            .start()))
         {
-            cluster.schemaChange("ALTER KEYSPACE system_auth WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 3}");
+            cluster.schemaChange("ALTER KEYSPACE system_auth " +
+                                 "WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 3}");
             cluster.schemaChange(withKeyspace("CREATE TABLE %s.t1 (k int PRIMARY KEY)"));
             cluster.schemaChange(withKeyspace("CREATE TABLE %s.t2 (k int PRIMARY KEY)"));
-            // system_auth as DSE defines it: role_permissions has the grantables column, DSE's grants have no index entry
+            // system_auth as DSE defines it: role_permissions has the grantables column, DSE's grants have no index
+            // entry
             cluster.get(1).runOnInstance(() -> Schema.instance.transform(schema -> {
                 KeyspaceMetadata auth = schema.getNullable(SchemaConstants.AUTH_KEYSPACE_NAME);
                 TableMetadata permissions = auth.tables.getNullable(AuthKeyspace.ROLE_PERMISSIONS);
-                TableMetadata dse = permissions.unbuild().addRegularColumn("grantables", SetType.getInstance(UTF8Type.instance, true)).build();
+                TableMetadata dse = permissions.unbuild()
+                                               .addRegularColumn("grantables",
+                                                                 SetType.getInstance(UTF8Type.instance, true))
+                                               .build();
                 return schema.withAddedOrUpdated(auth.withSwapped(auth.tables.withSwapped(dse)));
             }));
             await().atMost(1, TimeUnit.MINUTES)
-                   .until(() -> cluster.stream().allMatch(i -> i.callOnInstance(() -> Schema.instance.getTableMetadata(SchemaConstants.AUTH_KEYSPACE_NAME,
-                                                                                                                     AuthKeyspace.ROLE_PERMISSIONS)
-                                                                                                      .regularColumns().size() == 2)));
+                   .until(() -> cluster.stream().allMatch(i -> i.callOnInstance(
+                       () -> Schema.instance.getTableMetadata(SchemaConstants.AUTH_KEYSPACE_NAME,
+                                                              AuthKeyspace.ROLE_PERMISSIONS)
+                                            .regularColumns().size() == 2)));
             for (String table : new String[]{ "t1", "t2" })
-                cluster.coordinator(1).execute(String.format("INSERT INTO system_auth.role_permissions (role, resource, permissions) VALUES ('r', 'data/%s/%s', {'SELECT'})",
+                cluster.coordinator(1).execute(String.format("INSERT INTO system_auth.role_permissions " +
+                                                             "(role, resource, permissions) " +
+                                                             "VALUES ('r', 'data/%s/%s', {'SELECT'})",
                                                              KEYSPACE, table), ALL);
 
             // the nodes have not filled the index: a dropped table finds its roles in the permissions
@@ -114,12 +122,15 @@ public class Dse6ResourceIndexFillTest extends TestBaseImpl
                 cluster.get(i).shutdown().get();
             cluster.get(1).startup();
             await().atMost(1, TimeUnit.MINUTES)
-                   .until(() -> !cluster.get(1).logs().grep("Filling system_auth.resource_role_permissons_index failed, rescheduling").getResult().isEmpty());
+                   .until(() -> !cluster.get(1).logs()
+                                        .grep("Filling system_auth.resource_role_permissons_index failed, rescheduling")
+                                        .getResult().isEmpty());
             assertThat(filled(cluster.get(1))).isFalse();
 
             cluster.get(2).startup();
             cluster.get(3).startup();
-            await().atMost(2, TimeUnit.MINUTES).until(() -> cluster.stream().allMatch(Dse6ResourceIndexFillTest::filled));
+            await().atMost(2, TimeUnit.MINUTES)
+                   .until(() -> cluster.stream().allMatch(Dse6ResourceIndexFillTest::filled));
             // on a thread of its own (named nodeN_ResourceIndexFill:M by the thread prefix of the instances), shut down
             // once filled
             for (IInvokableInstance instance : cluster)
@@ -210,12 +221,13 @@ public class Dse6ResourceIndexFillTest extends TestBaseImpl
                 restartOutOfTheMode(cluster.get(1));
                 await().atMost(1, TimeUnit.MINUTES)
                        .until(() -> !cluster.get(1).logs().grep("Filling system_auth.resource_role_permissons_index " +
-                                                                "waits for the live nodes to agree on the schema").getResult().isEmpty());
+                                                                "waits for the live nodes to agree on the schema")
+                                            .getResult().isEmpty());
                 assertThat(filled(cluster.get(1))).isFalse();
                 for (int i = 2; i <= 3; i++)
                     assertThat(cluster.get(i).callOnInstance(Dse6ResourceIndexFillTest::tablesDseLacks)).isEmpty();
 
-                // the peers pull it on their next periodic pull, every minute
+                // the peers pull it on their next periodic schema pull
                 heldSchemaPush.off();
                 HeldSchemaPulls.State.held = false;
                 await().atMost(3, TimeUnit.MINUTES).until(() -> filled(cluster.get(1)));
@@ -267,7 +279,10 @@ public class Dse6ResourceIndexFillTest extends TestBaseImpl
         }
     }
 
-    /** Restarts {@code instance} in {@code UPGRADING} with the upgrade marker deleted, as every node runs this software. */
+    /**
+     * Restarts {@code instance} in {@code UPGRADING} with the upgrade marker deleted, as every node runs this
+     * software.
+     */
     private static void restartOutOfTheMode(IInvokableInstance instance) throws Exception
     {
         assertThat(instance.callOnInstance(Dse6ResourceIndexFillTest::deleteUpgradeMarker)).isTrue();
@@ -388,7 +403,8 @@ public class Dse6ResourceIndexFillTest extends TestBaseImpl
         static void install(ClassLoader cl)
         {
             new ByteBuddy().rebase(MigrationCoordinator.class)
-                           .method(named("shouldPullFromEndpoint")).intercept(MethodDelegation.to(HeldSchemaPulls.class))
+                           .method(named("shouldPullFromEndpoint"))
+                           .intercept(MethodDelegation.to(HeldSchemaPulls.class))
                            .make()
                            .load(cl, ClassLoadingStrategy.Default.INJECTION);
         }
@@ -408,12 +424,14 @@ public class Dse6ResourceIndexFillTest extends TestBaseImpl
 
     private static int permissionRows(Cluster cluster, String table)
     {
-        return cluster.coordinator(1).execute(String.format("SELECT * FROM system_auth.role_permissions WHERE role = 'r' AND resource = 'data/%s/%s'",
+        return cluster.coordinator(1).execute(String.format("SELECT * FROM system_auth.role_permissions " +
+                                                            "WHERE role = 'r' AND resource = 'data/%s/%s'",
                                                             KEYSPACE, table), ALL).length;
     }
 
     private static boolean filled(IInvokableInstance instance)
     {
-        return instance.callOnInstance(() -> SystemKeyspace.isIndexBuilt(SchemaConstants.AUTH_KEYSPACE_NAME, AuthKeyspace.RESOURCE_ROLE_INDEX));
+        return instance.callOnInstance(() -> SystemKeyspace.isIndexBuilt(SchemaConstants.AUTH_KEYSPACE_NAME,
+                                                                         AuthKeyspace.RESOURCE_ROLE_INDEX));
     }
 }
