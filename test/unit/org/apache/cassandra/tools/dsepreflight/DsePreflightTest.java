@@ -1947,8 +1947,16 @@ public class DsePreflightTest
         DseNodeFixture node = node();
         Path nodes = node.metadata.resolve("nodes");
         Files.move(nodes.resolve("local"), nodes.resolve("local.old"));
-        Run run = assertBlocked(run(node), "NOT_A_DSE_NODE");
-        assertThat(run.messages("NOT_A_DSE_NODE")).contains("but a nodes/local.old");
+        Run run = assertBlocked(run(node), "UNREADABLE_INPUT");
+        assertThat(run.messages("UNREADABLE_INPUT"))
+        .isEqualTo("cannot read nodes/local: a nodes/local.old is left in " + nodes + ": a rewrite in progress or " +
+                   "interrupted; run the tool again, and if it persists with DSE stopped, start DSE once");
+        assertThat(run.findings("NOT_A_DSE_NODE")).isEmpty();
+
+        // beside nodes/local too: DSE puts nodes/local.old back in its place
+        Files.copy(nodes.resolve("local.old"), nodes.resolve("local"));
+        assertThat(assertBlocked(run(node), "UNREADABLE_INPUT").messages("UNREADABLE_INPUT"))
+        .contains("a nodes/local.old is left");
     }
 
     @Test
@@ -1959,12 +1967,14 @@ public class DsePreflightTest
         Files.move(nodes.resolve("peers"), nodes.resolve("peers.old"));
         Run run = assertBlocked(run(node), "UNREADABLE_INPUT");
         assertThat(run.messages("UNREADABLE_INPUT"))
-        .isEqualTo("cannot read nodes/peers: a nodes/peers.old is left in " + nodes + ": an interrupted rewrite");
+        .isEqualTo("cannot read nodes/peers: a nodes/peers.old is left in " + nodes + ": a rewrite in progress or " +
+                   "interrupted; run the tool again, and if it persists with DSE stopped, start DSE once");
         assertThat(run.findings("NO_PEERS_FILE")).isEmpty();
 
         // beside nodes/peers too: DSE puts nodes/peers.old back in its place
         Files.copy(nodes.resolve("peers.old"), nodes.resolve("peers"));
-        assertThat(assertBlocked(run(node), "UNREADABLE_INPUT").messages("UNREADABLE_INPUT")).contains("a nodes/peers.old is left");
+        assertThat(assertBlocked(run(node), "UNREADABLE_INPUT").messages("UNREADABLE_INPUT"))
+        .contains("a nodes/peers.old is left");
     }
 
     // ---- more warnings ----

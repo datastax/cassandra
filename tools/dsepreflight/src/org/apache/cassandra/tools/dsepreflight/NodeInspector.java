@@ -253,27 +253,40 @@ final class NodeInspector
 
     // ---- nodes/local, nodes/peers, releases, workloads ----
 
+    /**
+     * Why a nodes file is not read while its {@code .old} copy is left: DSE writes one during a rewrite, so a run on a
+     * running DSE node may catch it.
+     */
+    private static String oldFileLeft(Path nodes, String file)
+    {
+        return "a nodes/" + file + ".old is left in " + nodes + ": a rewrite in progress or interrupted; run the " +
+               "tool again, and if it persists with DSE stopped, start DSE once";
+    }
+
     private void inspectNodesFiles()
     {
         Path nodes = layout.metadataDirectory.toPath().resolve("nodes");
-        try
+        // DSE, and the import of HCD 2.0, put a nodes/local.old or nodes/peers.old back in place of the file
+        if (Files.exists(nodes.resolve("local.old")))
         {
-            local = NodesEntry.readLocal(nodes);
-            if (local == null && Files.exists(nodes.resolve("local.old")))
-                findings.add(blocking("NOT_A_DSE_NODE", "no nodes/local in " + nodes +
-                                                        " but a nodes/local.old: an interrupted rewrite"));
-            else if (local == null)
-                findings.add(blocking("NOT_A_DSE_NODE", "no nodes/local in " + nodes));
+            findings.add(blocking("UNREADABLE_INPUT", cannotRead("nodes/local") + oldFileLeft(nodes, "local")));
         }
-        catch (RuntimeException e)
+        else
         {
-            findings.add(blocking("UNREADABLE_INPUT", cannotRead("nodes/local") + e.getMessage()));
+            try
+            {
+                local = NodesEntry.readLocal(nodes);
+                if (local == null)
+                    findings.add(blocking("NOT_A_DSE_NODE", "no nodes/local in " + nodes));
+            }
+            catch (RuntimeException e)
+            {
+                findings.add(blocking("UNREADABLE_INPUT", cannotRead("nodes/local") + e.getMessage()));
+            }
         }
-        // DSE, and the import of HCD 2.0, put it back in place of nodes/peers
         if (Files.exists(nodes.resolve("peers.old")))
         {
-            findings.add(blocking("UNREADABLE_INPUT", cannotRead("nodes/peers") + "a nodes/peers.old is left in " +
-                                                      nodes + ": an interrupted rewrite"));
+            findings.add(blocking("UNREADABLE_INPUT", cannotRead("nodes/peers") + oldFileLeft(nodes, "peers")));
         }
         else
         {
