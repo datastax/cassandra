@@ -19,9 +19,10 @@
 package org.apache.cassandra.db.compaction;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
-import java.util.stream.Collectors;
+import java.util.List;
 
 import com.google.common.collect.Iterables;
 import com.google.common.util.concurrent.RateLimiter;
@@ -42,6 +43,7 @@ import org.apache.cassandra.io.sstable.compaction.SortedStringTableCursor;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.utils.Clock;
+import org.apache.cassandra.utils.Throwables;
 
 /**
  * Counterpart to CompactionIterator. Maintains sstable cursors, applies limiter and produces metrics. In the future it
@@ -94,11 +96,18 @@ public class CompactionCursor implements SSTableCursorMerger.MergeListener, Auto
         if (readers.isEmpty())
             return SSTableCursor.empty();
 
-        SSTableCursor merged = new SSTableCursorMerger(readers.stream()
-                                                              .map(r -> new SortedStringTableCursor(r, tokenRange, limiter))
-                                                              .collect(Collectors.toList()),
-                                                       metadata(),
-                                                       this);
+        List<SSTableCursor> cursors = new ArrayList<>(readers.size());
+        try
+        {
+            for (SSTableReader reader : readers)
+                cursors.add(new SortedStringTableCursor(reader, tokenRange, limiter));
+        }
+        catch (Throwable t)
+        {
+            Throwables.close(t, cursors);
+            throw t;
+        }
+        SSTableCursor merged = new SSTableCursorMerger(cursors, metadata(), this);
 
         if (Iterables.any(readers, SSTableReader::mayHaveTombstones))
         {
