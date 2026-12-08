@@ -114,20 +114,23 @@ final class DseNodeFixture
 
     /**
      * A DSE 6.9.26 node: the {@code local} and {@code peers} files of {@code nodes/dse-6.9.26} and the schema of
-     * {@link DseFixtures#schemaDataDirectory(DseFixtures.DseVersion)}, both of a cluster {@code Test Cluster} with the
-     * data center {@code Cassandra}, with DSE 6.9.26 installed; the configuration is the 6.8.65 node's.
+     * {@link DseFixtures#schemaDataDirectory(DseFixtures.DseVersion)}, with DSE 6.9.26 installed; the configuration is
+     * the 6.8.65 node's. The nodes files and the schema come from two clusters with the same cluster name
+     * ({@code Test Cluster}) and data center ({@code Cassandra}), which is all the inspection compares.
      */
     static DseNodeFixture createDse6926(Path root) throws IOException
     {
         Path nodes = Files.createDirectories(root.resolve("nodes-source"));
         Files.copy(DseFixtures.nodesLocal(DseFixtures.DseVersion.DSE_6_9_26), nodes.resolve("local"));
         Files.copy(DseFixtures.nodesPeers(DseFixtures.DseVersion.DSE_6_9_26), nodes.resolve("peers"));
+        // withView: that schema has no view to drop
         DseNodeFixture node = create(root.resolve("node"), nodes, DseFixtures.DseVersion.DSE_6_9_26, true);
         Files.write(node.dseHome.resolve("ds_version.txt"), "DSVersion=6.9.26\n".getBytes(StandardCharsets.UTF_8));
         return node;
     }
 
-    private static DseNodeFixture create(Path root, Path nodesSource, DseFixtures.DseVersion schemaVersion, boolean withView) throws IOException
+    private static DseNodeFixture create(Path root, Path nodesSource, DseFixtures.DseVersion schemaVersion,
+                                         boolean withView) throws IOException
     {
         DseNodeFixture node = new DseNodeFixture(root);
         Files.createDirectories(node.conf);
