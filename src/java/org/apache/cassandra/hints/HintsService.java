@@ -210,8 +210,10 @@ public final class HintsService implements HintsServiceMBean
 
     /**
      * Write a hint for all replicas. Used to re-dispatch hints whose destination is either missing or no longer correct.
+     *
+     * @return false when {@code DSE_5_1} refused the hint, as {@link #tryWrite(Collection, Hint)}
      */
-    void writeForAllReplicas(Hint hint)
+    boolean writeForAllReplicas(Hint hint)
     {
         String keyspaceName = hint.mutation().getKeyspaceName();
         Token token = hint.mutation().key().getToken();
@@ -225,7 +227,7 @@ public final class HintsService implements HintsServiceMBean
                 .map(replica -> HintsEndpointProvider.instance.hostForEndpoint(replica.endpoint()))
                 .collect(Collectors.toList());
 
-        write(hostIds, hint);
+        return tryWrite(hostIds, hint);
     }
 
     /**

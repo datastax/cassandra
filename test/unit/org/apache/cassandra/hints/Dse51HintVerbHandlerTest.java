@@ -32,6 +32,7 @@ import org.apache.cassandra.db.Mutation;
 import org.apache.cassandra.db.RowUpdateBuilder;
 import org.apache.cassandra.db.rows.CellData;
 import org.apache.cassandra.locator.InetAddressAndPort;
+import org.apache.cassandra.locator.TokenMetadata;
 import org.apache.cassandra.metrics.StorageMetrics;
 import org.apache.cassandra.net.DseCompatRefusals;
 import org.apache.cassandra.net.Message;
@@ -47,9 +48,10 @@ import org.apache.cassandra.utils.StorageCompatibilityMode;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * A hint received in the DSE 5.1 storage mode for another host than this node (from a decommissioning node), which
- * this node stores again: when the mode's hints files cannot hold it (a deletion time past 2038), it is refused and
- * counted, and acknowledged all the same, since the sender could not send it better.
+ * A hint received in the DSE 5.1 storage mode that this node stores again: one for another host (from a decommissioning
+ * node), or one for this node of a token it no longer owns, re-addressed to the replicas. When the mode's hints files
+ * cannot hold it (a deletion time past 2038), it is refused, counted and answered with a failure, so that the sender
+ * keeps it; outside the mode it is stored and acknowledged.
  */
 public class Dse51HintVerbHandlerTest
 {
@@ -82,23 +84,14 @@ public class Dse51HintVerbHandlerTest
     {
         MessagingService.instance().outboundSink.clear();
         DatabaseDescriptor.setStorageCompatibilityMode(storageBefore);
+        HintsService.instance.deleteAllHints();
     }
 
     @Test
-    public void aHintForAnotherHostThatTheModeRefusesIsAcknowledged() throws IOException
+    public void aHintForAnotherHostThatTheModeRefusesIsAnsweredWithAFailure() throws IOException
     {
-        TableMetadata metadata = Schema.instance.getTableMetadata(KEYSPACE, TABLE);
-        Mutation mutation = RowUpdateBuilder.deleteRowAt(metadata, FBUtilities.timestampMicros(),
-                                                         CellData.MAX_DELETION_TIME_2038_LEGACY_CAP + 1000L,
-                                                         "refused", "name");
         UUID otherHost = UUID.randomUUID();
-        InetAddressAndPort sender = InetAddressAndPort.getByName("127.0.0.5");
-        Message<HintMessage> received = Message.builder(Verb.HINT_REQ,
-                                                        new HintMessage(otherHost,
-                                                                        Hint.create(mutation,
-                                                                                    FBUtilities.now().toEpochMilli())))
-                                               .from(sender)
-                                               .build();
+        Message<HintMessage> received = received(otherHost, "refused");
         long hints = StorageMetrics.totalHints.getCount();
         long refusedBefore = DseCompatRefusals.count(Dse51Hints.REFUSED_HINT);
         DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
@@ -108,9 +101,82 @@ public class Dse51HintVerbHandlerTest
         assertThat(DseCompatRefusals.count(Dse51Hints.REFUSED_HINT)).isEqualTo(refusedBefore + 1);
         assertThat(StorageMetrics.totalHints.getCount()).isEqualTo(hints);
         assertThat(HintsService.instance.getTotalHintsSize(otherHost)).isZero();
+        assertAnswered(received, Verb.FAILURE_RSP);
+    }
+
+    @Test
+    public void aHintForAnotherHostIsStoredAndAcknowledgedOutsideTheMode() throws IOException
+    {
+        UUID otherHost = UUID.randomUUID();
+        Message<HintMessage> received = received(otherHost, "stored");
+        long hints = StorageMetrics.totalHints.getCount();
+        long refusedBefore = DseCompatRefusals.count(Dse51Hints.REFUSED_HINT);
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.NONE);
+
+        HintVerbHandler.instance.doVerb(received);
+
+        assertThat(DseCompatRefusals.count(Dse51Hints.REFUSED_HINT)).isEqualTo(refusedBefore);
+        assertThat(StorageMetrics.totalHints.getCount()).isEqualTo(hints + 1);
+        assertAnswered(received, Verb.HINT_RSP);
+    }
+
+    @Test
+    public void aReaddressedHintThatTheModeRefusesIsAnsweredWithAFailure() throws IOException
+    {
+        readdressed(StorageCompatibilityMode.DSE_5_1, "readdressed-refused", Verb.FAILURE_RSP, 0);
+    }
+
+    @Test
+    public void aReaddressedHintIsStoredAndAcknowledgedOutsideTheMode() throws IOException
+    {
+        readdressed(StorageCompatibilityMode.NONE, "readdressed-stored", Verb.HINT_RSP, 1);
+    }
+
+    /** A hint for this node of a key a down peer owns, re-addressed to the peer. */
+    private void readdressed(StorageCompatibilityMode mode, String key, Verb answer, int stored) throws IOException
+    {
+        TokenMetadata metadata = StorageService.instance.getTokenMetadata();
+        InetAddressAndPort peer = InetAddressAndPort.getByName("127.0.0.6");
+        UUID peerHostId = UUID.randomUUID();
+        Message<HintMessage> received = received(StorageService.instance.getLocalHostUUID(), key);
+        long hints = StorageMetrics.totalHints.getCount();
+        long refusedBefore = DseCompatRefusals.count(Dse51Hints.REFUSED_HINT);
+        try
+        {
+            metadata.updateNormalToken(received.payload.hint.mutation.key().getToken(), peer);
+            metadata.updateHostId(peerHostId, peer);
+            DatabaseDescriptor.setStorageCompatibilityMode(mode);
+
+            HintVerbHandler.instance.doVerb(received);
+
+            assertThat(DseCompatRefusals.count(Dse51Hints.REFUSED_HINT)).isEqualTo(refusedBefore + 1 - stored);
+            assertThat(StorageMetrics.totalHints.getCount()).isEqualTo(hints + stored);
+            assertAnswered(received, answer);
+        }
+        finally
+        {
+            metadata.removeEndpoint(peer);
+        }
+    }
+
+    /** A hint for {@code hostId} of a row deletion past 2038, from another node. */
+    private static Message<HintMessage> received(UUID hostId, String key) throws IOException
+    {
+        TableMetadata metadata = Schema.instance.getTableMetadata(KEYSPACE, TABLE);
+        Mutation mutation = RowUpdateBuilder.deleteRowAt(metadata, FBUtilities.timestampMicros(),
+                                                         CellData.MAX_DELETION_TIME_2038_LEGACY_CAP + 1000L,
+                                                         key, "name");
+        Hint hint = Hint.create(mutation, FBUtilities.now().toEpochMilli());
+        return Message.builder(Verb.HINT_REQ, new HintMessage(hostId, hint))
+                      .from(InetAddressAndPort.getByName("127.0.0.5"))
+                      .build();
+    }
+
+    private void assertAnswered(Message<HintMessage> received, Verb answer)
+    {
         assertThat(sent).singleElement()
                         .satisfies(response -> {
-                            assertThat(response.verb()).isEqualTo(Verb.HINT_RSP);
+                            assertThat(response.verb()).isEqualTo(answer);
                             assertThat(response.id()).isEqualTo(received.id());
                         });
     }
