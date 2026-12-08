@@ -302,7 +302,7 @@ public class Dse51ModeSmokeTest extends TestBaseImpl
      * UPGRADING).
      */
     @Test
-    public void theHintsOfTheModeAreOfVersion1AndDeliveredInTheModeAndAfterTheFlagDrop() throws Throwable
+    public void theHintsOfTheModeAreOfVersion1AndDeliveredInTheModeAndAfterTheSwitchToUpgrading() throws Throwable
     {
         try (Cluster cluster = upgradedNodes(NODES, "CREATE TABLE %s.h (id int PRIMARY KEY, v text)"))
         {
@@ -337,7 +337,12 @@ public class Dse51ModeSmokeTest extends TestBaseImpl
                 List<String> files = instance.callOnInstance(Dse51ModeToUpgradingTest.UPGRADE_FILES);
                 instance.shutdown().get();
                 if (instance == coordinator)
+                {
                     assertHintsFilesOfVersion1(hints, replicaHostId);
+                    // the paused dispatch delivered none of the second rows
+                    Object[][] count = replica.executeInternal(withKeyspace("SELECT count(*) FROM %s.h"));
+                    assertThat(count[0][0]).isEqualTo((long) ROWS);
+                }
                 for (String file : files)
                     Files.deleteIfExists(Path.of(file));
                 instance.config().set("storage_compatibility_mode", "UPGRADING");
