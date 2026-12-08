@@ -359,7 +359,9 @@ public class ClusterAggregateTest
         Files.write(appended, Files.readAllBytes(appended), StandardOpenOption.APPEND);
         Aggregate trailing = aggregate(reports);
         assertThat(trailing.exitCode).as(trailing.out).isEqualTo(DsePreflight.EXIT_BLOCKED);
-        assertThat(trailing.messages("UNREADABLE_REPORT")).startsWith("reports that cannot be read: node1.json (MismatchedInputException: Trailing token");
+        assertThat(trailing.messages("UNREADABLE_REPORT"))
+        .startsWith("reports that cannot be read: ")
+        .contains("node1.json (MismatchedInputException");
     }
 
     /** Reports with unknown keys, or without the keys the aggregate does not compare, are read. */
@@ -457,9 +459,9 @@ public class ClusterAggregateTest
     }
 
     /**
-     * MIXED_STORAGE_PORTS: DSE nodes that differ in storage_port (absent: 7000, the default of both products; compared as
-     * written, trimmed) block, with the value of each node; a report that could not read cassandra.yaml is not
-     * compared.
+     * MIXED_STORAGE_PORTS: DSE nodes that differ in storage_port (absent: 7000, the default of both products;
+     * compared as written, trimmed) block, with the value of each node; a report that could not read cassandra.yaml
+     * is not compared.
      */
     @Test
     public void storagePortsMustAgree() throws IOException

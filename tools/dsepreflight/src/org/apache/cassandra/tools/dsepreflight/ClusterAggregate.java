@@ -59,9 +59,11 @@ final class ClusterAggregate
     private static final String DEFAULT_SSL_STORAGE_PORT = "7001";
 
     private static final ObjectReader READER = JsonUtils.JSON_OBJECT_MAPPER.readerFor(NodeReport.class);
-    /** Reads a report as a tree, refusing anything but whitespace after the report, which would otherwise be ignored. */
-    private static final ObjectReader TREE_READER = JsonUtils.JSON_OBJECT_MAPPER.reader()
-                                                                                .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+    /**
+     * Reads a report as a tree, refusing anything but whitespace after the report, which would otherwise be ignored.
+     */
+    private static final ObjectReader TREE_READER =
+        JsonUtils.JSON_OBJECT_MAPPER.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
 
     /** The aggregate report, written as JSON with {@code --json}. */
     @JsonInclude(JsonInclude.Include.NON_NULL)
