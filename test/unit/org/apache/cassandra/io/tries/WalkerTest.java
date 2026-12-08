@@ -233,6 +233,35 @@ public class WalkerTest extends AbstractTrieTestBase
         checkIterates(buf.asNewBuffer(), rootPos, "154", "156", ValueIterator.LeftBoundTreatment.ADMIT_PREFIXES, 3);
     }
 
+    @Test
+    public void testIteratorWithExclusiveEnd() throws IOException
+    {
+        DataOutputBuffer buf = new DataOutputBufferPaged();
+        IncrementalTrieWriter<Integer> builder = makeTrie(buf);
+        long rootPos = builder.complete();
+
+        checkIteratesExclusiveEnd(buf.asNewBuffer(), rootPos, "151", "515", ValueIterator.LeftBoundTreatment.ADMIT_EXACT, 2, 3, 4);
+        checkIteratesExclusiveEnd(buf.asNewBuffer(), rootPos, "151", "516", ValueIterator.LeftBoundTreatment.ADMIT_EXACT, 2, 3, 4, 5);
+        checkIteratesExclusiveEnd(buf.asNewBuffer(), rootPos, "705", "73", ValueIterator.LeftBoundTreatment.ADMIT_EXACT, 9, 10);
+        checkIteratesExclusiveEnd(buf.asNewBuffer(), rootPos, "70", "737", ValueIterator.LeftBoundTreatment.ADMIT_EXACT, 8, 9, 10, 11);
+        // the prefixes of the end are before it
+        checkIteratesExclusiveEnd(buf.asNewBuffer(), rootPos, "70", "7051", ValueIterator.LeftBoundTreatment.ADMIT_EXACT, 8);
+        checkIteratesExclusiveEnd(buf.asNewBuffer(), rootPos, "73", "737", ValueIterator.LeftBoundTreatment.ADMIT_EXACT, 11);
+        checkIteratesExclusiveEnd(buf.asNewBuffer(), rootPos, "7", "73", ValueIterator.LeftBoundTreatment.ADMIT_EXACT, 8, 9, 10);
+
+        checkIteratesExclusiveEnd(buf.asNewBuffer(), rootPos, null, "515", ValueIterator.LeftBoundTreatment.ADMIT_EXACT, 1, 2, 3, 4);
+        checkIteratesExclusiveEnd(buf.asNewBuffer(), rootPos, null, "70", ValueIterator.LeftBoundTreatment.ADMIT_EXACT, 1, 2, 3, 4, 5, 6, 7);
+        checkIteratesExclusiveEnd(buf.asNewBuffer(), rootPos, "151", null, ValueIterator.LeftBoundTreatment.ADMIT_EXACT, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12);
+
+        checkIteratesExclusiveEnd(buf.asNewBuffer(), rootPos, "155", "155", ValueIterator.LeftBoundTreatment.ADMIT_EXACT);
+        checkIteratesExclusiveEnd(buf.asNewBuffer(), rootPos, "155", "156", ValueIterator.LeftBoundTreatment.ADMIT_EXACT, 3);
+
+        checkIteratesExclusiveEnd(buf.asNewBuffer(), rootPos, "151", "515", ValueIterator.LeftBoundTreatment.GREATER, 3, 4);
+        checkIteratesExclusiveEnd(buf.asNewBuffer(), rootPos, "70", "737", ValueIterator.LeftBoundTreatment.GREATER, 9, 10, 11);
+        checkIteratesExclusiveEnd(buf.asNewBuffer(), rootPos, "70", "7051", ValueIterator.LeftBoundTreatment.GREATER);
+        checkIteratesExclusiveEnd(buf.asNewBuffer(), rootPos, "155", "156", ValueIterator.LeftBoundTreatment.GREATER);
+    }
+
     private void checkIterates(ByteBuffer buffer, long rootPos, String from, String to, ValueIterator.LeftBoundTreatment admitPrefix, int... expected)
     {
         Rebufferer source = new ByteBufRebufferer(buffer);
@@ -276,6 +305,26 @@ public class WalkerTest extends AbstractTrieTestBase
     }
 
 
+
+    private void checkIteratesExclusiveEnd(ByteBuffer buffer, long rootPos, String from, String to, ValueIterator.LeftBoundTreatment admitPrefix, int... expected)
+    {
+        Rebufferer source = new ByteBufRebufferer(buffer);
+        ValueIterator.RightBoundTreatment less = ValueIterator.RightBoundTreatment.LESS;
+        ValueIterator<?> it = new ValueIterator<>(source, rootPos, source(from), source(to), admitPrefix, less, true, version);
+        checkReturns(from + "-->" + to, it::nextPayloadedNode, pos -> getPayloadFlags(buffer, (int) pos), it::collectedKey, expected);
+
+        if (from != null)
+        {
+            it = new ValueIterator<>(source, rootPos, null, source(to), admitPrefix, less, true, version);
+            it.skipTo(source(from), admitPrefix);
+            checkReturns(from + "-->" + to + " skip", it::nextPayloadedNode, pos -> getPayloadFlags(buffer, (int) pos), expected);
+        }
+
+        ReverseValueIterator<?> rit = new ReverseValueIterator<>(source, rootPos, source(from), source(to), admitPrefix, less, true, version);
+        reverse(expected);
+        checkReturns(from + "<--" + to, rit::nextPayloadedNode, pos -> getPayloadFlags(buffer, (int) pos), rit::collectedKey, expected);
+        reverse(expected);
+    }
 
     private void checkIterates(ByteBuffer buffer, long rootPos, int... expected)
     {

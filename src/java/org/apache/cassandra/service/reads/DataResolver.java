@@ -129,7 +129,7 @@ public class DataResolver<E extends Endpoints<E>, P extends ReplicaPlan.ForRead<
 
         if (!needsReplicaFilteringProtection())
         {
-            ResolveContext context = new ResolveContext(replicas, true);
+            ResolveContext context = new ResolveContext(replicas);
             return resolveWithReadRepair(context,
                                          i -> shortReadProtectedResponse(i, context, runOnShortRead),
                                          UnaryOperator.identity(),
@@ -165,9 +165,8 @@ public class DataResolver<E extends Endpoints<E>, P extends ReplicaPlan.ForRead<
 
         /**
          * @param replicas the collection of {@link Endpoints} involved in the query
-         * @param enforceLimits whether or not to enforce counter limits in this context
          */
-        private ResolveContext(E replicas, boolean enforceLimits)
+        private ResolveContext(E replicas)
         {
             this.replicas = replicas;
             this.mergedResultCounter = command.limits().newCounter(command.nowInSec(),
@@ -176,7 +175,7 @@ public class DataResolver<E extends Endpoints<E>, P extends ReplicaPlan.ForRead<
                                                                    enforceStrictLiveness);
 
             // In case of top-k query, do not trim reconciled rows here because QueryPlan#postProcessor() needs to compare all rows
-            if (command.isTopK() || !enforceLimits)
+            if (command.isTopK())
                 this.mergedResultCounter.onlyCount();
         }
 
@@ -225,6 +224,7 @@ public class DataResolver<E extends Endpoints<E>, P extends ReplicaPlan.ForRead<
                                               command,
                                               new ShortReadPartitionsProtection(command,
                                                                                 context.replicas.get(i),
+                                                                                originalResponse,
                                                                                 () -> { responses.clearUnsafe(i); if (onShortRead != null) onShortRead.run(); },
                                                                                 singleResultCounter,
                                                                                 context.mergedResultCounter(),
@@ -268,23 +268,28 @@ public class DataResolver<E extends Endpoints<E>, P extends ReplicaPlan.ForRead<
         //   3) After a "complete" row is materialized, it must pass the row filter supplied by the original query
         //      before it counts against the limit. If this "pre-count" filter causes a short read, additional rows
         //      will be fetched from the first-phase iterator.
+        // The first phase doesn't apply its merged result counter, which would count rows that the second phase filters
+        // out. Replica filtering protection counts in it the first-phase rows that no replica is silent about and that
+        // match the row filter, which the second phase returns as they are, as the second phase's counter counts them,
+        // so that short read protection stops asking the replicas for more rows once those rows fill the limits.
 
+        ResolveContext firstPhaseContext = new ResolveContext(replicas);
         ReplicaFilteringProtection<E> rfp = new ReplicaFilteringProtection<>(replicaPlan().keyspace(),
                                                                              command,
                                                                              replicaPlan().consistencyLevel(),
                                                                              requestTime,
                                                                              replicas,
                                                                              DatabaseDescriptor.getCachedReplicaRowsWarnThreshold(),
-                                                                             DatabaseDescriptor.getCachedReplicaRowsFailThreshold());
+                                                                             DatabaseDescriptor.getCachedReplicaRowsFailThreshold(),
+                                                                             firstPhaseContext.mergedResultCounter);
 
-        ResolveContext firstPhaseContext = new ResolveContext(replicas, false);
         PartitionIterator firstPhasePartitions = resolveInternal(firstPhaseContext,
                                                                  rfp.mergeController(),
                                                                  i -> shortReadProtectedResponse(i, firstPhaseContext, null),
                                                                  null,
                                                                  QueryInfoTracker.ReadTracker.NOOP);
 
-        ResolveContext secondPhaseContext = new ResolveContext(replicas, true);
+        ResolveContext secondPhaseContext = new ResolveContext(replicas);
         PartitionIterator completedPartitions = resolveWithReadRepair(secondPhaseContext,
                                                                       i -> rfp.queryProtectedPartitions(firstPhasePartitions, i),
                                                                       preCountFilterForReplicaFilteringProtection(),

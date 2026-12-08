@@ -72,6 +72,7 @@ import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.db.SystemKeyspace;
 import org.apache.cassandra.dht.IPartitioner;
 import org.apache.cassandra.dht.Token;
+import org.apache.cassandra.exceptions.RequestFailureReason;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.net.Message;
 import org.apache.cassandra.net.MessagingService;
@@ -168,7 +169,7 @@ public class Gossiper implements IFailureDetectionEventListener, GossiperMBean, 
     final Set<InetAddressAndPort> liveEndpoints = new ConcurrentSkipListSet<>();
 
     /* Inflight echo requests. */
-    private final Map<InetAddressAndPort, EndpointState> inflightEcho = new ConcurrentHashMap<>();
+    private final Map<InetAddressAndPort, InflightEcho> inflightEcho = new ConcurrentHashMap<>();
 
     /* unreachable member set */
     private final Map<InetAddressAndPort, Long> unreachableEndpoints = new ConcurrentHashMap<>();
@@ -769,6 +770,7 @@ public class Gossiper implements IFailureDetectionEventListener, GossiperMBean, 
     private void evictFromMembership(InetAddressAndPort endpoint)
     {
         checkProperThreadForStateMutation();
+        inflightEcho.remove(endpoint);
         unreachableEndpoints.remove(endpoint);
         removeEndpointState(endpoint);
         Nodes.peers().remove(endpoint, true, true);
@@ -1624,19 +1626,40 @@ public class Gossiper implements IFailureDetectionEventListener, GossiperMBean, 
     {
         localState.markDead();
 
-        EndpointState prevState = inflightEcho.put(addr, localState);
-        boolean sendEcho = !localState.equals(prevState);
+        InflightEcho echo = new InflightEcho(localState);
+        // an echo already pending for this state stays in place, so that its own failure still removes it
+        InflightEcho pending = inflightEcho.compute(addr, (ep, prev) ->
+                                                    prev != null && localState.equals(prev.state) ? prev : echo);
+        boolean sendEcho = pending == echo;
         if (sendEcho)
         {
             Message<NoPayload> echoMessage = Message.out(ECHO_REQ, noPayload);
             logger.trace("Sending ECHO_REQ to {}", addr);
-            RequestCallback echoHandler = msg ->
+            RequestCallback echoHandler = new RequestCallback()
             {
-                runInGossipStageBlocking(() -> {
-                    EndpointState epState = inflightEcho.remove(addr);
-                    if (epState != null)
-                        realMarkAlive(addr, epState);
-                });
+                @Override
+                public void onResponse(Message msg)
+                {
+                    runInGossipStageBlocking(() -> {
+                        InflightEcho inflight = inflightEcho.remove(addr);
+                        if (inflight != null)
+                            realMarkAlive(addr, inflight.state);
+                    });
+                }
+
+                @Override
+                public boolean invokeOnFailure()
+                {
+                    return true;
+                }
+
+                @Override
+                public void onFailure(InetAddressAndPort from, RequestFailureReason failureReason)
+                {
+                    logger.trace("ECHO_REQ to {} failed ({})", addr, failureReason);
+                    // a late failure must not remove the entry of a newer echo
+                    inflightEcho.remove(addr, echo);
+                }
             };
             MessagingService.instance().sendWithCallback(echoMessage, addr, echoHandler);
         }
@@ -1644,6 +1667,17 @@ public class Gossiper implements IFailureDetectionEventListener, GossiperMBean, 
             logger.trace("Skipping ECHO_REQ to {} since it is already inflight", addr);
 
         GossiperDiagnostics.markedAlive(this, addr, localState);
+    }
+
+    /** A pending ECHO_REQ; compared by identity, one instance per request sent. */
+    private static final class InflightEcho
+    {
+        private final EndpointState state;
+
+        private InflightEcho(EndpointState state)
+        {
+            this.state = state;
+        }
     }
 
     @VisibleForTesting

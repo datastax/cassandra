@@ -180,7 +180,7 @@
     <!-- When updating ASM, please, do consider whether you might need to update also FBUtilities#ASM_BYTECODE_VERSION
       and the simulator InterceptClasses#BYTECODE_VERSION, in particular if we are looking to provide Cassandra support
       for newer JDKs (CASSANDRA-17873). -->
-    <property name="asm.version" value="9.7.1"/>
+    <property name="asm.version" value="9.11.1"/>
     <property name="allocation-instrumenter.version" value="3.1.0"/>
 
     <condition property="is.source.artifact">
@@ -373,6 +373,8 @@
     <resources id="_jvm22_arg_items">
         <string>-XX:+UnlockDiagnosticVMOptions</string>
         <string>-Djdk.attach.allowAttachSelf=true</string>
+        <!-- zstd-jni uses the FFM API on JDK 22+, which warns unless native access is enabled -->
+        <string>--enable-native-access=ALL-UNNAMED</string>
         <string>-XX:+UseG1GC</string>
         <string>-XX:+ParallelRefProcEnabled</string>
         <!-- Below two are used in Cassandra, not in CNDB-->

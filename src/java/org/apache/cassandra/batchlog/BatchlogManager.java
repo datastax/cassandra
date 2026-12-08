@@ -341,7 +341,18 @@ public class BatchlogManager implements BatchlogManagerMBean
 
             try
             {
-                ReplayingBatch batch = new ReplayingBatch(id, version, row.getList("mutations", BytesType.instance));
+                ReplayingBatch batch;
+                try
+                {
+                    batch = new ReplayingBatch(id, version, row.getList("mutations", BytesType.instance));
+                }
+                catch (RuntimeException | AssertionError e)
+                {
+                    // keep the row: it may be the only complete copy of mutations that reached some replicas only
+                    logger.error("Batch {} (messaging version {}) cannot be decoded; it is kept in system.batches " +
+                                 "and not replayed", id, version, e);
+                    continue;
+                }
                 if (batch.replay(rateLimiter) > 0)
                 {
                     unfinishedBatches.add(batch);

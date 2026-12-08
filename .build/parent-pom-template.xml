@@ -301,7 +301,7 @@
       <dependency>
         <groupId>com.github.luben</groupId>
         <artifactId>zstd-jni</artifactId>
-        <version>1.5.7-2</version>
+        <version>1.5.7-28</version>
       </dependency>
       <dependency>
         <groupId>com.google.guava</groupId>
@@ -417,12 +417,12 @@
       <dependency>
         <groupId>ch.qos.logback</groupId>
         <artifactId>logback-core</artifactId>
-        <version>1.5.35</version>
+        <version>1.6.8</version>
       </dependency>
       <dependency>
         <groupId>ch.qos.logback</groupId>
         <artifactId>logback-classic</artifactId>
-        <version>1.5.35</version>
+        <version>1.6.8</version>
       </dependency>
       <dependency>
         <groupId>com.fasterxml.jackson.core</groupId>
