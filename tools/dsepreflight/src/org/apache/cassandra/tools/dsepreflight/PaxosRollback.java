@@ -719,13 +719,13 @@ final class PaxosRollback
                                                      descriptor.baseFile().name());
                     if (listed == null)
                         return;
-                    sstable.openRows++;
+                    sstable.rowsListed++;
                     partitions.computeIfAbsent(key, k -> {
                         PaxosRollbackReport.Partition p = new PaxosRollbackReport.Partition();
                         p.cfId = cfId.toString();
                         p.rowKey = rowKey;
                         return p;
-                    }).openRows.add(listed);
+                    }).rowsListed.add(listed);
                 });
                 commits.forEach((key, ballot) -> snapshotCommits.merge(key, ballot, PaxosRollback::later));
             }
@@ -926,7 +926,7 @@ final class PaxosRollback
         String given = options.serialConsistencies.get(table.keyspace);
         String override = given != null ? given : options.serialConsistencies.get(ALL_KEYSPACES);
         boolean commitsOnly = true;
-        for (PaxosRollbackReport.OpenRow row : partition.openRows)
+        for (PaxosRollbackReport.OpenRow row : partition.rowsListed)
             commitsOnly &= Boolean.TRUE.equals(row.commitNotInSnapshot);
         if (override != null)
         {
@@ -1416,7 +1416,7 @@ final class PaxosRollback
         for (PaxosRollbackReport.SSTable sstable : report.sstables)
             out.println("  " + sstable.source + ": " + sstable.path + " (" + sstable.format +
                         (sstable.error != null ? ", unreadable: " + sstable.error
-                                               : ", " + sstable.rows + " rows, " + sstable.openRows + " listed") + ')');
+                                               : ", " + sstable.rows + " rows, " + sstable.rowsListed + " listed") + ')');
         if (report.sstables.isEmpty())
             out.println("  none");
         out.println();
@@ -1463,7 +1463,7 @@ final class PaxosRollback
                             ": " + String.join("; ", reads));
                 for (String note : partition.notes)
                     out.println("      note: " + note);
-                for (PaxosRollbackReport.OpenRow row : partition.openRows)
+                for (PaxosRollbackReport.OpenRow row : partition.rowsListed)
                 {
                     String writer = row.source + ", " + row.sstable + ", written by " + row.writtenBy +
                                     (row.version == null ? "" : " (version " + row.version + ')');

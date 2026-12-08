@@ -600,16 +600,16 @@ public class PaxosRollbackTest
         assertThat(run.report.sstables).hasSize(1);
         assertThat(run.report.sstables.get(0).source).isEqualTo("data directory");
         assertThat(run.report.sstables.get(0).format).isEqualTo("bti bb");
-        assertThat(run.report.sstables.get(0).openRows).isEqualTo(7);
+        assertThat(run.report.sstables.get(0).rowsListed).isEqualTo(7);
         // the open rounds, and the commits of HCD 2.0, which the snapshot (empty: DSE had no Paxos state) does not hold
         assertThat(run.report.partitions).extracting(p -> p.rowKey).containsExactly(hex(intKey(1)), hex(intKey(2)), hex(intKey(3)), hex(intKey(4)),
                                                                                     hex(intKey(5)), hex(intKey(6)), hex(intKey(7)));
         for (int id : new int[]{ 1, 4, 6, 7 })
         {
             PaxosRollbackReport.Partition committed = run.partition(RF3, hex(intKey(id)));
-            assertThat(committed.openRows).hasSize(1);
-            assertThat(committed.openRows.get(0).commitNotInSnapshot).isTrue();
-            assertThat(committed.openRows.get(0).proposalBallot).isNull();
+            assertThat(committed.rowsListed).hasSize(1);
+            assertThat(committed.rowsListed.get(0).commitNotInSnapshot).isTrue();
+            assertThat(committed.rowsListed.get(0).proposalBallot).isNull();
             assertThat(only(committed).action).isEqualTo(Action.READ);
         }
 
@@ -622,8 +622,8 @@ public class PaxosRollbackTest
         assertThat(only(two).action).isEqualTo(Action.READ);
         assertThat(only(two).reason).isEqualTo("keyspace rf3: SimpleStrategy, replication factor 3; every replica is in this node's data center, so SERIAL and " +
                                                "LOCAL_SERIAL are the same quorum: total replication factor 3");
-        assertThat(two.openRows).hasSize(1);
-        PaxosRollbackReport.OpenRow row = two.openRows.get(0);
+        assertThat(two.rowsListed).hasSize(1);
+        PaxosRollbackReport.OpenRow row = two.rowsListed.get(0);
         assertThat(row.source).isEqualTo("data directory");
         assertThat(row.writtenBy).isEqualTo("HCD 2.0");
         assertThat(row.version).isEqualTo(version);
@@ -633,10 +633,10 @@ public class PaxosRollbackTest
         assertThat(row.mostRecentCommitAt).isEqualTo(c1.toString());
         assertThat(row.commitNotInSnapshot).isNull();
 
-        PaxosRollbackReport.OpenRow three = run.partition(RF3, hex(intKey(3))).openRows.get(0);
+        PaxosRollbackReport.OpenRow three = run.partition(RF3, hex(intKey(3))).rowsListed.get(0);
         assertThat(three.emptyProposal).isTrue();
         assertThat(three.mostRecentCommitAt).isNull();
-        assertThat(run.partition(RF3, hex(intKey(5))).openRows.get(0).proposalBallot).isEqualTo(late.toString());
+        assertThat(run.partition(RF3, hex(intKey(5))).rowsListed.get(0).proposalBallot).isEqualTo(late.toString());
 
         String serial = PaxosRollback.cql(run.report, PaxosRollback.SERIAL);
         assertThat(new String(Files.readAllBytes(cql), StandardCharsets.UTF_8)).isEqualTo(serial);
@@ -727,7 +727,7 @@ public class PaxosRollbackTest
         Map<String, String> before = node.fingerprint();
         Run run = assertExit(run(node), DsePreflight.EXIT_READY);
         assertThat(node.fingerprint()).as("the node's files after the run").isEqualTo(before);
-        assertThat(run.report.sstables).extracting(s -> s.source + " " + s.rows + " " + s.openRows)
+        assertThat(run.report.sstables).extracting(s -> s.source + " " + s.rows + " " + s.rowsListed)
                                        .containsExactly("data directory 16 15", "data directory 3 3", "snapshot " + TAG + " 3 2");
         assertRollbackDumpPartitions(run);
     }
@@ -748,7 +748,7 @@ public class PaxosRollbackTest
         {
             PaxosRollbackReport.Partition partition = run.partition(RF3, hex(intKey(id)));
             assertThat(only(partition).action).isEqualTo(Action.READ);
-            List<PaxosRollbackReport.OpenRow> rows = partition.openRows;
+            List<PaxosRollbackReport.OpenRow> rows = partition.rowsListed;
             if (id < 20)
             {
                 // open in DSE's sstable of the snapshot and in HCD 2.0's compaction of it, written by DSE
@@ -765,7 +765,7 @@ public class PaxosRollbackTest
                                 .containsExactlyInAnyOrderElementsOf(expected);
             }
         }
-        PaxosRollbackReport.OpenRow ten = run.partition(RF3, hex(intKey(10))).openRows.stream().filter(r -> r.source.startsWith("snapshot")).findFirst().get();
+        PaxosRollbackReport.OpenRow ten = run.partition(RF3, hex(intKey(10))).rowsListed.stream().filter(r -> r.source.startsWith("snapshot")).findFirst().get();
         assertThat(ten.proposalBallot).isEqualTo("d7191240-bf41-11f1-b58b-b5a15fd1fbe1");
         assertThat(ten.mostRecentCommitAt).isEqualTo("d1c368e0-bf41-11f1-9af8-aaf816ecb511");
         assertThat(PaxosRollback.cql(run.report, PaxosRollback.SERIAL)).contains("SELECT id FROM rf3.px WHERE id = 22 LIMIT 1;\n")
@@ -824,8 +824,8 @@ public class PaxosRollbackTest
             assertThat(partition.keyspace).isEqualTo("bbtest");
             assertThat(partition.where).isEqualTo("id = " + ByteBufferUtil.hexToBytes(partition.rowKey).getInt());
             assertThat(only(partition).action).isEqualTo(Action.READ);
-            assertThat(partition.openRows).hasSize(1);
-            PaxosRollbackReport.OpenRow open = partition.openRows.get(0);
+            assertThat(partition.rowsListed).hasSize(1);
+            PaxosRollbackReport.OpenRow open = partition.rowsListed.get(0);
             assertThat(open.source).isEqualTo("snapshot " + TAG);
             assertThat(open.writtenBy).isEqualTo("DSE");
             assertThat(open.version).isEqualTo(DseFixtures.PAXOS_DSE_6_8_65_VERSION);
@@ -835,11 +835,11 @@ public class PaxosRollbackTest
 
         // the proposal, and the commit, which the snapshot does not hold
         PaxosRollbackReport.Partition eight = run.partition(RF3, hex(intKey(8)));
-        assertThat(eight.openRows).hasSize(2);
-        assertThat(eight.openRows.get(0).emptyProposal).isFalse();
-        assertThat(eight.openRows.get(0).mostRecentCommitAt).isNull();
-        assertThat(eight.openRows.get(1).commitNotInSnapshot).isTrue();
-        assertThat(eight.openRows.get(1).mostRecentCommitAt).isEqualTo(timeUuid(base + 10).toString());
+        assertThat(eight.rowsListed).hasSize(2);
+        assertThat(eight.rowsListed.get(0).emptyProposal).isFalse();
+        assertThat(eight.rowsListed.get(0).mostRecentCommitAt).isNull();
+        assertThat(eight.rowsListed.get(1).commitNotInSnapshot).isTrue();
+        assertThat(eight.rowsListed.get(1).mostRecentCommitAt).isEqualTo(timeUuid(base + 10).toString());
     }
 
     /**
@@ -901,7 +901,7 @@ public class PaxosRollbackTest
                                                              .orElseThrow(() -> new AssertionError("DSE's sstable not read:\n" + run.out));
         assertThat(dse.source).isEqualTo("snapshot " + TAG);
         assertThat(dse.error).isNull();
-        assertThat(dse.openRows).isZero();
+        assertThat(dse.rowsListed).isZero();
         // the tool counts the rows live at the real clock: all of them before the first cell expires, none after the last
         long now = FBUtilities.nowInSeconds();
         if (now < DseFixtures.PAXOS_DSE_6_9_26_FIRST_EXPIRY - 60)
@@ -921,8 +921,8 @@ public class PaxosRollbackTest
             assertThat(open.notes).isEmpty();
             assertThat(only(open).consistency).isEqualTo(PaxosRollback.SERIAL);
             assertThat(only(open).action).isEqualTo(Action.READ);
-            assertThat(open.openRows).hasSize(1);
-            PaxosRollbackReport.OpenRow row = open.openRows.get(0);
+            assertThat(open.rowsListed).hasSize(1);
+            PaxosRollbackReport.OpenRow row = open.rowsListed.get(0);
             assertThat(row.source).isEqualTo("snapshot " + TAG);
             assertThat(row.writtenBy).isEqualTo("DSE");
             assertThat(row.version).isEqualTo(DseFixtures.PAXOS_DSE_6_9_26_VERSION);
@@ -932,7 +932,7 @@ public class PaxosRollbackTest
         // HCD 2.0's commit, which the snapshot does not hold: listed, the restore drops it
         PaxosRollbackReport.Partition committed = run.partition(RF3, hex(intKey(8)));
         assertThat(only(committed).action).isEqualTo(Action.READ);
-        assertThat(committed.openRows).extracting(r -> r.source + ' ' + r.writtenBy + ' ' + r.commitNotInSnapshot + ' ' + r.proposalBallot)
+        assertThat(committed.rowsListed).extracting(r -> r.source + ' ' + r.writtenBy + ' ' + r.commitNotInSnapshot + ' ' + r.proposalBallot)
                                       .containsExactly("data directory HCD 2.0 true null");
     }
 
@@ -1030,8 +1030,8 @@ public class PaxosRollbackTest
         PaxosRollbackReport.Partition later = run.partition(RF3, hex(intKey(2)));
         assertThat(only(later).action).isEqualTo(Action.READ);
         assertThat(later.notes).isEmpty();
-        assertThat(later.openRows).hasSize(1);
-        PaxosRollbackReport.OpenRow row = later.openRows.get(0);
+        assertThat(later.rowsListed).hasSize(1);
+        PaxosRollbackReport.OpenRow row = later.rowsListed.get(0);
         assertThat(row.source).isEqualTo("data directory");
         assertThat(row.commitNotInSnapshot).isTrue();
         assertThat(row.mostRecentCommitAt).isEqualTo(c2.toString());
@@ -1040,10 +1040,10 @@ public class PaxosRollbackTest
         assertThat(row.writtenBy).isEqualTo("HCD 2.0");
         assertThat(row.version).isEqualTo(HCD_VERSION);
         assertThat(row.note).isNull();
-        assertThat(run.partition(RF3, hex(intKey(4))).openRows.get(0).note)
+        assertThat(run.partition(RF3, hex(intKey(4))).rowsListed.get(0).note)
             .isEqualTo("the commit's ballot is not a time UUID, so it cannot be compared with the snapshot's");
         assertThat(only(run.partition(rf5, hex(intKey(6)))).reason).endsWith("total replication factor 5");
-        assertThat(run.report.sstables).extracting(s -> s.source + ' ' + s.rows + ' ' + s.openRows).containsExactly("data directory 6 4", "snapshot " + TAG + " 4 0");
+        assertThat(run.report.sstables).extracting(s -> s.source + ' ' + s.rows + ' ' + s.rowsListed).containsExactly("data directory 6 4", "snapshot " + TAG + " 4 0");
         assertThat(run.out).startsWith("DSE 6 rollback: open Paxos rounds of this node and the commits the restore drops (")
                            .contains(run.report.sstables.get(0).path + " (" + run.report.sstables.get(0).format + ", 6 rows, 4 listed)\n");
         assertThat(run.out).contains("    id = 2: READ at SERIAL\n      commit in data directory, " + new File(run.report.sstables.get(0).path).name() +
@@ -1088,9 +1088,14 @@ public class PaxosRollbackTest
                              // an open round and a commit the snapshot lacks, this node the whole quorum
                              commit(paxos, intKey(3), RF1, c1, update(3, 1, HCD_VERSION), HCD_VERSION),
                              accept(paxos, intKey(3), RF1, c2, update(3, 2, HCD_VERSION), HCD_VERSION)));
-        Run run = assertExit(run(node), DsePreflight.EXIT_BLOCKED);
+        Path json = temporaryFolder.getRoot().toPath().resolve("ballots.json");
+        Run run = assertExit(run(node, json), DsePreflight.EXIT_BLOCKED);
         assertThat(run.report.partitions).extracting(p -> p.keyspace + ' ' + p.where)
                                          .containsExactly("rf1 id = 3", "rf3 id = 1", "rf3 id = 2");
+        // the rows listed are not all open rounds: the key says so, and the format version tells the change
+        assertThat(new String(Files.readAllBytes(json), StandardCharsets.UTF_8)).contains("\"rows_listed\"")
+                                                                                .doesNotContain("open_rows");
+        assertThat(run.report.formatVersion).isEqualTo(2);
         assertThat(only(run.partition(RF3, hex(intKey(1)))).action).isEqualTo(Action.READ);
         assertThat(only(run.partition(RF1, hex(intKey(3)))).action).isEqualTo(Action.CANNOT_PROTECT);
 
@@ -1133,19 +1138,19 @@ public class PaxosRollbackTest
                   "most_recent_commit_version", HCD_VERSION)));
 
         Run run = assertExit(run(node), DsePreflight.EXIT_READY);
-        assertThat(run.partition(RF3, hex(intKey(1))).openRows.get(0).note)
+        assertThat(run.partition(RF3, hex(intKey(1))).rowsListed.get(0).note)
             .isEqualTo("a ballot is not a time UUID, so the order of the proposal and the commit is unknown");
-        PaxosRollbackReport.OpenRow unknownVersion = run.partition(RF3, hex(intKey(2))).openRows.get(0);
+        PaxosRollbackReport.OpenRow unknownVersion = run.partition(RF3, hex(intKey(2))).rowsListed.get(0);
         assertThat(unknownVersion.writtenBy).isEqualTo("DSE");
         assertThat(unknownVersion.emptyProposal).isNull();
         assertThat(unknownVersion.note).isEqualTo("proposal_version 2048 is not a known DSE 6 or HCD 2.0 version: whether the proposal is empty is unknown");
-        PaxosRollbackReport.OpenRow undecodable = run.partition(RF3, hex(intKey(3))).openRows.get(0);
+        PaxosRollbackReport.OpenRow undecodable = run.partition(RF3, hex(intKey(3))).rowsListed.get(0);
         assertThat(undecodable.emptyProposal).isNull();
         assertThat(undecodable.note).startsWith("the proposal cannot be decoded (").endsWith("): whether it is empty is unknown");
-        PaxosRollbackReport.OpenRow missing = run.partition(RF3, hex(intKey(4))).openRows.get(0);
+        PaxosRollbackReport.OpenRow missing = run.partition(RF3, hex(intKey(4))).rowsListed.get(0);
         assertThat(missing.writtenBy).isEqualTo("unknown");
         assertThat(missing.note).isEqualTo("the proposal or its version is missing");
-        assertThat(run.partition(RF3, hex(intKey(5))).openRows.get(0).note)
+        assertThat(run.partition(RF3, hex(intKey(5))).rowsListed.get(0).note)
             .isEqualTo("a ballot is not a time UUID, so the order of the proposal and the commit is unknown");
         assertThat(run.report.partitions).hasSize(5).allMatch(p -> only(p).action == Action.READ);
     }
@@ -1761,10 +1766,10 @@ public class PaxosRollbackTest
 
         Run run = assertExit(run(node), DsePreflight.EXIT_READY);
         assertThat(run.report.partitions).extracting(p -> p.where).containsExactly("id = 1", "id = 5");
-        PaxosRollbackReport.OpenRow expiring = run.partition(RF3, hex(intKey(1))).openRows.get(0);
+        PaxosRollbackReport.OpenRow expiring = run.partition(RF3, hex(intKey(1))).rowsListed.get(0);
         assertThat(expiring.note).startsWith("the later commit expires at ").endsWith(", before the proposal");
         assertThat(expiring.writtenBy).isEqualTo("HCD 2.0");
-        PaxosRollbackReport.OpenRow old = run.partition(RF3, hex(intKey(5))).openRows.get(0);
+        PaxosRollbackReport.OpenRow old = run.partition(RF3, hex(intKey(5))).rowsListed.get(0);
         assertThat(old.writtenBy).isEqualTo("unknown");
         assertThat(old.emptyProposal).isNull();
         assertThat(old.note).isEqualTo("proposal_version 11 is not a known DSE 6 or HCD 2.0 version: whether the proposal is empty is unknown");
@@ -1978,7 +1983,7 @@ public class PaxosRollbackTest
         String[] both = { "--data-dir", node.data.toString(), "--data-dir", second.toString() };
         Run accepted = assertExit(run(node, both), DsePreflight.EXIT_READY);
         assertThat(accepted.reads(RF3, intKey(1))).containsExactly("SERIAL READ");
-        assertThat(accepted.partition(RF3, hex(intKey(1))).openRows.get(0).source).isEqualTo("data directory");
+        assertThat(accepted.partition(RF3, hex(intKey(1))).rowsListed.get(0).source).isEqualTo("data directory");
 
         // the second one restored too: refused
         Files.createDirectories(secondPaxos.resolve("snapshots").resolve(TAG));

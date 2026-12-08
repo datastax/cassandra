@@ -33,7 +33,7 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public final class PaxosRollbackReport
 {
-    public static final int FORMAT_VERSION = 1;
+    public static final int FORMAT_VERSION = 2;
     public static final String KIND = "paxos_rollback";
     /** {@link #result}: no partition is listed */
     public static final String NOTHING_TO_READ = "NOTHING_TO_READ";
@@ -172,8 +172,8 @@ public final class PaxosRollbackReport
         @JsonProperty("rows")
         public long rows;
         /** the rows listed: with an open round, or with a commit the snapshot does not hold */
-        @JsonProperty("open_rows")
-        public long openRows;
+        @JsonProperty("rows_listed")
+        public long rowsListed;
         /** why it could not be read; null when it was */
         @JsonProperty("error")
         public String error;
@@ -207,8 +207,8 @@ public final class PaxosRollbackReport
         @JsonProperty("notes")
         public List<String> notes = new ArrayList<>();
         /** the rows listed, one per sstable */
-        @JsonProperty("open_rows")
-        public List<OpenRow> openRows = new ArrayList<>();
+        @JsonProperty("rows_listed")
+        public List<OpenRow> rowsListed = new ArrayList<>();
 
         /** Whether the operator has to decide something for this partition. */
         @JsonIgnore
