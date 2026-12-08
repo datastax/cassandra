@@ -80,10 +80,12 @@ import org.apache.cassandra.db.rows.EncodingStats;
 import org.apache.cassandra.db.rows.RangeTombstoneBoundaryMarker;
 import org.apache.cassandra.db.rows.Row;
 import org.apache.cassandra.db.rows.SerializationHelper;
+import org.apache.cassandra.db.rows.Unfiltered;
 import org.apache.cassandra.db.rows.UnfilteredRowIterator;
 import org.apache.cassandra.db.rows.UnfilteredRowIteratorSerializer;
 import org.apache.cassandra.db.rows.UnfilteredSerializer;
 import org.apache.cassandra.dht.Range;
+import org.apache.cassandra.dht.Token;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.exceptions.RequestFailureReason;
 import org.apache.cassandra.hints.Hint;
@@ -106,6 +108,7 @@ import org.apache.cassandra.utils.StorageCompatibilityMode;
 import org.apache.cassandra.utils.TimeUUID;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_ALLOW_DDL;
+import static org.apache.cassandra.locator.InetAddressAndPort.FwdFrmSerializer.fwdFrmSerializer;
 import static org.apache.cassandra.locator.InetAddressAndPort.Serializer.inetAddressAndPortSerializer;
 import static org.apache.cassandra.net.MessagingService.VERSION_3014;
 import static org.apache.cassandra.net.NoPayload.noPayload;
@@ -131,7 +134,8 @@ import static org.junit.Assert.assertTrue;
 public class V11SerializationAuditTest extends CQLTester
 {
     /** The 3.0 verb ids DSE maps: the requests of this table must all serialize at version 11. */
-    private static final int[] DSE_REQUEST_IDS = { 0, 1, 2, 3, 5, 6, 9, 14, 15, 16, 18, 19, 20, 22, 24, 27, 28, 29, 31, 33, 34, 35 };
+    private static final int[] DSE_REQUEST_IDS = { 0, 1, 2, 3, 5, 6, 9, 14, 15, 16, 18, 19, 20, 22, 24, 27, 28, 29,
+                                                   31, 33, 34, 35 };
 
     private static final InetAddressAndPort PEER = peer("127.0.0.42");
     /** {@code ReadCommand.Serializer.NEEDS_RECONCILIATION}. */
@@ -233,10 +237,13 @@ public class V11SerializationAuditTest extends CQLTester
 
         Map<Verb, Object> payloads = new HashMap<>();
         payloads.put(Verb.MUTATION_REQ, mutation);
-        payloads.put(Verb.HINT_REQ, HintMessages.create(UUID.randomUUID(), Hint.create(mutation, FBUtilities.timestampMicros() / 1000)));
+        Hint hint = Hint.create(mutation, FBUtilities.timestampMicros() / 1000);
+        payloads.put(Verb.HINT_REQ, HintMessages.create(UUID.randomUUID(), hint));
         payloads.put(Verb.READ_REPAIR_REQ, mutation);
         payloads.put(Verb.READ_REQ, SinglePartitionReadCommand.fullPartitionRead(metadata, nowInSec, key));
-        payloads.put(Verb.BATCH_STORE_REQ, Batch.createLocal(TimeUUID.Generator.nextTimeUUID(), FBUtilities.timestampMicros(), Collections.singleton(mutation)));
+        payloads.put(Verb.BATCH_STORE_REQ, Batch.createLocal(TimeUUID.Generator.nextTimeUUID(),
+                                                             FBUtilities.timestampMicros(),
+                                                             Collections.singleton(mutation)));
         payloads.put(Verb.BATCH_REMOVE_REQ, TimeUUID.Generator.nextTimeUUID());
         payloads.put(Verb.RANGE_REQ, PartitionRangeReadCommand.allDataRead(metadata, nowInSec));
         payloads.put(Verb.SCHEMA_PUSH_REQ, Collections.singletonList(mutation));
@@ -253,7 +260,8 @@ public class V11SerializationAuditTest extends CQLTester
 
         // the gossip verbs map to the dialect too (everyVerbEitherMapsToThe30DialectOrIsRefused); their payloads are
         // not audited here
-        Set<Verb> gossip = Set.of(Verb.GOSSIP_DIGEST_SYN, Verb.GOSSIP_DIGEST_ACK, Verb.GOSSIP_DIGEST_ACK2, Verb.GOSSIP_SHUTDOWN);
+        Set<Verb> gossip = Set.of(Verb.GOSSIP_DIGEST_SYN, Verb.GOSSIP_DIGEST_ACK, Verb.GOSSIP_DIGEST_ACK2,
+                                  Verb.GOSSIP_SHUTDOWN);
         for (int id : DSE_REQUEST_IDS)
         {
             Verb verb = Verb.fromId(id);
@@ -283,10 +291,12 @@ public class V11SerializationAuditTest extends CQLTester
         responses.put(Verb.MUTATION_RSP, noPayload);
         responses.put(Verb.HINT_RSP, noPayload);
         responses.put(Verb.READ_REPAIR_RSP, noPayload);
-        responses.put(Verb.READ_RSP, ReadResponse.createSimpleDataResponse(EmptyIterators.unfilteredPartition(metadata), ColumnFilter.all(metadata)));
+        responses.put(Verb.READ_RSP, ReadResponse.createSimpleDataResponse(EmptyIterators.unfilteredPartition(metadata),
+                                                                           ColumnFilter.all(metadata)));
         responses.put(Verb.BATCH_STORE_RSP, noPayload);
         responses.put(Verb.BATCH_REMOVE_RSP, noPayload);
-        responses.put(Verb.RANGE_RSP, ReadResponse.createDigestResponse(EmptyIterators.unfilteredPartition(metadata), read));
+        responses.put(Verb.RANGE_RSP,
+                      ReadResponse.createDigestResponse(EmptyIterators.unfilteredPartition(metadata), read));
         responses.put(Verb.SCHEMA_PUSH_RSP, noPayload);
         responses.put(Verb.TRUNCATE_RSP, new TruncateResponse(metadata.keyspace, metadata.name, true));
         responses.put(Verb.SCHEMA_VERSION_RSP, UUID.randomUUID());
@@ -308,7 +318,8 @@ public class V11SerializationAuditTest extends CQLTester
             assertTrue("payload for " + responseVerb, responses.containsKey(responseVerb));
             // a response is only readable when the request it answers is known: a DSE peer names no verb in it
             Message<?> request = Message.out(requestVerb, noPayload);
-            // (mutation callbacks need a write handler; their responses carry no payload, so none is needed to read them)
+            // (mutation callbacks need a write handler; their responses carry no payload, so none is needed to read
+            // them)
             boolean registered = requestVerb != Verb.MUTATION_REQ && requestVerb != Verb.COUNTER_MUTATION_REQ;
             if (registered)
                 MessagingService.instance().callbacks.addWithExpiration(message -> {}, request, PEER);
@@ -336,12 +347,14 @@ public class V11SerializationAuditTest extends CQLTester
         MessagingService.instance().callbacks.addWithExpiration(message -> {}, request, PEER);
         try
         {
-            Message<RequestFailureReason> failure = request.failureResponse(RequestFailureReason.READ_TOO_MANY_TOMBSTONES);
+            Message<RequestFailureReason> failure =
+                request.failureResponse(RequestFailureReason.READ_TOO_MANY_TOMBSTONES);
             Message<?> received = roundTrip(failure, Verb.INTERNAL_RSP.id);
             assertSame(Verb.FAILURE_RSP, received.verb());
             assertEquals(RequestFailureReason.READ_TOO_MANY_TOMBSTONES, received.payload);
             // a reason Cassandra 3.0 does not know is sent as UNKNOWN
-            Message<?> unknown = roundTrip(request.failureResponse(RequestFailureReason.INDEX_NOT_AVAILABLE), Verb.INTERNAL_RSP.id);
+            Message<?> unknown = roundTrip(request.failureResponse(RequestFailureReason.INDEX_NOT_AVAILABLE),
+                                           Verb.INTERNAL_RSP.id);
             assertEquals(RequestFailureReason.UNKNOWN, unknown.payload);
         }
         finally
@@ -370,7 +383,8 @@ public class V11SerializationAuditTest extends CQLTester
             out.writeByte(0);
         }, new byte[0]);
         assertArrayEquals(expected, bytes);
-        assertEquals("00074341 4c5f4241 43", hex(bytes, 25, 9)); // the alias as writeUTF writes it: a 2-byte length and ASCII
+        // the alias as writeUTF writes it: a 2-byte length and ASCII
+        assertEquals("00074341 4c5f4241 43", hex(bytes, 25, 9));
     }
 
     /** A failure response: INTERNAL_RSP, the FAIL flag and the FAIL_REASON param, a 2-byte code, no payload. */
@@ -404,7 +418,9 @@ public class V11SerializationAuditTest extends CQLTester
         Message<NoPayload> message = Message.builder(Verb.ECHO_REQ, noPayload)
                                             .withId(19)
                                             .from(peer("127.0.0.1"))
-                                            .withParam(ParamType.FORWARD_TO, new ForwardingInfo(Collections.singletonList(forwardTo), new long[]{ 18 }))
+                                            .withParam(ParamType.FORWARD_TO,
+                                                       new ForwardingInfo(Collections.singletonList(forwardTo),
+                                                                          new long[]{ 18 }))
                                             .withParam(ParamType.RESPOND_TO, respondTo)
                                             .build();
         byte[] bytes = serialize(message);
@@ -428,9 +444,9 @@ public class V11SerializationAuditTest extends CQLTester
     }
 
     /**
-     * The column filter at 11 has no FETCH_ALL_STATICS bit (0x08), and a filter read at 11 that fetches all regular columns
-     * fetches all static columns too, as in Cassandra 3.0, unless it lists only some of them as fetched (ColumnFilterTest
-     * has the other layouts).
+     * The column filter at 11 has no FETCH_ALL_STATICS bit (0x08), and a filter read at 11 that fetches all regular
+     * columns fetches all static columns too, as in Cassandra 3.0, unless it lists only some of them as fetched
+     * (ColumnFilterTest has the other layouts).
      */
     @Test
     public void columnFilterAtVersion11() throws Throwable
@@ -455,8 +471,9 @@ public class V11SerializationAuditTest extends CQLTester
 
         ColumnFilter partial = ColumnFilter.allRegularColumnsBuilder(metadata, false).add(v).build();
         assertFalse(partial.fetchesAllColumns(true));
-        ReadCommand read = PartitionRangeReadCommand.create(metadata, FBUtilities.nowInSeconds(), partial, RowFilter.none(),
-                                                            DataLimits.NONE, DataRange.allData(metadata.partitioner));
+        ReadCommand read = PartitionRangeReadCommand.create(metadata, FBUtilities.nowInSeconds(), partial,
+                                                            RowFilter.none(), DataLimits.NONE,
+                                                            DataRange.allData(metadata.partitioner));
         Message<?> received = roundTrip(Message.out(Verb.RANGE_REQ, read), Verb.RANGE_REQ.id);
         assertEquals(partial, ((ReadCommand) received.payload).columnFilter());
     }
@@ -469,8 +486,9 @@ public class V11SerializationAuditTest extends CQLTester
         TableMetadata metadata = currentTableMetadata();
         ReadCommand read = PartitionRangeReadCommand.allDataRead(metadata, FBUtilities.nowInSeconds());
         ByteBuffer repairedDigest = ByteBuffer.wrap(new byte[]{ 1, 2, 3, 4 });
-        ReadResponse response = ReadResponse.createRemoteDataResponse(EmptyIterators.unfilteredPartition(metadata), repairedDigest, false,
-                                                                      read, MessagingService.current_version);
+        ReadResponse response = ReadResponse.createRemoteDataResponse(EmptyIterators.unfilteredPartition(metadata),
+                                                                      repairedDigest, false, read,
+                                                                      MessagingService.current_version);
         byte[] at11 = serialize(response, VERSION_3014);
         byte[] at12 = serialize(response, MessagingService.VERSION_40);
         // 4.0: empty digest, the repaired-data digest (vint length and bytes), the conclusive flag, then the data;
@@ -491,9 +509,9 @@ public class V11SerializationAuditTest extends CQLTester
     }
 
     /**
-     * A filtered read above CL ONE carries the NEEDS_RECONCILIATION flag (CASSANDRA-19018), bit 4 of the flags byte. The
-     * 3.0 layout has only the digest, thrift and index bits: at version 11 the bit is left out, and the
-     * DSE replica filters strictly; from 4.0 on it is sent.
+     * A filtered read above CL ONE carries the NEEDS_RECONCILIATION flag (CASSANDRA-19018), bit 4 of the flags byte.
+     * The 3.0 layout has only the digest, thrift and index bits: at version 11 the bit is left out, and the DSE replica
+     * filters strictly; from 4.0 on it is sent.
      */
     @Test
     public void reconciliationFlagIsNotSentAtVersion11() throws Throwable
@@ -501,13 +519,16 @@ public class V11SerializationAuditTest extends CQLTester
         createTable("CREATE TABLE %s (k int, c int, v text, PRIMARY KEY (k, c))");
         TableMetadata metadata = currentTableMetadata();
         RowFilter.Builder builder = RowFilter.builder(true);
-        builder.add(metadata.getColumn(ColumnIdentifier.getInterned("v", false)), Operator.EQ, UTF8Type.instance.decompose("x"));
+        builder.add(metadata.getColumn(ColumnIdentifier.getInterned("v", false)), Operator.EQ,
+                    UTF8Type.instance.decompose("x"));
         RowFilter filter = builder.build();
         assertTrue(filter.needsReconciliation());
-        ReadCommand read = PartitionRangeReadCommand.create(metadata, FBUtilities.nowInSeconds(), ColumnFilter.all(metadata), filter,
-                                                            DataLimits.NONE, DataRange.allData(metadata.partitioner));
+        ReadCommand read = PartitionRangeReadCommand.create(metadata, FBUtilities.nowInSeconds(),
+                                                            ColumnFilter.all(metadata), filter, DataLimits.NONE,
+                                                            DataRange.allData(metadata.partitioner));
 
-        for (int version : new int[]{ MessagingService.VERSION_30, VERSION_3014, MessagingService.VERSION_40, MessagingService.current_version })
+        for (int version : new int[]{ MessagingService.VERSION_30, VERSION_3014, MessagingService.VERSION_40,
+                                      MessagingService.current_version })
         {
             byte[] bytes;
             try (DataOutputBuffer out = new DataOutputBuffer())
@@ -533,9 +554,11 @@ public class V11SerializationAuditTest extends CQLTester
         assertFalse(((ReadCommand) received.payload).rowFilter().needsReconciliation());
 
         // a DSE 6 node is never a transient replica: the ACCEPTS_TRANSIENT bit (0x08) is not sent at 11 either
+        Range<Token> fullRange = new Range<>(metadata.partitioner.getMinimumToken(),
+                                             metadata.partitioner.getMinimumToken());
         ReadCommand transientRead = PartitionRangeReadCommand.allDataRead(metadata, FBUtilities.nowInSeconds())
-                                                             .copyAsTransientQuery(Replica.transientReplica(PEER, new Range<>(metadata.partitioner.getMinimumToken(),
-                                                                                                                              metadata.partitioner.getMinimumToken())));
+                                                             .copyAsTransientQuery(Replica.transientReplica(PEER,
+                                                                                                            fullRange));
         assertTrue(transientRead.acceptsTransient());
         assertEquals(0, readCommandFlags(transientRead, VERSION_3014));
         assertEquals(ACCEPTS_TRANSIENT_BIT, readCommandFlags(transientRead, MessagingService.VERSION_40));
@@ -569,10 +592,13 @@ public class V11SerializationAuditTest extends CQLTester
         optimizedBuilder.add(v, Operator.EQ, UTF8Type.instance.decompose("x"));
         RowFilter optimizedFilter = optimizedBuilder.build();
 
-        ReadCommand plain = PartitionRangeReadCommand.create(metadata, FBUtilities.nowInSeconds(), ColumnFilter.all(metadata), plainFilter,
-                                                             DataLimits.NONE, DataRange.allData(metadata.partitioner));
-        ReadCommand optimized = PartitionRangeReadCommand.create(metadata, FBUtilities.nowInSeconds(), ColumnFilter.all(metadata), optimizedFilter,
-                                                                 DataLimits.NONE, DataRange.allData(metadata.partitioner));
+        ReadCommand plain = PartitionRangeReadCommand.create(metadata, FBUtilities.nowInSeconds(),
+                                                             ColumnFilter.all(metadata), plainFilter, DataLimits.NONE,
+                                                             DataRange.allData(metadata.partitioner));
+        ReadCommand optimized = PartitionRangeReadCommand.create(metadata, FBUtilities.nowInSeconds(),
+                                                                 ColumnFilter.all(metadata), optimizedFilter,
+                                                                 DataLimits.NONE,
+                                                                 DataRange.allData(metadata.partitioner));
 
         // NONE: nothing written for the options at 11; the filter's bytes at 11 are its bytes at VERSION_40
         assertEquals(0, OptimizerOptions.serializer.serializedSize(OptimizerOptions.NONE, VERSION_3014));
@@ -612,7 +638,8 @@ public class V11SerializationAuditTest extends CQLTester
                 ReadCommand.serializer.serialize(optimized, out, VERSION_3014);
             }
         });
-        assertEquals("Unable to serialize SAI optimizer options with messaging version: " + VERSION_3014, refused.getMessage());
+        assertEquals("Unable to serialize SAI optimizer options with messaging version: " + VERSION_3014,
+                     refused.getMessage());
 
         // while at the current version they round-trip
         try (DataOutputBuffer out = new DataOutputBuffer())
@@ -620,7 +647,8 @@ public class V11SerializationAuditTest extends CQLTester
             ReadCommand.serializer.serialize(optimized, out, MessagingService.current_version);
             try (DataInputBuffer in = new DataInputBuffer(out.toByteArray()))
             {
-                assertEquals(options, ReadCommand.serializer.deserialize(in, MessagingService.current_version).rowFilter().optimizerOptions);
+                ReadCommand received = ReadCommand.serializer.deserialize(in, MessagingService.current_version);
+                assertEquals(options, received.rowFilter().optimizerOptions);
                 assertEquals(0, in.available());
             }
         }
@@ -659,7 +687,9 @@ public class V11SerializationAuditTest extends CQLTester
         MessagingService.instance().callbacks.addWithExpiration(message -> {}, request, PEER);
         try
         {
-            Message<?> response = request.responseWith(ReadResponse.createDigestResponse(EmptyIterators.unfilteredPartition(metadata), read));
+            Message<?> response =
+                request.responseWith(ReadResponse.createDigestResponse(EmptyIterators.unfilteredPartition(metadata),
+                                                                       read));
             Message<?> received = roundTrip(response, Verb.REQUEST_RSP.id);
             assertSame(Verb.REQUEST_RSP, received.verb());
             for (int version : new int[]{ MessagingService.VERSION_30, VERSION_3014 })
@@ -692,8 +722,8 @@ public class V11SerializationAuditTest extends CQLTester
 
     /**
      * A DSE 6 peer stamps a response with the start of the operation and names only the generic response verbs: such a
-     * response expires on receipt with the callback of its request, not with the RPC timeout of REQUEST_RSP counted from
-     * that stamp, or a TRUNCATE response slower than the RPC timeout would be dropped with cross_node_timeout on.
+     * response expires on receipt with the callback of its request, not with the RPC timeout of REQUEST_RSP counted
+     * from that stamp, or a TRUNCATE response slower than the RPC timeout would be dropped with cross_node_timeout on.
      */
     @Test
     public void pre40ResponseExpiresWithItsCallback() throws Throwable
@@ -708,7 +738,8 @@ public class V11SerializationAuditTest extends CQLTester
             assertTrue(Verb.TRUNCATE_REQ.expiresAfterNanos() > rpcTimeout + TimeUnit.SECONDS.toNanos(2));
             // started a little over the RPC timeout ago, well within the truncate timeout
             long createdAt = approxTime.now() - rpcTimeout - TimeUnit.SECONDS.toNanos(1);
-            Message<TruncateResponse> response = Message.builder(Verb.TRUNCATE_RSP, new TruncateResponse("ks", "t", true))
+            TruncateResponse truncated = new TruncateResponse("ks", "t", true);
+            Message<TruncateResponse> response = Message.builder(Verb.TRUNCATE_RSP, truncated)
                                                         .withId(request.id())
                                                         .from(PEER)
                                                         .withCreatedAt(createdAt)
@@ -779,14 +810,17 @@ public class V11SerializationAuditTest extends CQLTester
             Message<?> acknowledgement = hint.emptyResponse();
             bytes = serialize(acknowledgement);
             // DSE's REQUEST_RESPONSE is verb 4
-            assertArrayEquals(expectedMessage(bytes, acknowledgement.from(), (int) hint.id(), 4, 0, out -> {}, new byte[0]), bytes);
+            assertArrayEquals(expectedMessage(bytes, acknowledgement.from(), (int) hint.id(), 4, 0, out -> {},
+                                              new byte[0]),
+                              bytes);
 
             Message<?> received = roundTrip(acknowledgement, 4);
             assertSame(Verb.REQUEST_RSP, received.verb());
             assertEquals(hint.id(), received.id());
             assertNull(received.payload);
             long callbackDeadline = callback.expiresAtNanos;
-            Message.Header header = Message.serializer.extractHeader(ByteBuffer.wrap(bytes), PEER, approxTime.now(), VERSION_3014);
+            Message.Header header = Message.serializer.extractHeader(ByteBuffer.wrap(bytes), PEER, approxTime.now(),
+                                                                     VERSION_3014);
             assertEquals(callbackDeadline, header.expiresAtNanos);
         }
         finally
@@ -807,8 +841,10 @@ public class V11SerializationAuditTest extends CQLTester
         Message<?> sameIdOtherPeer = Message.builder(Verb.HINT_REQ, noPayload).withId(hint.id()).build();
         Message<?> otherId = Message.out(Verb.HINT_REQ, noPayload);
         AtomicInteger callbackRuns = new AtomicInteger();
-        MessagingService.instance().callbacks.addWithExpiration(message -> callbackRuns.incrementAndGet(), sameIdOtherPeer, otherPeer);
-        MessagingService.instance().callbacks.addWithExpiration(message -> callbackRuns.incrementAndGet(), otherId, PEER);
+        MessagingService.instance().callbacks.addWithExpiration(message -> callbackRuns.incrementAndGet(),
+                                                                sameIdOtherPeer, otherPeer);
+        MessagingService.instance().callbacks.addWithExpiration(message -> callbackRuns.incrementAndGet(),
+                                                                otherId, PEER);
         try
         {
             // the handler itself, so that an exception reaches the test
@@ -834,7 +870,9 @@ public class V11SerializationAuditTest extends CQLTester
                                             .from(FBUtilities.getBroadcastAddressAndPort())
                                             .withFlag(MessageFlag.CALL_BACK_ON_FAILURE)
                                             .withFlag(MessageFlag.TRACK_REPAIRED_DATA)
-                                            .withParam(ParamType.FORWARD_TO, new ForwardingInfo(Collections.singletonList(forwardTo), new long[] { 18 }))
+                                            .withParam(ParamType.FORWARD_TO,
+                                                       new ForwardingInfo(Collections.singletonList(forwardTo),
+                                                                          new long[] { 18 }))
                                             .withParam(ParamType.RESPOND_TO, respondTo)
                                             .withParam(ParamType.TRACE_SESSION, TimeUUID.Generator.nextTimeUUID())
                                             .withParam(ParamType.REQUEST_VERB_NAME, "not in the dialect")
@@ -881,31 +919,47 @@ public class V11SerializationAuditTest extends CQLTester
         ByteBuffer one = Int32Type.instance.decompose(1);
         ByteBuffer three = Int32Type.instance.decompose(3);
 
+        Slice oneToThree = Slice.make(BufferClusteringBound.inclusiveStartOf(one),
+                                      BufferClusteringBound.inclusiveEndOf(three));
+
         Map<String, Mutation> pastCap = new HashMap<>();
-        pastCap.put("partition deletion", new Mutation(PartitionUpdate.fullPartitionDelete(metadata, key, 1000, past2038)));
-        PartitionUpdate.SimpleBuilder rowDeletion = PartitionUpdate.simpleBuilder(metadata, 1).timestamp(1000).nowInSec(past2038);
+        pastCap.put("partition deletion",
+                    new Mutation(PartitionUpdate.fullPartitionDelete(metadata, key, 1000, past2038)));
+        PartitionUpdate.SimpleBuilder rowDeletion = PartitionUpdate.simpleBuilder(metadata, 1)
+                                                                   .timestamp(1000)
+                                                                   .nowInSec(past2038);
         rowDeletion.row(1).delete();
         pastCap.put("row deletion", rowDeletion.buildAsMutation());
-        pastCap.put("cell tombstone", new Mutation(PartitionUpdate.singleRowUpdate(metadata, key, BTreeRow.singleCellRow(clustering, BufferCell.tombstone(v, 1000, past2038)))));
+        Row tombstoneRow = BTreeRow.singleCellRow(clustering, BufferCell.tombstone(v, 1000, past2038));
+        pastCap.put("cell tombstone", new Mutation(PartitionUpdate.singleRowUpdate(metadata, key, tombstoneRow)));
         // (built with the expiration time itself: the expiration overflow policy may cap one computed from a TTL)
-        pastCap.put("expiring cell", new Mutation(PartitionUpdate.singleRowUpdate(metadata, key, BTreeRow.singleCellRow(clustering, new BufferCell(v, 1000, 100, past2038, UTF8Type.instance.decompose("x"), null)))));
-        pastCap.put("expiring row liveness", new Mutation(PartitionUpdate.singleRowUpdate(metadata, key, BTreeRow.noCellLiveRow(clustering, LivenessInfo.withExpirationTime(1000, 100, past2038)))));
+        Row expiringCell = BTreeRow.singleCellRow(clustering, new BufferCell(v, 1000, 100, past2038,
+                                                                             UTF8Type.instance.decompose("x"), null));
+        pastCap.put("expiring cell", new Mutation(PartitionUpdate.singleRowUpdate(metadata, key, expiringCell)));
+        Row expiringLiveness = BTreeRow.noCellLiveRow(clustering, LivenessInfo.withExpirationTime(1000, 100, past2038));
+        pastCap.put("expiring row liveness",
+                    new Mutation(PartitionUpdate.singleRowUpdate(metadata, key, expiringLiveness)));
         // a whole-collection assignment deletes the previous collection: a complex deletion
-        PartitionUpdate.SimpleBuilder complexDeletion = PartitionUpdate.simpleBuilder(metadata, 1).timestamp(1000).nowInSec(past2038);
+        PartitionUpdate.SimpleBuilder complexDeletion = PartitionUpdate.simpleBuilder(metadata, 1)
+                                                                       .timestamp(1000)
+                                                                       .nowInSec(past2038);
         complexDeletion.row(1).add("s", Collections.singleton("a"));
         pastCap.put("complex deletion", complexDeletion.buildAsMutation());
+        RangeTombstone pastCapBounds = new RangeTombstone(oneToThree, DeletionTime.build(1000, past2038));
         pastCap.put("range tombstone bounds", PartitionUpdate.simpleBuilder(metadata, 1)
-                                                             .addRangeTombstone(new RangeTombstone(Slice.make(BufferClusteringBound.inclusiveStartOf(one), BufferClusteringBound.inclusiveEndOf(three)),
-                                                                                                   DeletionTime.build(1000, past2038)))
+                                                             .addRangeTombstone(pastCapBounds)
                                                              .buildAsMutation());
         for (Map.Entry<String, Mutation> e : pastCap.entrySet())
         {
             Mutation mutation = e.getValue();
             try (DataOutputBuffer out = new DataOutputBuffer())
             {
-                IllegalStateException refused = assertThrows(e.getKey(), IllegalStateException.class, () -> Mutation.serializer.serialize(mutation, out, VERSION_3014));
+                IllegalStateException refused =
+                    assertThrows(e.getKey(), IllegalStateException.class,
+                                 () -> Mutation.serializer.serialize(mutation, out, VERSION_3014));
                 assertTrue(e.getKey() + ": " + refused.getMessage(),
-                           refused.getMessage().matches("DSE 6 compatibility mode: local deletion time \\d+ is past 2038 and cannot be sent at messaging version " +
+                           refused.getMessage().matches("DSE 6 compatibility mode: local deletion time \\d+ is past " +
+                                                        "2038 and cannot be sent at messaging version " +
                                                         VERSION_3014 + ", whose deletion times are 32-bit"));
             }
             try (DataOutputBuffer out = new DataOutputBuffer())
@@ -913,35 +967,48 @@ public class V11SerializationAuditTest extends CQLTester
                 Mutation.serializer.serialize(mutation, out, MessagingService.current_version);
             }
         }
-        // a boundary marker (two adjacent range tombstones) carries two deletion times: either one past the cap is refused
-        SerializationHelper helper = new SerializationHelper(new SerializationHeader(false, metadata, metadata.regularAndStaticColumns(), EncodingStats.NO_STATS));
+        // a boundary marker (two adjacent range tombstones) carries two deletion times: either one past the cap is
+        // refused
+        SerializationHelper helper = new SerializationHelper(new SerializationHeader(false, metadata,
+                                                                                     metadata.regularAndStaticColumns(),
+                                                                                     EncodingStats.NO_STATS));
         DeletionTime withinCap = DeletionTime.build(1000, CellData.MAX_DELETION_TIME_2038_LEGACY_CAP);
         DeletionTime beyondCap = DeletionTime.build(2000, past2038);
         ByteBuffer[] boundaryValues = { three };
-        RangeTombstoneBoundaryMarker closesPastCap = RangeTombstoneBoundaryMarker.exclusiveCloseInclusiveOpen(false, boundaryValues, ByteBufferAccessor.instance, beyondCap, withinCap);
-        RangeTombstoneBoundaryMarker opensPastCap = RangeTombstoneBoundaryMarker.exclusiveCloseInclusiveOpen(false, boundaryValues, ByteBufferAccessor.instance, withinCap, beyondCap);
+        RangeTombstoneBoundaryMarker closesPastCap =
+            RangeTombstoneBoundaryMarker.exclusiveCloseInclusiveOpen(false, boundaryValues, ByteBufferAccessor.instance,
+                                                                     beyondCap, withinCap);
+        RangeTombstoneBoundaryMarker opensPastCap =
+            RangeTombstoneBoundaryMarker.exclusiveCloseInclusiveOpen(false, boundaryValues, ByteBufferAccessor.instance,
+                                                                     withinCap, beyondCap);
         for (RangeTombstoneBoundaryMarker marker : new RangeTombstoneBoundaryMarker[]{ closesPastCap, opensPastCap })
         {
             try (DataOutputBuffer out = new DataOutputBuffer())
             {
-                IllegalStateException refused = assertThrows(marker.toString(), IllegalStateException.class,
-                                                              () -> UnfilteredSerializer.serializer.serialize(marker, helper, out, VERSION_3014));
-                assertEquals("DSE 6 compatibility mode: local deletion time " + past2038 + " is past 2038 and cannot be sent at messaging version " +
+                IllegalStateException refused =
+                    assertThrows(marker.toString(), IllegalStateException.class,
+                                 () -> UnfilteredSerializer.serializer.serialize(marker, helper, out, VERSION_3014));
+                assertEquals("DSE 6 compatibility mode: local deletion time " + past2038 +
+                             " is past 2038 and cannot be sent at messaging version " +
                              VERSION_3014 + ", whose deletion times are 32-bit", refused.getMessage());
             }
         }
         // within the cap on both sides, the boundary is sent and read back with both deletion times
-        RangeTombstoneBoundaryMarker boundary = RangeTombstoneBoundaryMarker.exclusiveCloseInclusiveOpen(false, boundaryValues, ByteBufferAccessor.instance,
-                                                                                                         withinCap, DeletionTime.build(900, 1000));
+        RangeTombstoneBoundaryMarker boundary =
+            RangeTombstoneBoundaryMarker.exclusiveCloseInclusiveOpen(false, boundaryValues, ByteBufferAccessor.instance,
+                                                                     withinCap, DeletionTime.build(900, 1000));
         try (DataOutputBuffer out = new DataOutputBuffer())
         {
             UnfilteredSerializer.serializer.serialize(boundary, helper, out, VERSION_3014);
-            assertEquals(UnfilteredSerializer.serializer.serializedSize(boundary, helper, VERSION_3014), out.getLength());
+            assertEquals(UnfilteredSerializer.serializer.serializedSize(boundary, helper, VERSION_3014),
+                         out.getLength());
             try (DataInputBuffer in = new DataInputBuffer(out.toByteArray()))
             {
-                RangeTombstoneBoundaryMarker received = (RangeTombstoneBoundaryMarker) UnfilteredSerializer.serializer.deserialize(in, helper.header,
-                                                                                                                                  new DeserializationHelper(metadata, VERSION_3014, DeserializationHelper.Flag.FROM_REMOTE),
-                                                                                                                                  BTreeRow.sortedBuilder());
+                DeserializationHelper fromRemote =
+                    new DeserializationHelper(metadata, VERSION_3014, DeserializationHelper.Flag.FROM_REMOTE);
+                Unfiltered unfiltered = UnfilteredSerializer.serializer.deserialize(in, helper.header, fromRemote,
+                                                                                    BTreeRow.sortedBuilder());
+                RangeTombstoneBoundaryMarker received = (RangeTombstoneBoundaryMarker) unfiltered;
                 assertEquals(withinCap, received.endDeletionTime());
                 assertEquals(DeletionTime.build(900, 1000), received.startDeletionTime());
             }
@@ -950,8 +1017,12 @@ public class V11SerializationAuditTest extends CQLTester
         // the exact value is named
         try (DataOutputBuffer out = new DataOutputBuffer())
         {
-            IllegalStateException refused = assertThrows(IllegalStateException.class, () -> Mutation.serializer.serialize(pastCap.get("cell tombstone"), out, VERSION_3014));
-            assertEquals("DSE 6 compatibility mode: local deletion time " + past2038 + " is past 2038 and cannot be sent at messaging version " +
+            Mutation cellTombstone = pastCap.get("cell tombstone");
+            IllegalStateException refused =
+                assertThrows(IllegalStateException.class,
+                             () -> Mutation.serializer.serialize(cellTombstone, out, VERSION_3014));
+            assertEquals("DSE 6 compatibility mode: local deletion time " + past2038 +
+                         " is past 2038 and cannot be sent at messaging version " +
                          VERSION_3014 + ", whose deletion times are 32-bit", refused.getMessage());
         }
         // the data of a read response built at the current version is serialized again at 11, and refused there too
@@ -976,7 +1047,10 @@ public class V11SerializationAuditTest extends CQLTester
         }
         serialize(pastCapResponse, MessagingService.current_version);
         // the last 32-bit deletion time is still sent
-        Mutation within = new Mutation(PartitionUpdate.singleRowUpdate(metadata, key, BTreeRow.singleCellRow(clustering, BufferCell.tombstone(v, 1000, CellData.MAX_DELETION_TIME_2038_LEGACY_CAP))));
+        Row withinCapRow = BTreeRow.singleCellRow(clustering,
+                                                  BufferCell.tombstone(v, 1000,
+                                                                       CellData.MAX_DELETION_TIME_2038_LEGACY_CAP));
+        Mutation within = new Mutation(PartitionUpdate.singleRowUpdate(metadata, key, withinCapRow));
         roundTrip(Message.out(Verb.MUTATION_REQ, within), Verb.MUTATION_REQ.id);
 
         // With the mode off, a deletion time past 2038 is not refused.
@@ -1181,8 +1255,9 @@ public class V11SerializationAuditTest extends CQLTester
         TableMetadata metadata = currentTableMetadata();
         Mutation mutation = mutation(metadata, 3);
         CounterMutation counterMutation = new CounterMutation(mutation, ConsistencyLevel.ONE);
+        ReadCommand allData = PartitionRangeReadCommand.allDataRead(metadata, FBUtilities.nowInSeconds());
         ReadResponse response = ReadResponse.createDigestResponse(EmptyIterators.unfilteredPartition(metadata),
-                                                                  PartitionRangeReadCommand.allDataRead(metadata, FBUtilities.nowInSeconds()));
+                                                                  allData);
         ForwardingInfo forwarding = new ForwardingInfo(Collections.singletonList(PEER), new long[]{ 1 });
 
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
@@ -1194,31 +1269,52 @@ public class V11SerializationAuditTest extends CQLTester
                 assertThrows(AssertionError.class, () -> ReadResponse.serializer.serializedSize(response, version));
                 assertThrows(AssertionError.class, () -> ForwardingInfo.serializer.serialize(forwarding, out, version));
                 assertThrows(AssertionError.class, () -> ForwardingInfo.serializer.serializedSize(forwarding, version));
-                assertThrows(AssertionError.class, () -> RequestFailureReason.serializer.serialize(RequestFailureReason.UNKNOWN, out, version));
-                assertThrows(AssertionError.class, () -> RequestFailureReason.serializer.serializedSize(RequestFailureReason.UNKNOWN, version));
-                assertThrows(AssertionError.class, () -> InetAddressAndPort.FwdFrmSerializer.fwdFrmSerializer.serialize(PEER, out, version));
-                assertThrows(AssertionError.class, () -> InetAddressAndPort.FwdFrmSerializer.fwdFrmSerializer.serializedSize(PEER, version));
+                RequestFailureReason unknown = RequestFailureReason.UNKNOWN;
+                assertThrows(AssertionError.class,
+                             () -> RequestFailureReason.serializer.serialize(unknown, out, version));
+                assertThrows(AssertionError.class,
+                             () -> RequestFailureReason.serializer.serializedSize(unknown, version));
+                assertThrows(AssertionError.class, () -> fwdFrmSerializer.serialize(PEER, out, version));
+                assertThrows(AssertionError.class, () -> fwdFrmSerializer.serializedSize(PEER, version));
                 assertEquals("pre-4.0 serialization version " + version,
-                             assertThrows(AssertionError.class, () -> inetAddressAndPortSerializer.serialize(PEER, out, version)).getMessage());
+                             assertThrows(AssertionError.class,
+                                          () -> inetAddressAndPortSerializer.serialize(PEER, out, version))
+                             .getMessage());
                 assertEquals("pre-4.0 serialization version " + version,
-                             assertThrows(AssertionError.class, () -> inetAddressAndPortSerializer.serializedSize(PEER, version)).getMessage());
+                             assertThrows(AssertionError.class,
+                                          () -> inetAddressAndPortSerializer.serializedSize(PEER, version))
+                             .getMessage());
             }
             // and on the way in, where each of them asserted 4.0 before reading anything
             byte[] anyBytes = new byte[16];
-            assertThrows(AssertionError.class, () -> ReadResponse.serializer.deserialize(new DataInputBuffer(anyBytes), version));
-            assertThrows(AssertionError.class, () -> ForwardingInfo.serializer.deserialize(new DataInputBuffer(anyBytes), version));
-            assertThrows(AssertionError.class, () -> RequestFailureReason.serializer.deserialize(new DataInputBuffer(anyBytes), version));
-            assertThrows(AssertionError.class, () -> InetAddressAndPort.FwdFrmSerializer.fwdFrmSerializer.pre40DeserializeWithLength(new DataInputBuffer(anyBytes), version, 4));
+            assertThrows(AssertionError.class,
+                         () -> ReadResponse.serializer.deserialize(new DataInputBuffer(anyBytes), version));
+            assertThrows(AssertionError.class,
+                         () -> ForwardingInfo.serializer.deserialize(new DataInputBuffer(anyBytes), version));
+            assertThrows(AssertionError.class,
+                         () -> RequestFailureReason.serializer.deserialize(new DataInputBuffer(anyBytes), version));
+            assertThrows(AssertionError.class,
+                         () -> fwdFrmSerializer.pre40DeserializeWithLength(new DataInputBuffer(anyBytes), version, 4));
             // Address-only values are refused regardless of the version.
-            for (byte[] addressOnly : new byte[][]{ { 4, 127, 0, 0, 42 }, ByteBuffer.allocate(17).put(0, (byte) 16).array() })
+            byte[][] addressesOnly = { { 4, 127, 0, 0, 42 }, ByteBuffer.allocate(17).put(0, (byte) 16).array() };
+            for (byte[] addressOnly : addressesOnly)
             {
                 assertEquals("pre-4.0 serialization size " + addressOnly[0],
-                             assertThrows(AssertionError.class, () -> inetAddressAndPortSerializer.deserialize(new DataInputBuffer(addressOnly), version)).getMessage());
+                             assertThrows(AssertionError.class,
+                                          () -> inetAddressAndPortSerializer.deserialize(
+                                              new DataInputBuffer(addressOnly), version))
+                             .getMessage());
                 assertEquals("Unexpected pre-4.0 InetAddressAndPort size " + addressOnly[0],
-                             assertThrows(AssertionError.class, () -> inetAddressAndPortSerializer.extract(ByteBuffer.wrap(addressOnly), 0)).getMessage());
+                             assertThrows(AssertionError.class,
+                                          () -> inetAddressAndPortSerializer.extract(ByteBuffer.wrap(addressOnly), 0))
+                             .getMessage());
             }
-            assertEquals("Unknown serialization version: " + version, assertThrows(IllegalStateException.class, () -> mutation.serializedSize(version)).getMessage());
-            assertEquals("Unknown serialization version: " + version, assertThrows(IllegalStateException.class, () -> counterMutation.serializedSize(version)).getMessage());
+            assertEquals("Unknown serialization version: " + version,
+                         assertThrows(IllegalStateException.class, () -> mutation.serializedSize(version))
+                         .getMessage());
+            assertEquals("Unknown serialization version: " + version,
+                         assertThrows(IllegalStateException.class, () -> counterMutation.serializedSize(version))
+                         .getMessage());
         }
 
         // the ids of the pre-4.0-only params (2, 3, 4, 7): from a 4.0 peer their value is skipped, and the params after
@@ -1229,7 +1325,10 @@ public class V11SerializationAuditTest extends CQLTester
         pre40Only.put(ParamType.FAILURE_CALLBACK, LegacyFlag.instance);
         pre40Only.put(ParamType.TRACK_REPAIRED_DATA, LegacyFlag.instance);
         TimeUUID session = TimeUUID.Generator.nextTimeUUID();
-        int withoutSize = Message.builder(Verb.ECHO_REQ, noPayload).withParam(ParamType.TRACE_SESSION, session).build().serializedSize(MessagingService.VERSION_40);
+        int withoutSize = Message.builder(Verb.ECHO_REQ, noPayload)
+                                 .withParam(ParamType.TRACE_SESSION, session)
+                                 .build()
+                                 .serializedSize(MessagingService.VERSION_40);
         for (Map.Entry<ParamType, Object> param : pre40Only.entrySet())
         {
             Message<NoPayload> message = Message.builder(Verb.ECHO_REQ, noPayload)
@@ -1262,7 +1361,13 @@ public class V11SerializationAuditTest extends CQLTester
      * The pre-4.0 bytes of a message sent from an IPv4 address, in the Cassandra 3.0 layout; the creation time, derived
      * from the clock, is taken from the actual bytes.
      */
-    private static byte[] expectedMessage(byte[] actual, InetAddressAndPort from, int id, int verbId, int paramCount, Writer params, byte[] payload) throws Exception
+    private static byte[] expectedMessage(byte[] actual,
+                                          InetAddressAndPort from,
+                                          int id,
+                                          int verbId,
+                                          int paramCount,
+                                          Writer params,
+                                          byte[] payload) throws Exception
     {
         byte[] address = from.getAddress().getAddress();
         assertEquals(4, address.length);
@@ -1294,12 +1399,16 @@ public class V11SerializationAuditTest extends CQLTester
         return sb.toString();
     }
 
-    /** Serializes at version 11, checks the size, the inferred size, the verb id on the wire, deserializes and re-serializes. */
+    /**
+     * Serializes at version 11, checks the size, the inferred size, the verb id on the wire, deserializes and
+     * re-serializes.
+     */
     private static Message<?> roundTrip(Message<?> message, int expectedVerbId) throws Throwable
     {
         byte[] bytes = serialize(message);
         assertEquals(message.serializedSize(VERSION_3014), bytes.length);
-        assertEquals(bytes.length, Message.serializer.inferMessageSize(ByteBuffer.wrap(bytes), 0, bytes.length, VERSION_3014));
+        assertEquals(bytes.length,
+                     Message.serializer.inferMessageSize(ByteBuffer.wrap(bytes), 0, bytes.length, VERSION_3014));
         ByteBuffer buffer = ByteBuffer.wrap(bytes);
         assertEquals(Message.PROTOCOL_MAGIC, buffer.getInt(0));
         int addressLength = buffer.get(ADDRESS_OFFSET);
@@ -1313,9 +1422,11 @@ public class V11SerializationAuditTest extends CQLTester
             assertEquals("unread bytes after " + message.verb(), 0, in.available());
         }
         // the header can also be read alone first (the inbound handler does that)
-        Message.Header header = Message.serializer.extractHeader(buffer.duplicate(), PEER, approxTime.now(), VERSION_3014);
+        Message.Header header = Message.serializer.extractHeader(buffer.duplicate(), PEER, approxTime.now(),
+                                                                 VERSION_3014);
         // a failure response is recognised from its params only once the whole message is read
-        assertEquals(received.verb(), header.verb == Verb.INTERNAL_RSP && header.params().containsKey(ParamType.FAILURE_RESPONSE) ? Verb.FAILURE_RSP : header.verb);
+        boolean failure = header.verb == Verb.INTERNAL_RSP && header.params().containsKey(ParamType.FAILURE_RESPONSE);
+        assertEquals(received.verb(), failure ? Verb.FAILURE_RSP : header.verb);
         assertEquals(received.id(), header.id);
 
         // what was read serializes again to the same bytes, except the creation time (re-derived on receipt) and the
@@ -1323,7 +1434,9 @@ public class V11SerializationAuditTest extends CQLTester
         byte[] again = serialize(received);
         assertEquals(message.verb() + " length", bytes.length, again.length);
         assertArrayEquals(message.verb() + " prefix", Arrays.copyOfRange(bytes, 0, 8), Arrays.copyOfRange(again, 0, 8));
-        assertArrayEquals(message.verb() + " body", Arrays.copyOfRange(bytes, afterAddress, bytes.length), Arrays.copyOfRange(again, afterAddress, again.length));
+        assertArrayEquals(message.verb() + " body",
+                          Arrays.copyOfRange(bytes, afterAddress, bytes.length),
+                          Arrays.copyOfRange(again, afterAddress, again.length));
         return received;
     }
 
