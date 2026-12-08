@@ -133,19 +133,17 @@ public final class DseDialectVersions
     }
 
     /**
-     * Outside the DSE 6 mode, whether the gossiped {@code NET_VERSION} {@code version} of {@code peer} leaves the higher
-     * version a handshake negotiated: the 12 of a node still in DSE_6_8 or DSE_6_9, which gossips
-     * {@code DSE_GOSSIP_STATE} (at {@code X_11_PADDING}) while the nodes leave the mode.
+     * Outside the DSE 6 mode, whether a higher version a handshake negotiated with {@code peer} is kept over its
+     * gossiped {@code NET_VERSION} {@code version} ({@link EndpointMessagingVersions#setUnlessHigher}): the 12 of a
+     * node still in DSE_6_8 or DSE_6_9, which gossips {@code DSE_GOSSIP_STATE} (at {@code X_11_PADDING}) while the
+     * nodes leave the mode.
      */
     public static boolean keepsNegotiatedVersion(InetAddressAndPort peer, int version)
     {
         if (version != DseCompat.NET_VERSION_PUBLISHED)
             return false;
         EndpointState state = Gossiper.instance.getEndpointStateForEndpoint(peer);
-        if (state == null || state.getApplicationState(ApplicationState.X_11_PADDING) == null)
-            return false;
-        Integer negotiated = MessagingService.instance().versions.getRawIfKnown(peer);
-        return negotiated != null && negotiated > version;
+        return state != null && state.getApplicationState(ApplicationState.X_11_PADDING) != null;
     }
 
     /**

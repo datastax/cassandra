@@ -64,6 +64,17 @@ public class EndpointMessagingVersions
     }
 
     /**
+     * Sets {@code version} for {@code endpoint} unless a higher one is known, in one atomic step: a version set
+     * concurrently, by a handshake for example, is never lowered.
+     */
+    public void setUnlessHigher(InetAddressAndPort endpoint, int version)
+    {
+        logger.trace("Setting version {} for {} unless a higher one is known", version, endpoint);
+        versions.merge(endpoint, version, Math::max);
+        minClusterVersion = Collections.min(versions.values());
+    }
+
+    /**
      * Sets the version assumed for {@code endpoint} before any evidence of it, unless one is known already: in the
      * DSE 6 mode, the dialect of a peer stored with a DSE 6 release ({@code DseDialectVersions}).
      * @return true when the version was set, false when one was known already
