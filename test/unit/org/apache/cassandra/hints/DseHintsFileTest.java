@@ -98,7 +98,8 @@ public class DseHintsFileTest
 
     /**
      * A DSE file encrypted by system_info_encryption: its header records an encrypting compressor with the names of
-     * its key settings, and no key. Left in place with a WARN, as a compressed file.
+     * its key settings, and no key (the names are DSE's, the values illustrative). Left in place with a WARN, as a
+     * compressed file.
      */
     @Test
     public void encryptedDseFileIsLeftInPlace() throws IOException
@@ -107,7 +108,8 @@ public class DseHintsFileTest
                                     "\"class_name\":\"org.apache.cassandra.io.compress.EncryptingLZ4Compressor\"," +
                                     "\"parameters\":{\"cipher_algorithm\":\"AES/ECB/PKCS5Padding\"," +
                                     "\"secret_key_strength\":\"128\"," +
-                                    "\"key_provider\":\"LocalFileSystemKeyProviderFactory\"," +
+                                    "\"key_provider\":" +
+                                    "\"com.datastax.bdp.cassandra.crypto.LocalFileSystemKeyProviderFactory\"," +
                                     "\"secret_key_file\":\"/etc/dse/conf/system_key\"}}}");
     }
 

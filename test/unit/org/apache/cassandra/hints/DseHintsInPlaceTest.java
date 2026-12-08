@@ -147,7 +147,7 @@ public class DseHintsInPlaceTest extends CQLTester
         assertDelivered(DseVersion.DSE_6_9_26, MessagingService.VERSION_40);
     }
 
-    /** A file DSE was still writing when it stopped has no statistics companion: delivered all the same, silently. */
+    /** A file DSE was still writing when it stopped has no companions: delivered all the same, silently. */
     @Test
     public void aDseFileWithoutItsStatisticsIsDelivered() throws Throwable
     {
@@ -415,15 +415,15 @@ public class DseHintsInPlaceTest extends CQLTester
         return writeDseFile(version, true);
     }
 
-    /** As {@link #writeDseFile(DseVersion)}; not {@code closed}, without the statistics companion. */
+    /** As {@link #writeDseFile(DseVersion)}; not {@code closed}: without companions, as a file DSE was writing. */
     private Path writeDseFile(DseVersion version, boolean closed) throws Exception
     {
         long now = currentTimeMillis();
         Path directory = DatabaseDescriptor.getHintsDirectory().toPath();
         Path file = DseFixtures.writeDseHintsFile(version, directory, hostId, now, now);
-        Files.write(companion(file, ".crc32"), "00000000".getBytes());
         if (closed)
         {
+            Files.write(companion(file, ".crc32"), "00000000".getBytes());
             Path stats = companion(file, "-Statistics.hints");
             try (DataOutputStream out = new DataOutputStream(Files.newOutputStream(stats)))
             {
