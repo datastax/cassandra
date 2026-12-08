@@ -638,7 +638,9 @@ public class CassandraOnHeapGraph<T> implements Accountable
             // A cold live index has no graph yet; it scores every vector it has recorded exactly, a bounded number, so
             // the results hold every accepted vector in order and need no resuming.
             long start = nanoTime();
-            var result = liveIndex.search(queryVector, Math.max(limit, vectorValues.size()), rerankK, bits);
+            // exact scores need no reranking, so every vector is both a candidate and a result
+            int all = Math.max(limit, vectorValues.size());
+            var result = liveIndex.search(queryVector, all, all, bits);
             long elapsed = nanoTime() - start;
             context.addAnnGraphSearchLatency(elapsed);
             // exact scores, so a threshold search keeps exactly the vectors at or above it
