@@ -1005,6 +1005,7 @@ public class CassandraOnHeapGraph<T> implements Accountable
         // Build encoder and compress vectors
         VectorCompressor<?> compressor = null; // will be null if we can't compress
         CompressedVectors cv = null;
+        CompressedVectors liveCodes = null; // the live PQ index's codes, when they were made with compressor
         // limit the PQ computation and encoding to one index at a time -- goal during flush is to
         // evict from memory ASAP so better to do the PQ build (in parallel) one at a time
         synchronized (CassandraOnHeapGraph.class)
@@ -1016,9 +1017,13 @@ public class CassandraOnHeapGraph<T> implements Accountable
                 compressor = computeOrRefineFrom(pqi, preferredCompression);
             }
             assert !vectorValues.isValueShared();
-            // encode (compress) the vectors to save
+            // encode (compress) the vectors to save, unless a live PQ index already holds their codes for this PQ
             if (compressor != null && !writeFusedPQ)
-                cv = compressor.encodeAll(new RemappedVectorValues(remapped, remapped.maxNewOrdinal, vectorValues));
+            {
+                liveCodes = liveCodesFor(compressor);
+                if (liveCodes == null)
+                    cv = compressor.encodeAll(new RemappedVectorValues(remapped, remapped.maxNewOrdinal, vectorValues));
+            }
         }
 
         var actualType = compressor == null ? CompressionType.NONE : preferredCompression.type;
@@ -1033,8 +1038,30 @@ public class CassandraOnHeapGraph<T> implements Accountable
         }
 
         // save (outside the synchronized block, this is io-bound not CPU)
-        cv.write(writer, indexContext.version().onDiskFormat().jvectorFileFormatVersion());
+        int version = indexContext.version().onDiskFormat().jvectorFileFormatVersion();
+        if (liveCodes != null)
+            liveCodes.write(writer, version, newToOld(remapped));
+        else
+            cv.write(writer, version);
         return null; // Don't need compressor in this case
+    }
+
+    /** The live PQ index's codes, if they were made with {@code compressor}, so a flush can write them as they are. */
+    private CompressedVectors liveCodesFor(VectorCompressor<?> compressor)
+    {
+        if (!(liveIndex instanceof StreamingPQIndex))
+            return null;
+        var codes = ((StreamingPQIndex) liveIndex).codes();
+        return codes != null && codes.getCompressor().equals(compressor) ? codes : null;
+    }
+
+    /** Each written ordinal's ordinal in this index, {@link OrdinalMapper#OMITTED} at gaps. */
+    private static int[] newToOld(V5VectorPostingsWriter.RemappedPostings remapped)
+    {
+        int[] newToOld = new int[remapped.maxNewOrdinal + 1];
+        for (int i = 0; i < newToOld.length; i++)
+            newToOld[i] = remapped.ordinalMapper.newToOld(i);
+        return newToOld;
     }
 
     static void writePqHeader(DataOutput writer, boolean unitVectors, CompressionType type, Version version)

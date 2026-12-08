@@ -36,6 +36,7 @@ import java.util.stream.Collectors;
 
 import io.github.jbellis.jvector.graph.StreamingAffineInt8Index;
 import io.github.jbellis.jvector.graph.StreamingPQIndex;
+import io.github.jbellis.jvector.quantization.PQVectors;
 import io.github.jbellis.jvector.vector.VectorizationProvider;
 import io.github.jbellis.jvector.vector.types.VectorFloat;
 import org.junit.After;
@@ -47,6 +48,7 @@ import org.junit.runners.Parameterized;
 
 import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.cql3.UntypedResultSet;
+import org.apache.cassandra.db.marshal.Int32Type;
 import org.apache.cassandra.index.sai.SAIUtil;
 import org.apache.cassandra.index.sai.StorageAttachedIndex;
 import org.apache.cassandra.index.sai.disk.v2.V2VectorIndexSearcher;
@@ -462,8 +464,48 @@ public class VectorLiveIndexTest extends VectorTester
         assertNotNull(model);
         var sai = (StorageAttachedIndex) getCurrentColumnFamilyStore().indexManager.listIndexes().iterator().next();
         var segment = sai.getIndexContext().getView().getIndexes().iterator().next().getSegments().get(0);
-        assertEquals(((V2VectorIndexSearcher) segment.getIndexSearcher()).getPQ(), model.codebooks());
+        var pq = ((V2VectorIndexSearcher) segment.getIndexSearcher()).getPQ();
+        assertEquals(pq, model.codebooks());
         assertExact("euclidean", 10);
+
+        // the next flush reuses the same PQ, so it writes the live index's codes as they are: they must be the codes
+        // of the rows' vectors at their written ordinals
+        load(12, 50);
+        flush();
+        var vts = VectorizationProvider.getInstance().getVectorTypeSupport();
+        var indexes = new ArrayList<>(sai.getIndexContext().getView().getIndexes());
+        assertEquals(2, indexes.size());
+        int checked = 0;
+        for (var index : indexes)
+        {
+            var newest = index.getSegments().get(0);
+            var searcher = (V2VectorIndexSearcher) newest.getIndexSearcher();
+            if (newest == segment || !(searcher.graph.getCompressedVectors() instanceof PQVectors))
+                continue;
+            var codes = (PQVectors) searcher.graph.getCompressedVectors();
+            assertEquals(pq, codes.getCompressor());
+            try (var ordinalsView = searcher.graph.getOrdinalsView();
+                 var pkm = newest.sstableContext.primaryKeyMapFactory().newPerSSTablePrimaryKeyMap())
+            {
+                for (long i = newest.metadata.minSSTableRowId; i <= newest.metadata.maxSSTableRowId; i++)
+                {
+                    var primaryKey = pkm.primaryKeyFromRowId(i);
+                    var key = new Key(Int32Type.instance.compose(primaryKey.partitionKey().getKey()),
+                                      Int32Type.instance.compose(primaryKey.clustering().bufferAt(0)));
+                    int ordinal = ordinalsView.getOrdinalForRowId(Math.toIntExact(i - newest.metadata.segmentRowIdOffset));
+                    var expected = pq.encode(vts.createFloatVector(rows.get(key)));
+                    var actual = codes.get(ordinal);
+                    for (int b = 0; b < expected.length(); b++)
+                        assertEquals(key + " byte " + b, expected.get(b), actual.get(b));
+                    checked++;
+                }
+            }
+            catch (IOException e)
+            {
+                throw new UncheckedIOException(e);
+            }
+        }
+        assertEquals(600, checked); // pk 0-11, ck 0-49, row 11:0 included
     }
 
     /**
