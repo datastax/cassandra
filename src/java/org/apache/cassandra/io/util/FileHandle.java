@@ -165,7 +165,12 @@ public class FileHandle extends SharedCloseableImpl
 
     public RandomAccessReader createReaderForScan()
     {
-        return createReader(null, true, sliceDescriptor.dataStart, ReadPattern.SEQUENTIAL);
+        return createReaderForScan(null);
+    }
+
+    public RandomAccessReader createReaderForScan(RateLimiter limiter)
+    {
+        return createReader(limiter, true, sliceDescriptor.dataStart, ReadPattern.SEQUENTIAL);
     }
 
     public RandomAccessReader createReader(ReadPattern accessPattern)
