@@ -65,13 +65,14 @@ public class EndpointMessagingVersions
 
     /**
      * Sets {@code version} for {@code endpoint} unless a higher one is known, in one atomic step: a version set
-     * concurrently, by a handshake for example, is never lowered.
+     * concurrently, by a handshake for example, is never lowered. When the higher version is kept, the cluster minimum
+     * is left to the update that set it, so a minimum computed here cannot overwrite a newer one.
      */
     public void setUnlessHigher(InetAddressAndPort endpoint, int version)
     {
         logger.trace("Setting version {} for {} unless a higher one is known", version, endpoint);
-        versions.merge(endpoint, version, Math::max);
-        minClusterVersion = Collections.min(versions.values());
+        if (versions.merge(endpoint, version, Math::max) == version)
+            minClusterVersion = Collections.min(versions.values());
     }
 
     /**
