@@ -16,6 +16,7 @@
 
 package org.apache.cassandra.net;
 
+import java.io.IOException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -30,6 +31,10 @@ import org.junit.Test;
 import org.apache.cassandra.Util;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.exceptions.RequestFailureReason;
+import org.apache.cassandra.io.IVersionedAsymmetricSerializer;
+import org.apache.cassandra.io.IVersionedSerializer;
+import org.apache.cassandra.io.util.DataInputPlus;
+import org.apache.cassandra.io.util.DataOutputPlus;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 
@@ -152,6 +157,86 @@ public class Dse6RefusedVerbTest
     }
 
     /**
+     * A verb of the dialect whose payload fails to serialize at 11: dropped as an error, not as a refusal. The error
+     * bytes are its canonical size, since sizing it at 11 is what fails; the connection stays up and delivers the
+     * message behind it.
+     */
+    @Test
+    public void aFailedPre40SerializationCountsItsCanonicalSize() throws Throwable
+    {
+        Object failing = new Object();
+        IVersionedSerializer<Object> serializer = new IVersionedSerializer<Object>()
+        {
+            public void serialize(Object payload, DataOutputPlus out, int version) throws IOException
+            {
+                serializedSize(payload, version);
+            }
+
+            public Object deserialize(DataInputPlus in, int version)
+            {
+                return noPayload;
+            }
+
+            public long serializedSize(Object payload, int version)
+            {
+                if (payload == failing && version == VERSION_3014)
+                    throw new IllegalStateException("not serializable at " + version);
+                return 0;
+            }
+        };
+        InboundSockets inbound = new InboundSockets(new InboundConnectionSettings().withAcceptMessaging(null));
+        inbound.open().sync();
+        InetAddressAndPort endpoint = inbound.sockets().stream().map(s -> s.settings.bindAddress).findFirst().get();
+        MessagingService.instance().versions.set(endpoint, VERSION_3014);
+        CountDownLatch delivered = new CountDownLatch(1);
+        Supplier<? extends IVerbHandler<?>> echoHandler =
+            Verb.ECHO_REQ.unsafeSetHandler(() -> message -> delivered.countDown());
+        Supplier<? extends IVersionedAsymmetricSerializer<?, ?>> echoSerializer =
+            Verb.ECHO_REQ.unsafeSetSerializer(() -> serializer);
+        OutboundConnectionSettings template = template(endpoint);
+        OutboundConnection outbound = new OutboundConnection(SMALL_MESSAGES, template, reserve(template));
+        try
+        {
+            Message<Object> message = Message.out(Verb.ECHO_REQ, failing);
+            outbound.enqueue(message);
+            outbound.enqueue(Message.out(Verb.ECHO_REQ, noPayload));
+
+            assertTrue("the message behind the failed one is delivered", delivered.await(30, TimeUnit.SECONDS));
+            Util.spinAssertEquals(0, outbound::pendingCount, 10);
+            assertEquals(VERSION_3014, outbound.messagingVersion());
+            assertEquals("failed message dropped once", 1, outbound.errorCount());
+            assertEquals("error bytes: its canonical size", message.serializedSize(MessagingService.current_version),
+                         outbound.errorBytes());
+            assertEquals("not a refusal", 0, DseCompatRefusals.total());
+            assertEquals(1, outbound.sentCount());
+            assertEquals("a single connection, no reconnect", 1, outbound.successfulConnections());
+            assertTrue(outbound.isConnected());
+        }
+        finally
+        {
+            outbound.close(false).get(30, TimeUnit.SECONDS);
+            inbound.close().get(30, TimeUnit.SECONDS);
+            Verb.ECHO_REQ.unsafeSetSerializer(echoSerializer);
+            Verb.ECHO_REQ.unsafeSetHandler(echoHandler);
+            MessagingService.instance().versions.reset(endpoint);
+        }
+    }
+
+    private static OutboundConnectionSettings template(InetAddressAndPort endpoint)
+    {
+        return new OutboundConnectionSettings(endpoint).withDefaultReserveLimits()
+                                                       .withSocketFactory(factory)
+                                                       .withDefaults(ConnectionCategory.MESSAGING);
+    }
+
+    private static ResourceLimits.EndpointAndGlobal reserve(OutboundConnectionSettings template)
+    {
+        return new ResourceLimits.EndpointAndGlobal(
+            new ResourceLimits.Concurrent(template.applicationSendQueueReserveEndpointCapacityInBytes),
+            template.applicationSendQueueReserveGlobalCapacityInBytes);
+    }
+
+    /**
      * Forgets the version of the peer and restores the lowest version of the cluster, which forgetting the last
      * remaining version leaves as it was.
      */
@@ -189,12 +274,10 @@ public class Dse6RefusedVerbTest
         InetAddressAndPort endpoint = inbound.sockets().stream().map(s -> s.settings.bindAddress).findFirst().get();
         MessagingService.instance().versions.set(endpoint, VERSION_3014);
         CountDownLatch delivered = new CountDownLatch(1);
-        Supplier<? extends IVerbHandler<?>> echoHandler = Verb.ECHO_REQ.unsafeSetHandler(() -> message -> delivered.countDown());
-        OutboundConnectionSettings template = new OutboundConnectionSettings(endpoint).withDefaultReserveLimits()
-                                                                                      .withSocketFactory(factory)
-                                                                                      .withDefaults(ConnectionCategory.MESSAGING);
-        ResourceLimits.EndpointAndGlobal reserve = new ResourceLimits.EndpointAndGlobal(new ResourceLimits.Concurrent(template.applicationSendQueueReserveEndpointCapacityInBytes),
-                                                                                         template.applicationSendQueueReserveGlobalCapacityInBytes);
+        Supplier<? extends IVerbHandler<?>> echoHandler =
+            Verb.ECHO_REQ.unsafeSetHandler(() -> message -> delivered.countDown());
+        OutboundConnectionSettings template = template(endpoint);
+        ResourceLimits.EndpointAndGlobal reserve = reserve(template);
         OutboundConnection outbound = new OutboundConnection(type, template, reserve);
         try
         {
@@ -205,14 +288,15 @@ public class Dse6RefusedVerbTest
             outbound.enqueue(ping);
             outbound.enqueue(Message.out(Verb.ECHO_REQ, noPayload));
 
-            assertTrue(type + ": the message behind the refused one is delivered", delivered.await(30, TimeUnit.SECONDS));
+            assertTrue(type + ": the message behind the refused one is delivered",
+                       delivered.await(30, TimeUnit.SECONDS));
             // its callback fails at once
             assertSame(type.toString(), RequestFailureReason.UNKNOWN, failure.get(10, TimeUnit.SECONDS));
             assertNull(MessagingService.instance().callbacks.get(ping.id(), endpoint));
             Util.spinAssertEquals(0, outbound::pendingCount, 10);
             assertEquals(type + " connection at the dialect", VERSION_3014, outbound.messagingVersion());
             assertEquals(type + " refused message dropped once", 1, outbound.errorCount());
-            assertEquals(type + " error bytes: its canonical size", ping.serializedSize(MessagingService.current_version),
+            assertEquals(type + " error bytes of the refusal", ping.serializedSize(MessagingService.current_version),
                          outbound.errorBytes());
             assertEquals(type + " sent", 1, outbound.sentCount());
             assertEquals(type + " a single connection, no reconnect", 1, outbound.successfulConnections());
