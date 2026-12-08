@@ -21,7 +21,10 @@ import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import org.junit.BeforeClass;
 import org.junit.Test;
@@ -30,9 +33,21 @@ import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.db.marshal.AbstractType;
 import org.apache.cassandra.db.marshal.Int32Type;
 import org.apache.cassandra.db.marshal.UTF8Type;
+import org.apache.cassandra.db.rows.Cell;
+import org.apache.cassandra.db.rows.Row;
+import org.apache.cassandra.db.rows.Unfiltered;
+import org.apache.cassandra.db.rows.UnfilteredRowIterator;
+import org.apache.cassandra.dht.Murmur3Partitioner;
+import org.apache.cassandra.dsecompat.Dse51Fixtures;
 import org.apache.cassandra.dsecompat.DseFixtures;
+import org.apache.cassandra.io.sstable.Descriptor;
+import org.apache.cassandra.io.sstable.ISSTableScanner;
+import org.apache.cassandra.io.sstable.format.SSTableReader;
+import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.TableMetadata;
+import org.apache.cassandra.schema.TableMetadataRef;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -93,6 +108,76 @@ public class Dse51SystemTablesTest
         assertThat(SystemKeyspace.Local.toCqlString(true, false))
         .contains("DROPPED COLUMN RECORD thrift_version text USING TIMESTAMP " + Long.MAX_VALUE);
         assertThat(SystemKeyspace.LegacyPeers.toCqlString(true, false)).doesNotContain("DROPPED COLUMN RECORD");
+    }
+
+    /**
+     * Without a DSE mode, the system.local and system.peers sstables DSE 5.1.51 flushed, whose headers name the five,
+     * are read without a cell of the five.
+     */
+    @Test
+    public void theSSTablesDse51WroteAreReadWithoutTheCellsOfTheFive() throws IOException
+    {
+        StorageCompatibilityMode before = DatabaseDescriptor.getStorageCompatibilityMode();
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.NONE);
+        try
+        {
+            Dse51Fixtures fixtures = DseFixtures.dse51();
+            Path flushed = fixtures.systemSSTables(false);
+            int namingTheFive = 0;
+            int cells = 0;
+            for (TableMetadata table : new TableMetadata[]{ SystemKeyspace.Local, SystemKeyspace.LegacyPeers })
+            {
+                List<Path> dataFiles;
+                try (Stream<Path> files = Files.list(fixtures.tableDirectory(flushed, table.name)))
+                {
+                    dataFiles = files.filter(f -> f.toString().endsWith("-Data.db")).collect(Collectors.toList());
+                }
+                for (Path data : dataFiles)
+                {
+                    Descriptor descriptor = Descriptor.fromFileWithComponent(new File(data), table.keyspace,
+                                                                             table.name).left;
+                    // the partitioner of the DSE node that wrote them, not the one of this test
+                    TableMetadata written = table.unbuild().partitioner(Murmur3Partitioner.instance).build();
+                    SSTableReader sstable = SSTableReader.openNoValidation(null, descriptor,
+                                                                           TableMetadataRef.forOfflineTools(written));
+                    try (ISSTableScanner scanner = sstable.getScanner())
+                    {
+                        if (sstable.header.columns().regulars.stream()
+                                   .anyMatch(c -> Dse51SystemTables.COLUMNS.containsKey(c.name.toString())))
+                            namingTheFive++;
+                        while (scanner.hasNext())
+                        {
+                            try (UnfilteredRowIterator partition = scanner.next())
+                            {
+                                while (partition.hasNext())
+                                {
+                                    Unfiltered unfiltered = partition.next();
+                                    if (!unfiltered.isRow())
+                                        continue;
+                                    for (Cell<?> cell : ((Row) unfiltered).cells())
+                                    {
+                                        String column = cell.column().name.toString();
+                                        assertThat(Dse51SystemTables.COLUMNS).as("%s", data)
+                                                                             .doesNotContainKey(column);
+                                        cells++;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        sstable.selfRef().release();
+                    }
+                }
+            }
+            assertThat(namingTheFive).isPositive();
+            assertThat(cells).isPositive();
+        }
+        finally
+        {
+            DatabaseDescriptor.setStorageCompatibilityMode(before);
+        }
     }
 
     /** The types are those of the headers of the compacted system.local and system.peers sstables DSE 5.1.51 wrote. */
