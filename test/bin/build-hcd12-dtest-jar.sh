@@ -128,6 +128,11 @@ if [ "$NAME" != "dtest-$EXPECTED_VERSION.jar" ]; then
 fi
 DEST=$ROOT/build/hcd12-dtest-jar
 mkdir -p "$DEST"
+# an earlier version of this script put the jar into build/, where the upgrade tests take it for their 4.0 jar
+if [ -f "$ROOT/build/hcd12-dtest-jar.source" ]; then
+  rm -f "$ROOT/build/hcd12-dtest-jar.source" "$ROOT/build/dtest-$EXPECTED_VERSION.jar"
+  echo "==> removed build/dtest-$EXPECTED_VERSION.jar, the HCD 1.2 dtest jar an earlier version of this script put there"
+fi
 
 # The HCD 1.2 dtest jar merges a signed dependency (META-INF/ECLIPSE_.SF/.RSA); the JDK then refuses every class
 # in the jar ("Invalid signature file digest"). Drop the signature files from a copy, as this build's own dtest jar
