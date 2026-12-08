@@ -200,6 +200,8 @@ public class Dse6FrozenUdtDigestTest extends CQLTester
         execute("INSERT INTO %s (k, c, v) VALUES (0, 20, ?)", TWO_FIELDS);
         DatabaseDescriptor.setStorageCompatibilityMode(DSE_6_8);
         reopenSSTables();
+        // the data responses below keep the digest of their data as read
+        assertThat(keepsDigestAsRead()).isTrue();
 
         ColumnFamilyStore cfs = getCurrentColumnFamilyStore();
         for (ReadCommand command : Arrays.asList(Util.cmd(cfs, 0).build(),

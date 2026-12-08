@@ -151,8 +151,7 @@ public class UserType extends TupleType implements SchemaElement
      * <p>
      * Read digests pad only the value of a frozen UDT column (AbstractCell#digest): a UDT nested in a frozen UDT,
      * tuple or collection is digested as stored. An empty value, live or with its value skipped by a projection, has
-     * no field and is padded with all of them. Of these cases only values with fewer fields of a frozen UDT column were
-     * compared with DSE's digests.
+     * no field and is padded with all of them.
      */
     public <V> V padWithNullFields(V value, ValueAccessor<V> accessor)
     {

@@ -436,12 +436,13 @@ public abstract class ReadCommand extends AbstractReadQuery
      * The response of the coordinator's own read. In the DSE 6 modes, the data response of a single partition read
      * keeps the digest of its data as read ({@link ReadResponse#createLocalDataResponse}) when that can differ from
      * the digest of the data built from it: when a live sstable of the table has a frozen UDT column written with
-     * fewer fields than the schema's type.
+     * fewer fields than the schema's type. The flag is read from the current view, which may be newer than the read's:
+     * a stale flag only costs a digest mismatch and another read round, never a wrong result.
      */
     public ReadResponse createLocalResponse(UnfilteredPartitionIterator iterator, RepairedDataInfo rdi)
     {
         return createResponse(iterator, rdi, MessagingService.current_version,
-                              isSinglePartitionRead() && hasUdtColumnsAsWritten());
+                              !isDigestQuery() && isSinglePartitionRead() && hasUdtColumnsAsWritten());
     }
 
     private boolean hasUdtColumnsAsWritten()

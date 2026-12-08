@@ -189,6 +189,7 @@ public class SSTableAndMemTableDigestMatchTest extends CQLTester
                 DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.NONE);
                 assertEquals(memtable, noneInMemtable, getDigest(commands[1]));
                 assertNotEquals(memtable, noneInMemtable, getDigest(commands[0]));
+                assertEquals(memtable, inMemtable.get(0), getDigest(commands[0]));
             }
             finally
             {

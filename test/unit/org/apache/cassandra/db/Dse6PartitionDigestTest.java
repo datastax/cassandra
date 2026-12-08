@@ -70,7 +70,7 @@ public class Dse6PartitionDigestTest extends CQLTester
         createTable("CREATE TABLE %s (k int, c int, s int static, v int, PRIMARY KEY (k, c))");
         // the data DSE 6.8 (the first three) and 6.9 sent at version 11 for a partition never written, one with a
         // purged partition deletion, and one with only a static row, read without the static column; then the digest
-        // of that data outside the DSE 6 modes
+        // this software computes of that data outside the DSE 6 modes
         String[][] responses = { { "SELECT * FROM %s WHERE k = 1634",
                                    "000e0001040000066200000000010100",
                                    "4682f5cb23697c447ba81c88d4954a63" },
@@ -109,8 +109,9 @@ public class Dse6PartitionDigestTest extends CQLTester
         createTable("CREATE TABLE %s (k int, c int, s int static, v int, PRIMARY KEY (k, c)) " +
                     "WITH gc_grace_seconds = 2000000000");
         execute("INSERT INTO %s (k, c, s, v) VALUES (0, 0, 0, 0)");
-        // the digests DSE replicas sent for these partitions, from memtables and sstables; then the digest outside the
-        // DSE 6 modes from an sstable, which has the static column names of the empty static row read from it
+        // the digests DSE replicas sent for these partitions, from memtables and sstables; then the digest this
+        // software computes outside the DSE 6 modes from an sstable, which has the static column names of the empty
+        // static row read from it
         Object[][] deletions = { { DSE_6_8, 1483, 1796494815L, "857e27eb47f01857fe07841166c4eec8",
                                    "ccd8faf48246db462796c7d7065f6f00" },
                                  { DSE_6_9, 1961, 1796494801L, "c9c1f56c4e9bdfc7ed4dc9419c1389ee",
