@@ -94,16 +94,15 @@ public class PaxosStateTest
         assertDataPresent(cfs, Util.dk(key), "val", value);
         assertTrue(committed.getAndSet(false));
 
-        // Truncate then attempt to commit again, mutation should
-        // be ignored as the proposal predates the truncation
+        // a ballot one microsecond before the truncation is skipped
         cfs.truncateBlocking();
-        PaxosState.commitDirect(beforeTruncate, ignored -> committed.set(true));
+        long truncatedAt = SystemKeyspace.getTruncatedAt(update.metadata().id);
+        PaxosState.commitDirect(newProposal(TimeUnit.MILLISECONDS.toMicros(truncatedAt) - 1, update), ignored -> committed.set(true));
         assertNoDataPresent(cfs, Util.dk(key));
         assertFalse(committed.getAndSet(false));
 
-        // Now try again with a ballot created after the truncation
-        long timestamp = SystemKeyspace.getTruncatedAt(update.metadata().id) + 1;
-        Commit afterTruncate = newProposal(timestamp, update);
+        // a ballot in the truncation's millisecond is applied
+        Commit afterTruncate = newProposal(TimeUnit.MILLISECONDS.toMicros(truncatedAt), update);
         PaxosState.commitDirect(afterTruncate, ignored -> committed.set(true));
         assertDataPresent(cfs, Util.dk(key), "val", value);
         assertTrue(committed.getAndSet(false));
