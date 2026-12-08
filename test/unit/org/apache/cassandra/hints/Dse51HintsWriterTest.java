@@ -316,7 +316,7 @@ public class Dse51HintsWriterTest extends CQLTester
 
     /** The hints of DSE 5.1.51's file decode at 11 and encode at 10, and decode at 10 and encode at 11, alike. */
     @Test
-    public void theHintsDse51WroteDecodeAndEncodeAgainAtElevenAndTenByteForByte() throws Throwable
+    public void theHintsDse51WroteAtElevenEncodeAtTenAndViceVersaByteForByte() throws Throwable
     {
         Dse51Fixtures dse51 = DseFixtures.dse51();
         for (String statement : dse51.fixtureSchema())

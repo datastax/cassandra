@@ -480,7 +480,7 @@ public class Dse51RollbackInspectionTest
      * A version-1 file DSE 5.1.51 would set aside as corrupt (its disk failure policy then stops the node) or never
      * deliver blocks, and is not kept: an entry size whose checksum does not match, zeros after its last entry, a
      * negative size, a compression DSE 5.1.51 cannot build or that is not a class with options (null among them), an
- * encryption.
+     * encryption.
      */
     @Test
     public void refusesHintsFilesDse51WouldSetAsideOrNeverDeliver() throws IOException
