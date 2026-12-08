@@ -26,7 +26,6 @@ import java.util.concurrent.Callable;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
-import org.apache.cassandra.batchlog.BatchlogManager;
 import org.apache.cassandra.dht.Murmur3Partitioner;
 import org.apache.cassandra.distributed.api.ConsistencyLevel;
 import org.apache.cassandra.distributed.shared.ClusterUtils;
@@ -287,17 +286,8 @@ public class DecommissionTest extends TestBaseImpl
                 TimeUUID id = TimeUUID.Generator.atUnixMillis(currentTimeMillis() - DAYS.toMillis(1), 0);
                 executeInternal("INSERT INTO system.batches (id, mutations, version) VALUES (?, ?, ?)",
                                 id, List.of(ByteBuffer.wrap(new byte[]{ 1 })), MessagingService.maximum_version + 1);
-                try
-                {
-                    BatchlogManager.instance.startBatchlogReplay().get();
-                    fail("the replay should fail while the batch is kept");
-                }
-                catch (Exception e)
-                {
-                    assertTrue(e.getMessage(), e.getMessage().contains(id.toString()));
-                }
 
-                // the decommission fails before the node starts leaving the ring
+                // the decommission fails before the node starts leaving the ring, with no replay before it
                 try
                 {
                     StorageService.instance.decommission(true);
@@ -308,6 +298,7 @@ public class DecommissionTest extends TestBaseImpl
                     assertTrue(t.getMessage(), t.getMessage().contains(id.toString()));
                 }
                 assertFalse(StorageService.instance.getTokenMetadata().isLeaving(getBroadcastAddressAndPort()));
+                assertEquals(NORMAL.name(), StorageService.instance.getOperationMode());
                 assertEquals(COMPLETED.name(), StorageService.instance.getBootstrapState());
 
                 // once the row is deleted, the decommission completes

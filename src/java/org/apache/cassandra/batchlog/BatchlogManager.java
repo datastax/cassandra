@@ -117,9 +117,9 @@ public class BatchlogManager implements BatchlogManagerMBean
     // the restart) is replayed from scratch, which the at-least-once contract already tolerates.
     private final Map<TimeUUID, Set<UUID>> batchesAwaitingInterceptor = new HashMap<>();
 
-    // Batches stored at a messaging version this node does not decode, kept in the batchlog and not replayed. A replay
-    // requested by an operator or by a decommission fails while any remains, as a node that leaves the ring would take
-    // them with it. Only accessed by the replay thread.
+    // Batches stored at a messaging version this node does not decode, kept in the batchlog and not replayed, as found
+    // by the replays and by checkNoKeptBatches. A replay requested by an operator or by a decommission fails while any
+    // remains, as a node that leaves the ring would take them with it. Only accessed by the replay thread.
     private final Set<TimeUUID> keptBatches = new LinkedHashSet<>();
 
     // How many kept batch ids an error message lists
@@ -264,12 +264,29 @@ public class BatchlogManager implements BatchlogManagerMBean
     }
 
     /**
-     * Fails, without replaying, while batches found by an earlier replay are kept: a decommission checks this before
-     * the node starts leaving the ring.
+     * Fails, without replaying, while system.batches holds batches at a messaging version this node does not decode:
+     * a decommission checks this before the node starts leaving the ring.
      */
-    public void checkNoKeptBatches() throws ExecutionException, InterruptedException
+    public void checkNoKeptBatches() throws InterruptedException
     {
-        IllegalStateException failure = batchlogTasks.submit(this::keptBatchesFailure).get();
+        IllegalStateException failure;
+        try
+        {
+            failure = batchlogTasks.submit(() -> {
+                String query = String.format("SELECT id, version FROM %s.%s",
+                                             SchemaConstants.SYSTEM_KEYSPACE_NAME, SystemKeyspace.BATCHES);
+                for (UntypedResultSet.Row row : executeInternalWithPaging(query, PageSize.inRows(DEFAULT_PAGE_SIZE)))
+                {
+                    if (!isSupportedVersion(row.getInt("version")))
+                        keptBatches.add(row.getTimeUUID("id"));
+                }
+                return keptBatchesFailure();
+            }).get();
+        }
+        catch (ExecutionException e)
+        {
+            throw new RuntimeException(e.getCause());
+        }
         if (failure != null)
             throw failure;
     }

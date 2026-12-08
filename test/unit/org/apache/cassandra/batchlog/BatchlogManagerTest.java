@@ -587,6 +587,10 @@ public class BatchlogManagerTest
             }
         }
 
+        // a decommission refuses to start before any replay has found the batch
+        String checked = keptBatchesFailure(BatchlogManager.instance::checkNoKeptBatches);
+        assertTrue(checked, checked.contains(undecodable.toString()));
+
         // the scheduled replay replays the others and completes
         BatchlogManager.instance.performInitialReplay();
         assertEquals(1, BatchlogManager.instance.countAllBatches() - initialAllBatches);
