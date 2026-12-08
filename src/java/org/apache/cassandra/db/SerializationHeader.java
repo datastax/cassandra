@@ -219,6 +219,14 @@ public class SerializationHeader
     }
 
     /**
+     * Whether {@link #columnAsWritten} gives some column another type.
+     */
+    public boolean hasUdtColumnsAsWritten()
+    {
+        return udtColumnsAsWritten != null;
+    }
+
+    /**
      * In the DSE 6 modes, {@code column} with the type this sstable header records for it if that is a frozen UDT with
      * fewer fields than the schema's; {@code column} itself otherwise, and for a dropped column.
      */

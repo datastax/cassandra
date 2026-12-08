@@ -126,11 +126,14 @@ public class Dse6FrozenUdtDigestTest extends CQLTester
         execute("INSERT INTO %s (k, v) VALUES (0, ?) USING TIMESTAMP 1", TWO_FIELDS);
         flush();
         ByteBuffer stored = replicaDigest();
-        execute("ALTER TYPE " + KEYSPACE + '.' + type + " ADD c int");
         DatabaseDescriptor.setStorageCompatibilityMode(DSE_6_8);
+        reopenSSTables();
+        assertThat(keepsDigestAsRead()).isFalse();
+        execute("ALTER TYPE " + KEYSPACE + '.' + type + " ADD c int");
         reopenSSTables();
 
         // the sstable's header has the type without c
+        assertThat(keepsDigestAsRead()).isTrue();
         assertThat(replicaDigest()).isEqualTo(stored);
         assertThat(ownDataDigest()).isEqualTo(stored);
         assertThat(otherReplicaDataDigest()).isEqualTo(padded);
@@ -141,6 +144,7 @@ public class Dse6FrozenUdtDigestTest extends CQLTester
         DatabaseDescriptor.setStorageCompatibilityMode(DSE_6_9);
         compact();
         reopenSSTables();
+        assertThat(keepsDigestAsRead()).isFalse();
         assertThat(replicaDigest()).isEqualTo(padded);
         assertThat(ownDataDigest()).isEqualTo(padded);
         assertThat(otherReplicaDataDigest()).isEqualTo(padded);
@@ -158,6 +162,7 @@ public class Dse6FrozenUdtDigestTest extends CQLTester
         ByteBuffer stored = replicaDigest();
 
         DatabaseDescriptor.setStorageCompatibilityMode(DSE_6_8);
+        assertThat(keepsDigestAsRead()).isFalse();
         assertThat(replicaDigest()).isEqualTo(padded);
         assertThat(ownDataDigest()).isEqualTo(padded);
         assertThat(otherReplicaDataDigest()).isEqualTo(padded);
@@ -223,6 +228,7 @@ public class Dse6FrozenUdtDigestTest extends CQLTester
             if (mode.isDse6())
                 continue;
             DatabaseDescriptor.setStorageCompatibilityMode(mode);
+            assertThat(keepsDigestAsRead()).isFalse();
             assertThat(replicaDigest()).isEqualTo(stored);
             assertThat(ownDataDigest()).isEqualTo(stored);
             assertThat(otherReplicaDataDigest()).isEqualTo(stored);
@@ -240,6 +246,16 @@ public class Dse6FrozenUdtDigestTest extends CQLTester
     {
         ReadCommand command = Util.cmd(getCurrentColumnFamilyStore(), 0).build();
         return response(command).digest(command);
+    }
+
+    /**
+     * Whether the response of the coordinator's own data read keeps the digest of its data as read, which only an
+     * sstable written with fewer fields than the type needs in the DSE 6 modes.
+     */
+    private boolean keepsDigestAsRead()
+    {
+        ReadCommand command = Util.cmd(getCurrentColumnFamilyStore(), 0).build();
+        return response(command).keepsDigestAsRead();
     }
 
     /**

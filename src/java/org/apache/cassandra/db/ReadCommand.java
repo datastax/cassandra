@@ -104,6 +104,7 @@ import org.apache.cassandra.utils.CassandraUInt;
 import org.apache.cassandra.transport.Dispatcher;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.ObjectSizes;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 import org.apache.cassandra.utils.TimeUUID;
 
 import static com.google.common.collect.Iterables.any;
@@ -432,25 +433,43 @@ public abstract class ReadCommand extends AbstractReadQuery
     }
 
     /**
-     * The response of the coordinator's own read, see {@link ReadResponse#createLocalDataResponse}.
+     * The response of the coordinator's own read. In the DSE 6 modes, the data response of a single partition read
+     * keeps the digest of its data as read ({@link ReadResponse#createLocalDataResponse}) when that can differ from
+     * the digest of the data built from it: when a live sstable of the table has a frozen UDT column written with
+     * fewer fields than the schema's type.
      */
     public ReadResponse createLocalResponse(UnfilteredPartitionIterator iterator, RepairedDataInfo rdi)
     {
-        if (isDigestQuery() || !isSinglePartitionRead())
-            return createResponse(iterator, rdi);
+        return createResponse(iterator, rdi, MessagingService.current_version,
+                              isSinglePartitionRead() && hasUdtColumnsAsWritten());
+    }
 
-        iterator = RTBoundValidator.validate(iterator, Stage.PROCESSED, true);
-        return ReadResponse.createLocalDataResponse(iterator, this, rdi);
+    private boolean hasUdtColumnsAsWritten()
+    {
+        if (!StorageCompatibilityMode.current().isDse6())
+            return false;
+        ColumnFamilyStore cfs = ColumnFamilyStore.getIfExists(metadata().id);
+        return cfs != null && cfs.getTracker().getView().hasUdtColumnsAsWritten;
     }
 
     ReadResponse createResponse(UnfilteredPartitionIterator iterator, RepairedDataInfo rdi, int version)
+    {
+        return createResponse(iterator, rdi, version, false);
+    }
+
+    private ReadResponse createResponse(UnfilteredPartitionIterator iterator,
+                                        RepairedDataInfo rdi,
+                                        int version,
+                                        boolean keepDigestAsRead)
     {
         // validate that the sequence of RT markers is correct: open is followed by close, deletion times for both
         // ends equal, and there are no dangling RT bound in any partition.
         iterator = RTBoundValidator.validate(iterator, Stage.PROCESSED, true);
 
-        return isDigestQuery()
-               ? ReadResponse.createDigestResponse(iterator, this)
+        if (isDigestQuery())
+            return ReadResponse.createDigestResponse(iterator, this);
+        return keepDigestAsRead
+               ? ReadResponse.createLocalDataResponse(iterator, this, rdi)
                : ReadResponse.createDataResponse(iterator, this, rdi, version);
     }
 

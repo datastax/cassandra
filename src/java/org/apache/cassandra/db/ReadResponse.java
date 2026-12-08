@@ -35,10 +35,8 @@ import org.apache.cassandra.io.util.DataOutputBuffer;
 import org.apache.cassandra.io.util.DataOutputPlus;
 import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.net.MessagingService;
-import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.utils.ByteBufferUtil;
-import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 public abstract class ReadResponse
 {
@@ -63,32 +61,21 @@ public abstract class ReadResponse
     }
 
     /**
-     * The data response of a coordinator's own single partition read. DSE 6.8 and 6.9 digest a coordinator's own data
-     * as read, with the type each cell was read with (see SerializationHeader#columnAsWritten), which the data built
-     * from it doesn't keep, so in the DSE 6 modes the response of a table with a frozen UDT column keeps that digest.
+     * The data response of a coordinator's own single partition read, which keeps the digest of its data as read.
+     * DSE 6.8 and 6.9 digest a coordinator's own data with the type each cell was read with (see
+     * SerializationHeader#columnAsWritten), which the data built from it doesn't keep.
      */
-    static ReadResponse createLocalDataResponse(UnfilteredPartitionIterator data, ReadCommand command, RepairedDataInfo rdi)
+    static ReadResponse createLocalDataResponse(UnfilteredPartitionIterator data, ReadCommand command,
+                                                RepairedDataInfo rdi)
     {
-        if (!StorageCompatibilityMode.current().isDse6() || !hasFrozenUdtColumn(command.metadata()))
-            return createDataResponse(data, command, rdi);
-
         Digest digest = Digest.forReadResponse();
         return new LocalDataResponse(digesting(data, digest), command, rdi, MessagingService.current_version, digest);
     }
 
-    private static boolean hasFrozenUdtColumn(TableMetadata metadata)
-    {
-        for (ColumnMetadata column : metadata.regularAndStaticColumns())
-        {
-            if (column.type.isUDT() && !column.type.isMultiCell())
-                return true;
-        }
-        return false;
-    }
-
     /**
      * {@code iterator}, digesting its partitions into {@code digest} as they are read, as
-     * {@link UnfilteredPartitionIterators#digest} does in the DSE 6 modes.
+     * {@link UnfilteredPartitionIterators#digest} does in the DSE 6 modes; Dse6FrozenUdtDigestTest
+     * (testOwnDataDigestMatchesReplicaDigest) checks that the two give the same digest.
      */
     private static UnfilteredPartitionIterator digesting(UnfilteredPartitionIterator iterator, Digest digest)
     {
@@ -150,6 +137,12 @@ public abstract class ReadResponse
     public abstract boolean mayIncludeRepairedDigest();
 
     public abstract boolean isDigestResponse();
+
+    @VisibleForTesting
+    boolean keepsDigestAsRead()
+    {
+        return false;
+    }
 
     /**
      * Indicates whether this response type supports response size tracking for metrics.
@@ -311,6 +304,12 @@ public abstract class ReadResponse
         public ByteBuffer digest(ReadCommand command)
         {
             return digest == null ? super.digest(command) : digest;
+        }
+
+        @Override
+        boolean keepsDigestAsRead()
+        {
+            return digest != null;
         }
 
         private static Pre40Data newPre40Data(UnfilteredPartitionIterator iter, ColumnFilter selection)
