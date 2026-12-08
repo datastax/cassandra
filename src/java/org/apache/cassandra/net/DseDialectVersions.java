@@ -102,6 +102,12 @@ public final class DseDialectVersions
         return Math.min(raw, MessagingService.current_version);
     }
 
+    /** Forgets what is kept about {@code endpoint} when the gossiper removes it: the pre-4.0 warning of DsePeers. */
+    public static void forgetRemovedEndpoint(InetAddressAndPort endpoint)
+    {
+        DsePeers.forgetPre40Warning(endpoint);
+    }
+
     /**
      * In the DSE 6 mode, records the {@code NET_VERSION} {@code value} that {@code peer} gossips: a DSE version as the
      * dialect; 12, which a node of this software gossips for DSE's sake, never lowers a version a handshake negotiated

@@ -92,6 +92,12 @@ public final class DsePeers
                         peer, netVersion, DatabaseDescriptor.getStorageCompatibilityMode());
     }
 
+    /** Forgets that {@code peer} was warned about by {@link #warnIfNotDse6}: if it comes back, it is warned once again. */
+    static void forgetPre40Warning(InetAddressAndPort peer)
+    {
+        WARNED_PRE40.remove(peer);
+    }
+
     /** In the DSE 6 mode, at startup after gossip settles: warns when no DSE peer is known, as the mode may end. */
     public static void warnIfNoneKnownAtStartup()
     {

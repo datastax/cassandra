@@ -244,6 +244,40 @@ public class DseGossipTest
                                                   "storage_compatibility_mode DSE_6_8");
     }
 
+    /** A peer the gossiper removed is forgotten: back with a pre-4.0 NET_VERSION, it is warned about once again. */
+    @Test
+    public void aRemovedPre40PeerIsWarnedAboutAgainWhenItComesBack() throws Exception
+    {
+        InetAddressAndPort pre40 = InetAddressAndPort.getByName("127.0.0.212:7000");
+        Logger peersLogger = (Logger) LoggerFactory.getLogger(DsePeers.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        peersLogger.addAppender(appender);
+        try
+        {
+            dse6();
+            recordedVersion(pre40, "11");
+            recordedVersion(pre40, "11");
+            Gossiper.instance.initializeNodeUnsafe(pre40, UUID.randomUUID(), MessagingService.VERSION_40, 1);
+            Gossiper.instance.removeEndpoint(pre40);
+            // gone from gossip, so that its next state is the one received
+            Gossiper.instance.unsafeAnnulEndpoint(pre40);
+            recordedVersion(pre40, "11");
+            recordedVersion(pre40, "11");
+        }
+        finally
+        {
+            peersLogger.detachAppender(appender);
+            Gossiper.instance.unsafeAnnulEndpoint(pre40);
+            MessagingService.instance().versions.reset(pre40);
+            DseDialectVersions.forgetRemovedEndpoint(pre40);
+        }
+        assertThat(appender.list).filteredOn(e -> e.getLevel() == Level.WARN)
+                                 .extracting(ILoggingEvent::getFormattedMessage)
+                                 .hasSize(2)
+                                 .allMatch(m -> m.startsWith("Peer " + pre40 + " gossips NET_VERSION 11: it is not a DSE 6 node"));
+    }
+
     @Test
     public void gossipedPublishedVersionDoesNotLowerANegotiatedOne() throws Exception
     {
