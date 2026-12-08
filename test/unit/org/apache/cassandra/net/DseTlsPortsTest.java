@@ -81,7 +81,8 @@ public class DseTlsPortsTest
     @BeforeClass
     public static void startup()
     {
-        // the gossiper checks that state changes run on the gossip stage; the property is read when the class initialises
+        // the gossiper checks that state changes run on the gossip stage; the property is read when the class
+        // initialises
         try (WithProperties properties = new WithProperties().set(GOSSIP_DISABLE_THREAD_VALIDATION, true))
         {
             SchemaLoader.prepareServer();
@@ -112,9 +113,11 @@ public class DseTlsPortsTest
     }
 
     /** With {@code optional} null the setting is left unset (then true for dc and rack). */
-    private static ServerEncryptionOptions encryption(InternodeEncryption internodeEncryption, boolean legacyPort, @Nullable Boolean optional)
+    private static ServerEncryptionOptions encryption(InternodeEncryption internodeEncryption, boolean legacyPort,
+                                                      @Nullable Boolean optional)
     {
-        ServerEncryptionOptions options = new ServerEncryptionOptions().withInternodeEncryption(internodeEncryption).withLegacySslStoragePort(legacyPort);
+        ServerEncryptionOptions options = new ServerEncryptionOptions().withInternodeEncryption(internodeEncryption)
+                                                                       .withLegacySslStoragePort(legacyPort);
         return optional == null ? options : options.withOptional(optional.booleanValue());
     }
 
@@ -122,7 +125,10 @@ public class DseTlsPortsTest
     private static List<Integer> boundPorts(ServerEncryptionOptions encryption)
     {
         InboundSockets sockets = new InboundSockets(new InboundConnectionSettings().withEncryption(encryption));
-        return sockets.sockets().stream().map(s -> s.settings.bindAddress.getPort()).sorted().collect(Collectors.toList());
+        return sockets.sockets().stream()
+                      .map(s -> s.settings.bindAddress.getPort())
+                      .sorted()
+                      .collect(Collectors.toList());
     }
 
     /** The extra socket is bound in DSE_6 mode only, with internode encryption on and the legacy port setting false. */
@@ -132,7 +138,8 @@ public class DseTlsPortsTest
         int storage = DatabaseDescriptor.getStoragePort();
         int ssl = DatabaseDescriptor.getSSLStoragePort();
         assertThat(ssl).isNotEqualTo(storage);
-        for (StorageCompatibilityMode mode : new StorageCompatibilityMode[]{ modeBefore, StorageCompatibilityMode.DSE_6_8 })
+        for (StorageCompatibilityMode mode : new StorageCompatibilityMode[]{ modeBefore,
+                                                                             StorageCompatibilityMode.DSE_6_8 })
         {
             mode(mode);
             for (InternodeEncryption internodeEncryption : InternodeEncryption.values())
@@ -142,9 +149,10 @@ public class DseTlsPortsTest
                     for (Boolean optional : OPTIONAL)
                     {
                         ServerEncryptionOptions options = encryption(internodeEncryption, legacyPort, optional);
-                        boolean forDse = mode == StorageCompatibilityMode.DSE_6_8 && internodeEncryption != InternodeEncryption.none && !legacyPort;
-                        String as = mode + ", internode_encryption " + internodeEncryption + ", legacy_ssl_storage_port_enabled " + legacyPort +
-                                    ", optional " + optional;
+                        boolean forDse = mode == StorageCompatibilityMode.DSE_6_8
+                                         && internodeEncryption != InternodeEncryption.none && !legacyPort;
+                        String as = mode + ", internode_encryption " + internodeEncryption +
+                                    ", legacy_ssl_storage_port_enabled " + legacyPort + ", optional " + optional;
                         assertThat(DseTlsPorts.listensOnSslStoragePortForDse(options)).as(as).isEqualTo(forDse);
                         // upstream: storage_port, plus ssl_storage_port with the legacy setting
                         List<Integer> expected = legacyPort || forDse ? List.of(storage, ssl) : List.of(storage);
@@ -165,7 +173,9 @@ public class DseTlsPortsTest
     public void theExtraSocketRequiresTls()
     {
         mode(StorageCompatibilityMode.DSE_6_8);
-        for (InternodeEncryption internodeEncryption : new InternodeEncryption[]{ InternodeEncryption.all, InternodeEncryption.dc, InternodeEncryption.rack })
+        for (InternodeEncryption internodeEncryption : new InternodeEncryption[]{ InternodeEncryption.all,
+                                                                                  InternodeEncryption.dc,
+                                                                                  InternodeEncryption.rack })
         {
             for (Boolean optional : OPTIONAL)
             {
@@ -175,7 +185,8 @@ public class DseTlsPortsTest
                                                                 .filter(s -> s.settings.bindAddress.getPort() == DatabaseDescriptor.getSSLStoragePort())
                                                                 .collect(Collectors.toList());
                 assertThat(ssl).as(as).hasSize(1);
-                assertThat(ssl.get(0).settings.encryption.internode_encryption).as(as).isEqualTo(InternodeEncryption.all);
+                assertThat(ssl.get(0).settings.encryption.internode_encryption).as(as)
+                                                                              .isEqualTo(InternodeEncryption.all);
                 assertThat(ssl.get(0).settings.encryption.getOptional()).as(as).isFalse();
             }
         }
@@ -202,12 +213,15 @@ public class DseTlsPortsTest
         assertThat(sockets.isListening()).isFalse();
     }
 
-    /** With ssl_storage_port equal to storage_port the socket on storage_port is the one DSE dials: nothing is added. */
+    /**
+     * With ssl_storage_port equal to storage_port the socket on storage_port is the one DSE dials: nothing is added.
+     */
     @Test
     public void noExtraSocketWhenBothPortsAreEqual()
     {
         mode(StorageCompatibilityMode.DSE_6_8);
-        try (WithProperties properties = new WithProperties().set(SSL_STORAGE_PORT, DatabaseDescriptor.getStoragePort()))
+        try (WithProperties properties = new WithProperties().set(SSL_STORAGE_PORT,
+                                                                  DatabaseDescriptor.getStoragePort()))
         {
             assertThat(DatabaseDescriptor.getSSLStoragePort()).isEqualTo(DatabaseDescriptor.getStoragePort());
             ServerEncryptionOptions options = encryption(InternodeEncryption.all, false);
@@ -236,7 +250,9 @@ public class DseTlsPortsTest
 
             mode(StorageCompatibilityMode.DSE_6_8);
             boundPorts(encryption(InternodeEncryption.dc, false));
-            List<ILoggingEvent> logged = appender.list.stream().filter(e -> e.getFormattedMessage().startsWith(INFO_PREFIX)).collect(Collectors.toList());
+            List<ILoggingEvent> logged = appender.list.stream()
+                                                      .filter(e -> e.getFormattedMessage().startsWith(INFO_PREFIX))
+                                                      .collect(Collectors.toList());
             assertThat(logged).hasSize(1);
             assertThat(logged.get(0).getLevel()).isEqualTo(Level.INFO);
             int sslPort = DatabaseDescriptor.getSSLStoragePort();
@@ -361,7 +377,8 @@ public class DseTlsPortsTest
             mode(modeBefore);
             for (boolean legacyPort : new boolean[]{ false, true })
             {
-                OutboundConnectionSettings settings = settings(dse68Gossiped, encryption(InternodeEncryption.all, legacyPort));
+                OutboundConnectionSettings settings = settings(dse68Gossiped,
+                                                               encryption(InternodeEncryption.all, legacyPort));
                 // no pre-4.0 port choice upstream, whatever the peer's DSE version
                 assertThat(DseTlsPorts.withDsePort(settings, DSE_DIALECT)).isSameAs(settings);
             }
@@ -376,8 +393,8 @@ public class DseTlsPortsTest
     }
 
     /**
-     * With internode_encryption dc, through the defaults of an outbound connection (the node's encryption options, which
-     * the snitch applies or not): a DSE 6.8 peer in the local data center is dialled without encryption on
+     * With internode_encryption dc, through the defaults of an outbound connection (the node's encryption options,
+     * which the snitch applies or not): a DSE 6.8 peer in the local data center is dialled without encryption on
      * storage_port, one in another data center with encryption on ssl_storage_port.
      */
     @Test
@@ -410,11 +427,15 @@ public class DseTlsPortsTest
                 Nodes.peers().update(peer, p -> p.setReleaseVersion(new CassandraVersion(DseVersion.DSE_6_8_65.releaseVersion)), true);
             mode(StorageCompatibilityMode.DSE_6_8);
 
-            OutboundConnectionSettings local = new OutboundConnectionSettings(sameDc).withConnectTo(sameDc).withDefaults(ConnectionCategory.MESSAGING);
+            OutboundConnectionSettings local = new OutboundConnectionSettings(sameDc)
+                                               .withConnectTo(sameDc)
+                                               .withDefaults(ConnectionCategory.MESSAGING);
             assertThat(local.encryption).isNull();
             assertThat(DseTlsPorts.withDsePort(local, DSE_DIALECT).connectTo().getPort()).isEqualTo(storage);
 
-            OutboundConnectionSettings remote = new OutboundConnectionSettings(otherDc).withConnectTo(otherDc).withDefaults(ConnectionCategory.MESSAGING);
+            OutboundConnectionSettings remote = new OutboundConnectionSettings(otherDc)
+                                                .withConnectTo(otherDc)
+                                                .withDefaults(ConnectionCategory.MESSAGING);
             assertThat(remote.encryption).isNotNull();
             assertThat(DseTlsPorts.withDsePort(remote, DSE_DIALECT).connectTo().getPort()).isEqualTo(ssl);
         }
@@ -429,8 +450,8 @@ public class DseTlsPortsTest
 
     /**
      * An encrypted connection at the dialect, made by {@link OutboundConnection}, reaches a DSE 6.8.1+ peer on
-     * ssl_storage_port and a DSE 6.9.7+ peer on storage_port: each peer listens, with TLS only, on that port alone (a node
-     * of this software in DSE_6_8 or DSE_6_9, which answers the pre-4.0 handshake as DSE does).
+     * ssl_storage_port and a DSE 6.9.7+ peer on storage_port: each peer listens, with TLS only, on that port alone (a
+     * node of this software in DSE_6_8 or DSE_6_9, which answers the pre-4.0 handshake as DSE does).
      */
     @Test
     public void anOutboundConnectionDialsThePortOfTheDseVersion() throws Throwable
@@ -486,7 +507,8 @@ public class DseTlsPortsTest
                 out.writeByte(4);
                 out.write(rolledBack.getAddress().getAddress());
                 out.flush();
-                Util.spinAssertEquals("recorded at the dialect", DSE_DIALECT, () -> versions.getRaw(rolledBack), 10, TimeUnit.SECONDS);
+                Util.spinAssertEquals("recorded at the dialect", DSE_DIALECT, () -> versions.getRaw(rolledBack),
+                                      10, TimeUnit.SECONDS);
             }
 
             connection = DseTlsFallbackTest.initiateOutbound(rolledBack);
@@ -510,8 +532,9 @@ public class DseTlsPortsTest
     private static void connectsOnPort(InetAddressAndPort peer, int gossipedDseVersion, int port) throws Throwable
     {
         EndpointMessagingVersions versions = MessagingService.instance().versions;
-        InboundConnectionSettings tlsOnly = new InboundConnectionSettings().withBindAddress(peer.withPort(port))
-                                                                           .withEncryption(DseTlsFallbackTest.optionalTls().withOptional(false));
+        InboundConnectionSettings tlsOnly = new InboundConnectionSettings()
+                                            .withBindAddress(peer.withPort(port))
+                                            .withEncryption(DseTlsFallbackTest.optionalTls().withOptional(false));
         // bound outside the mode, so that the extra socket of the DSE 6 mode does not listen on ssl_storage_port too
         mode(StorageCompatibilityMode.NONE);
         InboundSockets inbound = new InboundSockets(List.of(tlsOnly));

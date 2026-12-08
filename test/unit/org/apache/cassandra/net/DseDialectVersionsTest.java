@@ -89,7 +89,8 @@ public class DseDialectVersionsTest
     @BeforeClass
     public static void startup()
     {
-        // the gossiper checks that state changes run on the gossip stage; the property is read when the class initialises
+        // the gossiper checks that state changes run on the gossip stage; the property is read when the class
+        // initialises
         try (WithProperties properties = new WithProperties().set(GOSSIP_DISABLE_THREAD_VALIDATION, true))
         {
             SchemaLoader.prepareServer();
@@ -177,7 +178,8 @@ public class DseDialectVersionsTest
     private static void savePeer(InetAddressAndPort address, String releaseVersion)
     {
         Nodes.peers().update(address,
-                             p -> releaseVersion == null ? p : p.setReleaseVersion(new CassandraVersion(releaseVersion)),
+                             p -> releaseVersion == null ? p
+                                                         : p.setReleaseVersion(new CassandraVersion(releaseVersion)),
                              true);
     }
 
@@ -220,7 +222,8 @@ public class DseDialectVersionsTest
                                      .singleElement()
                                      .satisfies(e -> {
                                          assertThat(e.getLevel()).isEqualTo(Level.WARN);
-                                         assertThat(e.getFormattedMessage()).startsWith("DSE 6 compatibility mode: could not read the saved peers");
+                                         assertThat(e.getFormattedMessage())
+                                         .startsWith("DSE 6 compatibility mode: could not read the saved peers");
                                          assertThat(e.getThrowableProxy().getMessage()).isEqualTo("unreadable");
                                      });
         }
@@ -375,7 +378,8 @@ public class DseDialectVersionsTest
         node.set(peer, DSE_DIALECT);
         assertThat(DseDialectVersions.connectionVersion(peer, DSE_DIALECT, connection, node)).isEqualTo(DSE_DIALECT);
         node.set(peer, 1536);
-        assertThat(DseDialectVersions.connectionVersion(peer, DSE_DIALECT, connection, node)).as("a raw DSE version").isEqualTo(DSE_DIALECT);
+        assertThat(DseDialectVersions.connectionVersion(peer, DSE_DIALECT, connection, node)).as("a raw DSE version")
+                                                                                             .isEqualTo(DSE_DIALECT);
         assertThat(connection.getRaw(peer)).isEqualTo(DSE_DIALECT);
 
         // the node knows it at 4.0 or later now: the connection's copy is corrected
@@ -386,7 +390,8 @@ public class DseDialectVersionsTest
         // a connection at 4.0 or later, or one whose copy knows nothing, of a peer the node knows at the dialect
         // (another connection type was answered in it) goes straight to the dialect
         node.set(peer, DSE_DIALECT);
-        assertThat(DseDialectVersions.connectionVersion(peer, current_version, connection, node)).isEqualTo(DSE_DIALECT);
+        assertThat(DseDialectVersions.connectionVersion(peer, current_version, connection, node))
+        .isEqualTo(DSE_DIALECT);
         assertThat(connection.getRaw(peer)).isEqualTo(DSE_DIALECT);
         EndpointMessagingVersions another = new EndpointMessagingVersions();
         assertThat(DseDialectVersions.connectionVersion(peer, current_version, another, node)).isEqualTo(DSE_DIALECT);
@@ -449,7 +454,8 @@ public class DseDialectVersionsTest
         assertThat(DseDialectVersions.supersededDialect(peer, DSE_DIALECT, node)).as("a raw DSE version").isFalse();
         node.set(peer, VERSION_40);
         assertThat(DseDialectVersions.supersededDialect(peer, DSE_DIALECT, node)).isTrue();
-        assertThat(DseDialectVersions.supersededDialect(peer, current_version, node)).as("a connection at 4.0 or later").isFalse();
+        assertThat(DseDialectVersions.supersededDialect(peer, current_version, node)).as("a connection at 4.0 or later")
+                                                                                     .isFalse();
         node.reset(peer);
         assertThat(DseDialectVersions.supersededDialect(peer, DSE_DIALECT, node)).as("forgotten").isFalse();
     }
@@ -491,7 +497,8 @@ public class DseDialectVersionsTest
             DseDialectVersions.recordHandshakeVersion(upgraded, DSE_DIALECT, DSE_DIALECT);
             assertThat(versions.knows(upgraded)).isFalse();
 
-            // a first message only DSE sends means the node was rolled back to DSE, whatever its stale gossip state says
+            // a first message only DSE sends means the node was rolled back to DSE, whatever its stale gossip state
+            // says
             for (int onlyDse : new int[]{ DseCompat.DSE_VERSION_BYTE, DseCompat.NET_VERSION_PUBLISHED })
             {
                 versions.set(upgraded, current_version);
@@ -630,7 +637,8 @@ public class DseDialectVersionsTest
         // its gossiped NET_VERSION
         reconnectedAtTheCurrentVersion(endpoint -> StorageService.instance.onRestart(endpoint, stateWithNetVersion(String.valueOf(VERSION_40))));
         // a 4.0-style handshake it makes with this node
-        reconnectedAtTheCurrentVersion(endpoint -> DseDialectVersions.recordHandshakeVersion(endpoint, current_version, current_version));
+        reconnectedAtTheCurrentVersion(endpoint -> DseDialectVersions.recordHandshakeVersion(endpoint, current_version,
+                                                                                             current_version));
     }
 
     private interface VersionRaise
@@ -645,7 +653,8 @@ public class DseDialectVersionsTest
         InetAddressAndPort endpoint = inbound.sockets().stream().map(s -> s.settings.bindAddress).findFirst().get();
         MessagingService messaging = MessagingService.instance();
         Semaphore delivered = new Semaphore(0);
-        Supplier<? extends IVerbHandler<?>> echoHandler = Verb.ECHO_REQ.unsafeSetHandler(() -> message -> delivered.release());
+        Supplier<? extends IVerbHandler<?>> echoHandler =
+            Verb.ECHO_REQ.unsafeSetHandler(() -> message -> delivered.release());
         try
         {
             // the inbound handshakes of other tests record this node's own address, which the inbound sockets bind to
@@ -653,8 +662,11 @@ public class DseDialectVersionsTest
             assertThat(messaging.versions.assume(endpoint, DSE_DIALECT)).isTrue();
             messaging.send(Message.out(Verb.ECHO_REQ, noPayload), endpoint);
             assertThat(delivered.tryAcquire(30, TimeUnit.SECONDS)).isTrue();
-            OutboundConnection connection = messaging.channelManagers.get(endpoint).connectionFor(Message.out(Verb.ECHO_REQ, noPayload));
-            assertThat(connection.messagingVersion()).as("this software answers a pre-4.0 first message with the dialect").isEqualTo(DSE_DIALECT);
+            OutboundConnection connection = messaging.channelManagers.get(endpoint)
+                                                     .connectionFor(Message.out(Verb.ECHO_REQ, noPayload));
+            assertThat(connection.messagingVersion())
+            .as("this software answers a pre-4.0 first message with the dialect")
+            .isEqualTo(DSE_DIALECT);
             assertThat(connection.successfulConnections()).isEqualTo(1);
 
             raise.raise(endpoint);
@@ -763,11 +775,14 @@ public class DseDialectVersionsTest
     {
         for (boolean dse6 : new boolean[]{ true, false })
         {
-            // bound but not listening for the whole test: connections to it are refused, and no other process takes the port
+            // bound but not listening for the whole test: connections to it are refused, and no other process takes
+            // the port
             try (Socket notListening = new Socket())
             {
                 notListening.bind(new InetSocketAddress(InetAddressAndPort.getByName("127.0.0.1").getAddress(), 0));
-                InetAddressAndPort endpoint = InetAddressAndPort.getByAddressOverrideDefaults(notListening.getLocalAddress(), notListening.getLocalPort());
+                InetAddressAndPort endpoint =
+                    InetAddressAndPort.getByAddressOverrideDefaults(notListening.getLocalAddress(),
+                                                                    notListening.getLocalPort());
                 staleDialectBeforeConnecting(endpoint, dse6);
             }
         }
