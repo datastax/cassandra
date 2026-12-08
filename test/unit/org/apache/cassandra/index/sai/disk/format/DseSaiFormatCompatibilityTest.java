@@ -356,7 +356,13 @@ public class DseSaiFormatCompatibilityTest extends CQLTester
                                                           "+TermsData.db"));
         assertThat(footerChecksum(terms)).isEqualTo(crc32BeforeFooter(terms));
 
-        verifiesLongTerms(fixture);
+        ColumnFamilyStore cfs = verifiesLongTerms(fixture);
+
+        // one byte of the terms, between the header and the footer, so that only the checksum tells
+        SSTableReader sstable = Iterables.getOnlyElement(cfs.getLiveSSTables());
+        flipMiddleByte(cfs.getDirectories().getDirectoryForNewSSTables().toPath()
+                          .resolve(FIXTURE_PREFIX + "SAI+ca+" + LONG_TERMS_INDEX + "+TermsData.db"));
+        assertThatThrownBy(() -> verify(cfs, sstable)).hasRootCauseInstanceOf(CorruptIndexException.class);
     }
 
     /**
