@@ -27,6 +27,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
@@ -517,6 +518,22 @@ public class Dse51RollbackInspectionTest
         node.deleteRows("system", "batches", List.of("id"), List.of(),
                         left.stream().map(r -> row(r.getTimeUUID("id"))).toArray(DseNodeFixture.SchemaRow[]::new));
         assertThat(assertReady(node).report.findings).noneMatch(f -> f.code.equals("PENDING_BATCHES"));
+    }
+
+    /** A system.batches that cannot be read refuses the rollback: its batches cannot be counted. */
+    @Test
+    public void refusesASystemBatchesItCannotRead() throws IOException
+    {
+        Dse51NodeFixture node = node();
+        Path batches = DseFixtures.dse51().batchesSSTableDirectory();
+        Path copy = node.data.resolve("system").resolve(batches.getFileName().toString());
+        Dse51NodeFixture.copyTree(batches, copy);
+        Path data = copy.resolve("me-1-big-Data.db");
+        Files.write(data, Arrays.copyOf(Files.readAllBytes(data), 7));
+        DsePreflightTest.Run run = assertBlocked(node, "BATCHES_UNREADABLE");
+        assertThat(run.messages("BATCHES_UNREADABLE")).startsWith("cannot read system.batches of the data " +
+                                                                  "directories: ");
+        assertThat(run.findings("PENDING_BATCHES")).isEmpty();
     }
 
     /**

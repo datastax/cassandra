@@ -149,6 +149,26 @@ final class DseTableReader
     static TableRows read(List<File> dataDirectories, @Nullable String snapshot, String keyspace, String table,
                           List<String> partitionKey, List<String> clustering, boolean big) throws IOException
     {
+        List<UntypedResultSet.Row> rows = new ArrayList<>();
+        TableRows read = read(dataDirectories, snapshot, keyspace, table, partitionKey, clustering, big,
+                              (row, cells) -> rows.add(row));
+        return new TableRows(rows, read.sstables, read.found);
+    }
+
+    /**
+     * As {@link #readBig(List, String, String, List, List)}, passing each live row to {@code consumer} instead of
+     * keeping it.
+     */
+    static void readBig(List<File> dataDirectories, String keyspace, String table, List<String> partitionKey,
+                        List<String> clustering, BiConsumer<UntypedResultSet.Row, Row> consumer) throws IOException
+    {
+        read(dataDirectories, null, keyspace, table, partitionKey, clustering, true, consumer);
+    }
+
+    private static TableRows read(List<File> dataDirectories, @Nullable String snapshot, String keyspace, String table,
+                                  List<String> partitionKey, List<String> clustering, boolean big,
+                                  BiConsumer<UntypedResultSet.Row, Row> consumer) throws IOException
+    {
         List<Descriptor> descriptors = new ArrayList<>();
         boolean found = descriptors(dataDirectories, snapshot, keyspace, table, descriptors);
         List<String> names = new ArrayList<>(descriptors.size());
@@ -174,9 +194,8 @@ final class DseTableReader
                 readable.add(scratchCopy(descriptor, scratch.resolve(Integer.toString(readable.size()))));
             }
             TableMetadata metadata = metadataFromHeaders(keyspace, table, readable, partitionKey, clustering);
-            List<UntypedResultSet.Row> rows = new ArrayList<>();
-            rows(readable, metadata, (row, cells) -> rows.add(row));
-            return new TableRows(rows, names, found);
+            rows(readable, metadata, consumer);
+            return new TableRows(List.of(), names, found);
         }
         finally
         {

@@ -258,11 +258,12 @@ final class Dse51RollbackInspection
      */
     private void checkBatches()
     {
-        DseTableReader.TableRows batches;
+        // counted, not kept: a batch holds its mutations
+        long[] batches = { 0 };
         try
         {
-            batches = DseTableReader.readBig(layout.dataDirectories, SchemaConstants.SYSTEM_KEYSPACE_NAME,
-                                             SystemKeyspace.BATCHES, List.of("id"), List.of());
+            DseTableReader.readBig(layout.dataDirectories, SchemaConstants.SYSTEM_KEYSPACE_NAME, SystemKeyspace.BATCHES,
+                                   List.of("id"), List.of(), (row, cells) -> batches[0]++);
         }
         catch (IOException | RuntimeException e)
         {
@@ -270,9 +271,9 @@ final class Dse51RollbackInspection
                                                         rootCause(e)));
             return;
         }
-        if (!batches.rows.isEmpty())
+        if (batches[0] > 0)
             findings.add(blocking("PENDING_BATCHES", "batches in system.batches, which the drain does not replay " +
-                                                     "and the restore replaces: " + batches.rows.size()));
+                                                     "and the restore replaces: " + batches[0]));
     }
 
     // ---- the snapshot ----
