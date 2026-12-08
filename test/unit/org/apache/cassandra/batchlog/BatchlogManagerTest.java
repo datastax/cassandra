@@ -592,14 +592,16 @@ public class BatchlogManagerTest
         String count = String.format("SELECT count(*) FROM \"%s\".\"%s\"", KEYSPACE1, CF_STANDARD4);
         assertEquals(9, executeInternal(count).one().getLong("count"));
 
-        // a forced replay fails while the batch is kept
+        // a forced replay, and a decommission before the node leaves the ring, fail while the batch is kept
         String message = keptBatchesFailure(() -> BatchlogManager.instance.startBatchlogReplay().get());
         assertTrue(message, message.startsWith("1 batch of system.batches"));
         assertTrue(message, message.contains(undecodable.toString()));
+        assertEquals(message, keptBatchesFailure(BatchlogManager.instance::checkNoKeptBatches));
         assertFalse(executeInternal("SELECT id FROM system.batches WHERE id = ?", undecodable).isEmpty());
 
         executeInternal("DELETE FROM system.batches WHERE id = ?", undecodable);
         BatchlogManager.instance.startBatchlogReplay().get();
+        BatchlogManager.instance.checkNoKeptBatches();
     }
 
     @Test

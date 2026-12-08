@@ -263,6 +263,17 @@ public class BatchlogManager implements BatchlogManagerMBean
     }
 
     /**
+     * Fails, without replaying, while batches found by an earlier replay are kept: a decommission checks this before
+     * the node starts leaving the ring.
+     */
+    public void checkNoKeptBatches() throws ExecutionException, InterruptedException
+    {
+        IllegalStateException failure = batchlogTasks.submit(this::keptBatchesFailure).get();
+        if (failure != null)
+            throw failure;
+    }
+
+    /**
      * The failure of a replay requested by an operator or by a decommission while batches are kept, or null. The kept
      * batches whose rows are gone (deleted by an operator) are forgotten first.
      */

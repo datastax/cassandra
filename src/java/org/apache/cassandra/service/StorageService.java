@@ -5406,6 +5406,8 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
                 }
             }
 
+            // a node that leaves the ring would take the batches it cannot replay with it
+            BatchlogManager.instance.checkNoKeptBatches();
             startLeaving();
             long timeout = Math.max(RING_DELAY_MILLIS, BatchlogManager.getBatchlogTimeout());
             setMode(Mode.LEAVING, "sleeping " + timeout + " ms for batch processing and pending range setup", true);
