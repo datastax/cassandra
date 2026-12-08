@@ -873,8 +873,9 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
     }
 
     /**
-     * Also refuses a new node whose shadow round shows a node gossiping a pre-4.0 {@code NET_VERSION} (see
-     * {@code DseUpgradeGuards}); like the collision check, skipped with {@code -Dcassandra.allow_unsafe_join=true}.
+     * Also refuses a new node whose shadow round shows a node gossiping the {@code NET_VERSION} of a DSE peer (see
+     * {@code DsePeers#isDseVersion}); like the collision check, skipped with
+     * {@code -Dcassandra.allow_unsafe_join=true}.
      */
     public synchronized void checkForEndpointCollision(UUID localHostId, Set<InetAddressAndPort> peers) throws ConfigurationException
     {

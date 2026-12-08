@@ -361,27 +361,31 @@ public class Dse6UpgradeGuardsTest
     }
 
     /**
-     * Without the mode, the versions the existing modes record or gossip are not those of a DSE peer: 10 and 11 (a node
-     * started with -Dds.current_messaging_version), Apache 4.0 and 5.0, HCD 1.x, this software and 168.
+     * Without the mode, only DSE's own {@code NET_VERSION} (256 or more) is that of a DSE peer: not 10 and 11 (a node
+     * started with -Dds.current_messaging_version), Apache 4.0 and 5.0, HCD 1.x, this software or 168.
      */
     @Test
-    public void guardsAreInertWithoutTheModeWithPeersAtTheVersionsOfOtherModes() throws Exception
+    public void guardsAreInertWithoutTheModeWithPeersBelowDseVersions() throws Exception
     {
         try
         {
-            for (StorageCompatibilityMode mode : new StorageCompatibilityMode[]{ StorageCompatibilityMode.NONE, StorageCompatibilityMode.UPGRADING })
+            for (StorageCompatibilityMode mode : new StorageCompatibilityMode[]{ StorageCompatibilityMode.NONE,
+                                                                                 StorageCompatibilityMode.UPGRADING })
             {
                 DatabaseDescriptor.setStorageCompatibilityMode(mode);
-                for (int version : new int[]{ MessagingService.VERSION_30, MessagingService.VERSION_3014, MessagingService.VERSION_40,
-                                              MessagingService.VERSION_50, MessagingService.VERSION_DS_10, MessagingService.VERSION_DS_11,
-                                              MessagingService.VERSION_DS_12, MessagingService.VERSION_DS_20, MessagingService.VERSION_DSE_68 })
+                for (int version : new int[]{ MessagingService.VERSION_30, MessagingService.VERSION_3014,
+                                              MessagingService.VERSION_40, MessagingService.VERSION_50,
+                                              MessagingService.VERSION_DS_10, MessagingService.VERSION_DS_11,
+                                              MessagingService.VERSION_DS_12, MessagingService.VERSION_DS_20,
+                                              MessagingService.VERSION_DSE_68 })
                 {
                     String as = mode + ", version " + version;
                     MessagingService.instance().versions.set(dsePeer, version);
                     Gossiper.instance.endpointStateMap.put(dsePeer, stateWithNetVersion(version));
                     assertThat(DsePeers.knownDsePeers()).as(as).isEmpty();
                     assertThat(DseUpgradeGuards.upgradeInProgress()).as(as).isFalse();
-                    Map<InetAddressAndPort, EndpointState> states = Collections.singletonMap(dsePeer, stateWithNetVersion(version));
+                    Map<InetAddressAndPort, EndpointState> states =
+                        Collections.singletonMap(dsePeer, stateWithNetVersion(version));
                     DseUpgradeGuards.refuseJoinWithDsePeersInGossip(states, BOOTSTRAP);
                     DseUpgradeGuards.refuseJoinWithDsePeersInGossip(states, "replacing a node");
                     assertThat(DseUpgradeGuards.refusalWhileUpgrading(DseUpgradeGuards.BULK_LOAD)).as(as).isNull();
