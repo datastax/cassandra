@@ -249,8 +249,9 @@ public final class DseStartupChecks
         catch (IOException | RuntimeException | FSError e)
         {
             if (Files.exists(DseUpgradeMarker.path()))
-                logger.warn("Unable to write the content of the {} upgrade marker {}; the file exists, which " +
-                            "is all that matters", release, DseUpgradeMarker.path(), e);
+                logger.warn("Unable to write the content of the {} upgrade marker {}: write the line '{} upgrade " +
+                            "in progress' into it, or a start in the mode of the other DSE release is not refused",
+                            release, DseUpgradeMarker.path(), release, e);
             else
                 logger.error("Unable to write the {} upgrade marker {}: create it by hand, or a later start " +
                              "without the {} mode is not refused", release, DseUpgradeMarker.path(), release, e);

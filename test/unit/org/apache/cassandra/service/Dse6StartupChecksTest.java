@@ -571,7 +571,8 @@ public class Dse6StartupChecksTest
         assertThat(warnings).hasSize(1);
         assertThat(warnings.get(0).getFormattedMessage())
         .isEqualTo("Unable to write the content of the DSE 6 upgrade marker " + DseUpgradeMarker.path() +
-                   "; the file exists, which is all that matters");
+                   ": write the line 'DSE 6 upgrade in progress' into it, or a start in the mode of the other DSE " +
+                   "release is not refused");
         assertThat(warnings.get(0).getThrowableProxy().getMessage()).isEqualTo("disk full");
         assertThat(DseUpgradeMarker.exists()).isTrue();
     }
