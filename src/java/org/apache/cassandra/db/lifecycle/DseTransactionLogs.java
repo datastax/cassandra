@@ -88,7 +88,8 @@ final class DseTransactionLogs
         }
         if (LogFile.truncateMillis(others) < time && time < LogFile.truncateMillis(stats))
         {
-            logger.debug("Found a log record {} with updateTime based on the stats file, which was written again since", record);
+            logger.debug("Found a log record {} with updateTime based on the stats file, which was written again since",
+                         record);
             return true;
         }
         return false;
@@ -113,7 +114,7 @@ final class DseTransactionLogs
      */
     static boolean isDse51RecordPath(String path)
     {
-        return path.isEmpty() || path.charAt(path.length() - 1) != Component.SEPARATOR;
+        return !path.isEmpty() && path.charAt(path.length() - 1) != Component.SEPARATOR;
     }
 
     /** The URI by which {@link LogRecord#getExistingFiles(java.util.Set)} finds the files of a record path. */

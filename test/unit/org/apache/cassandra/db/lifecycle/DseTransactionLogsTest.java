@@ -94,7 +94,8 @@ public class DseTransactionLogsTest
     private static final List<String> ME_COMPONENTS = List.of("CompressionInfo.db", "Data.db", "Digest.crc32",
                                                               "Filter.db", "Index.db", "Statistics.db", "Summary.db",
                                                               "TOC.txt");
-    private static final String WRITTEN_AGAIN_SINCE = "with updateTime based on the stats file, which was written again since";
+    private static final String WRITTEN_AGAIN_SINCE =
+        "with updateTime based on the stats file, which was written again since";
     private static StorageCompatibilityMode modeBefore;
     private static SSTableFormat<?, ?> formatBefore;
 
@@ -126,7 +127,8 @@ public class DseTransactionLogsTest
     public void theNameHasNoFormatAndTheTypeCompactionInDse6Mode()
     {
         TimeUUID id = TimeUUID.Generator.nextTimeUUID();
-        assertThat(LogFile.fileName(BTI_BB, OperationType.MAJOR_COMPACTION, id)).isEqualTo("bti-bb_txn_majorcompaction_" + id + ".log");
+        assertThat(LogFile.fileName(BTI_BB, OperationType.MAJOR_COMPACTION, id))
+        .isEqualTo("bti-bb_txn_majorcompaction_" + id + ".log");
         assertThat(LogFile.fileName(BTI_BB, OperationType.FLUSH, id)).isEqualTo("bti-bb_txn_flush_" + id + ".log");
 
         DatabaseDescriptor.setStorageCompatibilityMode(DSE_6_8);
@@ -401,6 +403,7 @@ public class DseTransactionLogsTest
                                          e.getFormattedMessage().contains("Found a legacy log record"));
     }
 
+    /** After the flag drop, files of a DSE_5_1 remove record restored after its update time refuse the start. */
     @Test
     public void filesRestoredAfterTheRecordStopTheStartAfterTheDse51FlagDrop() throws IOException
     {
@@ -408,6 +411,15 @@ public class DseTransactionLogsTest
         List<ILoggingEvent> logged = startOnACommittedMajorCompactionWrittenInDse51(none, OTHER_FILES_RESTORED, false);
         assertThat(logged).anyMatch(e -> e.getLevel() == Level.ERROR &&
                                          e.getFormattedMessage().contains("Unexpected files detected"));
+    }
+
+    /** An empty record path is not a DSE 5.1 path: it is not resolved against the working directory. */
+    @Test
+    public void anEmptyRecordPathIsNotADse51Path()
+    {
+        assertThat(DseTransactionLogs.isDse51RecordPath("")).isFalse();
+        assertThat(DseTransactionLogs.isDse51RecordPath("/data/ks/t-1/me-1-big")).isTrue();
+        assertThat(DseTransactionLogs.isDse51RecordPath("/data/ks/t-1/me-1-big-")).isFalse();
     }
 
     /**
@@ -635,7 +647,9 @@ public class DseTransactionLogsTest
         // the warning this software has always given for a record with the stats file's time, and no DSE 6 line
         assertThat(logged).anyMatch(e -> e.getLevel() == Level.WARN &&
                                          e.getFormattedMessage().startsWith("Found a legacy log record ") &&
-                                         e.getFormattedMessage().endsWith(" with updateTime based on the stats file, ignoring to allow startup to continue"));
+                                         e.getFormattedMessage().endsWith(" with updateTime based on the stats " +
+                                                                          "file, ignoring to allow startup to " +
+                                                                          "continue"));
         assertThat(logged).noneMatch(e -> e.getFormattedMessage().contains(AS_DSE_MODE_WRITES_IT) ||
                                           e.getFormattedMessage().contains(WRITTEN_AGAIN_SINCE));
     }
@@ -662,7 +676,8 @@ public class DseTransactionLogsTest
         // the stats file was the newest file when the record took its time, and is written again before the start
         List<ILoggingEvent> logged = startOnACommittedMajorCompaction(DSE_6_8, DSE_6_8,
                                                                       STATS_WRITTEN_AGAIN, true);
-        assertThat(logged).anyMatch(e -> e.getLevel() == Level.DEBUG && e.getFormattedMessage().contains(WRITTEN_AGAIN_SINCE));
+        assertThat(logged).anyMatch(e -> e.getLevel() == Level.DEBUG &&
+                                         e.getFormattedMessage().contains(WRITTEN_AGAIN_SINCE));
         assertThat(logged).noneMatch(e -> e.getLevel() == Level.WARN);
     }
 
@@ -705,8 +720,8 @@ public class DseTransactionLogsTest
      * does), then the start of this software, in {@code startMode}, on the table directory. Before the start, when
      * {@code change} is {@link #STATS_WRITTEN_AGAIN}, the stats file is written again 5 s later still; when it is
      * {@link #OTHER_FILES_RESTORED}, the other files of the input are 10 s newer than the record; when it is
-     * {@link #TEMPORARY_FILE_NEWER}, a temporary stats file 15 s newer than the record is left next to the input; when it
-     * is {@link #STATS_OLDER}, the stats file is put back 3 s older than the record. If {@code completes}, the start
+     * {@link #TEMPORARY_FILE_NEWER}, a temporary stats file 15 s newer than the record is left next to the input; when
+     * it is {@link #STATS_OLDER}, the stats file is put back 3 s older than the record. If {@code completes}, the start
      * deletes the input and the log, and keeps the output; otherwise it refuses the log and keeps them all.
      *
      * @return what {@link LogFile} and {@link DseTransactionLogs} logged during the start
@@ -734,7 +749,8 @@ public class DseTransactionLogsTest
         // DSE's bb, and which a test target can choose), and the type DSE 6 accepts; the format too without the mode,
         // unless it is big
         Version version = DatabaseDescriptor.getSelectedSSTableFormat().getLatestVersion();
-        String prefix = writeMode.isDse6() || BigFormat.is(version.format) ? version.toString() : version.toFormatAndVersionString();
+        String prefix = writeMode.isDse6() || BigFormat.is(version.format) ? version.toString()
+                                                                           : version.toFormatAndVersionString();
         String type = writeMode.isDse6() ? "compaction" : "majorcompaction";
         assertThat(logs.get(0).name()).isEqualTo(prefix + "_txn_" + type + '_' + txn.id() + ".log");
         // the remove record's update time: in DSE 6 compatibility mode the stats file's, the latest of all the input's
@@ -742,7 +758,8 @@ public class DseTransactionLogsTest
         assertThat(Files.readAllLines(logs.get(0).toPath())).extracting(LogRecord::make)
                                                             .filteredOn(r -> r.type == LogRecord.Type.REMOVE)
                                                             .extracting(r -> r.updateTime)
-                                                            .containsExactly(writeMode.isDse6() ? stats.lastModified() : others);
+                                                            .containsExactly(writeMode.isDse6() ? stats.lastModified()
+                                                                                                : others);
         Set<File> inputFiles = LogTransactionTest.getAllFilePaths(input);
         inputFiles.add(stats);
         Set<File> outputFiles = LogTransactionTest.getAllFilePaths(output);
@@ -764,7 +781,8 @@ public class DseTransactionLogsTest
 
         // what the start of this software does in each table directory
         DatabaseDescriptor.setStorageCompatibilityMode(startMode);
-        List<Logger> loggers = List.of((Logger) LoggerFactory.getLogger(LogFile.class), (Logger) LoggerFactory.getLogger(DseTransactionLogs.class));
+        List<Logger> loggers = List.of((Logger) LoggerFactory.getLogger(LogFile.class),
+                                       (Logger) LoggerFactory.getLogger(DseTransactionLogs.class));
         List<Level> levels = loggers.stream().map(Logger::getLevel).collect(Collectors.toList());
         ListAppender<ILoggingEvent> appender = new ListAppender<>();
         appender.start();
