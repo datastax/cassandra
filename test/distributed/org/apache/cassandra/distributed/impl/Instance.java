@@ -129,7 +129,6 @@ import org.apache.cassandra.service.CassandraDaemon;
 import org.apache.cassandra.service.ClientState;
 import org.apache.cassandra.service.ClientWarn;
 import org.apache.cassandra.service.DefaultFSErrorHandler;
-import org.apache.cassandra.service.DseAccessControlCheck;
 import org.apache.cassandra.service.NodeToolServerExtensions;
 import org.apache.cassandra.service.PendingRangeCalculatorService;
 import org.apache.cassandra.service.QueryState;
@@ -725,7 +724,7 @@ public class Instance extends IsolatedExecutor implements IInvokableInstance
                 // as CassandraDaemon.setup, before the node joins the ring
                 try
                 {
-                    DseAccessControlCheck.verifyAtStartup();
+                    CassandraDaemon.getInstanceForTesting().verifyDseAccessControlAtStartup();
                 }
                 catch (StartupException e)
                 {

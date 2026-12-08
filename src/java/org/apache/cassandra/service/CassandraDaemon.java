@@ -407,7 +407,7 @@ public class CassandraDaemon
         // reads system_auth: after the schema load and the commit log replay, before the node joins the ring
         try
         {
-            DseAccessControlCheck.verifyAtStartup();
+            verifyDseAccessControlAtStartup();
         }
         catch (StartupException e)
         {
@@ -593,11 +593,23 @@ public class CassandraDaemon
         }
     }
 
-    /** The checks of the loaded schema of the DSE compatibility modes. */
+    /**
+     * The checks of the loaded schema of the DSE compatibility modes, after the schema is loaded and before the
+     * keyspaces are opened.
+     */
     public void verifyDseSchemaAtStartup() throws StartupException
     {
         DseNonCoreTraces.verifyAtStartup();
         Dse51Compressors.verifyAtStartup();
+    }
+
+    /**
+     * The check of the access controls of the DSE compatibility modes, which reads {@code system_auth}: after the
+     * commit log replay, before the node joins the ring.
+     */
+    public void verifyDseAccessControlAtStartup() throws StartupException
+    {
+        DseAccessControlCheck.verifyAtStartup();
     }
 
     public void setupVirtualKeyspaces()
