@@ -34,6 +34,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.Iterables;
@@ -120,6 +121,17 @@ public class BatchlogManager implements BatchlogManagerMBean
     // requested by an operator or by a decommission fails while any remains, as a node that leaves the ring would take
     // them with it. Only accessed by the replay thread.
     private final Set<TimeUUID> keptBatches = new LinkedHashSet<>();
+
+    // How many kept batch ids an error message lists
+    private static final int KEPT_BATCHES_LISTED = 10;
+
+    // What an operator can do with a batch this node cannot replay
+    private static final String RECOVERY = "Deleting a batch drops its mutations, which may not have reached every " +
+                                           "replica. To keep them, save the row (SELECT id, mutations, version FROM " +
+                                           "system.batches WHERE id = <id>) and insert it into system.batches of a " +
+                                           "node running the software version that wrote it, which replays it, or " +
+                                           "repair the tables the batch writes to; then delete the row on this node " +
+                                           "(DELETE FROM system.batches WHERE id = <id>)";
 
     // Single-thread executor service for scheduling and serializing log replay.
     private final ScheduledExecutorPlus batchlogTasks;
@@ -256,15 +268,23 @@ public class BatchlogManager implements BatchlogManagerMBean
      */
     private IllegalStateException keptBatchesFailure()
     {
-        String query = String.format("SELECT id FROM %s.%s WHERE id = ?", SchemaConstants.SYSTEM_KEYSPACE_NAME, SystemKeyspace.BATCHES);
+        String query = String.format("SELECT id FROM %s.%s WHERE id = ?",
+                                     SchemaConstants.SYSTEM_KEYSPACE_NAME, SystemKeyspace.BATCHES);
         keptBatches.removeIf(id -> executeInternal(query, id).isEmpty());
         if (keptBatches.isEmpty())
             return null;
-        return new IllegalStateException(String.format("%d batches of system.batches stored at a messaging version this node does not decode " +
-                                                       "are kept in the batchlog: %s. " +
-                                                       "For each, save it (SELECT mutations, version FROM system.batches WHERE id = <id>) " +
-                                                       "and delete it on this node (DELETE FROM system.batches WHERE id = <id>), then retry",
-                                                       keptBatches.size(), keptBatches));
+        int count = keptBatches.size();
+        String ids = keptBatches.stream()
+                                .limit(KEPT_BATCHES_LISTED)
+                                .map(Object::toString)
+                                .collect(Collectors.joining(", "));
+        if (count > KEPT_BATCHES_LISTED)
+            ids += " and " + (count - KEPT_BATCHES_LISTED) + " more";
+        return new IllegalStateException(String.format("%s of system.batches written by another version of the " +
+                                                       "software, at a messaging version this node does not decode, " +
+                                                       "%s kept and not replayed: %s. %s; then retry",
+                                                       count == 1 ? "1 batch" : count + " batches",
+                                                       count == 1 ? "is" : "are", ids, RECOVERY));
     }
 
     void performInitialReplay() throws InterruptedException, ExecutionException
@@ -291,10 +311,10 @@ public class BatchlogManager implements BatchlogManagerMBean
         ColumnFamilyStore store = Keyspace.open(SchemaConstants.SYSTEM_KEYSPACE_NAME).getColumnFamilyStore(SystemKeyspace.BATCHES);
         int pageSize = calculatePageSize(store);
         // The only live content where token(id) <= token(lastReplayedUuid) are batches retained because
-        // their interceptor callback failed, and those are retried through point reads, not through this
-        // scan, and the kept batches; every other processed batch is deleted, but the tombstoned content may
-        // still be present in the tables. To avoid walking over it we specify token(id) > token(lastReplayedUuid)
-        // as part of the query.
+        // their interceptor callback failed, which are retried through point reads, and batches kept because
+        // they cannot be decoded, which are not retried before the node restarts; every other processed batch
+        // is deleted, but the tombstoned content may still be present in the tables. To avoid walking over it
+        // we specify token(id) > token(lastReplayedUuid) as part of the query.
         String query = String.format("SELECT id, mutations, version FROM %s.%s WHERE token(id) > token(?) AND token(id) <= token(?)",
                                      SchemaConstants.SYSTEM_KEYSPACE_NAME,
                                      SystemKeyspace.BATCHES);
@@ -376,6 +396,17 @@ public class BatchlogManager implements BatchlogManagerMBean
             if (batchesAwaitingInterceptor.containsKey(id))
                 continue;
 
+            // keep the row without decoding it: it may be the only complete copy of mutations that reached some
+            // replicas only
+            if (!isSupportedVersion(version))
+            {
+                logger.error("Batch {} of system.batches was written by another version of the software, at " +
+                             "messaging version {} that this node does not decode; it is kept and not replayed. {}",
+                             id, version, RECOVERY);
+                keptBatches.add(id);
+                continue;
+            }
+
             try
             {
                 ReplayingBatch batch;
@@ -385,15 +416,15 @@ public class BatchlogManager implements BatchlogManagerMBean
                 }
                 catch (RuntimeException | AssertionError e)
                 {
-                    // at a version this node decodes, the failure can go away (a column added by a schema change that
-                    // has not reached this node yet): fail the cycle, so that the next one decodes the batch again
-                    if (isSupportedVersion(version))
-                        throw e;
-                    // keep the row: it may be the only complete copy of mutations that reached some replicas only
-                    logger.error("Batch {} (messaging version {}) cannot be decoded; it is kept in system.batches " +
-                                 "and not replayed", id, version, e);
-                    keptBatches.add(id);
-                    continue;
+                    // the failure can go away (a column added by a schema change that has not reached this node yet):
+                    // fail the cycle, so that the next one decodes the batch again
+                    throw new IllegalStateException(String.format("Batch %s of system.batches (messaging version %d) " +
+                                                                  "cannot be decoded; the replay stops at it and " +
+                                                                  "tries again at its next run. If it keeps failing, " +
+                                                                  "the row is corrupt: repair the tables the batch " +
+                                                                  "writes to, then delete the row on this node " +
+                                                                  "(DELETE FROM system.batches WHERE id = %s)",
+                                                                  id, version, id), e);
                 }
                 if (batch.replay(rateLimiter) > 0)
                 {

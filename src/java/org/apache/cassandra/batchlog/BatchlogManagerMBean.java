@@ -42,7 +42,8 @@ public interface BatchlogManagerMBean
     public long getHintedBatchesReplayed();
 
     /**
-     * Forces batchlog replay. Blocks until completion.
+     * Forces batchlog replay. Blocks until completion. Fails, after replaying the others, while batches written at a
+     * messaging version this node does not decode are kept in the batchlog.
      */
     public void forceBatchlogReplay() throws Exception;
 }

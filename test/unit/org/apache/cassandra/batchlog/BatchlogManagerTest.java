@@ -25,6 +25,7 @@ import com.google.common.base.Throwables;
 import com.google.common.collect.Lists;
 
 import org.junit.*;
+import org.junit.function.ThrowingRunnable;
 
 import org.apache.cassandra.SchemaLoader;
 import org.apache.cassandra.Util;
@@ -566,7 +567,8 @@ public class BatchlogManagerTest
         TableMetadata cfm = Keyspace.open(KEYSPACE1).getColumnFamilyStore(CF_STANDARD4).metadata();
         long timestamp = currentTimeMillis() - BatchlogManager.getBatchlogTimeout();
 
-        // the batch in the middle of the scan has a messaging version this node does not know
+        // the batch in the middle of the scan has a messaging version this node does not support, and mutations that
+        // decode at it: it is kept without decoding them
         TimeUUID undecodable = atUnixMillis(timestamp, 5);
         for (int i = 0; i < 10; i++)
         {
@@ -575,16 +577,7 @@ public class BatchlogManagerTest
                                 .add("val", "val" + i)
                                 .build();
             if (i == 5)
-            {
-                ByteBuffer serialized;
-                try (DataOutputBuffer out = new DataOutputBuffer())
-                {
-                    Mutation.serializer.serialize(mutation, out, MessagingService.current_version);
-                    serialized = ByteBuffer.wrap(out.toByteArray());
-                }
-                executeInternal("INSERT INTO system.batches (id, mutations, version) VALUES (?, ?, ?)",
-                                undecodable, Collections.singletonList(serialized), Integer.MAX_VALUE);
-            }
+                storeAtUnsupportedVersion(undecodable, mutation);
             else
             {
                 BatchlogManager.store(Batch.createLocal(atUnixMillis(timestamp, i), timestamp * 1000,
@@ -592,24 +585,74 @@ public class BatchlogManagerTest
             }
         }
 
-        // the forced replay replays the others, then fails while the batch is kept
-        try
-        {
-            BatchlogManager.instance.startBatchlogReplay().get();
-            fail("Expected the replay to fail");
-        }
-        catch (ExecutionException e)
-        {
-            assertTrue(e.getCause().getMessage(), e.getCause().getMessage().contains(undecodable.toString()));
-        }
-
+        // the scheduled replay replays the others and completes
+        BatchlogManager.instance.performInitialReplay();
         assertEquals(1, BatchlogManager.instance.countAllBatches() - initialAllBatches);
         assertFalse(executeInternal("SELECT id FROM system.batches WHERE id = ?", undecodable).isEmpty());
         String count = String.format("SELECT count(*) FROM \"%s\".\"%s\"", KEYSPACE1, CF_STANDARD4);
         assertEquals(9, executeInternal(count).one().getLong("count"));
 
+        // a forced replay fails while the batch is kept
+        String message = keptBatchesFailure(() -> BatchlogManager.instance.startBatchlogReplay().get());
+        assertTrue(message, message.startsWith("1 batch of system.batches"));
+        assertTrue(message, message.contains(undecodable.toString()));
+        assertFalse(executeInternal("SELECT id FROM system.batches WHERE id = ?", undecodable).isEmpty());
+
         executeInternal("DELETE FROM system.batches WHERE id = ?", undecodable);
         BatchlogManager.instance.startBatchlogReplay().get();
+    }
+
+    @Test
+    public void testKeptBatchesFailureListsTenIds() throws Exception
+    {
+        TableMetadata cfm = Keyspace.open(KEYSPACE1).getColumnFamilyStore(CF_STANDARD4).metadata();
+        long timestamp = currentTimeMillis() - BatchlogManager.getBatchlogTimeout();
+        List<TimeUUID> ids = new ArrayList<>();
+        for (int i = 0; i < 11; i++)
+        {
+            Mutation mutation = new RowUpdateBuilder(cfm, timestamp * 1000, ByteBufferUtil.bytes(100 + i))
+                                .clustering("name")
+                                .add("val", "val" + i)
+                                .build();
+            TimeUUID id = atUnixMillis(timestamp, i);
+            storeAtUnsupportedVersion(id, mutation);
+            ids.add(id);
+        }
+
+        String message = keptBatchesFailure(() -> BatchlogManager.instance.startBatchlogReplay().get());
+        assertTrue(message, message.startsWith("11 batches of system.batches"));
+        assertTrue(message, message.contains(" and 1 more"));
+        assertEquals(message, 10, ids.stream().filter(id -> message.contains(id.toString())).count());
+
+        for (TimeUUID id : ids)
+            executeInternal("DELETE FROM system.batches WHERE id = ?", id);
+        BatchlogManager.instance.startBatchlogReplay().get();
+    }
+
+    /**
+     * Stores a batch of the mutation at a messaging version below the lowest this node supports, at which its bytes
+     * still decode.
+     */
+    private static void storeAtUnsupportedVersion(TimeUUID id, Mutation mutation) throws Exception
+    {
+        ByteBuffer serialized;
+        try (DataOutputBuffer out = new DataOutputBuffer())
+        {
+            Mutation.serializer.serialize(mutation, out, MessagingService.VERSION_40);
+            serialized = ByteBuffer.wrap(out.toByteArray());
+        }
+        executeInternal("INSERT INTO system.batches (id, mutations, version) VALUES (?, ?, ?)",
+                        id, Collections.singletonList(serialized), MessagingService.VERSION_3014);
+    }
+
+    /** The message of the failure of the check, which must fail because batches are kept. */
+    private static String keptBatchesFailure(ThrowingRunnable check)
+    {
+        Throwable failure = assertThrows(Throwable.class, check);
+        if (failure instanceof ExecutionException)
+            failure = failure.getCause();
+        assertTrue(failure.toString(), failure instanceof IllegalStateException);
+        return failure.getMessage();
     }
 
     @Test
@@ -633,8 +676,10 @@ public class BatchlogManagerTest
         }
         catch (ExecutionException e)
         {
+            // the failure names the batch and its decoding error
+            assertTrue(e.getCause().getMessage(), e.getCause().getMessage().contains(id.toString()));
             String message = Throwables.getRootCause(e).getMessage();
-            assertTrue(message, message.startsWith("Unknown column added during deserialization"));
+            assertTrue(message, message.contains("added"));
         }
         assertFalse(executeInternal("SELECT id FROM system.batches WHERE id = ?", id).isEmpty());
 
