@@ -113,8 +113,24 @@ public class Dse51StartupChecksTest
             Files.write(dir.resolve(name), new byte[0]);
     }
 
-    /** Runs the artefact check and its post-action as {@link StartupChecks#verify} does; returns its INFO lines. */
+    /** The artefact check and its post-action, run as {@link StartupChecks#verify} does. */
+    private static final Check VERIFY_ARTEFACTS =
+        () -> new StartupChecks().withTest(DseStartupChecks.checkDseArtefacts).verify(OPTIONS);
+
+    /** Runs {@link #VERIFY_ARTEFACTS}; returns its INFO lines. */
     private static List<String> verifyArtefacts() throws StartupException
+    {
+        return logLines(Level.INFO, VERIFY_ARTEFACTS);
+    }
+
+    /** A start-up step that can refuse the start. */
+    private interface Check
+    {
+        void run() throws StartupException;
+    }
+
+    /** Runs {@code check}; returns the lines {@link DseStartupChecks} logged at {@code level}. */
+    private static List<String> logLines(Level level, Check check) throws StartupException
     {
         Logger logger = (Logger) LoggerFactory.getLogger(DseStartupChecks.class);
         ListAppender<ILoggingEvent> appender = new ListAppender<>();
@@ -122,19 +138,19 @@ public class Dse51StartupChecksTest
         logger.addAppender(appender);
         try
         {
-            new StartupChecks().withTest(DseStartupChecks.checkDseArtefacts).verify(OPTIONS);
+            check.run();
         }
         finally
         {
             logger.detachAppender(appender);
         }
-        List<String> infos = new ArrayList<>();
+        List<String> lines = new ArrayList<>();
         for (ILoggingEvent event : appender.list)
         {
-            if (event.getLevel() == Level.INFO)
-                infos.add(event.getFormattedMessage());
+            if (event.getLevel() == level)
+                lines.add(event.getFormattedMessage());
         }
-        return infos;
+        return lines;
     }
 
     @Test
@@ -287,25 +303,7 @@ public class Dse51StartupChecksTest
     /** Runs {@link DseStartupChecks#checkDsePeersWithoutFlag}; returns its WARN lines. */
     private static List<String> markerWarnings() throws StartupException
     {
-        Logger logger = (Logger) LoggerFactory.getLogger(DseStartupChecks.class);
-        ListAppender<ILoggingEvent> appender = new ListAppender<>();
-        appender.start();
-        logger.addAppender(appender);
-        try
-        {
-            DseStartupChecks.checkDsePeersWithoutFlag.execute(OPTIONS);
-        }
-        finally
-        {
-            logger.detachAppender(appender);
-        }
-        List<String> warnings = new ArrayList<>();
-        for (ILoggingEvent event : appender.list)
-        {
-            if (event.getLevel() == Level.WARN)
-                warnings.add(event.getFormattedMessage());
-        }
-        return warnings;
+        return logLines(Level.WARN, () -> DseStartupChecks.checkDsePeersWithoutFlag.execute(OPTIONS));
     }
 
     /** A marker that cannot be written is logged as an ERROR naming DSE 5.1, and the start goes on. */
@@ -315,23 +313,9 @@ public class Dse51StartupChecksTest
         // the metadata directory is a file: the marker's directory cannot be created
         Path notADirectory = Files.createFile(root.resolve("not-a-directory"));
         DatabaseDescriptor.setMetadataDirectory(new File(notADirectory));
-        Logger logger = (Logger) LoggerFactory.getLogger(DseStartupChecks.class);
-        ListAppender<ILoggingEvent> appender = new ListAppender<>();
-        appender.start();
-        logger.addAppender(appender);
-        try
-        {
-            new StartupChecks().withTest(DseStartupChecks.checkDseArtefacts).verify(OPTIONS);
-        }
-        finally
-        {
-            logger.detachAppender(appender);
-        }
-        assertThat(appender.list).filteredOn(e -> e.getLevel() == Level.ERROR)
-                                 .extracting(ILoggingEvent::getFormattedMessage)
-                                 .containsExactly("Unable to write the DSE 5.1 upgrade marker " +
-                                                  DseUpgradeMarker.path() + ": create it by hand, or a later start " +
-                                                  "without the DSE 5.1 mode is not refused");
+        assertThat(logLines(Level.ERROR, VERIFY_ARTEFACTS))
+        .containsExactly("Unable to write the DSE 5.1 upgrade marker " + DseUpgradeMarker.path() + ": create it by " +
+                         "hand, or a later start without the DSE 5.1 mode is not refused");
     }
 
     @Test
