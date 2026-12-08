@@ -171,7 +171,8 @@ public abstract class DseDialectTestBase extends UpgradeTestBase
         {
             throw new RuntimeException(e);
         }
-        return new Dse6TestCase().nodes(nodes).singleUpgrade(hcd12, Versions.find().getLatest(CURRENT));
+        Versions versions = Versions.find();
+        return new Dse6TestCase(versions).nodes(nodes).singleUpgrade(hcd12, versions.getLatest(CURRENT));
     }
 
     /**
@@ -223,8 +224,9 @@ public abstract class DseDialectTestBase extends UpgradeTestBase
         private boolean hasBuilder;
         private boolean hasBeforeNodeRestart;
 
-        private Dse6TestCase()
+        private Dse6TestCase(Versions versions)
         {
+            super(versions);
             super.withConfig(DseDialectTestBase::harnessConfig);
             super.withBuilder(DseDialectTestBase::harnessBuilder);
             super.runBeforeNodeRestart(DseDialectTestBase::harnessBeforeNodeRestart);

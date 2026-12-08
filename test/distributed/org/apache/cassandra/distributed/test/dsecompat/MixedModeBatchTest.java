@@ -16,14 +16,18 @@
 
 package org.apache.cassandra.distributed.test.dsecompat;
 
+import java.net.InetAddress;
+import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 
 import org.junit.Test;
 
 import org.apache.cassandra.distributed.UpgradeableCluster;
 import org.apache.cassandra.distributed.api.ConsistencyLevel;
-import org.apache.cassandra.distributed.api.NodeToolResult;
+import org.apache.cassandra.distributed.api.IInvokableInstance;
+import org.apache.cassandra.service.StorageService;
 
 import static org.apache.cassandra.distributed.api.ConsistencyLevel.ALL;
 import static org.apache.cassandra.distributed.api.ConsistencyLevel.ONE;
@@ -105,13 +109,14 @@ public class MixedModeBatchTest extends DseDialectTestBase
             cluster.coordinator(coordinator).execute(batch.append("APPLY BATCH").toString(), cl);
 
             int replicationFactor = ks.equals(KEYSPACE) ? 3 : 2;
+            List<Set<Integer>> replicasOfKeys = replicas(cluster, ks, base);
             for (int i = 0; i < KEYS_PER_BATCH; i++)
             {
                 int k = base + i;
                 // every statement of the batch reached exactly the replicas of its key
                 String names = "SELECT v FROM " + ks + ".names WHERE k = " + k;
                 String wide = "SELECT c, s, v FROM " + ks + ".wide WHERE k = " + k;
-                Set<Integer> replicas = replicas(cluster, ks, k);
+                Set<Integer> replicas = replicasOfKeys.get(i);
                 assertThat(replicas).as("replicas of key %s in %s", k, ks).hasSize(replicationFactor);
                 awaitAsserted(() -> {
                     for (int node = 1; node <= cluster.size(); node++)
@@ -132,21 +137,37 @@ public class MixedModeBatchTest extends DseDialectTestBase
         }
     }
 
-    /** The nodes {@code nodetool getendpoints} of node 1 names for the key of the {@code names} table. */
-    private static Set<Integer> replicas(UpgradeableCluster cluster, String ks, int k)
+    /**
+     * The replicas of the keys {@code base} to {@code base + KEYS_PER_BATCH - 1} in ks (both tables share the
+     * partition key), as node 1, upgraded first, sees them: one call into the node per batch.
+     */
+    private static List<Set<Integer>> replicas(UpgradeableCluster cluster, String ks, int base)
     {
-        NodeToolResult result = cluster.get(1).nodetoolResult("getendpoints", ks, "names", String.valueOf(k));
-        result.asserts().success();
-        Set<String> endpoints = new HashSet<>();
-        for (String line : result.getStdout().split("\n"))
-            if (!line.trim().isEmpty())
-                endpoints.add(line.trim());
-        Set<Integer> replicas = new HashSet<>();
-        for (int node = 1; node <= cluster.size(); node++)
-            if (endpoints.contains(cluster.get(node).broadcastAddress().getAddress().getHostAddress()))
-                replicas.add(node);
-        assertThat(replicas).as("nodes of the endpoints %s of key %s in %s", endpoints, k, ks).hasSize(endpoints.size());
-        return replicas;
+        List<List<String>> endpointsOfKeys = ((IInvokableInstance) cluster.get(1)).callOnInstance(() -> {
+            List<List<String>> all = new ArrayList<>();
+            for (int i = 0; i < KEYS_PER_BATCH; i++)
+            {
+                List<String> endpoints = new ArrayList<>();
+                for (InetAddress address : StorageService.instance.getNaturalEndpoints(ks, "names",
+                                                                                        String.valueOf(base + i)))
+                    endpoints.add(address.getHostAddress());
+                all.add(endpoints);
+            }
+            return all;
+        });
+        List<Set<Integer>> replicasOfKeys = new ArrayList<>();
+        for (int i = 0; i < KEYS_PER_BATCH; i++)
+        {
+            Set<String> endpoints = new HashSet<>(endpointsOfKeys.get(i));
+            Set<Integer> replicas = new HashSet<>();
+            for (int node = 1; node <= cluster.size(); node++)
+                if (endpoints.contains(cluster.get(node).broadcastAddress().getAddress().getHostAddress()))
+                    replicas.add(node);
+            assertThat(replicas).as("nodes of the endpoints %s of key %s in %s", endpoints, base + i, ks)
+                                .hasSize(endpoints.size());
+            replicasOfKeys.add(replicas);
+        }
+        return replicasOfKeys;
     }
 
     /** A counter batch coordinated by each node, the counters read back from every replica. */
