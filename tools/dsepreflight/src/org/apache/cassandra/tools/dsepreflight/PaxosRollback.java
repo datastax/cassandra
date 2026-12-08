@@ -18,6 +18,7 @@ package org.apache.cassandra.tools.dsepreflight;
 
 import java.io.IOException;
 import java.io.PrintStream;
+import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -100,6 +101,10 @@ final class PaxosRollback
     private static final String NETWORK_TOPOLOGY_STRATEGY = "NetworkTopologyStrategy";
     private static final String LOCAL_STRATEGY = "LocalStrategy";
     private static final String EVERYWHERE_STRATEGY = "EverywhereStrategy";
+    /** The most partitions printed one by one; more are counted by table. */
+    static final int PRINTED_PARTITIONS = 1000;
+    /** The most reads whose cqlsh input is printed when {@code --cql} is not given. */
+    static final int PRINTED_READS = 1000;
     /** How long after the run a commit must stay live to be counted on: DSE may start that much later. */
     static final long COMMIT_EXPIRY_MARGIN_SECONDS = TimeUnit.DAYS.toSeconds(1);
 
@@ -1243,6 +1248,14 @@ final class PaxosRollback
     static String cqlAfterStart(PaxosRollbackReport report)
     {
         StringBuilder out = new StringBuilder();
+        writeCqlAfterStart(report, out);
+        return out.toString();
+    }
+
+    /** Writes {@link #cqlAfterStart} to {@code writer}: the header in one piece, then one statement at a time. */
+    static void writeCqlAfterStart(PaxosRollbackReport report, Appendable writer)
+    {
+        StringBuilder out = new StringBuilder();
         if (PaxosRollbackReport.NEEDS_ATTENTION.equals(report.result))
             out.append(attention(report, null));
         out.append("-- Serial reads of ").append(report.hostname)
@@ -1254,23 +1267,35 @@ final class PaxosRollback
            .append("and before\n")
            .append("-- another replica of these keyspaces is rolled back: cqlsh <this node> -f <this file>.\n");
         out.append("-- Run it again until no statement fails.\n");
+        append(writer, out.toString());
         List<PaxosRollbackReport.Partition> serial = readAfterStart(report, SERIAL);
         List<PaxosRollbackReport.Partition> localSerial = readAfterStart(report, LOCAL_SERIAL);
         if (serial.isEmpty() && localSerial.isEmpty())
         {
-            out.append("-- No read is needed after DSE starts.\n");
-            return out.toString();
+            append(writer, "-- No read is needed after DSE starts.\n");
+            return;
         }
         for (String consistency : List.of(SERIAL, LOCAL_SERIAL))
         {
             List<PaxosRollbackReport.Partition> partitions = SERIAL.equals(consistency) ? serial : localSerial;
             if (partitions.isEmpty())
                 continue;
-            out.append("CONSISTENCY ").append(consistency).append(";\n");
+            append(writer, "CONSISTENCY " + consistency + ";\n");
             for (PaxosRollbackReport.Partition partition : partitions)
-                out.append(partition.select).append('\n');
+                append(writer, partition.select + '\n');
         }
-        return out.toString();
+    }
+
+    private static void append(Appendable out, String text)
+    {
+        try
+        {
+            out.append(text);
+        }
+        catch (IOException e)
+        {
+            throw new UncheckedIOException(e);
+        }
     }
 
     /** The partitions whose read at {@code consistency} is listed. */
@@ -1289,6 +1314,14 @@ final class PaxosRollback
      * LOCAL_SERIAL ones through a node of this node's data center, hence a file each.
      */
     static String cql(PaxosRollbackReport report, String consistency)
+    {
+        StringBuilder out = new StringBuilder();
+        writeCql(report, consistency, out);
+        return out.toString();
+    }
+
+    /** Writes {@link #cql} to {@code writer}: the header in one piece, then one statement at a time. */
+    static void writeCql(PaxosRollbackReport report, String consistency, Appendable writer)
     {
         String dataCenter = report.dataCenter == null ? "<this node's data center>" : report.dataCenter;
         StringBuilder out = new StringBuilder();
@@ -1312,12 +1345,13 @@ final class PaxosRollback
         if (partitions.isEmpty())
         {
             out.append("-- No read is needed at ").append(consistency).append(".\n");
-            return out.toString();
+            append(writer, out.toString());
+            return;
         }
         out.append("CONSISTENCY ").append(consistency).append(";\n");
+        append(writer, out.toString());
         for (PaxosRollbackReport.Partition partition : partitions)
-            out.append(partition.select).append('\n');
-        return out.toString();
+            append(writer, partition.select + '\n');
     }
 
     /**
@@ -1388,8 +1422,11 @@ final class PaxosRollback
         return count(directory.sstables, "sstable", "sstables") + ", " + count(directory.rows, "row", "rows");
     }
 
-    static void print(PaxosRollbackReport report, String serialCql, String localSerialCql, String afterStartCql,
-                      PrintStream out)
+    /**
+     * Prints the report. Past {@link #PRINTED_PARTITIONS} partitions they are counted by table, and past
+     * {@link #PRINTED_READS} reads the cqlsh input is not printed: {@code --json} and {@code --cql} hold them.
+     */
+    static void print(PaxosRollbackReport report, PrintStream out)
     {
         out.println("DSE 6 rollback: open Paxos rounds of this node and the commits the restore drops (" +
                     NodeReport.TOOL + ' ' + report.softwareVersion + ')');
@@ -1436,7 +1473,9 @@ final class PaxosRollback
         for (String problem : report.problems)
             out.println("  PROBLEM: " + problem);
 
-        if (!report.partitions.isEmpty())
+        if (report.partitions.size() > PRINTED_PARTITIONS)
+            printTableCounts(report, out);
+        else if (!report.partitions.isEmpty())
         {
             out.println();
             out.println("Partitions listed, by table (what to do, then the rows listed):");
@@ -1487,23 +1526,61 @@ final class PaxosRollback
                         "the upgrade of those partitions is lost at the rollback.");
         }
         out.println();
+        int serial = readAt(report, SERIAL).size();
+        int localSerial = readAt(report, LOCAL_SERIAL).size();
+        int afterStart = readAfterStart(report, SERIAL).size() + readAfterStart(report, LOCAL_SERIAL).size();
+        if (serial + localSerial + afterStart > 0)
+            out.println("The reads protect the commits this node holds alone only if they were made at QUORUM or " +
+                        "LOCAL_QUORUM: a commit at ONE or ANY may exist on this node only.");
         if (report.cqlFile != null)
         {
-            out.println("cqlsh input written to " + report.cqlFile + " (SERIAL) and " + report.cqlLocalSerialFile +
-                        " (LOCAL_SERIAL): run them as their headers say, before DSE starts; and to " +
-                        report.cqlAfterStartFile + " (through this node): run it once DSE runs on this node, before " +
-                        "another replica of its keyspaces is rolled back.");
+            out.println("cqlsh input written to " + report.cqlFile + " (" + count(serial, "read", "reads") +
+                        " at SERIAL) and " + report.cqlLocalSerialFile + " (" +
+                        count(localSerial, "read", "reads") + " at LOCAL_SERIAL): run them as their headers say, " +
+                        "before DSE starts.");
+            if (afterStart > 0)
+                out.println("cqlsh input written to " + report.cqlAfterStartFile + " (" +
+                            count(afterStart, "read", "reads") + ", through this node): run it once DSE runs on " +
+                            "this node, before another replica of its keyspaces is rolled back.");
+        }
+        else if (serial + localSerial + afterStart > PRINTED_READS)
+        {
+            out.println(count(serial + localSerial + afterStart, "read is", "reads are") + " listed, too many to " +
+                        "print: --cql <file> writes them to files.");
         }
         else
         {
             out.println("cqlsh input of the SERIAL reads (--cql <file> writes it to a file):");
-            out.print(serialCql);
+            writeCql(report, SERIAL, out);
             out.println();
             out.println("cqlsh input of the LOCAL_SERIAL reads (written to a second file with --cql):");
-            out.print(localSerialCql);
+            writeCql(report, LOCAL_SERIAL, out);
             out.println();
             out.println("cqlsh input of the reads once DSE runs on this node (written to a third file with --cql):");
-            out.print(afterStartCql);
+            writeCqlAfterStart(report, out);
+        }
+    }
+
+    /** The partitions listed, counted by table and by what to do. */
+    private static void printTableCounts(PaxosRollbackReport report, PrintStream out)
+    {
+        Map<String, Map<String, Integer>> byTable = new TreeMap<>();
+        for (PaxosRollbackReport.Partition partition : report.partitions)
+        {
+            String name = partition.keyspace == null ? "table " + partition.cfId + " (in no schema read)"
+                                                     : partition.keyspace + '.' + partition.table;
+            Map<String, Integer> actions = byTable.computeIfAbsent(name, n -> new TreeMap<>());
+            for (PaxosRollbackReport.Read read : partition.reads)
+                actions.merge(actionName(read), 1, Integer::sum);
+        }
+        out.println();
+        out.println("Partitions listed, counted by table (" + report.partitions.size() + " partitions, more than " +
+                    PRINTED_PARTITIONS + "; the JSON report of --json lists each one):");
+        for (Map.Entry<String, Map<String, Integer>> table : byTable.entrySet())
+        {
+            List<String> actions = new ArrayList<>();
+            table.getValue().forEach((action, n) -> actions.add(action + ": " + n));
+            out.println("  " + table.getKey() + ": " + String.join(", ", actions));
         }
     }
 

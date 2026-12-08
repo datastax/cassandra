@@ -16,10 +16,13 @@
 
 package org.apache.cassandra.tools.dsepreflight;
 
+import java.io.BufferedWriter;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.io.OutputStreamWriter;
 import java.io.PrintStream;
 import java.io.PrintWriter;
+import java.io.Writer;
 import java.net.InetAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -29,6 +32,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Consumer;
 
 import com.google.common.annotations.VisibleForTesting;
 import org.apache.commons.cli.CommandLine;
@@ -156,6 +160,12 @@ public final class DsePreflight
                 return paxosRollback(cmd, out, err);
             return inspect(cmd, out);
         }
+        catch (OutOfMemoryError e)
+        {
+            err.println("the tool ran out of memory (" + Runtime.getRuntime().maxMemory() / (1024 * 1024) +
+                        " MiB of heap): run it again with a larger MAX_HEAP_SIZE, such as MAX_HEAP_SIZE=4G");
+            return EXIT_ERROR;
+        }
         catch (Throwable e)
         {
             // an error too, so that the exit code is never that of blocking findings
@@ -267,9 +277,6 @@ public final class DsePreflight
             err.println(e.getMessage());
             return EXIT_ERROR;
         }
-        String serial = PaxosRollback.cql(report, PaxosRollback.SERIAL);
-        String localSerial = PaxosRollback.cql(report, PaxosRollback.LOCAL_SERIAL);
-        String afterStart = PaxosRollback.cqlAfterStart(report);
         if (cmd.hasOption("cql"))
         {
             // the files of an earlier run go first, so that none is taken for this run's
@@ -282,14 +289,15 @@ public final class DsePreflight
             Files.deleteIfExists(file);
             Files.deleteIfExists(localFile);
             Files.deleteIfExists(afterStartFile);
-            writeAtomically(file, serial.getBytes(StandardCharsets.UTF_8));
-            writeAtomically(localFile, localSerial.getBytes(StandardCharsets.UTF_8));
-            writeAtomically(afterStartFile, afterStart.getBytes(StandardCharsets.UTF_8));
+            // written from the report a statement at a time: a large report is not copied into a string
+            writeTextAtomically(file, w -> PaxosRollback.writeCql(report, PaxosRollback.SERIAL, w));
+            writeTextAtomically(localFile, w -> PaxosRollback.writeCql(report, PaxosRollback.LOCAL_SERIAL, w));
+            writeTextAtomically(afterStartFile, w -> PaxosRollback.writeCqlAfterStart(report, w));
         }
         if (cmd.hasOption("json"))
             writeAtomically(Path.of(cmd.getOptionValue("json")),
-                            JsonUtils.JSON_OBJECT_PRETTY_WRITER.writeValueAsBytes(report));
-        PaxosRollback.print(report, serial, localSerial, afterStart, out);
+                            json -> JsonUtils.JSON_OBJECT_PRETTY_WRITER.writeValue(json, report));
+        PaxosRollback.print(report, out);
         return PaxosRollbackReport.NEEDS_ATTENTION.equals(report.result) ? EXIT_BLOCKED : EXIT_READY;
     }
 
@@ -394,11 +402,36 @@ public final class DsePreflight
     /** Writes to a new owner-only temporary file, then renames it: never half written, never through a link. */
     private static void writeAtomically(Path target, byte[] content) throws IOException
     {
+        writeAtomically(target, out -> out.write(content));
+    }
+
+    /** Writes the text of {@code content} to a file, as {@link #writeAtomically(Path, Content)} does. */
+    private static void writeTextAtomically(Path target, Consumer<Writer> content) throws IOException
+    {
+        writeAtomically(target, out -> {
+            Writer writer = new BufferedWriter(new OutputStreamWriter(out, StandardCharsets.UTF_8));
+            content.accept(writer);
+            writer.flush();
+        });
+    }
+
+    /** What {@link #writeAtomically(Path, Content)} writes. */
+    private interface Content
+    {
+        void writeTo(OutputStream out) throws IOException;
+    }
+
+    /** Writes a file whole or not at all: to a temporary file of the same directory, then moved in place. */
+    private static void writeAtomically(Path target, Content content) throws IOException
+    {
         Path absolute = target.toAbsolutePath();
         Path temporary = Files.createTempFile(absolute.getParent(), absolute.getFileName() + ".", ".tmp");
         try
         {
-            Files.write(temporary, content);
+            try (OutputStream out = Files.newOutputStream(temporary))
+            {
+                content.writeTo(out);
+            }
             Files.move(temporary, absolute, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
         }
         catch (IOException | RuntimeException e)
@@ -476,8 +509,9 @@ public final class DsePreflight
         options.addOption(Option.builder().longOpt("cql").hasArg().argName("file")
                                 .desc("with --paxos-rollback: write the SERIAL reads to this file, the " +
                                       "LOCAL_SERIAL reads to <file>-local-serial.cql and the reads to run once DSE " +
-                                      "runs on the node (replication factor 2) to <file>-after-start.cql, <file> " +
-                                      "without its .cql (--cql reads.cql: reads-local-serial.cql), for cqlsh -f").build());
+                                      "runs on the node (2 replicas) to <file>-after-start.cql, <file> without its " +
+                                      ".cql (--cql reads.cql: reads-local-serial.cql, reads-after-start.cql), for " +
+                                      "cqlsh -f").build());
         options.addOption(Option.builder("h").longOpt("help").desc("print this help").build());
         return options;
     }

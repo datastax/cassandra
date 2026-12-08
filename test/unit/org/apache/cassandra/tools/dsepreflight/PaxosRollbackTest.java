@@ -667,7 +667,12 @@ public class PaxosRollbackTest
                                      ", written by HCD 2.0 (version " + version + "): empty proposal " + p2 + ", no commit")
                            .contains("commit in data directory, " + new File(run.report.sstables.get(0).path).name() + ", written by HCD 2.0 (version " +
                                      version + "): " + timeUuid(base + 1) + ", which the snapshot does not hold")
-                           .contains("cqlsh input written to " + cql.toAbsolutePath() + " (SERIAL) and " + local.toAbsolutePath());
+                           .contains("cqlsh input written to " + cql.toAbsolutePath() + " (7 reads at SERIAL) and " +
+                                     local.toAbsolutePath() + " (0 reads at LOCAL_SERIAL)")
+                           .contains("only if they were made at QUORUM or LOCAL_QUORUM: a commit at ONE or ANY may " +
+                                     "exist on this node only")
+                           // no read after DSE starts: its file is not named
+                           .doesNotContain("reads-after-start.cql");
     }
 
     /** The cells of the sstables of the rollback dump, by sstable ({@code bb-7}, {@code bb-8}, {@code bb-3}). */
@@ -1115,6 +1120,39 @@ public class PaxosRollbackTest
                                                    .containsExactly("rf3 id = 1");
     }
 
+    /**
+     * Many partitions listed: the output counts them by table and leaves the reads to the files of --cql, which hold
+     * every one.
+     */
+    @Test
+    public void manyPartitionsAreCountedByTableAndTheirReadsWrittenToFiles() throws IOException
+    {
+        DseNodeFixture node = nodeWithEmptyPaxosSnapshot();
+        TableMetadata paxos = paxosMetadata(true);
+        int partitions = PaxosRollback.PRINTED_PARTITIONS + 500;
+        List<PartitionUpdate> commits = new ArrayList<>();
+        for (int id = 0; id < partitions; id++)
+            commits.add(commit(paxos, intKey(id), RF3, timeUuid(base), update(id, 1, HCD_VERSION), HCD_VERSION));
+        writeSSTable(paxosDirectory(node), paxos, BtiFormat.getInstance(), commits);
+
+        Run run = assertExit(run(node), DsePreflight.EXIT_READY);
+        assertThat(run.report.partitions).hasSize(partitions);
+        assertThat(run.out).contains("Partitions listed, counted by table (" + partitions + " partitions, more than " +
+                                     PaxosRollback.PRINTED_PARTITIONS + "; the JSON report of --json lists each one):\n" +
+                                     "  rf3.px: READ at SERIAL: " + partitions + "\n")
+                           .contains(partitions + " reads are listed, too many to print: --cql <file> writes them to " +
+                                     "files.")
+                           .doesNotContain("SELECT ");
+        assertThat(run.out.length()).isLessThan(10_000);
+
+        Path cql = temporaryFolder.getRoot().toPath().resolve("many.cql");
+        Run written = assertExit(run(node, "--cql", cql.toString()), DsePreflight.EXIT_READY);
+        assertThat(written.out.length()).isLessThan(10_000);
+        assertThat(Files.readAllLines(cql)).filteredOn(line -> line.startsWith("SELECT ")).hasSize(partitions);
+        assertThat(written.out).contains("cqlsh input written to " + cql.toAbsolutePath() + " (" + partitions +
+                                         " reads at SERIAL)");
+    }
+
     @Test
     public void listsWhatItCannotTellConservatively() throws IOException
     {
@@ -1440,7 +1478,8 @@ public class PaxosRollbackTest
         assertThat(run.reads(RF3, intKey(1))).containsExactly("null CHOOSE");
         assertThat(run.reads(DC1_ONLY, intKey(1))).containsExactly("SERIAL READ");
         assertThat(run.reads(EVERYWHERE, intKey(1))).containsExactly("null CHOOSE");
-        assertThat(only(run.partition(EVERYWHERE, hex(intKey(1)))).reason).contains("the nodes files do not tell how many nodes each data center has");
+        assertThat(only(run.partition(EVERYWHERE, hex(intKey(1)))).reason)
+        .contains("the nodes files do not tell how many nodes each data center has");
 
         // an absent nodes/peers tells nothing about the other nodes either
         DseNodeFixture noPeers = nodeWithEmptyPaxosSnapshot();
@@ -1858,8 +1897,9 @@ public class PaxosRollbackTest
         assertThat(new String(Files.readAllBytes(cql.resolveSibling("reads-local-serial.cql")), StandardCharsets.UTF_8))
             .endsWith("CONSISTENCY LOCAL_SERIAL;\nSELECT id FROM multi.t WHERE id = 4 LIMIT 1;\n");
         assertThat(run.out).contains("reads listed: 0 at SERIAL, 1 at LOCAL_SERIAL, 3 after DSE starts; 0 need no read")
-                           .contains("and to " + afterStart.toAbsolutePath() + " (through this node): run it once DSE runs on this node, before another " +
-                                     "replica of its keyspaces is rolled back.");
+                           .contains("cqlsh input written to " + afterStart.toAbsolutePath() + " (3 reads, through " +
+                                     "this node): run it once DSE runs on this node, before another replica of its " +
+                                     "keyspaces is rolled back.");
     }
 
     @Test
