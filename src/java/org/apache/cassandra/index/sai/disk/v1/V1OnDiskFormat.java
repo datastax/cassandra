@@ -235,8 +235,8 @@ public class V1OnDiskFormat implements OnDiskFormat
         if (isVectorDataComponent(context, component.componentType()))
             return;
 
-        // DSE 6.8 can write the terms of an index on long values with a footer checksum that doesn't match them, and
-        // its files can't be told apart from those written here at the same version
+        // DSE 6.8 can write a TermsData footer checksum that is not the CRC32 of the file
+        // (test/data/dse-compat/README.md), and its files can't be told apart from those written here at that version
         boolean validatesChecksum = checksum && !(component.componentType() == IndexComponentType.TERMS_DATA
                                                   && component.parent().version() == Version.AA);
 
