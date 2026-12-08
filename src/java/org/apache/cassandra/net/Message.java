@@ -1956,7 +1956,7 @@ public class Message<T>
 
     /**
      * Thrown for a pre-4.0 message (DSE 6 compatibility mode) with an invalid length or count, or a verb id outside the
-     * dialect. The inbound handler closes the connection.
+     * pre-4.0 dialect. The inbound handler closes the connection.
      */
     static class InvalidPre40MessageException extends RuntimeException
     {

@@ -235,7 +235,7 @@ public class SerializationHeader
         if (udtColumnsAsWritten == null || column.isDropped())
             return column;
         ColumnMetadata asWritten = udtColumnsAsWritten.get(column.name.bytes);
-        return asWritten == null || asWritten.kind != column.kind ? column : asWritten;
+        return asWritten == null ? column : asWritten;
     }
 
     public void writeTimestamp(long timestamp, DataOutputPlus out) throws IOException

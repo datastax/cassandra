@@ -220,8 +220,7 @@ public abstract class ColumnFilter
     }
 
     /**
-     * A filter that fetches all columns for the provided table, but returns
-     * only the queried ones.
+     * The filter {@link #fetchingAllRegulars} builds for {@code queried}, without subselections.
      */
     @VisibleForTesting
     public static ColumnFilter selection(TableMetadata metadata,
