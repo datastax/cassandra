@@ -17,6 +17,7 @@
 package org.apache.cassandra.service;
 
 import java.io.IOException;
+import java.nio.file.FileSystemLoopException;
 import java.nio.file.FileVisitOption;
 import java.nio.file.FileVisitResult;
 import java.nio.file.FileVisitor;
@@ -327,6 +328,16 @@ public final class DseStartupChecks
                         || nonSSTablePaths.contains(PathUtils.toCanonicalPath(dir).toString()))
                        ? FileVisitResult.SKIP_SUBTREE
                        : FileVisitResult.CONTINUE;
+            }
+
+            @Override
+            public FileVisitResult visitFileFailed(Path path, IOException e) throws IOException
+            {
+                // a symlink back to one of its own parent directories
+                if (!(e instanceof FileSystemLoopException))
+                    throw e;
+                logger.warn("Not inspecting {} for DSE sstables: it is a symlink cycle", path);
+                return FileVisitResult.CONTINUE;
             }
         };
 

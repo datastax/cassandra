@@ -266,30 +266,76 @@ public class Dse51StartupChecksTest
     @Test
     public void dse51InspectsDirectoriesConfiguredAsSymlinks() throws Exception
     {
-        // a data directory in a directory named system and linked to a directory named backups, and table directories
-        // linked to another disk, under other names: system tables are known or not by their configured names
-        Path dataLink = Files.createSymbolicLink(Files.createDirectories(root.resolve(SchemaConstants.SYSTEM_KEYSPACE_NAME)).resolve("data-link"),
+        // a data directory in a directory named system and linked to a directory named backups, a keyspace directory
+        // and table directories linked to another disk, under other names: system tables are known or not by their
+        // configured names
+        Path systemParent = Files.createDirectories(root.resolve(SchemaConstants.SYSTEM_KEYSPACE_NAME));
+        Path dataLink = Files.createSymbolicLink(systemParent.resolve("data-link"),
                                                  Files.createDirectories(root.resolve("disk2").resolve("backups")));
-        Path linkedTable = Files.createDirectories(dataLink.resolve("ks").resolve("u-369b3740b8d411f1acb39d12a1a4d70a"));
-        Path tableLink = Files.createSymbolicLink(sstableDir.resolveSibling("v-469b3740b8d411f1acb39d12a1a4d70a"),
-                                                  Files.createDirectories(root.resolve("disk3").resolve("v-469b3740b8d411f1acb39d12a1a4d70a")));
+        Path linkedTable = Files.createDirectories(dataLink.resolve("ks")
+                                                           .resolve("u-369b3740b8d411f1acb39d12a1a4d70a"));
+        String tableName = "v-469b3740b8d411f1acb39d12a1a4d70a";
+        Path tableLink = Files.createSymbolicLink(sstableDir.resolveSibling(tableName),
+                                                  Files.createDirectories(root.resolve("disk3").resolve(tableName)));
         Path systemDir = Files.createDirectories(root.resolve("data").resolve(SchemaConstants.SYSTEM_KEYSPACE_NAME));
-        Path localLink = Files.createSymbolicLink(systemDir.resolve(SystemKeyspace.LOCAL + "-7ad54392bcdd35a684174e047860b377"),
-                                                  Files.createDirectories(root.resolve("disk4").resolve(SchemaConstants.SYSTEM_KEYSPACE_NAME).resolve("local_storage")));
+        Path localTarget = root.resolve("disk4").resolve(SchemaConstants.SYSTEM_KEYSPACE_NAME).resolve("local_storage");
+        Path localLink = Files.createSymbolicLink(systemDir.resolve(SystemKeyspace.LOCAL +
+                                                                    "-7ad54392bcdd35a684174e047860b377"),
+                                                  Files.createDirectories(localTarget));
         Path unknownLink = Files.createSymbolicLink(systemDir.resolve("dse_only-569b3740b8d411f1acb39d12a1a4d70a"),
                                                     Files.createDirectories(root.resolve("disk5").resolve("dse_only")));
+        Path keyspaceLink = Files.createSymbolicLink(root.resolve("data").resolve("ks2"),
+                                                     Files.createDirectories(root.resolve("disk6").resolve("other")));
+        Path inLinkedKeyspace = Files.createDirectories(keyspaceLink.resolve("w-669b3740b8d411f1acb39d12a1a4d70a"));
         DatabaseDescriptor.setDataDirectories(new File[]{ new File(root.resolve("data")), new File(dataLink) });
         touch(linkedTable, "pa-1-big-Data.db");
         touch(tableLink, "bb-2-bti-Data.db");
         touch(localLink, "pa-3-big-Data.db");
         touch(unknownLink, "pa-4-big-Data.db");
+        touch(inLinkedKeyspace, "pa-5-big-Data.db");
         assertThatThrownBy(() -> DseStartupChecks.checkDseArtefacts.execute(OPTIONS))
         .isInstanceOf(StartupException.class)
         .hasMessageStartingWith(REFUSAL)
         .hasMessageContaining(linkedTable.resolve("pa-1-big-Data.db").toString())
         .hasMessageContaining(tableLink.resolve("bb-2-bti-Data.db").toString())
         .hasMessageContaining(localLink.resolve("pa-3-big-Data.db").toString())
+        .hasMessageContaining(inLinkedKeyspace.resolve("pa-5-big-Data.db").toString())
         .hasMessageNotContaining("pa-4-big-Data.db");
+    }
+
+    /** A symlink back to a parent directory is skipped with a warning; the rest of the walk goes on. */
+    @Test
+    public void aSymlinkCycleInADataDirectoryIsSkipped() throws Exception
+    {
+        Path loop = Files.createSymbolicLink(sstableDir.resolve("loop"), root.resolve("data"));
+        try
+        {
+            touch(sstableDir, "pa-1-big-Data.db");
+            Logger logger = (Logger) LoggerFactory.getLogger(DseStartupChecks.class);
+            ListAppender<ILoggingEvent> appender = new ListAppender<>();
+            appender.start();
+            logger.addAppender(appender);
+            try
+            {
+                assertThatThrownBy(() -> DseStartupChecks.checkDseArtefacts.execute(OPTIONS))
+                .isInstanceOf(StartupException.class)
+                .hasMessageStartingWith(REFUSAL)
+                .hasMessageContaining(sstableDir.resolve("pa-1-big-Data.db").toString());
+            }
+            finally
+            {
+                logger.detachAppender(appender);
+            }
+            assertThat(appender.list).filteredOn(e -> e.getLevel() == Level.WARN)
+                                     .extracting(ILoggingEvent::getFormattedMessage)
+                                     .containsExactly("Not inspecting " + loop + " for DSE sstables: it is a " +
+                                                      "symlink cycle");
+        }
+        finally
+        {
+            // the tree is deleted following symlinks
+            Files.delete(loop);
+        }
     }
 
     @Test
