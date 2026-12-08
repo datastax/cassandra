@@ -167,6 +167,16 @@ public final class DseFixtures
     }
 
     /**
+     * Directory holding the sstable of {@link #longTermsSSTableDirectory} as DSE 6.9.26 flushed it, with the index in
+     * the {@code ca} naming ({@code test/data/dse-compat/README.md}). The footer checksum of every SAI component is the
+     * CRC32 of the bytes before it.
+     */
+    public static Path dse69LongTermsSSTableDirectory()
+    {
+        return existing(ROOT.resolve("sstables").resolve("dse-6.9.26-t100"));
+    }
+
+    /**
      * Directory holding one complete trie ({@code bb}) sstable of the DSE 6.8.65 materialized view
      * {@code lab.wide_by_v (v text, pk int, ck int, PRIMARY KEY (v, pk, ck))} over
      * {@code lab.wide (pk int, ck int, v text, PRIMARY KEY (pk, ck))}: 5000 rows, each with the primary key

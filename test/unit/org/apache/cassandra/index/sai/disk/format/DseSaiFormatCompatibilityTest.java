@@ -120,7 +120,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * <p>
  * Only that text index is compared: the fixtures hold no numeric index written by DSE.
  * <p>
- * Verifying: DSE 6.8 can write the terms of an index on long values with a footer checksum that doesn't match them
+ * Verifying: DSE 6.8 can write a TermsData footer checksum that is not the CRC32 of the file
  * ({@link DseFixtures#longTermsSSTableDirectory}).
  * <p>
  * The node is not run in DSE 6 compatibility mode: the SAI version is the one the storage mode of the release of the
@@ -323,7 +323,8 @@ public class DseSaiFormatCompatibilityTest extends CQLTester
 
     /**
      * {@code nodetool verify} without {@code --quick} checks only the structure of the {@code aa} terms, whose checksum
-     * DSE 6.8 can write wrong: DSE's files are kept as they are and served without a build.
+     * DSE 6.8 can write wrong: DSE's files are kept as they are and served without a build. The checksums of the other
+     * components are still checked.
      */
     @Test
     public void verifiesDse68LongTerms() throws Throwable
@@ -331,11 +332,63 @@ public class DseSaiFormatCompatibilityTest extends CQLTester
         Path fixture = DseFixtures.longTermsSSTableDirectory();
         byte[] terms = Files.readAllBytes(fixture.resolve(FIXTURE_PREFIX + "SAI_" + LONG_TERMS_INDEX +
                                                           "_TermsData.db"));
-        CRC32 crc = new CRC32();
-        crc.update(terms, 0, terms.length - Long.BYTES);
-        assertThat(ByteBuffer.wrap(terms, terms.length - Long.BYTES, Long.BYTES).getLong())
-        .isNotEqualTo(crc.getValue());
+        assertThat(footerChecksum(terms)).isEqualTo(0x84dabb94L);
+        assertThat(crc32BeforeFooter(terms)).isEqualTo(0xfbc37e2bL);
 
+        ColumnFamilyStore cfs = verifiesLongTerms(fixture);
+
+        // one byte of the postings, between the header and the footer, so that only the checksum tells
+        SSTableReader sstable = Iterables.getOnlyElement(cfs.getLiveSSTables());
+        flipMiddleByte(cfs.getDirectories().getDirectoryForNewSSTables().toPath()
+                          .resolve(FIXTURE_PREFIX + "SAI_" + LONG_TERMS_INDEX + "_PostingLists.db"));
+        assertThatThrownBy(() -> verify(cfs, sstable)).hasRootCauseInstanceOf(CorruptIndexException.class);
+    }
+
+    /** DSE 6.9 writes the {@code ca} terms of the same long values with their CRC32, which verify checks. */
+    @Test
+    public void verifiesDse69LongTerms() throws Throwable
+    {
+        Path fixture = DseFixtures.dse69LongTermsSSTableDirectory();
+        byte[] terms = Files.readAllBytes(fixture.resolve(FIXTURE_PREFIX + "SAI+ca+" + LONG_TERMS_INDEX +
+                                                          "+TermsData.db"));
+        assertThat(footerChecksum(terms)).isEqualTo(crc32BeforeFooter(terms));
+
+        SAIUtil.setCurrentVersion(Version.CA);
+        verifiesLongTerms(fixture);
+    }
+
+    /**
+     * This tree writes the {@code aa} terms of the same long values with the bytes DSE 6.8 writes, but with their CRC32
+     * as footer checksum.
+     */
+    @Test
+    public void writesAaLongTermsWithTheirChecksum() throws Throwable
+    {
+        SAIUtil.setCurrentVersion(Version.AA);
+        ColumnFamilyStore cfs = createLongTermsSchema();
+        for (int k = 0; k < LONG_TERMS_ROWS; k++)
+            execute("INSERT INTO test_ks." + LONG_TERMS_TABLE + " (k, v) VALUES (?, ?)", k, longTerm(k));
+        flush(KEYSPACE_NAME, LONG_TERMS_TABLE);
+        SSTableReader sstable = Iterables.getOnlyElement(cfs.getLiveSSTables());
+        IndexContext context = index(cfs, LONG_TERMS_INDEX).getIndexContext();
+        IndexComponents.ForRead perIndex = IndexDescriptor.load(sstable, Set.of(context)).perIndexComponents(context);
+        assertThat(perIndex.version()).isEqualTo(Version.AA);
+
+        byte[] terms = Files.readAllBytes(perIndex.get(IndexComponentType.TERMS_DATA).file().toPath());
+        assertThat(footerChecksum(terms)).isEqualTo(crc32BeforeFooter(terms));
+        byte[] dse = Files.readAllBytes(DseFixtures.longTermsSSTableDirectory()
+                                                   .resolve(FIXTURE_PREFIX + "SAI_" + LONG_TERMS_INDEX +
+                                                            "_TermsData.db"));
+        assertThat(Arrays.copyOf(terms, terms.length - Long.BYTES))
+        .isEqualTo(Arrays.copyOf(dse, dse.length - Long.BYTES));
+    }
+
+    /**
+     * Starts with the long terms sstable in {@code fixture}, verifies it without {@code --quick}, and checks that its
+     * files are untouched, every row is served and no index was built.
+     */
+    private ColumnFamilyStore verifiesLongTerms(Path fixture) throws Throwable
+    {
         Map<String, String> before = digests(fixture);
         List<Path> files;
         try (Stream<Path> s = Files.list(fixture))
@@ -350,6 +403,26 @@ public class DseSaiFormatCompatibilityTest extends CQLTester
         for (int k = 0; k < LONG_TERMS_ROWS; k++)
             assertRows(execute("SELECT k FROM test_ks." + LONG_TERMS_TABLE + " WHERE v = ?", longTerm(k)), row(k));
         assertThat(SAIUtil.INDEX_BUILD_COUNTER.get()).as("index builds submitted").isZero();
+        return cfs;
+    }
+
+    private static long footerChecksum(byte[] file)
+    {
+        return ByteBuffer.wrap(file, file.length - Long.BYTES, Long.BYTES).getLong();
+    }
+
+    private static long crc32BeforeFooter(byte[] file)
+    {
+        CRC32 crc = new CRC32();
+        crc.update(file, 0, file.length - Long.BYTES);
+        return crc.getValue();
+    }
+
+    private static void flipMiddleByte(Path file) throws IOException
+    {
+        byte[] bytes = Files.readAllBytes(file);
+        bytes[bytes.length / 2] ^= 0x01;
+        Files.write(file, bytes);
     }
 
     /** At the other versions verify still checks the checksum of the terms. */
@@ -367,10 +440,7 @@ public class DseSaiFormatCompatibilityTest extends CQLTester
         verify(cfs, sstable);
 
         // one byte of the terms, between the header and the footer, so that only the checksum tells
-        Path file = perIndex.get(IndexComponentType.TERMS_DATA).file().toPath();
-        byte[] bytes = Files.readAllBytes(file);
-        bytes[bytes.length / 2] ^= 0x01;
-        Files.write(file, bytes);
+        flipMiddleByte(perIndex.get(IndexComponentType.TERMS_DATA).file().toPath());
         assertThatThrownBy(() -> verify(cfs, sstable)).hasRootCauseInstanceOf(CorruptIndexException.class);
     }
 

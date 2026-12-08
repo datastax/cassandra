@@ -129,6 +129,13 @@ followed by `nodetool flush ks`. Trie format `bb`, numeric generation 1, SAI in 
 of `SAI_t100_v_idx_TermsData.db` (`84dabb94`) isn't the CRC32 of the bytes before it (`fbc37e2b`); those of the other
 SAI files are. `DseSaiFormatCompatibilityTest` verifies the sstable.
 
+## `sstables/dse-6.9.26-t100/`
+
+The same table, index and statements as `sstables/dse-6.8.66-t100/`, written on 2026-12-08 by a single DSE 6.9.26 node
+(`RELEASE_VERSION` `4.0.0.6926`), followed by `nodetool flush ks`. Trie format `bb`, numeric generation 1, SAI in the
+`ca` naming. The footer checksum of every SAI file, `SAI+ca+t100_v_idx+TermsData.db` included, is the CRC32 of the bytes
+before it. `DseSaiFormatCompatibilityTest` verifies the sstable.
+
 ## `sstables/dse-6.8.65-mv/`
 
 The sstables of a DSE 6.8.65 materialized view (`wide_by_v/`) and of its base table (`wide/`); the
