@@ -84,10 +84,6 @@ final class SchemaInspector
     /** The DSE class of tiered storage, the only one of its hierarchy that a table names. */
     static final String TIERED_COMPACTION_STRATEGY = "org.apache.cassandra.db.compaction.TieredCompactionStrategy";
     private static final String PROXY_PERMISSION_PREFIX = "PROXY.";
-    /** The tables DSE 6.8.65 and 6.9.26 encrypt while dse.yaml enables system_info_encryption. */
-    private static final List<String> SYSTEM_INFO_ENCRYPTED_TABLE_NAMES =
-        List.of("system.batches", "system.paxos",
-                "system_backups.backup_configurations", "system_backups.backup_stores");
     private static final String NETWORK_TOPOLOGY_STRATEGY = "NetworkTopologyStrategy";
     private static final String SIMPLE_STRATEGY = "SimpleStrategy";
     private static final String EVERYWHERE_STRATEGY = "EverywhereStrategy";
@@ -530,7 +526,7 @@ final class SchemaInspector
                 {
                     unloadableTables.add(name + ": flags " + message(e));
                 }
-                List<String> encryptedList = SYSTEM_INFO_ENCRYPTED_TABLE_NAMES.contains(name) ? systemInfoEncrypted
+                List<String> encryptedList = NodeInspector.SYSTEM_INFO_ENCRYPTED_TABLES.contains(name) ? systemInfoEncrypted
                                                                                               : encrypted;
                 TableParams params = checkTableParams(keyspace.getKey(), entry.getKey(), row, tiered, encryptedList,
                                                       unloadableClasses, unloadableTables);
@@ -582,7 +578,7 @@ final class SchemaInspector
         String compactionClass = compaction.get("class");
         String compressionClass = compression.containsKey("class") ? compression.get("class")
                                                                    : compression.get("sstable_compression");
-        if (compressionClass != null && compressionClass.toLowerCase().contains("encrypt"))
+        if (compressionClass != null && NodeInspector.isEncryptingCompressor(compressionClass))
         {
             encrypted.add(name + " (compression class " + safe(compressionClass) + ')');
             classesLoad = false;
