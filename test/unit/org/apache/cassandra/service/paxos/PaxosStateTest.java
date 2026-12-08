@@ -25,6 +25,7 @@ import com.google.common.collect.Iterables;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.schema.TableMetadata;
 
+import org.junit.After;
 import org.junit.AfterClass;
 import org.junit.Assert;
 import org.junit.BeforeClass;
@@ -66,6 +67,13 @@ public class PaxosStateTest
     public static void stopGossiper()
     {
         Gossiper.instance.stop();
+    }
+
+    @After
+    public void removeTruncationRecord()
+    {
+        // the tests use ballots from before any truncation of the table
+        SystemKeyspace.removeTruncationRecord(metadata.id);
     }
 
     @Test
