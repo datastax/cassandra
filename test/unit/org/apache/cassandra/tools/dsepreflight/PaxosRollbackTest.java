@@ -649,7 +649,8 @@ public class PaxosRollbackTest
                                     "SELECT id FROM rf3.px WHERE id = 6 LIMIT 1;\n" +
                                     "SELECT id FROM rf3.px WHERE id = 7 LIMIT 1;\n")
                           .contains("Run it through another node, with every other replica of these partitions up")
-                          .contains("Do not start DSE before every read has succeeded.");
+                          .contains("Do not start DSE before every read has succeeded.")
+                          .doesNotContain("nodes files");
         Path local = temporaryFolder.getRoot().toPath().resolve("reads-local-serial.cql");
         assertThat(new String(Files.readAllBytes(local), StandardCharsets.UTF_8)).contains("Run it through another node of data center dc1")
                                                                                  .endsWith("-- No read is needed at LOCAL_SERIAL.\n")
@@ -1500,6 +1501,13 @@ public class PaxosRollbackTest
         assertThat(run.reads(DC1_ONLY, intKey(1))).containsExactly("SERIAL READ");
         assertThat(only(run.partition(DC1_ONLY, hex(intKey(1)))).reason)
         .contains("(the node counts are unknown: a factor above the nodes is not detected)");
+        String nodeCountsUnknown = "The nodes files do not tell how many nodes each data center has: the reads take " +
+                                   "each replication factor as the replicas they can reach, so a factor above the " +
+                                   "nodes is not detected.";
+        assertThat(run.out).contains("\n" + nodeCountsUnknown + "\n");
+        assertThat(PaxosRollback.cql(run.report, PaxosRollback.SERIAL)).contains("\n-- " + nodeCountsUnknown + "\n" +
+                                                                                 "CONSISTENCY SERIAL;\n");
+        assertThat(PaxosRollback.cql(run.report, PaxosRollback.LOCAL_SERIAL)).doesNotContain(nodeCountsUnknown);
         assertThat(run.reads(EVERYWHERE, intKey(1))).containsExactly("null CHOOSE");
         assertThat(only(run.partition(EVERYWHERE, hex(intKey(1)))).reason)
         .contains("the nodes files do not tell how many nodes each data center has");

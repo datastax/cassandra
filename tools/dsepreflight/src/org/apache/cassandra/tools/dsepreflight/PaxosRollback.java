@@ -105,6 +105,14 @@ final class PaxosRollback
     private static final String QUORUM_CAVEAT = "-- The reads protect the commits this node holds alone only if " +
                                                 "they were made at QUORUM or LOCAL_QUORUM: a commit at ONE or ANY " +
                                                 "may exist on this node only.\n";
+    /**
+     * What the reads assume when the nodes files do not give the node counts ({@code singleDataCenter} null), in the
+     * output and the header of each cqlsh file with reads.
+     */
+    private static final String NODE_COUNTS_UNKNOWN = "-- The nodes files do not tell how many nodes each data " +
+                                                      "center has: the reads take each replication factor as the " +
+                                                      "replicas they can reach, so a factor above the nodes is not " +
+                                                      "detected.\n";
     /** The most partitions printed one by one; more are counted by table. */
     static final int PRINTED_PARTITIONS = 1000;
     /** The most reads whose cqlsh input is printed when {@code --cql} is not given. */
@@ -1276,14 +1284,17 @@ final class PaxosRollback
            .append("-- another replica of these keyspaces is rolled back: cqlsh <this node> -f <this file>.\n");
         out.append("-- Run it again until no statement fails.\n");
         out.append(QUORUM_CAVEAT);
-        append(writer, out.toString());
         List<PaxosRollbackReport.Partition> serial = readAfterStart(report, SERIAL);
         List<PaxosRollbackReport.Partition> localSerial = readAfterStart(report, LOCAL_SERIAL);
         if (serial.isEmpty() && localSerial.isEmpty())
         {
-            append(writer, "-- No read is needed after DSE starts.\n");
+            out.append("-- No read is needed after DSE starts.\n");
+            append(writer, out.toString());
             return;
         }
+        if (report.singleDataCenter == null)
+            out.append(NODE_COUNTS_UNKNOWN);
+        append(writer, out.toString());
         for (String consistency : List.of(SERIAL, LOCAL_SERIAL))
         {
             List<PaxosRollbackReport.Partition> partitions = SERIAL.equals(consistency) ? serial : localSerial;
@@ -1358,6 +1369,8 @@ final class PaxosRollback
             append(writer, out.toString());
             return;
         }
+        if (report.singleDataCenter == null)
+            out.append(NODE_COUNTS_UNKNOWN);
         out.append("CONSISTENCY ").append(consistency).append(";\n");
         append(writer, out.toString());
         for (PaxosRollbackReport.Partition partition : partitions)
@@ -1518,7 +1531,11 @@ final class PaxosRollback
         int localSerial = readAt(report, LOCAL_SERIAL).size();
         int afterStart = readAfterStart(report, SERIAL).size() + readAfterStart(report, LOCAL_SERIAL).size();
         if (serial + localSerial + afterStart > 0)
+        {
             out.println(QUORUM_CAVEAT.substring("-- ".length(), QUORUM_CAVEAT.length() - 1));
+            if (report.singleDataCenter == null)
+                out.println(NODE_COUNTS_UNKNOWN.substring("-- ".length(), NODE_COUNTS_UNKNOWN.length() - 1));
+        }
         if (report.cqlFile != null)
         {
             out.println("cqlsh input written to " + report.cqlFile + " (" + count(serial, "read", "reads") +
