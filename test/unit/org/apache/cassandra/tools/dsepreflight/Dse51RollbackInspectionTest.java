@@ -547,7 +547,8 @@ public class Dse51RollbackInspectionTest
         // a snapshot of another table of system is a candidate too, as for the Paxos rollback mode
         String paxosOnly = "pre-hcd-20261109T100000Z";
         Path paxosSnapshot = Files.createDirectories(node.data.resolve("system")
-                                                              .resolve("paxos-b7b7f0c2fd0a34108c053ef614bb7c2d")
+                                                              .resolve(DseFixtures.dse51().paxosSSTableDirectory()
+                                                                                  .getFileName().toString())
                                                               .resolve("snapshots").resolve(paxosOnly));
         assertThat(assertBlocked(node, "SNAPSHOT_AMBIGUOUS").messages("SNAPSHOT_AMBIGUOUS"))
         .isEqualTo("several pre-hcd-* snapshots: " + TAG + ", " + paxosOnly);
@@ -593,7 +594,7 @@ public class Dse51RollbackInspectionTest
                         deleteTree(table.resolve("snapshots"));
             }
         assertThat(assertBlocked(node, "SNAPSHOT_MISSING").messages("SNAPSHOT_MISSING"))
-        .isEqualTo("no pre-hcd-* snapshot of system.local, system.peers and DSE 5.1's system_schema tables");
+        .isEqualTo("no pre-hcd-* snapshot under system or system_schema");
     }
 
     /** With two data directories, a table held with sstables in one and as an empty copy in the other is held. */

@@ -279,8 +279,9 @@ final class Dse51RollbackInspection
     // ---- the snapshot ----
 
     /**
-     * The snapshot the restore takes: that of {@code --snapshot}, else the only complete {@code pre-hcd-*} one, with
-     * sstables of {@code system.local} and {@code system_schema.keyspaces}.
+     * The snapshot the restore takes: that of {@code --snapshot}, else the only {@code pre-hcd-*} one under a table of
+     * {@code system} or {@code system_schema}, complete or not, as for {@code --paxos-rollback}; it must hold every
+     * table the restore needs, with sstables of {@code system.local} and {@code system_schema.keyspaces}.
      */
     private void checkSnapshot()
     {
@@ -291,33 +292,26 @@ final class Dse51RollbackInspection
             required.add(SchemaConstants.SCHEMA_KEYSPACE_NAME + '.' + table);
         Set<String> withData = Set.of(SchemaConstants.SYSTEM_KEYSPACE_NAME + '.' + SystemKeyspace.LOCAL,
                                       SchemaConstants.SCHEMA_KEYSPACE_NAME + ".keyspaces");
-        // by tag: the tables held, with an sstable where one is required
+        // by tag: the required tables held, with an sstable where one is required
         Map<String, Set<String>> tablesByTag = new TreeMap<>();
-        for (String qualified : required)
-        {
-            int dot = qualified.indexOf('.');
-            String table = qualified.substring(dot + 1);
-            for (File dataDirectory : layout.dataDirectories)
-                for (File tableDirectory : listed(new File(dataDirectory, qualified.substring(0, dot)),
-                                                  f -> f.isDirectory() && isTableDirectory(f, table)))
-                    for (File snapshotDirectory : listed(new File(tableDirectory, Directories.SNAPSHOT_SUBDIR),
-                                                         File::isDirectory))
-                    {
-                        Set<String> tables = tablesByTag.computeIfAbsent(snapshotDirectory.name(),
-                                                                         t -> new TreeSet<>());
-                        if (!withData.contains(qualified) ||
-                            !listed(snapshotDirectory, f -> f.name().endsWith("-Data.db")).isEmpty())
-                            tables.add(qualified);
-                    }
-        }
-        // the default is the only pre-hcd-* snapshot, complete or not, under any table of system or system_schema, as
-        // for --paxos-rollback
         for (String keyspace : List.of(SchemaConstants.SYSTEM_KEYSPACE_NAME, SchemaConstants.SCHEMA_KEYSPACE_NAME))
             for (File dataDirectory : layout.dataDirectories)
                 for (File tableDirectory : listed(new File(dataDirectory, keyspace), File::isDirectory))
                     for (File snapshotDirectory : listed(new File(tableDirectory, Directories.SNAPSHOT_SUBDIR),
                                                          File::isDirectory))
-                        tablesByTag.computeIfAbsent(snapshotDirectory.name(), t -> new TreeSet<>());
+                    {
+                        Set<String> tables = tablesByTag.computeIfAbsent(snapshotDirectory.name(),
+                                                                         t -> new TreeSet<>());
+                        for (String qualified : required)
+                        {
+                            if (!qualified.startsWith(keyspace + '.') ||
+                                !isTableDirectory(tableDirectory, qualified.substring(keyspace.length() + 1)))
+                                continue;
+                            if (!withData.contains(qualified) ||
+                                !listed(snapshotDirectory, f -> f.name().endsWith("-Data.db")).isEmpty())
+                                tables.add(qualified);
+                        }
+                    }
         String restored = snapshot;
         if (restored == null)
         {
@@ -328,8 +322,8 @@ final class Dse51RollbackInspection
             if (tags.size() != 1)
             {
                 findings.add(tags.isEmpty()
-                             ? blocking("SNAPSHOT_MISSING", "no " + SNAPSHOT_PREFIX + "* snapshot of system.local, " +
-                                                            "system.peers and DSE 5.1's system_schema tables")
+                             ? blocking("SNAPSHOT_MISSING", "no " + SNAPSHOT_PREFIX + "* snapshot under system or " +
+                                                            "system_schema")
                              : blocking("SNAPSHOT_AMBIGUOUS", "several " + SNAPSHOT_PREFIX + "* snapshots: " +
                                                               list(tags)));
                 return;
