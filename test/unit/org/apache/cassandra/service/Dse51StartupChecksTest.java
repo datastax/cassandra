@@ -263,6 +263,51 @@ public class Dse51StartupChecksTest
         }
     }
 
+    /**
+     * In a DSE mode a marker that cannot be read (here a directory) does not refuse the start and gets a WARN naming
+     * it; a missing marker gets none.
+     */
+    @Test
+    public void aMarkerThatCannotBeReadIsLoggedInTheDseModes() throws Exception
+    {
+        assertThat(markerWarnings()).isEmpty();
+        Files.createDirectories(DseUpgradeMarker.path());
+        for (StorageCompatibilityMode mode : new StorageCompatibilityMode[]{ StorageCompatibilityMode.DSE_5_1,
+                                                                             StorageCompatibilityMode.DSE_6_8 })
+        {
+            DatabaseDescriptor.setStorageCompatibilityMode(mode);
+            assertThat(markerWarnings()).as("%s", mode)
+                                        .singleElement()
+                                        .asString()
+                                        .startsWith("Unable to read the DSE upgrade marker " + DseUpgradeMarker.path())
+                                        .endsWith(": the release it names is not checked");
+        }
+    }
+
+    /** Runs {@link DseStartupChecks#checkDsePeersWithoutFlag}; returns its WARN lines. */
+    private static List<String> markerWarnings() throws StartupException
+    {
+        Logger logger = (Logger) LoggerFactory.getLogger(DseStartupChecks.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try
+        {
+            DseStartupChecks.checkDsePeersWithoutFlag.execute(OPTIONS);
+        }
+        finally
+        {
+            logger.detachAppender(appender);
+        }
+        List<String> warnings = new ArrayList<>();
+        for (ILoggingEvent event : appender.list)
+        {
+            if (event.getLevel() == Level.WARN)
+                warnings.add(event.getFormattedMessage());
+        }
+        return warnings;
+    }
+
     /** A marker that cannot be written is logged as an ERROR naming DSE 5.1, and the start goes on. */
     @Test
     public void aMarkerThatCannotBeWrittenIsLogged() throws Exception

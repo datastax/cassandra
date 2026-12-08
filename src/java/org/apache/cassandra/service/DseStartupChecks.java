@@ -22,6 +22,7 @@ import java.nio.file.FileVisitOption;
 import java.nio.file.FileVisitResult;
 import java.nio.file.FileVisitor;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.SimpleFileVisitor;
 import java.nio.file.attribute.BasicFileAttributes;
@@ -136,7 +137,10 @@ public final class DseStartupChecks
         }
     };
 
-    /** Refuses a marker whose content names another release than {@code release}; an unreadable one is not checked. */
+    /**
+     * Refuses a marker whose content names another release than {@code release}; a missing one is not checked, and
+     * one that cannot be read only gets a warning.
+     */
     private static void checkMarkerRelease(String release) throws StartupException
     {
         String content;
@@ -144,8 +148,14 @@ public final class DseStartupChecks
         {
             content = Files.readString(DseUpgradeMarker.path());
         }
+        catch (NoSuchFileException e)
+        {
+            return;
+        }
         catch (IOException | RuntimeException e)
         {
+            logger.warn("Unable to read the DSE upgrade marker {} ({}): the release it names is not checked",
+                        DseUpgradeMarker.path(), e.toString());
             return;
         }
         if (content.startsWith("DSE ") && !content.startsWith(release + ' '))
