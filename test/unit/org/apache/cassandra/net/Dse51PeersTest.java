@@ -176,6 +176,24 @@ public class Dse51PeersTest
         }
     }
 
+    /** Without a DSE mode a DSE 5.1 peer known only from gossip, before its version is recorded, is a DSE peer. */
+    @Test
+    public void withoutTheModeADse51PeerInGossipOnlyIsADsePeer() throws Exception
+    {
+        Gossiper.instance.endpointStateMap.put(node1, capturedState(node1));
+        for (StorageCompatibilityMode mode : List.of(StorageCompatibilityMode.NONE,
+                                                     StorageCompatibilityMode.UPGRADING))
+        {
+            DatabaseDescriptor.setStorageCompatibilityMode(mode);
+            assertThat(MessagingService.instance().versions.getRawIfKnown(node1)).isNull();
+            assertThat(DsePeers.knownDsePeers()).as(mode.name()).containsExactly(node1);
+            assertThat(DseUpgradeGuards.refusalWhileUpgrading(DseUpgradeGuards.BULK_LOAD)).as(mode.name()).isNotNull();
+            assertThat(MessagingService.instance().getDsePeers())
+            .as(mode.name())
+            .containsOnlyKeys(node1.getHostAddressAndPort());
+        }
+    }
+
     /** A peer gossiping {@code NET_VERSION} {@code version} and {@code state} as {@code value}. */
     private static EndpointState stateAt(int version, ApplicationState state, VersionedValue value)
     {

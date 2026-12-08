@@ -78,6 +78,19 @@ public final class DsePeers
     }
 
     /**
+     * True when {@code state} gossips the {@code NET_VERSION} of a DSE peer whose version may not be recorded yet: in a
+     * DSE mode only DSE 6's own (256 or more), since a node at the pre-4.0 dialect that is not DSE gossips 10 or 11
+     * too; without one any that passes {@link #isDseVersion}.
+     */
+    static boolean gossipsDseVersion(EndpointState state)
+    {
+        if (DseCompat.enabled())
+            return gossipedDseVersion(state) >= 0;
+        int version = gossipedNetVersion(state);
+        return version >= 0 && isDseVersion(version, state);
+    }
+
+    /**
      * True for a recorded messaging version, or a gossiped {@code NET_VERSION}, of a DSE peer whose gossip state is
      * {@code state}: in a DSE mode one below 4.0 (DSE 6's own maps to the dialect); without one DSE 6's own (256 or
      * more), or 10 or 11 when {@code state} shows a DSE 5.1 release ({@link #gossipsDse51Release}), since a node of
@@ -172,8 +185,8 @@ public final class DsePeers
 
     /**
      * The DSE peers this node knows, sorted: those at a version of a DSE peer ({@link #isDseVersion}; in a DSE mode a
-     * DSE peer that is down is seeded at the pre-4.0 dialect from its stored release) and those gossiping a DSE
-     * {@code NET_VERSION}, unless they left the ring. None in a tool.
+     * DSE peer that is down is seeded at the pre-4.0 dialect from its stored release) and those gossiping one
+     * ({@link #gossipsDseVersion}), unless they left the ring. None in a tool.
      */
     public static Set<InetAddressAndPort> knownDsePeers()
     {
@@ -189,7 +202,7 @@ public final class DsePeers
                 peers.add(peer);
         }
         for (Map.Entry<InetAddressAndPort, EndpointState> e : Gossiper.instance.endpointStateMap.entrySet())
-            if (gossipedDseVersion(e.getValue()) >= 0)
+            if (gossipsDseVersion(e.getValue()))
                 peers.add(e.getKey());
         peers.remove(FBUtilities.getBroadcastAddressAndPort());
         peers.removeIf(peer -> hasLeftTheRing(Gossiper.instance.getEndpointStateForEndpoint(peer)));
