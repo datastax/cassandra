@@ -1455,9 +1455,11 @@ final class PaxosRollback
             out.println("  none");
         out.println("system.paxos sstables read, each on its own (" + report.rowsRead + " rows):");
         for (PaxosRollbackReport.SSTable sstable : report.sstables)
-            out.println("  " + sstable.source + ": " + sstable.path + " (" + sstable.format +
-                        (sstable.error != null ? ", unreadable: " + sstable.error
-                                               : ", " + sstable.rows + " rows, " + sstable.rowsListed + " listed") + ')');
+        {
+            String content = sstable.error != null ? ", unreadable: " + sstable.error
+                                                   : ", " + sstable.rows + " rows, " + sstable.rowsListed + " listed";
+            out.println("  " + sstable.source + ": " + sstable.path + " (" + sstable.format + content + ')');
+        }
         if (report.sstables.isEmpty())
             out.println("  none");
         out.println();

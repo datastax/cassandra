@@ -2078,8 +2078,9 @@ public class DsePreflightTest
         assertThat(help.out.replaceAll("\\s+", " "))
             .contains("Exit codes: 0 ready (warnings allowed), 1 blocking findings or cluster not ready, 2 usage or inspection error.");
         assertThat(help.out.lines()).anyMatch(l -> l.matches("^ +--paxos-rollback .*"));
-        assertThat(help.out.replaceAll("\\s+", " ")).contains("(2 replicas)")
-                                                    .contains("(--cql reads.cql: reads-local-serial.cql, reads-after-start.cql)");
+        assertThat(help.out.replaceAll("\\s+", " "))
+        .contains("(2 replicas)")
+        .contains("(--cql reads.cql: reads-local-serial.cql, reads-after-start.cql)");
         assertThat(json).doesNotExist();
     }
 

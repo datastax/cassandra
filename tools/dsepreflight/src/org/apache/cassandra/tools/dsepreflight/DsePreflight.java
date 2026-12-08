@@ -136,8 +136,8 @@ public final class DsePreflight
         }
         try
         {
-            // as a client: the configuration of the HCD 2.0 installation the tool runs from is neither read nor needed, and
-            // none of its directories is created
+            // as a client: the configuration of the HCD 2.0 installation the tool runs from is neither read nor
+            // needed, and none of its directories is created
             DatabaseDescriptor.clientInitialization(false);
         }
         catch (Throwable e)
@@ -198,7 +198,8 @@ public final class DsePreflight
         // printed first, so that a report that cannot be written as JSON still leaves the findings with the operator
         printNodeReport(report, out);
         if (cmd.hasOption("json"))
-            writeAtomically(Path.of(cmd.getOptionValue("json")), JsonUtils.JSON_OBJECT_PRETTY_WRITER.writeValueAsBytes(report));
+            writeAtomically(Path.of(cmd.getOptionValue("json")),
+                            JsonUtils.JSON_OBJECT_PRETTY_WRITER.writeValueAsBytes(report));
         return exitCode(report);
     }
 
@@ -343,9 +344,11 @@ public final class DsePreflight
     static void printNodeReport(NodeReport report, PrintStream out)
     {
         NodeReport.Node node = report.node;
-        out.println("DSE 6 preflight inspection for the upgrade to HCD 2.0 (" + NodeReport.TOOL + ' ' + report.softwareVersion + ')');
-        out.println("Node: " + (node.broadcastAddress != null ? node.broadcastAddress : report.hostname) + " (host " + report.hostname + ", host id " + node.hostId +
-                    ", data center " + node.dataCenter + ", rack " + node.rack + ", cluster " + node.clusterName + ')');
+        out.println("DSE 6 preflight inspection for the upgrade to HCD 2.0 (" + NodeReport.TOOL + ' ' +
+                    report.softwareVersion + ')');
+        out.println("Node: " + (node.broadcastAddress != null ? node.broadcastAddress : report.hostname) +
+                    " (host " + report.hostname + ", host id " + node.hostId + ", data center " + node.dataCenter +
+                    ", rack " + node.rack + ", cluster " + node.clusterName + ')');
         String installation = node.installedDseVersion == null ? "" : ", installation " + node.installedDseVersion;
         String dse = node.dseVersion == null ? "" : "DSE " + node.dseVersion + ' ';
         String release = node.releaseVersion == null ? "unknown"
@@ -353,8 +356,9 @@ public final class DsePreflight
         out.println("DSE release: " + release);
         out.println("Peers in nodes/peers: " + peersSummary(report));
         out.println();
-        out.println("Result: " + report.result + " (" + report.count(Finding.Severity.BLOCKING) + " blocking, " + report.count(Finding.Severity.WARNING) +
-                    " warnings, " + report.count(Finding.Severity.INFO) + " notes)");
+        out.println("Result: " + report.result + " (" + report.count(Finding.Severity.BLOCKING) + " blocking, " +
+                    report.count(Finding.Severity.WARNING) + " warnings, " + report.count(Finding.Severity.INFO) +
+                    " notes)");
         printFindings(report.findings, out);
         out.println();
         out.println("storage_compatibility_mode to set: " + (report.storageCompatibilityMode == null
@@ -391,7 +395,8 @@ public final class DsePreflight
                 if (!header)
                 {
                     out.println();
-                    out.println(severity == Finding.Severity.BLOCKING ? "Blocking findings:" : severity == Finding.Severity.WARNING ? "Warnings:" : "Notes:");
+                    out.println(severity == Finding.Severity.BLOCKING ? "Blocking findings:"
+                                : severity == Finding.Severity.WARNING ? "Warnings:" : "Notes:");
                     header = true;
                 }
                 out.println("  [" + finding.code + "] " + finding.message);
@@ -474,20 +479,29 @@ public final class DsePreflight
     {
         Options options = new Options();
         options.addOption(Option.builder().longOpt("dse-home").hasArg().argName("dir")
-                                .desc("the DSE installation directory (ds_version.txt); default DSE_HOME, else /opt/dse, else /usr/share/dse").build());
+                                .desc("the DSE installation directory (ds_version.txt); default DSE_HOME, else " +
+                                      "/opt/dse, else /usr/share/dse").build());
         options.addOption(Option.builder().longOpt("conf-dir").hasArg().argName("dir")
-                                .desc("DSE's Cassandra configuration directory; default /etc/dse/cassandra, else <dse home>/resources/cassandra/conf").build());
-        options.addOption(Option.builder().longOpt("cassandra-yaml").hasArg().argName("file").desc("DSE's cassandra.yaml; default <conf dir>/cassandra.yaml").build());
+                                .desc("DSE's Cassandra configuration directory; default /etc/dse/cassandra, else " +
+                                      "<dse home>/resources/cassandra/conf").build());
+        options.addOption(Option.builder().longOpt("cassandra-yaml").hasArg().argName("file")
+                                .desc("DSE's cassandra.yaml; default <conf dir>/cassandra.yaml").build());
         options.addOption(Option.builder().longOpt("dse-yaml").hasArg().argName("file")
-                                .desc("DSE's dse.yaml; default /etc/dse/dse.yaml, else <dse home>/resources/dse/conf/dse.yaml").build());
+                                .desc("DSE's dse.yaml; default /etc/dse/dse.yaml, else " +
+                                      "<dse home>/resources/dse/conf/dse.yaml").build());
         options.addOption(Option.builder().longOpt("rackdc").hasArg().argName("file")
                                 .desc("DSE's cassandra-rackdc.properties; default next to cassandra.yaml").build());
         options.addOption(Option.builder().longOpt("data-dir").hasArg().argName("dir")
-                                .desc("a data directory, instead of data_file_directories of cassandra.yaml (repeat for each)").build());
-        options.addOption(Option.builder().longOpt("metadata-dir").hasArg().argName("dir").desc("instead of metadata_directory of cassandra.yaml").build());
-        options.addOption(Option.builder().longOpt("commitlog-dir").hasArg().argName("dir").desc("instead of commitlog_directory of cassandra.yaml").build());
-        options.addOption(Option.builder().longOpt("hints-dir").hasArg().argName("dir").desc("instead of hints_directory of cassandra.yaml").build());
-        options.addOption(Option.builder().longOpt("json").hasArg().argName("file").desc("also write the report as JSON to this file").build());
+                                .desc("a data directory, instead of data_file_directories of cassandra.yaml (repeat " +
+                                      "for each)").build());
+        options.addOption(Option.builder().longOpt("metadata-dir").hasArg().argName("dir")
+                                .desc("instead of metadata_directory of cassandra.yaml").build());
+        options.addOption(Option.builder().longOpt("commitlog-dir").hasArg().argName("dir")
+                                .desc("instead of commitlog_directory of cassandra.yaml").build());
+        options.addOption(Option.builder().longOpt("hints-dir").hasArg().argName("dir")
+                                .desc("instead of hints_directory of cassandra.yaml").build());
+        options.addOption(Option.builder().longOpt("json").hasArg().argName("file")
+                                .desc("also write the report as JSON to this file").build());
         options.addOption(Option.builder().longOpt("aggregate").hasArg().argName("directory")
                                 .desc("check the JSON reports (*.json) of the nodes of a cluster in this directory, " +
                                       "instead of inspecting this node").build());
@@ -528,9 +542,9 @@ public final class DsePreflight
                                       options, 2, 2,
                                       "\nExit codes: 0 ready (warnings allowed), " +
                                       "1 blocking findings or cluster not ready, " +
-                                      "2 usage or inspection error. With --paxos-rollback: 0 every partition listed is " +
-                                      "covered by the reads listed or needs none, 1 the report needs attention, " +
-                                      "2 usage or inspection error.");
+                                      "2 usage or inspection error. With --paxos-rollback: 0 every partition " +
+                                      "listed is covered by the reads listed or needs none, 1 the report needs " +
+                                      "attention, 2 usage or inspection error.");
         writer.flush();
     }
 }

@@ -770,7 +770,8 @@ public class PaxosRollbackTest
                                 .containsExactlyInAnyOrderElementsOf(expected);
             }
         }
-        PaxosRollbackReport.OpenRow ten = run.partition(RF3, hex(intKey(10))).rowsListed.stream().filter(r -> r.source.startsWith("snapshot")).findFirst().get();
+        PaxosRollbackReport.OpenRow ten = run.partition(RF3, hex(intKey(10))).rowsListed.stream()
+                                             .filter(r -> r.source.startsWith("snapshot")).findFirst().get();
         assertThat(ten.proposalBallot).isEqualTo("d7191240-bf41-11f1-b58b-b5a15fd1fbe1");
         assertThat(ten.mostRecentCommitAt).isEqualTo("d1c368e0-bf41-11f1-9af8-aaf816ecb511");
         assertThat(PaxosRollback.cql(run.report, PaxosRollback.SERIAL)).contains("SELECT id FROM rf3.px WHERE id = 22 LIMIT 1;\n")
@@ -937,8 +938,9 @@ public class PaxosRollbackTest
         // HCD 2.0's commit, which the snapshot does not hold: listed, the restore drops it
         PaxosRollbackReport.Partition committed = run.partition(RF3, hex(intKey(8)));
         assertThat(only(committed).action).isEqualTo(Action.READ);
-        assertThat(committed.rowsListed).extracting(r -> r.source + ' ' + r.writtenBy + ' ' + r.commitNotInSnapshot + ' ' + r.proposalBallot)
-                                      .containsExactly("data directory HCD 2.0 true null");
+        assertThat(committed.rowsListed)
+        .extracting(r -> r.source + ' ' + r.writtenBy + ' ' + r.commitNotInSnapshot + ' ' + r.proposalBallot)
+        .containsExactly("data directory HCD 2.0 true null");
     }
 
     /**
@@ -1048,7 +1050,8 @@ public class PaxosRollbackTest
         assertThat(run.partition(RF3, hex(intKey(4))).rowsListed.get(0).note)
             .isEqualTo("the commit's ballot is not a time UUID, so it cannot be compared with the snapshot's");
         assertThat(only(run.partition(rf5, hex(intKey(6)))).reason).endsWith("total replication factor 5");
-        assertThat(run.report.sstables).extracting(s -> s.source + ' ' + s.rows + ' ' + s.rowsListed).containsExactly("data directory 6 4", "snapshot " + TAG + " 4 0");
+        assertThat(run.report.sstables).extracting(s -> s.source + ' ' + s.rows + ' ' + s.rowsListed)
+                                       .containsExactly("data directory 6 4", "snapshot " + TAG + " 4 0");
         assertThat(run.out).startsWith("DSE 6 rollback: open Paxos rounds of this node and the commits the restore drops (")
                            .contains(run.report.sstables.get(0).path + " (" + run.report.sstables.get(0).format + ", 6 rows, 4 listed)\n");
         assertThat(run.out).contains("    id = 2: READ at SERIAL\n      commit in data directory, " + new File(run.report.sstables.get(0).path).name() +
@@ -1138,7 +1141,8 @@ public class PaxosRollbackTest
         Run run = assertExit(run(node), DsePreflight.EXIT_READY);
         assertThat(run.report.partitions).hasSize(partitions);
         assertThat(run.out).contains("Partitions listed, counted by table (" + partitions + " partitions, more than " +
-                                     PaxosRollback.PRINTED_PARTITIONS + "; the JSON report of --json lists each one):\n" +
+                                     PaxosRollback.PRINTED_PARTITIONS + "; the JSON report of --json lists each " +
+                                     "one):\n" +
                                      "  rf3.px: READ at SERIAL: " + partitions + "\n")
                            .contains(partitions + " reads are listed, too many to print: --cql <file> writes them to " +
                                      "files.")

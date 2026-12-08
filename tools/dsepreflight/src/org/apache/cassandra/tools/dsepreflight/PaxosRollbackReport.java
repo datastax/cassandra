@@ -40,11 +40,13 @@ public final class PaxosRollbackReport
     /** {@link #result}: every partition listed is covered by the reads listed (or needs none) */
     public static final String READS_LISTED = "READS_LISTED";
     /**
-     * {@link #result}: partitions listed, none of which needs a read (LocalStrategy, or commits the snapshot does not hold
-     * where this node is the whole quorum)
+     * {@link #result}: partitions listed, none of which needs a read (LocalStrategy, or commits the snapshot does not
+     * hold where this node is the whole quorum)
      */
     public static final String NO_READ_NEEDED = "NO_READ_NEEDED";
-    /** {@link #result}: some partitions listed need a decision of the operator, or the report lists {@link #problems} */
+    /**
+     * {@link #result}: some partitions listed need a decision of the operator, or the report lists {@link #problems}
+     */
     public static final String NEEDS_ATTENTION = "NEEDS_ATTENTION";
 
     /** What to do for a partition at one serial consistency. */
@@ -53,13 +55,13 @@ public final class PaxosRollbackReport
         /** the read is listed */
         READ,
         /**
-         * no read is needed: the keyspace is local to each node, or the partition is listed only for commits the snapshot
-         * does not hold and this node is the whole quorum
+         * no read is needed: the keyspace is local to each node, or the partition is listed only for commits the
+         * snapshot does not hold and this node is the whole quorum
          */
         SKIPPED,
         /**
-         * the read is listed apart, to run through this node once DSE runs on it and before another replica of the keyspace
-         * is rolled back: no quorum can be formed at that consistency while this node is down (replication factor 2)
+         * the read is listed apart, to run through this node once DSE runs on it and before another replica of the
+         * keyspace is rolled back: no quorum can be formed at that consistency while this node is down (2 replicas)
          */
         AFTER_START,
         /** the node is the whole quorum at that consistency: no read protects the round */
@@ -67,8 +69,8 @@ public final class PaxosRollbackReport
         /** no read is listed: SERIAL and LOCAL_SERIAL may be different quorums, and the table's is not given */
         CHOOSE,
         /**
-         * no read is listed: the partition cannot be located, the replication contradicts this node, or the QUORUM of the
-         * replication factor is above the replicas a read can reach
+         * no read is listed: the partition cannot be located, the replication contradicts this node, or the QUORUM of
+         * the replication factor is above the replicas a read can reach
          */
         MANUAL
     }
@@ -247,8 +249,8 @@ public final class PaxosRollbackReport
     }
 
     /**
-     * A row of {@code system.paxos} listed, in one sstable: one with an open round, or one whose commit the snapshot does
-     * not hold ({@link #commitNotInSnapshot}).
+     * A row of {@code system.paxos} listed, in one sstable: one with an open round, or one whose commit the snapshot
+     * does not hold ({@link #commitNotInSnapshot}).
      */
     @JsonIgnoreProperties(ignoreUnknown = true)
     @JsonInclude(JsonInclude.Include.NON_NULL)
@@ -259,12 +261,14 @@ public final class PaxosRollbackReport
         @JsonProperty("sstable")
         public String sstable;
         /**
-         * by {@code proposal_version} ({@code most_recent_commit_version} for {@link #commitNotInSnapshot}): {@code DSE}
-         * (256 and up), {@code HCD 2.0} (12 to 255), or {@code unknown}
+         * by {@code proposal_version} ({@code most_recent_commit_version} for {@link #commitNotInSnapshot}):
+         * {@code DSE} (256 and up), {@code HCD 2.0} (12 to 255), or {@code unknown}
          */
         @JsonProperty("written_by")
         public String writtenBy;
-        /** {@code proposal_version} ({@code most_recent_commit_version} for {@link #commitNotInSnapshot}); null if none */
+        /**
+         * {@code proposal_version} ({@code most_recent_commit_version} for {@link #commitNotInSnapshot}); null if none
+         */
         @JsonProperty("version")
         public Integer version;
         /** null for {@link #commitNotInSnapshot} */
@@ -276,7 +280,9 @@ public final class PaxosRollbackReport
         /** whether the proposal changes nothing (a serial read, an LWT that did not apply); null when unknown */
         @JsonProperty("empty_proposal")
         public Boolean emptyProposal;
-        /** true when the row is listed for its commit, which the snapshot does not hold or holds at an earlier ballot */
+        /**
+         * true when the row is listed for its commit, which the snapshot does not hold or holds at an earlier ballot
+         */
         @JsonProperty("commit_not_in_snapshot")
         public Boolean commitNotInSnapshot;
         @JsonProperty("note")
