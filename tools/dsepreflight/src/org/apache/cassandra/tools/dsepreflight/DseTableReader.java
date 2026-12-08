@@ -29,6 +29,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.BiConsumer;
+import java.util.function.BiPredicate;
 import java.util.regex.Pattern;
 import javax.annotation.Nullable;
 
@@ -36,6 +37,8 @@ import com.google.common.annotations.VisibleForTesting;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import org.apache.cassandra.config.Config;
+import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.ColumnIdentifier;
 import org.apache.cassandra.cql3.UntypedResultSet;
 import org.apache.cassandra.db.Directories;
@@ -61,9 +64,11 @@ import org.apache.cassandra.io.sstable.format.bti.BtiFormat;
 import org.apache.cassandra.io.sstable.metadata.MetadataType;
 import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.io.util.FileUtils;
+import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.schema.TableMetadataRef;
 import org.apache.cassandra.utils.FBUtilities;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 /**
  * Reads the rows of one table from a node's sstables, offline and read-only: those of the data directories or of a
@@ -264,15 +269,33 @@ final class DseTableReader
     {
         List<Descriptor> descriptors = new ArrayList<>();
         // an unreadable transaction log fails the read: the schema must be exact, and HCD 2.0 would fail on it too
-        List<File> dataFiles = LifecycleTransaction.getFiles(directory.toPath(),
-                                                             DseTableReader::isFinalDataFile,
-                                                             Directories.OnTxnErr.THROW);
-        for (File dataFile : dataFiles)
+        for (File dataFile : committedFiles(directory, DseTableReader::isFinalDataFile))
             descriptors.add(Descriptor.fromFileWithComponent(dataFile, false).left);
         return descriptors;
     }
 
-    private static boolean isFinalDataFile(File file, Directories.FileType type)
+    /**
+     * The files of the committed transactions of a directory that {@code filter} accepts; throws for a log it cannot
+     * use. The logs are verified as a node in a DSE mode verifies them ({@link DseCompat#writesForDse}: the checks are
+     * the same in {@code DSE_5_1} and the DSE 6 modes): the tool runs in {@code NONE}, which refuses remove records DSE
+     * writes and the node accepts. The tool runs on one thread, so the configured mode is set around the read only.
+     */
+    static List<File> committedFiles(File directory, BiPredicate<File, Directories.FileType> filter)
+    {
+        Config conf = DatabaseDescriptor.getRawConfig();
+        StorageCompatibilityMode configured = conf.storage_compatibility_mode;
+        conf.storage_compatibility_mode = StorageCompatibilityMode.DSE_6_8;
+        try
+        {
+            return LifecycleTransaction.getFiles(directory.toPath(), filter, Directories.OnTxnErr.THROW);
+        }
+        finally
+        {
+            conf.storage_compatibility_mode = configured;
+        }
+    }
+
+    static boolean isFinalDataFile(File file, Directories.FileType type)
     {
         return type == Directories.FileType.FINAL && file.name().endsWith("-" + Components.DATA.name);
     }

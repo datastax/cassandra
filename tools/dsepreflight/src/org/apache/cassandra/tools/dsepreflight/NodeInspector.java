@@ -52,7 +52,6 @@ import com.google.common.base.Throwables;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.DseCompatibilityConfig;
-import org.apache.cassandra.db.Directories;
 import org.apache.cassandra.db.commitlog.CommitLogDescriptor;
 import org.apache.cassandra.db.lifecycle.LifecycleTransaction;
 import org.apache.cassandra.dht.IPartitioner;
@@ -1132,7 +1131,7 @@ final class NodeInspector
         boolean throughLogs = true;
         try
         {
-            committed = committedDataFiles(directory);
+            committed = DseTableReader.committedFiles(directory, DseTableReader::isFinalDataFile);
         }
         catch (RuntimeException e)
         {
@@ -1293,15 +1292,6 @@ final class NodeInspector
             }
         }
         report.inputs.put("disk_space", space);
-    }
-
-    /** The {@code -Data.db} files of the committed transactions of a table directory; throws for an unusable log. */
-    private static List<File> committedDataFiles(File directory)
-    {
-        return LifecycleTransaction.getFiles(directory.toPath(),
-                                             (file, type) -> type == Directories.FileType.FINAL &&
-                                                             file.name().endsWith("-Data.db"),
-                                             Directories.OnTxnErr.THROW);
     }
 
     /** Whether a compressor class is one of DSE's encrypting ones, which HCD 2.0 lacks: its name holds "encrypt". */
