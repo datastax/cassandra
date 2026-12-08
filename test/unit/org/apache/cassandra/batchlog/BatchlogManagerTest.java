@@ -654,7 +654,7 @@ public class BatchlogManagerTest
     }
 
     @Test
-    public void testBatchesAtEveryDecodedVersionAreReplayed() throws Exception
+    public void testBatchesAtWrittenVersionsAreReplayed() throws Exception
     {
         TableMetadata cfm = Keyspace.open(KEYSPACE1).getColumnFamilyStore(CF_STANDARD7).metadata();
         long timestamp = currentTimeMillis() - BatchlogManager.getBatchlogTimeout();
@@ -663,7 +663,7 @@ public class BatchlogManagerTest
         {
             if (version.value < MessagingService.minimum_version)
                 continue;
-            // every version the serializers decode is replayed, including those this node does not write
+            // every version from the minimum is accepted, including those this node does not write
             assertTrue(version.toString(), BatchlogManager.isSupportedVersion(version.value));
             if (version.value > MessagingService.maximum_version)
                 continue;

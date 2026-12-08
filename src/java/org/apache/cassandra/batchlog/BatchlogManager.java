@@ -126,13 +126,15 @@ public class BatchlogManager implements BatchlogManagerMBean
     private static final int KEPT_BATCHES_LISTED = 10;
 
     // What an operator can do with a batch this node cannot replay
-    private static final String RECOVERY = "Deleting a batch drops its mutations, which may not have reached every " +
-                                           "replica. To keep them, repair the keyspaces written by logged batches, " +
-                                           "or save the row (SELECT id, mutations, version FROM system.batches WHERE " +
-                                           "id = <id>), insert it into system.batches of a node running the software " +
-                                           "version that wrote it and restart that node, whose first replay after a " +
-                                           "start replays it; then delete the row on this node (DELETE FROM " +
-                                           "system.batches WHERE id = <id>)";
+    private static final String RECOVERY = "Deleting a batch drops its mutations, which may not have reached any " +
+                                           "replica. To keep them, save the row (SELECT id, mutations, version FROM " +
+                                           "system.batches WHERE id = <id>), insert it into system.batches of a node " +
+                                           "running the software version that wrote it and restart that node, whose " +
+                                           "first replay after a start replays it, before the smallest " +
+                                           "gc_grace_seconds of the tables of the batch has passed since it was " +
+                                           "written (a replay drops an older batch); then delete the row on this " +
+                                           "node (DELETE FROM system.batches WHERE id = <id>). A repair restores " +
+                                           "only the mutations that reached at least one replica";
 
     // Single-thread executor service for scheduling and serializing log replay.
     private final ScheduledExecutorPlus batchlogTasks;
@@ -277,8 +279,9 @@ public class BatchlogManager implements BatchlogManagerMBean
                                              SchemaConstants.SYSTEM_KEYSPACE_NAME, SystemKeyspace.BATCHES);
                 for (UntypedResultSet.Row row : executeInternalWithPaging(query, PageSize.inRows(DEFAULT_PAGE_SIZE)))
                 {
-                    if (!isSupportedVersion(row.getInt("version")))
-                        keptBatches.add(row.getTimeUUID("id"));
+                    int version = row.getInt("version");
+                    if (!isSupportedVersion(version))
+                        keep(row.getTimeUUID("id"), version);
                 }
                 return keptBatchesFailure();
             }).get();
@@ -311,7 +314,7 @@ public class BatchlogManager implements BatchlogManagerMBean
             ids += " and " + (count - KEPT_BATCHES_LISTED) + " more";
         return new IllegalStateException(String.format("%s of system.batches written by another version of the " +
                                                        "software, at a messaging version this node does not decode, " +
-                                                       "%s kept and not replayed: %s. %s; then retry",
+                                                       "%s kept and not replayed: %s. %s. Then retry",
                                                        count == 1 ? "1 batch" : count + " batches",
                                                        count == 1 ? "is" : "are", ids, RECOVERY));
     }
@@ -355,6 +358,15 @@ public class BatchlogManager implements BatchlogManagerMBean
                              "{} batches whose mutations were replayed are retained in the batchlog awaiting successful interceptor callbacks",
                              batchesAwaitingInterceptor.size());
         logger.trace("Finished replayFailedBatches");
+    }
+
+    /** Keeps the batch in system.batches without replaying it, and logs that the first time. */
+    private void keep(TimeUUID id, int version)
+    {
+        if (keptBatches.add(id))
+            logger.error("Batch {} of system.batches was written by another version of the software, at messaging " +
+                         "version {} that this node does not decode; it is kept and not replayed. {}",
+                         id, version, RECOVERY.replace("<id>", id.toString()));
     }
 
     /** Whether the serializers of this node decode a mutation at {@code version}. */
@@ -431,10 +443,7 @@ public class BatchlogManager implements BatchlogManagerMBean
             // replicas only
             if (!isSupportedVersion(version))
             {
-                if (keptBatches.add(id))
-                    logger.error("Batch {} of system.batches was written by another version of the software, at " +
-                                 "messaging version {} that this node does not decode; it is kept and not replayed. {}",
-                                 id, version, RECOVERY.replace("<id>", id.toString()));
+                keep(id, version);
                 continue;
             }
 
