@@ -1030,8 +1030,8 @@ public enum CassandraRelevantProperties
     // the same way whatever the memtable index used.
     SAI_VECTOR_LIVE_INDEX("cassandra.sai.vector.live_index", "aint8"),
     // Vectors a compressed memtable index records, and searches exactly, before it fixes its model (for Affine INT8,
-    // the mean it centers on) when it has none to start from
-    SAI_VECTOR_LIVE_INDEX_COLD_START_VECTORS("cassandra.sai.vector.live_index_cold_start_vectors", "1024"),
+    // the mean it centers on) when it has none to start from; 0 uses JVector's default for the index kind
+    SAI_VECTOR_LIVE_INDEX_TRAINING_VECTORS("cassandra.sai.vector.live_index_training_vectors", "0"),
 
     // NVQ number of subvectors. This isn't really expected to change much so we're only exposing
     // it as a global variable in case it's needed.

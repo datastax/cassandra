@@ -28,6 +28,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -37,6 +38,7 @@ import com.google.common.base.MoreObjects;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import io.github.jbellis.jvector.graph.StreamingAffineInt8Index;
 import io.github.jbellis.jvector.vector.VectorSimilarityFunction;
 import org.apache.cassandra.cql3.Operator;
 import org.apache.cassandra.cql3.statements.schema.IndexTarget;
@@ -62,7 +64,7 @@ import org.apache.cassandra.index.sai.analyzer.AbstractAnalyzer;
 import org.apache.cassandra.index.sai.disk.format.IndexFeatureSet;
 import org.apache.cassandra.index.sai.disk.format.Version;
 import org.apache.cassandra.index.sai.disk.v1.IndexWriterConfig;
-import org.apache.cassandra.index.sai.disk.vector.LiveIndexMean;
+import org.apache.cassandra.index.sai.disk.vector.VectorMemtableIndex;
 import org.apache.cassandra.index.sai.disk.vector.VectorValidation;
 import org.apache.cassandra.index.sai.iterators.KeyRangeAntiJoinIterator;
 import org.apache.cassandra.index.sai.iterators.KeyRangeIterator;
@@ -141,8 +143,9 @@ public class IndexContext
     private final VectorSimilarityFunction vectorSimilarityFunction;
 
     private final ConcurrentMap<Memtable, MemtableIndex> liveMemtables = new ConcurrentHashMap<>();
-    // the mean vector memtable indexes center Affine INT8 codes on, carried across memtables
-    private final LiveIndexMean liveIndexMean = new LiveIndexMean();
+    // the Affine INT8 model of the last flushed memtable index, which the next memtable index starts from; null until
+    // a memtable index has one (so after a restart, until the first flush)
+    private final AtomicReference<StreamingAffineInt8Index.Model> liveIndexModel = new AtomicReference<>();
 
     private final IndexViewManager viewManager;
     @SuppressWarnings("OptionalUsedAsFieldOrParameterType")
@@ -451,12 +454,24 @@ public class IndexContext
     public void renewMemtable(Memtable renewed)
     {
         // remove every index but the one that corresponds to the post-truncate Memtable
-        liveMemtables.keySet().removeIf(m -> m != renewed);
+        liveMemtables.entrySet().removeIf(e -> {
+            if (e.getKey() == renewed)
+                return false;
+            closeLiveIndex(e.getValue());
+            return true;
+        });
     }
 
     public void discardMemtable(Memtable discarded)
     {
-        liveMemtables.remove(discarded);
+        closeLiveIndex(liveMemtables.remove(discarded));
+    }
+
+    /** Stops a memtable vector index's background work, which reads the memtable's vectors, before they are freed. */
+    private static void closeLiveIndex(MemtableIndex index)
+    {
+        if (index instanceof VectorMemtableIndex)
+            ((VectorMemtableIndex) index).closeLiveIndex();
     }
 
     public MemtableIndex getPendingMemtableIndex(LifecycleNewTracker tracker)
@@ -649,10 +664,17 @@ public class IndexContext
         return viewManager.getView();
     }
 
-    /** The mean vector this index's memtable indexes center Affine INT8 codes on; see {@link LiveIndexMean}. */
-    public LiveIndexMean getLiveIndexMean()
+    /** The Affine INT8 model the next memtable index starts from, or null to start cold. */
+    @Nullable
+    public StreamingAffineInt8Index.Model getLiveIndexModel()
     {
-        return liveIndexMean;
+        return liveIndexModel.get();
+    }
+
+    /** Records the model of a flushed memtable index, for the next memtable index to start from. */
+    public void setLiveIndexModel(StreamingAffineInt8Index.Model model)
+    {
+        liveIndexModel.set(model);
     }
 
     public View getReferencedView(long timeoutNanos)
