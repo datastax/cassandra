@@ -303,7 +303,7 @@ public class InboundConnectionInitiator
         public void handlerAdded(ChannelHandlerContext ctx) throws Exception
         {
             handshakeTimeout = ctx.executor().schedule(() -> {
-                InetSocketAddress remote = (InetSocketAddress) ctx.channel().remoteAddress();
+                SocketAddress remote = ctx.channel().remoteAddress();
                 if (initiate == null)
                 {
                     // no first message decoded: none or part of one arrived, a pre-4.0 one outside the mode, or one
@@ -324,7 +324,8 @@ public class InboundConnectionInitiator
                     return;
                 }
                 logger.error("Timeout handshaking with {} (on {})",
-                             initiate.from != null ? SocketFactory.addressId(initiate.from, remote) : remote,
+                             initiate.from != null && remote instanceof InetSocketAddress
+                             ? SocketFactory.addressId(initiate.from, (InetSocketAddress) remote) : remote,
                              settings.bindAddress);
                 failHandshake(ctx);
             }, HandshakeProtocol.TIMEOUT_MILLIS, MILLISECONDS);
