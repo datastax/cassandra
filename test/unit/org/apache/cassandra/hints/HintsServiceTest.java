@@ -994,7 +994,7 @@ public class HintsServiceTest
     /**
      * In the DSE 5.1 storage mode a write at ANY of two mutations, one acknowledged by its replica whose hint the
      * mode's hints files cannot hold, the other to a live replica that does not answer, succeeds with the second one
-     * hinted.
+     * hinted. Outside the mode the coordinator's fallback hints both.
      */
     @Test
     public void testMutateAtAnyWithAnAcknowledgedRefusedHintHintsTheOtherInTheDse51Mode() throws Exception
@@ -1033,12 +1033,17 @@ public class HintsServiceTest
             long refusedBefore = DseCompatRefusals.count(Dse51Hints.REFUSED_HINT);
             long inProgress = StorageMetrics.totalHintsInProgress.getCount();
 
-            StorageProxy.mutate(List.of(acknowledged, silent), ConsistencyLevel.ANY,
-                                Dispatcher.RequestTime.forImmediateExecution(),
-                                ClientRequestsMetricsProvider.instance.metrics(KEYSPACE), ClientState.forInternalCalls());
+            mutateAtAny(List.of(acknowledged, silent));
             Awaitility.await().atMost(30, TimeUnit.SECONDS)
                       .until(() -> StorageMetrics.totalHintsInProgress.getCount() == inProgress);
             assertEquals(hintsBefore + 1, StorageMetrics.totalHints.getCount());
+            assertEquals(refusedBefore, DseCompatRefusals.count(Dse51Hints.REFUSED_HINT));
+
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.NONE);
+            mutateAtAny(List.of(acknowledged, silent));
+            Awaitility.await().atMost(30, TimeUnit.SECONDS)
+                      .until(() -> StorageMetrics.totalHintsInProgress.getCount() == inProgress);
+            assertEquals(hintsBefore + 3, StorageMetrics.totalHints.getCount());
             assertEquals(refusedBefore, DseCompatRefusals.count(Dse51Hints.REFUSED_HINT));
         }
         finally
@@ -1054,8 +1059,12 @@ public class HintsServiceTest
 
     private static void mutateAtAny(Mutation mutation)
     {
-        StorageProxy.mutate(Collections.singletonList(mutation), ConsistencyLevel.ANY,
-                            Dispatcher.RequestTime.forImmediateExecution(),
+        mutateAtAny(Collections.singletonList(mutation));
+    }
+
+    private static void mutateAtAny(List<Mutation> mutations)
+    {
+        StorageProxy.mutate(mutations, ConsistencyLevel.ANY, Dispatcher.RequestTime.forImmediateExecution(),
                             ClientRequestsMetricsProvider.instance.metrics(KEYSPACE), ClientState.forInternalCalls());
     }
 
