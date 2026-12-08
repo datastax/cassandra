@@ -75,10 +75,11 @@ public class DseGossipTest
     private static final Map<String, Integer> DSE_ORDINALS = new HashMap<>();
     static
     {
-        String[] names = { "STATUS", "LOAD", "SCHEMA", "DC", "RACK", "RELEASE_VERSION", "REMOVAL_COORDINATOR", "INTERNAL_IP",
-                           "NATIVE_TRANSPORT_ADDRESS", "DSE_GOSSIP_STATE", "SEVERITY", "NET_VERSION", "HOST_ID", "TOKENS",
-                           "NATIVE_TRANSPORT_READY", "NATIVE_TRANSPORT_PORT", "NATIVE_TRANSPORT_PORT_SSL", "STORAGE_PORT",
-                           "STORAGE_PORT_SSL", "JMX_PORT", "SCHEMA_COMPATIBILITY_VERSION", "DISK_USAGE" };
+        String[] names = { "STATUS", "LOAD", "SCHEMA", "DC", "RACK", "RELEASE_VERSION", "REMOVAL_COORDINATOR",
+                           "INTERNAL_IP", "NATIVE_TRANSPORT_ADDRESS", "DSE_GOSSIP_STATE", "SEVERITY", "NET_VERSION",
+                           "HOST_ID", "TOKENS", "NATIVE_TRANSPORT_READY", "NATIVE_TRANSPORT_PORT",
+                           "NATIVE_TRANSPORT_PORT_SSL", "STORAGE_PORT", "STORAGE_PORT_SSL", "JMX_PORT",
+                           "SCHEMA_COMPATIBILITY_VERSION", "DISK_USAGE" };
         for (int i = 0; i < names.length; i++)
             DSE_ORDINALS.put(names[i], i);
         for (int i = 1; i <= 10; i++)
@@ -87,8 +88,10 @@ public class DseGossipTest
     private static final int DSE_GENERATION = 1790256234;
     private static final int DSE_HEARTBEAT = 819;
     /** The captured gossipinfo hides the tokens: a real one in their place. */
-    private static final List<Token> TOKENS = Collections.singletonList(Murmur3Partitioner.instance.getToken(ByteBufferUtil.bytes("k")));
-    private static final InetAddressAndPort DSE_ENDPOINT = InetAddressAndPort.getByAddressOverrideDefaults(InetAddresses.forString("127.0.0.1"), 7000);
+    private static final List<Token> TOKENS =
+        Collections.singletonList(Murmur3Partitioner.instance.getToken(ByteBufferUtil.bytes("k")));
+    private static final InetAddressAndPort DSE_ENDPOINT =
+        InetAddressAndPort.getByAddressOverrideDefaults(InetAddresses.forString("127.0.0.1"), 7000);
 
     private StorageCompatibilityMode modeBefore;
 
@@ -96,7 +99,8 @@ public class DseGossipTest
     public static void startup()
     {
         DatabaseDescriptor.daemonInitialization();
-        // the gossiper checks that state changes run on the gossip stage; the property is read when the class initialises
+        // the gossiper checks that state changes run on the gossip stage; the property is read when the class
+        // initialises
         try (WithProperties properties = new WithProperties().set(GOSSIP_DISABLE_THREAD_VALIDATION, true))
         {
             Gossiper.instance.getClass();
@@ -138,7 +142,8 @@ public class DseGossipTest
     public void publishesTheVersionDseCanParseInDse6Mode()
     {
         dse6();
-        assertThat(factory().networkVersion().value).isEqualTo(String.valueOf(DseCompat.NET_VERSION_PUBLISHED)).isEqualTo("12");
+        assertThat(factory().networkVersion().value).isEqualTo(String.valueOf(DseCompat.NET_VERSION_PUBLISHED))
+                                                    .isEqualTo("12");
         none();
         assertThat(factory().networkVersion().value).isEqualTo(String.valueOf(MessagingService.current_version));
         // the explicit-version variant used by tests is not affected by the mode
@@ -173,12 +178,14 @@ public class DseGossipTest
         {
             dse6();
             for (DseVersion v : DseVersion.values())
-                assertThat(recordedVersion(peer, String.valueOf(v.relativeMessagingVersion << 8))).as(v.name()).isEqualTo(DSE_DIALECT);
+                assertThat(recordedVersion(peer, String.valueOf(v.relativeMessagingVersion << 8)))
+                .as(v.name()).isEqualTo(DSE_DIALECT);
             assertThat(recordedVersion(peer, "1280")).as("6.9.0-6.9.6").isEqualTo(DSE_DIALECT);
             // what HCD 1.2 at the dialect, a 4.0 peer and a peer of this software gossip is stored as it is
             assertThat(recordedVersion(peer, "11")).isEqualTo(11);
             assertThat(recordedVersion(peer, "12")).isEqualTo(12);
-            assertThat(recordedVersion(peer, String.valueOf(MessagingService.current_version))).isEqualTo(MessagingService.current_version);
+            assertThat(recordedVersion(peer, String.valueOf(MessagingService.current_version)))
+            .isEqualTo(MessagingService.current_version);
             // a value this software cannot parse is ignored with a warning, the recorded version stays
             Logger storageLogger = (Logger) LoggerFactory.getLogger(DseDialectVersions.class);
             ListAppender<ILoggingEvent> appender = new ListAppender<>();
@@ -194,7 +201,8 @@ public class DseGossipTest
             }
             assertThat(appender.list).filteredOn(e -> e.getLevel() == Level.WARN)
                                      .extracting(ILoggingEvent::getFormattedMessage)
-                                     .containsExactly("Ignoring the NET_VERSION '6.9.26' gossiped by " + peer + ": not a messaging version");
+                                     .containsExactly("Ignoring the NET_VERSION '6.9.26' gossiped by " + peer +
+                                                      ": not a messaging version");
         }
         finally
         {
@@ -230,8 +238,9 @@ public class DseGossipTest
         }
         assertThat(appender.list).filteredOn(e -> e.getLevel() == Level.WARN)
                                  .extracting(ILoggingEvent::getFormattedMessage)
-                                 .containsExactly("Peer " + pre40 + " gossips NET_VERSION 11: it is not a DSE 6 node, the only " +
-                                                  "kind of peer supported below messaging version 4.0 in " +
+                                 .containsExactly("Peer " + pre40 + " gossips NET_VERSION 11: it is not a DSE 6 " +
+                                                  "node, the only kind of peer supported below messaging version " +
+                                                  "4.0 in " +
                                                   "storage_compatibility_mode DSE_6_8");
     }
 
@@ -244,10 +253,12 @@ public class DseGossipTest
             dse6();
             // the handshake with a peer of this software came first, its gossip second
             MessagingService.instance().versions.set(peer, MessagingService.current_version);
-            assertThat(recordedVersion(peer, String.valueOf(DseCompat.NET_VERSION_PUBLISHED))).isEqualTo(MessagingService.current_version);
+            assertThat(recordedVersion(peer, String.valueOf(DseCompat.NET_VERSION_PUBLISHED)))
+            .isEqualTo(MessagingService.current_version);
             // gossip first: 12 is recorded until a handshake says more
             MessagingService.instance().versions.reset(peer);
-            assertThat(recordedVersion(peer, String.valueOf(DseCompat.NET_VERSION_PUBLISHED))).isEqualTo(DseCompat.NET_VERSION_PUBLISHED);
+            assertThat(recordedVersion(peer, String.valueOf(DseCompat.NET_VERSION_PUBLISHED)))
+            .isEqualTo(DseCompat.NET_VERSION_PUBLISHED);
             // a peer rolled back to DSE is recorded at the dialect whatever was negotiated before
             MessagingService.instance().versions.set(peer, MessagingService.current_version);
             assertThat(recordedVersion(peer, "1536")).isEqualTo(DSE_DIALECT);
@@ -274,7 +285,8 @@ public class DseGossipTest
             MessagingService.instance().versions.set(peer, MessagingService.current_version);
             assertThat(recordedVersion(peer, "12")).isEqualTo(12);
             // a peer of this software still in DSE_6_8 or DSE_6_9 while the nodes leave the mode
-            Gossiper.instance.getEndpointStateForEndpoint(peer).addApplicationState(ApplicationState.X_11_PADDING, factory().dseState("6.8.1"));
+            Gossiper.instance.getEndpointStateForEndpoint(peer)
+                             .addApplicationState(ApplicationState.X_11_PADDING, factory().dseState("6.8.1"));
             MessagingService.instance().versions.set(peer, MessagingService.current_version);
             assertThat(recordedVersion(peer, "12")).isEqualTo(MessagingService.current_version);
             // gossip first: 12 is recorded until a handshake says more
@@ -341,7 +353,8 @@ public class DseGossipTest
     {
         List<Object[]> states = new ArrayList<>();
         for (GossipState s : DseFixtures.gossipStates(DseVersion.DSE_6_9_26))
-            states.add(s.name.equals("TOKENS") ? new Object[]{ DSE_ORDINALS.get("TOKENS"), tokens } : dseState(s.name, s.version, s.value));
+            states.add(s.name.equals("TOKENS") ? new Object[]{ DSE_ORDINALS.get("TOKENS"), tokens }
+                                               : dseState(s.name, s.version, s.value));
         return states;
     }
 
@@ -400,7 +413,8 @@ public class DseGossipTest
         assertThat(state.getTokens(Murmur3Partitioner.instance)).containsExactlyElementsOf(TOKENS);
         assertThat(state.getStatus()).isEqualTo("NORMAL");
         // DSE_GOSSIP_STATE lands in the padding slot with the same ordinal; only compatstatus reads it
-        assertThat(values.get(ApplicationState.X_11_PADDING)).contains("\"dse_version\":\"6.9.26\"").contains("\"cluster_name\":\"Test Cluster\"");
+        assertThat(values.get(ApplicationState.X_11_PADDING)).contains("\"dse_version\":\"6.9.26\"")
+                                                             .contains("\"cluster_name\":\"Test Cluster\"");
         // the DSE states from ordinal 15 on are kept in unused padding slots, never in the states of this software
         // that share their ordinal (INTERNAL_ADDRESS_AND_PORT, NATIVE_ADDRESS_AND_PORT, STATUS_WITH_PORT, ...)
         assertThat(values).containsEntry(DseGossipStates.NATIVE_TRANSPORT_PORT_SLOT, "9042")
@@ -409,15 +423,18 @@ public class DseGossipTest
                           .containsEntry(DseGossipStates.DSE_ONLY_SLOTS.get(18), "7001")
                           .containsEntry(DseGossipStates.DSE_ONLY_SLOTS.get(19), "7199")
                           .containsEntry(DseGossipStates.DSE_ONLY_SLOTS.get(20), "2")
-                          .doesNotContainKeys(ApplicationState.INTERNAL_ADDRESS_AND_PORT, ApplicationState.NATIVE_ADDRESS_AND_PORT,
+                          .doesNotContainKeys(ApplicationState.INTERNAL_ADDRESS_AND_PORT,
+                                              ApplicationState.NATIVE_ADDRESS_AND_PORT,
                                               ApplicationState.STATUS_WITH_PORT, ApplicationState.SSTABLE_VERSIONS,
-                                              ApplicationState.DISK_USAGE, ApplicationState.INDEX_STATUS, ApplicationState.INTERNAL_IP)
+                                              ApplicationState.DISK_USAGE, ApplicationState.INDEX_STATUS,
+                                              ApplicationState.INTERNAL_IP)
                           .hasSize(18);
 
         // the gossiper then combines the native transport address and port, versioned by the newer of the two; the
         // captured node gossips no INTERNAL_IP, so there is no listen address to combine with its storage port
         DseGossipStates.deriveAddressesAndPorts(DSE_ENDPOINT, state, null);
-        assertThat(state.getApplicationState(ApplicationState.NATIVE_ADDRESS_AND_PORT).value).isEqualTo("127.0.0.1:9042");
+        assertThat(state.getApplicationState(ApplicationState.NATIVE_ADDRESS_AND_PORT).value)
+        .isEqualTo("127.0.0.1:9042");
         assertThat(state.getApplicationState(ApplicationState.NATIVE_ADDRESS_AND_PORT).version).isEqualTo(7);
         assertThat(state.getApplicationState(ApplicationState.INTERNAL_ADDRESS_AND_PORT)).isNull();
     }
@@ -440,9 +457,11 @@ public class DseGossipTest
             assertThat(sent.keySet()).as("legacy states dropped: " + legacyStatesDropped).isEqualTo(expected.keySet());
             for (Map.Entry<Integer, VersionedValue> e : expected.entrySet())
             {
-                assertThat(sent.get(e.getKey()).value).as("value at DSE ordinal " + e.getKey()).isEqualTo(e.getValue().value);
+                assertThat(sent.get(e.getKey()).value).as("value at DSE ordinal " + e.getKey())
+                                                      .isEqualTo(e.getValue().value);
                 // the native transport address is written from the combined state, with the version of the newer piece
-                int version = e.getKey() == DSE_ORDINALS.get("NATIVE_TRANSPORT_ADDRESS") && legacyStatesDropped ? 7 : e.getValue().version;
+                int version = e.getKey() == DSE_ORDINALS.get("NATIVE_TRANSPORT_ADDRESS") && legacyStatesDropped
+                              ? 7 : e.getValue().version;
                 assertThat(sent.get(e.getKey()).version).as("version at DSE ordinal " + e.getKey()).isEqualTo(version);
             }
         }
@@ -455,14 +474,16 @@ public class DseGossipTest
         // a native port other than the one of this JVM's configuration, which RPC_ADDRESS alone would give
         List<Object[]> states = new ArrayList<>();
         for (Object[] state : capturedStates())
-            states.add(state[0].equals(DSE_ORDINALS.get("NATIVE_TRANSPORT_PORT")) ? dseState("NATIVE_TRANSPORT_PORT", 7, "9043") : state);
+            states.add(state[0].equals(DSE_ORDINALS.get("NATIVE_TRANSPORT_PORT"))
+                       ? dseState("NATIVE_TRANSPORT_PORT", 7, "9043") : state);
         EndpointState state = received(dseEndpointState(states), null);
         PeerInfo peer = new PeerInfo();
         state.maybeSetUpdater(update -> update.apply(peer));
         state.maybeUpdate();
         assertThat(peer.getReleaseVersion()).isEqualTo(new CassandraVersion(DseVersion.DSE_6_9_26.releaseVersion));
         assertThat(DatabaseDescriptor.getNativeTransportPort()).isNotEqualTo(9043);
-        assertThat(peer.getNativeTransportAddressAndPort()).isEqualTo(InetAddressAndPort.getByNameOverrideDefaults("127.0.0.1", 9043));
+        assertThat(peer.getNativeTransportAddressAndPort())
+        .isEqualTo(InetAddressAndPort.getByNameOverrideDefaults("127.0.0.1", 9043));
         assertThat(peer.getHostId()).isEqualTo(UUID.fromString("55771b40-b5c1-4123-94e5-8af8ce644811"));
         assertThat(peer.getDataCenter()).isEqualTo("Cassandra");
     }
@@ -494,23 +515,27 @@ public class DseGossipTest
         states.add(dseState("NATIVE_TRANSPORT_ADDRESS", 3, "10.0.0.8"));
         states.add(dseState("NATIVE_TRANSPORT_PORT", 7, "9042"));
         EndpointState stored = received(dseEndpointState(states), null);
-        assertThat(stored.getApplicationState(ApplicationState.NATIVE_ADDRESS_AND_PORT).value).isEqualTo("10.0.0.8:9042");
+        assertThat(stored.getApplicationState(ApplicationState.NATIVE_ADDRESS_AND_PORT).value)
+        .isEqualTo("10.0.0.8:9042");
 
         // a delta with the address only takes the port from the stored state
         states.clear();
         states.add(dseState("NATIVE_TRANSPORT_ADDRESS", 20, "10.0.0.9"));
         EndpointState delta = received(dseEndpointState(states), stored);
-        assertThat(delta.getApplicationState(ApplicationState.NATIVE_ADDRESS_AND_PORT).value).isEqualTo("10.0.0.9:9042");
+        assertThat(delta.getApplicationState(ApplicationState.NATIVE_ADDRESS_AND_PORT).value)
+        .isEqualTo("10.0.0.9:9042");
         assertThat(delta.getApplicationState(ApplicationState.NATIVE_ADDRESS_AND_PORT).version).isEqualTo(20);
 
-        // a delta with the port only takes the address from the stored state, also once the legacy address state is gone
+        // a delta with the port only takes the address from the stored state, also once the legacy address state
+        // is gone
         stored.addApplicationStates(delta.states());
         stored.removeMajorVersion3LegacyApplicationStates();
         assertThat(stored.getApplicationState(ApplicationState.RPC_ADDRESS)).isNull();
         states.clear();
         states.add(dseState("NATIVE_TRANSPORT_PORT", 21, "9142"));
         delta = received(dseEndpointState(states), stored);
-        assertThat(delta.getApplicationState(ApplicationState.NATIVE_ADDRESS_AND_PORT).value).isEqualTo("10.0.0.9:9142");
+        assertThat(delta.getApplicationState(ApplicationState.NATIVE_ADDRESS_AND_PORT).value)
+        .isEqualTo("10.0.0.9:9142");
         assertThat(delta.getApplicationState(ApplicationState.NATIVE_ADDRESS_AND_PORT).version).isEqualTo(21);
 
         // a delta with neither piece adds nothing
@@ -527,11 +552,17 @@ public class DseGossipTest
         states.add(dseState("NATIVE_TRANSPORT_ADDRESS", 4, "2001:db8::8"));
         states.add(dseState("NATIVE_TRANSPORT_PORT", 2, "9042"));
         EndpointState state = received(dseEndpointState(states), null);
-        assertThat(state.getApplicationState(ApplicationState.NATIVE_ADDRESS_AND_PORT).value).isEqualTo("[2001:db8:0:0:0:0:0:8]:9042");
+        assertThat(state.getApplicationState(ApplicationState.NATIVE_ADDRESS_AND_PORT).value)
+        .isEqualTo("[2001:db8:0:0:0:0:0:8]:9042");
         // and written back to DSE as the address and the port
         Map<Integer, VersionedValue> sent = asDseReadsIt(state);
         assertThat(sent.get(DSE_ORDINALS.get("NATIVE_TRANSPORT_ADDRESS")).value).isEqualTo("2001:db8::8");
         assertThat(sent.get(DSE_ORDINALS.get("NATIVE_TRANSPORT_PORT")).value).isEqualTo("9042");
+    }
+
+    private static void applyLocally(InetAddressAndPort peer, EndpointState state)
+    {
+        Gossiper.instance.applyStateLocally(Collections.singletonMap(peer, state));
     }
 
     /** A received DSE-shaped state: the native address and the port slot, as the serializer leaves them. */
@@ -541,7 +572,8 @@ public class DseGossipTest
         if (address != null)
             states.put(ApplicationState.RPC_ADDRESS, VersionedValue.unsafeMakeVersionedValue(address, version));
         if (port != null)
-            states.put(DseGossipStates.NATIVE_TRANSPORT_PORT_SLOT, VersionedValue.unsafeMakeVersionedValue(port, version));
+            states.put(DseGossipStates.NATIVE_TRANSPORT_PORT_SLOT,
+                       VersionedValue.unsafeMakeVersionedValue(port, version));
         return new EndpointState(new HeartBeatState(generation, version), states);
     }
 
@@ -553,18 +585,21 @@ public class DseGossipTest
         try
         {
             dse6();
-            Gossiper.instance.applyStateLocally(Collections.singletonMap(peer, dseShaped(generation, 3, "10.0.0.8", "9043")));
-            assertThat(Gossiper.instance.getEndpointStateForEndpoint(peer).getApplicationState(ApplicationState.NATIVE_ADDRESS_AND_PORT).value)
+            applyLocally(peer, dseShaped(generation, 3, "10.0.0.8", "9043"));
+            assertThat(Gossiper.instance.getEndpointStateForEndpoint(peer)
+                                        .getApplicationState(ApplicationState.NATIVE_ADDRESS_AND_PORT).value)
             .isEqualTo("10.0.0.8:9043");
             // a delta with the address only, combined with the stored port
-            Gossiper.instance.applyStateLocally(Collections.singletonMap(peer, dseShaped(generation, 20, "10.0.0.9", null)));
-            assertThat(Gossiper.instance.getEndpointStateForEndpoint(peer).getApplicationState(ApplicationState.NATIVE_ADDRESS_AND_PORT).value)
+            applyLocally(peer, dseShaped(generation, 20, "10.0.0.9", null));
+            assertThat(Gossiper.instance.getEndpointStateForEndpoint(peer)
+                                        .getApplicationState(ApplicationState.NATIVE_ADDRESS_AND_PORT).value)
             .isEqualTo("10.0.0.9:9043");
 
             Gossiper.instance.endpointStateMap.remove(peer);
             none();
-            Gossiper.instance.applyStateLocally(Collections.singletonMap(peer, dseShaped(generation, 3, "10.0.0.8", "9043")));
-            assertThat(Gossiper.instance.getEndpointStateForEndpoint(peer).getApplicationState(ApplicationState.NATIVE_ADDRESS_AND_PORT)).isNull();
+            applyLocally(peer, dseShaped(generation, 3, "10.0.0.8", "9043"));
+            assertThat(Gossiper.instance.getEndpointStateForEndpoint(peer)
+                                        .getApplicationState(ApplicationState.NATIVE_ADDRESS_AND_PORT)).isNull();
         }
         finally
         {
@@ -582,24 +617,27 @@ public class DseGossipTest
         {
             dse6();
             // a DSE node restarts and its first state of the new generation has the address only
-            Gossiper.instance.applyStateLocally(Collections.singletonMap(peer, dseShaped(generation, 5000, "10.0.0.8", "9043")));
-            Gossiper.instance.applyStateLocally(Collections.singletonMap(peer, dseShaped(generation + 1, 3, "10.0.0.8", null)));
+            applyLocally(peer, dseShaped(generation, 5000, "10.0.0.8", "9043"));
+            applyLocally(peer, dseShaped(generation + 1, 3, "10.0.0.8", null));
             EndpointState state = Gossiper.instance.getEndpointStateForEndpoint(peer);
             assertThat(state.getApplicationState(ApplicationState.NATIVE_ADDRESS_AND_PORT)).isNull();
             assertThat(Gossiper.getMaxEndpointStateVersion(state)).isEqualTo(3);
             // the later states of the new generation are applied
-            Gossiper.instance.applyStateLocally(Collections.singletonMap(peer, dseShaped(generation + 1, 10, "10.0.0.9", "9044")));
+            applyLocally(peer, dseShaped(generation + 1, 10, "10.0.0.9", "9044"));
             state = Gossiper.instance.getEndpointStateForEndpoint(peer);
-            assertThat(state.getApplicationState(ApplicationState.NATIVE_ADDRESS_AND_PORT).value).isEqualTo("10.0.0.9:9044");
+            assertThat(state.getApplicationState(ApplicationState.NATIVE_ADDRESS_AND_PORT).value)
+            .isEqualTo("10.0.0.9:9044");
             assertThat(state.getHeartBeatState().getHeartBeatVersion()).isEqualTo(10);
 
             // a DSE node restarted as this software gossips its own address and port, and no port slot
             Map<ApplicationState, VersionedValue> states = new EnumMap<>(ApplicationState.class);
             states.put(ApplicationState.RPC_ADDRESS, VersionedValue.unsafeMakeVersionedValue("10.0.0.9", 3));
-            states.put(ApplicationState.NATIVE_ADDRESS_AND_PORT, VersionedValue.unsafeMakeVersionedValue("10.0.0.9:9042", 4));
-            Gossiper.instance.applyStateLocally(Collections.singletonMap(peer, new EndpointState(new HeartBeatState(generation + 2, 4), states)));
+            states.put(ApplicationState.NATIVE_ADDRESS_AND_PORT,
+                       VersionedValue.unsafeMakeVersionedValue("10.0.0.9:9042", 4));
+            applyLocally(peer, new EndpointState(new HeartBeatState(generation + 2, 4), states));
             state = Gossiper.instance.getEndpointStateForEndpoint(peer);
-            assertThat(state.getApplicationState(ApplicationState.NATIVE_ADDRESS_AND_PORT).value).isEqualTo("10.0.0.9:9042");
+            assertThat(state.getApplicationState(ApplicationState.NATIVE_ADDRESS_AND_PORT).value)
+            .isEqualTo("10.0.0.9:9042");
             assertThat(state.getApplicationState(ApplicationState.NATIVE_ADDRESS_AND_PORT).version).isEqualTo(4);
         }
         finally
@@ -623,19 +661,21 @@ public class DseGossipTest
             assertThat(values).as(port).containsEntry(ApplicationState.INTERNAL_IP, "10.0.0.7")
                               .containsEntry(ApplicationState.RPC_ADDRESS, "10.0.0.8")
                               .containsEntry(DseGossipStates.NATIVE_TRANSPORT_PORT_SLOT, port)
-                              .doesNotContainKeys(ApplicationState.INTERNAL_ADDRESS_AND_PORT, ApplicationState.NATIVE_ADDRESS_AND_PORT);
+                              .doesNotContainKeys(ApplicationState.INTERNAL_ADDRESS_AND_PORT,
+                                                  ApplicationState.NATIVE_ADDRESS_AND_PORT);
         }
         // a host name is not resolved on the gossip stage and not combined
         List<Object[]> states = new ArrayList<>();
         states.add(dseState("NATIVE_TRANSPORT_ADDRESS", 4, "localhost"));
         states.add(dseState("NATIVE_TRANSPORT_PORT", 2, "9042"));
-        assertThat(values(received(dseEndpointState(states), null))).doesNotContainKey(ApplicationState.NATIVE_ADDRESS_AND_PORT);
+        assertThat(values(received(dseEndpointState(states), null)))
+        .doesNotContainKey(ApplicationState.NATIVE_ADDRESS_AND_PORT);
         // a port alone never becomes an address (InetAddress would read "9042" as 0.0.35.82)
         states.clear();
         states.add(dseState("STORAGE_PORT", 9, "7000"));
         states.add(dseState("NATIVE_TRANSPORT_PORT", 2, "9042"));
-        assertThat(values(received(dseEndpointState(states), null))).containsOnlyKeys(DseGossipStates.STORAGE_PORT_SLOT,
-                                                                                      DseGossipStates.NATIVE_TRANSPORT_PORT_SLOT);
+        assertThat(values(received(dseEndpointState(states), null)))
+        .containsOnlyKeys(DseGossipStates.STORAGE_PORT_SLOT, DseGossipStates.NATIVE_TRANSPORT_PORT_SLOT);
     }
 
     @Test
@@ -652,7 +692,9 @@ public class DseGossipTest
 
         dse6();
         Map<ApplicationState, String> values = values(read(bytes));
-        assertThat(values).containsEntry(ApplicationState.DC, "Cassandra").containsEntry(ApplicationState.RACK, "rack1").hasSize(2);
+        assertThat(values).containsEntry(ApplicationState.DC, "Cassandra")
+                          .containsEntry(ApplicationState.RACK, "rack1")
+                          .hasSize(2);
 
         none();
         assertThatThrownBy(() -> read(bytes)).isInstanceOf(ArrayIndexOutOfBoundsException.class);
@@ -698,11 +740,15 @@ public class DseGossipTest
         own.put(ApplicationState.STATUS, factory.normal(tokens));
         own.put(ApplicationState.NET_VERSION, factory.networkVersion());
         own.put(ApplicationState.HOST_ID, factory.hostId(hostId));
-        own.put(ApplicationState.NATIVE_ADDRESS_AND_PORT, factory.nativeaddressAndPort(InetAddressAndPort.getByName("10.0.0.5:9042")));
-        own.put(ApplicationState.RPC_ADDRESS, factory.rpcaddress(InetAddressAndPort.getByName("10.0.0.5").getAddress()));
-        own.put(ApplicationState.INTERNAL_ADDRESS_AND_PORT, factory.internalAddressAndPort(InetAddressAndPort.getByName("10.0.0.5:7000")));
+        own.put(ApplicationState.NATIVE_ADDRESS_AND_PORT,
+                factory.nativeaddressAndPort(InetAddressAndPort.getByName("10.0.0.5:9042")));
+        own.put(ApplicationState.RPC_ADDRESS,
+                factory.rpcaddress(InetAddressAndPort.getByName("10.0.0.5").getAddress()));
+        own.put(ApplicationState.INTERNAL_ADDRESS_AND_PORT,
+                factory.internalAddressAndPort(InetAddressAndPort.getByName("10.0.0.5:7000")));
         // published next to INTERNAL_ADDRESS_AND_PORT by GossipingPropertyFileSnitch and Ec2MultiRegionSnitch
-        own.put(ApplicationState.INTERNAL_IP, factory.internalIP(InetAddressAndPort.getByName("10.0.0.6").getAddress()));
+        own.put(ApplicationState.INTERNAL_IP,
+                factory.internalIP(InetAddressAndPort.getByName("10.0.0.6").getAddress()));
         own.put(ApplicationState.RELEASE_VERSION, factory.releaseVersion("5.0.7.0-abc1234def"));
         own.put(ApplicationState.SSTABLE_VERSIONS, VersionedValue.unsafeMakeVersionedValue("bti-bb", 1));
         own.put(ApplicationState.INDEX_STATUS, factory.indexStatus("{}"));
@@ -720,17 +766,21 @@ public class DseGossipTest
                           .containsEntry(DSE_ORDINALS.get("HOST_ID"), hostId.toString())
                           .containsEntry(DSE_ORDINALS.get("NATIVE_TRANSPORT_ADDRESS"), "10.0.0.5")
                           .containsEntry(DSE_ORDINALS.get("NATIVE_TRANSPORT_PORT"), "9042")
-                          // INTERNAL_IP is written as it is when the endpoint has it, not the address of INTERNAL_ADDRESS_AND_PORT
+                          // INTERNAL_IP is written as it is when the endpoint has it, not the address of
+                          // INTERNAL_ADDRESS_AND_PORT
                           .containsEntry(DSE_ORDINALS.get("INTERNAL_IP"), "10.0.0.6")
                           .containsEntry(DSE_ORDINALS.get("STORAGE_PORT"), "7000")
                           .containsEntry(DSE_ORDINALS.get("RELEASE_VERSION"), "5.0.7.0")
                           .containsEntry(DSE_ORDINALS.get("DISK_USAGE"), "spacious")
                           .containsEntry(DSE_ORDINALS.get("DC"), "dc1")
                           .containsEntry(DSE_ORDINALS.get("TOKENS"), own.get(ApplicationState.TOKENS).value);
-        // nothing DSE cannot read: no sstable versions, no index status, no ordinal DSE reserves for SSL ports, JMX or padding
+        // nothing DSE cannot read: no sstable versions, no index status, no ordinal DSE reserves for SSL ports, JMX
+        // or padding
         assertThat(values.keySet()).allMatch(ordinal -> ordinal <= DSE_ORDINALS.get("DISK_USAGE"))
-                                   .doesNotContain(DSE_ORDINALS.get("NATIVE_TRANSPORT_PORT_SSL"), DSE_ORDINALS.get("STORAGE_PORT_SSL"),
-                                                   DSE_ORDINALS.get("JMX_PORT"), DSE_ORDINALS.get("SCHEMA_COMPATIBILITY_VERSION"));
+                                   .doesNotContain(DSE_ORDINALS.get("NATIVE_TRANSPORT_PORT_SSL"),
+                                                   DSE_ORDINALS.get("STORAGE_PORT_SSL"),
+                                                   DSE_ORDINALS.get("JMX_PORT"),
+                                                   DSE_ORDINALS.get("SCHEMA_COMPATIBILITY_VERSION"));
         assertThat(values).hasSize(11);
     }
 
@@ -741,7 +791,8 @@ public class DseGossipTest
         VersionedValue.VersionedValueFactory factory = factory();
         Map<ApplicationState, VersionedValue> own = new EnumMap<>(ApplicationState.class);
         own.put(ApplicationState.STATUS_WITH_PORT, factory.left(TOKENS, 1790256234000L));
-        own.put(ApplicationState.NATIVE_ADDRESS_AND_PORT, factory.nativeaddressAndPort(InetAddressAndPort.getByName("10.0.0.5:9042")));
+        own.put(ApplicationState.NATIVE_ADDRESS_AND_PORT,
+                factory.nativeaddressAndPort(InetAddressAndPort.getByName("10.0.0.5:9042")));
         Map<Integer, VersionedValue> sent = asDseReadsIt(new EndpointState(new HeartBeatState(7, 8), own));
         // LEFT keeps its token and expiry time, as DSE's handleStateLeft reads them
         assertThat(sent.get(DSE_ORDINALS.get("STATUS")).value).isEqualTo("LEFT," + TOKENS.get(0) + ",1790256234000");
@@ -769,8 +820,9 @@ public class DseGossipTest
             dse6();
             Gossiper.instance.endpointStateMap.put(dsePeer, read(dseEndpointState(capturedStates())));
             Gossiper.instance.endpointStateMap.put(hcdPeer, stateWithNetVersion("11"));
-            Gossiper.instance.endpointStateMap.put(peer, stateWithNetVersion(String.valueOf(MessagingService.current_version)));
-            // a node of this software in DSE_6 mode gossips 12 and a DSE_GOSSIP_STATE with a DSE version: not a DSE node
+            String currentVersion = String.valueOf(MessagingService.current_version);
+            Gossiper.instance.endpointStateMap.put(peer, stateWithNetVersion(currentVersion));
+            // a node of this software in DSE_6_8 gossips 12 and a DSE_GOSSIP_STATE with a DSE version: not a DSE node
             EndpointState dse6State = stateWithNetVersion("12");
             dse6State.addApplicationState(ApplicationState.X_11_PADDING, factory().dseState("6.8.1"));
             Gossiper.instance.endpointStateMap.put(dse6Peer, dse6State);
@@ -782,9 +834,12 @@ public class DseGossipTest
             Map<ApplicationState, VersionedValue> leftStates = new EnumMap<>(ApplicationState.class);
             leftStates.put(ApplicationState.STATUS_WITH_PORT, factory().left(TOKENS, 1790256234000L));
             leftStates.put(ApplicationState.NET_VERSION, VersionedValue.unsafeMakeVersionedValue("1536", 2));
-            Gossiper.instance.endpointStateMap.put(left, new EndpointState(new HeartBeatState(DSE_GENERATION, DSE_HEARTBEAT), leftStates));
-            // after a restart a saved peer at the dialect has a state without NET_VERSION; one gossiping 12 is not listed
-            Gossiper.instance.endpointStateMap.put(saved, new EndpointState(new HeartBeatState(DSE_GENERATION, DSE_HEARTBEAT)));
+            HeartBeatState heartBeat = new HeartBeatState(DSE_GENERATION, DSE_HEARTBEAT);
+            Gossiper.instance.endpointStateMap.put(left, new EndpointState(heartBeat, leftStates));
+            // after a restart a saved peer at the dialect has a state without NET_VERSION; one gossiping 12 is not
+            // listed
+            Gossiper.instance.endpointStateMap.put(saved, new EndpointState(new HeartBeatState(DSE_GENERATION,
+                                                                                               DSE_HEARTBEAT)));
             MessagingService.instance().versions.set(saved, DseCompat.DSE_DIALECT);
             Gossiper.instance.endpointStateMap.put(rolledBack, stateWithNetVersion("12"));
             MessagingService.instance().versions.set(rolledBack, DseCompat.DSE_DIALECT);
