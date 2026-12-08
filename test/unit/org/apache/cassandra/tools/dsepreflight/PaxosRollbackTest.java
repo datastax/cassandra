@@ -1125,7 +1125,7 @@ public class PaxosRollbackTest
 
     /**
      * Many partitions listed: the output counts them by table and leaves the reads to the files of --cql, which hold
-     * every one; a partition that needs a decision, in no file, is still printed.
+     * every one; a partition that needs a decision of its own, in no file, is still printed.
      */
     @Test
     public void manyPartitionsAreCountedByTableAndTheirReadsWrittenToFiles() throws IOException
@@ -1164,6 +1164,14 @@ public class PaxosRollbackTest
                                    "at QUORUM or LOCAL_QUORUM: a commit at ONE or ANY may exist on this node only.");
         assertThat(written.out).contains("cqlsh input written to " + cql.toAbsolutePath() + " (" + partitions +
                                          " reads at SERIAL)");
+
+        // two data centers: each partition needs the serial consistency of its keyspace, which only the counts show
+        twoDataCentersOfThreeNodes(node);
+        Run choose = assertExit(run(node), DsePreflight.EXIT_BLOCKED);
+        assertThat(choose.out).contains("  rf3.px: CHOOSE: " + partitions + "\n")
+                              .doesNotContain("Partitions that need a decision")
+                              .doesNotContain("rf3.px\n");
+        assertThat(choose.out.length()).isLessThan(10_000);
     }
 
     @Test

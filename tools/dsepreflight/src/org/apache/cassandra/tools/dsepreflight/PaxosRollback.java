@@ -1488,10 +1488,11 @@ final class PaxosRollback
         if (report.partitions.size() > PRINTED_PARTITIONS)
         {
             printTableCounts(report, out);
-            // those that need a decision are in no cqlsh file: printed whatever their number
+            // those decided partition by partition are in no cqlsh file: printed whatever their number; the serial
+            // consistency of CHOOSE is given by keyspace, so their counts are enough
             List<PaxosRollbackReport.Partition> undecided = new ArrayList<>();
             for (PaxosRollbackReport.Partition partition : report.partitions)
-                if (needsDecision(partition))
+                if (decidedByPartition(partition))
                     undecided.add(partition);
             if (!undecided.isEmpty())
             {
@@ -1591,11 +1592,11 @@ final class PaxosRollback
         }
     }
 
-    /** Whether a read of the partition is left to the operator: no cqlsh file holds it. */
-    private static boolean needsDecision(PaxosRollbackReport.Partition partition)
+    /** Whether a read of the partition is left to the operator for that partition: no cqlsh file holds it. */
+    private static boolean decidedByPartition(PaxosRollbackReport.Partition partition)
     {
         for (PaxosRollbackReport.Read read : partition.reads)
-            if (read.action == Action.CHOOSE || read.action == Action.MANUAL || read.action == Action.CANNOT_PROTECT)
+            if (read.action == Action.MANUAL || read.action == Action.CANNOT_PROTECT)
                 return true;
         return false;
     }
