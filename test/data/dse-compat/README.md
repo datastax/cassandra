@@ -19,8 +19,10 @@ interface (127.0.0.1 and 127.0.0.2, DC `Cassandra`, cluster `Test Cluster`),
 DC `Cassandra`), `schema/dse-6.9.26/sstables/` from a single-node cluster of the Docker image
 `datastax/dse-server:6.9.26`, while `handshake/`, `sstables/`, `commitlog/` and `hints/` were taken on a
 three-node test cluster running 6.9.26, and `nodes/dse-6.9.26-2dc/` and `nodes/dse-6.9.26-2dc-mixed/` on a
-six-node test cluster of two data centers. The test clusters ran on virtual machines on a private network;
-everything needed to reproduce the fixtures is spelled out below.
+six-node test cluster of two data centers. The test clusters ran on virtual machines on a private network; the
+sections below give the schema, statements and steps of each capture, not how the clusters were provisioned. Values
+the tests assert stay in the fixture files as captured: the private addresses and the cluster name of the test
+clusters, and the DSE build in `conf/dse-6.8.65/ds_version.txt`.
 
 ## `nodes/<version>/`
 
@@ -77,7 +79,8 @@ The files were read, read-only, from `/var/lib/cassandra/metadata/nodes/` of eac
   the release `5.0.7.0-SNAPSHOT` and the DSE version `6.8.1` that upgraded nodes gossip to DSE nodes.
   Node 4 ran this software: its `peers` (2391 bytes) is the one DSE wrote at 10:25, before node 4 was
   drained (10:28) and switched, and lists nodes 5 and 6 already upgraded; the import of the nodes files read
-  it at node 4's first start (its marker `.imported-by-cc5-<host id>`, not copied, was next to it).
+  it at node 4's first start (its marker `.imported-by-cc5-<host id>`, the name at the time of the capture, not
+  copied, was next to it).
   Both `local` files are byte for byte those of the first set.
 
 In every file, each node's data center, rack, host id and tokens are those of `system.local` and
@@ -147,7 +150,7 @@ before it. `DseSaiFormatCompatibilityTest` verifies the sstable.
 The sstables of a DSE 6.8.65 materialized view (`wide_by_v/`) and of its base table (`wide/`); the
 first stopped the start of this software on an upgraded node with
 `Unknown column .v during deserialization`. Schema and data (keyspace `lab`, `NetworkTopologyStrategy` with
-`dc1: 3`), loaded with `cqlsh` in this order:
+`dc1: 3`), loaded with `cqlsh` in this order (the other tables of the data set left out):
 
 ```
 CREATE TABLE IF NOT EXISTS lab.wide (pk int, ck int, v text, PRIMARY KEY (pk, ck));
@@ -348,19 +351,20 @@ for a row index); `Digest.crc32` (1808493471) is the CRC32 of `Data.db` (`DseFix
 
 ## `paxos/dse-6.8.65-m5/node3-paxos-sstables-during-hold.txt`
 
-The `system.paxos` sstables of the third node of the DSE 6.8.65 cluster during a rollback to DSE
-(2026-10-03), as `tools/bin/sstabledump -d` of this software printed them, rows of `m5.px` only (`id int PRIMARY
-KEY, v int, note text`, id `0f59f853-bf41-11f1-9b7d-b57cc343566d`, keyspace `m5` with `SimpleStrategy` and replication
-factor 3): HCD 2.0 was stopped after its drain, `system` was restored from the `pre-cc5-20261003T155007Z` snapshot and
-DSE was not started yet. `bb-7` (this software's compaction of DSE's `bb-3` with its own flushes) and `bb-8` (its flush
-at the drain) were in the data directory before the restore moved them to a quarantine; `bb-3` is DSE's own sstable,
-restored from the snapshot. Each cell with its write time, and its TTL and local deletion time when it has them (the
-cells written by hand for the experiment have none); a commit of this software deletes the proposal (`<tombstone>`).
-The rows: open proposals of DSE (version 1024, ids 10 and 11, in `bb-3` and again in `bb-7`), open proposals of this
-software (version 12, ids 20 to 22), the empty proposals the serial reads of this software left (ids 100 to 109), a
-committed row of DSE with `proposal_version` and no proposal (id 12), and in `bb-8` the commits of ids 10, 11 and 20.
-The `-- rows:` line after each sstable counts all its rows, of every table (122, 3 and 103); only the rows of `m5.px`
-are printed (16, 3 and 3). The tests write the rows back cell by cell into sstables (`PaxosRollbackTest`).
+The `system.paxos` sstables of the third node of the DSE 6.8.65 cluster during a rollback to DSE (2026-10-03), as
+`tools/bin/sstabledump -d` of this software printed them, rows of `m5.px` only (`id int PRIMARY KEY, v int, note text`,
+id `0f59f853-bf41-11f1-9b7d-b57cc343566d`, keyspace `m5`, named after the experiment, with `SimpleStrategy` and
+replication factor 3): HCD 2.0 was stopped after its drain, `system` was restored from the `pre-cc5-20261003T155007Z`
+snapshot and DSE was not started yet (the snapshot and quarantine names in the file are those at the time of the
+capture). `bb-7` (this software's compaction of DSE's `bb-3` with its own flushes) and `bb-8` (its flush at the drain)
+were in the data directory before the restore moved them to a quarantine; `bb-3` is DSE's own sstable, restored from the
+snapshot. Each cell with its write time, and its TTL and local deletion time when it has them (the cells written by hand
+for the experiment have none); a commit of this software deletes the proposal (`<tombstone>`). The rows: open proposals
+of DSE (version 1024, ids 10 and 11, in `bb-3` and again in `bb-7`), open proposals of this software (version 12, ids 20
+to 22), the empty proposals the serial reads of this software left (ids 100 to 109), a committed row of DSE with
+`proposal_version` and no proposal (id 12), and in `bb-8` the commits of ids 10, 11 and 20. The `-- rows:` line after
+each sstable counts all its rows, of every table (122, 3 and 103); only the rows of `m5.px` are printed (16, 3 and 3).
+The tests write the rows back cell by cell into sstables (`PaxosRollbackTest`).
 
 ## `schema/<version>/describe-schema.txt`
 
@@ -374,8 +378,6 @@ every keyspace DSE creates (`dse_system_local` and `dse_insights_local` with `Lo
 comments. `DseSchemaLoadTest` turns it back into the `system_schema` rows DSE stores and loads them as
 a node does at startup. The row format it follows is the one DSE stores in `system_schema`, as read with
 `cqlsh` from the two-node 6.9.26 cluster for its tables `test_ks.c` and `test_ks.t`. Only 6.9.26 so far: the
-replication classes of DSE's keyspaces come from DSE 6.9.25's code, and the DSE 6.8.65 cluster was reported
-with the same keyspaces and classes (`dse_system_local` and `dse_insights_local` with `LocalStrategy`); the
 6.8.65 schema is kept as DSE's own sstables instead, see the next section.
 
 ## `schema/dse-6.8.65/sstables/`
@@ -447,8 +449,9 @@ commit log version 6, hints version 1, sstables big `me` with numeric generation
 ### How the nodes ran
 
 Three local clusters on the loopback interface (127.0.51.x), on Java 8 (Temurin `1.8.0_512`), not the test cluster of
-the DSE 6 fixtures: the steps of its sections `sstables/<version>-t/`, `commitlog/<version>/` and
-`handshake/<version>.txt` were run by hand, as the paragraphs below describe (the relay below in place of `tcpdump`).
+the DSE 6 fixtures: the steps the README sections `sstables/<version>-t/`, `commitlog/<version>/` and
+`handshake/<version>.txt` describe for that cluster were run by hand, as the paragraphs below describe (the relay
+below in place of `tcpdump`).
 Each node had its own copy of `resources/cassandra/conf` and `resources/dse/conf` (passed with `CASSANDRA_CONF` and
 `DSE_CONF`), its own data, commit log, hints, saved caches, CDC and log directories, a heap of 1 GB (`MAX_HEAP_SIZE`;
 2 GB for the Search and Graph node) and its own JMX port (the `JMX_PORT` line of its `cassandra-env.sh`, which is not a
