@@ -161,15 +161,15 @@ public final class DseFixtures
      * naming: 100 rows of 200-character values ({@code test/data/dse-compat/README.md}). The footer checksum of the
      * index's {@code TermsData} isn't the CRC32 of the bytes before it.
      */
-    public static Path longTermsSSTableDirectory()
+    public static Path dse68LongTermsSSTableDirectory()
     {
         return existing(ROOT.resolve("sstables").resolve("dse-6.8.66-t100"));
     }
 
     /**
-     * Directory holding the sstable of {@link #longTermsSSTableDirectory} as DSE 6.9.26 flushed it, with the index in
-     * the {@code ca} naming ({@code test/data/dse-compat/README.md}). The footer checksum of every SAI component is the
-     * CRC32 of the bytes before it.
+     * Directory holding the sstable of the same table and rows as {@link #dse68LongTermsSSTableDirectory}, flushed by
+     * DSE 6.9.26, with the index in the {@code ca} naming ({@code test/data/dse-compat/README.md}). The footer checksum
+     * of every SAI component is the CRC32 of the bytes before it.
      */
     public static Path dse69LongTermsSSTableDirectory()
     {

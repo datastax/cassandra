@@ -121,7 +121,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * Only that text index is compared: the fixtures hold no numeric index written by DSE.
  * <p>
  * Verifying: DSE 6.8 can write a TermsData footer checksum that is not the CRC32 of the file
- * ({@link DseFixtures#longTermsSSTableDirectory}).
+ * ({@link DseFixtures#dse68LongTermsSSTableDirectory}); DSE 6.9 writes the terms of the same rows with their CRC32
+ * ({@link DseFixtures#dse69LongTermsSSTableDirectory}).
  * <p>
  * The node is not run in DSE 6 compatibility mode: the SAI version is the one the storage mode of the release of the
  * fixture selects, set with {@link SAIUtil#setCurrentVersion}, the trie version {@code bb} that the mode sets is set by
@@ -136,7 +137,9 @@ public class DseSaiFormatCompatibilityTest extends CQLTester
     private static final String KEYSPACE_NAME = "test_ks";
     private static final String TABLE_NAME = "t";
     private static final String INDEX_NAME = "t_v_sai";
-    /** The table and index of {@link DseFixtures#longTermsSSTableDirectory}, whose {@code v} is {@link #longTerm}. */
+    /**
+     * The table and index of {@link DseFixtures#dse68LongTermsSSTableDirectory}, whose {@code v} is {@link #longTerm}.
+     */
     private static final String LONG_TERMS_TABLE = "t100";
     private static final String LONG_TERMS_INDEX = "t100_v_idx";
     private static final int LONG_TERMS_ROWS = 100;
@@ -329,7 +332,7 @@ public class DseSaiFormatCompatibilityTest extends CQLTester
     @Test
     public void verifiesDse68LongTerms() throws Throwable
     {
-        Path fixture = DseFixtures.longTermsSSTableDirectory();
+        Path fixture = DseFixtures.dse68LongTermsSSTableDirectory();
         byte[] terms = Files.readAllBytes(fixture.resolve(FIXTURE_PREFIX + "SAI_" + LONG_TERMS_INDEX +
                                                           "_TermsData.db"));
         assertThat(footerChecksum(terms)).isEqualTo(0x84dabb94L);
@@ -353,7 +356,6 @@ public class DseSaiFormatCompatibilityTest extends CQLTester
                                                           "+TermsData.db"));
         assertThat(footerChecksum(terms)).isEqualTo(crc32BeforeFooter(terms));
 
-        SAIUtil.setCurrentVersion(Version.CA);
         verifiesLongTerms(fixture);
     }
 
@@ -376,7 +378,7 @@ public class DseSaiFormatCompatibilityTest extends CQLTester
 
         byte[] terms = Files.readAllBytes(perIndex.get(IndexComponentType.TERMS_DATA).file().toPath());
         assertThat(footerChecksum(terms)).isEqualTo(crc32BeforeFooter(terms));
-        byte[] dse = Files.readAllBytes(DseFixtures.longTermsSSTableDirectory()
+        byte[] dse = Files.readAllBytes(DseFixtures.dse68LongTermsSSTableDirectory()
                                                    .resolve(FIXTURE_PREFIX + "SAI_" + LONG_TERMS_INDEX +
                                                             "_TermsData.db"));
         assertThat(Arrays.copyOf(terms, terms.length - Long.BYTES))
