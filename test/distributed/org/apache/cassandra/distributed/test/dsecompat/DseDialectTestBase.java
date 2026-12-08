@@ -41,13 +41,6 @@ import com.google.common.collect.ImmutableSet;
 import org.junit.Assume;
 import org.junit.BeforeClass;
 
-import net.bytebuddy.ByteBuddy;
-import net.bytebuddy.description.type.TypeDescription;
-import net.bytebuddy.dynamic.ClassFileLocator;
-import net.bytebuddy.dynamic.loading.ClassLoadingStrategy;
-import net.bytebuddy.implementation.FixedValue;
-import net.bytebuddy.pool.TypePool;
-
 import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.config.DseCompatibilityConfig;
 import org.apache.cassandra.distributed.Constants;
@@ -70,8 +63,6 @@ import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.net.DseDialectVersions;
 import org.apache.cassandra.net.MessagingService;
 
-import static net.bytebuddy.matcher.ElementMatchers.named;
-import static net.bytebuddy.matcher.ElementMatchers.takesArguments;
 import static org.apache.cassandra.utils.Clock.Global.currentTimeMillis;
 
 /**
@@ -85,7 +76,7 @@ import static org.apache.cassandra.utils.Clock.Global.currentTimeMillis;
  * formats. It does not stand in for DSE's gossip: HCD 1.2 exchanges its own 4.0 application-state ordinals at
  * version 11 without translation (DSE's differ from ordinal 15 on), and it has none of DSE's handshake flags,
  * gossip JSON or schema-compatibility rules. Those are covered by unit tests against the DSE bytes of
- * {@code test/data/dse-compat}; the upgraded instances keep this software's ordinals with the stand-ins.
+ * {@code test/data/dse-compat}; the harness runs without gossip.
  * <p>
  * Tests extend this class directly, declared as {@code public class <name> extends DseDialectTestBase}: that is how
  * {@code .build/run-tests.sh} keeps them out of the plain jvm-dtest split. They build a {@link TestCase} with
@@ -114,8 +105,6 @@ public abstract class DseDialectTestBase extends UpgradeTestBase
     private static final String HCD12_MARKER_FIELD = "SUPPORTED_DSE_VERSION";
     /** Present only in this software, with the DSE 6 mode: how the initializer recognises an upgraded instance. */
     private static final String THIS_SOFTWARE_MARKER_CLASS = DseCompatibilityConfig.class.getName();
-    /** Decides, by messaging version, whether gossip states are written and read with DSE's ordinals. */
-    private static final String ENDPOINT_STATE_SERIALIZER = "org.apache.cassandra.gms.EndpointStateSerializer";
     /** Present on the 5.0 line, not on the 4.0 one: how the initializer recognises a 5.0 jar without the DSE 6 mode. */
     private static final String V50_MARKER_FIELD = "VERSION_50";
 
@@ -303,11 +292,10 @@ public abstract class DseDialectTestBase extends UpgradeTestBase
     /**
      * Runs in every instance class loader before the instance starts. For an HCD 1.2 instance it pins the
      * messaging version to 11 and the trie sstable version to {@code bb} by initialising the two classes that
-     * read those properties while the properties are set (the same trick as {@code StreamingTest}); an instance of
-     * this software keeps its own gossip ordinals ({@link OwnGossipOrdinals}), the DSE 6 mode sets the trie version
-     * itself. Any other
-     * instance is refused: a 5.0 jar without the mode is a stale dtest jar of this version (from another branch), a
-     * 4.0 one without HCD 1.2's marker was put into {@code build/hcd12-dtest-jar/} by hand.
+     * read those properties while the properties are set (the same trick as {@code StreamingTest}); for an instance of
+     * this software it does nothing, the DSE 6 mode sets the trie version itself. Any other instance is refused: a 5.0
+     * jar without the mode is a stale dtest jar of this version (from another branch), a 4.0 one without HCD 1.2's
+     * marker was put into {@code build/hcd12-dtest-jar/} by hand.
      * <p>
      * Synchronized because the two properties are JVM-wide: HCD 1.2 instances started in parallel (a full cluster
      * restart) must not clear them while another one initialises its classes. The lock does not cover an instance of
@@ -321,10 +309,7 @@ public abstract class DseDialectTestBase extends UpgradeTestBase
         try
         {
             if (isLoadable(THIS_SOFTWARE_MARKER_CLASS, classLoader))
-            {
-                OwnGossipOrdinals.inject(classLoader);
                 return;
-            }
             Class<?> messagingService = Class.forName(MESSAGING_SERVICE, false, classLoader);
             if (hasDeclaredField(messagingService, V50_MARKER_FIELD))
                 throw new IllegalStateException("Instance " + node + " runs a 5.0 dtest jar without " + THIS_SOFTWARE_MARKER_CLASS +
@@ -357,28 +342,6 @@ public abstract class DseDialectTestBase extends UpgradeTestBase
         catch (ReflectiveOperationException e)
         {
             throw new RuntimeException(e);
-        }
-    }
-
-    /**
-     * In the DSE 6 mode this software gossips with DSE's application-state ordinals below messaging version 4.0, where
-     * only DSE peers are expected; the HCD 1.2 stand-ins use this software's ordinals at version 11, so an upgraded
-     * instance keeps them. A class apart: the instances, which lack ByteBuddy, load the harness for its lambdas.
-     */
-    private static final class OwnGossipOrdinals
-    {
-        static void inject(ClassLoader classLoader)
-        {
-            // the class of the instance's own jar, which must still have the method
-            ClassFileLocator locator = ClassFileLocator.ForClassLoader.of(classLoader);
-            TypeDescription serializer = TypePool.Default.of(locator).describe(ENDPOINT_STATE_SERIALIZER).resolve();
-            if (serializer.getDeclaredMethods().filter(named("dseOrdinals").and(takesArguments(int.class))).size() != 1)
-                throw new IllegalStateException(ENDPOINT_STATE_SERIALIZER + " has no dseOrdinals(int) to switch off");
-            new ByteBuddy().rebase(serializer, locator)
-                           .method(named("dseOrdinals"))
-                           .intercept(FixedValue.value(false))
-                           .make()
-                           .load(classLoader, ClassLoadingStrategy.Default.INJECTION);
         }
     }
 

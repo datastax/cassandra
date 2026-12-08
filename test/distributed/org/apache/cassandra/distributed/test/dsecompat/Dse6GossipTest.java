@@ -56,8 +56,8 @@ import static org.awaitility.Awaitility.await;
  * with each other, through a restart and a schema change. Gossip with a node speaking the DSE dialect is covered by
  * the unit test {@code DseGossipTest}, against the DSE gossip states of {@code test/data/dse-compat}. No HCD 1.2 node takes part: the class
  * is a plain in-JVM dtest, which needs no HCD 1.2 dtest jar and runs with the other in-JVM dtests; it uses the
- * DSE 6 configuration and the {@code compatstatus} helper of {@link DseDialectTestBase}. The attempt to have an
- * HCD 1.2 node join such nodes is {@code Dse6DialectSmokeTest#hcd12PeerAtTheDialectJoinsDse6Nodes}.
+ * DSE 6 configuration and the {@code compatstatus} helper of {@link DseDialectTestBase}. Why no HCD 1.2 node can join
+ * such nodes is in {@code Dse6DialectSmokeTest}.
  */
 public class Dse6GossipTest extends TestBaseImpl
 {

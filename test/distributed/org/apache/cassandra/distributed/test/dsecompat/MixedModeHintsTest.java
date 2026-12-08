@@ -16,7 +16,6 @@
 
 package org.apache.cassandra.distributed.test.dsecompat;
 
-import org.junit.Ignore;
 import org.junit.Test;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
@@ -37,6 +36,10 @@ import static org.junit.Assert.assertTrue;
  * Three nodes, RF 3, node 1 upgraded. A replica is stopped, rows are written at ONE by a coordinator of the other
  * version, which stores hints for the stopped replica when the mutations time out, and the replica is restarted:
  * the hints must then reach it across the version boundary.
+ * <p>
+ * Only this software coordinates here. HCD 1.2 dispatches hints only to a peer gossiping its schema version, and the
+ * nodes run without gossip; given that version, it writes hints files at descriptor version 11, which its own
+ * {@code HintsDescriptor.messagingVersion} refuses. The other direction would need gossip in the harness.
  */
 public class MixedModeHintsTest extends DseDialectTestBase
 {
@@ -106,32 +109,6 @@ public class MixedModeHintsTest extends DseDialectTestBase
             // dispatch in flight when the filter was reset may be acknowledged in part, and its page sent again)
             awaitAsserted(60, () -> assertEquals("no hints file left", 0, pendingHintsFiles(cluster)));
             assertTrue("every hint was acknowledged", hintsSucceeded(cluster) - acknowledged >= KEYS);
-            assertPeersAtDialect(cluster, UPGRADED, 2);
-        })
-        .run();
-    }
-
-    /**
-     * An HCD 1.2 node coordinates while the upgraded node is down; the upgraded node then restarts in the DSE 6
-     * mode among HCD 1.2 peers.
-     */
-    @Ignore("Not reproducible in this harness. HCD 1.2, like Cassandra 3.0 to 4.0 and DSE 6, dispatches hints only " +
-            "to a peer that gossips the same schema version as the sender (HintsDispatchTrigger, " +
-            "HintsEndpointProvider.isSameSchemaVersion); the nodes run without gossip, so an HCD 1.2 node has no " +
-            "schema version for any peer and dispatches no hint at all. With the HCD 1.2 node's own schema version " +
-            "set as the recipient's (Gossiper.injectApplicationState), its dispatch fails instead: started at " +
-            "messaging version 11, HCD 1.2 writes its hints files at descriptor version 11, which " +
-            "HintsDescriptor.messagingVersion does not accept (AssertionError). Separately, nodetool " +
-            "describecluster shows another schema version on a node in the DSE 6 mode than on the HCD 1.2 nodes for " +
-            "the same schema. This software has no schema version check on hints dispatch, hence the other direction " +
-            "works.")
-    @Test
-    public void hintsFromHcdToUpgradedNode() throws Throwable
-    {
-        testCase()
-        .runAfterClusterUpgrade(cluster -> {
-            assertPeersAtDialect(cluster, UPGRADED, 2);
-            hintsFor(cluster, UPGRADED, HCD);
             assertPeersAtDialect(cluster, UPGRADED, 2);
         })
         .run();

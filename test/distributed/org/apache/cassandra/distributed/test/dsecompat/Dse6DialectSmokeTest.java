@@ -19,15 +19,12 @@ package org.apache.cassandra.distributed.test.dsecompat;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-import org.junit.Ignore;
 import org.junit.Test;
 
 import org.apache.cassandra.distributed.api.ConsistencyLevel;
 import org.apache.cassandra.distributed.api.IInvokableInstance;
 import org.apache.cassandra.net.MessagingService;
 
-import static org.apache.cassandra.distributed.api.Feature.GOSSIP;
-import static org.apache.cassandra.distributed.api.Feature.NETWORK;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
 
@@ -35,15 +32,12 @@ import static org.assertj.core.api.Assertions.catchThrowable;
  * The harness itself: an HCD 1.2 cluster at messaging version 11 writing trie {@code bb}, one node upgraded
  * in place to this software in the DSE 6 mode. The first test checks the upgraded node starts on the HCD 1.2
  * files, reports the mode and reads the data; the second that it exchanges messages with the peer at version 11; the
- * third that the read guard refuses a read with SAI optimizer options in the mixed cluster. A fourth, ignored, would
- * have an HCD 1.2 node join nodes of this software over gossip; the gossip between nodes of this software in
- * the DSE 6 mode is {@code Dse6GossipTest}'s.
+ * third that the read guard refuses a read with SAI optimizer options in the mixed cluster. No HCD 1.2 node can join
+ * over gossip: started at version 11 it refuses an inbound pre-4.0 connection requesting 11, so an HCD 1.2 cluster
+ * with gossip never forms. The gossip between nodes of this software in the DSE 6 mode is {@code Dse6GossipTest}'s.
  */
 public class Dse6DialectSmokeTest extends DseDialectTestBase
 {
-    /** The {@code NET_VERSION} a node of this software gossips in the DSE 6 mode, the version DSE parses. */
-    private static final String PUBLISHED_NET_VERSION = "12";
-
     @Test
     public void upgradedNodeStartsOnHcd12FilesInDse6Mode() throws Throwable
     {
@@ -131,50 +125,6 @@ public class Dse6DialectSmokeTest extends DseDialectTestBase
             assertThat(cluster.coordinator(node).execute("SELECT v FROM " + KEYSPACE + ".t WHERE k = 1" + options, ConsistencyLevel.ALL))
             .isEqualTo(new Object[][]{ { "one" } });
             assertThat(compatStatus(cluster, node)).contains("Requests refused (upgrade)   : 1\n");
-        })
-        .run();
-    }
-
-    /**
-     * An HCD 1.2 node at version 11 joins the nodes in the DSE 6 mode. HCD 1.2 started at version 11 exchanges its own
-     * 4.0 application-state ordinals without translation, and the harness makes the upgraded nodes do the same with it
-     * ({@link DseDialectTestBase}).
-     * <p>
-     * It cannot run: the cluster starts as three HCD 1.2 nodes at version 11, which gossip needs to connect over
-     * real sockets, and HCD 1.2 forced to version 11 refuses an inbound pre-4.0 connection from a peer requesting 11 (its
-     * inbound handshake asserts "cndb-6.8 peer with bad requestMessagingVersion: 11 == 10": with its messaging version
-     * overridden it accepts only its minimum, 10), so the first node's shadow round fails with "Unable to gossip with any
-     * peers". The other tests of the harness run without the network, with the in-JVM message delivery. The DSE gossip
-     * encoding is covered by the unit tests against the DSE states of {@code test/data/dse-compat}.
-     */
-    @Test
-    @Ignore("HCD 1.2 at version 11 refuses inbound pre-4.0 connections requesting 11, so an HCD 1.2 cluster with gossip never forms (see javadoc)")
-    public void hcd12PeerAtTheDialectJoinsDse6Nodes() throws Throwable
-    {
-        dse6TestCase(3, config -> config.with(GOSSIP).with(NETWORK))
-        // a subnet of its own: in-JVM clusters of other suites on 127.0.0.x must not reach these nodes
-        .withBuilder(builder -> builder.withSubnet(9))
-        .nodesToUpgrade(1, 2)
-        .setup(cluster -> cluster.schemaChange("CREATE TABLE " + KEYSPACE + ".t (k int PRIMARY KEY, v text)"))
-        .runAfterClusterUpgrade(cluster -> {
-            // the two upgraded nodes see each other at the current version and the HCD 1.2 node at the dialect
-            for (int node = 1; node <= 2; node++)
-            {
-                assertThat(peersAtDialect(cluster, node)).isEqualTo(1);
-                // HCD 1.2 gossips 11, not a DSE version
-                assertThat(compatStatus(cluster, node)).contains("DSE peers                    : 0");
-            }
-            // the HCD 1.2 node sees the upgraded nodes at 12, the version DSE parses, and still UN
-            String gossip = cluster.get(3).nodetoolResult("gossipinfo").getStdout();
-            assertThat(gossip).containsPattern("NET_VERSION:\\d+:" + PUBLISHED_NET_VERSION + "\\b");
-            assertThat(cluster.get(3).nodetoolResult("status").getStdout()).doesNotContain("DN");
-            // the peers table of an upgraded node keeps the 4.0-line release version of the HCD 1.2 node
-            Object[][] rows = cluster.get(1).executeInternal("SELECT release_version FROM system.peers_v2 WHERE peer = ? AND peer_port = ?",
-                                                             cluster.get(3).broadcastAddress().getAddress(), cluster.get(3).broadcastAddress().getPort());
-            assertThat(rows).hasNumberOfRows(1);
-            assertThat((String) rows[0][0]).startsWith("4.0.");
-            cluster.coordinator(1).execute("INSERT INTO " + KEYSPACE + ".t (k, v) VALUES (1, 'one')", ConsistencyLevel.ALL);
-            assertThat(cluster.get(3).executeInternal("SELECT v FROM " + KEYSPACE + ".t WHERE k = 1")[0][0]).isEqualTo("one");
         })
         .run();
     }
