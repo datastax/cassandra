@@ -2,8 +2,8 @@
 
 These files are the test fixtures of the DSE 6 and DSE 5.1 compatibility modes
 (`storage_compatibility_mode: DSE_6_8`, `DSE_6_9` and `DSE_5_1`, see `docs/dse-to-cc5/`). The DSE 6 fixtures were
-produced by running DSE, never by hand (the one exception, `conf/dse-6.8.65/`, is the configuration the provisioning
-of the test cluster rendered for a DSE node). All are read through `org.apache.cassandra.dsecompat.DseFixtures`.
+produced by running DSE and are unchanged unless their section names an edit (`conf/dse-6.8.65/` is the configuration
+of a DSE node, as installed and edited for the run). All are read through `org.apache.cassandra.dsecompat.DseFixtures`.
 Three DSE versions, two of them DSE 6 (the DSE 5.1.51 fixtures of the DSE 5.1 series, `dse-5.1.51*`, come from local
 clusters and have their own section, with the edits it declares, at the end):
 
@@ -96,7 +96,8 @@ CREATE TABLE IF NOT EXISTS test_ks.t (id int, ck text, fu frozen<addr>, l list<i
 CREATE CUSTOM INDEX IF NOT EXISTS t_v_sai ON test_ks.t (v) USING 'StorageAttachedIndex';
 -- for i in 1..100, for (j, ck) in (1, 'ck1'), (2, 'ck2'), with k = 2 * (i - 1) + j:
 INSERT INTO test_ks.t (id, ck, fu, l, m, n, s, tp, u, v) VALUES (<i>, '<ck>', {street: 'Street<i>', zip: <100000 + i>},
-    [<i>, <i + 1>, <i + 2>], {'m': <i>}, <100 * k>, <10 * i>, (<i>, 'tuple<i>'), {street: 'Avenue<i>', zip: <200000 + i>}, 'val<k>');
+    [<i>, <i + 1>, <i + 2>], {'m': <i>}, <100 * k>, <10 * i>, (<i>, 'tuple<i>'),
+    {street: 'Avenue<i>', zip: <200000 + i>}, 'val<k>');
 DELETE FROM test_ks.t WHERE id = 1;
 DELETE v FROM test_ks.t WHERE id = 2 AND ck = 'ck1';
 DELETE FROM test_ks.t WHERE id = 3 AND ck >= 'ck1' AND ck <= 'ck2';
@@ -230,10 +231,9 @@ deletions.
 * 6.8.65: table id `269b3740-b8d4-11f1-acb3-9d12a1a4d70a`; the segment holds the 200 inserts and the
   three deletions once.
 * 6.9.26: table id `bd1016f0-bb1d-11f1-afdb-fb0517c9d423` (with the type `addr (street text, zip int)`). The
-  statements ran twice on that cluster while the segment was
-  active (the keyspace, type and table created by the first run, `IF NOT EXISTS`), so the segment
-  holds the 203 mutations of the collection table twice, the second time with later timestamps;
-  replayed, they leave the same data set.
+  statements ran twice on that cluster while the segment was active (the keyspace, type and table created by the first
+  run, `IF NOT EXISTS`), so the segment holds the 203 mutations of the collection table twice, the second time with
+  later timestamps; replayed, they leave the same data set.
 
 ## `hints/<version>/`
 
@@ -409,7 +409,8 @@ CREATE KEYSPACE lab WITH replication = {'class': 'NetworkTopologyStrategy', 'Cas
 CREATE TABLE lab.plain (id int PRIMARY KEY, v text);
 CREATE KEYSPACE vec WITH replication = {'class': 'NetworkTopologyStrategy', 'Cassandra': 1};
 CREATE TABLE vec.items (id int PRIMARY KEY, embedding vector<float, 3>, note text);
-CREATE CUSTOM INDEX items_ann ON vec.items (embedding) USING 'StorageAttachedIndex' WITH OPTIONS = {'similarity_function': 'dot_product'};
+CREATE CUSTOM INDEX items_ann ON vec.items (embedding) USING 'StorageAttachedIndex'
+    WITH OPTIONS = {'similarity_function': 'dot_product'};
 CREATE ROLE app WITH PASSWORD = 'app' AND LOGIN = true;
 GRANT SELECT ON KEYSPACE lab TO app;
 GRANT MODIFY ON KEYSPACE vec TO app;
@@ -501,8 +502,8 @@ framing: magic `CA 55 2D FA`, a 4-byte id, a 4-byte timestamp, the sender's addr
 3. The user data set (section `sstables/dse-5.1.51-user/`).
 4. With node 3 down, the fixture keyspace; then node 3 restarted, node 1 killed and restarted (`commitlog/`,
    `hints/`, `handshake/`).
-5. Three repairs (`messages/`), a batch left in `system.batches` and three lightweight transactions on two keys (`batches/`,
-   `paxos/`).
+5. Three repairs (`messages/`), a batch left in `system.batches` and three lightweight transactions on two keys
+   (`batches/`, `paxos/`).
 6. Authentication and authorization on, then grants, restrictions and reads (`schema/`, `messages/`).
 7. The configuration copied (`conf/`); node 1 restarted once more, which failed (section `schema/`); every node
    stopped.
