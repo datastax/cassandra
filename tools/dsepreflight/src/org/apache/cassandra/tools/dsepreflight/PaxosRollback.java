@@ -50,6 +50,7 @@ import org.apache.cassandra.db.partitions.PartitionUpdate;
 import org.apache.cassandra.db.rows.Cell;
 import org.apache.cassandra.db.rows.DeserializationHelper;
 import org.apache.cassandra.db.rows.Row;
+import org.apache.cassandra.io.FSError;
 import org.apache.cassandra.io.sstable.Descriptor;
 import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.locator.ReplicationFactor;
@@ -62,6 +63,7 @@ import org.apache.cassandra.schema.Types;
 import org.apache.cassandra.tools.dsepreflight.PaxosRollbackReport.Action;
 import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.FBUtilities;
+import org.apache.cassandra.utils.TimeUUID;
 
 /**
  * The Paxos rollback mode of {@code dsepreflight} ({@code --paxos-rollback}): run on a node to roll back to DSE after
@@ -144,6 +146,9 @@ final class PaxosRollback
         final File directory;
         /** the snapshot the rollback restores */
         final boolean snapshot;
+        /** what the scan of the directory found, reported in the order of the sources */
+        final PaxosRollbackReport.Directory scanned = new PaxosRollbackReport.Directory();
+        final List<PaxosRollbackReport.SSTable> sstables = new ArrayList<>();
 
         Source(String label, File directory, boolean snapshot)
         {
@@ -241,10 +246,10 @@ final class PaxosRollback
     /** the partitions with a row listed, by cf_id then row_key in hex */
     private final Map<String, PaxosRollbackReport.Partition> partitions = new TreeMap<>();
     /**
-     * The latest commit of each partition (keyed as {@link #partitions}) in the {@code system.paxos} sstables of the
-     * snapshot, as the timestamp of its ballot; a commit whose ballot is not a time UUID is left out.
+     * The latest ballot of a commit of each partition (keyed as {@link #partitions}) in the {@code system.paxos}
+     * sstables of the snapshot that could be read whole; a commit whose ballot is not a time UUID is left out.
      */
-    private final Map<String, Long> snapshotCommits = new HashMap<>();
+    private final Map<String, TimeUUID> snapshotCommits = new HashMap<>();
     /** the number of nodes in each data center by the nodes files; null when they cannot tell */
     @Nullable
     private Map<String, Integer> nodesByDataCenter;
@@ -289,11 +294,16 @@ final class PaxosRollback
         checkDataCenter();
         checkSerialConsistencies();
         List<Source> sources = sources(snapshot);
-        for (Source source : sources)
-            if (source.snapshot)
-                readCommits(source);
-        for (Source source : sources)
+        // the snapshot first, so that its commits are known when the data directories are read
+        List<Source> scanOrder = new ArrayList<>(sources);
+        scanOrder.sort(Comparator.comparing(source -> !source.snapshot));
+        for (Source source : scanOrder)
             scan(source);
+        for (Source source : sources)
+        {
+            report.directories.add(source.scanned);
+            report.sstables.addAll(source.sstables);
+        }
         boolean attention = !report.problems.isEmpty();
         for (PaxosRollbackReport.Partition partition : partitions.values())
         {
@@ -660,13 +670,15 @@ final class PaxosRollback
 
     // ---- the scan ----
 
-    /** Reads the sstables of a directory, each on its own, and records the directory in the report. */
+    /**
+     * Reads the sstables of a directory, each on its own, into the source's entries of the report; the commits of a
+     * snapshot sstable read whole go to {@link #snapshotCommits}, those of one that cannot be read count as missing.
+     */
     private void scan(Source source)
     {
-        PaxosRollbackReport.Directory directory = new PaxosRollbackReport.Directory();
+        PaxosRollbackReport.Directory directory = source.scanned;
         directory.source = source.label;
         directory.path = source.directory.toString();
-        report.directories.add(directory);
         List<Descriptor> descriptors;
         try
         {
@@ -688,32 +700,38 @@ final class PaxosRollback
             sstable.source = source.label;
             sstable.path = descriptor.baseFile().toString();
             sstable.format = descriptor.version.format.name() + ' ' + descriptor.version;
-            report.sstables.add(sstable);
+            source.sstables.add(sstable);
+            Map<String, TimeUUID> commits = new HashMap<>();
             try
             {
-                // streamed: only the rows listed are kept
+                // streamed: only the rows listed, and the snapshot's commits, are kept
                 DseTableReader.readSSTable(descriptor, PAXOS_KEY, PAXOS_CLUSTERING, (row, cells) -> {
                     sstable.rows++;
                     UUID cfId = row.getUUID("cf_id");
                     String rowKey = ByteBufferUtil.bytesToHex(row.getBytes("row_key"));
-                    PaxosRollbackReport.OpenRow open = openRow(row, cells, nowInSeconds, source.label,
-                                                               descriptor.baseFile().name());
-                    if (open == null && !source.snapshot)
-                        open = commitNotInSnapshot(row, snapshotCommits.get(cfId + "/" + rowKey), source.label,
-                                                   descriptor.baseFile().name());
-                    if (open == null)
+                    String key = cfId + "/" + rowKey;
+                    if (source.snapshot)
+                        recordCommit(row, key, commits);
+                    PaxosRollbackReport.OpenRow listed = openRow(row, cells, nowInSeconds, source.label,
+                                                                 descriptor.baseFile().name());
+                    if (listed == null && !source.snapshot)
+                        listed = commitNotInSnapshot(row, snapshotCommits.get(key), source.label,
+                                                     descriptor.baseFile().name());
+                    if (listed == null)
                         return;
                     sstable.openRows++;
-                    partitions.computeIfAbsent(cfId + "/" + rowKey, k -> {
+                    partitions.computeIfAbsent(key, k -> {
                         PaxosRollbackReport.Partition p = new PaxosRollbackReport.Partition();
                         p.cfId = cfId.toString();
                         p.rowKey = rowKey;
                         return p;
-                    }).openRows.add(open);
+                    }).openRows.add(listed);
                 });
+                commits.forEach((key, ballot) -> snapshotCommits.merge(key, ballot, PaxosRollback::later));
             }
-            catch (IOException | RuntimeException e)
+            catch (IOException | RuntimeException | AssertionError | FSError e)
             {
+                // the tool runs with -ea: a damaged sstable may fail an assertion of the reader
                 sstable.error = e.toString();
                 report.problems.add("cannot read " + sstable.path + " (" + e + ')');
             }
@@ -722,56 +740,38 @@ final class PaxosRollback
         }
     }
 
-    /**
-     * Reads the commits of the {@code system.paxos} sstables of a snapshot directory into {@link #snapshotCommits}. An
-     * sstable that cannot be listed or read is skipped: {@link #scan} reports it, and its commits count as missing.
-     */
-    private void readCommits(Source source)
+    /** Records the commit ballot of a snapshot row in {@code commits}, the latest of each partition. */
+    private static void recordCommit(UntypedResultSet.Row row, String key, Map<String, TimeUUID> commits)
     {
-        List<Descriptor> descriptors;
-        try
-        {
-            descriptors = DseTableReader.sstablesIn(source.directory);
-        }
-        catch (RuntimeException e)
-        {
-            return;
-        }
-        for (Descriptor descriptor : descriptors)
-        {
-            try
-            {
-                DseTableReader.readSSTable(descriptor, PAXOS_KEY, PAXOS_CLUSTERING, (row, cells) -> {
-                    UUID commit = row.has("most_recent_commit_at") ? row.getUUID("most_recent_commit_at") : null;
-                    if (commit == null || commit.version() != 1)
-                        return;
-                    String key = row.getUUID("cf_id") + "/" + ByteBufferUtil.bytesToHex(row.getBytes("row_key"));
-                    snapshotCommits.merge(key, commit.timestamp(), Math::max);
-                });
-            }
-            catch (IOException | RuntimeException e)
-            {
-                // reported by the scan
-            }
-        }
+        UUID commit = row.has("most_recent_commit_at") ? row.getUUID("most_recent_commit_at") : null;
+        if (commit != null && commit.version() == 1)
+            commits.merge(key, TimeUUID.fromUuid(commit), PaxosRollback::later);
+    }
+
+    private static TimeUUID later(TimeUUID a, TimeUUID b)
+    {
+        return a.compareTo(b) >= 0 ? a : b;
     }
 
     /**
      * The commit of a row outside the snapshot that the snapshot does not hold, or holds at an earlier ballot; null if
      * there is none. A serial read of the partition through another node sends it to the replicas of its quorum.
      *
-     * @param snapshotCommit the latest commit of the partition in the snapshot; null when none
+     * @param snapshotCommit the ballot of the latest commit of the partition in the snapshot; null when none
      */
     @Nullable
     private static PaxosRollbackReport.OpenRow commitNotInSnapshot(UntypedResultSet.Row row,
-                                                                   @Nullable Long snapshotCommit, String source,
+                                                                   @Nullable TimeUUID snapshotCommit, String source,
                                                                    String sstable)
     {
         if (!row.has("most_recent_commit_at"))
             return null;
         UUID commit = row.getUUID("most_recent_commit_at");
         boolean timeUuid = commit.version() == 1;
-        if (timeUuid && snapshotCommit != null && commit.timestamp() <= snapshotCommit)
+        // held: the same ballot, or one of a later timestamp; Paxos v1 orders commits by timestamp only, so another
+        // ballot of the same timestamp is listed
+        if (timeUuid && snapshotCommit != null &&
+            (snapshotCommit.equals(commit) || snapshotCommit.uuidTimestamp() > commit.timestamp()))
             return null;
         PaxosRollbackReport.OpenRow lost = new PaxosRollbackReport.OpenRow();
         lost.source = source;

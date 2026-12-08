@@ -305,12 +305,12 @@ public class PaxosRollbackTest
     }
 
     /**
-     * Adds to nodes/peers a copy of its first peer, in its data center, with the address 192.168.57.{@code lastOctet}
+     * Adds to nodes/peers a copy of its first peer, in its data center, with the address 192.0.2.{@code lastOctet}
      * (as DSE writes an address: its bytes) and a host id of its own.
      */
     private static void addPeer(DseNodeFixture node, int lastOctet) throws IOException
     {
-        byte[] address = { (byte) 192, (byte) 168, 57, (byte) lastOctet };
+        byte[] address = { (byte) 192, 0, 2, (byte) lastOctet };
         node.editPeers(peers -> {
             Map<String, Object> peer = new LinkedHashMap<>(peers.get(0));
             for (String key : List.of("peer", "broadcast_address", "listen_address"))
@@ -1058,6 +1058,56 @@ public class PaxosRollbackTest
         Run one = assertExit(run(node), DsePreflight.EXIT_READY);
         assertThat(one.report.result).isEqualTo(PaxosRollbackReport.NO_READ_NEEDED);
         assertThat(one.report.partitions).hasSize(4).allMatch(p -> only(p).action == Action.SKIPPED);
+    }
+
+    /**
+     * A commit at the timestamp of the snapshot's but of another ballot is not the snapshot's; the commits of a
+     * snapshot sstable that cannot be read count as missing; a partition with an open round where this node is the
+     * whole quorum cannot be protected, whatever commit it also has.
+     */
+    @Test
+    public void comparesBallotsAsPaxosDoesAndCountsAnUnreadableSnapshotSSTableAsMissing() throws IOException
+    {
+        DseNodeFixture node = nodeWithEmptyPaxosSnapshot();
+        TableMetadata paxos = paxosMetadata(true);
+        UUID c1 = timeUuid(base);
+        UUID sameTimestamp = new UUID(c1.getMostSignificantBits(), c1.getLeastSignificantBits() + 1);
+        UUID c2 = timeUuid(base + 10);
+        writeSSTable(paxosSnapshot(node), paxos, BtiFormat.getInstance(),
+                     List.of(commit(paxos, intKey(1), RF3, c1, update(1, 1, HCD_VERSION), HCD_VERSION),
+                             commit(paxos, intKey(2), RF3, sameTimestamp, update(2, 1, HCD_VERSION), HCD_VERSION),
+                             commit(paxos, intKey(4), RF3, c2, update(4, 1, HCD_VERSION), HCD_VERSION),
+                             commit(paxos, intKey(5), RF3, c1, update(5, 1, HCD_VERSION), HCD_VERSION)));
+        writeSSTable(paxosDirectory(node), paxos, BtiFormat.getInstance(),
+                     List.of(// another ballot at the timestamp of the snapshot's, either way: listed
+                             commit(paxos, intKey(1), RF3, sameTimestamp, update(1, 2, HCD_VERSION), HCD_VERSION),
+                             commit(paxos, intKey(2), RF3, c1, update(2, 2, HCD_VERSION), HCD_VERSION),
+                             // a ballot of an earlier timestamp, and the same ballot: held
+                             commit(paxos, intKey(4), RF3, c1, update(4, 2, HCD_VERSION), HCD_VERSION),
+                             commit(paxos, intKey(5), RF3, c1, update(5, 1, HCD_VERSION), HCD_VERSION),
+                             // an open round and a commit the snapshot lacks, this node the whole quorum
+                             commit(paxos, intKey(3), RF1, c1, update(3, 1, HCD_VERSION), HCD_VERSION),
+                             accept(paxos, intKey(3), RF1, c2, update(3, 2, HCD_VERSION), HCD_VERSION)));
+        Run run = assertExit(run(node), DsePreflight.EXIT_BLOCKED);
+        assertThat(run.report.partitions).extracting(p -> p.keyspace + ' ' + p.where)
+                                         .containsExactly("rf1 id = 3", "rf3 id = 1", "rf3 id = 2");
+        assertThat(only(run.partition(RF3, hex(intKey(1)))).action).isEqualTo(Action.READ);
+        assertThat(only(run.partition(RF1, hex(intKey(3)))).action).isEqualTo(Action.CANNOT_PROTECT);
+
+        // a snapshot sstable that cannot be read: its commits count as missing, and the problem is reported
+        DseNodeFixture unreadable = nodeWithEmptyPaxosSnapshot();
+        Descriptor snapshot = writeSSTable(paxosSnapshot(unreadable), paxos, BtiFormat.getInstance(),
+                                           List.of(commit(paxos, intKey(1), RF3, c1, update(1, 1, HCD_VERSION),
+                                                          HCD_VERSION)));
+        writeSSTable(paxosDirectory(unreadable), paxos, BtiFormat.getInstance(),
+                     List.of(commit(paxos, intKey(1), RF3, c1, update(1, 1, HCD_VERSION), HCD_VERSION)));
+        Files.write(snapshot.fileFor(SSTableFormat.Components.DATA).toPath(), new byte[]{ 1, 2, 3 });
+        Run unreadableRun = assertExit(run(unreadable), DsePreflight.EXIT_BLOCKED);
+        assertThat(unreadableRun.report.result).isEqualTo(PaxosRollbackReport.NEEDS_ATTENTION);
+        assertThat(unreadableRun.report.problems).anyMatch(p -> p.startsWith("cannot read " +
+                                                                              snapshot.baseFile()));
+        assertThat(unreadableRun.report.partitions).extracting(p -> p.keyspace + ' ' + p.where)
+                                                   .containsExactly("rf3 id = 1");
     }
 
     @Test
