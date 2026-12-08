@@ -727,7 +727,8 @@ public class CassandraAuthorizerDseRowsTest extends CQLTester
     /**
      * DSE writes its rows with INSERT, so a row can be left with a null permissions set; GRANT and REVOKE treat it as a
      * row without permissions, as CassandraAuthorizerTest#testGrantAndRevokeOnRowWithoutPermissions checks with the
-     * base code. Here through this change's reading of the stored names, with the client warning of a second REVOKE.
+     * base code. Here through the reading of the stored names of DSE's grants, with the client warning of a second
+     * REVOKE.
      */
     @Test
     public void grantAndRevokeOnRowWithoutPermissions() throws Throwable
