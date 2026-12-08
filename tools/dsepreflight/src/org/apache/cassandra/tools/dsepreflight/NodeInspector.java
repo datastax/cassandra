@@ -89,7 +89,8 @@ final class NodeInspector
     /** DSE's commit log version, the one an upgraded node replays (6.8 and 6.9 write the same). */
     static final int DSE_COMMITLOG_VERSION = CommitLogDescriptor.VERSION_DSE_68;
     /** A hints file: {@code <host id>-<timestamp>-<version>.hints}; DSE writes {@code v1}, this software a number. */
-    static final Pattern HINTS_FILE = Pattern.compile("([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})-(\\d+)-(v?)(\\d+)\\.hints");
+    static final Pattern HINTS_FILE = Pattern.compile("([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})" +
+                                                      "-(\\d+)-(v?)(\\d+)\\.hints");
     static final Pattern COMMITLOG_FILE = Pattern.compile("CommitLog-(\\d+)-(\\d+)\\.log");
     /** The DSE authentication schemes HCD 2.0 does not have. */
     static final Set<String> UNSUPPORTED_SCHEMES = Set.of("ldap", "kerberos");
@@ -172,7 +173,8 @@ final class NodeInspector
                                                       " does not read"));
         });
         if (!layout.defaultsAssumed.isEmpty())
-            findings.add(info("DEFAULTS_ASSUMED", "DSE's cassandra.yaml does not set these directories, DSE's defaults are assumed: " + list(layout.defaultsAssumed)));
+            findings.add(info("DEFAULTS_ASSUMED", "DSE's cassandra.yaml does not set these directories, DSE's " +
+                                                  "defaults are assumed: " + list(layout.defaultsAssumed)));
 
         guarded("nodes/local and nodes/peers", this::inspectNodesFiles);
         guarded("cassandra.yaml and dse.yaml", this::inspectConfiguration);
@@ -316,7 +318,8 @@ final class NodeInspector
 
         if (installed != null && local.dseVersion != null)
         {
-            String installedRelease = installed.contains("-") ? installed.substring(0, installed.indexOf('-')) : installed;
+            String installedRelease = installed.contains("-") ? installed.substring(0, installed.indexOf('-'))
+                                                              : installed;
             if (!installedRelease.equals(local.dseVersion))
                 findings.add(blocking("INSTALLED_RELEASE_MISMATCH", "the DSE installation " + layout.dseHome + " is " +
                                                                     installed + " but nodes/local records DSE " +
@@ -373,7 +376,8 @@ final class NodeInspector
             }
             else if (localRelease != null && !release.equals(localRelease))
             {
-                otherReleases.add(address + ' ' + peer.releaseVersion + (peer.dseVersion == null ? "" : " (DSE " + peer.dseVersion + ')'));
+                otherReleases.add(address + ' ' + peer.releaseVersion +
+                                  (peer.dseVersion == null ? "" : " (DSE " + peer.dseVersion + ')'));
             }
             report.peers.add(entry);
             List<String> nonCore = DseNonCoreTraces.nonCore(peer.workloads());
@@ -388,7 +392,8 @@ final class NodeInspector
             findings.add(blocking("PEER_RELEASE", "peers recorded with a release that is neither DSE 6 nor HCD 2.0: " +
                                                   list(notDse6)));
         if (!upgraded.isEmpty())
-            findings.add(info("UPGRADED_PEERS", "peers already running HCD 2.0 (the cluster is in the mixed phase): " + list(upgraded)));
+            findings.add(info("UPGRADED_PEERS", "peers already running HCD 2.0 (the cluster is in the mixed " +
+                                                "phase): " + list(upgraded)));
         if (!unknown.isEmpty())
             findings.add(warning("PEER_RELEASE_UNKNOWN", "peers whose release nodes/peers does not record or that " +
                                                          "is not a version: " + list(unknown)));
@@ -483,14 +488,18 @@ final class NodeInspector
                 List<String> schemes = new ArrayList<>();
                 if (defaultScheme != null)
                     schemes.add(defaultScheme.trim().toLowerCase());
-                NodeLayout.stringList(get(dse, "authentication_options", "other_schemes")).forEach(s -> schemes.add(s.toLowerCase()));
+                NodeLayout.stringList(get(dse, "authentication_options", "other_schemes"))
+                          .forEach(s -> schemes.add(s.toLowerCase()));
                 Set<String> unsupported = new TreeSet<>(schemes);
                 unsupported.retainAll(UNSUPPORTED_SCHEMES);
                 if (enabled && !unsupported.isEmpty())
-                    blocked.add("authentication_options in dse.yaml uses the schemes " + unsupported + " (default_scheme " + defaultScheme + ", other_schemes " +
+                    blocked.add("authentication_options in dse.yaml uses the schemes " + unsupported +
+                                " (default_scheme " + defaultScheme + ", other_schemes " +
                                 NodeLayout.stringList(get(dse, "authentication_options", "other_schemes")) + ')');
-                changes.add("authenticator: " + (enabled ? "PasswordAuthenticator" : "AllowAllAuthenticator") + " (was " + authenticator +
-                            (enabled ? " with the internal scheme" : " with authentication_options.enabled false") + ')');
+                changes.add("authenticator: " + (enabled ? "PasswordAuthenticator" : "AllowAllAuthenticator") +
+                            " (was " + authenticator +
+                            (enabled ? " with the internal scheme" : " with authentication_options.enabled false") +
+                            ')');
                 if (enabled && isTrue(get(dse, "authentication_options", "scheme_permissions")))
                     findings.add(blocking("SCHEME_PERMISSIONS",
                                           "authentication_options.scheme_permissions is true in dse.yaml"));
@@ -514,7 +523,8 @@ final class NodeInspector
         {
             String mode = getString(dse, "role_management_options", "mode");
             if (roleManager.endsWith(".DseRoleManager") && (mode == null || !mode.trim().equalsIgnoreCase("ldap")))
-                changes.add("role_manager: CassandraRoleManager (was " + roleManager + " in mode " + (mode == null ? "internal" : mode) + ')');
+                changes.add("role_manager: CassandraRoleManager (was " + roleManager + " in mode " +
+                            (mode == null ? "internal" : mode) + ')');
             else if (roleManager.endsWith(".DseRoleManager"))
                 blocked.add("role_management_options.mode is ldap in dse.yaml");
             else
@@ -526,8 +536,8 @@ final class NodeInspector
             if (authorizer.endsWith(".DseAuthorizer"))
             {
                 boolean enabled = isTrue(get(dse, "authorization_options", "enabled"));
-                changes.add("authorizer: " + (enabled ? "CassandraAuthorizer" : "AllowAllAuthorizer") + " (was " + authorizer +
-                            (enabled ? "" : " with authorization_options.enabled false") + ')');
+                changes.add("authorizer: " + (enabled ? "CassandraAuthorizer" : "AllowAllAuthorizer") + " (was " +
+                            authorizer + (enabled ? "" : " with authorization_options.enabled false") + ')');
             }
             else
             {
@@ -555,7 +565,8 @@ final class NodeInspector
     private String targetSnitch()
     {
         String snitch = dseSnitch();
-        if (snitch == null || isDseClass(snitch) || snitch.endsWith(DSE_SIMPLE_SNITCH) || snitch.endsWith(DSE_DELEGATE_SNITCH))
+        if (snitch == null || isDseClass(snitch) || snitch.endsWith(DSE_SIMPLE_SNITCH) ||
+            snitch.endsWith(DSE_DELEGATE_SNITCH))
             return GOSSIPING_PROPERTY_FILE_SNITCH;
         return snitch;
     }
@@ -581,7 +592,8 @@ final class NodeInspector
         {
             String dc = layout.rackdcProperties.getProperty("dc");
             String rack = layout.rackdcProperties.getProperty("rack");
-            if ((dc != null && !dc.trim().equals(local.dataCenter)) || (rack != null && !rack.trim().equals(local.rack)))
+            if ((dc != null && !dc.trim().equals(local.dataCenter)) ||
+                (rack != null && !rack.trim().equals(local.rack)))
                 findings.add(warning("IDENTITY_MISMATCH", "cassandra-rackdc.properties says dc=" + dc + ", rack=" +
                                                           rack + " but nodes/local records " + local.dataCenter + '/' +
                                                           local.rack));
@@ -665,7 +677,10 @@ final class NodeInspector
         return minorAndPatch[0] == 9 && minorAndPatch[1] >= 7;
     }
 
-    /** Whether a YAML value is set to something: neither absent, nor written with no value, nor an empty list, map or string. */
+    /**
+     * Whether a YAML value is set to something: neither absent, nor written with no value, nor an empty list, map or
+     * string.
+     */
     @VisibleForTesting
     static boolean isSetValue(@Nullable Object value)
     {
@@ -681,7 +696,8 @@ final class NodeInspector
     /** The {@code class_name} of a {@code hints_compression} setting, or the value as written when it has none. */
     private static String compressorOf(Object hintsCompression)
     {
-        if (hintsCompression instanceof List && !((List<?>) hintsCompression).isEmpty() && ((List<?>) hintsCompression).get(0) instanceof Map)
+        if (hintsCompression instanceof List && !((List<?>) hintsCompression).isEmpty() &&
+            ((List<?>) hintsCompression).get(0) instanceof Map)
         {
             Object className = ((Map<?, ?>) ((List<?>) hintsCompression).get(0)).get("class_name");
             if (className != null)
@@ -710,7 +726,10 @@ final class NodeInspector
         return EC2_SNITCHES.contains(simpleName);
     }
 
-    /** Whether a class named in a configuration, possibly by its simple name in {@code defaultPackage}, is in this software. */
+    /**
+     * Whether a class named in a configuration, possibly by its simple name in {@code defaultPackage}, is in this
+     * software.
+     */
     private static boolean loadable(String className, String defaultPackage)
     {
         try
@@ -745,15 +764,16 @@ final class NodeInspector
             {
                 for (File keyspace : dataDirectory.listUnchecked(File::isDirectory))
                 {
-                    // every directory of a keyspace directory is a table directory, named <table>-<id>, or <table> for a table
-                    // created before Cassandra 2.1; snapshots and backups live inside table directories
+                    // every directory of a keyspace directory is a table directory, named <table>-<id>, or <table>
+                    // for a table created before Cassandra 2.1; snapshots and backups live inside table directories
                     if (keyspace.name().equals(DseNonCoreTraces.SOLR_DATA))
                         continue; // reported above, and its index files are no sstables
                     for (File table : keyspace.listUnchecked(File::isDirectory))
                     {
                         try
                         {
-                            bytes += inspectTableDirectory(keyspace.name() + '.' + tableName(table.name()), table, formatProblemsFound);
+                            bytes += inspectTableDirectory(keyspace.name() + '.' + tableName(table.name()), table,
+                                                           formatProblemsFound);
                         }
                         catch (RuntimeException e)
                         {
@@ -795,7 +815,10 @@ final class NodeInspector
         checkDiskSpace();
     }
 
-    /** The table of a table directory: {@code <table>} of {@code <table>-<id>}, or the name of a directory without an id. */
+    /**
+     * The table of a table directory: {@code <table>} of {@code <table>-<id>}, or the name of a directory without an
+     * id.
+     */
     private static String tableName(String directoryName)
     {
         int dash = directoryName.lastIndexOf('-');
@@ -803,7 +826,9 @@ final class NodeInspector
         return table != null && DseTableReader.isDirectoryOf(directoryName, table) ? table : directoryName;
     }
 
-    /** Checks the sstables of a table directory (and of its secondary index directories); returns their size in bytes. */
+    /**
+     * Checks the sstables of a table directory (and of its secondary index directories); returns their size in bytes.
+     */
     private long inspectTableDirectory(String table, File directory, Map<String, Map<String, List<String>>> problems)
     {
         long bytes = 0;
@@ -952,7 +977,8 @@ final class NodeInspector
             try
             {
                 long usable = entry.getKey().getUsableSpace();
-                space.put(String.join(",", directories.get(entry.getKey())), "sstables " + entry.getValue() + " bytes, usable " + usable + " bytes");
+                space.put(String.join(",", directories.get(entry.getKey())),
+                          "sstables " + entry.getValue() + " bytes, usable " + usable + " bytes");
                 if (usable < entry.getValue())
                     findings.add(warning("LOW_DISK_SPACE", "the file system of " + directories.get(entry.getKey()) +
                                                            " has " + usable + " bytes free for " + entry.getValue() +
@@ -1086,7 +1112,8 @@ final class NodeInspector
                     // the names of the parameters only: the values of an encryption may hold key material
                     Map<String, Object> parameters = hintsFileParameters(file.toPath());
                     if (!parameters.isEmpty())
-                        compressed.add(file.name() + " (" + String.join(", ", new TreeSet<>(parameters.keySet())) + ')');
+                        compressed.add(file.name() + " (" + String.join(", ", new TreeSet<>(parameters.keySet())) +
+                                       ')');
                 }
                 catch (IOException | RuntimeException e)
                 {
@@ -1138,7 +1165,8 @@ final class NodeInspector
     {
         if (Files.size(file) == 0)
             return Map.of();
-        try (DataInputStream in = new DataInputStream(new BufferedInputStream(Files.newInputStream(file, StandardOpenOption.READ))))
+        try (DataInputStream in = new DataInputStream(new BufferedInputStream(
+             Files.newInputStream(file, StandardOpenOption.READ))))
         {
             CRC32 crc = new CRC32();
             FBUtilities.updateChecksumInt(crc, in.readInt());
@@ -1180,21 +1208,27 @@ final class NodeInspector
 
     /**
      * Whether a release recorded for a peer has the major version of this build ({@link #upgradedMajor}): a node
-     * already upgraded. Any other release that is not a DSE 6 one (DSE 5.1's {@code 3.11.x}, HCD 1.2's {@code 4.0.11.x},
-     * ...) is a node that cannot be in the cluster at the upgrade.
+     * already upgraded. Any other release that is not a DSE 6 one (DSE 5.1's {@code 3.11.x}, HCD 1.2's
+     * {@code 4.0.11.x}, ...) is a node that cannot be in the cluster at the upgrade.
      */
     static boolean isUpgradedRelease(CassandraVersion release)
     {
         return release.major == upgradedMajor();
     }
 
-    /** The major version of the release of this build, or {@link #HCD_20_MAJOR} when the build does not know its release. */
+    /**
+     * The major version of the release of this build, or {@link #HCD_20_MAJOR} when the build does not know its
+     * release.
+     */
     static int upgradedMajor()
     {
         return upgradedMajor(FBUtilities.getReleaseVersionString());
     }
 
-    /** {@link #upgradedMajor()} for the release {@code buildRelease} of a build, null or not a version when it is not known. */
+    /**
+     * {@link #upgradedMajor()} for the release {@code buildRelease} of a build, null or not a version when it is not
+     * known.
+     */
     @VisibleForTesting
     static int upgradedMajor(@Nullable String buildRelease)
     {
