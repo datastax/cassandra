@@ -703,12 +703,14 @@ public class BigMeWriterTest extends CQLTester
     }
 
     /**
-     * A stream of a whole bti sstable is refused with an error that fails the stream: it would be written as bti, which
-     * DSE 5.1 does not read. Nothing is received, and the start check still passes. Without the mode it is received.
+     * A stream of a whole bti sstable, from a node outside the mode, is refused with an error that fails the stream:
+     * it would be written as bti, which DSE 5.1 does not read. Nothing is received, and the start check still passes.
+     * Without the mode it is received. A node in the mode sends no whole sstable.
      */
     @Test
     public void anEntireSSTableStreamOfABtiSSTableIsRefused() throws Throwable
     {
+        StorageCompatibilityMode modeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
         boolean streamEntireSSTables = DatabaseDescriptor.streamEntireSSTables();
         DatabaseDescriptor.setStreamEntireSSTables(true);
         try
@@ -737,15 +739,17 @@ public class BigMeWriterTest extends CQLTester
                 assertThat(DseCompatRefusals.count(what)).isEqualTo(before + 1);
                 assertThat(cfs.getLiveSSTables()).containsExactly(flushed);
                 DseStartupChecks.checkDseArtefacts.execute(new StartupChecksOptions());
+                assertThat(sendsWhole(source)).isFalse();
 
                 DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.NONE);
+                assertThat(sendsWhole(source)).isTrue();
                 streamToThisNode(cfs, source, true);
                 assertThat(cfs.getLiveSSTables()).hasSize(2)
                                                  .anyMatch(s -> s.descriptor.version.equals(btiVersion));
             }
             finally
             {
-                DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
+                DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
                 source.selfRef().release();
                 deleteComponents(bti);
                 // the received bti sstable, which the start in the mode refuses
@@ -758,19 +762,57 @@ public class BigMeWriterTest extends CQLTester
         }
     }
 
+    /** Whether this node would send {@code source} whole, in a stream of every partition. */
+    private static boolean sendsWhole(SSTableReader source)
+    {
+        Token min = source.getPartitioner().getMinimumToken();
+        List<Range<Token>> ranges = Range.normalize(List.of(new Range<>(min, min)));
+        Ref<SSTableReader> ref = source.ref();
+        try
+        {
+            return new CassandraOutgoingFile(StreamOperation.BOOTSTRAP, ref, source.getPositionsForRanges(ranges),
+                                             ranges, source.estimatedKeys()).computeShouldStreamEntireSSTables();
+        }
+        finally
+        {
+            ref.release();
+        }
+    }
+
     /**
-     * Streams every partition of {@code source} to this node, as a stream of the whole sstable if {@code entire},
-     * otherwise of a part of it, and receives it.
+     * Streams every partition of {@code source} to this node, sent as by a node outside the DSE modes: as a stream of
+     * the whole sstable if {@code entire}, otherwise of a part of it; receives it in the mode the test set.
      */
     private static void streamToThisNode(ColumnFamilyStore cfs, SSTableReader source, boolean entire) throws Throwable
     {
-        InetAddressAndPort self = FBUtilities.getBroadcastAddressAndPort();
-        StreamSession session = StreamReaderTest.setupStreamingSessionForTest();
-        session.prepareReceiving(new StreamSummary(cfs.metadata.id, 1, source.bytesOnDisk()));
-
-        Token min = cfs.getPartitioner().getMinimumToken();
-        List<Range<Token>> ranges = Range.normalize(List.of(new Range<>(min, min)));
         ByteBuf serialized = Unpooled.buffer();
+        try
+        {
+            StreamSession session = StreamReaderTest.setupStreamingSessionForTest();
+            session.prepareReceiving(new StreamSummary(cfs.metadata.id, 1, source.bytesOnDisk()));
+            StorageCompatibilityMode receiverMode = DatabaseDescriptor.getStorageCompatibilityMode();
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.NONE);
+            try
+            {
+                send(session, source, serialized);
+            }
+            finally
+            {
+                DatabaseDescriptor.setStorageCompatibilityMode(receiverMode);
+            }
+            receive(cfs, session, serialized, entire);
+        }
+        finally
+        {
+            serialized.release();
+        }
+    }
+
+    /** Writes the stream of every partition of {@code source} into {@code serialized}. */
+    private static void send(StreamSession session, SSTableReader source, ByteBuf serialized) throws Throwable
+    {
+        Token min = source.getPartitioner().getMinimumToken();
+        List<Range<Token>> ranges = Range.normalize(List.of(new Range<>(min, min)));
         EmbeddedChannel channel = new EmbeddedChannel(new ChannelOutboundHandlerAdapter()
         {
             @Override
@@ -805,7 +847,13 @@ public class BigMeWriterTest extends CQLTester
             ref.release();
             channel.finishAndReleaseAll();
         }
+    }
 
+    /** Receives the stream in {@code serialized}, of the whole sstable if {@code entire}. */
+    private static void receive(ColumnFamilyStore cfs, StreamSession session, ByteBuf serialized, boolean entire)
+    throws Throwable
+    {
+        InetAddressAndPort self = FBUtilities.getBroadcastAddressAndPort();
         CassandraIncomingFile incoming = new CassandraIncomingFile(cfs, session,
                                                                    new StreamMessageHeader(cfs.metadata.id, self,
                                                                                            session.planId(), false,
@@ -819,10 +867,6 @@ public class BigMeWriterTest extends CQLTester
         {
             receiver.abort();
             throw t;
-        }
-        finally
-        {
-            serialized.release();
         }
         assertThat(incoming.isEntireSSTable()).isEqualTo(entire);
         receiver.received(incoming);

@@ -179,8 +179,8 @@ public class CassandraEntireSSTableStreamReader implements IStreamReader
      * In a DSE mode, refuses an sstable the DSE release does not read: it would be written as it was sent, and DSE
      * could not read it after a rollback. In DSE_5_1 anything but big {@code me}; in a DSE 6 mode what
      * {@link DseStartupChecks#isSSTableVersionRefused} refuses. Only a node outside the mode sends one: big
-     * {@code me} is never sent whole (old bloom filter layout), and the start of a node in a DSE 6 mode refuses every
-     * sstable DSE 6 does not read.
+     * {@code me} is never sent whole (old bloom filter layout), a node in DSE_5_1 sends no whole sstable, and the
+     * start of a node in a DSE 6 mode refuses every sstable DSE 6 does not read.
      */
     private void refuseWhatDseDoesNotRead() throws IOException
     {
