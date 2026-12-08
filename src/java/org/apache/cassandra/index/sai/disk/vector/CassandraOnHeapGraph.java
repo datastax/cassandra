@@ -148,6 +148,7 @@ public class CassandraOnHeapGraph<T> implements Accountable
     private final StreamingAffineInt8Index.Model liveModel;
     // null when the graph is built by liveIndex; see builder()
     private final GraphIndexBuilder builder;
+    private final IndexContext context;
     private final Memtable memtable;
     private final ColumnMetadata column;
     private final VectorType.VectorSerializer serializer;
@@ -182,6 +183,7 @@ public class CassandraOnHeapGraph<T> implements Accountable
         serializer = (VectorType.VectorSerializer) termComparator.getSerializer();
         var dimension = ((VectorType<?>) termComparator).dimension;
         similarityFunction = indexConfig.getSimilarityFunction();
+        this.context = context;
         this.memtable = memtable;
         this.column = context.getDefinition();
         // A memtable index builds its graph with compressed codes (Affine INT8 by default) and reranks with
@@ -661,6 +663,14 @@ public class CassandraOnHeapGraph<T> implements Accountable
         // a cold live index fixes its model and builds its graph now, on the vectors it has
         if (liveIndex != null)
             liveIndex.prepareForFlush();
+        // no vectors are added from here on, so the model is final: the next Affine INT8 memtable index starts from
+        // it, the mean this one started from combined with the mean of its own vectors
+        if (liveIndex instanceof StreamingAffineInt8Index)
+        {
+            var model = ((StreamingAffineInt8Index) liveIndex).model();
+            if (model != null)
+                context.setLiveIndexModel(model);
+        }
         var it = postingsMap.entrySet().iterator();
         while (it.hasNext()) {
             var entry = it.next();
@@ -778,14 +788,6 @@ public class CassandraOnHeapGraph<T> implements Accountable
                 indexWriter.write(suppliers(view, compressor, nvq, writeFusedPQ));
                 SAICodecUtils.writeFooter(indexWriter.getOutput(), indexWriter.checksum());
                 logger.info("Writing graph took {}ms", (nanoTime() - start) / 1_000_000);
-                // the next Affine INT8 memtable index starts from this one's model, which combines its starting mean
-                // with the mean of its own vectors
-                if (liveIndex instanceof StreamingAffineInt8Index)
-                {
-                    var model = ((StreamingAffineInt8Index) liveIndex).model();
-                    if (model != null)
-                        perIndexComponents.context().setLiveIndexModel(model);
-                }
                 long termsLength = indexWriter.getOutput().position() - termsOffset;
 
                 // write remaining footers/checksums
