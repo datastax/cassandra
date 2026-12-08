@@ -721,8 +721,8 @@ final class PaxosRollback
                     String key = cfId + "/" + rowKey;
                     if (source.snapshot)
                         recordCommit(row, key, commits);
-                    PaxosRollbackReport.OpenRow listed = openRow(row, cells, nowInSeconds, source.label,
-                                                                 descriptor.baseFile().name());
+                    PaxosRollbackReport.ListedRow listed = openRow(row, cells, nowInSeconds, source.label,
+                                                                   descriptor.baseFile().name());
                     if (listed == null && !source.snapshot)
                         listed = commitNotInSnapshot(row, snapshotCommits.get(key), source.label,
                                                      descriptor.baseFile().name());
@@ -769,9 +769,9 @@ final class PaxosRollback
      * @param snapshotCommit the ballot of the latest commit of the partition in the snapshot; null when none
      */
     @Nullable
-    private static PaxosRollbackReport.OpenRow commitNotInSnapshot(UntypedResultSet.Row row,
-                                                                   @Nullable TimeUUID snapshotCommit, String source,
-                                                                   String sstable)
+    private static PaxosRollbackReport.ListedRow commitNotInSnapshot(UntypedResultSet.Row row,
+                                                                     @Nullable TimeUUID snapshotCommit, String source,
+                                                                     String sstable)
     {
         if (!row.has("most_recent_commit_at"))
             return null;
@@ -782,7 +782,7 @@ final class PaxosRollback
         if (timeUuid && snapshotCommit != null &&
             (snapshotCommit.equals(commit) || snapshotCommit.uuidTimestamp() > commit.timestamp()))
             return null;
-        PaxosRollbackReport.OpenRow lost = new PaxosRollbackReport.OpenRow();
+        PaxosRollbackReport.ListedRow lost = new PaxosRollbackReport.ListedRow();
         lost.source = source;
         lost.sstable = sstable;
         lost.mostRecentCommitAt = commit.toString();
@@ -806,8 +806,8 @@ final class PaxosRollback
      * harmless), and so is a proposal whose later commit expires first within the margin: DSE reads it alone then.
      */
     @Nullable
-    private static PaxosRollbackReport.OpenRow openRow(UntypedResultSet.Row row, Row cells, long nowInSeconds,
-                                                       String source, String sstable)
+    private static PaxosRollbackReport.ListedRow openRow(UntypedResultSet.Row row, Row cells, long nowInSeconds,
+                                                         String source, String sstable)
     {
         if (!row.has("proposal_ballot"))
             return null;
@@ -831,7 +831,7 @@ final class PaxosRollback
                       ", before the proposal");
         }
 
-        PaxosRollbackReport.OpenRow open = new PaxosRollbackReport.OpenRow();
+        PaxosRollbackReport.ListedRow open = new PaxosRollbackReport.ListedRow();
         open.source = source;
         open.sstable = sstable;
         open.proposalBallot = proposal.toString();
@@ -935,7 +935,7 @@ final class PaxosRollback
         String given = options.serialConsistencies.get(table.keyspace);
         String override = given != null ? given : options.serialConsistencies.get(ALL_KEYSPACES);
         boolean commitsOnly = true;
-        for (PaxosRollbackReport.OpenRow row : partition.rowsListed)
+        for (PaxosRollbackReport.ListedRow row : partition.rowsListed)
             commitsOnly &= Boolean.TRUE.equals(row.commitNotInSnapshot);
         if (override != null)
         {
@@ -1573,7 +1573,7 @@ final class PaxosRollback
                         ": " + String.join("; ", reads));
             for (String note : partition.notes)
                 out.println("      note: " + note);
-            for (PaxosRollbackReport.OpenRow row : partition.rowsListed)
+            for (PaxosRollbackReport.ListedRow row : partition.rowsListed)
             {
                 String writer = row.source + ", " + row.sstable + ", written by " + row.writtenBy +
                                 (row.version == null ? "" : " (version " + row.version + ')');

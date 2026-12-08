@@ -210,7 +210,7 @@ public final class PaxosRollbackReport
         public List<String> notes = new ArrayList<>();
         /** the rows listed, one per sstable */
         @JsonProperty("rows_listed")
-        public List<OpenRow> rowsListed = new ArrayList<>();
+        public List<ListedRow> rowsListed = new ArrayList<>();
 
         /** Whether the operator has to decide something for this partition. */
         @JsonIgnore
@@ -254,7 +254,7 @@ public final class PaxosRollbackReport
      */
     @JsonIgnoreProperties(ignoreUnknown = true)
     @JsonInclude(JsonInclude.Include.NON_NULL)
-    public static final class OpenRow
+    public static final class ListedRow
     {
         @JsonProperty("source")
         public String source;
