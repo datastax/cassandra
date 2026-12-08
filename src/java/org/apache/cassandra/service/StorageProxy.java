@@ -1404,8 +1404,8 @@ public class StorageProxy implements StorageProxyMBean
      * one of these would not be stored ({@link HintsService#refusal}).
      */
     @Nullable
-    private static List<? extends IMutation> mutationsToHintAtAny(List<? extends IMutation> mutations,
-                                                                  List<AbstractWriteResponseHandler<IMutation>> responseHandlers)
+    private static List<? extends IMutation> mutationsToHintAtAny(
+        List<? extends IMutation> mutations, List<AbstractWriteResponseHandler<IMutation>> responseHandlers)
     {
         if (StorageCompatibilityMode.current() != StorageCompatibilityMode.DSE_5_1)
             return mutations;
