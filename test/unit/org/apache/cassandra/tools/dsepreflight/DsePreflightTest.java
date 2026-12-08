@@ -397,28 +397,123 @@ public class DsePreflightTest
         assertThat(run.messages("TDE_TABLE")).isEqualTo("system_info_encryption.enabled is true in dse.yaml");
     }
 
-    /** A system.paxos sstable still encrypted by system_info_encryption blocks while the setting is off. */
+    /**
+     * An sstable of a table system_info_encryption encrypts that still names an encrypting compressor, or whose
+     * CompressionInfo.db cannot be read, blocks while the setting is off.
+     */
     @Test
     public void systemInfoEncryptedSSTablesBlockWithTheSettingOff() throws IOException
     {
         DseNodeFixture node = node();
-        Path paxos = Files.createDirectories(node.data.resolve("system").resolve("paxos-" + TableId.forSystemTable("system", "paxos").toHexString()));
-        Files.write(paxos.resolve("bb-1-bti-Data.db"), new byte[0]);
-        Files.write(paxos.resolve("bb-1-bti-TOC.txt"), new byte[0]);
-        writeCompressionInfo(paxos.resolve("bb-1-bti-CompressionInfo.db"), "org.apache.cassandra.io.compress.LZ4Compressor");
+        Path paxos = sstableOf(node, "system", "paxos", TableId.forSystemTable("system", "paxos"), "bb-1-bti",
+                               "org.apache.cassandra.io.compress.LZ4Compressor");
         assertReady(run(node));
 
-        writeCompressionInfo(paxos.resolve("bb-1-bti-CompressionInfo.db"), "org.apache.cassandra.io.compress.EncryptingLZ4Compressor");
+        Path compressionInfo = paxos.resolve("bb-1-bti-CompressionInfo.db");
+        writeCompressionInfo(compressionInfo, ENCRYPTING_LZ4);
         Run run = assertBlocked(run(node), "TDE_TABLE");
         assertThat(run.messages("TDE_TABLE"))
-        .isEqualTo("sstables of system.batches and system.paxos still encrypted by system_info_encryption, which is " +
-                   "off in dse.yaml (or dse.yaml could not be read): system.paxos: bb-1-bti-CompressionInfo.db " +
-                   "(EncryptingLZ4Compressor)");
+        .isEqualTo("sstables of the tables system_info_encryption encrypts, still encrypted or with a " +
+                   "CompressionInfo.db that cannot be read, while the setting is off in dse.yaml: system.paxos: " +
+                   compressionInfo + " (EncryptingLZ4Compressor)");
 
         // a table created before Cassandra 2.1 keeps its directory without an id
-        Files.move(paxos, node.data.resolve("system").resolve("paxos"));
+        Path withoutId = Files.move(paxos, node.data.resolve("system").resolve("paxos"));
         assertThat(assertBlocked(run(node), "TDE_TABLE").messages("TDE_TABLE"))
-        .contains("system.paxos: bb-1-bti-CompressionInfo.db (EncryptingLZ4Compressor)");
+        .contains("system.paxos: " + withoutId.resolve("bb-1-bti-CompressionInfo.db") + " (EncryptingLZ4Compressor)");
+
+        // the other tables of the setting, another encrypting class, and a CompressionInfo.db cut short
+        DseNodeFixture others = node();
+        Path batches = sstableOf(others, "system", "batches", TableId.forSystemTable("system", "batches"), "bb-2-bti",
+                                 "org.apache.cassandra.io.compress.EncryptingSnappyCompressor");
+        Path stores = sstableOf(others, "system_backups", "backup_stores", TableId.generate(), "bb-3-bti",
+                                ENCRYPTING_LZ4);
+        Path configurations = sstableOf(others, "system_backups", "backup_configurations", TableId.generate(),
+                                        "bb-4-bti", "org.apache.cassandra.io.compress.LZ4Compressor");
+        Files.write(configurations.resolve("bb-4-bti-CompressionInfo.db"), new byte[]{ 0, 40, 'o' });
+        assertThat(assertBlocked(run(others), "TDE_TABLE").messages("TDE_TABLE"))
+        .contains("system.batches: " + batches.resolve("bb-2-bti-CompressionInfo.db") + " (EncryptingSnappyCompressor)")
+        .contains("system_backups.backup_stores: " + stores.resolve("bb-3-bti-CompressionInfo.db") +
+                  " (EncryptingLZ4Compressor)")
+        .contains("system_backups.backup_configurations: " + configurations.resolve("bb-4-bti-CompressionInfo.db") +
+                  " (cannot be read: EOFException)");
+
+        // the transaction log of the directory cannot be used: every sstable is read, which the entry says
+        Files.write(stores.resolve("bb_txn_dsenodesync_" + TimeUUID.Generator.nextTimeUUID() + ".log"),
+                    "ADD:[x,0,1][2]\n".getBytes(StandardCharsets.UTF_8));
+        assertThat(assertBlocked(run(others), "TDE_TABLE").messages("TDE_TABLE"))
+        .contains(stores.resolve("bb-3-bti-CompressionInfo.db") +
+                  " (EncryptingLZ4Compressor, listed without the transaction logs)");
+
+        // dse.yaml cannot be read
+        Files.write(others.conf.resolve(NodeLayout.DSE_YAML), "[not a map".getBytes(StandardCharsets.UTF_8));
+        assertThat(assertBlocked(run(others), "TDE_TABLE").messages("TDE_TABLE"))
+        .contains("while dse.yaml cannot be read: ");
+
+        // the setting on has its own finding only
+        DseNodeFixture enabled = node();
+        sstableOf(enabled, "system", "paxos", TableId.forSystemTable("system", "paxos"), "bb-1-bti", ENCRYPTING_LZ4);
+        enabled.editYaml("dse.yaml", yaml -> section(yaml, "system_info_encryption").put("enabled", true));
+        assertThat(assertBlocked(run(enabled), "TDE_TABLE").messages("TDE_TABLE"))
+        .isEqualTo("system_info_encryption.enabled is true in dse.yaml");
+    }
+
+    /** An encrypted sstable that a committed rewrite replaced, which DSE deletes in the background, is left out. */
+    @Test
+    public void anEncryptedSSTableACommittedRewriteReplacedIsLeftOut() throws IOException
+    {
+        DseNodeFixture node = node();
+        Path paxos = sstableOf(node, "system", "paxos", TableId.forSystemTable("system", "paxos"), "bb-1-bti",
+                               ENCRYPTING_LZ4);
+        sstableOf(node, "system", "paxos", TableId.forSystemTable("system", "paxos"), "bb-2-bti",
+                  "org.apache.cassandra.io.compress.LZ4Compressor");
+        assertBlocked(run(node), "TDE_TABLE");
+
+        long updateTime = 0;
+        try (Stream<Path> files = Files.list(paxos))
+        {
+            for (Path file : files.filter(f -> f.getFileName().toString().startsWith("bb-1-bti-"))
+                                  .collect(Collectors.toList()))
+                updateTime = Math.max(updateTime, Files.getLastModifiedTime(file).toMillis());
+        }
+        // the update time of a remove record is the newest time of its sstable's files
+        List<String> records = List.of(logRecord("ADD", paxos.resolve("bb-2-bti-").toUri().toString(), 0, 3),
+                                       logRecord("REMOVE", paxos.resolve("bb-1-bti-").toUri().toString(), updateTime,
+                                                 3),
+                                       logRecord("COMMIT", "", 0, 0));
+        Files.write(paxos.resolve("bb_txn_compaction_" + TimeUUID.Generator.nextTimeUUID() + ".log"), records);
+        Run run = assertReady(run(node));
+        assertThat(run.findings("TDE_TABLE")).isEmpty();
+        assertThat(run.findings("TXN_LOG_INVALID")).isEmpty();
+        assertThat(run.findings("TXN_LOG_UNREADABLE")).isEmpty();
+    }
+
+    private static final String ENCRYPTING_LZ4 = "org.apache.cassandra.io.compress.EncryptingLZ4Compressor";
+
+    /**
+     * Writes the Data.db, TOC.txt and CompressionInfo.db (with only the compressor) of a {@code bb} sstable of a
+     * table, in its directory {@code <table>-<id>}; returns the directory.
+     */
+    private static Path sstableOf(DseNodeFixture node, String keyspace, String table, TableId id, String sstable,
+                                  String compressor) throws IOException
+    {
+        Path directory = Files.createDirectories(node.data.resolve(keyspace).resolve(table + '-' + id.toHexString()));
+        Files.write(directory.resolve(sstable + "-Data.db"), new byte[0]);
+        Files.write(directory.resolve(sstable + "-TOC.txt"), new byte[0]);
+        writeCompressionInfo(directory.resolve(sstable + "-CompressionInfo.db"), compressor);
+        return directory;
+    }
+
+    /** A transaction log record, with its checksum as {@code LogRecord} computes it. */
+    static String logRecord(String type, String path, long updateTime, int numFiles)
+    {
+        CRC32 crc = new CRC32();
+        crc.update(path.getBytes(StandardCharsets.UTF_8));
+        crc.update(type.getBytes(StandardCharsets.UTF_8));
+        FBUtilities.updateChecksumInt(crc, (int) updateTime);
+        FBUtilities.updateChecksumInt(crc, (int) (updateTime >>> 32));
+        FBUtilities.updateChecksumInt(crc, numFiles);
+        return type + ":[" + path + ',' + updateTime + ',' + numFiles + "][" + (crc.getValue() & Long.MAX_VALUE) + ']';
     }
 
     /** A {@code CompressionInfo.db} that holds only the compressor's class name, as its first field. */
