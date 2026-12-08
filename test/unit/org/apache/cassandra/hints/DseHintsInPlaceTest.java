@@ -80,7 +80,11 @@ public class DseHintsInPlaceTest extends CQLTester
     private static final TableId NODESYNC_STATUS = TableId.fromUUID(DseFixtures.NODESYNC_STATUS_TABLE_ID);
     // a record's size, after the header of an unparameterized file (version, timestamp, host id, length, crc, {}, crc)
     private static final int FIRST_RECORD_SIZE_OFFSET = 4 + 8 + 16 + 4 + 4 + 2 + 4;
-    /** How far the clock of the rate-limited WARNs is ahead: an hour more for each run, so that every run sees them. */
+    /**
+     * How far the clock of the rate-limited WARNs is ahead: an hour more for each run, so that every run sees them.
+     * The statements of HintsDispatcher's NoSpamLogger keep deadlines hours ahead for the rest of the JVM: a test
+     * that counts them shifts the clock in the same way.
+     */
     private static final AtomicLong noSpamClockShift = new AtomicLong();
 
     private InternodeCompatibilityMode modeBefore;

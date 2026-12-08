@@ -61,6 +61,7 @@ import static org.apache.cassandra.utils.concurrent.Condition.newOneTimeConditio
 final class HintsDispatcher implements AutoCloseable
 {
     private static final Logger logger = LoggerFactory.getLogger(HintsDispatcher.class);
+    private static final NoSpamLogger noSpamLogger = NoSpamLogger.getLogger(logger, 1, TimeUnit.MINUTES);
 
     private enum Action { CONTINUE, ABORT }
 
@@ -189,12 +190,10 @@ final class HintsDispatcher implements AutoCloseable
                   address, unacknowledged, reader.descriptor().fileName());
     }
 
-    /** NoSpamLogger keeps the interval of its first call per logger: each statement here is given its own. */
+    /** Each statement here has its own interval. */
     private static void warnEvery(long minutes, String key, String message, Object... arguments)
     {
-        NoSpamLogger.getLogger(logger, minutes, TimeUnit.MINUTES)
-                    .getStatement(key, message, TimeUnit.MINUTES.toNanos(minutes))
-                    .warn(arguments);
+        noSpamLogger.getStatement(key, message, TimeUnit.MINUTES.toNanos(minutes)).warn(arguments);
     }
 
     private void updateMetrics(long success, long failures, long timeouts)
