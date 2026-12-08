@@ -44,8 +44,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  * The rule of the rollback check on the commit log ({@link Dse51RollbackInspection#countEntries}), on segments this
  * software writes: an entry per mutation but for those of the tables a refused start writes, and none once the tables
  * are flushed, the segments recycled and the commit log shut down, the steps of a drain, here in the storage mode
- * {@code NONE}. The rollback check does not refuse {@code commitlog_compression}, so the drain runs without
- * compression and with it.
+ * {@code NONE}. Neither the inspection nor the {@code DSE_5_1} startup checks refuse {@code commitlog_compression},
+ * so the drain runs without compression and with it.
  */
 public class Dse51RollbackCommitLogTest extends CQLTester
 {
@@ -106,7 +106,8 @@ public class Dse51RollbackCommitLogTest extends CQLTester
         execute("INSERT INTO %s (k, v) VALUES (1, 1)");
         QueryProcessor.executeInternal("BEGIN UNLOGGED BATCH " +
                                        "INSERT INTO system.available_ranges_v2 (keyspace_name) VALUES ('ks'); " +
-                                       "INSERT INTO system.built_views (keyspace_name, view_name) VALUES ('ks', 'v'); " +
+                                       "INSERT INTO system.built_views (keyspace_name, view_name) " +
+                                       "VALUES ('ks', 'v'); " +
                                        "APPLY BATCH");
         CommitLog.instance.sync(true);
         assertThat(entries(errors)).as("after a Paxos, a batchlog, a table and a two-table write")

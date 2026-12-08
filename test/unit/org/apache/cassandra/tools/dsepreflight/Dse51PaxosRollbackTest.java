@@ -656,9 +656,10 @@ public class Dse51PaxosRollbackTest
         assertThat(rf2.reason).startsWith("keyspace two: SimpleStrategy, replication factor 2; ");
         PaxosRollbackReport.Read rf5 = read(run, "five");
         assertThat(rf5.action).isEqualTo(PaxosRollbackReport.Action.MANUAL);
-        assertThat(rf5.reason).startsWith("keyspace five: SimpleStrategy, replication factor 5 (3 nodes in the system " +
-                                          "tables of the snapshot); ")
-                              .endsWith("5 on 3 replicas: QUORUM needs 3, and 2 are up without this node");
+        assertThat(rf5.reason)
+        .startsWith("keyspace five: SimpleStrategy, replication factor 5 (3 nodes in the system tables of the " +
+                    "snapshot); ")
+        .endsWith("5 on 3 replicas: QUORUM needs 3, and 2 are up without this node");
         assertThat(new String(Files.readAllBytes(PaxosRollback.afterStartFile(cql)), StandardCharsets.UTF_8))
         .contains("CONSISTENCY SERIAL;\nSELECT id FROM two.t WHERE id = 30 LIMIT 1;\n");
         assertThat(new String(Files.readAllBytes(cql), StandardCharsets.UTF_8))
