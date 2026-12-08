@@ -40,9 +40,11 @@ import static org.assertj.core.api.Assertions.assertThat;
  * A node upgraded in place finds a hints file DataStax Enterprise 6 wrote for a peer that is still DSE (the HCD 1.2
  * stand-in at messaging version 11; HCD 1.2 writes hints files in its own format, so the file is the 6.8.65 fixture
  * written for the peer's host id, with its hints created now so that they are live). In the DSE 6 mode the file is
- * dispatched as it is: its hints reach the peer at 11, which applies them, and the file and its {@code .crc32} are
- * deleted once delivered; while the hints do not reach the peer, the file stays as DSE wrote it. The in-JVM nodes run
- * without gossip, so the dispatch is started by reflection ({@link #startHintsDispatch}).
+ * dispatched as it is: its hints reach the peer at 11, which applies them, and the file and its companions are
+ * deleted once delivered; while the hints do not reach the peer, the file stays as DSE wrote it. One test has the
+ * file with the {@code .crc32} and {@code -Statistics.hints} DSE writes when it closes a file, the other without
+ * them, as DSE leaves a file it was still writing when it stopped. The in-JVM nodes run without gossip, so the
+ * dispatch is started by reflection ({@link #startHintsDispatch}).
  */
 public class Dse6HintsDeliveryTest extends DseDialectTestBase
 {
@@ -54,7 +56,7 @@ public class Dse6HintsDeliveryTest extends DseDialectTestBase
     public void dseHintsAreDeliveredInPlaceToTheDsePeer() throws Throwable
     {
         Map<Path, byte[]> dseFiles = new LinkedHashMap<>();
-        testCase(dseFiles)
+        testCase(dseFiles, true)
         .runAfterNodeUpgrade((cluster, node) -> {
             assertThat(cluster.get(DSE).executeInternal("SELECT count(*) FROM " + FIXTURE_TABLE)[0][0]).isEqualTo(0L);
             assertUntouched(cluster, node, dseFiles);
@@ -68,6 +70,7 @@ public class Dse6HintsDeliveryTest extends DseDialectTestBase
                               .getResult()).isNotEmpty();
             assertThat(cluster.get(node).logs().grep("Finished hinted handoff of file " + dseFile.getFileName())
                               .getResult()).isNotEmpty();
+            assertNoStatsComponentLog(cluster, node);
         })
         .run();
     }
@@ -76,7 +79,7 @@ public class Dse6HintsDeliveryTest extends DseDialectTestBase
     public void undeliveredDseHintsLeaveTheDseFileAsItWas() throws Throwable
     {
         Map<Path, byte[]> dseFiles = new LinkedHashMap<>();
-        testCase(dseFiles)
+        testCase(dseFiles, false)
         .runAfterNodeUpgrade((cluster, node) -> {
             Path dseFile = dseFiles.keySet().iterator().next();
             cluster.filters().outbound().verbs(HINT_REQ.id).from(node).to(DSE).drop();
@@ -95,12 +98,16 @@ public class Dse6HintsDeliveryTest extends DseDialectTestBase
             }
             // the next dispatch, at most ten seconds later, reaches the peer
             assertDelivered(cluster, dseFiles);
+            assertNoStatsComponentLog(cluster, node);
         })
         .run();
     }
 
-    /** A cluster whose node {@link #UPGRADED} restarts with the DSE file of the fixtures for node {@link #DSE}. */
-    private static TestCase testCase(Map<Path, byte[]> dseFiles)
+    /**
+     * A cluster whose node {@link #UPGRADED} restarts with the DSE file of the fixtures for node {@link #DSE}, with its
+     * companions if {@code closed}.
+     */
+    private static TestCase testCase(Map<Path, byte[]> dseFiles, boolean closed)
     {
         return dse6TestCase(2)
                .nodesToUpgrade(UPGRADED)
@@ -111,14 +118,12 @@ public class Dse6HintsDeliveryTest extends DseDialectTestBase
                })
                .runBeforeNodeRestart((cluster, node) -> {
                    Path hints = Path.of(cluster.get(node).config().getString("hints_directory"));
-                   for (Path file : writeDseHintsFile(hints, cluster.get(DSE).config().hostId()))
+                   for (Path file : writeDseHintsFile(hints, cluster.get(DSE).config().hostId(), closed))
                        dseFiles.put(file, read(file));
                });
     }
 
-    /**
-     * The hints directory holds the DSE file and its {@code .crc32} only, byte for byte as written before the start.
-     */
+    /** The hints directory holds the DSE file and its companions only, byte for byte as written before the start. */
     private static void assertUntouched(UpgradeableCluster cluster, int node, Map<Path, byte[]> dseFiles)
     {
         List<String> expected = new ArrayList<>();
@@ -147,6 +152,12 @@ public class Dse6HintsDeliveryTest extends DseDialectTestBase
         .isEqualTo("val50");
         assertThat(cluster.get(DSE).executeInternal("SELECT id, ck FROM " + FIXTURE_TABLE + " WHERE id = 1")).isEmpty();
         awaitAsserted(60, () -> assertThat(dseFiles.keySet()).allMatch(file -> !Files.exists(file)));
+    }
+
+    /** The statistics companion, present or not, was neither missed nor unreadable. */
+    private static void assertNoStatsComponentLog(UpgradeableCluster cluster, int node)
+    {
+        assertThat(cluster.get(node).logs().grep("stats component").getResult()).isEmpty();
     }
 
     /** The hints of the fixture file for DSE's nodesync_status, unknown here. */
