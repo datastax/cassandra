@@ -238,6 +238,7 @@ public class CassandraOnHeapGraph<T> implements Accountable
             Function<BuildScoreProvider, GraphIndexBuilder> builders =
                 scores -> new GraphIndexBuilder(scores, dimension, maxDegree, beamWidth, overflow, alpha, hierarchy);
             int trainingVectors = CassandraRelevantProperties.SAI_VECTOR_LIVE_INDEX_TRAINING_VECTORS.getInt();
+            boolean finishModelAtFlush = CassandraRelevantProperties.SAI_VECTOR_LIVE_INDEX_FINISH_MODEL_AT_FLUSH.getBoolean();
             VectorCompression preferredCompression = sourceModel.compressionProvider.apply(dimension);
             if ("pq".equalsIgnoreCase(liveKind) && preferredCompression.type == CompressionType.PRODUCT_QUANTIZATION)
             {
@@ -245,6 +246,7 @@ public class CassandraOnHeapGraph<T> implements Accountable
                 // on-disk PQ (as flushes reuse it), else the previous memtable index's, else trained after the cold start.
                 var options = new StreamingPQIndex.Options();
                 options.trainingCount = Math.max(trainingVectors, 0);
+                options.finishModelAtFlush = finishModelAtFlush;
                 options.globallyCenter = false;
                 StreamingPQIndex.Model model = null;
                 var onDisk = getPqIfPresent(context, preferredCompression::equals);
@@ -265,6 +267,7 @@ public class CassandraOnHeapGraph<T> implements Accountable
                 // (none after a restart), and otherwise fixes its mean from its own first vectors
                 var options = new StreamingAffineInt8Index.Options();
                 options.trainingCount = Math.max(trainingVectors, 0);
+                options.finishModelAtFlush = finishModelAtFlush;
                 Object previous = context.getLiveIndexModel();
                 StreamingAffineInt8Index.Model model = previous instanceof StreamingAffineInt8Index.Model
                                                        && ((StreamingAffineInt8Index.Model) previous).similarityFunction() == similarityFunction

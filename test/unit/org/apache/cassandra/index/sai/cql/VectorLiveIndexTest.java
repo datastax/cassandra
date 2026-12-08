@@ -451,6 +451,29 @@ public class VectorLiveIndexTest extends VectorTester
         assertExact("euclidean", 10);
     }
 
+    /** live_index_finish_model_at_flush fixes a cold live index's model at flush, and the next index starts from it. */
+    @Test
+    public void testFinishModelAtFlush()
+    {
+        Assume.assumeFalse(kind.equals("fp"));
+        // an index that never reaches its training count stays cold, and fixes its model at flush only when asked
+        CassandraRelevantProperties.SAI_VECTOR_LIVE_INDEX_TRAINING_VECTORS.setInt(100_000);
+        CassandraRelevantProperties.SAI_VECTOR_LIVE_INDEX_FINISH_MODEL_AT_FLUSH.setBoolean(true);
+        try
+        {
+            createVectorTable("euclidean");
+            load(30, 10); // at least PQ's 256 clusters
+            flush();
+            write(30, 0, randomVector());
+            assertNotNull(memtableIndex().liveIndexStartModel());
+            assertExact("euclidean", 10);
+        }
+        finally
+        {
+            CassandraRelevantProperties.SAI_VECTOR_LIVE_INDEX_FINISH_MODEL_AT_FLUSH.setBoolean(false);
+        }
+    }
+
     /** The next memtable's PQ index starts from the PQ of the newest flushed segment, as flushes reuse it. */
     @Test
     public void testPqStartsFromOnDiskPq()
