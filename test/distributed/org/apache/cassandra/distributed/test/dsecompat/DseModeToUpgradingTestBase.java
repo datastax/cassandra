@@ -45,9 +45,11 @@ import static org.assertj.core.api.Assertions.assertThat;
  * The end of an in-place upgrade from DSE: the nodes leave the DSE mode for {@code storage_compatibility_mode:
  * UPGRADING} one at a time, then switch to {@code NONE} one at a time. At every step each node coordinates writes and
  * reads at ALL and lightweight transactions, and each restarted node reads from its own files a row flushed in the
- * DSE mode. Once every node runs UPGRADING, a table created through one node reaches the others. Right after the
- * first node starts outside the mode, the startup check of the DSE mode refuses its files: the node cannot enter the
- * mode again. The restarts do not drain, as after a crash (the harness cannot stop an instance after a drain).
+ * DSE mode (from a file written in the DSE mode at the restarts in UPGRADING; by the restarts in NONE a compaction
+ * in UPGRADING may have rewritten it). Once every node runs UPGRADING, a table created through one node reaches the
+ * others. Right after the first node starts outside the mode, the startup check of the DSE mode refuses its files:
+ * the node cannot enter the mode again. The restarts do not drain, as after a crash (the harness cannot stop an
+ * instance after a drain).
  */
 public abstract class DseModeToUpgradingTestBase extends TestBaseImpl
 {
@@ -77,6 +79,7 @@ public abstract class DseModeToUpgradingTestBase extends TestBaseImpl
                                        FLUSHED_IN_THE_MODE, FLUSHED_IN_THE_MODE);
         for (IInvokableInstance instance : cluster)
             instance.flush(KEYSPACE);
+        // check() increments the key before each write: its keys come after the flushed row's
         int[] key = { FLUSHED_IN_THE_MODE };
         check(cluster, key);
         for (int node = 1; node <= NODES; node++)
