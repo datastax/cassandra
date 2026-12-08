@@ -396,10 +396,8 @@ grants are those DSE made and those made by `GRANT` statements, among them the `
 
 The same directories (`system_schema`, including `vertices`, `edges` and `views` but not `hidden_columns`, which no
 test reads, and `system_auth/role_permissions-3afbe79f219431a7add7f5ab90d8ec9c`) of a single-node DSE 6.9.26
-cluster, taken on 2026-11-30 from the Docker image `datastax/dse-server:6.9.26` (image digest
-`sha256:a6d048477075702a7932df6a59a40dda116b1a0b8d7c6abce3458ecf00e46482`; its `ds_version.txt` says
-`DSVersion=6.9.26`, its `ds_branch.txt` `6.9.26-rc1`, commit `fc0a495d65948f6d9cf0c06a39645fbf8dd45555`). The
-node ran with `CLUSTER_NAME="Test Cluster"`, `DC=Cassandra`, `RACK=rack1`, `NUM_TOKENS=8` and a `dse.yaml` that
+cluster, taken on 2026-11-30 from the Docker image `datastax/dse-server:6.9.26`. The node ran with
+`CLUSTER_NAME="Test Cluster"`, `DC=Cassandra`, `RACK=rack1`, `NUM_TOKENS=8` and a `dse.yaml` that
 enables `authentication_options`, `authorization_options` and `role_management_options` (mode `internal`);
 then, as `cassandra` in `cqlsh`:
 
