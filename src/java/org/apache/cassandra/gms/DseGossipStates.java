@@ -213,7 +213,7 @@ final class DseGossipStates
         boolean needsPort = !out.containsKey(portSlot);
         if (!needsAddress && !needsPort)
             return;
-        InetAddressAndPort parsed = parseLiteral(value.value);
+        HostAndPort parsed = parseLiteral(value.value);
         if (parsed == null)
         {
             noSpamLogger.warn("Not sending the address '{}' to DSE nodes: not an IP address with an optional port",
@@ -222,10 +222,10 @@ final class DseGossipStates
         }
         if (needsAddress)
         {
-            String address = parsed.getAddress().getHostAddress();
+            String address = InetAddresses.forString(parsed.getHost()).getHostAddress();
             out.put(addressSlot, VersionedValue.unsafeMakeVersionedValue(address, value.version));
         }
-        if (needsPort && hasPort(value.value))
+        if (needsPort && parsed.hasPort())
         {
             String port = String.valueOf(parsed.getPort());
             out.put(portSlot, VersionedValue.unsafeMakeVersionedValue(port, value.version));
@@ -239,23 +239,11 @@ final class DseGossipStates
         for (int i = 1; i < pieces.length; i++)
         {
             // only an IP address with a port is cut; a token, a host id or a bare address is left as it is
-            InetAddressAndPort address = hasPort(pieces[i]) ? parseLiteral(pieces[i]) : null;
-            if (address != null)
-                pieces[i] = address.getAddress().getHostAddress();
+            HostAndPort hap = parseLiteral(pieces[i]);
+            if (hap != null && hap.hasPort())
+                pieces[i] = InetAddresses.forString(hap.getHost()).getHostAddress();
         }
         return String.join(VersionedValue.DELIMITER_STR, pieces);
-    }
-
-    private static boolean hasPort(String value)
-    {
-        try
-        {
-            return HostAndPort.fromString(value).hasPort();
-        }
-        catch (IllegalArgumentException e)
-        {
-            return false;
-        }
     }
 
     /**
@@ -263,14 +251,12 @@ final class DseGossipStates
      * resolution; null when the value is anything else.
      */
     @Nullable
-    static InetAddressAndPort parseLiteral(String value)
+    private static HostAndPort parseLiteral(String value)
     {
         try
         {
             HostAndPort hap = HostAndPort.fromString(value);
-            InetAddress address = InetAddresses.forString(hap.getHost());
-            Integer port = hap.hasPort() ? Integer.valueOf(hap.getPort()) : null;
-            return InetAddressAndPort.getByAddressOverrideDefaults(address, port);
+            return InetAddresses.isInetAddress(hap.getHost()) ? hap : null;
         }
         catch (IllegalArgumentException e)
         {
@@ -319,8 +305,8 @@ final class DseGossipStates
             {
                 // the legacy address state is dropped once the combined one exists: take the address from that
                 address = stored.getApplicationState(addressAndPortState);
-                InetAddressAndPort previous = address == null ? null : parseLiteral(address.value);
-                addressValue = previous == null ? null : previous.getAddress().getHostAddress();
+                HostAndPort previous = address == null ? null : parseLiteral(address.value);
+                addressValue = previous == null ? null : InetAddresses.forString(previous.getHost()).getHostAddress();
             }
         }
         VersionedValue port = receivedPort != null ? receivedPort
@@ -328,7 +314,7 @@ final class DseGossipStates
         if (addressValue == null || port == null)
             return; // the other piece has not arrived yet: the address alone stays in its legacy state
 
-        InetAddressAndPort combined = parseLiteral(addressValue);
+        HostAndPort parsed = parseLiteral(addressValue);
         int portNumber;
         try
         {
@@ -338,13 +324,14 @@ final class DseGossipStates
         {
             portNumber = -1;
         }
-        if (combined == null || portNumber < 0 || portNumber > 65535)
+        if (parsed == null || portNumber < 0 || portNumber > 65535)
         {
             noSpamLogger.warn("Ignoring the {} '{}' and port '{}' gossiped for {}: not an IP address and a port",
                               addressState, addressValue, port.value, endpoint);
             return;
         }
-        combined = InetAddressAndPort.getByAddressOverrideDefaults(combined.getAddress(), portNumber);
+        InetAddress inetAddress = InetAddresses.forString(parsed.getHost());
+        InetAddressAndPort combined = InetAddressAndPort.getByAddressOverrideDefaults(inetAddress, portNumber);
         int version = Math.max(address.version, port.version);
         VersionedValue already = received.getApplicationState(addressAndPortState);
         if (already != null && already.version >= version)
