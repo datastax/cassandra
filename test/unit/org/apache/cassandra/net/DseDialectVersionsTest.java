@@ -552,6 +552,36 @@ public class DseDialectVersionsTest
     }
 
     /**
+     * The gossiper's removal of an endpoint (decommission, removenode, assassinate, replacement) forgets the
+     * DSE-flagged first message of its address in the DSE 6 mode; outside the mode the gossiper's removal forgets nothing.
+     */
+    @Test
+    public void removedEndpointForgetsItsFlaggedFirstMessage() throws Exception
+    {
+        InetAddressAndPort removed = InetAddressAndPort.getByName("127.0.0.227:7000");
+        try
+        {
+            for (StorageCompatibilityMode mode : new StorageCompatibilityMode[]{ StorageCompatibilityMode.DSE_6_8,
+                                                                                 StorageCompatibilityMode.NONE })
+            {
+                DatabaseDescriptor.setStorageCompatibilityMode(mode);
+                Gossiper.instance.initializeNodeUnsafe(removed, UUID.randomUUID(), VERSION_40, 1);
+                DseDialectVersions.flaggedFirstMessage(removed.getAddress(), DseCompat.DSE_681_VERSION);
+                Gossiper.instance.removeEndpoint(removed);
+                int expected = mode.isDse6() ? -1 : DseCompat.DSE_681_VERSION;
+                assertThat(DseDialectVersions.flaggedDseVersion(removed)).as(mode.name()).isEqualTo(expected);
+                Gossiper.instance.unsafeAnnulEndpoint(removed);
+            }
+        }
+        finally
+        {
+            Gossiper.instance.unsafeAnnulEndpoint(removed);
+            MessagingService.instance().versions.reset(removed);
+            DseDialectVersions.forgetFlaggedFirstMessages();
+        }
+    }
+
+    /**
      * A node of this software taken for a DSE node (a stale stored release) is connected to at the dialect, which this
      * software accepts; its version of 4.0 or later, learnt from its gossiped NET_VERSION 12 or from a 4.0-style
      * handshake it makes, closes that connection, and the next one is made with the 4.0-style handshake, at the current
