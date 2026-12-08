@@ -65,6 +65,7 @@ public class Dse6FrozenUdtDigestTest extends CQLTester
 {
     private static final long NOW = 1700000000;
     private static final ByteBuffer TWO_FIELDS = TupleType.buildValue(ByteBufferUtil.bytes(1), ByteBufferUtil.bytes(2));
+    private static final ByteBuffer EMPTY = ByteBufferUtil.EMPTY_BYTE_BUFFER;
 
     private StorageCompatibilityMode storageModeBefore;
 
@@ -92,11 +93,14 @@ public class Dse6FrozenUdtDigestTest extends CQLTester
             assertCellDigest("f6ac2670b8886673822e180d602da080", BufferCell.expiring(v, 1000, 3600, NOW, twoFields()));
             assertCellDigest("167ae36d6e2a4a47d833c4847ed1fb95", BufferCell.tombstone(v, 1000, NOW));
             assertCellDigest("8948d508603defafbfe7edac2ced00e0", BufferCell.live(v, 1000, threeFields()));
-            assertCellDigest("6f0f903a8905d5f579ca4e4b45e686dd", BufferCell.live(v, 1000, ByteBufferUtil.EMPTY_BYTE_BUFFER));
+            assertCellDigest("6f0f903a8905d5f579ca4e4b45e686dd", BufferCell.live(v, 1000, EMPTY));
             // values that don't split into fields of the type are digested as stored
             assertCellDigest("fb31aeadadd4536b7ac37547665a0a59", BufferCell.live(v, 1000, fourFields()));
-            assertCellDigest("fcfd2612b4384f388369ca2bcf702703", BufferCell.live(v, 1000, ByteBufferUtil.bytes(Integer.MAX_VALUE)));
-            assertCellDigest("fcfd2612b4384f388369ca2bcf702703", new ArrayCell(v, 1000, Cell.NO_TTL, Cell.NO_DELETION_TIME, ByteArrayUtil.bytes(Integer.MAX_VALUE), null));
+            assertCellDigest("fcfd2612b4384f388369ca2bcf702703",
+                             BufferCell.live(v, 1000, ByteBufferUtil.bytes(Integer.MAX_VALUE)));
+            assertCellDigest("fcfd2612b4384f388369ca2bcf702703",
+                             new ArrayCell(v, 1000, Cell.NO_TTL, Cell.NO_DELETION_TIME,
+                                           ByteArrayUtil.bytes(Integer.MAX_VALUE), null));
         }
     }
 
@@ -113,7 +117,7 @@ public class Dse6FrozenUdtDigestTest extends CQLTester
             assertCellDigest("0f8b101ca35c75e4c0089d58b59c7d5b", BufferCell.expiring(v, 1000, 3600, NOW, twoFields()));
             assertCellDigest("167ae36d6e2a4a47d833c4847ed1fb95", BufferCell.tombstone(v, 1000, NOW));
             assertCellDigest("8948d508603defafbfe7edac2ced00e0", BufferCell.live(v, 1000, threeFields()));
-            assertCellDigest("167ae36d6e2a4a47d833c4847ed1fb95", BufferCell.live(v, 1000, ByteBufferUtil.EMPTY_BYTE_BUFFER));
+            assertCellDigest("167ae36d6e2a4a47d833c4847ed1fb95", BufferCell.live(v, 1000, EMPTY));
         }
     }
 
@@ -181,7 +185,8 @@ public class Dse6FrozenUdtDigestTest extends CQLTester
     public void testOwnDataDigestMatchesReplicaDigest() throws Throwable
     {
         String type = createType("CREATE TYPE %s (a int, b int)");
-        createTable("CREATE TABLE %s (k int, c int, s frozen<" + type + "> static, v frozen<" + type + ">, PRIMARY KEY (k, c))");
+        createTable("CREATE TABLE %s (k int, c int, s frozen<" + type + "> static, v frozen<" + type + ">, " +
+                    "PRIMARY KEY (k, c))");
         execute("INSERT INTO %s (k, s) VALUES (0, ?)", TWO_FIELDS);
         for (int c = 0; c < 10; c++)
             execute("INSERT INTO %s (k, c, v) VALUES (0, ?, ?)", c, TWO_FIELDS);
@@ -205,7 +210,8 @@ public class Dse6FrozenUdtDigestTest extends CQLTester
                                                  Util.cmd(cfs, 3).build(),
                                                  Util.cmd(cfs, 4).columns("v").build()))
         {
-            assertThat(response(command).digest(command)).isEqualTo(response(command.copyAsDigestQuery()).digest(command));
+            ByteBuffer replicaDigest = response(command.copyAsDigestQuery()).digest(command);
+            assertThat(response(command).digest(command)).isEqualTo(replicaDigest);
         }
     }
 
@@ -282,7 +288,8 @@ public class Dse6FrozenUdtDigestTest extends CQLTester
                  UnfilteredRowIterator partition = partitions.next())
             {
                 Row row = (Row) partition.next();
-                assertThat(row.getCell(command.metadata().getColumn(ByteBufferUtil.bytes("v"))).buffer()).isEqualTo(TWO_FIELDS);
+                ColumnMetadata v = command.metadata().getColumn(ByteBufferUtil.bytes("v"));
+                assertThat(row.getCell(v).buffer()).isEqualTo(TWO_FIELDS);
             }
             return response.digest(command);
         }
@@ -338,8 +345,12 @@ public class Dse6FrozenUdtDigestTest extends CQLTester
     {
         UserType udt = new UserType("ks",
                                     ByteBufferUtil.bytes("udt"),
-                                    Arrays.asList(FieldIdentifier.forUnquoted("a"), FieldIdentifier.forUnquoted("b"), FieldIdentifier.forUnquoted("c")),
-                                    Arrays.<AbstractType<?>>asList(Int32Type.instance, UTF8Type.instance, Int32Type.instance),
+                                    Arrays.asList(FieldIdentifier.forUnquoted("a"),
+                                                  FieldIdentifier.forUnquoted("b"),
+                                                  FieldIdentifier.forUnquoted("c")),
+                                    Arrays.<AbstractType<?>>asList(Int32Type.instance,
+                                                                   UTF8Type.instance,
+                                                                   Int32Type.instance),
                                     false);
         TableMetadata table = TableMetadata.builder("ks", "t")
                                            .addPartitionKeyColumn("k", Int32Type.instance)
@@ -360,7 +371,8 @@ public class Dse6FrozenUdtDigestTest extends CQLTester
 
     private static ByteBuffer fourFields()
     {
-        return TupleType.buildValue(ByteBufferUtil.bytes(1), ByteBufferUtil.bytes("x"), ByteBufferUtil.bytes(2), ByteBufferUtil.bytes(3));
+        return TupleType.buildValue(ByteBufferUtil.bytes(1), ByteBufferUtil.bytes("x"),
+                                    ByteBufferUtil.bytes(2), ByteBufferUtil.bytes(3));
     }
 
     private static void assertCellDigest(String expected, Cell<?> cell)

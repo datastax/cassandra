@@ -551,9 +551,9 @@ public class ColumnFilterTest
 
     /**
      * The pre-4.0 layouts of the DSE 6 compatibility mode. The header has no FETCH_ALL_STATICS bit (0x08), which 4.0
-     * added: in those dialects fetching all regular columns fetches all static columns too, so such a filter is read back
-     * as ALL_COLUMNS, unless at version 11 the fetched columns it lists leave some static columns out. At version 10
-     * (Cassandra 3.0.0 to 3.0.13) the fetched columns are not sent either: the receiver fetches all of the table's.
+     * added: in those dialects fetching all regular columns fetches all static columns too, so such a filter is read
+     * back as ALL_COLUMNS, unless at version 11 the fetched columns it lists leave some static columns out. At version
+     * 10 (Cassandra 3.0.0 to 3.0.13) the fetched columns are not sent either: the receiver fetches all of the table's.
      */
     @Test
     public void pre40Layouts() throws IOException
@@ -571,17 +571,17 @@ public class ColumnFilterTest
     }
 
     /**
-     * CNDB-19930 with DSE 6 peers: every DSE 6 node gossips a 4.0.0 release (DSE 6.8.65 gossips 4.0.0.6865), so while one
-     * is in the cluster a coordinator outside the DSE 6 modes that selects some of the static columns fetches all the
-     * columns. In the DSE 6 modes a coordinator builds the filters DSE coordinators send, whatever the releases: DSE 6.8
-     * and 6.9 replicas read the static columns that a filter fetching every column doesn't query from memtables only, so
-     * a read that returns static content queries every static column, and another fetches only the queried static
-     * columns. Their bytes at version 11, the dialect of DSE 6 peers, are those of the Cassandra 3.0.14 layout: the
-     * header, the fetched columns, the queried columns. Each group of columns is the statics, then the regulars, each a
-     * count (an unsigned vint; with no synthetic column the packed count of this software is the 3.0.14 count) followed
-     * by the names (each its length as an unsigned vint, then its UTF-8 bytes), simple columns before complex ones, then
-     * by name. Read back at version 11 the bytes give the same filters. With the mode off version 11 keeps the 4.0
-     * layout, the FETCH_ALL_STATICS bit included.
+     * CNDB-19930 with DSE 6 peers: every DSE 6 node gossips a 4.0.0 release (DSE 6.8.65 gossips 4.0.0.6865), so while
+     * one is in the cluster a coordinator outside the DSE 6 modes that selects some of the static columns fetches all
+     * the columns. In the DSE 6 modes a coordinator builds the filters DSE coordinators send, whatever the releases:
+     * DSE 6.8 and 6.9 replicas read the static columns that a filter fetching every column doesn't query from memtables
+     * only, so a read that returns static content queries every static column, and another fetches only the queried
+     * static columns. Their bytes at version 11, the dialect of DSE 6 peers, are those of the Cassandra 3.0.14 layout:
+     * the header, the fetched columns, the queried columns. Each group of columns is the statics, then the regulars,
+     * each a count (an unsigned vint; with no synthetic column the packed count of this software is the 3.0.14 count)
+     * followed by the names (each its length as an unsigned vint, then its UTF-8 bytes), simple columns before complex
+     * ones, then by name. Read back at version 11 the bytes give the same filters. With the mode off version 11 keeps
+     * the 4.0 layout, the FETCH_ALL_STATICS bit included.
      */
     @Test
     public void pre40LayoutOfAStaticSelectionWithDse6Peers() throws IOException
@@ -591,7 +591,8 @@ public class ColumnFilterTest
         assertThat(DatabaseDescriptor.isDse6CompatibilityMode()).isFalse();
         ColumnFilter modeOff = ColumnFilter.selection(metadata, queried, false);
         assertEquals("*/[s1]", modeOff.toString());
-        assertThat(serialize(modeOff, MessagingService.VERSION_3014)).isEqualTo(serialize(modeOff, MessagingService.VERSION_40));
+        assertThat(serialize(modeOff, MessagingService.VERSION_3014))
+        .isEqualTo(serialize(modeOff, MessagingService.VERSION_40));
         assertThat(serialize(modeOff, MessagingService.VERSION_3014)[0]).isEqualTo((byte) 0x0b);
         // a read that returns static content keeps the queried columns
         ColumnFilter staticContentModeOff = ColumnFilter.selection(metadata, RegularAndStaticColumns.of(v1), true);
@@ -605,10 +606,13 @@ public class ColumnFilterTest
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
         try
         {
-            byte[] queriedStatics = Hex.hexToBytes("03" +                                 // FETCH_ALL_REGULARS (0x01) | HAS_QUERIED (0x02), no FETCH_ALL_STATICS (0x08)
+            // FETCH_ALL_REGULARS (0x01) | HAS_QUERIED (0x02), no FETCH_ALL_STATICS (0x08)
+            byte[] queriedStatics = Hex.hexToBytes("03" +
                                                    "01" + "027331" +                      // fetched statics: s1
-                                                   "03" + "0c45736361706564204e616d65" +  // fetched regulars: "Escaped Name",
-                                                   "027631" + "027632" +                  // v1, then v2 (complex, after the simple)
+                                                   // fetched regulars: "Escaped Name",
+                                                   "03" + "0c45736361706564204e616d65" +
+                                                   // v1, then v2 (complex, after the simple)
+                                                   "027631" + "027632" +
                                                    "01" + "027331" +                      // queried statics: s1
                                                    "00");                                 // queried regulars: none
             byte[] allStatics = Hex.hexToBytes("03" +
@@ -617,12 +621,14 @@ public class ColumnFilterTest
                                                "027631" + "027632" +
                                                "02" + "027331" + "027332" +               // queried statics: s1, s2
                                                "01" + "027631");                          // queried regulars: v1
-            for (StorageCompatibilityMode mode : new StorageCompatibilityMode[]{ StorageCompatibilityMode.DSE_6_8, StorageCompatibilityMode.DSE_6_9 })
+            for (StorageCompatibilityMode mode : new StorageCompatibilityMode[]{ StorageCompatibilityMode.DSE_6_8,
+                                                                                 StorageCompatibilityMode.DSE_6_9 })
             {
                 DatabaseDescriptor.setStorageCompatibilityMode(mode);
                 // a read that doesn't return static content
-                for (ColumnFilter filter : new ColumnFilter[]{ ColumnFilter.selection(metadata, queried, false),
-                                                               ColumnFilter.allRegularColumnsBuilder(metadata, false).add(s1).build() })
+                for (ColumnFilter filter : new ColumnFilter[]{
+                    ColumnFilter.selection(metadata, queried, false),
+                    ColumnFilter.allRegularColumnsBuilder(metadata, false).add(s1).build() })
                 {
                     assertEquals("<all regulars>+[s1]/[s1]", filter.toString());
                     assertThat(serialize(filter, MessagingService.VERSION_3014)).isEqualTo(queriedStatics);
@@ -630,8 +636,9 @@ public class ColumnFilterTest
                 }
 
                 // a read that returns static content
-                for (ColumnFilter filter : new ColumnFilter[]{ ColumnFilter.selection(metadata, RegularAndStaticColumns.of(v1), true),
-                                                               ColumnFilter.allRegularColumnsBuilder(metadata, true).add(v1).build() })
+                for (ColumnFilter filter : new ColumnFilter[]{
+                    ColumnFilter.selection(metadata, RegularAndStaticColumns.of(v1), true),
+                    ColumnFilter.allRegularColumnsBuilder(metadata, true).add(v1).build() })
                 {
                     assertFetchedQueried(true, true, filter, v1, s1, s2);
                     assertFetchedQueried(true, false, filter, v2, escaped);
@@ -679,19 +686,25 @@ public class ColumnFilterTest
 
         // wildcard: header only at 10, header and fetched columns from 11, FETCH_ALL_STATICS from 4.0
         assertThat(serialize(wildcard, MessagingService.VERSION_30)).isEqualTo(new byte[]{ 0x01 });
-        assertThat(serialize(wildcard, MessagingService.VERSION_3014)).isEqualTo(bytes(0x01, metadata.regularAndStaticColumns()));
-        assertThat(serialize(wildcard, MessagingService.VERSION_40)).isEqualTo(bytes(0x09, metadata.regularAndStaticColumns()));
+        assertThat(serialize(wildcard, MessagingService.VERSION_3014))
+        .isEqualTo(bytes(0x01, metadata.regularAndStaticColumns()));
+        assertThat(serialize(wildcard, MessagingService.VERSION_40))
+        .isEqualTo(bytes(0x09, metadata.regularAndStaticColumns()));
 
         // a selection that fetches every column: FETCH_ALL_REGULARS and HAS_QUERIED, never FETCH_ALL_STATICS below 4.0
         assertThat(serialize(allStatics, MessagingService.VERSION_30)).isEqualTo(bytes(0x03, queried));
-        assertThat(serialize(allStatics, MessagingService.VERSION_3014)).isEqualTo(bytes(0x03, allStatics.fetchedColumns(), queried));
-        assertThat(serialize(allStatics, MessagingService.VERSION_40)).isEqualTo(bytes(0x0B, allStatics.fetchedColumns(), queried));
-        assertThat(serialize(queriedStatics, MessagingService.VERSION_3014)).isEqualTo(bytes(0x03, queriedStatics.fetchedColumns(), queried));
+        assertThat(serialize(allStatics, MessagingService.VERSION_3014))
+        .isEqualTo(bytes(0x03, allStatics.fetchedColumns(), queried));
+        assertThat(serialize(allStatics, MessagingService.VERSION_40))
+        .isEqualTo(bytes(0x0B, allStatics.fetchedColumns(), queried));
+        assertThat(serialize(queriedStatics, MessagingService.VERSION_3014))
+        .isEqualTo(bytes(0x03, queriedStatics.fetchedColumns(), queried));
 
         for (ColumnFilter filter : new ColumnFilter[]{ allStatics, queriedStatics })
         {
             // whichever statics the sender fetched, at 10 a filter that fetches all regulars fetches every column
-            ColumnFilter received = deserialize(serialize(filter, MessagingService.VERSION_30), MessagingService.VERSION_30);
+            ColumnFilter received = deserialize(serialize(filter, MessagingService.VERSION_30),
+                                                MessagingService.VERSION_30);
             assertThat(received.fetchesAllColumns(true)).isTrue();
             assertThat(received.fetchesAllColumns(false)).isTrue();
             assertThat(received.queriedColumns()).isEqualTo(queried);
@@ -700,12 +713,15 @@ public class ColumnFilterTest
             assertFetchedQueried(true, true, received, v1);
 
             // at 11 the sender lists the columns it fetches
-            assertThat(deserialize(serialize(filter, MessagingService.VERSION_3014), MessagingService.VERSION_3014)).isEqualTo(filter);
+            assertThat(deserialize(serialize(filter, MessagingService.VERSION_3014), MessagingService.VERSION_3014))
+            .isEqualTo(filter);
         }
         for (int version : new int[]{ MessagingService.VERSION_30, MessagingService.VERSION_3014 })
             assertThat(deserialize(serialize(wildcard, version), version)).isEqualTo(wildcard);
         // from 4.0 the sender's choice is kept
-        assertThat(deserialize(serialize(queriedStatics, MessagingService.VERSION_40), MessagingService.VERSION_40).fetchesAllColumns(true)).isFalse();
+        ColumnFilter received = deserialize(serialize(queriedStatics, MessagingService.VERSION_40),
+                                            MessagingService.VERSION_40);
+        assertThat(received.fetchesAllColumns(true)).isFalse();
     }
 
     private static byte[] bytes(int header, RegularAndStaticColumns... columns) throws IOException

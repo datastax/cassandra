@@ -340,9 +340,11 @@ public class UnfilteredSerializer
      */
     public static void checkPre40DeletionTime(long localDeletionTime, int version)
     {
-        if (localDeletionTime > CellData.MAX_DELETION_TIME_2038_LEGACY_CAP && localDeletionTime != Cell.NO_DELETION_TIME)
-            throw new IllegalStateException("DSE 6 compatibility mode: local deletion time " + localDeletionTime + " is past 2038 and cannot be sent at messaging version " +
-                                            version + ", whose deletion times are 32-bit");
+        if (localDeletionTime > CellData.MAX_DELETION_TIME_2038_LEGACY_CAP
+            && localDeletionTime != Cell.NO_DELETION_TIME)
+            throw new IllegalStateException("DSE 6 compatibility mode: local deletion time " + localDeletionTime +
+                                            " is past 2038 and cannot be sent at messaging version " + version +
+                                            ", whose deletion times are 32-bit");
     }
 
     public long serializedSize(Unfiltered unfiltered, SerializationHelper helper, int version)
@@ -697,8 +699,8 @@ public class UnfilteredSerializer
         if (helper.includes(column))
         {
             // DSE 6.8 and 6.9 digest a frozen UDT value read from an sstable with the type its header records
-            Cell<byte[]> cell = Cell.serializer.deserialize(in, rowLiveness, header.columnAsWritten(column), header, helper,
-                                                            ByteArrayAccessor.instance);
+            Cell<byte[]> cell = Cell.serializer.deserialize(in, rowLiveness, header.columnAsWritten(column), header,
+                                                            helper, ByteArrayAccessor.instance);
             if (helper.includes(cell, rowLiveness) && !helper.isDropped(cell, false))
                 builder.addCell(cell);
         }

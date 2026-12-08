@@ -714,7 +714,8 @@ public class SerializationHeader
                                                               droppedColumn.kind,
                                                               droppedColumn.getMask());
                     }
-                    else if (StorageCompatibilityMode.current().isDse6() && isFrozenUdtWithFewerFields(type, column.type))
+                    else if (StorageCompatibilityMode.current().isDse6()
+                             && isFrozenUdtWithFewerFields(type, column.type))
                     {
                         if (udtColumnsAsWritten == null)
                             udtColumnsAsWritten = new HashMap<>();

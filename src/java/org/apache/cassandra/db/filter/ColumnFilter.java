@@ -236,10 +236,11 @@ public abstract class ColumnFilter
      * query from memtables only, so a read that returns static content queries them all, and another fetches only the
      * queried ones unless it queries them all: it then fetches every column, as such a filter reads back at version 11.
      */
-    private static ColumnFilter fetchingAllRegulars(TableMetadata metadata,
-                                                    RegularAndStaticColumns queried,
-                                                    SortedSetMultimap<ColumnIdentifier, ColumnSubselection> subSelections,
-                                                    boolean returnStaticContentOnPartitionWithNoRows)
+    private static ColumnFilter fetchingAllRegulars(
+        TableMetadata metadata,
+        RegularAndStaticColumns queried,
+        SortedSetMultimap<ColumnIdentifier, ColumnSubselection> subSelections,
+        boolean returnStaticContentOnPartitionWithNoRows)
     {
         boolean dse6 = StorageCompatibilityMode.current().isDse6();
         if (!returnStaticContentOnPartitionWithNoRows
@@ -905,7 +906,8 @@ public abstract class ColumnFilter
          * has no FETCH_ALL_STATICS bit, and in that dialect FETCH_ALL already means all regular and all static
          * columns.
          */
-        private static final int PRE40_HEADER_MASK = FETCH_ALL_REGULARS_MASK | HAS_QUERIED_MASK | HAS_SUB_SELECTIONS_MASK;
+        private static final int PRE40_HEADER_MASK =
+            FETCH_ALL_REGULARS_MASK | HAS_QUERIED_MASK | HAS_SUB_SELECTIONS_MASK;
 
         private static int makeHeaderByte(ColumnFilter selection, boolean pre40)
         {
@@ -917,9 +919,9 @@ public abstract class ColumnFilter
         }
 
         /**
-         * Whether the fetched columns are sent: always, except in the pre-4.0 layout of Cassandra 3.0.0-3.0.13 (messaging
-         * version 10), where the receiver fetches all the columns of the table, as HCD 1.2 does. Only in DSE 6
-         * compatibility mode: with the mode off version 10 sends them.
+         * Whether the fetched columns are sent: always, except in the pre-4.0 layout of Cassandra 3.0.0-3.0.13
+         * (messaging version 10), where the receiver fetches all the columns of the table, as HCD 1.2 does. Only in
+         * DSE 6 compatibility mode: with the mode off version 10 sends them.
          */
         private static boolean hasFetchedColumns(int version)
         {
@@ -974,7 +976,9 @@ public abstract class ColumnFilter
             RegularAndStaticColumns queried = null;
 
             if (isFetchAllRegulars)
-                fetched = hasFetchedColumns(version) ? deserializeRegularAndStaticColumns(in, metadata) : metadata.regularAndStaticColumns();
+                fetched = hasFetchedColumns(version)
+                          ? deserializeRegularAndStaticColumns(in, metadata)
+                          : metadata.regularAndStaticColumns();
 
             if (hasQueried)
                 queried = deserializeRegularAndStaticColumns(in, metadata);

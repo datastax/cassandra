@@ -1058,7 +1058,8 @@ public class ColumnFilterRowTest
             for (StorageCompatibilityMode mode : StorageCompatibilityMode.values())
             {
                 DatabaseDescriptor.setStorageCompatibilityMode(mode);
-                Row filtered = row.filter(ColumnFilter.allRegularColumnsBuilder(metadata, false).add(s1).build(), metadata);
+                ColumnFilter queriedStatic = ColumnFilter.allRegularColumnsBuilder(metadata, false).add(s1).build();
+                Row filtered = row.filter(queriedStatic, metadata);
                 assertNotNull(filtered);
                 assertNull(filtered.getCell(v1));
                 assertEquals(0, filtered.getCell(v2, cellPath(1)).buffer().remaining());
@@ -1073,7 +1074,10 @@ public class ColumnFilterRowTest
                     assertEquals(1, filtered.getComplexColumnData(v2).cellsCount());
                 }
 
-                filtered = row.filter(ColumnFilter.allRegularColumnsBuilder(metadata, false).select(v2, cellPath(1)).build(), metadata);
+                ColumnFilter subselection = ColumnFilter.allRegularColumnsBuilder(metadata, false)
+                                                        .select(v2, cellPath(1))
+                                                        .build();
+                filtered = row.filter(subselection, metadata);
                 assertNotNull(filtered);
                 assertNull(filtered.getCell(v2, cellPath(0)));
                 assertEquals(201, ByteBufferUtil.toInt(filtered.getCell(v2, cellPath(1)).buffer()));

@@ -220,7 +220,8 @@ public class BTreeComplexColumn extends ComplexColumnData
             boolean isFetchedCell = cellTester == null || cellTester.fetches(path);
             boolean isQueriedCell = isQueriedColumn && isFetchedCell && (cellTester == null || cellTester.fetchedCellIsQueried(path));
             boolean isSkippableCell = !isFetchedCell
-                                      || (!isQueriedCell && skipsOlderCells && cell.timestamp() < rowLiveness.timestamp());
+                                      || (!isQueriedCell && skipsOlderCells
+                                          && cell.timestamp() < rowLiveness.timestamp());
             if (isForDropped || isShadowed || isSkippableCell)
                 return null;
             // We should apply the same "optimization" as in Cell.deserialize to avoid discrepances

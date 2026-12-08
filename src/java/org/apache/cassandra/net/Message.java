@@ -803,7 +803,10 @@ public class Message<T>
     {
         private static final int CREATION_TIME_SIZE = 4;
 
-        /** Payloads of pre-4.0 responses skipped because no callback was registered for them (DSE 6 compatibility mode). */
+        /**
+         * Payloads of pre-4.0 responses skipped because no callback was registered for them (DSE 6 compatibility
+         * mode).
+         */
         private static final AtomicLong skippedPayloadsPre40 = new AtomicLong();
 
         private Serializer()
@@ -858,7 +861,8 @@ public class Message<T>
          * @param version the messaging version of the connection; below {@link MessagingService#VERSION_40} the
          *                pre-4.0 layout applies (DSE 6 compatibility mode)
          */
-        int inferMessageSize(ByteBuffer buf, int readerIndex, int readerLimit, int version) throws InvalidLegacyProtocolMagic
+        int inferMessageSize(ByteBuffer buf, int readerIndex, int readerLimit, int version)
+        throws InvalidLegacyProtocolMagic
         {
             if (version >= VERSION_40)
                 return inferMessageSizePost40(buf, readerIndex, readerLimit);
@@ -927,7 +931,8 @@ public class Message<T>
             return extractHeaderPre40(buf, from, currentTimeNanos, version);
         }
 
-        private Header extractHeaderPost40(ByteBuffer buf, InetAddressAndPort from, long currentTimeNanos, int version) throws IOException
+        private Header extractHeaderPost40(ByteBuffer buf, InetAddressAndPort from, long currentTimeNanos, int version)
+        throws IOException
         {
             MonotonicClockTranslation timeSnapshot = approxTime.translate();
 
@@ -972,7 +977,8 @@ public class Message<T>
             message.verb().serializer().serialize(message.payload, out, version);
         }
 
-        private <T> Message<T> deserializePost40(DataInputPlus in, InetAddressAndPort peer, int version) throws IOException
+        private <T> Message<T> deserializePost40(DataInputPlus in, InetAddressAndPort peer, int version)
+        throws IOException
         {
             Header header = deserializeHeader(in, peer, version);
             skipUnsignedVInt(in); // payload size, not needed by payload deserializer
@@ -1079,7 +1085,8 @@ public class Message<T>
             Verb verb = pre40VerbFromId(in.readInt());
             Map<ParamType, Object> params = deserializeParamsPre40(in, version);
             int flags = removeFlagsFromLegacyParams(params);
-            return new Header(id, verb, peer, creationTimeNanos, expiresAtNanosPre40(verb, id, peer, creationTimeNanos), flags, params);
+            long expiresAtNanos = expiresAtNanosPre40(verb, id, peer, creationTimeNanos);
+            return new Header(id, verb, peer, creationTimeNanos, expiresAtNanos, flags, params);
         }
 
         /**
@@ -1119,12 +1126,14 @@ public class Message<T>
             long size = 0;
             size += PRE_40_MESSAGE_PREFIX_SIZE;
             size += inetAddressAndPortSerializer.serializedSize(header.from, version);
-            size += sizeof(header.verb.toPre40Verb().id); // refuses a verb the dialect cannot carry, as serialization does
+            // refuses a verb the dialect cannot carry, as serialization does
+            size += sizeof(header.verb.toPre40Verb().id);
             size += serializedParamsSizePre40(addFlagsToLegacyParams(header.params, header.flags), version);
             return Ints.checkedCast(size);
         }
 
-        private Header extractHeaderPre40(ByteBuffer buf, InetAddressAndPort peer, long currentTimeNanos, int version) throws IOException
+        private Header extractHeaderPre40(ByteBuffer buf, InetAddressAndPort peer, long currentTimeNanos, int version)
+        throws IOException
         {
             MonotonicClockTranslation timeSnapshot = approxTime.translate();
 
@@ -1188,7 +1197,8 @@ public class Message<T>
             }
         }
 
-        private <T> Message<T> deserializePre40(DataInputPlus in, InetAddressAndPort peer, int version) throws IOException
+        private <T> Message<T> deserializePre40(DataInputPlus in, InetAddressAndPort peer, int version)
+        throws IOException
         {
             Header header = deserializeHeaderPre40(in, peer, version);
             return deserializePre40(in, header, false, version);
@@ -1199,7 +1209,8 @@ public class Message<T>
             return deserializePre40(in, header, true, version);
         }
 
-        private <T> Message<T> deserializePre40(DataInputPlus in, Header header, boolean skipHeader, int version) throws IOException
+        private <T> Message<T> deserializePre40(DataInputPlus in, Header header, boolean skipHeader, int version)
+        throws IOException
         {
             if (skipHeader)
                 skipHeaderPre40(in);
@@ -1216,7 +1227,11 @@ public class Message<T>
                  : message;
         }
 
-        private <T> T deserializePayloadPre40(DataInputPlus in, Header header, int version, IVersionedAsymmetricSerializer<?, T> serializer, int payloadSize) throws IOException
+        private <T> T deserializePayloadPre40(DataInputPlus in,
+                                              Header header,
+                                              int version,
+                                              IVersionedAsymmetricSerializer<?, T> serializer,
+                                              int payloadSize) throws IOException
         {
             if (payloadSize == 0 || serializer == null)
             {
@@ -1262,13 +1277,14 @@ public class Message<T>
         }
 
         /**
-         * The size of the next pre-4.0 message, or -1 when the buffer does not hold enough of it to tell. The lengths and
-         * counts it reads come from the peer: one that no valid message has (a negative one, an address that is neither
-         * IPv4 nor IPv6) fails with {@link InvalidPre40MessageException}, and a message whose lengths already add up to
-         * more than the maximum message size with {@link OversizedMessageException}, before its end is reached; the
-         * sums are made on longs, so that they cannot overflow.
+         * The size of the next pre-4.0 message, or -1 when the buffer does not hold enough of it to tell. The lengths
+         * and counts it reads come from the peer: one that no valid message has (a negative one, an address that is
+         * neither IPv4 nor IPv6) fails with {@link InvalidPre40MessageException}, and a message whose lengths already
+         * add up to more than the maximum message size with {@link OversizedMessageException}, before its end is
+         * reached; the sums are made on longs, so that they cannot overflow.
          */
-        private int inferMessageSizePre40(ByteBuffer buf, int readerIndex, int readerLimit) throws InvalidLegacyProtocolMagic
+        private int inferMessageSizePre40(ByteBuffer buf, int readerIndex, int readerLimit)
+        throws InvalidLegacyProtocolMagic
         {
             long index = readerIndex;
             // protocol magic
@@ -1319,7 +1335,8 @@ public class Message<T>
             params.put(ParamType.FAILURE_RESPONSE, LegacyFlag.instance);
             params.put(ParamType.FAILURE_REASON, post40.payload);
 
-            Header header = new Header(post40.id(), post40.verb().toPre40Verb(), post40.from(), post40.createdAtNanos(), post40.expiresAtNanos(), 0, params);
+            Header header = new Header(post40.id(), post40.verb().toPre40Verb(), post40.from(),
+                                       post40.createdAtNanos(), post40.expiresAtNanos(), 0, params);
             return new Message<>(header, NoPayload.noPayload);
         }
 
@@ -1334,7 +1351,8 @@ public class Message<T>
             if (null == reason)
                 reason = RequestFailureReason.UNKNOWN;
 
-            Header header = new Header(pre40.id(), Verb.FAILURE_RSP, pre40.from(), pre40.createdAtNanos(), pre40.expiresAtNanos(), pre40.header.flags, params);
+            Header header = new Header(pre40.id(), Verb.FAILURE_RSP, pre40.from(), pre40.createdAtNanos(),
+                                       pre40.expiresAtNanos(), pre40.header.flags, params);
             return new Message<>(header, reason);
         }
 
@@ -1539,7 +1557,8 @@ public class Message<T>
                 ParamType type = ParamType.lookUpByAlias(alias);
                 int length = in.readInt();
                 if (length < 0)
-                    throw new IOException(String.format("The pre-4.0 param %s has a negative declared length of %d bytes", abbreviatedPre40Alias(alias), length));
+                    throw new IOException(String.format("The pre-4.0 param %s has a negative declared length of " +
+                                                        "%d bytes", abbreviatedPre40Alias(alias), length));
 
                 if (type == null)
                     in.skipBytesFully(length);
@@ -1562,7 +1581,8 @@ public class Message<T>
          * exception naming the param and the lengths, rather than misframe the params after it; the inbound handler
          * then closes the connection, as for any message it cannot read.
          */
-        private static Object deserializeParamPre40(ParamType type, DataInputPlus in, int version, int length) throws IOException
+        private static Object deserializeParamPre40(ParamType type, DataInputPlus in, int version, int length)
+        throws IOException
         {
             TrackedDataInputPlus tracked = new TrackedDataInputPlus(in, length);
             Object value;
@@ -1593,7 +1613,9 @@ public class Message<T>
                 }
                 catch (EOFException e)
                 {
-                    throw paramEndOfInput(String.format("The value of the pre-4.0 param %s is cut short: the input ends before its declared length of %d bytes (its serializer read %d bytes)",
+                    throw paramEndOfInput(String.format("The value of the pre-4.0 param %s is cut short: the input " +
+                                                        "ends before its declared length of %d bytes (its serializer " +
+                                                        "read %d bytes)",
                                                         type.legacyAlias, length, read), e);
                 }
             }
@@ -1676,8 +1698,8 @@ public class Message<T>
 
         /**
          * The size of the params of a pre-4.0 message, or -1 when the buffer does not hold all of them; see
-         * {@link #inferMessageSizePre40} for the lengths it refuses. {@code messageStart} is where the message starts, for
-         * the maximum message size.
+         * {@link #inferMessageSizePre40} for the lengths it refuses. {@code messageStart} is where the message starts,
+         * for the maximum message size.
          */
         private long extractParamsSizePre40(ByteBuffer buf, int readerIndex, int readerLimit, int messageStart)
         {
@@ -1695,7 +1717,8 @@ public class Message<T>
 
                 if (index > readerLimit)
                     return -1;
-                index += buf.getShort((int) index - 2) & 0xFFFF; // the name, written by writeUTF: an unsigned short length
+                // the name, written by writeUTF: an unsigned short length
+                index += buf.getShort((int) index - 2) & 0xFFFF;
                 // try to read length and skip to the end of the param value
                 index += 4;
                 if (index > readerLimit)
