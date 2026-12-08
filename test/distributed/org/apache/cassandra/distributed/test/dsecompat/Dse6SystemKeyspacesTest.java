@@ -118,9 +118,11 @@ public class Dse6SystemKeyspacesTest extends DseDialectTestBase
             {
                 cluster.get(node).startup();
             }
-            assertThat(tables(cluster.get(node))).containsAll(tablesBefore).contains(DEFERRED_TABLE);
-            // HCD 1.2 lacks that table (the lists logged in the DSE 6 mode) and the CIDR and identity tables of a 5.0
-            // storage mode: no column is deferred
+            // UPGRADING adds that table, listed in the DSE 6 mode, and the CIDR and identity tables of system_auth,
+            // which a pre-5.0 storage mode leaves out: no column is deferred
+            assertThat(tables(cluster.get(node))).containsAll(tablesBefore)
+                                                 .contains(DEFERRED_TABLE, "system_auth.cidr_groups",
+                                                           "system_auth.cidr_permissions", "system_auth.identity_to_role");
             assertThat(columns(cluster.get(node))).containsAll(columnsBefore);
         })
         .run();
