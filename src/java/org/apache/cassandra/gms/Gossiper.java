@@ -2185,7 +2185,8 @@ public class Gossiper implements IFailureDetectionEventListener, GossiperMBean, 
                     /* we request everything from the gossiper */
                     requestAll(gDigest, deltaGossipDigestList, remoteGeneration);
                 }
-                // all of this node's states when the peer asks about it (CASSANDRA-19983), unless !allOwnStates
+                // all of this node's states when the peer asks about it (CASSANDRA-19983), except to a pre-4.0 peer
+                // in the DSE 6 mode
                 else if (remoteGeneration < localGeneration
                          || (allOwnStates && FBUtilities.getBroadcastAddressAndPort().equals(gDigest.getEndpoint())))
                 {

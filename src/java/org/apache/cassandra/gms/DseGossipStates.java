@@ -202,6 +202,7 @@ final class DseGossipStates
     /**
      * Writes an {@code address:port} value as DSE's address and port states, each unless {@code out} has it already:
      * a piece the endpoint also has in a legacy state or a DSE port slot is written from there, with its version.
+     * Called after every direct state is in {@code out}.
      */
     private static void putAddressAndPort(VersionedValue value, int dseAddressOrdinal, int dsePortOrdinal,
                                           Map<ApplicationState, VersionedValue> out)

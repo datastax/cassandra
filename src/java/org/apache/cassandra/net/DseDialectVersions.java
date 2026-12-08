@@ -40,7 +40,8 @@ import static org.apache.cassandra.net.MessagingService.VERSION_40;
  * <p>
  * A stale release (a peer upgraded meanwhile) only lasts until the peer gossips or handshakes at 4.0 or later
  * ({@link #versionRaised}, {@link #connectionVersion}, {@link #supersededDialect}); a node rolled back to DSE is
- * recorded at the dialect when it answers in it ({@link #answeredInTheDialect}).
+ * recorded at the dialect when it answers in it ({@link #answeredInTheDialect}). Outside the mode, the version of a
+ * peer still in it is kept ({@link #keepsNegotiatedVersion}).
  */
 public final class DseDialectVersions
 {
@@ -104,7 +105,8 @@ public final class DseDialectVersions
     /**
      * In the DSE 6 mode, records the {@code NET_VERSION} {@code value} that {@code peer} gossips: a DSE version as the
      * dialect; 12, which a node of this software gossips for DSE's sake, never lowers a version a handshake negotiated
-     * (schema pulls, read digests and hints rely on it); a value that is not a number is ignored.
+     * (schema pulls, read digests and hints rely on it); a value that is not a messaging version (not a number, or
+     * negative) is ignored.
      */
     public static void recordGossipedNetVersion(InetAddressAndPort peer, String value)
     {
@@ -164,7 +166,8 @@ public final class DseDialectVersions
             // a 4.0-style first message also carries 12 in its legacy byte (acceptVersions.min of a node without the
             // mode): only a pre-4.0 handshake, at the dialect, can be one only DSE sends
             boolean onlyDseSendsIt = version < VERSION_40
-                                     && (requestedVersion == DseCompat.DSE_VERSION_BYTE || requestedVersion == DseCompat.NET_VERSION_PUBLISHED);
+                                     && (requestedVersion == DseCompat.DSE_VERSION_BYTE
+                                         || requestedVersion == DseCompat.NET_VERSION_PUBLISHED);
             // a NET_VERSION of 12 or more but not a DSE one (256 or more) shows a node of this software
             int gossiped = DsePeers.gossipedNetVersion(Gossiper.instance.getEndpointStateForEndpoint(peer));
             keep = version < VERSION_40 && !onlyDseSendsIt
@@ -182,8 +185,8 @@ public final class DseDialectVersions
         }
         if (keep)
         {
-            // logged outside the lock, at most one such line a minute whatever the peer: every connection type of such a
-            // peer reconnects this way
+            // logged outside the lock, at most one such line a minute whatever the peer: every connection type of
+            // such a peer reconnects this way
             noSpamLogger.info("DSE 6 compatibility mode: keeping {} for {}, which gossips a version of 4.0 or later",
                               kept == null ? "no version" : "version " + kept, peer);
             return;
@@ -211,7 +214,8 @@ public final class DseDialectVersions
      * meanwhile gets the 4.0-style handshake and a peer that answered another connection type in the dialect is not
      * probed again.
      */
-    static int connectionVersion(InetAddressAndPort peer, int connectionVersion, EndpointMessagingVersions connectionVersions, EndpointMessagingVersions nodeVersions)
+    static int connectionVersion(InetAddressAndPort peer, int connectionVersion,
+                                 EndpointMessagingVersions connectionVersions, EndpointMessagingVersions nodeVersions)
     {
         if (connectionVersions == nodeVersions)
             return connectionVersion;
@@ -237,7 +241,8 @@ public final class DseDialectVersions
      * True when an outbound handshake with {@code peer} completed at the dialect while the node knows the peer at 4.0
      * or later (the version rose meanwhile): the connection is made again with the 4.0-style handshake.
      */
-    static boolean supersededDialect(InetAddressAndPort peer, int negotiatedVersion, EndpointMessagingVersions nodeVersions)
+    static boolean supersededDialect(InetAddressAndPort peer, int negotiatedVersion,
+                                     EndpointMessagingVersions nodeVersions)
     {
         if (negotiatedVersion >= VERSION_40)
             return false;
