@@ -40,8 +40,8 @@ import static org.apache.cassandra.net.MessagingService.VERSION_40;
  * <p>
  * A stale release (a peer upgraded meanwhile) only lasts until the peer gossips or handshakes at 4.0 or later
  * ({@link #versionRaised}, {@link #connectionVersion}, {@link #supersededDialect}); a node rolled back to DSE is
- * recorded at the dialect when it answers in it ({@link #answeredInTheDialect}). Outside the mode, the version of a
- * peer still in it is kept ({@link #keepsNegotiatedVersion}).
+ * recorded at the dialect when it answers in it ({@link #answeredInTheDialect}). Outside the mode, the 12 a peer
+ * still in it gossips does not lower a negotiated version ({@link #isPublishedVersionOfDseModePeer}).
  */
 public final class DseDialectVersions
 {
@@ -133,12 +133,11 @@ public final class DseDialectVersions
     }
 
     /**
-     * Outside the DSE 6 mode, whether a higher version a handshake negotiated with {@code peer} is kept over its
-     * gossiped {@code NET_VERSION} {@code version} ({@link EndpointMessagingVersions#setUnlessHigher}): the 12 of a
-     * node still in DSE_6_8 or DSE_6_9, which gossips {@code DSE_GOSSIP_STATE} (at {@code X_11_PADDING}) while the
-     * nodes leave the mode.
+     * Outside the DSE 6 mode, whether {@code version} is the 12 that {@code peer} gossips as a node still in DSE_6_8
+     * or DSE_6_9, which gossips {@code DSE_GOSSIP_STATE} (at {@code X_11_PADDING}) while the nodes leave the mode: a
+     * higher version a handshake negotiated with it is then kept ({@link EndpointMessagingVersions#setUnlessHigher}).
      */
-    public static boolean keepsNegotiatedVersion(InetAddressAndPort peer, int version)
+    public static boolean isPublishedVersionOfDseModePeer(InetAddressAndPort peer, int version)
     {
         if (version != DseCompat.NET_VERSION_PUBLISHED)
             return false;
