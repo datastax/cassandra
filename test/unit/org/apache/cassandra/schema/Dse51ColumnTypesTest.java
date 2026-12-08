@@ -203,6 +203,26 @@ public class Dse51ColumnTypesTest extends CQLTester
         .isNotNull();
     }
 
+    /**
+     * In {@code DSE_5_1}, with {@code allow_ddl}, while a column of a vector exists (one a schema pulled from a node
+     * outside the mode gave), every schema change is refused, naming it.
+     */
+    @Test
+    public void anUnreadableColumnAlreadyThereRefusesEveryChangeInDse51Mode() throws Throwable
+    {
+        String table = createTable("CREATE TABLE %s (k int PRIMARY KEY, e vector<float, 2>)");
+        String column = KEYSPACE + '.' + table + ".e (" + VectorType.getInstance(FloatType.instance, 2) + ')';
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
+        try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true))
+        {
+            assertThatThrownBy(() -> execute("ALTER TABLE " + KEYSPACE + '.' + table + " ADD i int"))
+            .isInstanceOf(InvalidRequestException.class)
+            .hasMessage(REFUSED + "[" + column + "]");
+        }
+        assertThat(Schema.instance.getTableMetadata(KEYSPACE, table).getColumn(UTF8Type.instance.decompose("i")))
+        .isNull();
+    }
+
     /** In {@code DSE_5_1}, with {@code allow_ddl}, a field of a vector added to a user type a table uses is refused. */
     @Test
     public void aVectorFieldAddedToAUserTypeIsRefusedInDse51Mode() throws Throwable

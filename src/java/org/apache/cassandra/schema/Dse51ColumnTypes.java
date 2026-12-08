@@ -17,7 +17,6 @@
 package org.apache.cassandra.schema;
 
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
@@ -192,20 +191,15 @@ public final class Dse51ColumnTypes
     }
 
     /**
-     * In the DSE 5.1 mode, refuses a schema change that gives a column a type DSE 5.1 does not read, even under
-     * {@code allow_ddl}. Columns unreadable before the change do not refuse it: a schema change pulled from a node
-     * outside the mode can give this running node such a column, which only its next start in the mode refuses.
+     * In the DSE 5.1 mode, refuses a schema change after which a column has a type DSE 5.1 does not read, even under
+     * {@code allow_ddl}.
      * @throws InvalidRequestException naming those columns
      */
-    public static void checkSchemaChange(Keyspaces before, Keyspaces after)
+    public static void checkSchemaChange(Keyspaces after)
     {
         if (!DseCompat.isDse51())
             return;
-        Set<String> unreadableBefore = new HashSet<>(unreadableColumns(before));
-        List<String> refused = new ArrayList<>();
-        for (String column : unreadableColumns(after))
-            if (!unreadableBefore.contains(column))
-                refused.add(column);
+        List<String> refused = unreadableColumns(after);
         if (!refused.isEmpty())
             throw new InvalidRequestException(DseCompatRefusals.refuse("column types DSE 5.1 does not read",
                                                                        ROLLBACK_UNREADABLE, refused));
