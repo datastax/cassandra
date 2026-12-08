@@ -143,7 +143,9 @@ public class CassandraOnHeapGraph<T> implements Accountable
     private final MemtableVectorValues memtableVectors;
     // the compressed live index (Affine INT8) a memtable index builds and searches its graph
     // with; null for full-precision memtable indexes and indexes built for writing
-    private final StreamingIndex liveIndex;
+    private final StreamingIndex<VectorFloat<?>> liveIndex;
+    // the Affine INT8 model liveIndex started from; null when it started cold, and for other indexes
+    private final StreamingAffineInt8Index.Model liveModel;
     // null when the graph is built by liveIndex; see builder()
     private final GraphIndexBuilder builder;
     private final Memtable memtable;
@@ -230,15 +232,19 @@ public class CassandraOnHeapGraph<T> implements Accountable
             builder = null;
             Function<BuildScoreProvider, GraphIndexBuilder> builders =
                 scores -> new GraphIndexBuilder(scores, dimension, maxDegree, beamWidth, overflow, alpha, hierarchy);
-            int coldStartVectors = CassandraRelevantProperties.SAI_VECTOR_LIVE_INDEX_COLD_START_VECTORS.getInt();
-            // Affine INT8 centers on the mean of the column's flushed vectors, when there is one
-            var mean = context.getLiveIndexMean().get(context);
-            liveIndex = mean != null
-                        ? StreamingAffineInt8Index.withMean(vectorValues, similarityFunction, mean, builders)
-                        : StreamingAffineInt8Index.coldStart(vectorValues, similarityFunction, coldStartVectors, builders);
+            int trainingVectors = CassandraRelevantProperties.SAI_VECTOR_LIVE_INDEX_TRAINING_VECTORS.getInt();
+            // Affine INT8 starts from the model of the column's previous memtable index, when there is one
+            // (none after a restart), and otherwise fixes its mean from its own first vectors
+            var options = new StreamingAffineInt8Index.Options();
+            options.trainingCount = Math.max(trainingVectors, 0);
+            liveModel = context.getLiveIndexModel();
+            liveIndex = liveModel != null
+                        ? StreamingAffineInt8Index.withModel(vectorValues, liveModel, builders, options)
+                        : StreamingAffineInt8Index.coldStart(vectorValues, similarityFunction, builders, options);
         }
         else
         {
+            liveModel = null;
             liveIndex = null;
             builder = new GraphIndexBuilder(vectorValues, similarityFunction, maxDegree, beamWidth, overflow, alpha, hierarchy);
         }
@@ -256,11 +262,32 @@ public class CassandraOnHeapGraph<T> implements Accountable
         return liveIndex != null ? liveIndex.builder() : builder;
     }
 
-    /** The mean an Affine INT8 live index centers its codes on; null while it is cold, or for other indexes. */
+    /** The Affine INT8 model this index started from; null when it started cold, and for other indexes. */
     @VisibleForTesting
-    public VectorFloat<?> liveIndexMean()
+    public StreamingAffineInt8Index.Model liveIndexStartModel()
     {
-        return liveIndex instanceof StreamingAffineInt8Index ? ((StreamingAffineInt8Index) liveIndex).quantizationMean() : null;
+        return liveModel;
+    }
+
+    /**
+     * The mean of the vectors added to the live index, which it keeps as they arrive, so NVQ needs no pass over the
+     * vectors at flush; null without a live index or vectors.
+     */
+    private VectorFloat<?> liveIndexVectorMean()
+    {
+        if (liveIndex instanceof StreamingAffineInt8Index)
+            return ((StreamingAffineInt8Index) liveIndex).mean();
+        return null;
+    }
+
+    /**
+     * Stops the live index's background work (training, encoding), which reads the memtable's vectors; called before
+     * the memtable is discarded and frees them.
+     */
+    public void closeLiveIndex()
+    {
+        if (liveIndex != null)
+            liveIndex.close();
     }
 
     /** Whether this index builds its graph with compressed codes and reranks with full precision. */
@@ -734,8 +761,9 @@ public class CassandraOnHeapGraph<T> implements Accountable
             // mean vector should be pretty fast, and this path is only used when we don't have an existing
             // ProductQuantization.
             // A live index kept the mean of its vectors as they arrived, so its NVQ needs no pass over them.
+            VectorFloat<?> liveMean = writeNvq ? liveIndexVectorMean() : null;
             NVQuantization nvq = !writeNvq ? null
-                                 : liveIndex != null && liveIndex.mean() != null ? NVQuantization.create(liveIndex.mean(), NUM_SUB_VECTORS)
+                                 : liveMean != null ? NVQuantization.create(liveMean, NUM_SUB_VECTORS)
                                  : NVQuantization.compute(vectorValues, NUM_SUB_VECTORS);
 
             try (var indexWriter = createIndexWriter(indexFile, termsOffset, perIndexComponents.context(), ordinalMapper, compressor, nvq);
@@ -750,10 +778,14 @@ public class CassandraOnHeapGraph<T> implements Accountable
                 indexWriter.write(suppliers(view, compressor, nvq, writeFusedPQ));
                 SAICodecUtils.writeFooter(indexWriter.getOutput(), indexWriter.checksum());
                 logger.info("Writing graph took {}ms", (nanoTime() - start) / 1_000_000);
-                // the next Affine INT8 memtable index centers on the mean of this one's vectors with earlier ones
+                // the next Affine INT8 memtable index starts from this one's model, which combines its starting mean
+                // with the mean of its own vectors
                 if (liveIndex instanceof StreamingAffineInt8Index)
-                    perIndexComponents.context().getLiveIndexMean().add(liveIndex.mean(), vectorValues.size(),
-                                                                         allVectorsAreUnitLength, similarityFunction);
+                {
+                    var model = ((StreamingAffineInt8Index) liveIndex).model();
+                    if (model != null)
+                        perIndexComponents.context().setLiveIndexModel(model);
+                }
                 long termsLength = indexWriter.getOutput().position() - termsOffset;
 
                 // write remaining footers/checksums

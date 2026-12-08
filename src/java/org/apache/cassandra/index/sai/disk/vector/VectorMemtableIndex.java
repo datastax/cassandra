@@ -39,6 +39,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import io.github.jbellis.jvector.graph.SearchResult;
+import io.github.jbellis.jvector.graph.StreamingAffineInt8Index;
 import io.github.jbellis.jvector.util.Bits;
 import io.github.jbellis.jvector.vector.VectorSimilarityFunction;
 import io.github.jbellis.jvector.vector.VectorizationProvider;
@@ -121,11 +122,17 @@ public class VectorMemtableIndex extends AbstractMemtableIndex
         return graph.isReachable(vector);
     }
 
-    /** The mean an Affine INT8 live index centers its codes on; null while it is cold, or for other indexes. */
+    /** The Affine INT8 model this index started from; null when it started cold, and for other indexes. */
     @VisibleForTesting
-    public VectorFloat<?> liveIndexMean()
+    public StreamingAffineInt8Index.Model liveIndexStartModel()
     {
-        return graph.liveIndexMean();
+        return graph.liveIndexStartModel();
+    }
+
+    /** Stops the live index's background work before the memtable frees its vectors; see {@link IndexContext}. */
+    public void closeLiveIndex()
+    {
+        graph.closeLiveIndex();
     }
 
     /** The number of distinct vectors this index holds. */

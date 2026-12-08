@@ -19,8 +19,10 @@
 package org.apache.cassandra.index.sai.disk.vector;
 
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.util.concurrent.atomic.AtomicLong;
 
+import io.github.jbellis.jvector.graph.InPlaceVectorValues;
 import io.github.jbellis.jvector.graph.RandomAccessVectorValues;
 import io.github.jbellis.jvector.util.DenseIntMap;
 import io.github.jbellis.jvector.util.RamUsageEstimator;
@@ -29,9 +31,10 @@ import io.github.jbellis.jvector.vector.types.VectorFloat;
 /**
  * A memtable index's vectors by ordinal, each read from the memtable's stored copy once its write completes (see
  * {@link MemtableVector}), so the index holds no full-precision copy of its own. {@link #getVector} returns a new
- * vector; reranking reads through {@link #getVectorInto}, which allocates nothing.
+ * vector; reranking reads through {@link #getVectorInto}, which allocates nothing. Where the vector provider scores in
+ * place, exact scores read stored copies in native memory directly ({@link #storedAddress}).
  */
-public class MemtableVectorValues implements RamAwareVectorValues
+public class MemtableVectorValues implements RamAwareVectorValues, InPlaceVectorValues
 {
     private final int dimension;
     private final DenseIntMap<MemtableVector> values = new DenseIntMap<>(1024);
@@ -92,6 +95,19 @@ public class MemtableVectorValues implements RamAwareVectorValues
     public void getVectorInto(int node, VectorFloat<?> destination, int offset)
     {
         values.get(node).readInto(destination, offset);
+    }
+
+    @Override
+    public ByteOrder storedByteOrder()
+    {
+        return ByteOrder.BIG_ENDIAN;
+    }
+
+    @Override
+    public long storedAddress(int node)
+    {
+        MemtableVector vector = values.get(node);
+        return vector == null ? 0 : vector.storedAddress();
     }
 
     @Override
