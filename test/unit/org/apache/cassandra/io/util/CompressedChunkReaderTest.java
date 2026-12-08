@@ -262,6 +262,70 @@ public class CompressedChunkReaderTest
     }
 
     /*
+     * Closing one scan of a file must not take the read-ahead buffer of another scan of that file on the same thread.
+     */
+    @Test
+    public void closingOneScanKeepsTheReadAheadBufferOfAnother() throws Exception
+    {
+        SequentialWriterOption writerOption = SequentialWriterOption.newBuilder().finishOnClose(false).bufferSize(1 << 10).build();
+        CompressionParams params = CompressionParams.snappy(4096, 1.1);
+
+        ListenableFileSystem fs = FileSystems.newGlobalInMemoryFileSystem();
+        File f = new File("/two_scans.db");
+        File offsets = new File("/two_scans.offset");
+        File digest = new File("/two_scans.digest");
+        AtomicInteger reads = new AtomicInteger();
+        fs.onPostRead(f.path::equals, (p, c, pos, dst, r) -> reads.incrementAndGet());
+
+        long longsToWrite = 2048; // 4 chunks, within one read-ahead block
+        CompressionMetadata metadata;
+        try (CompressedSequentialWriter writer = new CompressedSequentialWriter(f, offsets, digest, ChecksumType.CRC32, writerOption, params, new MetadataCollector(new ClusteringComparator())))
+        {
+            for (long i = 0; i < longsToWrite; i++)
+                writer.writeLong(i);
+            writer.sync();
+            metadata = writer.open(0);
+        }
+
+        DatabaseDescriptor.setCompressedReadAheadBufferSizeInKb(256);
+
+        ByteBuffer buffer = ByteBuffer.allocateDirect(metadata.chunkLength());
+        try (ChannelProxy channel = new ChannelProxy(f);
+             CompressedChunkReader reader = new CompressedChunkReader.Standard(channel, metadata, () -> 1d);
+             metadata)
+        {
+            CompressedChunkReader second = reader.forScan();
+            try
+            {
+                CompressedChunkReader first = reader.forScan();
+                try
+                {
+                    first.readChunk(0, buffer);
+                    second.readChunk(0, buffer);
+                }
+                finally
+                {
+                    first.close();
+                }
+
+                reads.set(0);
+                second.readChunk(metadata.chunkLength(), buffer);
+                Assert.assertEquals(0, reads.get());
+                for (long expected = metadata.chunkLength() / Long.BYTES; buffer.hasRemaining(); expected++)
+                    Assertions.assertThat(buffer.getLong()).isEqualTo(expected);
+            }
+            finally
+            {
+                second.close();
+            }
+        }
+        finally
+        {
+            FileUtils.clean(buffer);
+        }
+    }
+
+    /*
      * Two or more concurrent scans of one file must not corrupt each other or double-free a shared buffer.
      */
     @Test(timeout = 60_000)
