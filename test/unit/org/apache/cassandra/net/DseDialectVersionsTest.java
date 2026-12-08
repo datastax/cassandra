@@ -551,6 +551,42 @@ public class DseDialectVersionsTest
         }
     }
 
+    /** A DSE-flagged first message is logged at DEBUG when the DSE version recorded for its address changes. */
+    @Test
+    public void flaggedFirstMessageIsLoggedWhenItsVersionChanges() throws Exception
+    {
+        InetAddressAndPort peer = InetAddressAndPort.getByName("127.0.0.228:7000");
+        Logger dialectLogger = (Logger) LoggerFactory.getLogger(DseDialectVersions.class);
+        Level levelBefore = dialectLogger.getLevel();
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        dialectLogger.addAppender(appender);
+        dialectLogger.setLevel(Level.DEBUG);
+        try
+        {
+            DseDialectVersions.flaggedFirstMessage(peer.getAddress(), DseCompat.DSE_681_VERSION);
+            DseDialectVersions.flaggedFirstMessage(peer.getAddress(), DseCompat.DSE_681_VERSION);
+            DseDialectVersions.flaggedFirstMessage(peer.getAddress(), DseCompat.DSE_697_VERSION);
+            assertThat(appender.list).filteredOn(e -> e.getFormattedMessage().contains("DSE-flagged first message"))
+                                     .extracting(ILoggingEvent::getFormattedMessage)
+                                     .containsExactly(flaggedLine(DseCompat.DSE_681_VERSION),
+                                                      flaggedLine(DseCompat.DSE_697_VERSION));
+        }
+        finally
+        {
+            dialectLogger.detachAppender(appender);
+            dialectLogger.setLevel(levelBefore);
+            DseDialectVersions.forgetFlaggedFirstMessages();
+        }
+    }
+
+    private static String flaggedLine(int version)
+    {
+        return "DSE 6 compatibility mode: 127.0.0.228 sent a DSE-flagged first message at DSE messaging version " +
+               version + "; used for the TLS port of that address and to record it at the dialect while its " +
+               "gossip names no DSE version";
+    }
+
     /**
      * The gossiper's removal of an endpoint (decommission, removenode, assassinate, replacement) forgets the
      * DSE-flagged first message of its address in the DSE 6 mode; outside the mode the gossiper's removal forgets nothing.

@@ -44,8 +44,9 @@ import static org.apache.cassandra.net.MessagingService.VERSION_40;
  * <p>
  * A stale release (a peer upgraded meanwhile) only lasts until the peer gossips or handshakes at 4.0 or later
  * ({@link #versionRaised}, {@link #connectionVersion}, {@link #supersededDialect}); a node rolled back to DSE is
- * recorded at the dialect when it answers in it ({@link #answeredInTheDialect}). Outside the mode, the 12 a peer
- * still in it gossips does not lower a negotiated version ({@link #isPublishedVersionOfDseModePeer}).
+ * recorded at the dialect when it answers in it ({@link #answeredInTheDialect}), or by a DSE-flagged first message
+ * from its address ({@link #flaggedFirstMessage}). Outside the mode, the 12 a peer still in it gossips does not lower a
+ * negotiated version ({@link #isPublishedVersionOfDseModePeer}).
  */
 public final class DseDialectVersions
 {
@@ -156,11 +157,20 @@ public final class DseDialectVersions
             return false;
         EndpointState state = Gossiper.instance.getEndpointStateForEndpoint(peer);
         return state != null && state.getApplicationState(ApplicationState.X_11_PADDING) != null;
+    }
 
-    /** Records that a DSE-flagged first handshake message carrying {@code dseMessagingVersion} came from {@code address}. */
+    /**
+     * Records that a DSE-flagged first handshake message carrying {@code dseMessagingVersion} came from
+     * {@code address}; logged at DEBUG when the recorded version changes.
+     */
     static void flaggedFirstMessage(InetAddress address, int dseMessagingVersion)
     {
-        FLAGGED_FIRST_MESSAGES.put(address, dseMessagingVersion);
+        Integer previous = FLAGGED_FIRST_MESSAGES.put(address, dseMessagingVersion);
+        if (previous == null || previous != dseMessagingVersion)
+            logger.debug("DSE 6 compatibility mode: {} sent a DSE-flagged first message at DSE messaging version {}; " +
+                         "used for the TLS port of that address and to record it at the dialect while its gossip " +
+                         "names no DSE version",
+                         address.getHostAddress(), dseMessagingVersion);
     }
 
     /**
