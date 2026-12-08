@@ -446,17 +446,16 @@ commit log version 6, hints version 1, sstables big `me` with numeric generation
 
 ### How the nodes ran
 
-Three local clusters on the loopback interface (127.0.51.x), on Java 8 (Temurin `1.8.0_512`), not the lab: the
-steps of the lab playbooks `dse-write-t-sstable.yml`, `dse-fetch-commitlog-hints.yml` and `capture-handshake.yml`
-were run by hand, as the paragraphs below describe (the relay below in place of `tcpdump`). Each node had its own
-copy of `resources/cassandra/conf` and `resources/dse/conf` (passed with `CASSANDRA_CONF` and `DSE_CONF`), its own
-data, commit log, hints, saved caches, CDC and log directories, a heap of 1 GB (`MAX_HEAP_SIZE`; 2 GB for the
-Search and Graph node) and its own JMX port (the `JMX_PORT` line of its `cassandra-env.sh`, which is not a
-fixture); it was started with `bin/dse cassandra -p <pid file>`, stopped with `nodetool drain` and a SIGTERM (but
-for the first stop of node 1, a SIGTERM without a drain), and killed with SIGKILL where a paragraph says so. Every
-other setting is as DSE installs it (`conf/dse-5.1.51/`). DSE's own `cqlsh` and `nodetool` ran the
-statements and the captures; `cqlsh` ran on Python 3.10 at its default consistency `ONE`, unless a statement sets
-one.
+Three local clusters on the loopback interface (127.0.51.x), on Java 8 (Temurin `1.8.0_512`), not the test cluster of
+the DSE 6 fixtures: the steps of its sections `sstables/<version>-t/`, `commitlog/<version>/` and
+`handshake/<version>.txt` were run by hand, as the paragraphs below describe (the relay below in place of `tcpdump`).
+Each node had its own copy of `resources/cassandra/conf` and `resources/dse/conf` (passed with `CASSANDRA_CONF` and
+`DSE_CONF`), its own data, commit log, hints, saved caches, CDC and log directories, a heap of 1 GB (`MAX_HEAP_SIZE`;
+2 GB for the Search and Graph node) and its own JMX port (the `JMX_PORT` line of its `cassandra-env.sh`, which is not a
+fixture); it was started with `bin/dse cassandra -p <pid file>`, stopped with `nodetool drain` and a SIGTERM (but for
+the first stop of node 1, a SIGTERM without a drain), and killed with SIGKILL where a paragraph says so. Every other
+setting is as DSE installs it (`conf/dse-5.1.51/`). DSE's own `cqlsh` and `nodetool` ran the statements and the
+captures; `cqlsh` ran on Python 3.10 at its default consistency `ONE`, unless a statement sets one.
 
 Three clusters, each named `Test Cluster`, DSE's default, with the default `DseSimpleSnitch`:
 
@@ -580,7 +579,7 @@ answered at `CONSISTENCY ALL` for `count(*)` of `t` (197) and of `wide_by_v` (50
 
 ### `commitlog/dse-5.1.51/`, `commitlog/dse-5.1.51-killed/` and `hints/dse-5.1.51/`
 
-As `dse-fetch-commitlog-hints.yml` does for DSE 6: node 3 drained and stopped; once node 1 saw it down, the
+As for DSE 6 (section `commitlog/<version>/`): node 3 drained and stopped; once node 1 saw it down, the
 collection table of `sstables/<version>-t/` written through node 1 at `CONSISTENCY ONE` into keyspace
 `test_ks_fixture` (`SimpleStrategy`, RF 3; table id `b6aa4f10-d9c7-11f1-9bf3-35f92a6d7d8d`); 20 seconds later
 (commit log sync period and hints flush period: 10 seconds each) node 1's active segment was copied gzipped
