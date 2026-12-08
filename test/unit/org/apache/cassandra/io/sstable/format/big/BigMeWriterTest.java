@@ -18,6 +18,8 @@ package org.apache.cassandra.io.sstable.format.big;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.nio.channels.Channels;
+import java.nio.channels.WritableByteChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -33,10 +35,12 @@ import java.util.stream.Collectors;
 
 import com.google.common.collect.Iterables;
 import io.netty.buffer.ByteBuf;
+import io.netty.buffer.ByteBufOutputStream;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelOutboundHandlerAdapter;
 import io.netty.channel.ChannelPromise;
+import io.netty.channel.FileRegion;
 import io.netty.channel.embedded.EmbeddedChannel;
 import net.jpountz.lz4.LZ4Factory;
 import org.junit.AfterClass;
@@ -106,6 +110,7 @@ import org.apache.cassandra.io.util.FileUtils;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.net.AsyncStreamingOutputPlus;
 import org.apache.cassandra.net.DseCompat;
+import org.apache.cassandra.net.DseCompatRefusals;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.TableMetadata;
@@ -675,7 +680,7 @@ public class BigMeWriterTest extends CQLTester
                 try
                 {
                     assertThat(source.compression).as(options).isEqualTo(options.equals(LZ4_64K));
-                    streamToThisNode(cfs, source);
+                    streamToThisNode(cfs, source, false);
                 }
                 finally
                 {
@@ -697,8 +702,67 @@ public class BigMeWriterTest extends CQLTester
         }
     }
 
-    /** Streams every partition of {@code source} to this node, as a stream of a part of an sstable, and receives it. */
-    private static void streamToThisNode(ColumnFamilyStore cfs, SSTableReader source) throws Throwable
+    /**
+     * A stream of a whole bti sstable is refused with an error that fails the stream: it would be written as bti, which
+     * DSE 5.1 does not read. Nothing is received, and the start check still passes. Without the mode it is received.
+     */
+    @Test
+    public void anEntireSSTableStreamOfABtiSSTableIsRefused() throws Throwable
+    {
+        boolean streamEntireSSTables = DatabaseDescriptor.streamEntireSSTables();
+        DatabaseDescriptor.setStreamEntireSSTables(true);
+        try
+        {
+            createTable("CREATE TABLE %s (pk int, ck int, v text, PRIMARY KEY (pk, ck))" + LZ4_64K);
+            ColumnFamilyStore cfs = getCurrentColumnFamilyStore();
+            cfs.disableAutoCompaction();
+            for (int pk = 0; pk < 4; pk++)
+                execute("INSERT INTO %s (pk, ck, v) VALUES (?, ?, ?)", pk, 0, "v");
+            flush();
+            SSTableReader flushed = cfs.getLiveSSTables().iterator().next();
+            Version btiVersion = BtiFormat.getInstance().getLatestVersion();
+            Descriptor bti = cfs.newSSTableDescriptor(new File(temporaryFolder.newFolder()), btiVersion);
+            rewrite(cfs, flushed, bti, 4);
+            SSTableReader source = SSTableReader.open(cfs, bti, cfs.metadata);
+            String what = "entire-sstable streams of sstables DSE 5.1 does not read";
+            long before = DseCompatRefusals.count(what);
+            try
+            {
+                assertThatThrownBy(() -> streamToThisNode(cfs, source, true))
+                .isInstanceOf(IOException.class)
+                .hasMessage("storage_compatibility_mode DSE_5_1 refuses " + what + ": DSE could not read what it " +
+                            "writes after a rollback; found: " + btiVersion.toFormatAndVersionString() + " from " +
+                            FBUtilities.getBroadcastAddressAndPort() + "; set stream_entire_sstables: false on the " +
+                            "nodes outside the mode");
+                assertThat(DseCompatRefusals.count(what)).isEqualTo(before + 1);
+                assertThat(cfs.getLiveSSTables()).containsExactly(flushed);
+                DseStartupChecks.checkDseArtefacts.execute(new StartupChecksOptions());
+
+                DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.NONE);
+                streamToThisNode(cfs, source, true);
+                assertThat(cfs.getLiveSSTables()).hasSize(2)
+                                                 .anyMatch(s -> s.descriptor.version.equals(btiVersion));
+            }
+            finally
+            {
+                DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
+                source.selfRef().release();
+                deleteComponents(bti);
+                // the received bti sstable, which the start in the mode refuses
+                cfs.truncateBlocking();
+            }
+        }
+        finally
+        {
+            DatabaseDescriptor.setStreamEntireSSTables(streamEntireSSTables);
+        }
+    }
+
+    /**
+     * Streams every partition of {@code source} to this node, as a stream of the whole sstable if {@code entire},
+     * otherwise of a part of it, and receives it.
+     */
+    private static void streamToThisNode(ColumnFamilyStore cfs, SSTableReader source, boolean entire) throws Throwable
     {
         InetAddressAndPort self = FBUtilities.getBroadcastAddressAndPort();
         StreamSession session = StreamReaderTest.setupStreamingSessionForTest();
@@ -712,8 +776,19 @@ public class BigMeWriterTest extends CQLTester
             @Override
             public void write(ChannelHandlerContext ctx, Object msg, ChannelPromise promise) throws Exception
             {
-                ByteBuf buf = (ByteBuf) msg;
-                serialized.writeBytes(buf, buf.readerIndex(), buf.readableBytes());
+                if (msg instanceof FileRegion)
+                {
+                    // the components of a whole sstable, sent zero-copy
+                    FileRegion region = (FileRegion) msg;
+                    WritableByteChannel target = Channels.newChannel(new ByteBufOutputStream(serialized));
+                    for (long sent = 0; sent < region.count(); )
+                        sent += region.transferTo(target, sent);
+                }
+                else
+                {
+                    ByteBuf buf = (ByteBuf) msg;
+                    serialized.writeBytes(buf, buf.readerIndex(), buf.readableBytes());
+                }
                 super.write(ctx, msg, promise);
             }
         });
@@ -745,7 +820,11 @@ public class BigMeWriterTest extends CQLTester
             receiver.abort();
             throw t;
         }
-        assertThat(incoming.isEntireSSTable()).isFalse();
+        finally
+        {
+            serialized.release();
+        }
+        assertThat(incoming.isEntireSSTable()).isEqualTo(entire);
         receiver.received(incoming);
         receiver.finished();
     }
