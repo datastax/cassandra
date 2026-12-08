@@ -115,12 +115,6 @@ public final class DseDialectVersions
         return Math.min(raw, MessagingService.current_version);
     }
 
-    /** Forgets what is kept about {@code endpoint} when the gossiper removes it: the pre-4.0 warning of DsePeers. */
-    public static void forgetRemovedEndpoint(InetAddressAndPort endpoint)
-    {
-        DsePeers.forgetPre40Warning(endpoint);
-    }
-
     /**
      * In the DSE 6 mode, records the {@code NET_VERSION} {@code value} that {@code peer} gossips: a DSE version as the
      * dialect; 12, which a node of this software gossips for DSE's sake, never lowers a version a handshake negotiated
@@ -167,6 +161,17 @@ public final class DseDialectVersions
     static void flaggedFirstMessage(InetAddress address, int dseMessagingVersion)
     {
         FLAGGED_FIRST_MESSAGES.put(address, dseMessagingVersion);
+    }
+
+    /**
+     * Forgets what is kept about {@code endpoint} when the gossiper removes it: the pre-4.0 warning of DsePeers, and the
+     * DSE-flagged first message of its address. The messages are kept by IP address, so this also forgets that of
+     * another node on the same address at another port.
+     */
+    public static void forgetRemovedEndpoint(InetAddressAndPort endpoint)
+    {
+        DsePeers.forgetPre40Warning(endpoint);
+        FLAGGED_FIRST_MESSAGES.remove(endpoint.getAddress());
     }
 
     /**
