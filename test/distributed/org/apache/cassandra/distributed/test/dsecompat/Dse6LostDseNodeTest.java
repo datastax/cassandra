@@ -33,6 +33,8 @@ import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.dht.Murmur3Partitioner;
 import org.apache.cassandra.dht.Token;
 import org.apache.cassandra.distributed.Cluster;
+import org.apache.cassandra.distributed.api.Feature;
+import org.apache.cassandra.distributed.api.IInstanceConfig;
 import org.apache.cassandra.distributed.api.IInvokableInstance;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.distributed.test.TestBaseImpl;
@@ -44,16 +46,21 @@ import org.apache.cassandra.gms.VersionedValue;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.service.StorageService;
 
+import static org.apache.cassandra.config.CassandraRelevantProperties.REPLACE_ADDRESS;
 import static org.apache.cassandra.config.CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION;
+import static org.apache.cassandra.distributed.api.TokenSupplier.evenlyDistributedTokens;
+import static org.apache.cassandra.distributed.shared.NetworkTopology.singleDcNetworkTopology;
+import static org.apache.cassandra.distributed.test.dsecompat.Dse6GuardsTest.SUBNET;
 import static org.apache.cassandra.distributed.test.dsecompat.Dse6GuardsTest.assertRefused;
 import static org.apache.cassandra.distributed.test.dsecompat.Dse6GuardsTest.formerDseNodes;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.awaitility.Awaitility.await;
 
 /**
  * A DSE 6 node lost for good during the upgrade, a gossip state injected on node 1 as a ring member that is down (the
- * in-JVM nodes of HCD 1.2 run without gossip): in {@code DSE_6} mode removenode stays refused and assassinate removes
- * it.
+ * in-JVM nodes of HCD 1.2 run without gossip): in {@code DSE_6_8} removenode stays refused and assassinate removes
+ * it; without the mode, its replacement is refused while it is in gossip.
  */
 public class Dse6LostDseNodeTest extends TestBaseImpl
 {
@@ -101,6 +108,47 @@ public class Dse6LostDseNodeTest extends TestBaseImpl
             assertThat(out).contains("Requests refused (upgrade)   : 1\n");
             assertThat(out).containsPattern("  removenode +1\n");
             assertThat(out).doesNotContainPattern(listed);
+        }
+    }
+
+    /**
+     * Without the mode, a replacement of a lost DSE node is refused while that node is in gossip, even when it is the
+     * only DSE node there: the shadow round of the replacement counts the replaced node.
+     */
+    @Test
+    public void aNodeWithoutTheModeCannotReplaceALostDseNode() throws Throwable
+    {
+        // the storage port of every node, the one of the lost node too (a replacement names the replaced node by its
+        // address, at its own storage port)
+        try (Cluster cluster = init(Cluster.build(1).withSubnet(SUBNET)
+                                           .withTokenSupplier(evenlyDistributedTokens(4, 1))
+                                           .withNodeIdTopology(singleDcNetworkTopology(4, "dc0", "rack0"))
+                                           .withConfig(c -> c.with(Feature.NETWORK, Feature.GOSSIP)
+                                                             .set("storage_compatibility_mode", "UPGRADING"))
+                                           .start()))
+        {
+            IInvokableInstance node = cluster.get(1);
+            String hostId = UUID.randomUUID().toString();
+            node.runOnInstance(() -> injectRingMember(LOST_DSE_NODE, hostId));
+            awaitStatus(node, "DN", address(LOST_DSE_NODE));
+
+            IInstanceConfig replacement = cluster.newInstanceConfig();
+            replacement.set("auto_bootstrap", true);
+            IInvokableInstance replacing = cluster.bootstrap(replacement);
+            Throwable failure;
+            try (WithProperties properties = new WithProperties().set(REPLACE_ADDRESS, LOST_DSE_NODE))
+            {
+                failure = catchThrowable(() -> replacing.startup(cluster));
+            }
+            assertThat(failure).isNotNull();
+            StringBuilder messages = new StringBuilder();
+            for (Throwable cause = failure; cause != null; cause = cause.getCause())
+                messages.append(cause.getMessage()).append('\n');
+            assertThat(messages.toString())
+            .contains("storage_compatibility_mode UPGRADING refuses replacing a node: it is not available while the " +
+                      "upgrade from DSE is in progress");
+            if (!replacing.isShutdown())
+                replacing.shutdown().get();
         }
     }
 
