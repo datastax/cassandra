@@ -50,6 +50,7 @@ import org.junit.rules.TemporaryFolder;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.UntypedResultSet;
 import org.apache.cassandra.db.ColumnFamilyStore;
+import org.apache.cassandra.db.marshal.UTF8Type;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.dsecompat.DseFixtures;
 import org.apache.cassandra.dsecompat.DseFixtures.DseVersion;
@@ -628,8 +629,15 @@ public class DsePreflightTest
         List<String> names = (List<String>) ((Map<String, Object>) run.report.inputs.get("schema"))
                                             .get("keyspace_names");
         assertThat(names).contains("lab", "vec");
-        // the grants DSE gave the creator of the role app, and app's MODIFY on vec, stored under that name
-        assertThat(run.messages("PROXY_GRANT")).contains("roles/app");
+        // the grants DSE gave the creator of the role app, and app's MODIFY on vec, stored under that name: every
+        // row is read, and MODIFY is no lone write grant nor a permission HCD 2.0 lacks
+        List<UntypedResultSet.Row> grants = DseTableReader.read(List.of(new File(node.data)), "system_auth",
+                                                                "role_permissions", ROLE_KEY, RESOURCE_KEY).rows;
+        assertThat(grants).anyMatch(r -> r.getString("role").equals("app") &&
+                                         r.getString("resource").equals("data/vec") &&
+                                         r.getSet("permissions", UTF8Type.instance).contains("MODIFY"));
+        assertThat(run.messages("AUTH_REPLICA")).endsWith(": " + grants.size() + " rows");
+        assertThat(run.messages("PROXY_GRANT")).contains("role 'cassandra' on roles/app: [PROXY.EXECUTE, PROXY.LOGIN]");
         assertThat(run.findings("LONE_WRITE_GRANT")).isEmpty();
         assertThat(run.findings("DSE_ONLY_PERMISSION")).isEmpty();
 

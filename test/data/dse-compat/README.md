@@ -416,12 +416,12 @@ GRANT MODIFY ON KEYSPACE vec TO app;
 
 followed by `nodetool flush system_schema` and `nodetool flush system_auth`, and copied with
 `tar -C /var/lib/cassandra/data -cf - --exclude=snapshots --exclude=backups system_schema
-system_auth/role_permissions-3afbe79f219431a7add7f5ab90d8ec9c`. DSE stored the column type as
-`vector<float, 3>` and the index options as `{'class_name': 'StorageAttachedIndex', 'similarity_function':
-'dot_product', 'target': 'embedding'}`; `role_permissions` holds the grants of `cassandra` on what it created
-(among them `PROXY.EXECUTE` and `PROXY.LOGIN` on `roles/app`) and those of `app`, `MODIFY` stored under that
-name (DSE warns that it is deprecated). `system_auth` keeps DSE's default replication, `SimpleStrategy` with
-one replica. The cluster name and data center are those of `nodes/dse-6.9.26/`, so the two make one node.
+system_auth/role_permissions-3afbe79f219431a7add7f5ab90d8ec9c`, then `system_schema/hidden_columns-*` removed.
+DSE stored the column type as `vector<float, 3>` and the index options as `{'class_name': 'StorageAttachedIndex',
+'similarity_function': 'dot_product', 'target': 'embedding'}`; `role_permissions` holds the grants of `cassandra` on
+what it created (among them `PROXY.EXECUTE` and `PROXY.LOGIN` on `roles/app`) and those of `app`, `MODIFY` stored under
+that name (DSE warns that it is deprecated). `system_auth` keeps DSE's default replication, `SimpleStrategy` with one
+replica. The cluster name and data center are those of `nodes/dse-6.9.26/`, so the two make one node.
 
 ## `conf/dse-6.8.65/`
 
