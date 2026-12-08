@@ -146,13 +146,18 @@ public class DsePreparedStatementsTest extends CQLTester
             setIdPolicy(newIds);
             for (StorageCompatibilityMode mode : StorageCompatibilityMode.values())
             {
-                // outside the DSE modes the statement is also cached under the hash of the query alone
-                DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.NONE);
+                // a client prepares it with a keyspace: outside the DSE modes it is also cached under the hash of
+                // the query alone
+                DatabaseDescriptor.setStorageCompatibilityMode(mode);
                 QueryProcessor.clearPreparedStatementsCache();
                 QueryProcessor.instance.prepare(unqualified, ClientState.forInternalCalls(KEYSPACE));
-                assertNotNull(QueryProcessor.instance.getPrepared(MD5Digest.compute(unqualified)));
+                MD5Digest queryAlone = MD5Digest.compute(unqualified);
+                if (mode.isDse6())
+                    assertNull(mode.name(), QueryProcessor.instance.getPrepared(queryAlone));
+                else
+                    assertNotNull(mode.name(), QueryProcessor.instance.getPrepared(queryAlone));
 
-                DatabaseDescriptor.setStorageCompatibilityMode(mode);
+                // another client prepares it without a keyspace
                 ClientState noKeyspace = ClientState.forInternalCalls();
                 if (mode.isDse6() || newIds)
                     assertThatThrownBy(() -> QueryProcessor.instance.prepare(unqualified, noKeyspace))
