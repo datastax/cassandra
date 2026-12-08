@@ -40,10 +40,11 @@ import static org.apache.cassandra.inject.InvokePointBuilder.newInvokePoint;
 
 public class SAIUtil
 {
-    public static final Injections.Counter INDEX_BUILD_COUNTER = Injections.newCounter("IndexBuildCounter")
-                                                                           .add(newInvokePoint().onClass(CompactionManager.class)
-                                                                                                .onMethod("submitIndexBuild", "SecondaryIndexBuilder", "TableOperationObserver"))
-                                                                           .build();
+    public static final Injections.Counter INDEX_BUILD_COUNTER =
+        Injections.newCounter("IndexBuildCounter")
+                  .add(newInvokePoint().onClass(CompactionManager.class)
+                                       .onMethod("submitIndexBuild", "SecondaryIndexBuilder", "TableOperationObserver"))
+                  .build();
 
     public static Version currentVersion()
     {
