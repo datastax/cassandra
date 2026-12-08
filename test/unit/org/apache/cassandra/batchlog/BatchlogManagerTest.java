@@ -17,6 +17,7 @@
  */
 package org.apache.cassandra.batchlog;
 
+import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.*;
 import java.util.concurrent.ExecutionException;
@@ -34,6 +35,8 @@ import org.apache.cassandra.db.partitions.Partition;
 import org.apache.cassandra.gms.IFailureDetector;
 import org.apache.cassandra.hints.HintsService;
 import org.apache.cassandra.io.util.DataOutputBuffer;
+import org.apache.cassandra.io.util.File;
+import org.apache.cassandra.io.util.FileInputStreamPlus;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.metrics.StorageMetrics;
 import org.apache.cassandra.net.MessagingService;
@@ -42,6 +45,7 @@ import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.SchemaConstants;
 import org.apache.cassandra.schema.SchemaTestUtil;
+import org.apache.cassandra.schema.TableId;
 import org.apache.cassandra.cql3.UntypedResultSet;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.DecoratedKey;
@@ -81,6 +85,7 @@ public class BatchlogManagerTest
     private static final String CF_STANDARD5 = "Standard5";
     private static final String CF_STANDARD6 = "Standard6";
     private static final String CF_STANDARD7 = "Standard7";
+    private static final String CF_DSE68 = "Dse68";
 
     static PartitionerSwitcher sw;
 
@@ -98,7 +103,9 @@ public class BatchlogManagerTest
                                     SchemaLoader.standardCFMD(KEYSPACE1, CF_STANDARD4, 1, BytesType.instance),
                                     SchemaLoader.standardCFMD(KEYSPACE1, CF_STANDARD5, 1, BytesType.instance),
                                     SchemaLoader.standardCFMD(KEYSPACE1, CF_STANDARD6, 1, BytesType.instance),
-                                    SchemaLoader.standardCFMD(KEYSPACE1, CF_STANDARD7, 1, BytesType.instance));
+                                    SchemaLoader.standardCFMD(KEYSPACE1, CF_STANDARD7, 1, BytesType.instance),
+                                    SchemaLoader.standardCFMD(KEYSPACE1, CF_DSE68, 1, BytesType.instance)
+                                                .id(TableId.fromString("397cb220-bedc-11ee-a2a7-39f39072efe4")));
     }
 
     @AfterClass
@@ -682,10 +689,40 @@ public class BatchlogManagerTest
                             id, Collections.singletonList(serialized), version.value);
             ids.add(id);
         }
+        // the mutations of a batch DSE 6.8 serialized at VERSION_DSE_68, which this node does not write
+        TimeUUID dse68 = atUnixMillis(timestamp, ids.size());
+        executeInternal("INSERT INTO system.batches (id, mutations, version) VALUES (?, ?, ?)",
+                        dse68, dse68Mutations(), MessagingService.VERSION_DSE_68);
+        ids.add(dse68);
 
         BatchlogManager.instance.startBatchlogReplay().get();
         for (TimeUUID id : ids)
             assertTrue(id.toString(), executeInternal("SELECT id FROM system.batches WHERE id = ?", id).isEmpty());
+        for (MessagingService.Version version : MessagingService.Version.values())
+        {
+            if (version.value < MessagingService.minimum_version || version.value > MessagingService.maximum_version)
+                continue;
+            String select = String.format("SELECT val FROM \"%s\".\"%s\" WHERE key = int_as_blob(%d)",
+                                          KEYSPACE1, CF_STANDARD7, version.value);
+            assertEquals(version.toString(), "val" + version.value, executeInternal(select).one().getString("val"));
+        }
+        String count = String.format("SELECT count(*) FROM \"%s\".\"%s\"", KEYSPACE1, CF_DSE68);
+        assertEquals(10, executeInternal(count).one().getLong("count"));
+    }
+
+    /** The mutations of the batch in test/data/serialization/DSE_68/batch.bin, as DSE 6.8 stores them. */
+    private static List<ByteBuffer> dse68Mutations() throws IOException
+    {
+        try (FileInputStreamPlus in = new FileInputStreamPlus(new File("test/data/serialization/DSE_68/batch.bin")))
+        {
+            TimeUUID.deserialize(in);
+            in.readLong();
+            int count = in.readUnsignedVInt32();
+            List<ByteBuffer> mutations = new ArrayList<>(count);
+            for (int i = 0; i < count; i++)
+                mutations.add(ByteBufferUtil.readWithVIntLength(in));
+            return mutations;
+        }
     }
 
     /** The message of the failure of the check, which must fail because batches are kept. */
