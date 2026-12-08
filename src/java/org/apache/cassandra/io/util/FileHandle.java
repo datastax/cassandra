@@ -241,7 +241,7 @@ public class FileHandle extends SharedCloseableImpl
     public Rebufferer instantiateRebufferer(RateLimiter limiter, boolean forScan, ReadPattern accessPattern)
     {
         Rebufferer rebufferer = accessPattern == ReadPattern.SEQUENTIAL
-                                ? PrefetchingRebufferer.withPrefetching(rebuffererFactory)
+                                ? PrefetchingRebufferer.withPrefetching(rebuffererFactory, forScan)
                                 : rebuffererFactory.instantiateRebufferer(forScan);
 
         if (limiter != null && limiter.getRate() < Double.MAX_VALUE)
