@@ -107,6 +107,8 @@ public class ReadAheadBuffer implements Closeable
         int sizeToRead = (int) Math.min(remaining, bufferSize);
         if (index != blockNo)
         {
+            // a failed load leaves the buffer partly overwritten
+            index = -1;
             blockBuffer.flip();
             loadBlock(blockBuffer, blockPosition, sizeToRead);
             index = blockNo;

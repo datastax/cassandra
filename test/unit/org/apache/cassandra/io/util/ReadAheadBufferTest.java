@@ -22,7 +22,9 @@ package org.apache.cassandra.io.util;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
 import java.nio.file.Files;
+import java.nio.file.StandardOpenOption;
 import java.util.List;
 import java.util.Random;
 
@@ -42,6 +44,7 @@ import org.apache.cassandra.utils.Pair;
 
 import static java.lang.Math.max;
 import static org.apache.cassandra.config.CassandraRelevantProperties.JAVA_IO_TMPDIR;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
@@ -142,6 +145,37 @@ public class ReadAheadBufferTest implements WithQuickTheories
 
                 assertEquals(expected, actual);
             }
+        }
+    }
+
+    @Test
+    public void failedFillDoesNotKeepThePreviousBlock() throws Exception
+    {
+        File file = FileUtils.createTempFile("read_ahead_failed_fill", ".bin");
+        byte[] data = new byte[BUFFER_SIZE * 2];
+        new Random(seed).nextBytes(data);
+        Files.write(file.toPath(), data);
+
+        try (ChannelProxy channel = new ChannelProxy(file);
+             ReadAheadBuffer buffer = new ReadAheadBuffer(channel, BUFFER_SIZE, BufferType.OFF_HEAP))
+        {
+            buffer.fill(0);
+            // the buffer keeps the channel size it was created with, so loading the second block comes up short
+            try (FileChannel fileChannel = FileChannel.open(file.toPath(), StandardOpenOption.WRITE))
+            {
+                fileChannel.truncate(BUFFER_SIZE + BUFFER_SIZE / 2);
+            }
+            assertThatThrownBy(() -> buffer.fill(BUFFER_SIZE)).isInstanceOf(CorruptBlockException.class);
+
+            buffer.fill(0);
+            ByteBuffer actual = ByteBuffer.allocate(100);
+            buffer.read(actual, 100);
+            actual.flip();
+            assertEquals(ByteBuffer.wrap(data, 0, 100), actual);
+        }
+        finally
+        {
+            file.delete();
         }
     }
 
