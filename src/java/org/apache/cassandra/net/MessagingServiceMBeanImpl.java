@@ -315,16 +315,17 @@ public class MessagingServiceMBeanImpl implements MessagingServiceMBean
             if (peer.equals(self) || DsePeers.hasLeftTheRing(state))
                 continue;
             int version = DsePeers.gossipedNetVersion(state);
-            // a peer at a DSE peer's version is listed whatever its pre-4.0 NET_VERSION (DSE 5.1's), or before it is
-            // known
+            // a peer at a DSE peer's version is listed whatever its pre-4.0 NET_VERSION (DSE 5.1's)
+            // or before that is known
             Integer recorded = versions.getRawIfKnown(peer);
             if (version < DseCompat.DSE_HANDSHAKE_MIN && (version >= MessagingService.VERSION_40 || recorded == null
                                                           || !DsePeers.isDseVersion(recorded, state)))
                 continue;
             VersionedValue release = state.getApplicationState(ApplicationState.RELEASE_VERSION);
-            StringBuilder description = new StringBuilder("release ").append(release == null ? "unknown" : release.value)
-                                                                     .append(", NET_VERSION ")
-                                                                     .append(version < 0 ? "unknown" : version);
+            StringBuilder description = new StringBuilder("release ")
+                                        .append(release == null ? "unknown" : release.value)
+                                        .append(", NET_VERSION ")
+                                        .append(version < 0 ? "unknown" : version);
             String dseVersion = DsePeers.gossipedDseRelease(state);
             if (dseVersion != null)
                 description.append(", DSE ").append(dseVersion);

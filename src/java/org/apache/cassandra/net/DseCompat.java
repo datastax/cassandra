@@ -199,7 +199,8 @@ public final class DseCompat
     /**
      * True for a plain pre-4.0 first handshake message: a requested version up to 4.0 and no accepted range. DSE sends
      * one at 12 once it has stored {@code OSS_40} for the peer (from a gossip {@code NET_VERSION} of
-     * {@link #NET_VERSION_PUBLISHED}); a 4.0-style message always carries a maximum of 12 or more, so there is no ambiguity.
+     * {@link #NET_VERSION_PUBLISHED}); a 4.0-style message always carries a maximum of 12 or more, so there is no
+     * ambiguity.
      */
     public static boolean isPre40Initiate(int requestedVersion, int minVersion, int maxVersion)
     {
@@ -307,14 +308,14 @@ public final class DseCompat
      * True for the release a DSE 5.1 node reports: {@code 3.11.3.<build>}, e.g. {@code 3.11.3.5151} for 5.1.51. Apache
      * Cassandra 3.11 reports three components.
      */
-    public static boolean isDse51ReleaseVersion(@Nullable CassandraVersion version)
+    static boolean isDse51ReleaseVersion(@Nullable CassandraVersion version)
     {
         return version != null && version.major == 3 && version.minor == 11 && version.patch == 3
                && version.hotfix >= 0;
     }
 
     /** True for a {@code dse_version} of DSE 5.1, {@code 5.1.<patch>}, as DSE 5.1 gossips it ({@code 5.1.51}). */
-    public static boolean isDse51DseVersion(@Nullable String dseVersion)
+    static boolean isDse51DseVersion(@Nullable String dseVersion)
     {
         return dseVersion != null && DSE51_DSE_VERSION.matcher(dseVersion).matches();
     }

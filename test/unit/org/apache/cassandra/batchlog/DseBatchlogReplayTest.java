@@ -84,8 +84,9 @@ public class DseBatchlogReplayTest extends CQLTester
     private static final String T69 = "t69";
     private static final String EXPECTED68 = "expected68";
     private static final String EXPECTED69 = "expected69";
-    private static final String COLUMNS = "(id int, ck text, fu frozen<addr>, l list<int>, m map<text, int>, n bigint, s int static, " +
-                                          "tp frozen<tuple<int, text>>, u addr, v text, PRIMARY KEY (id, ck))";
+    private static final String COLUMNS = "(id int, ck text, fu frozen<addr>, l list<int>, m map<text, int>, " +
+                                          "n bigint, s int static, tp frozen<tuple<int, text>>, u addr, v text, " +
+                                          "PRIMARY KEY (id, ck))";
     /** A messaging version of DSE's range that none of DSE 6 stores. */
     private static final int OTHER_DSE_VERSION = 7 << 8;
 
@@ -106,10 +107,12 @@ public class DseBatchlogReplayTest extends CQLTester
         schemaChange("DROP KEYSPACE IF EXISTS " + KS);
         for (String statement : DseFixtures.fixtureSchema(DseVersion.DSE_6_8_65))
             schemaChange(statement);
-        schemaChange("CREATE TABLE " + KS + '.' + T69 + ' ' + COLUMNS + " WITH ID = " + DseFixtures.fixtureTableId(DseVersion.DSE_6_9_26));
+        schemaChange("CREATE TABLE " + KS + '.' + T69 + ' ' + COLUMNS + " WITH ID = " +
+                     DseFixtures.fixtureTableId(DseVersion.DSE_6_9_26));
         schemaChange("CREATE TABLE " + KS + '.' + EXPECTED68 + ' ' + COLUMNS);
         schemaChange("CREATE TABLE " + KS + '.' + EXPECTED69 + ' ' + COLUMNS);
-        Keyspace.open(SchemaConstants.SYSTEM_KEYSPACE_NAME).getColumnFamilyStore(SystemKeyspace.BATCHES).truncateBlocking();
+        Keyspace.open(SchemaConstants.SYSTEM_KEYSPACE_NAME).getColumnFamilyStore(SystemKeyspace.BATCHES)
+                .truncateBlocking();
         // the batches of a test are an hour old: an earlier test's replay moved the start of the scan past them
         BatchlogManager.instance.resetLastReplayedUuid();
     }
@@ -133,8 +136,8 @@ public class DseBatchlogReplayTest extends CQLTester
     }
 
     /**
-     * A batch DSE 6.8.65 stored (version 1024) and one DSE 6.9.26 stored (version 1536) are replayed: their mutations are
-     * applied with the values DSE wrote, the batches are removed from the batchlog and counted as replayed.
+     * A batch DSE 6.8.65 stored (version 1024) and one DSE 6.9.26 stored (version 1536) are replayed: their mutations
+     * are applied with the values DSE wrote, the batches are removed from the batchlog and counted as replayed.
      */
     private void replaysDseBatches(StorageCompatibilityMode mode) throws Throwable
     {
@@ -145,8 +148,10 @@ public class DseBatchlogReplayTest extends CQLTester
         long replayedBefore = BatchlogManager.instance.getTotalBatchesReplayed();
         long replaysBefore = StorageMetrics.batchlogReplays.getCount();
         long hintedReplaysBefore = StorageMetrics.hintedBatchlogReplays.getCount();
-        storeBatch(batchId(0), storedVersion(DseVersion.DSE_6_8_65), DseFixtures.fixtureHintMutations(DseVersion.DSE_6_8_65));
-        storeBatch(batchId(1), storedVersion(DseVersion.DSE_6_9_26), DseFixtures.fixtureHintMutations(DseVersion.DSE_6_9_26));
+        storeBatch(batchId(0), storedVersion(DseVersion.DSE_6_8_65),
+                   DseFixtures.fixtureHintMutations(DseVersion.DSE_6_8_65));
+        storeBatch(batchId(1), storedVersion(DseVersion.DSE_6_9_26),
+                   DseFixtures.fixtureHintMutations(DseVersion.DSE_6_9_26));
 
         BatchlogManager.instance.forceBatchlogReplay();
 
@@ -168,7 +173,8 @@ public class DseBatchlogReplayTest extends CQLTester
     {
         TimeUUID unknownTable = batchId(0);
         storeBatch(unknownTable, storedVersion(DseVersion.DSE_6_8_65), nodesyncMutations());
-        storeBatch(batchId(1), storedVersion(DseVersion.DSE_6_8_65), DseFixtures.fixtureHintMutations(DseVersion.DSE_6_8_65));
+        storeBatch(batchId(1), storedVersion(DseVersion.DSE_6_8_65),
+                   DseFixtures.fixtureHintMutations(DseVersion.DSE_6_8_65));
 
         withLogAppender(BatchlogManager.class, appender -> {
             BatchlogManager.instance.forceBatchlogReplay();
@@ -303,17 +309,19 @@ public class DseBatchlogReplayTest extends CQLTester
 
     /**
      * The two batches DSE 5.1.51 left in {@code system.batches} of a node of its test cluster
-     * ({@link Dse51Fixtures#batchesSSTableDirectory()}), stored at version 11 with the mutations of {@code test_ks.bt} in
-     * the 3.0 layout, are replayed in {@code DSE_5_1}, where their mutations decode at 4.0, and after the flag drop,
-     * where they decode at 11 with the layout of 4.0. They are stored again under ids of this test, so that their age
-     * does not depend on the day the test runs (the replay skips a batch older than the gc_grace_seconds of its tables).
+     * ({@link Dse51Fixtures#batchesSSTableDirectory()}), stored at version 11 with the mutations of
+     * {@code test_ks.bt} in the 3.0 layout, are replayed in {@code DSE_5_1}, where their mutations decode at 4.0, and
+     * after the flag drop, where they decode at 11 with the layout of 4.0. They are stored again under ids of this
+     * test, so that their age does not depend on the day the test runs (the replay skips a batch older than the
+     * gc_grace_seconds of its tables).
      */
     private void replaysDse5151Batches(StorageCompatibilityMode mode) throws Throwable
     {
         schemaChange("DROP KEYSPACE IF EXISTS test_ks");
         schemaChange("CREATE KEYSPACE test_ks WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 1}");
         schemaChange("CREATE TABLE test_ks.bt (id int PRIMARY KEY, v text) WITH ID = " + Dse51Fixtures.BATCH_TABLE_ID);
-        ColumnFamilyStore batches = Keyspace.open(SchemaConstants.SYSTEM_KEYSPACE_NAME).getColumnFamilyStore(SystemKeyspace.BATCHES);
+        ColumnFamilyStore batches = Keyspace.open(SchemaConstants.SYSTEM_KEYSPACE_NAME)
+                                            .getColumnFamilyStore(SystemKeyspace.BATCHES);
         List<Pair<List<ByteBuffer>, Integer>> stored = new ArrayList<>();
         batches.disableAutoCompaction();
         try
@@ -351,7 +359,8 @@ public class DseBatchlogReplayTest extends CQLTester
         Path root = Files.createTempDirectory("dse-5.1.51-" + table.name);
         try
         {
-            Path directory = root.resolve(table.keyspace.getName()).resolve(table.name + '-' + table.metadata.id.toHexString());
+            Path directory = root.resolve(table.keyspace.getName())
+                                 .resolve(table.name + '-' + table.metadata.id.toHexString());
             Files.createDirectories(directory);
             for (Path component : components)
                 Files.copy(component, directory.resolve(component.getFileName()));
@@ -365,23 +374,31 @@ public class DseBatchlogReplayTest extends CQLTester
         }
     }
 
-    /** The messaging version a DSE node of {@code version} stores in {@code system.batches}: its relative version shifted by 8. */
+    /**
+     * The messaging version a DSE node of {@code version} stores in {@code system.batches}: its relative version
+     * shifted by 8.
+     */
     private static int storedVersion(DseVersion version)
     {
         return version.relativeMessagingVersion << 8;
     }
 
     /**
-     * The id of the {@code n}-th batch of a test, old enough for the replay to take it (older than the batchlog timeout)
-     * and young enough not to be expired by the gc grace seconds of the fixture table; the ids sort in {@code n} order.
+     * The id of the {@code n}-th batch of a test, old enough for the replay to take it (older than the batchlog
+     * timeout) and young enough not to be expired by the gc grace seconds of the fixture table; the ids sort in
+     * {@code n} order.
      */
     private static TimeUUID batchId(int n)
     {
-        long millis = FBUtilities.now().toEpochMilli() - BatchlogManager.getBatchlogTimeout() - TimeUnit.HOURS.toMillis(1);
+        long millis = FBUtilities.now().toEpochMilli() - BatchlogManager.getBatchlogTimeout()
+                      - TimeUnit.HOURS.toMillis(1);
         return atUnixMillis(millis + n, 0);
     }
 
-    /** Writes a batch into {@code system.batches} as the node of {@code version} wrote it: the version next to the mutations. */
+    /**
+     * Writes a batch into {@code system.batches} as the node of {@code version} wrote it: the version next to the
+     * mutations.
+     */
     private void storeBatch(TimeUUID id, int version, List<ByteBuffer> mutations) throws Throwable
     {
         execute("INSERT INTO system.batches (id, mutations, version) VALUES (?, ?, ?) USING TIMESTAMP ?",
@@ -406,13 +423,17 @@ public class DseBatchlogReplayTest extends CQLTester
         return nodesync;
     }
 
-    /** A mutation of the fixture in DSE's DSE_68 layout, without the maximum timestamp after its table id: the OSS_30 layout. */
+    /**
+     * A mutation of the fixture in DSE's DSE_68 layout, without the maximum timestamp after its table id: the OSS_30
+     * layout.
+     */
     private static ByteBuffer withoutMaxTimestamp(ByteBuffer dse68)
     {
         byte[] bytes = new byte[dse68.remaining()];
         dse68.duplicate().get(bytes);
         assertEquals("partition updates of a fixture mutation", 1, bytes[0]);
-        // one partition update (1 byte) and its table id (16 bytes), then the maximum timestamp (8 bytes) only DSE_68 writes
+        // one partition update (1 byte) and its table id (16 bytes), then the maximum timestamp (8 bytes) only DSE_68
+        // writes
         byte[] oss30 = new byte[bytes.length - 8];
         System.arraycopy(bytes, 0, oss30, 0, 1 + 16);
         System.arraycopy(bytes, 1 + 16 + 8, oss30, 1 + 16, bytes.length - (1 + 16 + 8));
@@ -420,8 +441,8 @@ public class DseBatchlogReplayTest extends CQLTester
     }
 
     /**
-     * The table of the fixture of {@code version} holds what its mutations write: the rows of the same mutations, decoded
-     * here and applied to a table of the same columns without the batchlog.
+     * The table of the fixture of {@code version} holds what its mutations write: the rows of the same mutations,
+     * decoded here and applied to a table of the same columns without the batchlog.
      */
     private void assertReplayed(DseVersion version) throws Throwable
     {
@@ -436,7 +457,8 @@ public class DseBatchlogReplayTest extends CQLTester
         assertRows(execute("SELECT * FROM " + KS + '.' + table), rows);
 
         // what the fixture data set wrote (test/data/dse-compat/README.md): the 200 inserts and the three deletions
-        assertRows(execute("SELECT count(*) FROM " + KS + '.' + table), row((long) DseFixtures.COLLECTION_TABLE_COUNT_STAR));
+        assertRows(execute("SELECT count(*) FROM " + KS + '.' + table),
+                   row((long) DseFixtures.COLLECTION_TABLE_COUNT_STAR));
         assertRows(execute("SELECT l, m, n, s, tp, v FROM " + KS + '.' + table + " WHERE id = 25 AND ck = 'ck2'"),
                    row(list(25, 26, 27), map("m", 25), 5000L, 250, tuple(25, "tuple25"), "val50"));
         assertRows(execute("SELECT fu.street, u.street FROM " + KS + '.' + table + " WHERE id = 25 AND ck = 'ck2'"),
@@ -459,7 +481,8 @@ public class DseBatchlogReplayTest extends CQLTester
             Mutation.serializer.serialize(decoded, out, MessagingService.current_version);
             byte[] bytes = out.toByteArray();
             assertEquals("partition updates of a fixture mutation", 1, bytes[0]);
-            ByteBuffer.wrap(bytes, 1, 16).putLong(tableId.getMostSignificantBits()).putLong(tableId.getLeastSignificantBits());
+            ByteBuffer.wrap(bytes, 1, 16).putLong(tableId.getMostSignificantBits())
+                                         .putLong(tableId.getLeastSignificantBits());
             try (DataInputBuffer in = new DataInputBuffer(bytes))
             {
                 return Mutation.serializer.deserialize(in, MessagingService.current_version);

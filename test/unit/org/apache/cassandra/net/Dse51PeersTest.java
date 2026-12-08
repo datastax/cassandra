@@ -135,7 +135,7 @@ public class Dse51PeersTest
      * started with {@code -Dds.current_messaging_version} at 10 or 11 gossips that version too.
      */
     @Test
-    public void withoutTheModeAPeerAt11IsADsePeerOnlyWithADse51Release() throws Exception
+    public void withoutTheModeAPeerAt10Or11IsADsePeerOnlyWithADse51Release() throws Exception
     {
         EndpointState captured = capturedState(node1);
         VersionedValue dse51Release = captured.getApplicationState(ApplicationState.RELEASE_VERSION);
@@ -166,7 +166,8 @@ public class Dse51PeersTest
                     assertThat(MessagingService.instance().getDsePeers())
                     .as(as)
                     .containsOnlyKeys(node1.getHostAddressAndPort());
-                    assertThatThrownBy(() -> DseUpgradeGuards.refuseJoinWithDsePeersInGossip(Map.of(node1, dse51), BOOTSTRAP))
+                    assertThatThrownBy(() -> DseUpgradeGuards.refuseJoinWithDsePeersInGossip(Map.of(node1, dse51),
+                                                                                             BOOTSTRAP))
                     .as(as)
                     .isInstanceOf(ConfigurationException.class)
                     .hasMessageContaining("refuses " + BOOTSTRAP);
