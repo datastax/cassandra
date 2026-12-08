@@ -89,14 +89,33 @@ public class DseHintsFileTest
         assertDseFileLoaded(DseVersion.DSE_6_9_26);
     }
 
-    /** A compressed DSE file (DSE encrypts through its compressor too) is not read here: left in place with a WARN. */
+    /** A compressed DSE file is not read here: left in place with a WARN. */
     @Test
     public void compressedDseFileIsLeftInPlace() throws IOException
     {
+        assertCompressedLeftInPlace("{\"compression\":{\"class_name\":\"LZ4Compressor\"}}");
+    }
+
+    /**
+     * A DSE file encrypted by system_info_encryption: its header records an encrypting compressor with the names of
+     * its key settings, and no key. Left in place with a WARN, as a compressed file.
+     */
+    @Test
+    public void encryptedDseFileIsLeftInPlace() throws IOException
+    {
+        assertCompressedLeftInPlace("{\"compression\":{" +
+                                    "\"class_name\":\"org.apache.cassandra.io.compress.EncryptingLZ4Compressor\"," +
+                                    "\"parameters\":{\"cipher_algorithm\":\"AES/ECB/PKCS5Padding\"," +
+                                    "\"secret_key_strength\":\"128\"," +
+                                    "\"key_provider\":\"LocalFileSystemKeyProviderFactory\"," +
+                                    "\"secret_key_file\":\"/etc/dse/conf/system_key\"}}}");
+    }
+
+    private void assertCompressedLeftInPlace(String parameters) throws IOException
+    {
         File directory = new File(folder.newFolder());
-        String compression = "{\"compression\":{\"class_name\":\"LZ4Compressor\"}}";
         Path dseFile = DseFixtures.writeDseHintsFile(DseVersion.DSE_6_8_65, directory.toPath(), UUID.randomUUID(),
-                                                     1L, 1L, -1, compression);
+                                                     1L, 1L, -1, parameters);
         assertLeftInPlace(directory, dseFile, "version -1, parameters {compression=");
     }
 
