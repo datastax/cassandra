@@ -31,7 +31,8 @@ set -o pipefail
 [ "x${DIST_DIR}" != "x" ] || DIST_DIR="${CASSANDRA_DIR}/build"
 
 # target types
-TARGET_TYPES="build_dtest_jars stress-test fqltool-test microbench microbench-test test-burn long-test cqlsh-test simulator-dtest test test-cdc test-compression test-oa test-system-keyspace-directory test-latest jvm-dtest jvm-dtest-upgrade jvm-dtest-novnode jvm-dtest-upgrade-novnode jvm-dtest-dse"
+TARGET_TYPES="build_dtest_jars stress-test fqltool-test microbench microbench-test test-burn long-test cqlsh-test simulator-dtest test test-cdc test-compression test-oa test-system-keyspace-directory test-latest jvm-dtest jvm-dtest-upgrade jvm-dtest-novnode jvm-dtest-upgrade-novnode"
+TARGET_TYPES="${TARGET_TYPES} jvm-dtest-dse"
 
 # pre-conditions
 command -v ant >/dev/null 2>&1 || { error 1 "ant needs to be installed"; }
@@ -156,7 +157,8 @@ _list_tests() {
 # arguments, see target type jvm-dtest-dse), in the form _list_tests "distributed" prints them: the classes declared
 # as "public class <name> extends DseDialectTestBase" (such tests extend it directly, see its javadoc)
 _list_dse_dialect_tests() {
-  grep -rlE --include='*Test.java' '^public class [A-Za-z0-9_]+ extends DseDialectTestBase' test/distributed | sed "s;^test/distributed/;;g" | sort
+  grep -rlE --include='*Test.java' '^public class [A-Za-z0-9_]+ extends DseDialectTestBase' test/distributed \
+    | sed "s;^test/distributed/;;g" | sort
 }
 
 _split_tests() {
@@ -390,12 +392,14 @@ _main() {
       [ "jvm-dtest-novnode" == "${target}" ] || ANT_TEST_OPTS="${ANT_TEST_OPTS} -Dcassandra.dtest.num_tokens=16"
       if [[ -z "${test_name_regexp}" ]] ; then
         # the DSE 6 compatibility tests on HCD 1.2 nodes run in target type jvm-dtest-dse
-        test_name_regexp=$( _list_tests "distributed" | grep -v "upgrade" | grep -v -x -F -f <(_list_dse_dialect_tests) | _split_tests "${split_chunk}")
+        test_name_regexp=$( _list_tests "distributed" | grep -v "upgrade" \
+                            | grep -v -x -F -f <(_list_dse_dialect_tests) | _split_tests "${split_chunk}")
         if [[ -z "${test_name_regexp}" ]]; then
           [[ "${split_chunk}" =~ ^[0-9]+/[0-9]+$ ]] || { error 1 "No tests match ${test_name_regexp}"; }
           # something has to run in the split to generate a junit xml result
           echo "Hacking jvm-dtest to run only first test found as no tests in split ${split_chunk} were found"
-          test_name_regexp="$( _list_tests "distributed"  | grep -v "upgrade" | grep -v -x -F -f <(_list_dse_dialect_tests) | sed -n 1p)"
+          test_name_regexp="$( _list_tests "distributed"  | grep -v "upgrade" \
+                               | grep -v -x -F -f <(_list_dse_dialect_tests) | sed -n 1p)"
         fi
       else
         # such a test needs the HCD 1.2 dtest jar and its JVM arguments: refuse a selector component that matches
@@ -425,7 +429,8 @@ _main() {
       [[ -z "${chunk}" || "1/1" == "${chunk}" ]] || error 1 "Target ${target} does not support splits."
       # cheap when the jar of the pinned commit is already built; checks its version
       test/bin/build-hcd12-dtest-jar.sh || error 1 "Cannot build the HCD 1.2 dtest jar"
-      ant test-jvm-dtest-dse ${ANT_TEST_OPTS} ${test_name_regexp:+"-Dtest.name=${test_name_regexp}"} || echo "failed ${target}"
+      ant test-jvm-dtest-dse ${ANT_TEST_OPTS} ${test_name_regexp:+"-Dtest.name=${test_name_regexp}"} \
+        || echo "failed ${target}"
       ;;
     "build_dtest_jars")
       _build_all_dtest_jars

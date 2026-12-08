@@ -49,19 +49,19 @@ import org.apache.cassandra.service.CacheService;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * What a node upgraded in place leaves on disk after running in the DSE 6 mode, and therefore what a
- * rollback to DSE has to do. The HCD 1.2 nodes write the same files as DSE nodes (trie {@code bb}, numeric
- * generations); node 2 is stopped while node 1 is down for its upgrade, which makes the upgraded node write
- * hints, and the commit log segment and a hints file for node 2 of the DSE 6.8.65 fixtures are put in place before
- * the restart, as a node that was not drained leaves them. After writes, a flush and a stop of the node (the harness stop
- * flushes every table and fsyncs hints and commit log, the state a drain followed by a stop leaves), every configured
- * directory is compared with an allowlist:
+ * What a node upgraded in place leaves on disk after running in the DSE 6 mode, and therefore what a rollback to DSE
+ * has to do. The HCD 1.2 nodes write the same files as DSE nodes (trie {@code bb}, numeric generations); node 2 is
+ * stopped while node 1 is down for its upgrade, which makes the upgraded node write hints, and the commit log segment
+ * and a hints file for node 2 of the DSE 6.8.65 fixtures are put in place before the restart, as a node that was not
+ * drained leaves them. After writes, a flush and a stop of the node (the harness stop flushes every table and fsyncs
+ * hints and commit log, the state a drain followed by a stop leaves), every configured directory is compared with an
+ * allowlist:
  * <ul>
- * <li>data directories: only {@code bb} sstable components with numeric generations, in every keyspace
- *     (system keyspaces included), and new ones written by this software; DSE reads them: keep; plus this
- *     software's paxos repair state {@code system/_paxos_repair_state/ballot.meta}: delete; a transaction log that a drain
- *     or a crash leaves, {@code bb_txn_<type>_<id>.log} with the remove records DSE 6 checks (the stop here leaves
- *     none): keep, DSE 6 completes it at its start ({@code DseTransactionLogs});</li>
+ * <li>data directories: only {@code bb} sstable components with numeric generations, in every keyspace (system
+ *     keyspaces included), and new ones written by this software; DSE reads them: keep; plus this software's paxos
+ *     repair state {@code system/_paxos_repair_state/ballot.meta}: delete; a transaction log that a drain or a crash
+ *     leaves, {@code bb_txn_<type>_<id>.log} with the remove records DSE 6 checks (the stop here leaves none): keep,
+ *     DSE 6 completes it at its start ({@code DseTransactionLogs});</li>
  * <li>commit log: only this software's {@code CommitLog-7-*.log} segments (the 4.0 layout of {@code HCD_1}), which
  *     DSE cannot read: delete them after the drain. Every DSE segment found at the start (one here) is replayed (its
  *     rows are in the data) and deleted, so that it is not replayed again (a later deletion stays deleted after a
@@ -97,7 +97,8 @@ public class Dse6RollbackArtefactsTest extends DseDialectTestBase
     /** {@code bb-<generation>-bti-<component>}, optionally below a keyspace/table directory. */
     private static final Pattern BB_COMPONENT = Pattern.compile("(?:.*/)?bb-([0-9]+)-bti-[A-Za-z+0-9_.-]+");
     private static final Pattern COMMIT_LOG_SEGMENT_V7 = Pattern.compile("CommitLog-7-[0-9]+\\.log");
-    private static final Pattern HINTS_FILE_V2 = Pattern.compile("[0-9a-f-]{36}-[0-9]+-2(\\.hints|\\.crc32|-Statistics\\.hints)");
+    private static final Pattern HINTS_FILE_V2 =
+        Pattern.compile("[0-9a-f-]{36}-[0-9]+-2(\\.hints|\\.crc32|-Statistics\\.hints)");
     private static final String PAXOS_REPAIR_STATE = "system/_paxos_repair_state/ballot.meta";
     private static final Pattern SAVED_CACHE = Pattern.compile(".*(KeyCache|RowCache|CounterCache).*\\.(db|crc)");
 
@@ -107,14 +108,16 @@ public class Dse6RollbackArtefactsTest extends DseDialectTestBase
         AtomicInteger highestGenerationBeforeUpgrade = new AtomicInteger(-1);
         Map<String, byte[]> nodeFilesBeforeUpgrade = new HashMap<>();
         Map<String, byte[]> dseHintsBeforeUpgrade = new HashMap<>();
-        String fixtureSegment = DseFixtures.commitLogSegmentGz(DseVersion.DSE_6_8_65).getFileName().toString().replace(".gz", "");
+        String fixtureSegment = DseFixtures.commitLogSegmentGz(DseVersion.DSE_6_8_65).getFileName().toString()
+                                           .replace(".gz", "");
 
         dse6TestCase(2)
         .nodesToUpgrade(1)
         .setup(cluster -> {
             cluster.schemaChange("CREATE TABLE " + KEYSPACE + ".t (k int PRIMARY KEY, v text)");
             for (int i = 0; i < 20; i++)
-                cluster.coordinator(1).execute("INSERT INTO " + KEYSPACE + ".t (k, v) VALUES (?, ?)", ConsistencyLevel.ALL, i, "v" + i);
+                cluster.coordinator(1).execute("INSERT INTO " + KEYSPACE + ".t (k, v) VALUES (?, ?)",
+                                               ConsistencyLevel.ALL, i, "v" + i);
             cluster.get(1).flush(KEYSPACE);
             cluster.get(2).flush(KEYSPACE);
             // the fixture table with the id it had on the DSE node that wrote the segment
@@ -141,7 +144,8 @@ public class Dse6RollbackArtefactsTest extends DseDialectTestBase
                 nodeFilesBeforeUpgrade.put(name, read(nodes.resolve(name)));
             try
             {
-                DseFixtures.unpackCommitLogSegment(DseVersion.DSE_6_8_65, Path.of(config.getString("commitlog_directory")));
+                DseFixtures.unpackCommitLogSegment(DseVersion.DSE_6_8_65,
+                                                   Path.of(config.getString("commitlog_directory")));
                 for (Path file : writeDseHintsFile(Path.of(config.getString("hints_directory")),
                                                cluster.get(2).config().hostId(), true))
                     dseHintsBeforeUpgrade.put(file.getFileName().toString(), read(file));
@@ -156,15 +160,18 @@ public class Dse6RollbackArtefactsTest extends DseDialectTestBase
             // the DSE segment was replayed at the start: the data set of the fixtures README
             assertThat(cluster.get(node).executeInternal("SELECT count(*) FROM " + FIXTURE_KEYSPACE + ".t")[0][0])
             .isEqualTo((long) DseFixtures.COLLECTION_TABLE_COUNT_STAR);
-            assertThat(cluster.get(node).executeInternal("SELECT v FROM " + FIXTURE_KEYSPACE + ".t WHERE id = 25 AND ck = 'ck2'")[0][0]).isEqualTo("val50");
+            String row25 = "SELECT v FROM " + FIXTURE_KEYSPACE + ".t WHERE id = 25 AND ck = 'ck2'";
+            assertThat(cluster.get(node).executeInternal(row25)[0][0]).isEqualTo("val50");
             // and deleted, with one line naming it
-            String deleted = "Deleted DataStax Enterprise 6 commit log segment .*" + fixtureSegment + ", read at the start";
+            String deleted = "Deleted DataStax Enterprise 6 commit log segment .*" + fixtureSegment +
+                             ", read at the start";
             assertThat(cluster.get(node).logs().grep(deleted).getResult()).hasSize(1);
 
             String downPeer = cluster.get(2).config().hostId().toString();
             // RF 2 and one replica down: every write at ONE leaves a hint for the down peer
             for (int i = 100; i < 120; i++)
-                cluster.coordinator(node).execute("INSERT INTO " + KEYSPACE + ".t (k, v) VALUES (?, ?)", ConsistencyLevel.ONE, i, "v" + i);
+                cluster.coordinator(node).execute("INSERT INTO " + KEYSPACE + ".t (k, v) VALUES (?, ?)",
+                                                  ConsistencyLevel.ONE, i, "v" + i);
             cluster.get(node).flush(KEYSPACE);
             invokable(cluster, node).runOnInstance(() -> {
                 try
@@ -177,20 +184,21 @@ public class Dse6RollbackArtefactsTest extends DseDialectTestBase
                 }
             });
 
-            // a deletion whose tombstone is purged (gc_grace_seconds 0, major compaction) must survive a restart: the DSE
-            // segment is deleted after its replay, not replayed again at every start
+            // a deletion whose tombstone is purged (gc_grace_seconds 0, major compaction) must survive a restart: the
+            // DSE segment is deleted after its replay, not replayed again at every start
             cluster.get(node).executeInternal("DELETE FROM " + FIXTURE_KEYSPACE + ".t WHERE id = 25");
             cluster.get(node).flush(FIXTURE_KEYSPACE);
             sleepMillis(1100); // the tombstone's deletion time must be in the past for gc_grace_seconds 0 to purge it
-            // twice: the replay flush wrote one sstable spanning the ranges of every data directory, which the first major
-            // compaction only splits per directory; the second merges the replayed rows with the tombstone and purges both
+            // twice: the replay flush wrote one sstable spanning the ranges of every data directory, which the first
+            // major compaction only splits per directory; the second merges the replayed rows and the tombstone, and
+            // purges them
             cluster.get(node).nodetoolResult("compact", FIXTURE_KEYSPACE, "t").asserts().success();
             cluster.get(node).nodetoolResult("compact", FIXTURE_KEYSPACE, "t").asserts().success();
             assertThat(invokable(cluster, node).callOnInstance(Dse6RollbackArtefactsTest::partition25OnDisk))
             .as("partition 25 and its tombstone purged by the compaction").isEmpty();
 
-            // the harness stop flushes every table, fsyncs the hints and closes the commit log, as nodetool drain followed
-            // by a stop does (a real drain cannot precede it here: the harness stop flushes the schema tables again)
+            // the harness stop flushes every table, fsyncs the hints and closes the commit log, as a drain and a stop
+            // do (a real drain cannot precede it here: the harness stop flushes the schema tables again)
             cluster.get(node).shutdown().get();
 
             IInstanceConfig config = cluster.get(node).config();
@@ -216,7 +224,8 @@ public class Dse6RollbackArtefactsTest extends DseDialectTestBase
                                        "hints version 2 and the DSE file: " + hints);
             Path hintsDir = Path.of(config.getString("hints_directory"));
             for (Map.Entry<String, byte[]> file : dseHintsBeforeUpgrade.entrySet())
-                assertThat(read(hintsDir.resolve(file.getKey()))).as(file.getKey() + " untouched").isEqualTo(file.getValue());
+                assertThat(read(hintsDir.resolve(file.getKey()))).as(file.getKey() + " untouched")
+                                                                 .isEqualTo(file.getValue());
 
             Path metadataDir = Path.of(config.getString("metadata_directory"));
             assertThat(walk(metadataDir.toString())).containsExactlyInAnyOrder("dse-upgrade-in-progress",
@@ -224,8 +233,9 @@ public class Dse6RollbackArtefactsTest extends DseDialectTestBase
                                                                                "nodes/peers",
                                                                                "nodes/.imported-by-hcd");
             for (Map.Entry<String, byte[]> file : nodeFilesBeforeUpgrade.entrySet())
-                assertThat(read(metadataDir.resolve("nodes").resolve(file.getKey()))).as("nodes/" + file.getKey() + " untouched")
-                                                                                     .isEqualTo(file.getValue());
+                assertThat(read(metadataDir.resolve("nodes").resolve(file.getKey())))
+                .as("nodes/" + file.getKey() + " untouched")
+                .isEqualTo(file.getValue());
 
             // even after a forced save no cache file is written here (trie tables do not use the key cache, the row and
             // counter caches are empty); whatever a real node saves is a cache file of this software
@@ -239,7 +249,8 @@ public class Dse6RollbackArtefactsTest extends DseDialectTestBase
             // partition 25 held two regular rows (ck1, ck2)
             assertThat(cluster.get(node).executeInternal("SELECT count(*) FROM " + FIXTURE_KEYSPACE + ".t")[0][0])
             .isEqualTo((long) DseFixtures.COLLECTION_TABLE_COUNT_STAR - 2);
-            assertThat(cluster.get(node).executeInternal("SELECT * FROM " + FIXTURE_KEYSPACE + ".t WHERE id = 25")).isEmpty();
+            assertThat(cluster.get(node).executeInternal("SELECT * FROM " + FIXTURE_KEYSPACE + ".t WHERE id = 25"))
+            .isEmpty();
         })
         .run();
     }
@@ -263,7 +274,8 @@ public class Dse6RollbackArtefactsTest extends DseDialectTestBase
                     {
                         if (!partition.partitionKey().equals(key))
                             continue;
-                        found.append(sstable.getFilename()).append(": deletion ").append(partition.partitionLevelDeletion());
+                        found.append(sstable.getFilename()).append(": deletion ")
+                             .append(partition.partitionLevelDeletion());
                         while (partition.hasNext())
                             found.append(", ").append(partition.next().toString(cfs.metadata()));
                         found.append("; ");

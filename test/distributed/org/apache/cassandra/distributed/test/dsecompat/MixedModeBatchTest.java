@@ -55,11 +55,13 @@ public class MixedModeBatchTest extends DseDialectTestBase
         dse6TestCase(3)
         .nodesToUpgrade(1, 2)
         .setup(cluster -> {
-            cluster.schemaChange("CREATE KEYSPACE " + KS2 + " WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 2}");
+            cluster.schemaChange("CREATE KEYSPACE " + KS2 +
+                                 " WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 2}");
             for (String ks : new String[]{ KEYSPACE, KS2 })
             {
                 cluster.schemaChange("CREATE TABLE " + ks + ".names (k int PRIMARY KEY, v text)");
-                cluster.schemaChange("CREATE TABLE " + ks + ".wide (k int, c int, s text static, v text, PRIMARY KEY (k, c))");
+                cluster.schemaChange("CREATE TABLE " + ks +
+                                     ".wide (k int, c int, s text static, v text, PRIMARY KEY (k, c))");
             }
             cluster.schemaChange("CREATE TABLE " + KEYSPACE + ".cnt (k int PRIMARY KEY, c counter)");
         })
@@ -76,18 +78,20 @@ public class MixedModeBatchTest extends DseDialectTestBase
                 counterBatch(cluster, coordinator, base + 4_000);
                 failedBatchlogWrite(cluster, coordinator, base + 5_000);
             }
-            // the batchlog entries of the successful logged batches were removed on every node, whichever version stored them
+            // the batchlog entries of the successful logged batches are gone on every node, whatever version wrote them
             for (int node = 1; node <= cluster.size(); node++)
             {
                 int n = node;
-                awaitAsserted(() -> assertRows(cluster.get(n).executeInternal("SELECT count(*) FROM system.batches"), row(0L)));
+                awaitAsserted(() -> assertRows(cluster.get(n).executeInternal("SELECT count(*) FROM system.batches"),
+                                               row(0L)));
             }
         })
         .run();
     }
 
     /** One batch per keyspace spanning the ring and two tables, then every replica checked with local queries. */
-    private static void batches(UpgradeableCluster cluster, int coordinator, boolean logged, int base, ConsistencyLevel cl)
+    private static void batches(UpgradeableCluster cluster, int coordinator, boolean logged, int base,
+                                ConsistencyLevel cl)
     {
         for (String ks : new String[]{ KEYSPACE, KS2 })
         {
@@ -180,7 +184,8 @@ public class MixedModeBatchTest extends DseDialectTestBase
         cluster.coordinator(coordinator).execute(statement, QUORUM);
         cluster.coordinator(coordinator).execute(statement, ALL);
         for (int i = 0; i < KEYS_PER_BATCH; i++)
-            assertOnEveryReplica(cluster, "SELECT c FROM " + KEYSPACE + ".cnt WHERE k = " + (base + i), row(2L * (i + 1)));
+            assertOnEveryReplica(cluster, "SELECT c FROM " + KEYSPACE + ".cnt WHERE k = " + (base + i),
+                                 row(2L * (i + 1)));
     }
 
     /**
@@ -203,8 +208,8 @@ public class MixedModeBatchTest extends DseDialectTestBase
         {
             cluster.filters().reset();
         }
+        String lost = "SELECT k FROM " + KEYSPACE + ".names WHERE k >= ? AND k < ? ALLOW FILTERING";
         for (int node = 1; node <= cluster.size(); node++)
-            assertRows(cluster.get(node).executeInternal("SELECT k FROM " + KEYSPACE + ".names WHERE k >= ? AND k < ? ALLOW FILTERING",
-                                                        base, base + KEYS_PER_BATCH));
+            assertRows(cluster.get(node).executeInternal(lost, base, base + KEYS_PER_BATCH));
     }
 }

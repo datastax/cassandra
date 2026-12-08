@@ -68,7 +68,8 @@ esac
 
 command -v zip > /dev/null || { echo "zip is required (it removes the signature files from the jar)" >&2; exit 1; }
 
-EXPECTED_VERSION=$(sed -n 's/.*name="dse\.compat\.hcd12\.dtest\.jar\.version" value="\([^"]*\)".*/\1/p' "$ROOT/build.xml")
+EXPECTED_VERSION=$(sed -n 's/.*name="dse\.compat\.hcd12\.dtest\.jar\.version" value="\([^"]*\)".*/\1/p' \
+                   "$ROOT/build.xml")
 if [ -z "$EXPECTED_VERSION" ]; then
   echo "No dse.compat.hcd12.dtest.jar.version property in $ROOT/build.xml" >&2
   exit 1
@@ -131,7 +132,7 @@ mkdir -p "$DEST"
 # an earlier version of this script put the jar into build/, where the upgrade tests take it for their 4.0 jar
 if [ -f "$ROOT/build/hcd12-dtest-jar.source" ]; then
   rm -f "$ROOT/build/hcd12-dtest-jar.source" "$ROOT/build/dtest-$EXPECTED_VERSION.jar"
-  echo "==> removed build/dtest-$EXPECTED_VERSION.jar, the HCD 1.2 dtest jar an earlier version of this script put there"
+  echo "==> removed build/dtest-$EXPECTED_VERSION.jar, the HCD 1.2 dtest jar an earlier version of this script left"
 fi
 
 # The HCD 1.2 dtest jar merges a signed dependency (META-INF/ECLIPSE_.SF/.RSA); the JDK then refuses every class

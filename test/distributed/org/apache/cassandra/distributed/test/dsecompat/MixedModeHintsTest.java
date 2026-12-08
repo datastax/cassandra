@@ -91,15 +91,14 @@ public class MixedModeHintsTest extends DseDialectTestBase
                 // (at least KEYS: the page is sent again every ten seconds)
                 awaitAsserted(60, () -> assertTrue("unacknowledged hints are not delivered",
                                                    hintsNotDelivered(cluster) - notDelivered >= KEYS));
-                assertEquals("no hint counts as delivered without its acknowledgement", acknowledged, hintsSucceeded(cluster));
+                assertEquals("no hint counts as delivered without its acknowledgement", acknowledged,
+                             hintsSucceeded(cluster));
                 assertTrue("the hints file stays", pendingHintsFiles(cluster) > 0);
                 // HCD 1.2 is at version 11: the upgraded node takes it for a DSE 6 node and warns
+                String warn = "Hints not acknowledged by DSE 6 node .*: \\d+ in file .*\\.hints; " +
+                              "see RUNBOOK-REFERENCE.md";
                 awaitAsserted(() -> assertFalse("the upgraded node logs the DSE 6 WARN",
-                                                upgraded(cluster).logs()
-                                                                 .grep("Hints not acknowledged by DSE 6 node .*: \\d+ in file " +
-                                                                       ".*\\.hints; see RUNBOOK-REFERENCE.md")
-                                                                 .getResult()
-                                                                 .isEmpty()));
+                                                upgraded(cluster).logs().grep(warn).getResult().isEmpty()));
             }
             finally
             {
@@ -136,7 +135,8 @@ public class MixedModeHintsTest extends DseDialectTestBase
     /** Hints that timed out, or failed when the expiry of their callback came first (it reports a timeout failure). */
     private static long hintsNotDelivered(UpgradeableCluster cluster)
     {
-        return upgraded(cluster).callOnInstance(() -> HintsServiceMetrics.hintsTimedOut.getCount() + HintsServiceMetrics.hintsFailed.getCount());
+        return upgraded(cluster).callOnInstance(() -> HintsServiceMetrics.hintsTimedOut.getCount() +
+                                                HintsServiceMetrics.hintsFailed.getCount());
     }
 
     /**
@@ -145,9 +145,10 @@ public class MixedModeHintsTest extends DseDialectTestBase
      */
     private static int pendingHintsFiles(UpgradeableCluster cluster)
     {
-        return upgraded(cluster).callOnInstance(() -> DatabaseDescriptor.getHintsDirectory()
-                                                                            .tryList(f -> f.name().matches("^[0-9a-fA-F-]{36}-\\d+-\\d+\\.hints$"))
-                                                                            .length);
+        return upgraded(cluster).callOnInstance(() -> {
+            String hintsFile = "^[0-9a-fA-F-]{36}-\\d+-\\d+\\.hints$";
+            return DatabaseDescriptor.getHintsDirectory().tryList(f -> f.name().matches(hintsFile)).length;
+        });
     }
 
     private static void hintsFor(UpgradeableCluster cluster, int down, int coordinator) throws Exception
@@ -160,7 +161,8 @@ public class MixedModeHintsTest extends DseDialectTestBase
             cluster.coordinator(coordinator).execute("INSERT INTO " + table + " (k, v) VALUES (?, ?)", ONE, k, "v" + k);
         // the third replica got the writes directly
         int other = 6 - down - coordinator;
-        awaitAsserted(() -> assertRows(cluster.get(other).executeInternal("SELECT count(*) FROM " + table), row((long) KEYS)));
+        awaitAsserted(() -> assertRows(cluster.get(other).executeInternal("SELECT count(*) FROM " + table),
+                                       row((long) KEYS)));
 
         cluster.get(down).startup();
         assertRows(cluster.get(down).executeInternal("SELECT count(*) FROM " + table), row(0L));
@@ -168,7 +170,8 @@ public class MixedModeHintsTest extends DseDialectTestBase
         startHintsDispatch(coordinator);
         // the coordinator's hints reach the restarted replica; nothing else sends it these rows (the dispatcher looks
         // for hints every ten seconds)
-        awaitAsserted(120, () -> assertRows(cluster.get(down).executeInternal("SELECT count(*) FROM " + table), row((long) KEYS)));
+        awaitAsserted(120, () -> assertRows(cluster.get(down).executeInternal("SELECT count(*) FROM " + table),
+                                            row((long) KEYS)));
         for (int k = 0; k < KEYS; k++)
             assertRows(cluster.get(down).executeInternal("SELECT v FROM " + table + " WHERE k = ?", k), row("v" + k));
     }

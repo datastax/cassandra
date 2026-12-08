@@ -46,7 +46,8 @@ public class Dse6DialectSmokeTest extends DseDialectTestBase
         .setup(cluster -> {
             cluster.schemaChange("CREATE TABLE " + KEYSPACE + ".t (k int PRIMARY KEY, v text)");
             for (int i = 0; i < 20; i++)
-                cluster.coordinator(1).execute("INSERT INTO " + KEYSPACE + ".t (k, v) VALUES (?, ?)", ConsistencyLevel.ALL, i, "v" + i);
+                cluster.coordinator(1).execute("INSERT INTO " + KEYSPACE + ".t (k, v) VALUES (?, ?)",
+                                               ConsistencyLevel.ALL, i, "v" + i);
             cluster.get(1).flush(KEYSPACE);
             cluster.get(2).flush(KEYSPACE);
             // both HCD 1.2 nodes gossip the DSE dialect as their messaging version
@@ -75,11 +76,14 @@ public class Dse6DialectSmokeTest extends DseDialectTestBase
         .runAfterNodeUpgrade((cluster, node) -> {
             assertThat(peersAtDialect(cluster, node)).isEqualTo(1);
             // a write coordinated by the upgraded node reaches the HCD 1.2 replica at version 11 ...
-            cluster.coordinator(node).execute("INSERT INTO " + KEYSPACE + ".t (k, v) VALUES (1, 'one')", ConsistencyLevel.ALL);
-            assertThat(cluster.get(2).executeInternal("SELECT v FROM " + KEYSPACE + ".t WHERE k = 1")[0][0]).isEqualTo("one");
+            cluster.coordinator(node).execute("INSERT INTO " + KEYSPACE + ".t (k, v) VALUES (1, 'one')",
+                                              ConsistencyLevel.ALL);
+            assertThat(cluster.get(2).executeInternal("SELECT v FROM " + KEYSPACE + ".t WHERE k = 1")[0][0])
+            .isEqualTo("one");
             // ... and a read coordinated by the HCD 1.2 node reaches the upgraded replica
             cluster.get(node).executeInternal("INSERT INTO " + KEYSPACE + ".t (k, v) VALUES (2, 'two')");
-            Object[][] rows = cluster.coordinator(2).execute("SELECT v FROM " + KEYSPACE + ".t WHERE k = 2", ConsistencyLevel.ALL);
+            Object[][] rows = cluster.coordinator(2).execute("SELECT v FROM " + KEYSPACE + ".t WHERE k = 2",
+                                                             ConsistencyLevel.ALL);
             assertThat(rows).hasNumberOfRows(1);
             assertThat(rows[0][0]).isEqualTo("two");
         })
@@ -103,26 +107,31 @@ public class Dse6DialectSmokeTest extends DseDialectTestBase
         .nodesToUpgrade(1)
         .setup(cluster -> cluster.schemaChange("CREATE TABLE " + KEYSPACE + ".t (k int PRIMARY KEY, v text)"))
         .runAfterNodeUpgrade((cluster, node) -> {
-            cluster.coordinator(node).execute("INSERT INTO " + KEYSPACE + ".t (k, v) VALUES (1, 'one')", ConsistencyLevel.ALL);
+            cluster.coordinator(node).execute("INSERT INTO " + KEYSPACE + ".t (k, v) VALUES (1, 'one')",
+                                              ConsistencyLevel.ALL);
             assertThat(peersAtDialect(cluster, node)).isEqualTo(1);
             IInvokableInstance upgraded = (IInvokableInstance) cluster.get(node);
             assertThat(upgraded.callOnInstance(() -> MessagingService.instance().channelManagers.isEmpty())).isTrue();
-            assertThat(upgraded.callOnInstance(() -> MessagingService.instance()
-                                                                     .endpointsWithConnectionsOnVersionBelow(KEYSPACE, MessagingService.VERSION_DS_20)
-                                                                     .isEmpty())).isTrue();
+            int ds20 = MessagingService.VERSION_DS_20;
+            assertThat(upgraded.callOnInstance(() ->
+                MessagingService.instance().endpointsWithConnectionsOnVersionBelow(KEYSPACE, ds20).isEmpty())).isTrue();
 
             String filtered = "SELECT k FROM " + KEYSPACE + ".t WHERE v = 'one' ALLOW FILTERING";
             String options = " WITH optimizer_options = {'query_optimization_level': '0'}";
-            Throwable refused = catchThrowable(() -> cluster.coordinator(node).execute(filtered + options, ConsistencyLevel.ALL));
-            assertThat(refused).hasMessageContaining("DSE 6 compatibility mode: an SAI optimizer option is not available until " +
-                                                     "storage_compatibility_mode is UPGRADING or later on every node");
+            Throwable refused = catchThrowable(() -> cluster.coordinator(node).execute(filtered + options,
+                                                                                       ConsistencyLevel.ALL));
+            assertThat(refused).hasMessageContaining("DSE 6 compatibility mode: an SAI optimizer option is not " +
+                                                     "available until storage_compatibility_mode is UPGRADING or " +
+                                                     "later on every node");
             String status = compatStatus(cluster, node);
             assertThat(status).contains("Requests refused (upgrade)   : 1\n");
             assertThat(status).containsPattern("  read with an SAI optimizer option +1\n");
 
             // the same read without the clause is served, and so is the clause on a read with no filtering restriction
-            assertThat(cluster.coordinator(node).execute(filtered, ConsistencyLevel.ALL)).isEqualTo(new Object[][]{ { 1 } });
-            assertThat(cluster.coordinator(node).execute("SELECT v FROM " + KEYSPACE + ".t WHERE k = 1" + options, ConsistencyLevel.ALL))
+            assertThat(cluster.coordinator(node).execute(filtered, ConsistencyLevel.ALL))
+            .isEqualTo(new Object[][]{ { 1 } });
+            assertThat(cluster.coordinator(node).execute("SELECT v FROM " + KEYSPACE + ".t WHERE k = 1" + options,
+                                                         ConsistencyLevel.ALL))
             .isEqualTo(new Object[][]{ { "one" } });
             assertThat(compatStatus(cluster, node)).contains("Requests refused (upgrade)   : 1\n");
         })

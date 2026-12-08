@@ -129,13 +129,14 @@ public abstract class DseDialectTestBase extends UpgradeTestBase
      * for the JVM), but HCD 1.2's {@code NativeLibrary} facade expects the 4.0-line shape of that interface: each
      * instance loads its own copies here.
      */
-    private static final Set<String> ISOLATED_CLASSES = ImmutableSet.of("org.apache.cassandra.utils.NativeLibraryWrapper",
-                                                                        "org.apache.cassandra.utils.NativeLibraryLinux",
-                                                                        "org.apache.cassandra.utils.NativeLibraryDarwin",
-                                                                        "org.apache.cassandra.utils.NativeLibraryWindows");
+    private static final Set<String> ISOLATED_CLASSES =
+        ImmutableSet.of("org.apache.cassandra.utils.NativeLibraryWrapper",
+                        "org.apache.cassandra.utils.NativeLibraryLinux",
+                        "org.apache.cassandra.utils.NativeLibraryDarwin",
+                        "org.apache.cassandra.utils.NativeLibraryWindows");
     /**
-     * Built lazily: touching {@code AbstractCluster} from a static initializer changes the class-initialisation order of
-     * the test JVM.
+     * Built lazily: touching {@code AbstractCluster} from a static initializer changes the class-initialisation order
+     * of the test JVM.
      */
     private static Predicate<String> sharedClasses()
     {
@@ -148,7 +149,8 @@ public abstract class DseDialectTestBase extends UpgradeTestBase
     public static void assumeHcd12DtestJar()
     {
         Path jar = hcd12DtestJar();
-        Assume.assumeTrue(jar + " is missing: build it with test/bin/build-hcd12-dtest-jar.sh", Files.isRegularFile(jar));
+        Assume.assumeTrue(jar + " is missing: build it with test/bin/build-hcd12-dtest-jar.sh",
+                          Files.isRegularFile(jar));
     }
 
     private static Path hcd12DtestJar()
@@ -157,8 +159,8 @@ public abstract class DseDialectTestBase extends UpgradeTestBase
     }
 
     /**
-     * A test case whose nodes start as HCD 1.2 at version 11 and are upgraded to this software in the DSE 6 mode.
-     * The configuration, builder and before-restart hooks a test adds run after the harness ones instead of replacing them.
+     * A test case whose nodes start as HCD 1.2 at version 11 and are upgraded to this software in the DSE 6 mode. The
+     * configuration, builder and before-restart hooks a test adds run after the harness ones instead of replacing them.
      */
     protected static TestCase dse6TestCase(int nodes)
     {
@@ -214,9 +216,9 @@ public abstract class DseDialectTestBase extends UpgradeTestBase
     }
 
     /**
-     * {@link TestCase} keeps one consumer of each kind: this one chains the one a test adds after the harness one. A test
-     * adds at most one of each kind (a second one would silently replace the first, so it is refused): combine them in a
-     * single consumer. The instance class loaders recorded for the cluster are forgotten once it is closed.
+     * {@link TestCase} keeps one consumer of each kind: this one chains the one a test adds after the harness one. A
+     * test adds at most one of each kind (a second one would silently replace the first, so it is refused): combine
+     * them in a single consumer. The instance class loaders recorded for the cluster are forgotten once it is closed.
      */
     private static final class Dse6TestCase extends TestCase
     {
@@ -263,7 +265,8 @@ public abstract class DseDialectTestBase extends UpgradeTestBase
         public void run() throws Throwable
         {
             INSTANCE_CLASS_LOADERS.clear();
-            try (WithProperties trieVersion = new WithProperties().clear(CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION))
+            try (WithProperties trieVersion =
+                 new WithProperties().clear(CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION))
             {
                 super.run();
             }
@@ -277,8 +280,8 @@ public abstract class DseDialectTestBase extends UpgradeTestBase
         private static boolean checkOnce(boolean alreadySet, String method)
         {
             if (alreadySet)
-                throw new IllegalStateException(method + " was already called on this DSE 6 test case: it keeps a single consumer, "
-                                                + "so combine the two in one call");
+                throw new IllegalStateException(method + " was already called on this DSE 6 test case: it keeps a " +
+                                                "single consumer, so combine the two in one call");
             return true;
         }
     }
@@ -314,31 +317,38 @@ public abstract class DseDialectTestBase extends UpgradeTestBase
                 return;
             Class<?> messagingService = Class.forName(MESSAGING_SERVICE, false, classLoader);
             if (hasDeclaredField(messagingService, V50_MARKER_FIELD))
-                throw new IllegalStateException("Instance " + node + " runs a 5.0 dtest jar without " + THIS_SOFTWARE_MARKER_CLASS +
-                                                ": build/ holds a stale dtest jar of this version, from another branch; run ant dtest-jar");
+                throw new IllegalStateException("Instance " + node + " runs a 5.0 dtest jar without " +
+                                                THIS_SOFTWARE_MARKER_CLASS + ": build/ holds a stale dtest jar of " +
+                                                "this version, from another branch; run ant dtest-jar");
             if (!hasDeclaredField(messagingService, HCD12_MARKER_FIELD))
-                throw new IllegalStateException(hcd12DtestJar() + " is not an HCD 1.2 dtest jar (instance " + node + " has no " +
-                                                MESSAGING_SERVICE + '.' + HCD12_MARKER_FIELD + "): build it with test/bin/build-hcd12-dtest-jar.sh");
+                throw new IllegalStateException(hcd12DtestJar() + " is not an HCD 1.2 dtest jar (instance " + node +
+                                                " has no " + MESSAGING_SERVICE + '.' + HCD12_MARKER_FIELD +
+                                                "): build it with test/bin/build-hcd12-dtest-jar.sh");
             // HCD 1.2's in-JVM instance re-serializes every message it receives for the message filters, even with none
             // installed, and for a batchlog write from a peer at 11 it does so without its 4.0 workaround for 'remote'
-            // batches: a received batch holds encoded mutations, and Batch.Serializer.serialize and serializedSize assert
-            // batch.isLocal() ("attempted to serialize a 'remote' batch"). The bytes only feed the filters; with the
-            // assertion off the batch is still received and stored as usual. The assertion status can only be set per
-            // top-level class, so it is off for the whole of Batch in HCD 1.2 instances, and nowhere else; those two
-            // assertions are the only ones of that class in hcd-1.2.3, so nothing else is switched off. It cannot be narrowed
-            // to the filters' re-serialization: that code is in HCD 1.2's dtest jar, which the harness does not change.
+            // batches: a received batch holds encoded mutations, and Batch.Serializer.serialize and serializedSize
+            // assert batch.isLocal() ("attempted to serialize a 'remote' batch"). The bytes only feed the filters; with
+            // the assertion off the batch is still received and stored as usual. The assertion status can only be set
+            // per top-level class, so it is off for the whole of Batch in HCD 1.2 instances, and nowhere else; those
+            // two assertions are the only ones of that class in hcd-1.2.3, so nothing else is switched off. It cannot
+            // be narrowed to the filters' re-serialization: that code is in HCD 1.2's dtest jar, which the harness
+            // leaves as it is.
             classLoader.setClassAssertionStatus(HCD12_BATCH, false);
-            try (WithProperties properties = new WithProperties().set(CassandraRelevantProperties.DS_CURRENT_MESSAGING_VERSION, DSE_DIALECT)
-                                                                 .set(CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION,
-                                                                      DseCompatibilityConfig.DSE_6_TRIE_INDEX_FORMAT_VERSION))
+            String dseTrieVersion = DseCompatibilityConfig.DSE_6_TRIE_INDEX_FORMAT_VERSION;
+            try (WithProperties properties =
+                 new WithProperties().set(CassandraRelevantProperties.DS_CURRENT_MESSAGING_VERSION, DSE_DIALECT)
+                                     .set(CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION, dseTrieVersion))
             {
-                int version = Class.forName(MESSAGING_SERVICE, true, classLoader).getField("current_version").getInt(null);
+                Class<?> initialised = Class.forName(MESSAGING_SERVICE, true, classLoader);
+                int version = initialised.getField("current_version").getInt(null);
                 if (version != DSE_DIALECT)
-                    throw new IllegalStateException("HCD 1.2 instance " + node + " initialised with messaging version " + version + " instead of " + DSE_DIALECT);
-                Object trieVersion = Class.forName(HCD12_TRIE_FORMAT, true, classLoader).getField("latestVersion").get(null);
-                if (!DseCompatibilityConfig.DSE_6_TRIE_INDEX_FORMAT_VERSION.equals(String.valueOf(trieVersion)))
-                    throw new IllegalStateException("HCD 1.2 instance " + node + " initialised with trie sstable version " + trieVersion +
-                                                    " instead of " + DseCompatibilityConfig.DSE_6_TRIE_INDEX_FORMAT_VERSION);
+                    throw new IllegalStateException("HCD 1.2 instance " + node + " initialised with messaging " +
+                                                    "version " + version + " instead of " + DSE_DIALECT);
+                Object trieVersion = Class.forName(HCD12_TRIE_FORMAT, true, classLoader)
+                                          .getField("latestVersion").get(null);
+                if (!dseTrieVersion.equals(String.valueOf(trieVersion)))
+                    throw new IllegalStateException("HCD 1.2 instance " + node + " initialised with trie sstable " +
+                                                    "version " + trieVersion + " instead of " + dseTrieVersion);
             }
         }
         catch (ReflectiveOperationException e)
@@ -369,14 +379,15 @@ public abstract class DseDialectTestBase extends UpgradeTestBase
     }
 
     /**
-     * Asserts that a node of this software knows exactly {@code hcdPeers} peers at the dialect: every message it exchanges
-     * with them goes through the pre-4.0 codec, which is what the mixed-mode tests exercise.
+     * Asserts that a node of this software knows exactly {@code hcdPeers} peers at the dialect: every message it
+     * exchanges with them goes through the pre-4.0 codec, which is what the mixed-mode tests exercise.
      */
     protected static void assertPeersAtDialect(UpgradeableCluster cluster, int node, int hcdPeers)
     {
         int atDialect = peersAtDialect(cluster, node);
         if (atDialect != hcdPeers)
-            throw new AssertionError("node " + node + " should speak the pre-4.0 dialect with " + hcdPeers + " peers, not " + atDialect);
+            throw new AssertionError("node " + node + " should speak the pre-4.0 dialect with " + hcdPeers +
+                                     " peers, not " + atDialect);
     }
 
     /** The number of other nodes of the cluster that a node of this software knows at the pre-4.0 dialect. */
@@ -397,7 +408,10 @@ public abstract class DseDialectTestBase extends UpgradeTestBase
         return count;
     }
 
-    /** Waits (bounded) until the local query returns the expected rows on every node: writes at ONE reach the others asynchronously. */
+    /**
+     * Waits (bounded) until the local query returns the expected rows on every node: writes at ONE reach the others
+     * asynchronously.
+     */
     protected static void assertOnEveryReplica(UpgradeableCluster cluster, String query, Object[]... expected)
     {
         for (int node = 1; node <= cluster.size(); node++)
@@ -520,7 +534,8 @@ public abstract class DseDialectTestBase extends UpgradeTestBase
             if (statement.startsWith("CREATE KEYSPACE "))
             {
                 if (!statement.contains(once))
-                    throw new IllegalStateException("the fixture keyspace is not created with " + once + ": " + statement);
+                    throw new IllegalStateException("the fixture keyspace is not created with " + once + ": " +
+                                                    statement);
                 statement = statement.replace(once, "'replication_factor': " + replicationFactor);
             }
             statements.add(statement);

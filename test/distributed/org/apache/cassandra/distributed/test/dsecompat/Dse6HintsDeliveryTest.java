@@ -58,15 +58,16 @@ public class Dse6HintsDeliveryTest extends DseDialectTestBase
         Map<Path, byte[]> dseFiles = new LinkedHashMap<>();
         testCase(dseFiles, true)
         .runAfterNodeUpgrade((cluster, node) -> {
-            assertThat(cluster.get(DSE).executeInternal("SELECT count(*) FROM " + FIXTURE_TABLE)[0][0]).isEqualTo(0L);
+            assertThat(fixtureRowsOnTheDsePeer(cluster)).isZero();
             assertUntouched(cluster, node, dseFiles);
             startHintsDispatch(node);
 
             assertDelivered(cluster, dseFiles);
             Path dseFile = dseFiles.keySet().iterator().next();
             // DSE's nodesync_status is the one table of the fixture this software does not know
-            assertThat(cluster.get(node).logs().grep("Skipped " + unknownTableHints() + " hints of unknown tables and 0 of " +
-                                                     "unknown columns in DSE 6 hints file " + dseFile.getFileName())
+            assertThat(cluster.get(node).logs().grep("Skipped " + unknownTableHints() + " hints of unknown tables " +
+                                                     "and 0 of unknown columns in DSE 6 hints file " +
+                                                     dseFile.getFileName())
                               .getResult()).isNotEmpty();
             assertThat(cluster.get(node).logs().grep("Finished hinted handoff of file " + dseFile.getFileName())
                               .getResult()).isNotEmpty();
@@ -86,10 +87,11 @@ public class Dse6HintsDeliveryTest extends DseDialectTestBase
             try
             {
                 startHintsDispatch(node);
-                awaitAsserted(60, () -> assertThat(cluster.get(node).logs().grep("Hints not acknowledged by DSE 6 node .*: \\d+ in file " +
-                                                                                 dseFile.getFileName())
-                                                          .getResult()).isNotEmpty());
-                assertThat(cluster.get(DSE).executeInternal("SELECT count(*) FROM " + FIXTURE_TABLE)[0][0]).isEqualTo(0L);
+                String unacknowledged = "Hints not acknowledged by DSE 6 node .*: \\d+ in file " +
+                                        dseFile.getFileName();
+                awaitAsserted(60, () -> assertThat(cluster.get(node).logs().grep(unacknowledged).getResult())
+                                        .isNotEmpty());
+                assertThat(fixtureRowsOnTheDsePeer(cluster)).isZero();
                 assertUntouched(cluster, node, dseFiles);
             }
             finally
@@ -146,12 +148,17 @@ public class Dse6HintsDeliveryTest extends DseDialectTestBase
     /** The data set of the fixtures README reaches the peer, which nothing else sends it, and the DSE files go. */
     private static void assertDelivered(UpgradeableCluster cluster, Map<Path, byte[]> dseFiles)
     {
-        awaitAsserted(120, () -> assertThat(cluster.get(DSE).executeInternal("SELECT count(*) FROM " + FIXTURE_TABLE)[0][0])
+        awaitAsserted(120, () -> assertThat(fixtureRowsOnTheDsePeer(cluster))
                                  .isEqualTo((long) DseFixtures.COLLECTION_TABLE_COUNT_STAR));
-        assertThat(cluster.get(DSE).executeInternal("SELECT v FROM " + FIXTURE_TABLE + " WHERE id = 25 AND ck = 'ck2'")[0][0])
-        .isEqualTo("val50");
+        String row25 = "SELECT v FROM " + FIXTURE_TABLE + " WHERE id = 25 AND ck = 'ck2'";
+        assertThat(cluster.get(DSE).executeInternal(row25)[0][0]).isEqualTo("val50");
         assertThat(cluster.get(DSE).executeInternal("SELECT id, ck FROM " + FIXTURE_TABLE + " WHERE id = 1")).isEmpty();
         awaitAsserted(60, () -> assertThat(dseFiles.keySet()).allMatch(file -> !Files.exists(file)));
+    }
+
+    private static long fixtureRowsOnTheDsePeer(UpgradeableCluster cluster)
+    {
+        return (long) cluster.get(DSE).executeInternal("SELECT count(*) FROM " + FIXTURE_TABLE)[0][0];
     }
 
     /** The statistics companion, present or not, was neither missed nor unreadable. */
