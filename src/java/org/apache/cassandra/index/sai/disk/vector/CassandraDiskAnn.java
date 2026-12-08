@@ -24,6 +24,7 @@ import java.util.Set;
 import java.util.function.IntConsumer;
 import javax.annotation.Nullable;
 
+import com.google.common.annotations.VisibleForTesting;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -76,7 +77,7 @@ public class CassandraDiskAnn
     private final Set<FeatureId> features;
     private final ImmutableGraphIndex graph;
     private final boolean usesNVQ;
-    // the mean the graph's NVQ vectors are centered on: the mean of the segment's vectors; null without NVQ
+    // the mean the graph's NVQ vectors are centered on; null without NVQ
     @Nullable
     private final VectorFloat<?> nvqMean;
     private final VectorSimilarityFunction similarityFunction;
@@ -343,8 +344,9 @@ public class CassandraDiskAnn
         return pqUnitVectors;
     }
 
-    /** The mean of the segment's vectors, which its NVQ vectors are centered on; null without NVQ. */
+    /** The mean the segment's NVQ vectors are centered on; null without NVQ. */
     @Nullable
+    @VisibleForTesting
     public VectorFloat<?> nvqMean()
     {
         return nvqMean;

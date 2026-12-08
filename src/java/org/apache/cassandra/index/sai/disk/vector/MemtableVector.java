@@ -119,6 +119,16 @@ public final class MemtableVector implements VectorFloat<float[]>, FloatArray
         return current.ramBytesUsed();
     }
 
+    /**
+     * The native address of the first float of the memtable's stored copy (big-endian), for scoring it in place; 0
+     * while this holds its own copy or reads a heap copy.
+     */
+    public long storedAddress()
+    {
+        // incoming is cleared after the address is set, so a reader that sees it cleared sees the address
+        return incoming == null ? address : 0;
+    }
+
     /** Whether this still holds the incoming vector, its own copy, rather than reading the memtable's. */
     public boolean holdsCopy()
     {

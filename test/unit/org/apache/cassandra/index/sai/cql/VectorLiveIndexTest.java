@@ -49,7 +49,7 @@ import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.cql3.UntypedResultSet;
 import org.apache.cassandra.index.sai.SAIUtil;
 import org.apache.cassandra.index.sai.StorageAttachedIndex;
-import org.apache.cassandra.index.sai.disk.vector.LiveIndexMean;
+import org.apache.cassandra.index.sai.disk.v2.V2VectorIndexSearcher;
 import org.apache.cassandra.index.sai.disk.vector.VectorMemtableIndex;
 
 import static org.junit.Assert.assertEquals;
@@ -135,10 +135,10 @@ public class VectorLiveIndexTest extends VectorTester
     public void setUpLiveIndex()
     {
         previousLiveIndex = CassandraRelevantProperties.SAI_VECTOR_LIVE_INDEX.getString();
-        previousColdStart = CassandraRelevantProperties.SAI_VECTOR_LIVE_INDEX_COLD_START_VECTORS.getInt();
+        previousColdStart = CassandraRelevantProperties.SAI_VECTOR_LIVE_INDEX_TRAINING_VECTORS.getInt();
         previousEnableNvq = CassandraRelevantProperties.SAI_VECTOR_ENABLE_NVQ.getBoolean();
         CassandraRelevantProperties.SAI_VECTOR_LIVE_INDEX.setString(kind);
-        CassandraRelevantProperties.SAI_VECTOR_LIVE_INDEX_COLD_START_VECTORS.setInt(coldStartVectors);
+        CassandraRelevantProperties.SAI_VECTOR_LIVE_INDEX_TRAINING_VECTORS.setInt(coldStartVectors);
         // search the graph, never brute force, so the live index's codes and reranking are what is tested
         setMaxBruteForceRows(0);
         for (int d = 0; d < DIMENSION; d++)
@@ -149,7 +149,7 @@ public class VectorLiveIndexTest extends VectorTester
     public void restoreLiveIndex()
     {
         CassandraRelevantProperties.SAI_VECTOR_LIVE_INDEX.setString(previousLiveIndex);
-        CassandraRelevantProperties.SAI_VECTOR_LIVE_INDEX_COLD_START_VECTORS.setInt(previousColdStart);
+        CassandraRelevantProperties.SAI_VECTOR_LIVE_INDEX_TRAINING_VECTORS.setInt(previousColdStart);
         SAIUtil.setEnableNVQ(previousEnableNvq);
     }
 
@@ -428,40 +428,56 @@ public class VectorLiveIndexTest extends VectorTester
     }
 
     /**
-     * The next memtable's Affine INT8 index centers on the mean of the vectors flushed before it, and after a restart
-     * the mean is read back from the flushed segments, which keep it with their NVQ vectors.
+     * The next memtable's Affine INT8 index starts from the model of the memtable flushed before it, whose mean is
+     * the mean of that memtable's vectors (EUCLIDEAN centers the vectors themselves).
      */
     @Test
-    public void testMeanCarriesAcrossMemtables()
+    public void testModelCarriesAcrossMemtables()
     {
-        Assume.assumeTrue(kind.equals("aint8"));
-        SAIUtil.setEnableNVQ(true);
+        Assume.assumeTrue(kind.equals("aint8") && coldStartVectors < 100);
         createVectorTable("euclidean");
         load(10, 10);
-        float[] expected = new float[DIMENSION];
-        for (float[] v : rows.values())
-            for (int d = 0; d < DIMENSION; d++)
-                expected[d] += v[d] / rows.size();
+        float[] expected = meanOfRows();
         flush();
         write(10, 0, randomVector());
-        assertMean(expected, memtableIndex().liveIndexMean());
-        var index = (StorageAttachedIndex) getCurrentColumnFamilyStore().indexManager.listIndexes().iterator().next();
-        assertMean(expected, new LiveIndexMean().get(index.getIndexContext())); // as after a restart
+        var model = memtableIndex().liveIndexStartModel();
+        assertNotNull(model);
+        assertEquals(100, model.count());
+        assertMean(expected, model.mean());
         assertExact("euclidean", 10);
     }
 
-    /** Without NVQ, segments keep no mean, so after a restart the first memtable index fixes its own. */
+    /**
+     * A compressed live index's flush writes NVQ vectors centered on the mean of the memtable's raw vectors, kept as
+     * they arrived, also for COSINE, whose Affine INT8 model centers unit-length vectors instead.
+     */
     @Test
-    public void testNoMeanFromSegmentsWithoutNvq()
+    public void testFlushedNvqCentersOnMeanOfVectors()
     {
-        Assume.assumeTrue(kind.equals("aint8"));
-        SAIUtil.setEnableNVQ(false);
-        createVectorTable("euclidean");
+        Assume.assumeFalse(kind.equals("fp"));
+        SAIUtil.setEnableNVQ(true);
+        createVectorTable("cosine");
         load(10, 10);
+        float[] expected = meanOfRows();
         flush();
-        var index = (StorageAttachedIndex) getCurrentColumnFamilyStore().indexManager.listIndexes().iterator().next();
-        assertNull(new LiveIndexMean().get(index.getIndexContext()));
-        assertExact("euclidean", 10);
+        var sai = (StorageAttachedIndex) getCurrentColumnFamilyStore().indexManager.listIndexes().iterator().next();
+        var indexes = sai.getIndexContext().getView().getIndexes();
+        assertEquals(1, indexes.size());
+        var segments = indexes.iterator().next().getSegments();
+        assertEquals(1, segments.size());
+        var searcher = (V2VectorIndexSearcher) segments.get(0).getIndexSearcher();
+        assertTrue(searcher.graph.usesNVQ());
+        assertMean(expected, searcher.graph.nvqMean());
+        assertExact("cosine", 10);
+    }
+
+    private float[] meanOfRows()
+    {
+        float[] mean = new float[DIMENSION];
+        for (float[] v : rows.values())
+            for (int d = 0; d < DIMENSION; d++)
+                mean[d] += v[d] / rows.size();
+        return mean;
     }
 
     private static void assertMean(float[] expected, VectorFloat<?> actual)
