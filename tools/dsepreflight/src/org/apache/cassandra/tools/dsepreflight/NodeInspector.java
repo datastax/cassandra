@@ -769,13 +769,11 @@ final class NodeInspector
                                       message));
         }
         if (!unreadableTransactionLogs.isEmpty())
-            findings.add(warning("TXN_LOG_UNREADABLE",
-                                 "transaction logs that cannot be read, every sstable of their directory checked: " +
-                                 list(unreadableTransactionLogs)));
+            findings.add(warning("TXN_LOG_UNREADABLE", "transaction logs that cannot be read, " + LISTED_WITHOUT_LOGS +
+                                                       list(unreadableTransactionLogs)));
         if (!invalidTransactionLogs.isEmpty())
-            findings.add(blocking("TXN_LOG_INVALID",
-                                  "transaction logs whose records fail verification, every sstable of their directory " +
-                                  "checked: " + list(invalidTransactionLogs)));
+            findings.add(blocking("TXN_LOG_INVALID", "transaction logs whose records fail verification, " +
+                                                     LISTED_WITHOUT_LOGS + list(invalidTransactionLogs)));
         report.inputs.put("live_sstable_bytes", new LinkedHashMap<>(liveBytesByDataDirectory));
         checkDiskSpace();
     }
@@ -805,38 +803,64 @@ final class NodeInspector
         }
         // committed sstables only, so a flush or compaction in progress is no finding; a transaction log that cannot be
         // read or fails verification falls back to every Data.db file, which may include replaced sstables and ones
-        // still being written, so those are not checked for a TOC.txt (TXN_LOG_UNREADABLE, TXN_LOG_INVALID). Each copy
-        // of a log is verified alone: copies on several data directories that each verify but disagree are no finding
-        // here, and fail the start.
+        // still being written: those without a TOC.txt are named in the log's entry (TXN_LOG_UNREADABLE,
+        // TXN_LOG_INVALID), not SSTABLE_WITHOUT_TOC. Each copy of a log is verified alone: copies on several data
+        // directories that each verify but disagree are no finding here, and fail the start.
         List<File> committed;
-        boolean listedThroughLogs = true;
+        boolean throughLogs = true;
         try
         {
             committed = committedDataFiles(directory);
         }
         catch (RuntimeException e)
         {
+            committed = List.of(directory.listUnchecked(f -> f.isFile() && f.name().endsWith("-Data.db")));
+            throughLogs = false;
             // the tool does not log what verification found, so the entry names the log and its records' errors
             String invalidLog = LifecycleTransaction.invalidTransactionLog(e);
             if (invalidLog != null)
-                invalidTransactionLogs.add(directory + " (" + invalidLog + ')');
+                invalidTransactionLogs.add(logEntry(directory, invalidLog, committed));
             else
-                unreadableTransactionLogs.add(directory + " (" + rootCause(e) + ')');
-            committed = List.of(directory.listUnchecked(f -> f.isFile() && f.name().endsWith("-Data.db")));
-            listedThroughLogs = false;
+                unreadableTransactionLogs.add(logEntry(directory, rootCause(e), committed));
         }
         for (File file : committed)
         {
             String name = file.name();
             String problem = sstableProblem(name);
             if (problem != null)
-                problems.computeIfAbsent(problem, p -> new TreeMap<>()).computeIfAbsent(table, t -> new ArrayList<>()).add(name);
-            if (listedThroughLogs && !new File(directory, name.substring(0, name.length() - "Data.db".length()) + "TOC.txt").exists())
-                problems.computeIfAbsent(WITHOUT_TOC, p -> new TreeMap<>()).computeIfAbsent(table, t -> new ArrayList<>()).add(name);
+                problems.computeIfAbsent(problem, p -> new TreeMap<>())
+                        .computeIfAbsent(table, t -> new ArrayList<>())
+                        .add(name);
+            if (throughLogs && !hasToc(file))
+                problems.computeIfAbsent(WITHOUT_TOC, p -> new TreeMap<>())
+                        .computeIfAbsent(table, t -> new ArrayList<>())
+                        .add(name);
         }
         return bytes;
     }
 
+    /** The entry of a transaction log that cannot be used: the directory, why, and its sstables without a TOC.txt. */
+    private static String logEntry(File directory, String problem, List<File> dataFiles)
+    {
+        List<String> withoutToc = new ArrayList<>();
+        for (File file : dataFiles)
+            if (!hasToc(file))
+                withoutToc.add(file.name());
+        Collections.sort(withoutToc);
+        return directory + " (" + problem + (withoutToc.isEmpty() ? "" : "; without a TOC.txt: " + list(withoutToc)) +
+               ')';
+    }
+
+    /** Whether the sstable of a {@code -Data.db} file has its {@code TOC.txt}, which is written last. */
+    private static boolean hasToc(File dataFile)
+    {
+        String name = dataFile.name();
+        return new File(dataFile.parent(), name.substring(0, name.length() - "Data.db".length()) + "TOC.txt").exists();
+    }
+
+    /** What the findings of a transaction log that cannot be used say about the sstables of its directory. */
+    static final String LISTED_WITHOUT_LOGS = "the sstables of their directory checked for their format only, " +
+                                              "those without a TOC.txt named: ";
     static final String BIG_FORMAT = "big sstables, which DSE 6 does not write";
     static final String NEWER_BIG = "big sstables newer than me";
     static final String NEWER_TRIE = "trie sstables newer than bb";

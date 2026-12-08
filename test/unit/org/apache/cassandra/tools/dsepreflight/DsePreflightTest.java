@@ -1161,31 +1161,35 @@ public class DsePreflightTest
     public void transactionLogsTheToolCannotReadFallBackToEverySstable() throws IOException
     {
         DseNodeFixture node = node();
-        Path table = Files.createDirectories(node.data.resolve("lab").resolve("wide-a6472ef0b80b11f1acb39d12a1a4d70a"));
+        Path table = Files.createDirectories(node.data.resolve("lab").resolve(WIDE));
         Files.write(table.resolve("mc-1-big-Data.db"), new byte[0]);
         Files.write(table.resolve("mc-1-big-TOC.txt"), new byte[0]);
         // an operation this build does not know
-        Files.write(table.resolve("bb_txn_dsenodesync_" + TimeUUID.Generator.nextTimeUUID() + ".log"), "ADD:[x,0,1][2]\n".getBytes(StandardCharsets.UTF_8));
+        writeLog(table, "bb_txn_dsenodesync_" + TimeUUID.Generator.nextTimeUUID() + ".log", "ADD:[x,0,1][2]\n");
         Run run = assertBlocked(run(node), "SSTABLE_FORMAT");
         assertThat(run.messages("SSTABLE_FORMAT")).contains("lab.wide: 1 (mc-1-big-Data.db)");
-        assertThat(run.messages("TXN_LOG_UNREADABLE")).contains(table.toString()).contains("dsenodesync");
+        assertThat(run.messages("TXN_LOG_UNREADABLE")).contains(table.toString()).contains("dsenodesync")
+                                                      .doesNotContain("; without a TOC.txt");
         assertThat(run.codes(Finding.Severity.BLOCKING)).doesNotContain("INSPECTION_ERROR", "UNREADABLE_INPUT");
 
-        // the same next to a compatible sstable without TOC.txt, which may still be being written
+        // the same next to a compatible sstable without TOC.txt, which may still be being written: named in the entry
         DseNodeFixture unknown = node();
-        Path unknownTable = Files.createDirectories(unknown.data.resolve("lab").resolve("wide-a6472ef0b80b11f1acb39d12a1a4d70a"));
+        Path unknownTable = Files.createDirectories(unknown.data.resolve("lab").resolve(WIDE));
         Files.write(unknownTable.resolve("bb-1-bti-Data.db"), new byte[0]);
-        Files.write(unknownTable.resolve("bb_txn_dsenodesync_" + TimeUUID.Generator.nextTimeUUID() + ".log"), "ADD:[x,0,1][2]\n".getBytes(StandardCharsets.UTF_8));
+        writeLog(unknownTable, "bb_txn_dsenodesync_" + TimeUUID.Generator.nextTimeUUID() + ".log", "ADD:[x,0,1][2]\n");
         Run unknownRun = assertReady(run(unknown));
-        assertThat(unknownRun.messages("TXN_LOG_UNREADABLE")).contains(unknownTable.toString());
+        assertThat(unknownRun.messages("TXN_LOG_UNREADABLE"))
+        .startsWith("transaction logs that cannot be read, the sstables of their directory checked for their format " +
+                    "only, those without a TOC.txt named: " + unknownTable + " (")
+        .endsWith("; without a TOC.txt: bb-1-bti-Data.db)");
         assertThat(unknownRun.findings("SSTABLE_WITHOUT_TOC")).isEmpty();
 
         // a log of a known operation with a torn last record, which LogFile#verify accepts: no fallback
         DseNodeFixture damaged = node();
-        Path damagedTable = Files.createDirectories(damaged.data.resolve("lab").resolve("wide-a6472ef0b80b11f1acb39d12a1a4d70a"));
+        Path damagedTable = Files.createDirectories(damaged.data.resolve("lab").resolve(WIDE));
         Files.write(damagedTable.resolve("mc-1-big-Data.db"), new byte[0]);
         Files.write(damagedTable.resolve("mc-1-big-TOC.txt"), new byte[0]);
-        Files.write(damagedTable.resolve("bb_txn_compaction_" + TimeUUID.Generator.nextTimeUUID() + ".log"), "not a record\n".getBytes(StandardCharsets.UTF_8));
+        writeLog(damagedTable, "bb_txn_compaction_" + TimeUUID.Generator.nextTimeUUID() + ".log", "not a record\n");
         Run damagedRun = assertBlocked(run(damaged), "SSTABLE_FORMAT");
         assertThat(damagedRun.findings("TXN_LOG_UNREADABLE")).isEmpty();
         assertThat(damagedRun.findings("TXN_LOG_INVALID")).isEmpty();
@@ -1194,23 +1198,33 @@ public class DsePreflightTest
 
         // a log of a known operation whose records before the last fail verification, next to a compatible sstable
         DseNodeFixture failing = node();
-        Path failingTable = Files.createDirectories(failing.data.resolve("lab").resolve("wide-a6472ef0b80b11f1acb39d12a1a4d70a"));
+        Path failingTable = Files.createDirectories(failing.data.resolve("lab").resolve(WIDE));
         String failingLog = "bb_txn_compaction_" + TimeUUID.Generator.nextTimeUUID() + ".log";
-        Files.write(failingTable.resolve(failingLog), "not a record\nanother invalid record\n".getBytes(StandardCharsets.UTF_8));
+        writeLog(failingTable, failingLog, "not a record\nanother invalid record\n");
         Files.write(failingTable.resolve("bb-1-bti-Data.db"), new byte[0]);
         Run failingRun = assertBlocked(run(failing), "TXN_LOG_INVALID");
         assertThat(failingRun.codes(Finding.Severity.BLOCKING)).containsExactly("TXN_LOG_INVALID");
         assertThat(failingRun.findings("TXN_LOG_UNREADABLE")).isEmpty();
         assertThat(failingRun.findings("TXN_LOG_INVALID")).hasSize(1);
-        assertThat(failingRun.messages("TXN_LOG_INVALID")).contains(failingTable + " (" + failingLog + ": Failed to parse [not a record]");
+        assertThat(failingRun.messages("TXN_LOG_INVALID"))
+        .contains(failingTable + " (" + failingLog + ": Failed to parse [not a record]")
+        .endsWith("; without a TOC.txt: bb-1-bti-Data.db)");
 
         // a log that holds the same record twice: the error is the duplicate's
         DseNodeFixture duplicated = node();
-        Path duplicatedTable = Files.createDirectories(duplicated.data.resolve("lab").resolve("wide-a6472ef0b80b11f1acb39d12a1a4d70a"));
+        Path duplicatedTable = Files.createDirectories(duplicated.data.resolve("lab").resolve(WIDE));
         String duplicatedLog = "bb_txn_compaction_" + TimeUUID.Generator.nextTimeUUID() + ".log";
-        Files.write(duplicatedTable.resolve(duplicatedLog), "ADD:[x,0,1][2]\nADD:[x,0,1][2]\n".getBytes(StandardCharsets.UTF_8));
+        writeLog(duplicatedTable, duplicatedLog, "ADD:[x,0,1][2]\nADD:[x,0,1][2]\n");
         Run duplicatedRun = assertBlocked(run(duplicated), "TXN_LOG_INVALID");
-        assertThat(duplicatedRun.messages("TXN_LOG_INVALID")).contains(duplicatedTable + " (" + duplicatedLog + ": Duplicated record)");
+        assertThat(duplicatedRun.messages("TXN_LOG_INVALID"))
+        .contains(duplicatedTable + " (" + duplicatedLog + ": Duplicated record)");
+    }
+
+    private static final String WIDE = "wide-a6472ef0b80b11f1acb39d12a1a4d70a";
+
+    private static void writeLog(Path table, String name, String content) throws IOException
+    {
+        Files.write(table.resolve(name), content.getBytes(StandardCharsets.UTF_8));
     }
 
     @Test

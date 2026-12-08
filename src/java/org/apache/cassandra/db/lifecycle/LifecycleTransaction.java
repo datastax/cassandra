@@ -782,7 +782,8 @@ public class LifecycleTransaction extends Transactional.AbstractTransactional im
             {
                 LogFile log = ((LogTransaction.CorruptTransactionLogException) cause).txnFile;
                 List<String> errors = log.recordErrors();
-                return log.getFilePaths().get(0).name() + ": " + (errors.isEmpty() ? "failed verification" : String.join("; ", errors));
+                return log.getFilePaths().get(0).name() + ": " +
+                       (errors.isEmpty() ? "failed verification" : String.join("; ", errors));
             }
         }
         return null;
