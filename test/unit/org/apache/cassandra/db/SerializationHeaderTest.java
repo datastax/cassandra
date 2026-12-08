@@ -566,14 +566,16 @@ public class SerializationHeaderTest
     /** {@code columns} written as an update writes them, read back with {@code metadata}. */
     private static Columns deserializeColumns(Columns columns, TableMetadata metadata, int version) throws IOException
     {
-        SerializationHeader header = new SerializationHeader(false, metadata, new RegularAndStaticColumns(Columns.NONE, columns),
+        SerializationHeader header = new SerializationHeader(false, metadata,
+                                                             new RegularAndStaticColumns(Columns.NONE, columns),
                                                              EncodingStats.NO_STATS);
         try (DataOutputBuffer out = new DataOutputBuffer())
         {
             SerializationHeader.serializer.serializeForMessaging(header, null, out, false);
             try (DataInputBuffer in = new DataInputBuffer(out.getData(), 0, out.getLength()))
             {
-                return SerializationHeader.serializer.deserializeForMessaging(in, metadata, null, false, version).columns().regulars;
+                return SerializationHeader.serializer.deserializeForMessaging(in, metadata, null, false, version)
+                                                     .columns().regulars;
             }
         }
     }

@@ -30,6 +30,7 @@ import org.apache.cassandra.db.marshal.SetType;
 import org.apache.cassandra.db.marshal.UTF8Type;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.SchemaConstants;
+import org.apache.cassandra.schema.TableId;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.utils.ByteBufferUtil;
 
@@ -42,9 +43,13 @@ import org.apache.cassandra.utils.ByteBufferUtil;
  */
 public final class Dse51SystemTables
 {
-    /** The names and types of the five columns; none may ever become a live column of these tables. */
+    /** The names and types of the five columns; a column the table defines is never taken for one of the five. */
     public static final Map<String, AbstractType<?>> COLUMNS = columns();
     private static final Map<ByteBuffer, ColumnIdentifier> NAMES = names();
+    private static final TableId LOCAL_ID = TableId.forSystemTable(SchemaConstants.SYSTEM_KEYSPACE_NAME,
+                                                                   SystemKeyspace.LOCAL);
+    private static final TableId LEGACY_PEERS_ID = TableId.forSystemTable(SchemaConstants.SYSTEM_KEYSPACE_NAME,
+                                                                          SystemKeyspace.LEGACY_PEERS);
 
     private Dse51SystemTables()
     {
@@ -72,8 +77,7 @@ public final class Dse51SystemTables
     /** Whether {@code metadata} is {@code system.local} or {@code system.peers}, which DSE 5.1 adds the five to. */
     public static boolean hasDse51Columns(TableMetadata metadata)
     {
-        return SchemaConstants.SYSTEM_KEYSPACE_NAME.equals(metadata.keyspace) &&
-               (SystemKeyspace.LOCAL.equals(metadata.name) || SystemKeyspace.LEGACY_PEERS.equals(metadata.name));
+        return metadata.id.equals(LOCAL_ID) || metadata.id.equals(LEGACY_PEERS_ID);
     }
 
     /**

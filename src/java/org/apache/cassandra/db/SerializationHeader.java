@@ -842,7 +842,18 @@ public class SerializationHeader
             }
         }
 
-        public SerializationHeader deserializeForMessaging(DataInputPlus in, TableMetadata metadata, ColumnFilter selection, boolean hasStatic, int version) throws IOException
+        public SerializationHeader deserializeForMessaging(DataInputPlus in, TableMetadata metadata, ColumnFilter selection, boolean hasStatic) throws IOException
+        {
+            return deserializeForMessaging(in, metadata, selection, hasStatic, MessagingService.current_version);
+        }
+
+        /**
+         * As {@link #deserializeForMessaging(DataInputPlus, TableMetadata, ColumnFilter, boolean)}, for data
+         * serialized at messaging {@code version}.
+         */
+        public SerializationHeader deserializeForMessaging(DataInputPlus in, TableMetadata metadata,
+                                                           ColumnFilter selection, boolean hasStatic, int version)
+        throws IOException
         {
             EncodingStats stats = EncodingStats.serializer.deserialize(in);
 
