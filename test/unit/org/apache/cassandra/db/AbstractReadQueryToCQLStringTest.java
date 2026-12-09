@@ -660,9 +660,9 @@ public class AbstractReadQueryToCQLStringTest extends CQLTester
         testInvalid("SELECT * FROM %s WHERE l['a'] = 'b' ALLOW FILTERING");
         testInvalid("SELECT * FROM %s WHERE s['a'] = 'b' ALLOW FILTERING");
         test("SELECT * FROM %s WHERE m['a'] = 'b' ALLOW FILTERING");
-        testInvalid("SELECT * FROM %s WHERE u.a = 'a' ALLOW FILTERING");
-        testInvalid("SELECT * FROM %s WHERE u.b = 0 ALLOW FILTERING");
-        testInvalid("SELECT * FROM %s WHERE u.a = 'a' ANd u.b = 0 ALLOW FILTERING");
+        test("SELECT * FROM %s WHERE u.a = 'a' ALLOW FILTERING");
+        test("SELECT * FROM %s WHERE u.b = 0 ALLOW FILTERING");
+        test("SELECT * FROM %s WHERE u.a = 'a' AND u.b = 0 ALLOW FILTERING");
     }
 
     @Test
@@ -706,9 +706,9 @@ public class AbstractReadQueryToCQLStringTest extends CQLTester
         testInvalid("SELECT * FROM %s WHERE l['a'] = 'a' ALLOW FILTERING");
         testInvalid("SELECT * FROM %s WHERE s['a'] = 'a' ALLOW FILTERING");
         testInvalid("SELECT * FROM %s WHERE m['a'] = 'a' ALLOW FILTERING");
-        testInvalid("SELECT * FROM %s WHERE u.a = 'a' ALLOW FILTERING");
-        testInvalid("SELECT * FROM %s WHERE u.b = 0 ALLOW FILTERING");
-        testInvalid("SELECT * FROM %s WHERE u.a = 'a' ANd u.b = 0 ALLOW FILTERING");
+        test("SELECT * FROM %s WHERE u.a = 'a' ALLOW FILTERING");
+        test("SELECT * FROM %s WHERE u.b = 0 ALLOW FILTERING");
+        test("SELECT * FROM %s WHERE u.a = 'a' AND u.b = 0 ALLOW FILTERING");
     }
 
     @Test

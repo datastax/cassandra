@@ -177,6 +177,17 @@ class TestCqlshCompletion(CqlshCompletionCase):
     def test_complete_in_select(self):
         pass
 
+    def test_complete_udt_fields_in_select(self):
+        # the fields of a UDT column
+        self.trycompletions('SELECT * FROM songs WHERE info.',
+                            choices=['founded', 'members', 'description'],
+                            other_choices_ok=True)
+        self.trycompletions('SELECT * FROM songs WHERE info.description ',
+                            choices=['=', '!=', '<', '<=', '>', '>=', 'IN', 'NOT', 'IS', 'LIKE', 'CONTAINS', '.'],
+                            other_choices_ok=True)
+        self.trycompletions('SELECT * FROM songs WHERE info.description IS ',
+                            immediate='NOT NULL ')
+
     def test_complete_in_insert(self):
         self.trycompletions('INSERT INTO  ',
                             choices=('twenty_rows_table',
