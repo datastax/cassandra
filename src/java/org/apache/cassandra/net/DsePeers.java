@@ -16,10 +16,22 @@
 
 package org.apache.cassandra.net;
 
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+
+import com.google.common.annotations.VisibleForTesting;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.gms.ApplicationState;
 import org.apache.cassandra.gms.EndpointState;
 import org.apache.cassandra.gms.Gossiper;
 import org.apache.cassandra.gms.VersionedValue;
+import org.apache.cassandra.locator.InetAddressAndPort;
+import org.apache.cassandra.service.DseUpgradeMarker;
+import org.apache.cassandra.utils.FBUtilities;
 
 /**
  * Gossip helpers that tell DSE peers apart, in the DSE 6 mode, where a DSE peer is a peer the node knows at a pre-4.0
@@ -27,6 +39,9 @@ import org.apache.cassandra.gms.VersionedValue;
  */
 public final class DsePeers
 {
+    private static final Logger logger = LoggerFactory.getLogger(DsePeers.class);
+    private static final Set<InetAddressAndPort> WARNED_PRE40 = ConcurrentHashMap.newKeySet();
+
     private DsePeers()
     {
     }
@@ -52,15 +67,58 @@ public final class DsePeers
     static int gossipedNetVersion(EndpointState state)
     {
         VersionedValue netVersion = state == null ? null : state.getApplicationState(ApplicationState.NET_VERSION);
-        if (netVersion == null)
-            return -1;
+        return netVersion == null ? -1 : parseNetVersion(netVersion.value);
+    }
+
+    /** A gossiped {@code NET_VERSION}, or -1 when it is not a number of 0 or more. */
+    static int parseNetVersion(String value)
+    {
         try
         {
-            return Integer.parseInt(netVersion.value);
+            return Math.max(-1, Integer.parseInt(value));
         }
         catch (NumberFormatException e)
         {
             return -1;
         }
+    }
+
+    /** Warns once per peer that gossips a pre-4.0 {@code NET_VERSION} (10 or 11): only DSE 6 peers may be below 4.0. */
+    static void warnIfNotDse6(InetAddressAndPort peer, int netVersion)
+    {
+        if (netVersion < MessagingService.VERSION_40 && WARNED_PRE40.add(peer))
+            logger.warn("Peer {} gossips NET_VERSION {}: it is not a DSE 6 node, the only kind of peer " +
+                        "supported below messaging version 4.0 in storage_compatibility_mode {}",
+                        peer, netVersion, DatabaseDescriptor.getStorageCompatibilityMode());
+    }
+
+    /** Forgets that {@code peer} was warned about by {@link #warnIfNotDse6}: if it comes back, it is warned once again. */
+    static void forgetPre40Warning(InetAddressAndPort peer)
+    {
+        WARNED_PRE40.remove(peer);
+    }
+
+    /** In the DSE 6 mode, at startup after gossip settles: warns when no DSE peer is known, as the mode may end. */
+    public static void warnIfNoneKnownAtStartup()
+    {
+        if (DseCompat.enabled() && !knowsDsePeer())
+            logger.warn("No DSE peers found: once every node runs this software, delete the DSE 6 upgrade marker {} " +
+                        "and restart the node with storage_compatibility_mode UPGRADING", DseUpgradeMarker.path());
+    }
+
+    /**
+     * True when a gossip endpoint that has not left the ring is at the pre-4.0 dialect (which includes the saved peers
+     * stored with a DSE 6 release) or gossips a DSE {@code NET_VERSION}.
+     */
+    @VisibleForTesting
+    static boolean knowsDsePeer()
+    {
+        InetAddressAndPort self = FBUtilities.getBroadcastAddressAndPort();
+        EndpointMessagingVersions versions = MessagingService.instance().versions;
+        for (Map.Entry<InetAddressAndPort, EndpointState> e : Gossiper.instance.endpointStateMap.entrySet())
+            if (!e.getKey().equals(self) && !hasLeftTheRing(e.getValue())
+                && (gossipedDseVersion(e.getValue()) >= 0 || DseDialectVersions.isPre40(versions, e.getKey())))
+                return true;
+        return false;
     }
 }

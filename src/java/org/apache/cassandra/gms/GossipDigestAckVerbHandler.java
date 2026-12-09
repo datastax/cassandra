@@ -21,6 +21,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import com.google.common.annotations.VisibleForTesting;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -83,16 +84,7 @@ public class GossipDigestAckVerbHandler extends GossipVerbHandler<GossipDigestAc
         }
 
         /* Get the state required to send to this gossipee - construct GossipDigestAck2Message */
-        Map<InetAddressAndPort, EndpointState> deltaEpStateMap = new HashMap<>();
-        for (GossipDigest gDigest : gDigestList)
-        {
-            InetAddressAndPort addr = gDigest.getEndpoint();
-            // reply everything regardless of heartbeat if remote is asking about me, adding the flag check so we have the ability to rollback to OSS behavior
-            int maxVersion = FBUtilities.getBroadcastAddressAndPort().equals(addr) ? HeartBeatState.EMPTY_VERSION : gDigest.getMaxVersion();
-            EndpointState localEpStatePtr = Gossiper.instance.getStateForVersionBiggerThan(addr, maxVersion);
-            if (localEpStatePtr != null)
-                deltaEpStateMap.put(addr, localEpStatePtr);
-        }
+        Map<InetAddressAndPort, EndpointState> deltaEpStateMap = requestedStates(gDigestList, from);
 
         Message<GossipDigestAck2> gDigestAck2Message = Message.out(GOSSIP_DIGEST_ACK2, new GossipDigestAck2(deltaEpStateMap));
         if (logger.isTraceEnabled())
@@ -100,5 +92,25 @@ public class GossipDigestAckVerbHandler extends GossipVerbHandler<GossipDigestAc
         MessagingService.instance().send(gDigestAck2Message, from);
 
         super.doVerb(message);
+    }
+
+    /** The states {@code from} asks for with the digests of its ack. */
+    @VisibleForTesting
+    static Map<InetAddressAndPort, EndpointState> requestedStates(List<GossipDigest> gDigestList,
+                                                                  InetAddressAndPort from)
+    {
+        Map<InetAddressAndPort, EndpointState> deltaEpStateMap = new HashMap<>();
+        boolean allOwnStates = DseGossipStates.sendsAllOwnStates(from);
+        for (GossipDigest gDigest : gDigestList)
+        {
+            InetAddressAndPort addr = gDigest.getEndpoint();
+            // reply everything regardless of heartbeat if remote is asking about me, adding the flag check so we have the ability to rollback to OSS behavior
+            int maxVersion = allOwnStates && FBUtilities.getBroadcastAddressAndPort().equals(addr)
+                             ? HeartBeatState.EMPTY_VERSION : gDigest.getMaxVersion();
+            EndpointState localEpStatePtr = Gossiper.instance.getStateForVersionBiggerThan(addr, maxVersion);
+            if (localEpStatePtr != null)
+                deltaEpStateMap.put(addr, localEpStatePtr);
+        }
+        return deltaEpStateMap;
     }
 }
