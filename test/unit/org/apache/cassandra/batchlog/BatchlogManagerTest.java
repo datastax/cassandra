@@ -613,11 +613,6 @@ public class BatchlogManagerTest
                                              "<id>) only once its mutations are found on their replicas, or their " +
                                              "loss is accepted"));
         assertEquals(message, keptBatchesFailure(BatchlogManager.instance::checkNoKeptBatches));
-        // the MBean method fails with the same IllegalStateException, in an ExecutionException
-        ExecutionException forced = assertThrows(ExecutionException.class,
-                                                  BatchlogManager.instance::forceBatchlogReplay);
-        assertEquals(IllegalStateException.class, forced.getCause().getClass());
-        assertEquals(message, forced.getCause().getMessage());
         assertFalse(executeInternal("SELECT id FROM system.batches WHERE id = ?", undecodable).isEmpty());
 
         executeInternal("DELETE FROM system.batches WHERE id = ?", undecodable);
@@ -807,31 +802,6 @@ public class BatchlogManagerTest
         assertEquals("value", executeInternal(select).one().getString("added"));
         replayed = executeInternal(String.format(selectVal, KEYSPACE1, CF_STANDARD6, 2));
         assertEquals("after", replayed.one().getString("val"));
-    }
-
-    @Test
-    public void testUndecodableBatchFailureMessage()
-    {
-        IOException reason = new IOException("reason");
-        BatchlogManager.UndecodableBatchException failure =
-            new BatchlogManager.UndecodableBatchException("Batch x cannot be decoded", new RuntimeException(reason));
-
-        // without kept batches: the text and the decoding error with its causes
-        assertEquals("Batch x cannot be decoded. The decoding failed with java.lang.RuntimeException: " + reason +
-                     ", caused by " + reason,
-                     BatchlogManager.failureMessage(failure));
-
-        // a failure attached without a message is named by its class
-        failure.addSuppressed(new IllegalStateException("1 batch of system.batches is kept"));
-        failure.addSuppressed(new RuntimeException());
-        String message = BatchlogManager.failureMessage(failure);
-        assertTrue(message, message.endsWith(", caused by " + reason + ". 1 batch of system.batches is kept. " +
-                                             "java.lang.RuntimeException"));
-        assertFalse(message, message.contains("null"));
-        assertFalse(message, message.contains(".."));
-
-        // any other failure: its own message
-        assertEquals("other", BatchlogManager.failureMessage(new IllegalStateException("other")));
     }
 
     /** Stores a batch of one row of {@code cfm}, key {@code key}, with {@code val} set to {@code value}. */

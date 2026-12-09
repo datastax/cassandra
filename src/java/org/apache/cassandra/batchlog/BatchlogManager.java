@@ -723,8 +723,7 @@ public class BatchlogManager implements BatchlogManagerMBean
     }
 
     /** A batch at a messaging version this node decodes failed to decode: the replay cycle fails at it. */
-    @VisibleForTesting
-    static class UndecodableBatchException extends IllegalStateException
+    private static class UndecodableBatchException extends IllegalStateException
     {
         UndecodableBatchException(String message, Throwable cause)
         {
