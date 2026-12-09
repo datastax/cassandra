@@ -278,6 +278,29 @@ public class DseBatchlogReplayTest extends CQLTester
         replaysDse5151Batches(StorageCompatibilityMode.NONE);
     }
 
+    @Test
+    public void replaysDse5151BatchesInDse6Mode() throws Throwable
+    {
+        replaysDse5151Batches(StorageCompatibilityMode.DSE_6_8);
+    }
+
+    /** The versions DSE 5.1 stored, 10 and 11, are supported in every mode; 9 and an unknown version are not. */
+    @Test
+    public void supportsTheVersionsDse51Stored()
+    {
+        for (StorageCompatibilityMode mode : new StorageCompatibilityMode[]{ StorageCompatibilityMode.NONE,
+                                                                            StorageCompatibilityMode.DSE_5_1,
+                                                                            StorageCompatibilityMode.DSE_6_8 })
+        {
+            DatabaseDescriptor.setStorageCompatibilityMode(mode);
+            assertTrue(mode.toString(), BatchlogManager.isSupportedVersion(MessagingService.VERSION_30));
+            assertTrue(mode.toString(), BatchlogManager.isSupportedVersion(MessagingService.VERSION_3014));
+            assertFalse(mode.toString(), BatchlogManager.isSupportedVersion(MessagingService.VERSION_30 - 1));
+            assertFalse(mode.toString(), BatchlogManager.isSupportedVersion(MessagingService.maximum_version + 1));
+            assertFalse(mode.toString(), BatchlogManager.isSupportedVersion(OTHER_DSE_VERSION));
+        }
+    }
+
     /**
      * The two batches DSE 5.1.51 left in {@code system.batches} of a node of its test cluster
      * ({@link Dse51Fixtures#batchesSSTableDirectory()}), stored at version 11 with the mutations of {@code test_ks.bt} in
