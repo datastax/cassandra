@@ -302,14 +302,10 @@ public class DseCommitLogReplayTest extends CQLTester
 
             assertThat(Files.exists(next)).isFalse();
             assertDeleted(segment);
-            String deleted = "Deleted (what it replayed is flushed) so that it is not replayed again.";
             assertThat(lines).hasSize(2);
-            assertThat(lines.get(0)).startsWith("Commit log segment " + segment + " was written by DataStax " +
-                                                "Enterprise 6 and read at the start")
-                                    .endsWith(deleted);
-            assertThat(lines.get(1)).startsWith("Commit log segment " + next + " was written by DataStax " +
-                                                "Enterprise 6 and read at the start")
-                                    .endsWith(deleted);
+            String deleted = "Deleted DataStax Enterprise 6 commit log segment ";
+            assertThat(lines.get(0)).startsWith(deleted + segment + ", read at the start");
+            assertThat(lines.get(1)).startsWith(deleted + next + ", read at the start");
         });
     }
 
@@ -359,7 +355,7 @@ public class DseCommitLogReplayTest extends CQLTester
             return appender.list.stream()
                                 .filter(event -> event.getLevel() == Level.INFO)
                                 .map(ILoggingEvent::getFormattedMessage)
-                                .filter(line -> line.startsWith("Commit log segment "))
+                                .filter(line -> line.startsWith("Deleted DataStax Enterprise 6 commit log segment "))
                                 .collect(Collectors.toList());
         }
         finally
