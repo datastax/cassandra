@@ -326,7 +326,8 @@ public final class DseStartupChecks
 
     /**
      * Whether {@code fileName}, an sstable component name {@code <version>-<id>-<format>-<component>}, is one DSE 6
-     * could not read: DSE reads trie up to {@code bb}, big up to {@code me}, numeric generations only.
+     * could not read: one without a numeric generation, or of a format and version DSE 6 does not read
+     * ({@link #isSSTableVersionUnreadableByDse6}).
      * A name that does not have the four parts, or whose version or identifier does not parse, is not classified
      * here; {@link StartupChecks#checkSSTablesFormat} reports it.
      */
@@ -353,7 +354,15 @@ public final class DseStartupChecks
         if (!(id instanceof SequenceBasedSSTableId))
             return true;
 
-        String format = tokens.get(2);
+        return isSSTableVersionUnreadableByDse6(tokens.get(2), version);
+    }
+
+    /**
+     * Whether DSE 6 could not read sstables of {@code format} at {@code version}: it reads trie up to {@code bb}, big
+     * up to {@code me}.
+     */
+    public static boolean isSSTableVersionUnreadableByDse6(String format, String version)
+    {
         if (BtiFormat.NAME.equals(format))
             return version.compareTo(DseCompatibilityConfig.DSE_6_TRIE_INDEX_FORMAT_VERSION) > 0;
         if (BigFormat.NAME.equals(format))
