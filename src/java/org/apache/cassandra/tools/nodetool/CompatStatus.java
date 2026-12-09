@@ -25,8 +25,8 @@ import org.apache.cassandra.tools.NodeProbe;
 import org.apache.cassandra.tools.NodeTool;
 
 /**
- * Shows the storage compatibility mode the node runs with, the DSE peers it sees in gossip or has identified by a
- * handshake, and the requests it refused because of the upgrade from DataStax Enterprise 6.
+ * Shows the storage compatibility mode the node runs with, its DSE peers and the requests it refused because of the
+ * upgrade from DataStax Enterprise 6.
  */
 @Command(name = "compatstatus", description = "Print the storage compatibility mode, the DSE peers and the requests " +
                                               "refused during the upgrade from DSE")

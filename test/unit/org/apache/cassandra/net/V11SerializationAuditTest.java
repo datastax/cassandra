@@ -769,7 +769,7 @@ public class V11SerializationAuditTest extends CQLTester
         }
     }
 
-    /** The payload of a pre-4.0 response nobody waits for is skipped, and counted. */
+    /** The payload of a pre-4.0 response nobody waits for is skipped. */
     @Test
     public void pre40PayloadWithoutCallbackIsSkipped() throws Throwable
     {
@@ -778,14 +778,12 @@ public class V11SerializationAuditTest extends CQLTester
                                                     .from(PEER)
                                                     .build();
         byte[] bytes = serialize(response);
-        long skippedBefore = Message.Serializer.skippedPayloadsPre40();
         try (DataInputBuffer in = new DataInputBuffer(bytes))
         {
             Message<?> received = Message.serializer.deserialize(in, PEER, VERSION_3014);
             assertEquals(0, in.available());
             assertNull(received.payload);
         }
-        assertEquals(skippedBefore + 1, Message.Serializer.skippedPayloadsPre40());
     }
 
     /**

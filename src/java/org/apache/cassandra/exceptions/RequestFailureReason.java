@@ -121,11 +121,7 @@ public enum RequestFailureReason
         return UNKNOWN;
     }
 
-    /**
-     * The only two codes the pre-4.0 dialect knows: Cassandra 3.0 defined {@link #UNKNOWN} and
-     * {@link #READ_TOO_MANY_TOMBSTONES}, and DSE 6 sends the failure reason to such a peer as a 2-byte code.
-     * Any other reason is sent as {@link #UNKNOWN} in that dialect.
-     */
+    /** The highest code the pre-4.0 dialect knows; any other reason is sent there as {@link #UNKNOWN}. */
     private static final int MAX_PRE40_CODE = READ_TOO_MANY_TOMBSTONES.code;
 
     private static int pre40Code(RequestFailureReason reason)

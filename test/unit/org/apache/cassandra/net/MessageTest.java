@@ -162,7 +162,8 @@ public class MessageTest
         {
             assertEquals(refusal, assertThrows(AssertionError.class, () -> serializer.serialize(msg, out, VERSION_3014)).getMessage());
             // the size cache has no entry for the version
-            assertEquals("Unkown serialization version " + VERSION_3014, assertThrows(IllegalStateException.class, () -> msg.serializedSize(VERSION_3014)).getMessage());
+            assertEquals("Unknown serialization version " + VERSION_3014,
+                         assertThrows(IllegalStateException.class, () -> msg.serializedSize(VERSION_3014)).getMessage());
         }
 
         byte[] bytes;
