@@ -30,7 +30,6 @@ import org.junit.BeforeClass;
 import org.junit.Test;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.exceptions.RequestFailureReason;
 import org.apache.cassandra.io.IVersionedAsymmetricSerializer;
 import org.apache.cassandra.io.IVersionedSerializer;
@@ -44,6 +43,7 @@ import org.apache.cassandra.tracing.Tracing;
 import org.apache.cassandra.tracing.Tracing.TraceType;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.FreeRunningClock;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 import org.apache.cassandra.utils.TimeUUID;
 
 import static org.apache.cassandra.net.Message.serializer;
@@ -108,15 +108,15 @@ public class MessageTest
     /** Runs the task in DSE 6 compatibility mode, the only mode in which the pre-4.0 layouts are spoken. */
     private static void inDse6Mode(ThrowingRunnable task) throws Exception
     {
-        InternodeCompatibilityMode before = DatabaseDescriptor.getInternodeCompatibilityMode();
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        StorageCompatibilityMode before = DatabaseDescriptor.getStorageCompatibilityMode();
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         try
         {
             task.run();
         }
         finally
         {
-            DatabaseDescriptor.setInternodeCompatibilityMode(before);
+            DatabaseDescriptor.setStorageCompatibilityMode(before);
         }
     }
 
@@ -155,7 +155,7 @@ public class MessageTest
     @Test
     public void pre40LayoutIsRefusedWithTheModeOff() throws Exception
     {
-        assertFalse(DatabaseDescriptor.isDse6CompatibilityMode());
+        assertFalse(DseCompat.enabled());
         Message<NoPayload> msg = noPayloadMessage(PRE40_NO_PAYLOAD);
         String refusal = "pre-4.0 serialization version " + VERSION_3014;
         try (DataOutputBuffer out = new DataOutputBuffer())

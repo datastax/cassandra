@@ -26,7 +26,6 @@ import org.junit.Before;
 import org.junit.Test;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.dsecompat.DseFixtures;
 import org.apache.cassandra.dsecompat.DseFixtures.DseVersion;
@@ -37,6 +36,7 @@ import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.io.sstable.format.bti.BtiFormat;
 import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.utils.EstimatedHistogram;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -46,23 +46,23 @@ import static org.assertj.core.api.Assertions.assertThat;
  * them up with its own after a rollback, and a compaction in {@code DSE_6} rewrites an earlier sstable's 118 into
  * DSE's 114; with {@code NONE} it keeps this software's 118 (CASSANDRA-15164). The partition size histogram has 150
  * buckets in both modes, as DSE's. The mode is switched at runtime, which changes the histogram but not the sstable
- * version this test's node writes: only the histograms are under test here (InternodeCompatibilityModeToolTest and
+ * version this test's node writes: only the histograms are under test here (DseCompatibilityConfigToolTest and
  * Dse6ModeSmokeTest cover the {@code bb} side).
  */
 public class MetadataCollectorDse6Test extends CQLTester
 {
-    private InternodeCompatibilityMode modeBefore;
+    private StorageCompatibilityMode modeBefore;
 
     @Before
     public void saveMode()
     {
-        modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
+        modeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
     }
 
     @After
     public void restoreMode()
     {
-        DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
+        DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
     }
 
     @Test
@@ -71,7 +71,7 @@ public class MetadataCollectorDse6Test extends CQLTester
         List<StatsMetadata> dseStats = dseWrittenStats();
         assertThat(dseStats).hasSize(DseVersion.values().length + 4);
 
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         EstimatedHistogram dse6 = MetadataCollector.defaultCellPerPartitionCountHistogram();
         assertThat(dse6.getBucketOffsets()).hasSize(MetadataCollector.DSE_6_CELL_COUNT_BUCKETS);
         assertThat(dse6.getLargestBucketOffset()).isEqualTo(1996099046L);
@@ -83,7 +83,7 @@ public class MetadataCollectorDse6Test extends CQLTester
             assertThat(MetadataCollector.defaultPartitionSizeHistogram().getBucketOffsets()).isEqualTo(dse.estimatedPartitionSize.getBucketOffsets());
         }
 
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
+        DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
         EstimatedHistogram none = MetadataCollector.defaultCellPerPartitionCountHistogram();
         assertThat(none.getBucketOffsets()).hasSize(118);
         assertThat(none.getLargestBucketOffset()).isEqualTo(4139110981L);
@@ -96,17 +96,17 @@ public class MetadataCollectorDse6Test extends CQLTester
     public void aFlushInDse6ModeWritesDsesCellCountHistogramAndWithNoneItsOwn() throws Throwable
     {
         // the tables are created with NONE: only the flushes are under test
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
+        DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
         String dse6Table = createTable("CREATE TABLE %s (pk int, ck int, v text, PRIMARY KEY (pk, ck))");
         String noneTable = createTable("CREATE TABLE %s (pk int, ck int, v text, PRIMARY KEY (pk, ck))");
 
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         StatsMetadata dse6 = flushAndReadStats(dse6Table);
         assertThat(dse6.estimatedCellPerPartitionCount.getBuckets(false)).hasSize(115);
         assertThat(dse6.estimatedCellPerPartitionCount.getBucketOffsets()).isEqualTo(dseWrittenStats().get(0).estimatedCellPerPartitionCount.getBucketOffsets());
         assertThat(dse6.estimatedPartitionSize.getBuckets(false)).hasSize(151);
 
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
+        DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
         StatsMetadata none = flushAndReadStats(noneTable);
         assertThat(none.estimatedCellPerPartitionCount.getBuckets(false)).hasSize(119);
         assertThat(none.estimatedPartitionSize.getBuckets(false)).hasSize(151);
@@ -117,12 +117,12 @@ public class MetadataCollectorDse6Test extends CQLTester
     {
         // an sstable written with NONE, or in DSE_6 by a build before DSE's bucket count, has 119 entries; a compaction
         // in DSE_6 writes its output with DSE's 115
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
+        DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
         String table = createTable("CREATE TABLE %s (pk int, ck int, v text, PRIMARY KEY (pk, ck))");
         getColumnFamilyStore(KEYSPACE, table).disableAutoCompaction();
         assertThat(flushAndReadStats(table).estimatedCellPerPartitionCount.getBuckets(false)).hasSize(119);
 
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         writeRows(table, 3);
         flush(KEYSPACE, table);
         assertThat(getColumnFamilyStore(KEYSPACE, table).getLiveSSTables()).hasSize(2);

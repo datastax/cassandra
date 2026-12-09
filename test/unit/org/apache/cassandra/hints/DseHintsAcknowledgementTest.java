@@ -43,7 +43,6 @@ import ch.qos.logback.core.read.ListAppender;
 import org.apache.cassandra.SchemaLoader;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.DurationSpec;
-import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.exceptions.RequestFailureReason;
 import org.apache.cassandra.io.util.DataInputBuffer;
 import org.apache.cassandra.io.util.DataOutputBuffer;
@@ -62,6 +61,7 @@ import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.utils.Clock;
 import org.apache.cassandra.utils.NoSpamLogger;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.apache.cassandra.hints.HintsTestUtil.writeAndFlushHints;
 import static org.apache.cassandra.net.MessagingService.VERSION_3014;
@@ -114,7 +114,7 @@ public class DseHintsAcknowledgementTest
     private static final AtomicLong noSpamClockShift = new AtomicLong();
 
     private static TableMetadata metadata;
-    private static InternodeCompatibilityMode modeBefore;
+    private static StorageCompatibilityMode modeBefore;
     private static DurationSpec.LongMillisecondsBound hintsTimeoutBefore;
     private static Integer targetVersionBefore;
     private static InetAddressAndPort target;
@@ -137,8 +137,8 @@ public class DseHintsAcknowledgementTest
         target = HintsEndpointProvider.instance.endpointForHost(targetHostId);
         targetVersionBefore = MessagingService.instance().versions.knows(target) ? MessagingService.instance().versions.getRaw(target) : null;
         hintsTimeoutBefore = DatabaseDescriptor.getRawConfig().hints_request_timeout;
-        modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        modeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
     }
 
     @AfterClass
@@ -146,7 +146,7 @@ public class DseHintsAcknowledgementTest
     {
         HintsService.instance.shutdownBlocking();
         HintsService.instance.deleteAllHints();
-        DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
+        DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
         DatabaseDescriptor.getRawConfig().hints_request_timeout = hintsTimeoutBefore;
         if (targetVersionBefore == null)
             MessagingService.instance().versions.reset(target);
@@ -476,7 +476,7 @@ public class DseHintsAcknowledgementTest
         hintsTimeout("2s");
         HintsStore store = writeAndFlushHints(metadata, targetHostId, HINTS);
         long notDelivered = notDelivered();
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
+        DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
         try
         {
             MockMessagingSpy silent = MockMessagingService.when(verb(HINT_REQ)).dontReply();
@@ -489,7 +489,7 @@ public class DseHintsAcknowledgementTest
         }
         finally
         {
-            DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         }
     }
 

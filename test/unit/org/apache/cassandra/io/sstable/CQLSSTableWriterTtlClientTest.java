@@ -20,8 +20,8 @@ import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
-import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.distributed.shared.WithProperties;
+import org.apache.cassandra.net.DseCompat;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.CLIENT_STORAGE_COMPATIBILITY_MODE;
 import static org.apache.cassandra.config.CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION;
@@ -48,7 +48,7 @@ public class CQLSSTableWriterTtlClientTest
                                                        .using("INSERT INTO ks.t (k, v) VALUES (?, ?) USING TTL ?")
                                                        .build())
         {
-            assertThat(DatabaseDescriptor.isDse6SSTableOutput()).isFalse();
+            assertThat(DseCompat.writesForDse6()).isFalse();
             writer.addRow(1, 1, 450_000_000);
         }
     }

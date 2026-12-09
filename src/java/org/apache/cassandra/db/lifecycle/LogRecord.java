@@ -41,7 +41,6 @@ import com.google.common.annotations.VisibleForTesting;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.io.sstable.Component;
 import org.apache.cassandra.io.sstable.Descriptor;
 import org.apache.cassandra.io.sstable.SSTable;
@@ -50,6 +49,7 @@ import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.io.util.FileUtils;
 import org.apache.cassandra.io.util.PathUtils;
+import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.utils.FBUtilities;
 
 import static org.apache.cassandra.io.sstable.Descriptor.TMP_EXT;
@@ -214,9 +214,14 @@ final class LogRecord
      */
     private static LogRecord makeForSSTable(Type type, List<File> files, int minFiles, String absolutePath)
     {
-        if (type == Type.REMOVE && DatabaseDescriptor.isDse6SSTableOutput() && !INCLUDE_STATS_FOR_TESTS)
+        if (type == Type.REMOVE && DseCompat.writesForDse6() && !INCLUDE_STATS_FOR_TESTS)
         {
-            List<File> withoutTemporaryFiles = files.stream().filter(f -> !f.name().endsWith(TMP_EXT)).collect(Collectors.toList());
+            List<File> withoutTemporaryFiles = new ArrayList<>(files.size());
+            for (File file : files)
+            {
+                if (!file.name().endsWith(TMP_EXT))
+                    withoutTemporaryFiles.add(file);
+            }
             return make(type, withoutTemporaryFiles, minFiles, absolutePath, true);
         }
         return make(type, files, minFiles, absolutePath);

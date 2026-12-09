@@ -57,6 +57,7 @@ import org.apache.cassandra.io.util.DataOutputBufferFixed;
 import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.io.util.PathUtils;
 import org.apache.cassandra.metrics.CommitLogMetrics;
+import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.schema.CompressionParams;
 import org.apache.cassandra.schema.TableId;
 import org.apache.cassandra.security.EncryptionContext;
@@ -305,7 +306,7 @@ public class CommitLog implements CommitLogMBean
     @VisibleForTesting
     static boolean isReplayedDseSegmentToDelete(File segment, boolean hasFailedMutations)
     {
-        return DatabaseDescriptor.isDse6CompatibilityMode()
+        return DseCompat.enabled()
                && !hasFailedMutations
                && CommitLogDescriptor.fromFileName(segment.name()).version() == CommitLogDescriptor.VERSION_DSE_68;
     }
