@@ -30,6 +30,7 @@ import org.apache.cassandra.dht.Token;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.exceptions.QueryCancelledException;
 import org.apache.cassandra.locator.Replica;
+import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.net.IVerbHandler;
 import org.apache.cassandra.net.Message;
 import org.apache.cassandra.net.MessagingService;
@@ -123,7 +124,13 @@ public class ReadCommandVerbHandler implements IVerbHandler<ReadCommand>
         try (ReadExecutionController controller = command.executionController(message.trackRepairedData());
              UnfilteredPartitionIterator iterator = command.executeLocally(controller))
         {
-            response = command.createResponse(iterator, controller.getRepairedDataInfo());
+            // DSE 6 compatibility mode: the data for a pre-4.0 coordinator is built at its version
+            int version = DseCompat.enabled() && !command.isDigestQuery()
+                          ? MessagingService.instance().versions.get(message.from())
+                          : MessagingService.current_version;
+            response = version < MessagingService.VERSION_40
+                       ? command.createResponse(iterator, controller.getRepairedDataInfo(), version)
+                       : command.createResponse(iterator, controller.getRepairedDataInfo());
         }
         catch (RejectException e)
         {
