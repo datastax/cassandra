@@ -838,21 +838,15 @@ public class Keyspace
         return Schema.instance.getKeyspaces().stream().map(Schema.instance::getKeyspaceInstance).filter(Objects::nonNull);
     }
 
-    /**
-     * @return the distributed keyspaces that own token ranges, see {@link Schema#getNonLocalStrategyKeyspaces()}
-     */
     public static Iterable<Keyspace> nonLocalStrategy()
     {
-        return Iterables.transform(Schema.instance.getNonLocalStrategyKeyspaces().names(), Keyspace::open);
+        return Iterables.transform(Schema.instance.distributedKeyspaces().names(), Keyspace::open);
     }
 
-    /**
-     * @return every distributed keyspace (all but the local system keyspaces), including those with
-     * {@code LocalStrategy} replication that a DataStax Enterprise 6 node leaves in the schema
-     */
+    /** Every distributed keyspace, see {@link Schema#distributedKeyspacesWithLocalStrategy()}. */
     public static Iterable<Keyspace> distributed()
     {
-        return Iterables.transform(Schema.instance.distributedKeyspaces().names(), Keyspace::open);
+        return Iterables.transform(Schema.instance.distributedKeyspacesWithLocalStrategy().names(), Keyspace::open);
     }
 
     public static Iterable<Keyspace> system()

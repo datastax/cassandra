@@ -29,7 +29,6 @@ import org.junit.Test;
 import org.junit.runners.MethodSorters;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.db.Keyspace;
 import org.apache.cassandra.distributed.Cluster;
 import org.apache.cassandra.distributed.api.ConsistencyLevel;
@@ -42,6 +41,7 @@ import org.awaitility.Awaitility;
 import static org.apache.cassandra.config.CassandraRelevantProperties.SAI_CURRENT_VERSION;
 import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_ALLOW_DDL;
 import static org.apache.cassandra.config.CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION;
+import static org.apache.cassandra.config.DseCompatibilityConfig.DSE_6_TRIE_INDEX_FORMAT_VERSION;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
@@ -166,7 +166,7 @@ public class Dse6ModeSmokeTest extends TestBaseImpl
                                  .createWithoutStarting();
         try
         {
-            String bbVersion = InternodeCompatibilityMode.DSE_6_TRIE_INDEX_FORMAT_VERSION;
+            String bbVersion = DSE_6_TRIE_INDEX_FORMAT_VERSION;
             try (WithProperties bb = new WithProperties().set(TRIE_INDEX_FORMAT_VERSION, bbVersion))
             {
                 cluster.startup();

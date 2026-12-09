@@ -37,11 +37,15 @@ import org.apache.cassandra.io.sstable.Descriptor;
 import org.apache.cassandra.io.sstable.IOOptions;
 import org.apache.cassandra.io.sstable.SSTableMultiWriter;
 import org.apache.cassandra.io.sstable.SSTableZeroCopyWriter;
+import org.apache.cassandra.io.sstable.format.Version;
 import org.apache.cassandra.io.sstable.metadata.StatsMetadata;
 import org.apache.cassandra.io.util.DataInputPlus;
 import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.io.util.SequentialWriterOption;
+import org.apache.cassandra.net.DseCompat;
+import org.apache.cassandra.net.DseCompatRefusals;
 import org.apache.cassandra.schema.TableId;
+import org.apache.cassandra.service.DseStartupChecks;
 import org.apache.cassandra.streaming.ProgressInfo;
 import org.apache.cassandra.streaming.StreamReceiver;
 import org.apache.cassandra.streaming.StreamSession;
@@ -95,6 +99,7 @@ public class CassandraEntireSSTableStreamReader implements IStreamReader
             // schema was dropped during streaming
             throw new IOException("Table " + tableId + " was dropped during streaming");
         }
+        refuseWhatDse6DoesNotRead();
 
         ComponentManifest manifest = header.componentManifest;
         long totalSize = manifest.totalSize();
@@ -166,6 +171,24 @@ public class CassandraEntireSSTableStreamReader implements IStreamReader
             }
             throw e;
         }
+    }
+
+    /**
+     * In the DSE 6 mode, refuses an sstable DSE 6 does not read
+     * ({@link DseStartupChecks#isSSTableVersionUnreadableByDse6}): it would be written as it was sent, DSE 6 could not
+     * read it after a rollback, and the node's next start in the mode would refuse it. Only a node outside the mode
+     * sends one: the start of a node in the mode refuses every sstable DSE 6 does not read.
+     */
+    private void refuseWhatDse6DoesNotRead() throws IOException
+    {
+        Version version = header.version;
+        if (!DseCompat.writesForDse6()
+            || !DseStartupChecks.isSSTableVersionUnreadableByDse6(version.format.name(), version.version))
+            return;
+        String what = "entire-sstable streams of sstables DSE 6 does not read";
+        throw new IOException(DseCompatRefusals.refuse(what, DseCompatRefusals.Reason.ROLLBACK_UNREADABLE) +
+                              "; found: " + version.toFormatAndVersionString() + " from " + session.peer +
+                              "; set stream_entire_sstables: false on the nodes outside the mode");
     }
 
     private File getDataDir(ColumnFamilyStore cfs, long totalSize) throws IOException

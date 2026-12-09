@@ -32,7 +32,6 @@ import org.junit.Test;
 import org.mockito.Mockito;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.gms.ApplicationState;
 import org.apache.cassandra.gms.EndpointState;
@@ -147,9 +146,7 @@ public class CompatStatusTest extends CQLTester
     {
         InetAddressAndPort dsePeer = InetAddressAndPort.getByName("127.0.0.44:7000");
         boolean localKnown = knowLocalEndpoint();
-        InternodeCompatibilityMode modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
         StorageCompatibilityMode storageModeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
         DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         DseCompatRefusals.reset();
         try
@@ -174,7 +171,6 @@ public class CompatStatusTest extends CQLTester
             MessagingService.instance().versions.reset(dsePeer);
             forgetLocalEndpoint(localKnown);
             DseCompatRefusals.reset();
-            DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
             DatabaseDescriptor.setStorageCompatibilityMode(storageModeBefore);
         }
         assertThat(MessagingService.instance().versions.minClusterVersion).isEqualTo(MessagingService.current_version);
@@ -185,9 +181,7 @@ public class CompatStatusTest extends CQLTester
     {
         InetAddressAndPort dsePeer = InetAddressAndPort.getByName("127.0.0.44:7000");
         boolean localKnown = knowLocalEndpoint();
-        InternodeCompatibilityMode modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
         StorageCompatibilityMode storageModeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
         DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         DsePeersRecord.clear();
         try
@@ -203,7 +197,6 @@ public class CompatStatusTest extends CQLTester
         {
             MessagingService.instance().versions.reset(dsePeer);
             forgetLocalEndpoint(localKnown);
-            DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
             DatabaseDescriptor.setStorageCompatibilityMode(storageModeBefore);
             DsePeersRecord.clear();
         }
@@ -215,8 +208,7 @@ public class CompatStatusTest extends CQLTester
     {
         InetAddressAndPort dseNode = InetAddressAndPort.getByName("127.0.0.46:7000");
         boolean localKnown = knowLocalEndpoint();
-        InternodeCompatibilityMode modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
+        StorageCompatibilityMode modeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
         try
         {
             // DSE's own gossip value of a DSE node gossiped by an upgraded peer is stored as it is
@@ -236,7 +228,7 @@ public class CompatStatusTest extends CQLTester
         {
             MessagingService.instance().versions.reset(dseNode);
             forgetLocalEndpoint(localKnown);
-            DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
+            DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
         }
         assertThat(MessagingService.instance().versions.minClusterVersion).isEqualTo(MessagingService.current_version);
     }
@@ -328,10 +320,8 @@ public class CompatStatusTest extends CQLTester
         // a ring member: gossip evicts an endpoint without tokens ("fat client") after a second of silence
         StorageService.instance.getTokenMetadata().updateNormalToken(DatabaseDescriptor.getPartitioner().getRandomToken(), dsePeer);
         Gossiper.instance.endpointStateMap.put(dsePeer, new EndpointState(new HeartBeatState(1, 1), states));
-        InternodeCompatibilityMode modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
         StorageCompatibilityMode storageModeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
         // the DSE peers are listed in DSE 6 compatibility mode only
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
         DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         try
         {
@@ -358,7 +348,6 @@ public class CompatStatusTest extends CQLTester
         finally
         {
             DsePeers.reset();
-            DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
             DatabaseDescriptor.setStorageCompatibilityMode(storageModeBefore);
             Gossiper.instance.endpointStateMap.remove(dsePeer);
             StorageService.instance.getTokenMetadata().removeEndpoint(dsePeer);
@@ -381,22 +370,22 @@ public class CompatStatusTest extends CQLTester
         gossip(left, Map.of(ApplicationState.NET_VERSION, "1536", ApplicationState.STATUS_WITH_PORT, VersionedValue.STATUS_LEFT + ",0,0"));
         gossip(removed, Map.of(ApplicationState.NET_VERSION, "1024", ApplicationState.STATUS_WITH_PORT, VersionedValue.REMOVED_TOKEN + ",0,0"));
         gossip(hcd, Map.of(ApplicationState.NET_VERSION, String.valueOf(MessagingService.VERSION_3014)));
-        InternodeCompatibilityMode modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
+        StorageCompatibilityMode modeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
         try
         {
-            DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
             DsePeers.identify(left, "DSE-flagged first handshake message");
             DsePeers.identify(removed, "DSE-flagged first handshake message");
             assertThat(MessagingService.instance().getDsePeers())
             .containsExactlyInAnyOrderEntriesOf(Map.of("127.0.0.48:7000", "release unknown, NET_VERSION 1536, not identified as DSE by a handshake"));
 
-            DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
+            DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
             assertThat(MessagingService.instance().getDsePeers()).isEmpty();
         }
         finally
         {
             DsePeers.reset();
-            DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
+            DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
             for (InetAddressAndPort peer : new InetAddressAndPort[]{ bare, left, removed, hcd })
             {
                 Gossiper.instance.endpointStateMap.remove(peer);

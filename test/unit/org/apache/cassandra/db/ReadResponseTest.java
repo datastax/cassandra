@@ -28,7 +28,6 @@ import org.junit.BeforeClass;
 import org.junit.Test;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.db.filter.ColumnFilter;
 import org.apache.cassandra.db.filter.DataLimits;
 import org.apache.cassandra.db.filter.RowFilter;
@@ -45,6 +44,7 @@ import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.FBUtilities;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -107,10 +107,10 @@ public class ReadResponseTest
             asBuilt = out.asNewBuffer();
         }
 
-        InternodeCompatibilityMode previous = DatabaseDescriptor.getInternodeCompatibilityMode();
+        StorageCompatibilityMode previous = DatabaseDescriptor.getStorageCompatibilityMode();
         try
         {
-            DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
             ReadResponse.DataResponse response = dataResponse(command, update);
             ByteBuffer at11 = response.pre40Data(MessagingService.VERSION_3014);
             assertSame(at11, response.pre40Data(MessagingService.VERSION_3014));
@@ -142,7 +142,7 @@ public class ReadResponseTest
                 }
             }
 
-            DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
+            DatabaseDescriptor.setStorageCompatibilityMode(previous);
             ReadResponse.DataResponse withoutMode = dataResponse(command, update);
             assertEquals(asBuilt, withoutMode.pre40Data(MessagingService.VERSION_3014));
             assertSame(withoutMode.pre40Data(MessagingService.VERSION_3014),
@@ -150,7 +150,7 @@ public class ReadResponseTest
         }
         finally
         {
-            DatabaseDescriptor.setInternodeCompatibilityMode(previous);
+            DatabaseDescriptor.setStorageCompatibilityMode(previous);
         }
     }
 

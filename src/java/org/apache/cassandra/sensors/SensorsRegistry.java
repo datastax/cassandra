@@ -110,7 +110,7 @@ public class SensorsRegistry implements SchemaChangeListener
         // would silently fail the gate in getOrCreateSensorFast() and produce no sensors.
         // Backfill must happen before registerListener so that any concurrent onDrop* event fired
         // after registration operates on a fully-populated set and correctly removes the entry.
-        Schema.instance.distributedKeyspaces().forEach(ksm -> {
+        Schema.instance.distributedKeyspacesWithLocalStrategy().forEach(ksm -> {
             keyspaces.add(ksm.name);
             ksm.tables.forEach(t -> tableIds.add(t.id.toString()));
             ksm.views.forEach(v -> tableIds.add(v.metadata.id.toString()));

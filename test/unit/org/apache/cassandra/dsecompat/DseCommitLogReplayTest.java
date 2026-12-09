@@ -44,7 +44,6 @@ import org.slf4j.LoggerFactory;
 
 import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.DecoratedKey;
@@ -224,47 +223,47 @@ public class DseCommitLogReplayTest extends CQLTester
     @Test
     public void replaysTheSegmentOfDse6865InDse6Mode() throws Throwable
     {
-        withModes(InternodeCompatibilityMode.DSE_6, StorageCompatibilityMode.DSE_6_8,
+        withMode(StorageCompatibilityMode.DSE_6_8,
                   () -> replayAndVerify(DseVersion.DSE_6_8_65));
     }
 
     @Test
     public void replaysTheSegmentOfDse6865WithTheDefaultModes() throws Throwable
     {
-        withModes(InternodeCompatibilityMode.NONE, StorageCompatibilityMode.NONE, () -> replayAndVerify(DseVersion.DSE_6_8_65));
+        withMode(StorageCompatibilityMode.NONE, () -> replayAndVerify(DseVersion.DSE_6_8_65));
     }
 
     @Test
     public void replaysTheSegmentOfDse6926InDse6Mode() throws Throwable
     {
-        withModes(InternodeCompatibilityMode.DSE_6, StorageCompatibilityMode.DSE_6_9,
+        withMode(StorageCompatibilityMode.DSE_6_9,
                   () -> replayAndVerify(DseVersion.DSE_6_9_26));
     }
 
     @Test
     public void replaysTheSegmentOfDse6926WithTheDefaultModes() throws Throwable
     {
-        withModes(InternodeCompatibilityMode.NONE, StorageCompatibilityMode.NONE, () -> replayAndVerify(DseVersion.DSE_6_9_26));
+        withMode(StorageCompatibilityMode.NONE, () -> replayAndVerify(DseVersion.DSE_6_9_26));
     }
 
     @Test
     public void dse6ModeDeletesTheReplayedDse6865Segment() throws Throwable
     {
-        withModes(InternodeCompatibilityMode.DSE_6, StorageCompatibilityMode.DSE_6_8,
+        withMode(StorageCompatibilityMode.DSE_6_8,
                   () -> assertDeleted(replayAsAtStartup()));
     }
 
     @Test
     public void dse6ModeDeletesTheReplayedDse6926Segment() throws Throwable
     {
-        withModes(InternodeCompatibilityMode.DSE_6, StorageCompatibilityMode.DSE_6_9,
+        withMode(StorageCompatibilityMode.DSE_6_9,
                   () -> assertDeleted(replay(DseVersion.DSE_6_9_26, ColumnFamilyStore.FlushReason.STARTUP)));
     }
 
     @Test
     public void noneModeKeepsThe6926SegmentWithUnknownTableMutations() throws Throwable
     {
-        withModes(InternodeCompatibilityMode.NONE, StorageCompatibilityMode.NONE,
+        withMode(StorageCompatibilityMode.NONE,
                   () -> assertKept(replay(DseVersion.DSE_6_9_26, ColumnFamilyStore.FlushReason.STARTUP)));
     }
 
@@ -289,7 +288,7 @@ public class DseCommitLogReplayTest extends CQLTester
     @Test
     public void dse6ModeDeletesEveryDseSegmentOfTheStartupReplay() throws Throwable
     {
-        withModes(InternodeCompatibilityMode.DSE_6, StorageCompatibilityMode.DSE_6_8, () -> {
+        withMode(StorageCompatibilityMode.DSE_6_8, () -> {
             createFixtureSchema(DseVersion.DSE_6_8_65);
             Path segment = DseFixtures.unpackCommitLogSegment(DseVersion.DSE_6_8_65, folder.newFolder().toPath());
             long nextId = CommitLogDescriptor.fromFileName(segment.getFileName().toString()).id + 1;
@@ -336,7 +335,7 @@ public class DseCommitLogReplayTest extends CQLTester
         }
         Path segment = segment(folder.newFolder().toPath(), CommitLogDescriptor.VERSION_40, List.of(serialized));
 
-        withModes(InternodeCompatibilityMode.DSE_6, StorageCompatibilityMode.DSE_6_8, () -> {
+        withMode(StorageCompatibilityMode.DSE_6_8, () -> {
             List<String> lines = segmentLines(() -> {
                 Map<Keyspace, Integer> replayed = CommitLog.instance.recoverSegmentsOnDiskNoArchive(
                     ColumnFamilyStore.FlushReason.STARTUP, new File[]{ new File(segment) });
@@ -373,14 +372,14 @@ public class DseCommitLogReplayTest extends CQLTester
     @Test
     public void dse6ModeDeletesTheSegmentOnlyAtTheStartupReplay() throws Throwable
     {
-        withModes(InternodeCompatibilityMode.DSE_6, StorageCompatibilityMode.DSE_6_8,
+        withMode(StorageCompatibilityMode.DSE_6_8,
                   () -> assertKept(replay(DseVersion.DSE_6_8_65, ColumnFamilyStore.FlushReason.REMOTE_REPLAY)));
     }
 
     @Test
     public void noneModeKeepsThe6865SegmentWithUnknownTableMutations() throws Throwable
     {
-        withModes(InternodeCompatibilityMode.NONE, StorageCompatibilityMode.NONE, () -> assertKept(replayAsAtStartup()));
+        withMode(StorageCompatibilityMode.NONE, () -> assertKept(replayAsAtStartup()));
     }
 
     /**
@@ -393,7 +392,7 @@ public class DseCommitLogReplayTest extends CQLTester
     {
         // the storage mode of the test configuration: the system tables (compaction_history, written by the compaction)
         // were created with its layout at start-up
-        withModes(InternodeCompatibilityMode.NONE, DatabaseDescriptor.getStorageCompatibilityMode(), () -> {
+        withMode(DatabaseDescriptor.getStorageCompatibilityMode(), () -> {
             Path segment = replayAsAtStartup();
             String t = FIXTURE_KEYSPACE + ".t";
             execute("ALTER TABLE " + t + " WITH gc_grace_seconds = 0");
@@ -524,11 +523,9 @@ public class DseCommitLogReplayTest extends CQLTester
         void run() throws Throwable;
     }
 
-    private static void withModes(InternodeCompatibilityMode internode, StorageCompatibilityMode storage, Body body) throws Throwable
+    private static void withMode(StorageCompatibilityMode storage, Body body) throws Throwable
     {
-        InternodeCompatibilityMode previousInternode = DatabaseDescriptor.getInternodeCompatibilityMode();
         StorageCompatibilityMode previousStorage = DatabaseDescriptor.getStorageCompatibilityMode();
-        DatabaseDescriptor.setInternodeCompatibilityMode(internode);
         DatabaseDescriptor.setStorageCompatibilityMode(storage);
         try
         {
@@ -536,7 +533,6 @@ public class DseCommitLogReplayTest extends CQLTester
         }
         finally
         {
-            DatabaseDescriptor.setInternodeCompatibilityMode(previousInternode);
             DatabaseDescriptor.setStorageCompatibilityMode(previousStorage);
         }
     }

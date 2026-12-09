@@ -22,8 +22,8 @@ import org.junit.BeforeClass;
 import org.junit.Test;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.io.util.File;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -37,7 +37,7 @@ public class DseReplayedSegmentTest
     private static final File DSE_SEGMENT = new File("CommitLog-680-1790248906231.log");
     private static final File OWN_SEGMENT = new File("CommitLog-7-1790248906232.log");
 
-    private InternodeCompatibilityMode previous;
+    private StorageCompatibilityMode previous;
 
     @BeforeClass
     public static void initialize()
@@ -48,40 +48,40 @@ public class DseReplayedSegmentTest
     @Before
     public void setUp()
     {
-        previous = DatabaseDescriptor.getInternodeCompatibilityMode();
+        previous = DatabaseDescriptor.getStorageCompatibilityMode();
     }
 
     @After
     public void tearDown()
     {
-        DatabaseDescriptor.setInternodeCompatibilityMode(previous);
+        DatabaseDescriptor.setStorageCompatibilityMode(previous);
     }
 
     @Test
     public void dse6ModeSelectsADseSegment()
     {
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         assertThat(CommitLog.isReplayedDseSegmentToDelete(DSE_SEGMENT, false)).isTrue();
     }
 
     @Test
     public void noneModeSelectsNoSegment()
     {
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
+        DatabaseDescriptor.setStorageCompatibilityMode(previous);
         assertThat(CommitLog.isReplayedDseSegmentToDelete(DSE_SEGMENT, false)).isFalse();
     }
 
     @Test
     public void dse6ModeDoesNotSelectItsOwnSegments()
     {
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         assertThat(CommitLog.isReplayedDseSegmentToDelete(OWN_SEGMENT, false)).isFalse();
     }
 
     @Test
     public void dse6ModeDoesNotSelectADseSegmentWithFailedMutations()
     {
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         assertThat(CommitLog.isReplayedDseSegmentToDelete(DSE_SEGMENT, true)).isFalse();
     }
 }

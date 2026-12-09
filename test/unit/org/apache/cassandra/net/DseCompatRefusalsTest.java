@@ -24,6 +24,9 @@ import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 
+import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
+
 import static org.assertj.core.api.Assertions.assertThat;
 
 public class DseCompatRefusalsTest
@@ -84,5 +87,29 @@ public class DseCompatRefusalsTest
         for (Thread worker : workers)
             worker.join();
         assertThat(DseCompatRefusals.count("concurrent")).isEqualTo((long) threads * perThread);
+    }
+
+    @Test
+    public void refuseCountsAndNamesTheModeWhatAndReason()
+    {
+        StorageCompatibilityMode modeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
+        try
+        {
+            assertThat(DseCompatRefusals.refuse("repair", DseCompatRefusals.Reason.DSE_PEERS_CANNOT_PARSE))
+            .isEqualTo("storage_compatibility_mode DSE_6_8 refuses repair: DSE peers cannot parse it");
+            assertThat(DseCompatRefusals.refuse("repair", DseCompatRefusals.Reason.UPGRADE_IN_PROGRESS))
+            .isEqualTo("storage_compatibility_mode DSE_6_8 refuses repair: " +
+                       "it is not available while the upgrade from DSE is in progress");
+            assertThat(DseCompatRefusals.refuse("sstable upgrade", DseCompatRefusals.Reason.ROLLBACK_UNREADABLE))
+            .isEqualTo("storage_compatibility_mode DSE_6_8 refuses sstable upgrade: " +
+                       "DSE could not read what it writes after a rollback");
+            assertThat(DseCompatRefusals.count("repair")).isEqualTo(2);
+            assertThat(DseCompatRefusals.total()).isEqualTo(3);
+        }
+        finally
+        {
+            DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
+        }
     }
 }
