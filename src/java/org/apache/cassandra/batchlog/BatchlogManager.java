@@ -403,7 +403,10 @@ public class BatchlogManager implements BatchlogManagerMBean
                          id, version, RECOVERY.replace("<id>", id.toString()));
     }
 
-    /** Whether the serializers of this node decode a mutation at {@code version}. */
+    /**
+     * Whether this node decodes the mutations of a batch stored with {@code version} (a DSE 6 version through
+     * {@link DseCompat#storedDecodingVersion}).
+     */
     @VisibleForTesting
     static boolean isSupportedVersion(int version)
     {
