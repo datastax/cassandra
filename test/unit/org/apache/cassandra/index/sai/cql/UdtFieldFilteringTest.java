@@ -168,7 +168,7 @@ public class UdtFieldFilteringTest extends SAITester
         });
 
         // the restrictions on the fields need ALLOW FILTERING, also next to a restriction served by the index
-        assertInvalidMessage(StatementRestrictions.REQUIRES_ALLOW_FILTERING_MESSAGE,
+        assertInvalidMessage(String.format(StatementRestrictions.FIELD_REQUIRES_ALLOW_FILTERING_MESSAGE, "addr.city"),
                              "SELECT id FROM %s WHERE v > 0 AND addr.city = 'Rome'");
     }
 
@@ -251,7 +251,7 @@ public class UdtFieldFilteringTest extends SAITester
             assertIds("v > 0 AND addr.zip IS NOT NULL AND addr.zip < 200", 2, 6);
         });
 
-        assertInvalidMessage(StatementRestrictions.REQUIRES_ALLOW_FILTERING_MESSAGE,
+        assertInvalidMessage(String.format(StatementRestrictions.FIELD_REQUIRES_ALLOW_FILTERING_MESSAGE, "addr.city"),
                              "SELECT id FROM %s WHERE v > 0 AND addr.city IS NOT NULL");
         assertInvalidSyntaxMessage("IS NULL restrictions are not supported",
                                    "SELECT id FROM %s WHERE addr.city IS NULL ALLOW FILTERING");

@@ -324,6 +324,67 @@ public class FieldPathTest
     }
 
     @Test
+    public void testForEachUserTypeField()
+    {
+        List<String> visited = new ArrayList<>();
+        resolve(PERSON, "home", "loc", "lat").forEachUserTypeField(PERSON, (type, position) -> visited.add(type.getNameAsString() + '.' + type.fieldNameAsString(position)));
+        assertThat(visited).containsExactly("person.home", "address.loc", "geo.lat");
+
+        visited.clear();
+        TupleType tuple = new TupleType(Arrays.asList(Int32Type.instance, GEO));
+        resolve(tuple, "field2", "lon").forEachUserTypeField(tuple, (type, position) -> visited.add(type.getNameAsString() + '.' + type.fieldNameAsString(position)));
+        assertThat(visited).containsExactly("geo.lon");
+    }
+
+    private static List<ByteBuffer> collect(FieldPath path, AbstractType<?> type, ByteBuffer value, boolean unpackLeaf)
+    {
+        List<ByteBuffer> values = new ArrayList<>();
+        path.collectValues(type, value, unpackLeaf, values::add);
+        return values;
+    }
+
+    /**
+     * The values of a field for an index: the value of the field, or the elements of a collection field.
+     */
+    @Test
+    public void testCollectValues()
+    {
+        UserType frozen = ADDRESS.freeze();
+        ByteBuffer tags = set(text("a"), text("b"));
+        ByteBuffer value = address("main st", "Rome", 100, null, tags);
+
+        assertThat(collect(resolve(frozen, "city"), frozen, value, false)).containsExactly(text("Rome"));
+        assertThat(collect(resolve(frozen, "city"), frozen, value, true)).containsExactly(text("Rome"));
+        assertThat(collect(resolve(frozen, "tags"), frozen, value, false)).containsExactly(tags);
+        assertThat(collect(resolve(frozen, "tags"), frozen, value, true)).containsExactly(text("a"), text("b"));
+        // unset fields, short values and no value
+        assertThat(collect(resolve(frozen, "loc", "lat"), frozen, value, false)).isEmpty();
+        assertThat(collect(resolve(frozen, "tags"), frozen, address("s", null, null, null, null), true)).isEmpty();
+        assertThat(collect(resolve(frozen, "tags"), frozen, TupleType.buildValue(text("s"), text("Rome")), true)).isEmpty();
+        assertThat(collect(resolve(frozen, "city"), frozen, null, false)).isEmpty();
+
+        // the cells of a non-frozen UDT, with the expiration time of the expiring ones
+        ColumnMetadata column = ColumnMetadata.regularColumn(KS, "t", "p", PERSON);
+        long now = 1000;
+        Row row = row(BufferCell.live(column, 1, text("Ann"), fieldPath(0)),
+                      BufferCell.expiring(column, 1, 60, now, integer(41), fieldPath(1)),
+                      BufferCell.live(column, 1, address("a", "Rome", 1, null, tags), fieldPath(2)));
+        List<ByteBuffer> values = new ArrayList<>();
+        List<Long> expirations = new ArrayList<>();
+        resolve(PERSON, "home", "tags").collectValues(PERSON, row.getComplexColumnData(column), now, true, expirations::add, values::add);
+        assertThat(values).containsExactly(text("a"), text("b"));
+        assertThat(expirations).isEmpty();
+        values.clear();
+        resolve(PERSON, "age").collectValues(PERSON, row.getComplexColumnData(column), now, false, expirations::add, values::add);
+        assertThat(values).containsExactly(integer(41));
+        assertThat(expirations).containsExactly(now + 60);
+        values.clear();
+        resolve(PERSON, "age").collectValues(PERSON, row.getComplexColumnData(column), now + 61, false, null, values::add);
+        resolve(PERSON, "name").collectValues(PERSON, null, now, false, null, values::add);
+        assertThat(values).isEmpty();
+    }
+
+    @Test
     public void testSingleValue()
     {
         UserType frozen = ADDRESS.freeze();
