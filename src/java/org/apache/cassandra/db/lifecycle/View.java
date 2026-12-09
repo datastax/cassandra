@@ -95,6 +95,9 @@ public class View
 
     final SSTableIntervalTree intervalTree;
 
+    // whether a live sstable has a frozen UDT column written with fewer fields than the schema's type
+    public final boolean hasUdtColumnsAsWritten;
+
     View(List<Memtable> liveMemtables, List<Memtable> flushingMemtables, Map<SSTableReader, SSTableReader> sstables, Map<SSTableReader, SSTableReader> compacting, SSTableIntervalTree intervalTree)
     {
         assert liveMemtables != null;
@@ -112,8 +115,13 @@ public class View
         this.compacting = compactingMap.keySet();
         this.intervalTree = intervalTree;
         this.sstablesByFilename = Maps.newHashMapWithExpectedSize(sstables.size());
+        boolean hasUdtColumnsAsWritten = false;
         for (SSTableReader sstable : this.sstables)
+        {
             this.sstablesByFilename.put(sstable.getDataFile().name(), sstable);
+            hasUdtColumnsAsWritten |= sstable.header != null && sstable.header.hasUdtColumnsAsWritten();
+        }
+        this.hasUdtColumnsAsWritten = hasUdtColumnsAsWritten;
     }
 
     public Memtable getCurrentMemtable()

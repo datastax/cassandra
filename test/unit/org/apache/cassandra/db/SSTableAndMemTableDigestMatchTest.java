@@ -19,7 +19,10 @@
 package org.apache.cassandra.db;
 
 import java.nio.ByteBuffer;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.Iterator;
+import java.util.List;
 import java.util.Map;
 import java.util.NavigableSet;
 import java.util.function.Function;
@@ -34,13 +37,16 @@ import org.apache.cassandra.db.filter.ClusteringIndexNamesFilter;
 import org.apache.cassandra.db.filter.ColumnFilter;
 import org.apache.cassandra.db.marshal.Int32Type;
 import org.apache.cassandra.db.partitions.SingletonUnfilteredPartitionIterator;
+import org.apache.cassandra.db.partitions.UnfilteredPartitionIterator;
 import org.apache.cassandra.db.rows.CellPath;
 import org.apache.cassandra.db.rows.UnfilteredRowIterator;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.utils.ByteBufferUtil;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotEquals;
 
 public class SSTableAndMemTableDigestMatchTest extends CQLTester
 {
@@ -138,6 +144,68 @@ public class SSTableAndMemTableDigestMatchTest extends CQLTester
     public void testSelectAllColumnsOnPartitionWithOnlyStaticData() throws Throwable
     {
         testWithFilterAndStaticColumnsOnly(tableMetadata -> ColumnFilter.all(tableMetadata));
+    }
+
+    @Test
+    public void testSelectColumnOfRowWithOlderComplexCellsInDse6Modes() throws Throwable
+    {
+        for (String memtable : new String[]{ "skiplist", "trie", "trie_stage1", "trie_stage2", "trie_stage3" })
+        {
+            createTable("CREATE TABLE %s (k int, c int, v1 int, m map<int, int>, PRIMARY KEY (k, c)) " +
+                        "WITH memtable = '" + memtable + '\'');
+            // the map's cells are older than the row's primary key liveness
+            execute("UPDATE %s USING TIMESTAMP ? SET m = m + {1: 10} WHERE k = 1 AND c = 1", writeTime - 1);
+            execute("INSERT INTO %s (k, c, v1) VALUES (1, 1, 2) USING TIMESTAMP ?", writeTime);
+            ReadCommand[] commands = { parseReadCommand("SELECT v1 FROM %s WHERE k = 1"),
+                                       parseReadCommand("SELECT v1 FROM %s WHERE k = 1 AND c = 1") };
+            StorageCompatibilityMode[] modes = { StorageCompatibilityMode.DSE_6_8, StorageCompatibilityMode.DSE_6_9 };
+
+            StorageCompatibilityMode before = DatabaseDescriptor.getStorageCompatibilityMode();
+            try
+            {
+                List<String> inMemtable = new ArrayList<>();
+                for (StorageCompatibilityMode mode : modes)
+                {
+                    DatabaseDescriptor.setStorageCompatibilityMode(mode);
+                    for (ReadCommand command : commands)
+                        inMemtable.add(getDigest(command));
+                }
+                DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.NONE);
+                String noneInMemtable = getDigest(commands[0]);
+                assertEquals(memtable, noneInMemtable, getDigest(commands[1]));
+                flush();
+                Iterator<String> expected = inMemtable.iterator();
+                for (StorageCompatibilityMode mode : modes)
+                {
+                    DatabaseDescriptor.setStorageCompatibilityMode(mode);
+                    // the read by name keeps the older cells from the sstable as the slice read does
+                    assertEquals(memtable, getDigest(commands[0]), getDigest(commands[1]));
+                    for (ReadCommand command : commands)
+                        assertEquals(memtable + ' ' + command, expected.next(), getDigest(command));
+                }
+
+                // outside the DSE 6 modes the memtable and the read by name drop the older cells, the slice read of
+                // the sstable keeps them
+                DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.NONE);
+                assertEquals(memtable, noneInMemtable, getDigest(commands[1]));
+                assertNotEquals(memtable, noneInMemtable, getDigest(commands[0]));
+                assertEquals(memtable, inMemtable.get(0), getDigest(commands[0]));
+            }
+            finally
+            {
+                DatabaseDescriptor.setStorageCompatibilityMode(before);
+            }
+        }
+    }
+
+    private static String getDigest(ReadCommand command)
+    {
+        try (ReadExecutionController controller = command.executionController();
+             UnfilteredPartitionIterator iterator = command.executeLocally(controller))
+        {
+            ReadResponse response = command.createResponse(iterator, controller.getRepairedDataInfo());
+            return ByteBufferUtil.bytesToHex(response.digest(command));
+        }
     }
 
     private void testWithFilter(Function<TableMetadata, ColumnFilter> filterFactory) throws Throwable

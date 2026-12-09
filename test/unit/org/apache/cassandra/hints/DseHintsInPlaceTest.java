@@ -71,9 +71,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * DSE 6 hints files dispatched in place in {@code DSE_6}: the catalog loads a {@code <host>-<ts>-v1.hints} file
  * (descriptor version -1), the dispatcher decodes its hints at {@link MessagingService#VERSION_DSE_68} and sends them
- * at the target's version (here {@link MessagingService#VERSION_40}, a peer of this software). Hints of tables or
- * columns unknown here are skipped with one WARN per file; the file and its companions are deleted once delivered,
- * and left as DSE wrote them when not.
+ * at the target's version capped by the storage mode's ({@link MessagingService#VERSION_3014} for a DSE 6 peer,
+ * {@link MessagingService#VERSION_40} for a peer of this software). Hints of tables or columns unknown here are skipped
+ * with one WARN per file; the file and its companions are deleted once delivered, and left as DSE wrote them when not.
  */
 public class DseHintsInPlaceTest extends CQLTester
 {
@@ -133,6 +133,18 @@ public class DseHintsInPlaceTest extends CQLTester
         DatabaseDescriptor.getRawConfig().hints_request_timeout = timeoutBefore;
         DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
         execute("DROP KEYSPACE IF EXISTS " + DseFixtures.FIXTURE_KEYSPACE);
+    }
+
+    @Test
+    public void dse6865HintsAreDeliveredToADse6Peer() throws Throwable
+    {
+        assertDelivered(DseVersion.DSE_6_8_65, MessagingService.VERSION_3014);
+    }
+
+    @Test
+    public void dse6926HintsAreDeliveredToADse6Peer() throws Throwable
+    {
+        assertDelivered(DseVersion.DSE_6_9_26, MessagingService.VERSION_3014);
     }
 
     @Test
@@ -198,6 +210,33 @@ public class DseHintsInPlaceTest extends CQLTester
         }
 
         assertThat(warnings()).filteredOn(w -> w.startsWith("Skipped ")).hasSize(2);
+        assertThat(warnings()).filteredOn(w -> w.startsWith("Hints not acknowledged by DSE 6 node " + peer + ": "))
+                              .hasSize(1);
+    }
+
+    /** Not acknowledged by a DSE 6 peer: dispatched at version 11, so the WARN for DSE 6 nodes is logged. */
+    @Test
+    public void undeliveredHintsToADse6PeerAreReported() throws Throwable
+    {
+        createFixtureSchema(DseVersion.DSE_6_8_65);
+        writeDseFile(DseVersion.DSE_6_8_65);
+        MessagingService.instance().versions.set(peer, MessagingService.VERSION_3014);
+        DatabaseDescriptor.getRawConfig().hints_request_timeout = new DurationSpec.LongMillisecondsBound("200ms");
+        HintsStore store = startService();
+        MockMessagingSpy spy = MockMessagingService.when(verb(HINT_REQ)).dontReply();
+        AtomicLong now = new AtomicLong(nanoTime() + noSpamClockShift.addAndGet(TimeUnit.HOURS.toNanos(1)));
+        NoSpamLogger.unsafeSetClock(now::get);
+        try
+        {
+            HintsService.instance.dispatcherExecutor().dispatch(store).get(60, TimeUnit.SECONDS);
+        }
+        finally
+        {
+            NoSpamLogger.unsafeSetClock(Clock.Global::nanoTime);
+        }
+
+        assertThat(spy.messagesIntercepted()).isPositive();
+        assertThat(store.hasFiles()).isTrue();
         assertThat(warnings()).filteredOn(w -> w.startsWith("Hints not acknowledged by DSE 6 node " + peer + ": "))
                               .hasSize(1);
     }
