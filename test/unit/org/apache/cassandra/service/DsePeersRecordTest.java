@@ -38,11 +38,11 @@ import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.net.EndpointMessagingVersions;
 import org.apache.cassandra.net.MessagingService;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -56,7 +56,7 @@ public class DsePeersRecordTest
     private static InetAddressAndPort dsePeer;
     private static InetAddressAndPort otherDsePeer;
     private static InetAddressAndPort upgradedPeer;
-    private InternodeCompatibilityMode modeBefore;
+    private StorageCompatibilityMode modeBefore;
     private File metadataBefore;
     private Path metadata;
 
@@ -72,7 +72,7 @@ public class DsePeersRecordTest
     @Before
     public void setUp() throws IOException
     {
-        modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
+        modeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
         // a metadata directory of each test's own, so that no record is left where other tests start a node
         metadataBefore = DatabaseDescriptor.getMetadataDirectory();
         metadata = Files.createTempDirectory("dse-peers-record");
@@ -83,10 +83,10 @@ public class DsePeersRecordTest
     @After
     public void tearDown() throws IOException
     {
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         for (InetAddressAndPort peer : new InetAddressAndPort[]{ dsePeer, otherDsePeer, upgradedPeer })
             MessagingService.instance().versions.reset(peer);
-        DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
+        DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
         DsePeersRecord.clear();
         DatabaseDescriptor.setMetadataDirectory(metadataBefore);
         new File(metadata).deleteRecursive();
@@ -107,7 +107,7 @@ public class DsePeersRecordTest
     @Test
     public void pre40VersionsAreRecordedAndPersistedInDse6Mode() throws Exception
     {
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         set(dsePeer, MessagingService.VERSION_3014);
         set(upgradedPeer, MessagingService.current_version);
 
@@ -124,7 +124,7 @@ public class DsePeersRecordTest
     @Test
     public void rawDseGossipValuesAreRecordedAsDsePeers() throws Exception
     {
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         // NET_VERSION as DSE 6.8 and 6.9.7+ gossip it (relative version << 8): the record reads a raw value as the dialect
         set(dsePeer, 1024);
         set(otherDsePeer, 1536);
@@ -138,7 +138,7 @@ public class DsePeersRecordTest
     @Test
     public void copiesOfTheVersionMapDoNotTouchTheRecord() throws Exception
     {
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         set(dsePeer, MessagingService.VERSION_3014);
         set(otherDsePeer, MessagingService.VERSION_3014);
         // an outbound connection works from a copy taken while the peers were still at the dialect
@@ -165,7 +165,7 @@ public class DsePeersRecordTest
     @Test
     public void aPeerLeavesTheRecordWhenSeenAt40OrForgotten() throws Exception
     {
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         set(dsePeer, MessagingService.VERSION_3014);
         set(otherDsePeer, MessagingService.VERSION_3014);
         assertThat(DsePeersRecord.persistedPeers()).hasSize(2);
@@ -185,7 +185,7 @@ public class DsePeersRecordTest
     @Test
     public void thePersistedRecordIsLoadedAtStartupAndOnlyLeftWhenSeenAgain() throws Exception
     {
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         Files.createDirectories(DsePeersRecord.path().getParent());
         Files.write(DsePeersRecord.path(), "# from the previous run\n127.0.0.44:7000\n127.0.0.45:7000\n127.0.0.99:not-a-port\n".getBytes(StandardCharsets.UTF_8));
         DsePeersRecord.loadAtStartup();
@@ -223,7 +223,7 @@ public class DsePeersRecordTest
     @Test
     public void nothingIsRecordedOrLoadedInNoneMode() throws Exception
     {
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
+        DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
         Files.createDirectories(DsePeersRecord.path().getParent());
         Files.write(DsePeersRecord.path(), "127.0.0.45:7000\n".getBytes(StandardCharsets.UTF_8));
         DsePeersRecord.loadAtStartup();
@@ -242,7 +242,7 @@ public class DsePeersRecordTest
     @Test
     public void aFailedWriteIsLoggedAndKeepsThePeerInMemory() throws Exception
     {
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         Path notADirectory = Files.write(metadata.resolve("metadata-file"), new byte[0]);
         Logger logger = (Logger) LoggerFactory.getLogger(DsePeersRecord.class);
         ListAppender<ILoggingEvent> appender = new ListAppender<>();
@@ -272,7 +272,7 @@ public class DsePeersRecordTest
     @Test
     public void aLeftoverTemporaryFileIsReplaced() throws Exception
     {
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         Path temporary = DsePeersRecord.path().resolveSibling(DsePeersRecord.FILE_NAME + ".tmp");
         Files.createDirectories(temporary.getParent());
         Files.write(temporary, "127.0.0.99:7000\n".getBytes(StandardCharsets.UTF_8));
@@ -292,7 +292,7 @@ public class DsePeersRecordTest
     @Test
     public void theRecordIsWrittenInPlaceWhenTheExecutorIsShutDownOrRejectsIt() throws Exception
     {
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         set(dsePeer, MessagingService.VERSION_3014);
 
         // shut down: written on the calling thread
@@ -314,7 +314,7 @@ public class DsePeersRecordTest
     @Test
     public void anIpv6PeerIsPersistedAndReadBack() throws Exception
     {
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         InetAddressAndPort ipv6Peer = InetAddressAndPort.getByName("[::1]:7000");
         try
         {

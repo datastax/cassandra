@@ -32,13 +32,13 @@ import org.junit.Before;
 import org.junit.Test;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.dsecompat.DseFixtures;
 import org.apache.cassandra.dsecompat.DseFixtures.DseVersion;
 import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.nodes.Dse6UpgradeNodesPersistence.ImportState;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -55,7 +55,7 @@ public class Dse6UpgradeNodesPersistenceTest extends CQLTester
 
     private Path tempDir;
     private File originalMetadataDir;
-    private InternodeCompatibilityMode modeBefore;
+    private StorageCompatibilityMode modeBefore;
 
     @Before
     public void setUp() throws Exception
@@ -63,7 +63,7 @@ public class Dse6UpgradeNodesPersistenceTest extends CQLTester
         tempDir = Files.createTempDirectory("dse6-upgrade-test");
         originalMetadataDir = DatabaseDescriptor.getMetadataDirectory();
         DatabaseDescriptor.setMetadataDirectory(new File(tempDir));
-        modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
+        modeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
         // the system tables are shared by the tests of this class: start every test without peers
         NodesPersistence tables = new NodesPersistence();
         for (PeerInfo peer : tables.loadPeers().collect(Collectors.toList()))
@@ -81,7 +81,7 @@ public class Dse6UpgradeNodesPersistenceTest extends CQLTester
         {
             Dse6UpgradeNodesPersistence.resetPendingCompletion();
             DatabaseDescriptor.setMetadataDirectory(originalMetadataDir);
-            DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
+            DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
             new File(tempDir).deleteRecursive();
         }
     }
@@ -89,7 +89,7 @@ public class Dse6UpgradeNodesPersistenceTest extends CQLTester
     @Test
     public void withoutTheModeAndWithoutAMarkerTheCC4ImportArchivesInTheLoad() throws Exception
     {
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
+        DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
         Path nodes = DseFixtures.installNodesDirectory(tempDir, DseVersion.DSE_6_9_26, false);
         assertThat(Dse6UpgradeNodesPersistence.handlesNodesDirectory()).isFalse();
         NodesPersistence persistence = Nodes.nodesDirectoryImport();
@@ -108,13 +108,13 @@ public class Dse6UpgradeNodesPersistenceTest extends CQLTester
     public void theDseImportInDse6ModeOrWithAMarker() throws Exception
     {
         Path nodes = DseFixtures.installNodesDirectory(tempDir, DseVersion.DSE_6_9_26, false);
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         assertThat(Dse6UpgradeNodesPersistence.handlesNodesDirectory()).isTrue();
         assertThat(Nodes.nodesDirectoryImport()).isExactlyInstanceOf(Dse6UpgradeNodesPersistence.class);
 
         // the flag dropped: a directory under the marker's name is no marker, a file of that name is one, whatever
         // its content
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
+        DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
         Path marker = nodes.resolve(Dse6UpgradeNodesPersistence.IMPORT_MARKER_NAME);
         Files.createDirectory(marker);
         assertThat(Dse6UpgradeNodesPersistence.handlesNodesDirectory()).isFalse();
@@ -130,7 +130,7 @@ public class Dse6UpgradeNodesPersistenceTest extends CQLTester
     {
         Assume.assumeTrue("POSIX permissions",
                           FileSystems.getDefault().supportedFileAttributeViews().contains("posix"));
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
+        DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
         Path nodes = DseFixtures.installNodesDirectory(tempDir, DseVersion.DSE_6_9_26, false);
         Set<PosixFilePermission> before = Files.getPosixFilePermissions(nodes);
         // searchable but not readable: the choice fails closed
@@ -152,7 +152,7 @@ public class Dse6UpgradeNodesPersistenceTest extends CQLTester
     {
         Assume.assumeTrue("POSIX permissions",
                           FileSystems.getDefault().supportedFileAttributeViews().contains("posix"));
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
+        DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
         Path nodes = DseFixtures.installNodesDirectory(tempDir, DseVersion.DSE_6_9_26, false);
         Set<PosixFilePermission> before = Files.getPosixFilePermissions(nodes);
         // readable but not searchable: the attributes of the marker cannot be read, the choice fails closed
@@ -177,7 +177,7 @@ public class Dse6UpgradeNodesPersistenceTest extends CQLTester
         // a marker that no longer matches the files (DSE ran after the import), then the flag dropped
         Path marker = nodes.resolve(Dse6UpgradeNodesPersistence.IMPORT_MARKER_NAME);
         Files.write(marker, "local=absent\npeers=absent\n".getBytes(StandardCharsets.UTF_8));
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
+        DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
         assertThat(Dse6UpgradeNodesPersistence.importState()).isEqualTo(ImportState.STALE);
 
         // the loads run while Nodes is initialised, when no flush can end: with the flag dropped they flush nothing

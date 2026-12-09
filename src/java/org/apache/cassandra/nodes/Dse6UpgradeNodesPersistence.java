@@ -45,6 +45,7 @@ import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.db.SystemKeyspace;
 import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.locator.InetAddressAndPort;
+import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.utils.CassandraVersion;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.SyncUtil;
@@ -56,7 +57,7 @@ import static org.apache.cassandra.concurrent.ExecutorFactory.Global.executorFac
  * The import of DataStax Enterprise's node metadata files, {@code nodes/local} and {@code nodes/peers} of the metadata
  * directory, into the system tables. {@link Nodes} uses it in place of {@link CC4UpgradeNodesPersistence}, the import
  * of that directory as CC4 wrote it, when {@link #handlesNodesDirectory()} holds: in the DSE 6 compatibility mode, or,
- * once the node has left the mode, while the directory still holds the marker of an import made in {@code DSE_6}.
+ * once the node has left the mode, while the directory still holds the marker of an import made in the DSE 6 mode.
  * Without the mode and without a marker the CC4 import runs, unchanged. Both read the files with
  * {@link CC4NodesFileReader}.
  *
@@ -73,7 +74,7 @@ import static org.apache.cassandra.concurrent.ExecutorFactory.Global.executorFac
  * Once the node has left the mode, a start with a valid marker archives the directory to {@code nodes.migrated} (the
  * marker moves along); with a marker that no longer matches, it imports again as above, then archives.
  *
- * In {@code DSE_6} the system tables are flushed before the marker is written, so that the marker never certifies an
+ * In the DSE 6 mode the system tables are flushed before the marker is written, so that the marker never certifies an
  * import that is not on disk. {@link #loadLocal()} and {@link #loadPeers()} run while {@link Nodes} is being
  * initialised, and a flush needs {@code Nodes.local()} (the flush writer reads the local host id), so a blocking flush
  * there would deadlock the start. This completion is therefore scheduled by {@link #loadPeers()} on a thread of its own
@@ -103,7 +104,7 @@ public class Dse6UpgradeNodesPersistence extends NodesPersistence
     private static final String[] RECOVERY_FILES = { "local.old", "peers.old" };
 
     /**
-     * The completion scheduled by the last {@link #loadPeers()} that imported in {@code DSE_6}, until it is waited
+     * The completion scheduled by the last {@link #loadPeers()} that imported in the DSE 6 mode, until it is waited
      * for successfully; see the class javadoc.
      */
     private static final AtomicReference<Future<?>> pendingCompletion = new AtomicReference<>();
@@ -133,7 +134,7 @@ public class Dse6UpgradeNodesPersistence extends NodesPersistence
     public LocalInfo loadLocal()
     {
         // a reload after an import: the marker of that import must be on disk before the state is read
-        if (DatabaseDescriptor.isDse6CompatibilityMode())
+        if (DseCompat.enabled())
             awaitPendingCompletion();
         ImportState state = importState(true);
         localStale = false;
@@ -162,9 +163,9 @@ public class Dse6UpgradeNodesPersistence extends NodesPersistence
             if (state == ImportState.STALE)
                 keepLaterTruncationRecords(migrated, super.loadLocal());
             saveLocal(migrated);
-            // outside the mode never flushed (as by the CC4 import); in DSE_6 flushed by the completion
+            // outside the mode never flushed (as by the CC4 import); in the DSE 6 mode flushed by the completion
             // scheduled by loadPeers, never here (see the class javadoc)
-            localImported = DatabaseDescriptor.isDse6CompatibilityMode();
+            localImported = DseCompat.enabled();
             return migrated;
         }
         logger.debug("No DSE6 local metadata found to migrate, falling back to system tables");
@@ -174,7 +175,7 @@ public class Dse6UpgradeNodesPersistence extends NodesPersistence
     @Override
     public Stream<PeerInfo> loadPeers()
     {
-        if (DatabaseDescriptor.isDse6CompatibilityMode())
+        if (DseCompat.enabled())
             awaitPendingCompletion();
         ImportState state = localStale ? ImportState.STALE : importState(false);
         boolean flushLocal = localImported;
@@ -182,8 +183,9 @@ public class Dse6UpgradeNodesPersistence extends NodesPersistence
         localImported = false;
         if (state == ImportState.DONE)
         {
-            // the node has left the mode after an import done under DSE_6: archive now, as a CC4 import would have
-            if (!DatabaseDescriptor.isDse6CompatibilityMode())
+            // the node has left the mode after an import done in the DSE 6 mode: archive now, as a CC4 import
+            // would have
+            if (!DseCompat.enabled())
                 CC4NodesFileReader.archiveCC4NodesDirectory();
             return super.loadPeers();
         }
@@ -201,14 +203,14 @@ public class Dse6UpgradeNodesPersistence extends NodesPersistence
                 savePeer(peer);
             written = true;
         }
-        if (DatabaseDescriptor.isDse6CompatibilityMode())
+        if (DseCompat.enabled())
             scheduleMarker(flushLocal, written);
         else
             CC4NodesFileReader.archiveCC4NodesDirectory();
 
         if (migrated.isEmpty())
         {
-            if (DatabaseDescriptor.isDse6CompatibilityMode())
+            if (DseCompat.enabled())
                 // a single DSE 6.9 node writes an empty peers map: the normal case, not a warning
                 logger.info("No DSE peer metadata found to import, falling back to system tables");
             else
@@ -222,14 +224,14 @@ public class Dse6UpgradeNodesPersistence extends NodesPersistence
     /**
      * Whether {@link Nodes} imports the {@code nodes} directory of the metadata directory with this class rather than
      * with {@link CC4UpgradeNodesPersistence}: in the DSE 6 compatibility mode, or when the directory
-     * holds the import marker, the node having left the mode after an import made in {@code DSE_6} (see the class
+     * holds the import marker, the node having left the mode after an import made in the DSE 6 mode (see the class
      * javadoc).
      *
      * @throws RuntimeException if the directory cannot be read, or the attributes of the marker cannot be read
      */
     static boolean handlesNodesDirectory()
     {
-        if (DatabaseDescriptor.isDse6CompatibilityMode())
+        if (DseCompat.enabled())
             return true;
         Path nodes = markerDirectory();
         return Files.isDirectory(nodes) && hasMarker(nodes);
@@ -302,7 +304,7 @@ public class Dse6UpgradeNodesPersistence extends NodesPersistence
     }
 
     /**
-     * The release version in {@code nodes/local} of the metadata directory: in {@code DSE_6} the file DSE wrote, which
+     * The release version in {@code nodes/local} of the metadata directory: in the DSE 6 mode the file DSE wrote, which
      * stays in place after the import, so it still names the DSE release this node ran once the system tables hold
      * the release of this software. Read without recovering an interrupted DSE write.
      *
@@ -315,7 +317,7 @@ public class Dse6UpgradeNodesPersistence extends NodesPersistence
     }
 
     /**
-     * The DSE workload fields of {@code nodes/local} in the metadata directory: in {@code DSE_6} the file DSE wrote,
+     * The DSE workload fields of {@code nodes/local} in the metadata directory: in the DSE 6 mode the file DSE wrote,
      * which stays in place after the import. Read without recovering an interrupted DSE write.
      *
      * @return the fields, or null if there is no {@code nodes/local}

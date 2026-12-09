@@ -91,7 +91,8 @@ public class Schema implements SchemaProvider
     public static final Schema instance = new Schema();
 
     private volatile Keyspaces distributedKeyspaces = Keyspaces.none();
-    // distributedKeyspaces without LocalStrategy (the same object when none has it), see getNonLocalStrategyKeyspaces();
+    // distributedKeyspaces without LocalStrategy (the same object when none has it), see distributedKeyspaces(); the
+    // field distributedKeyspaces, which the methods of this class read, holds every distributed keyspace
     // written only by setDistributedKeyspaces, under the Schema monitor, after distributedKeyspaces
     private volatile Keyspaces nonLocalStrategyKeyspaces = Keyspaces.none();
 
@@ -264,20 +265,21 @@ public class Schema implements SchemaProvider
         }
     }
 
+    /**
+     * The distributed keyspaces that own token ranges: all but those with {@link LocalStrategy}, which outside tests
+     * are only the local keyspaces a DataStax Enterprise 6 node leaves in the schema
+     * ({@link SchemaConstants#DSE_LOCAL_STRATEGY_KEYSPACE_NAMES}); they must not be streamed, repaired, moved or
+     * sampled as ring data. {@link #distributedKeyspacesWithLocalStrategy()} includes them.
+     */
     public Keyspaces distributedKeyspaces()
     {
-        return distributedKeyspaces;
+        return nonLocalStrategyKeyspaces;
     }
 
-    /**
-     * The {@link #distributedKeyspaces()} whose replication strategy is not {@link LocalStrategy}: the keyspaces
-     * that own token ranges. This is every distributed keyspace except the local keyspaces a DataStax Enterprise 6
-     * node leaves in the schema ({@link SchemaConstants#DSE_LOCAL_STRATEGY_KEYSPACE_NAMES}), outside tests the only
-     * ones that load with {@code LocalStrategy}; they must not be streamed, repaired, moved or sampled as ring data.
-     */
-    public Keyspaces getNonLocalStrategyKeyspaces()
+    /** Every distributed keyspace, those with {@link LocalStrategy} included. */
+    public Keyspaces distributedKeyspacesWithLocalStrategy()
     {
-        return nonLocalStrategyKeyspaces;
+        return distributedKeyspaces;
     }
 
     private synchronized void setDistributedKeyspaces(Keyspaces keyspaces)
@@ -286,9 +288,15 @@ public class Schema implements SchemaProvider
         // finds its metadata; while a keyspace is dropped, the filtered list may name it a moment longer, as any
         // snapshot of the keyspace names taken before the drop does
         distributedKeyspaces = keyspaces;
-        nonLocalStrategyKeyspaces = keyspaces.stream().anyMatch(ksm -> ksm.params.replication.klass == LocalStrategy.class)
-                                    ? keyspaces.filter(ksm -> ksm.params.replication.klass != LocalStrategy.class)
-                                    : keyspaces;
+        nonLocalStrategyKeyspaces = keyspaces;
+        for (KeyspaceMetadata ksm : keyspaces)
+        {
+            if (ksm.params.replication.klass == LocalStrategy.class)
+            {
+                nonLocalStrategyKeyspaces = keyspaces.filter(k -> k.params.replication.klass != LocalStrategy.class);
+                break;
+            }
+        }
     }
 
     /**

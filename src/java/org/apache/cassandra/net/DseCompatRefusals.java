@@ -24,31 +24,60 @@ import java.util.concurrent.atomic.LongAdder;
 
 import com.google.common.annotations.VisibleForTesting;
 
+import org.apache.cassandra.config.DatabaseDescriptor;
+
 /**
- * Counts the requests this node refused because of the DSE 6 compatibility mode, by reason: the
+ * Counts the requests this node refused because of the DSE 6 compatibility mode, by what was refused: the
  * message features that cannot be sent to a DSE 6 peer (verbs and reads the pre-4.0 dialect lacks). The counters are
  * shown by {@code nodetool compatstatus}, so that an operator sees what the upgrade window is holding back.
  * <p>
- * The reasons are free-form names chosen by the callers; a counter is created on first use.
+ * The counters are keyed by free-form names chosen by the callers; a counter is created on first use. New refusals
+ * take their text from {@link #refuse}.
  */
 public final class DseCompatRefusals
 {
     private static final ConcurrentMap<String, LongAdder> COUNTERS = new ConcurrentHashMap<>();
 
+    /** Why the storage compatibility mode refuses a request, as the refusal text says it. */
+    public enum Reason
+    {
+        DSE_PEERS_CANNOT_PARSE("DSE peers cannot parse it"),
+        UPGRADE_IN_PROGRESS("it is not available while the upgrade from DSE is in progress"),
+        ROLLBACK_UNREADABLE("DSE could not read what it writes after a rollback");
+
+        public final String text;
+
+        Reason(String text)
+        {
+            this.text = text;
+        }
+    }
+
     private DseCompatRefusals()
     {
     }
 
-    /** Counts one refused request under the given reason. */
-    public static void refused(String reason)
+    /**
+     * Counts one refusal of {@code what} and returns its text:
+     * {@code storage_compatibility_mode <mode> refuses <what>: <reason>}.
+     */
+    public static String refuse(String what, Reason reason)
     {
-        COUNTERS.computeIfAbsent(reason, r -> new LongAdder()).increment();
+        refused(what);
+        return "storage_compatibility_mode " + DatabaseDescriptor.getStorageCompatibilityMode() + " refuses " + what +
+               ": " + reason.text;
     }
 
-    /** The number of requests refused so far under the given reason, zero if it never happened. */
-    public static long count(String reason)
+    /** Counts one refusal of {@code what}. */
+    public static void refused(String what)
     {
-        LongAdder adder = COUNTERS.get(reason);
+        COUNTERS.computeIfAbsent(what, r -> new LongAdder()).increment();
+    }
+
+    /** The number of refusals of {@code what} so far, zero if it never happened. */
+    public static long count(String what)
+    {
+        LongAdder adder = COUNTERS.get(what);
         return adder == null ? 0 : adder.sum();
     }
 
@@ -61,7 +90,7 @@ public final class DseCompatRefusals
         return total;
     }
 
-    /** A sorted, detached copy of the counters: reason to count. */
+    /** A sorted, detached copy of the counters: what was refused to count. */
     public static Map<String, Long> snapshot()
     {
         Map<String, Long> result = new TreeMap<>();

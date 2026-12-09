@@ -31,7 +31,6 @@ import org.junit.Test;
 
 import org.apache.cassandra.Util;
 import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.db.ConsistencyLevel;
 import org.apache.cassandra.db.Mutation;
 import org.apache.cassandra.db.ReadCommand;
@@ -43,12 +42,14 @@ import org.apache.cassandra.locator.EndpointsForRange;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.locator.Replica;
 import org.apache.cassandra.locator.ReplicaPlan;
+import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.net.EndpointMessagingVersions;
 import org.apache.cassandra.net.Message;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.net.Verb;
 import org.apache.cassandra.service.reads.ReadCallback;
 import org.apache.cassandra.transport.Dispatcher;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static java.util.concurrent.TimeUnit.NANOSECONDS;
 import static org.apache.cassandra.utils.Clock.Global.nanoTime;
@@ -212,7 +213,7 @@ public class BlockingReadRepairTest extends AbstractReadRepairTest
     @Test
     public void pre40ReplicaWithoutDse6ModeKeepsTheIndexing()
     {
-        Assert.assertFalse(DatabaseDescriptor.isDse6CompatibilityMode());
+        Assert.assertFalse(DseCompat.enabled());
         EndpointMessagingVersions versions = MessagingService.instance().versions;
         int minClusterVersionBefore = versions.minClusterVersion;
         Integer target3VersionBefore = versions.knows(target3) ? versions.getRaw(target3) : null;
@@ -248,13 +249,13 @@ public class BlockingReadRepairTest extends AbstractReadRepairTest
 
     private void additionalMutationToReplicaAtVersion(int target3Version) throws Exception
     {
-        InternodeCompatibilityMode modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
+        StorageCompatibilityMode modeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
         EndpointMessagingVersions versions = MessagingService.instance().versions;
         int minClusterVersionBefore = versions.minClusterVersion;
         Integer target3VersionBefore = versions.knows(target3) ? versions.getRaw(target3) : null;
         try
         {
-            DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
             versions.set(target3, target3Version);
 
             Map<Replica, Mutation> repairs = new HashMap<>();
@@ -293,7 +294,7 @@ public class BlockingReadRepairTest extends AbstractReadRepairTest
         finally
         {
             restoreVersion(versions, target3VersionBefore, minClusterVersionBefore);
-            DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
+            DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
         }
     }
 

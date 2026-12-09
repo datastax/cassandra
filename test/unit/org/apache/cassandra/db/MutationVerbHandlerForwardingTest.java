@@ -40,7 +40,6 @@ import org.junit.Test;
 import org.apache.cassandra.SchemaLoader;
 import org.apache.cassandra.Util;
 import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.db.marshal.Int32Type;
 import org.apache.cassandra.db.rows.Row;
 import org.apache.cassandra.io.util.DataInputBuffer;
@@ -59,6 +58,7 @@ import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.Hex;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -87,7 +87,7 @@ public class MutationVerbHandlerForwardingTest
     private static final String UPGRADED_NODE_ANSWER = "ca552dfa000292693bd7295504c0a8390f000000040000000000000000";
 
     private static TableMetadata metadata;
-    private static InternodeCompatibilityMode modeBefore;
+    private static StorageCompatibilityMode modeBefore;
     private static InetAddressAndPort coordinator;
     private static InetAddressAndPort target1;
     private static InetAddressAndPort target2;
@@ -110,7 +110,7 @@ public class MutationVerbHandlerForwardingTest
                                 .addRegularColumn("v", Int32Type.instance)
                                 .build();
         SchemaLoader.createKeyspace(KEYSPACE, KeyspaceParams.simple(1), metadata);
-        modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
+        modeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
         coordinator = InetAddressAndPort.getByName("127.0.0.10");
         target1 = InetAddressAndPort.getByName("127.0.0.11");
         target2 = InetAddressAndPort.getByName("127.0.0.12");
@@ -119,7 +119,7 @@ public class MutationVerbHandlerForwardingTest
     @AfterClass
     public static void restoreModeAndSinks()
     {
-        DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
+        DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
         MessagingService.instance().outboundSink.clear();
     }
 
@@ -150,7 +150,7 @@ public class MutationVerbHandlerForwardingTest
     @Test
     public void idPerTargetFromDseCoordinator()
     {
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         forward(new long[]{ 101, 102 });
         assertForwarded(target1, 101);
         assertForwarded(target2, 102);
@@ -160,7 +160,7 @@ public class MutationVerbHandlerForwardingTest
     @Test
     public void negativeIdsPerTarget()
     {
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         forward(new long[]{ -2, Integer.MIN_VALUE });
         assertForwarded(target1, -2);
         assertForwarded(target2, Integer.MIN_VALUE);
@@ -174,7 +174,7 @@ public class MutationVerbHandlerForwardingTest
     @Test
     public void negativeIdSurvivesTheHopToAnUpgradedTargetAndTheAnswerToDse() throws IOException
     {
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         forward(new long[]{ Integer.MIN_VALUE, -2 });
         Message<?> received = roundTrip(forwarded.get(target1), MessagingService.current_version);
         assertThat(received.id()).as("id of the mutation the upgraded target receives").isEqualTo(Integer.MIN_VALUE);
@@ -187,7 +187,7 @@ public class MutationVerbHandlerForwardingTest
     @Test
     public void idPerTargetWhenOnlySomeIdsDiffer()
     {
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         forward(new long[]{ FORWARDER_ID, 102 });
         assertForwarded(target1, FORWARDER_ID);
         assertForwarded(target2, 102);
@@ -198,7 +198,7 @@ public class MutationVerbHandlerForwardingTest
     @Test
     public void forwarderIdFromCoordinatorOfThisSoftwareInDse6Mode()
     {
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         forward(new long[]{ FORWARDER_ID, FORWARDER_ID });
         assertForwarded(target1, FORWARDER_ID);
         assertForwarded(target2, FORWARDER_ID);
@@ -209,7 +209,7 @@ public class MutationVerbHandlerForwardingTest
     @Test
     public void forwarderIdInModeNone()
     {
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
+        DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
         forward(new long[]{ 101, 102 });
         assertForwarded(target1, FORWARDER_ID);
         assertForwarded(target2, FORWARDER_ID);
@@ -224,7 +224,7 @@ public class MutationVerbHandlerForwardingTest
     @Test
     public void idPerTargetFromCapturedDseMessage() throws IOException
     {
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         InetAddressAndPort dse = InetAddressAndPort.getByName("192.168.57.11");
         InetAddressAndPort first = InetAddressAndPort.getByName("192.168.57.14");
         InetAddressAndPort second = InetAddressAndPort.getByName("192.168.57.16");
@@ -258,7 +258,7 @@ public class MutationVerbHandlerForwardingTest
     @Test
     public void forwardedCopyOfCapturedDseMessageAtVersion11() throws IOException
     {
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         InetAddressAndPort dse = InetAddressAndPort.getByName("192.168.57.11");
         InetAddressAndPort target = InetAddressAndPort.getByName("192.168.57.14");
         Message<Mutation> message = capturedWithLocalPayload(DseForwardToCaptureTest.DSE_COORDINATOR_MUTATION,
@@ -310,7 +310,7 @@ public class MutationVerbHandlerForwardingTest
     @Test
     public void answersTheCoordinatorOfCapturedDseForwardedMessage() throws IOException
     {
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         InetAddressAndPort forwarder = InetAddressAndPort.getByName("192.168.57.14");
         InetAddressAndPort dse = InetAddressAndPort.getByName("192.168.57.11");
         Mutation mutation = new RowUpdateBuilder(metadata, 0, 228708).add("v", 8362).build();
