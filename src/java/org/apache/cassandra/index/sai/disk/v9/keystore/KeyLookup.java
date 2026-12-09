@@ -192,8 +192,11 @@ public class KeyLookup
         // The key the cursor currently points to.
         private final BytesRef currentKey;
 
-        // A temporary buffer used to hold the key at the start of the next block.
+        // A temporary buffer used to hold the key at the start of the next block, for clustering keys only.
         private final BytesRef nextBlockKey;
+
+        // Holds the key of a clustered seek, for clustering keys only.
+        private final BytesRefBuilder searchKeyBuilder;
 
         // The point id the cursor currently points to, -1 before the first lookup.
         private long currentPointId = -1;
@@ -203,7 +206,8 @@ public class KeyLookup
         {
             this.blockOffsets = new LongArray.DeferredLongArray(keyBlockOffsetsFactory::open);
             this.currentKey = new BytesRef(keyLookupMeta.maxKeyLength);
-            this.nextBlockKey = new BytesRef(keyLookupMeta.maxKeyLength);
+            this.nextBlockKey = clustering ? new BytesRef(keyLookupMeta.maxKeyLength) : null;
+            this.searchKeyBuilder = clustering ? new BytesRefBuilder() : null;
         }
 
         /**
@@ -246,10 +250,13 @@ public class KeyLookup
             return endingPointId < keyLookupMeta.keyCount ? endingPointId : -1;
         }
 
+        // The cursor must be at the block of startingPointId.
         private void binarySearchKeyInRange(long startingPointId, long endingPointId, BytesRef searchKey)
         {
             long lowSearchId = startingPointId;
             long highSearchId = endingPointId;
+            if ((highSearchId - lowSearchId) >>> blockShift == 0)
+                return;
 
             // We will keep going with the binary shift while the search consists of at least one block
             while ((highSearchId - lowSearchId) >>> blockShift > 0)
@@ -402,13 +409,13 @@ public class KeyLookup
 
         private BytesRef asBytesRef(ByteComparable source)
         {
-            BytesRefBuilder builder = new BytesRefBuilder();
+            searchKeyBuilder.clear();
 
             ByteSource byteSource = source.asComparableBytes(TypeUtil.BYTE_COMPARABLE_VERSION);
             int val;
             while ((val = byteSource.next()) != ByteSource.END_OF_STREAM)
-                builder.append((byte) val);
-            return builder.get();
+                searchKeyBuilder.append((byte) val);
+            return searchKeyBuilder.get();
         }
 
         /**
