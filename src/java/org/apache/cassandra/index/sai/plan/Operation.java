@@ -551,6 +551,7 @@ public class Operation
         @Override
         void analyze(QueryController controller)
         {
+            // nothing to analyze: the expression is evaluated by the row filter
         }
 
         @Override

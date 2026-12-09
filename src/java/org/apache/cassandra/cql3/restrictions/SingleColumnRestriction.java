@@ -1080,6 +1080,7 @@ public abstract class SingleColumnRestriction implements SingleRestriction
         @Override
         public void addFunctionsTo(List<Function> functions)
         {
+            // no terms, so no functions
         }
 
         @Override
