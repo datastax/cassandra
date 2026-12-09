@@ -33,6 +33,7 @@ import org.apache.cassandra.io.util.DataOutputBuffer;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.utils.CassandraVersion;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 import org.json.simple.JSONValue;
 
 import static org.junit.Assert.assertEquals;
@@ -179,11 +180,21 @@ public class EndpointStateIndexStatusTest
         assertEquals("other", received.getApplicationState(ApplicationState.HOST_ID).value);
     }
 
+    /** Pre-4.0 versions are spoken only with DSE 6 nodes, which do not know INDEX_STATUS. */
     @Test
     public void testIndexStatusDroppedForPre40Peers() throws Exception
     {
-        String compact = IndexStatusFormat.toSerializedFormat(STATUSES);
-        assertNull(roundTrip(compact, MessagingService.VERSION_30).getApplicationState(ApplicationState.INDEX_STATUS));
+        StorageCompatibilityMode mode = DatabaseDescriptor.getStorageCompatibilityMode();
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
+        try
+        {
+            String compact = IndexStatusFormat.toSerializedFormat(STATUSES);
+            assertNull(roundTrip(compact, MessagingService.VERSION_30).getApplicationState(ApplicationState.INDEX_STATUS));
+        }
+        finally
+        {
+            DatabaseDescriptor.setStorageCompatibilityMode(mode);
+        }
     }
 
     @Test
