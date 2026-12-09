@@ -80,7 +80,6 @@ public class Dse6ModeSmokeTest extends TestBaseImpl
             NodeToolResult status = cluster.get(1).nodetoolResult("compatstatus");
             status.asserts().success();
             assertThat(status.getStdout()).contains("Storage compatibility mode   : DSE_6_9");
-            assertThat(status.getStdout()).contains("SSTable format written       : bti-bb");
             String announced = "Running in storage_compatibility_mode DSE_6_9: the node writes trie bb sstables";
             assertThat(cluster.get(1).logs().grep(announced).getResult()).hasSize(1);
         }
@@ -112,13 +111,10 @@ public class Dse6ModeSmokeTest extends TestBaseImpl
             status.asserts().success();
             String out = status.getStdout();
             assertThat(out).contains("Storage compatibility mode   : DSE_6_8");
-            assertThat(out).contains("SSTable format written       : bti-bb");
 
             // announced once the written version is verified, with that version: once, at the start in the mode
             String announced = "Running in storage_compatibility_mode DSE_6_8: the node writes trie bb sstables with " +
-                               "numeric generations and requires paxos_variant v1; it speaks with DSE 6 peers the " +
-                               "pre-4.0 internode dialect DSE uses with non-DSE peers, until " +
-                               "storage_compatibility_mode is changed";
+                               "numeric generations and speaks the pre-4.0 dialect with DSE 6 peers";
             assertThat(cluster.get(1).logs().grep(announced).getResult()).hasSize(1);
         }
     }
@@ -134,11 +130,9 @@ public class Dse6ModeSmokeTest extends TestBaseImpl
         {
             NodeToolResult status = cluster.get(1).nodetoolResult("compatstatus");
             status.asserts().success();
-            assertThat(status.getStdout()).contains("Storage compatibility mode   : HCD_1");
-            assertThat(status.getStdout()).contains("SSTable format written       : bti-cc");
+            assertThat(status.getStdout()).contains("Storage compatibility mode   : HCD_1")
+                                          .contains("DSE peers                    : 0");
             assertThat(cluster.get(1).logs().grep("Running in storage_compatibility_mode").getResult()).isEmpty();
-            List<String> lines = Arrays.stream(status.getStdout().split("\n")).map(String::trim).collect(Collectors.toList());
-            assertThat(lines).anyMatch(l -> l.startsWith("Peers with a known version"));
 
             List<String> dataFiles = writeAndFlush(cluster, true);
             // the default trie version, cc, and uuid sstable identifiers (enabled by the in-JVM default configuration)

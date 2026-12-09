@@ -58,8 +58,7 @@ import org.apache.cassandra.locator.InetAddressAndPort;
  * does not know its version and sends the 4.0-style first message, which DSE answers with its own version, or when
  * this node sends a DSE 6.8.65 peer the pre-4.0 first message, which it answers with its own version (see the third
  * item), or by an inbound first message only DSE sends when a third message follows, as DSE 6.9.26 sends it and DSE
- * 6.8.65 does not (see the first item). The record of peers at a pre-4.0 version that {@code DsePeersRecord} persists
- * for the startup checks does not tell a DSE node from HCD 1.2 at the dialect, so it does not identify a peer.
+ * 6.8.65 does not (see the first item).
  * <p>
  * Failure mode: a DSE peer not identified yet is treated like HCD 1.2 at the dialect. That takes a DSE node that
  * reconnected with a plain first message at 11 or less and whose answers to this node's first messages carried no DSE
