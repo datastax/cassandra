@@ -116,7 +116,8 @@ public class Dse6ModeSmokeTest extends TestBaseImpl
 
             // announced once the written version is verified, with that version: once, at the start in the mode
             String announced = "Running in storage_compatibility_mode DSE_6_8: the node writes trie bb sstables with " +
-                               "numeric generations and requires paxos_variant v1, until " +
+                               "numeric generations and requires paxos_variant v1; it speaks with DSE 6 peers the " +
+                               "pre-4.0 internode dialect DSE uses with non-DSE peers, until " +
                                "storage_compatibility_mode is changed";
             assertThat(cluster.get(1).logs().grep(announced).getResult()).hasSize(1);
         }
