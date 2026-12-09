@@ -36,7 +36,10 @@ public class EndpointMessagingVersionsTest
         DatabaseDescriptor.daemonInitialization();
     }
 
-    /** setUnlessHigher sets an unknown or lower version, keeps a higher one, and updates the cluster minimum. */
+    /**
+     * setUnlessHigher sets an unknown or lower version and updates the cluster minimum; it keeps a higher one without
+     * touching the minimum.
+     */
     @Test
     public void setUnlessHigherNeverLowersAKnownVersion() throws Exception
     {
@@ -51,11 +54,14 @@ public class EndpointMessagingVersionsTest
         assertThat(versions.getRaw(peer)).isEqualTo(current_version);
         assertThat(versions.minClusterVersion).isEqualTo(current_version);
 
+        // keeping the higher version leaves the minimum as another update wrote it
+        versions.minClusterVersion = VERSION_40;
         versions.setUnlessHigher(peer, VERSION_40);
         assertThat(versions.getRaw(peer)).isEqualTo(current_version);
-        assertThat(versions.minClusterVersion).isEqualTo(current_version);
+        assertThat(versions.minClusterVersion).isEqualTo(VERSION_40);
 
-        // set, unlike setUnlessHigher, lowers it
+        // set, unlike setUnlessHigher, lowers it, and updates the minimum
+        versions.minClusterVersion = current_version;
         versions.set(peer, VERSION_40);
         assertThat(versions.getRaw(peer)).isEqualTo(VERSION_40);
         assertThat(versions.minClusterVersion).isEqualTo(VERSION_40);
