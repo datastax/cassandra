@@ -366,6 +366,10 @@ public class TupleType extends MultiCellCapableType<ByteBuffer>
                 sb.append("@");
                 continue;
             }
+            // a malformed length would otherwise make the slice of an array allocate it
+            if (size > accessor.size(input) - offset)
+                throw new MarshalException(String.format("Field %d of size %d exceeds the %d bytes left",
+                                                         i, size, accessor.size(input) - offset));
 
             V field = accessor.slice(input, offset, size);
             offset += size;
