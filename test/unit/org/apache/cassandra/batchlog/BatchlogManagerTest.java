@@ -777,6 +777,8 @@ public class BatchlogManagerTest
             assertTrue(message, message.contains("Unknown column added"));
             assertTrue(message, message.contains("1 batch of system.batches"));
             assertTrue(message, message.contains(kept.toString()));
+            assertTrue(message, message.contains("(DELETE FROM system.batches WHERE id = " + id + ") only once its " +
+                                                 "mutations are found on their replicas, or their loss is accepted"));
         }
         assertFalse(executeInternal("SELECT id FROM system.batches WHERE id = ?", id).isEmpty());
         assertTrue(executeInternal("SELECT id FROM system.batches WHERE id = ?", before).isEmpty());

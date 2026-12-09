@@ -512,10 +512,15 @@ public class BatchlogManager implements BatchlogManagerMBean
                     String message = String.format("Batch %s of system.batches (messaging version %d) cannot be " +
                                                    "decoded; the replay stops at it and tries again at its next " +
                                                    "run. If it keeps failing, check the schema agreement (nodetool " +
-                                                   "describecluster); if the schema agrees, the row is corrupt: " +
-                                                   "repair the keyspaces written by logged batches, then delete " +
-                                                   "the row on this node (DELETE FROM system.batches WHERE id = %s)",
-                                                   id, version, id);
+                                                   "describecluster); if the schema agrees, the row is corrupt. " +
+                                                   "Deleting it drops its mutations, which may not have reached " +
+                                                   "any replica: save the row (SELECT id, mutations, version FROM " +
+                                                   "system.batches WHERE id = %s) and delete it on this node " +
+                                                   "(DELETE FROM system.batches WHERE id = %s) only once its " +
+                                                   "mutations are found on their replicas, or their loss is " +
+                                                   "accepted: a repair restores only the mutations that reached at " +
+                                                   "least one replica",
+                                                   id, version, id, id);
                     decodeFailure = new UndecodableBatchException(message, e);
                     break;
                 }
