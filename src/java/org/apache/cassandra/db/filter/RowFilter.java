@@ -29,6 +29,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BiPredicate;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
@@ -287,9 +288,14 @@ public class RowFilter
                 // the fields of a non-frozen (multi-cell) UDT are different cells, so each is a mutable target of its
                 // own, with the fields nested in it (they are frozen); the fields of a frozen column are parts of a
                 // single cell, so they're the same target as the column.
+                // Each expression on a field inside the elements of a non-frozen collection may be satisfied by a
+                // different element, that is, by a different cell, even if they are on the same field: each of them
+                // is a mutable target of its own (the same expression twice is the same condition).
                 FieldPath fieldPath = e.fieldPath();
                 if (fieldPath == null || !e.column.type.isMultiCell())
                     targets.add(e.column);
+                else if (fieldPath.hasElements() && e.column.type.isCollection())
+                    targets.add(e);
                 else
                     targets.add(Pair.create(e.column, fieldPath.steps().get(0)));
                 if (targets.size() > 1)
@@ -888,6 +894,52 @@ public class RowFilter
         {
             current.expressions.add(e);
         }
+
+        /**
+         * Returns a builder of the conditions of a {@code CONTAINS (...)} group (see
+         * {@link #addElementMatch}), or of a part of them, an AND or an OR: it adds the expressions to a filter
+         * element of its own (see {@link #buildElement()}), using the index registry and hints of this builder, so
+         * that the expressions on the fields of the elements get the analyzers of the indexes as outside groups.
+         *
+         * @param isDisjunction whether the conditions of the new builder are OR-ed
+         */
+        public Builder nestedBuilder(boolean isDisjunction)
+        {
+            Builder builder = new Builder(needsReconciliation, indexRegistry, indexHints, optimizerOptions);
+            builder.current = new FilterElement.Builder(isDisjunction);
+            return builder;
+        }
+
+        /**
+         * Adds a child element, e.g. one made by a {@link #nestedBuilder nested builder}.
+         */
+        public void addChild(FilterElement child)
+        {
+            current.children.add(child);
+        }
+
+        /**
+         * @return the element made of the expressions and children added to this builder (see
+         * {@link #nestedBuilder})
+         */
+        public FilterElement buildElement()
+        {
+            return current.build();
+        }
+
+        /**
+         * Adds a {@code CONTAINS (...)} group, see {@link ElementMatchExpression}.
+         *
+         * @param column the column of the collection
+         * @param prefix the path to the elements of the collection (see {@link FieldPath#elementsOf})
+         * @param negated {@code true} for {@code NOT CONTAINS (...)}
+         * @param conditions the conditions on each element, expressions on the absolute paths (from the column) of
+         * fields of the elements, as {@link #add(ColumnMetadata, FieldPath, Operator, ByteBuffer)} makes them
+         */
+        public void addElementMatch(ColumnMetadata column, FieldPath prefix, boolean negated, FilterElement conditions)
+        {
+            add(ElementMatchExpression.fromAbsolute(column, prefix, negated, conditions));
+        }
     }
 
     public static class FilterElement
@@ -1165,10 +1217,18 @@ public class RowFilter
 
             public FilterElement deserialize(DataInputPlus in, int version, TableMetadata metadata, IndexHints indexHints) throws IOException
             {
+                return deserialize(in, version, metadata, indexHints, null);
+            }
+
+            /**
+             * @param group the group whose conditions are deserialized, {@code null} outside groups
+             */
+            private FilterElement deserialize(DataInputPlus in, int version, TableMetadata metadata, IndexHints indexHints, @Nullable ElementGroup group) throws IOException
+            {
                 int size = in.readUnsignedVInt32();
                 List<Expression> expressions = new ArrayList<>(size);
                 for (int i = 0; i < size; i++)
-                    expressions.add(Expression.serializer.deserialize(in, version, metadata, indexHints));
+                    expressions.add(Expression.serializer.deserialize(in, version, metadata, indexHints, group));
 
                 if (version < MessagingService.VERSION_DS_10)
                     return new FilterElement(false, expressions, Collections.emptyList());
@@ -1177,7 +1237,7 @@ public class RowFilter
                 size = in.readUnsignedVInt32();
                 List<FilterElement> children = new ArrayList<>(size);
                 for (int i  = 0; i < size; i++)
-                    children.add(deserialize(in, version, metadata, indexHints));
+                    children.add(deserialize(in, version, metadata, indexHints, group));
                 return new FilterElement(isDisjunction, expressions, children);
             }
 
@@ -1355,6 +1415,10 @@ public class RowFilter
             if (!op.isSlice() && op != Operator.EQ && op != Operator.NEQ)
                 return null;
 
+            // the bounds on a path through collections may be satisfied by different elements
+            if (expression instanceof FieldExpression && ((FieldExpression) expression).isMultiValued)
+                return null;
+
             ColumnMetadata column = expression.column;
             AbstractType<?> valueType;
 
@@ -1388,6 +1452,23 @@ public class RowFilter
         }
     }
 
+    /**
+     * The group of the {@code CONTAINS (...)} conditions being deserialized (see {@link ElementMatchExpression}).
+     */
+    private static final class ElementGroup
+    {
+        private final ColumnMetadata column;
+        private final FieldPath prefix;
+        private final AbstractType<?> elementType;
+
+        private ElementGroup(ColumnMetadata column, FieldPath prefix, AbstractType<?> elementType)
+        {
+            this.column = column;
+            this.prefix = prefix;
+            this.elementType = elementType;
+        }
+    }
+
     public static abstract class Expression
     {
         public static final Serializer serializer = new Serializer();
@@ -1399,7 +1480,7 @@ public class RowFilter
         // VECTOR
         protected enum Kind
         {
-            SIMPLE(0), MAP_COMPARISON(1), UNUSED1(2), CUSTOM(3), USER(4), VECTOR_RADIUS(100), FIELD(101);
+            SIMPLE(0), MAP_COMPARISON(1), UNUSED1(2), CUSTOM(3), USER(4), VECTOR_RADIUS(100), FIELD(101), ELEMENT_MATCH(102);
             private final int val;
             Kind(int v) { val = v; }
             public int getVal() { return val; }
@@ -1414,6 +1495,7 @@ public class RowFilter
                     case 4: return USER;
                     case 100: return VECTOR_RADIUS;
                     case 101: return FIELD;
+                    case 102: return ELEMENT_MATCH;
                     default: throw new IllegalArgumentException("Unknown index expression kind: " + val);
                 }
             }
@@ -1691,8 +1773,14 @@ public class RowFilter
                         ByteBufferUtil.writeWithShortLength(mexpr.value, out);
                         break;
                     case FIELD:
+                        // the path is relative to the elements in the conditions of an ELEMENT_MATCH
                         ((FieldExpression) expression).fieldPath.serialize(out);
                         ByteBufferUtil.writeWithShortLength(expression.value, out);
+                        break;
+                    case ELEMENT_MATCH:
+                        ElementMatchExpression match = (ElementMatchExpression) expression;
+                        match.prefix.serialize(out);
+                        FilterElement.serializer.serialize(match.conditions, out, version);
                         break;
                     case VECTOR_RADIUS:
                         GeoDistanceExpression gexpr = (GeoDistanceExpression) expression;
@@ -1705,7 +1793,18 @@ public class RowFilter
 
             public Expression deserialize(DataInputPlus in, int version, TableMetadata metadata, IndexHints indexHints) throws IOException
             {
+                return deserialize(in, version, metadata, indexHints, null);
+            }
+
+            /**
+             * @param group the group whose conditions are deserialized, {@code null} outside groups
+             */
+            private Expression deserialize(DataInputPlus in, int version, TableMetadata metadata, IndexHints indexHints, @Nullable ElementGroup group) throws IOException
+            {
                 Kind kind = Kind.fromVal(in.readByte());
+                // the conditions of a group are expressions on the fields of its elements
+                if (group != null && kind != Kind.FIELD)
+                    throw new IOException("Invalid CONTAINS (...) condition of kind " + kind + " on " + group.column.name);
 
                 // custom expressions (3.0+ only) do not contain a column or operator, only a value
                 if (kind == Kind.CUSTOM)
@@ -1742,8 +1841,23 @@ public class RowFilter
                     case FIELD:
                         FieldPath fieldPath = FieldPath.deserialize(in);
                         ByteBuffer fieldValue = ByteBufferUtil.readWithShortLength(in);
+                        if (group != null)
+                        {
+                            if (!column.equals(group.column))
+                                throw new IOException("Invalid CONTAINS (...) condition on column " + column.name + " in a group on " + group.column.name);
+                            // the path is relative to the elements, the analyzer that of the index on the absolute path
+                            Index.Analyzer conditionAnalyzer = indexRegistry.getAnalyzerFor(column, group.prefix.concat(fieldPath), operator, fieldValue, indexHints).orElse(null);
+                            return FieldExpression.relative(column, group.elementType, fieldPath, operator, fieldValue, conditionAnalyzer);
+                        }
                         Index.Analyzer fieldAnalyzer = indexRegistry.getAnalyzerFor(column, fieldPath, operator, fieldValue, indexHints).orElse(null);
                         return new FieldExpression(column, fieldPath, operator, fieldValue, fieldAnalyzer);
+                    case ELEMENT_MATCH:
+                        FieldPath prefix = FieldPath.deserialize(in);
+                        if (operator != Operator.CONTAINS && operator != Operator.NOT_CONTAINS)
+                            throw new IOException("Invalid CONTAINS (...) operator " + operator);
+                        AbstractType<?> elementType = ElementMatchExpression.elementType(column, prefix);
+                        FilterElement conditions = FilterElement.serializer.deserialize(in, version, metadata, indexHints, new ElementGroup(column, prefix, elementType));
+                        return new ElementMatchExpression(column, prefix, operator == Operator.NOT_CONTAINS, conditions);
                     case VECTOR_RADIUS:
                         Operator boundaryOperator = Operator.readFrom(in);
                         ByteBuffer distance = ByteBufferUtil.readWithShortLength(in);
@@ -1778,6 +1892,11 @@ public class RowFilter
                     case FIELD:
                         size += ((FieldExpression) expression).fieldPath.serializedSize()
                                 + ByteBufferUtil.serializedSizeWithShortLength(expression.value);
+                        break;
+                    case ELEMENT_MATCH:
+                        ElementMatchExpression match = (ElementMatchExpression) expression;
+                        size += match.prefix.serializedSize()
+                                + FilterElement.serializer.serializedSize(match.conditions, version);
                         break;
                     case CUSTOM:
                         size += IndexMetadata.serializer.serializedSize(((CustomExpression)expression).targetIndex, version)
@@ -2065,11 +2184,24 @@ public class RowFilter
      * <p>
      * A row where the field is unset (or the column is null) doesn't satisfy the expression, except for
      * {@link Operator#NOT_CONTAINS}, as for {@link SimpleExpression}.
+     * <p>
+     * A path through a collection ({@link FieldPath#hasElements() elements} of a list or set) reaches
+     * any number of values per row, the field of each element (the unset fields are skipped). The expression is then
+     * satisfied by the rows where <em>some</em> value satisfies it, but for the negative operators ({@code !=},
+     * {@code NOT IN}, {@code NOT CONTAINS}), satisfied by the rows where <em>no</em> value equals (contains) the value
+     * of the expression, which includes the rows without any value, as for {@code NOT CONTAINS} on a collection
+     * column. The SAI post-filter evaluates the multi-valued indexes the same way.
      */
     public static class FieldExpression extends SimpleExpression
     {
         private final FieldPath fieldPath;
+        // the type the path starts from: that of the column, or that of the elements for a relative expression
+        private final AbstractType<?> rootType;
+        // whether the path is relative to the elements of a collection of the column (see ElementMatchExpression)
+        private final boolean isRelative;
         private final AbstractType<?> fieldType;
+        // whether the path reaches any number of values per row
+        private final boolean isMultiValued;
 
         public FieldExpression(ColumnMetadata column,
                                FieldPath fieldPath,
@@ -2077,23 +2209,48 @@ public class RowFilter
                                ByteBuffer value,
                                @Nullable Index.Analyzer analyzer)
         {
+            this(column, column.type, false, fieldPath, operator, value, analyzer);
+        }
+
+        private FieldExpression(ColumnMetadata column,
+                                AbstractType<?> rootType,
+                                boolean isRelative,
+                                FieldPath fieldPath,
+                                Operator operator,
+                                ByteBuffer value,
+                                @Nullable Index.Analyzer analyzer)
+        {
             super(column, operator, value, analyzer, null);
             this.fieldPath = fieldPath;
+            this.rootType = rootType;
+            this.isRelative = isRelative;
+            String root = isRelative ? "the elements of column" : "column";
             try
             {
-                this.fieldType = fieldPath.leafType(column.type);
+                this.fieldType = fieldPath.leafType(rootType);
             }
             catch (IllegalStateException e)
             {
                 // the path doesn't match the type of the column, possibly a sender with a different schema
-                throw new InvalidRequestException(String.format("Invalid field path %s for column %s of type %s: %s",
-                                                                fieldPath, column.name, column.type.asCQL3Type(), e.getMessage()));
+                throw new InvalidRequestException(String.format("Invalid field path %s for %s %s of type %s: %s",
+                                                                fieldPath, root, column.name, rootType.asCQL3Type(), e.getMessage()));
             }
+            // the elements are only crossed to reach a field of them: a path never ends with them
+            List<FieldPath.Step> steps = fieldPath.steps();
+            if (steps.get(steps.size() - 1).kind != FieldPath.Step.Kind.FIELD)
+                throw new InvalidRequestException(String.format("Invalid field path %s for %s %s of type %s: it doesn't end with a field",
+                                                                fieldPath, root, column.name, rootType.asCQL3Type()));
+            // a path crosses a collection at most once, and never inside the elements of a group
+            int crossed = steps.indexOf(FieldPath.Step.ELEMENTS);
+            if (crossed >= 0 && (isRelative || crossed != steps.lastIndexOf(FieldPath.Step.ELEMENTS)))
+                throw new InvalidRequestException(String.format("Invalid field path %s for %s %s of type %s: nested collections are not supported",
+                                                                fieldPath, root, column.name, rootType.asCQL3Type()));
+            this.isMultiValued = fieldPath.hasElements();
             // the coordinator only builds these expressions on supported fields, with supported operators; a replica
             // checks what it reads
             if (fieldType.unwrap() instanceof MapType)
-                throw new InvalidRequestException(String.format("Invalid field path %s for column %s of type %s: map fields are not supported",
-                                                                fieldPath, column.name, column.type.asCQL3Type()));
+                throw new InvalidRequestException(String.format("Invalid field path %s for %s %s of type %s: map fields are not supported",
+                                                                fieldPath, root, column.name, rootType.asCQL3Type()));
             if (!supportsOperator(fieldType, operator))
                 throw new InvalidRequestException(String.format("Unsupported operator %s on field %s of type %s",
                                                                 operator, targetCQLString(), fieldType.asCQL3Type()));
@@ -2118,6 +2275,34 @@ public class RowFilter
             }
         }
 
+        /**
+         * Creates an expression of a {@code CONTAINS (...)} group (see {@link ElementMatchExpression}), whose path
+         * is relative to the elements of a collection of the column: it's evaluated on each element (see
+         * {@link #isSatisfiedByColumnValue}), as a single-cell value of the type of the elements.
+         *
+         * @param column the column of the collection
+         * @param elementType the type of the elements of the collection, a UDT or a tuple
+         * @param fieldPath the path from the elements to the restricted field
+         */
+        static FieldExpression relative(ColumnMetadata column,
+                                        AbstractType<?> elementType,
+                                        FieldPath fieldPath,
+                                        Operator operator,
+                                        ByteBuffer value,
+                                        @Nullable Index.Analyzer analyzer)
+        {
+            return new FieldExpression(column, elementType, true, fieldPath, operator, value, analyzer);
+        }
+
+        /**
+         * @return whether the path of this expression is relative to the elements of a collection of the column (see
+         * {@link ElementMatchExpression})
+         */
+        public boolean isRelative()
+        {
+            return isRelative;
+        }
+
         @Override
         public FieldPath fieldPath()
         {
@@ -2137,11 +2322,36 @@ public class RowFilter
         @Override
         public boolean isSatisfiedBy(TableMetadata metadata, DecoratedKey partitionKey, Row row, long nowInSec)
         {
-            return isSatisfiedByField(fieldValue(metadata, partitionKey, row, nowInSec));
+            assert !isRelative : "A relative expression is evaluated on the elements: " + this;
+            if (!isMultiValued)
+                return isSatisfiedByField(fieldValue(metadata, partitionKey, row, nowInSec));
+
+            // The values of the field reached by a path through collections (the field of each element, the unset
+            // fields skipped) satisfy this expression if some value satisfies it, but for the negative operators,
+            // which every value must satisfy (no value is equal to, or contains, the value of the expression). The
+            // visit of the values stops at the first one deciding: the first satisfying a positive operator, the
+            // first violating a negative one.
+            boolean negative = operator.isNegation();
+            BiPredicate<FieldExpression, ByteBuffer> deciding = negative ? VIOLATED_BY : SATISFIED_BY;
+            boolean decided = column.isComplex()
+                              ? fieldPath.anyValue(column.type, row.getComplexColumnData(column), nowInSec, this, deciding)
+                              : fieldPath.anyValue(column.type, getValue(metadata, partitionKey, row, nowInSec), this, deciding);
+            return negative != decided;
         }
 
         /**
-         * @return the value of the field in the row, {@code null} if it's unset or the column is null
+         * The predicate of the values of a multi-valued path satisfying a positive expression: one is enough.
+         */
+        private static final BiPredicate<FieldExpression, ByteBuffer> SATISFIED_BY = FieldExpression::isSatisfiedByField;
+        /**
+         * The predicate of the values of a multi-valued path not satisfying a negative expression: one excludes the
+         * row.
+         */
+        private static final BiPredicate<FieldExpression, ByteBuffer> VIOLATED_BY = (e, v) -> !e.isSatisfiedByField(v);
+
+        /**
+         * @return the value of the field in the row, {@code null} if it's unset or the column is null, for a path
+         * without elements
          */
         @Nullable
         private ByteBuffer fieldValue(TableMetadata metadata, DecoratedKey partitionKey, Row row, long nowInSec)
@@ -2151,10 +2361,19 @@ public class RowFilter
                    : fieldPath.singleValue(getValue(metadata, partitionKey, row, nowInSec));
         }
 
+        /**
+         * {@inheritDoc}
+         * <p>
+         * For a {@link #isRelative() relative} expression, the value is that of an element.
+         */
         @Override
         public boolean isSatisfiedByColumnValue(ByteBuffer columnValue)
         {
-            return isSatisfiedByField(fieldPath.singleValue(columnValue));
+            if (!isMultiValued)
+                return isSatisfiedByField(fieldPath.singleValue(columnValue));
+
+            boolean negative = operator.isNegation();
+            return negative != fieldPath.anyValue(rootType, columnValue, this, negative ? VIOLATED_BY : SATISFIED_BY);
         }
 
         private boolean isSatisfiedByField(@Nullable ByteBuffer fieldValue)
@@ -2175,8 +2394,38 @@ public class RowFilter
         }
 
         @Override
+        public String toCQLString(Redaction redaction)
+        {
+            if (isRelative || !fieldPath.hasElements())
+                return super.toCQLString(redaction);
+
+            // An expression on the fields of the elements of a collection is written as the group that CQL accepts:
+            // 'addrs CONTAINS (city = 'Rome')', and for a negation, which no element may violate,
+            // 'addrs NOT CONTAINS (city = 'Rome')'.
+            Operator positive;
+            switch (operator)
+            {
+                case NEQ: positive = Operator.EQ; break;
+                case NOT_IN: positive = Operator.IN; break;
+                case NOT_CONTAINS: positive = Operator.CONTAINS; break;
+                default: positive = operator;
+            }
+            FieldPath prefix = fieldPath.elementsPrefix();
+            String collection = prefix.toCQLString(column.type);
+            FieldExpression condition = relative(column, prefix.leafType(column.type).unwrap(), fieldPath.relativeTo(prefix), positive, value, analyzer());
+            return String.format("%s%s %s (%s)",
+                                 column.name.toCQLString(),
+                                 collection.isEmpty() ? "" : '.' + collection,
+                                 positive == operator ? "CONTAINS" : "NOT CONTAINS",
+                                 condition.toCQLString(redaction));
+        }
+
+        @Override
         protected String targetCQLString()
         {
+            // a relative path is written as in a CONTAINS (...) group, without the column
+            if (isRelative)
+                return fieldPath.toCQLString(rootType);
             return column.name.toCQLString() + '.' + fieldPath.toCQLString(column.type);
         }
 
@@ -2189,7 +2438,7 @@ public class RowFilter
         @Override
         public boolean equals(Object o)
         {
-            return super.equals(o) && fieldPath.equals(((FieldExpression) o).fieldPath);
+            return super.equals(o) && fieldPath.equals(((FieldExpression) o).fieldPath) && isRelative == ((FieldExpression) o).isRelative;
         }
 
         @Override
@@ -2202,6 +2451,276 @@ public class RowFilter
         protected Kind kind()
         {
             return Kind.FIELD;
+        }
+    }
+
+    /**
+     * A {@code CONTAINS (...)} group: {@code addrs CONTAINS (city = 'Rome' AND zip = 100)} is satisfied by
+     * the rows where some element of the collection satisfies all the conditions of the group, its filter element of
+     * expressions on the fields of the elements, and {@code addrs NOT CONTAINS (...)} by those where no
+     * element does (including the rows without elements). The {@code null} elements and the unset fields never
+     * satisfy a condition (but the negative ones, see {@link FieldExpression}).
+     * <p>
+     * The collection is reached by the {@link #fieldPath() prefix}, a path ending with the {@link FieldPath.Step#ELEMENTS
+     * elements} of a collection of UDTs or tuples (see {@link FieldPath#elementsOf}): the collection is the column
+     * ({@code addrs}), or a field of it ({@code p.home.names}). The conditions are {@link FieldExpression#isRelative()
+     * relative} field expressions, whose paths start from the elements ({@code city}, {@code loc.lat}), evaluated on
+     * each element as on a single-cell value; their analyzers are those of the indexes on the absolute paths (the
+     * prefix followed by the relative path), as outside groups.
+     * <p>
+     * Serialization (kind {@link Kind#ELEMENT_MATCH}): after the column name and the operator ({@link Operator#CONTAINS},
+     * or {@link Operator#NOT_CONTAINS} for {@code NOT CONTAINS (...)}), the prefix (see
+     * {@link FieldPath#serialize}), then the conditions as a {@link FilterElement} whose expressions are all
+     * {@link Kind#FIELD} expressions on the same column, written as usual (column name, operator, path, value) but
+     * with the path relative to the elements. The deserialization refuses a prefix that doesn't reach the elements of
+     * a collection of UDTs or tuples, conditions of other kinds or on another column, and relative paths that don't
+     * match the type of the elements.
+     * <p>
+     * The SAI indexes serve a {@code CONTAINS (...)} group through its {@link #candidates() candidates}, a superset
+     * of the rows satisfying it, then they post-filter the candidate rows with this expression.
+     */
+    public static class ElementMatchExpression extends Expression
+    {
+        private static final BiPredicate<ElementMatchExpression, ByteBuffer> MATCHED_BY = (e, element) -> isSatisfiedByElement(e.conditions, element);
+
+        private final FieldPath prefix;
+        private final boolean negated;
+        // the conditions on each element: relative field expressions
+        private final FilterElement conditions;
+        // the candidates and their expressions (see #candidates()), computed once: the expression is immutable
+        @Nullable
+        private final FilterElement candidates;
+        private final List<Expression> candidateExpressions;
+
+        private ElementMatchExpression(ColumnMetadata column, FieldPath prefix, boolean negated, FilterElement conditions)
+        {
+            super(column, negated ? Operator.NOT_CONTAINS : Operator.CONTAINS, ByteBufferUtil.EMPTY_BYTE_BUFFER);
+            this.prefix = prefix;
+            this.negated = negated;
+            this.conditions = conditions;
+            this.candidates = negated ? null : candidates(conditions);
+            this.candidateExpressions = candidates == null ? Collections.emptyList() : List.copyOf(candidates.traversedExpressions());
+        }
+
+        /**
+         * @param column the column of the collection
+         * @param prefix the path to the elements of the collection
+         * @param negated {@code true} for {@code NOT CONTAINS (...)}
+         * @param conditions the conditions on each element, expressions on absolute paths under the prefix
+         * @return the expression of the group, with the conditions made relative to the elements
+         */
+        public static ElementMatchExpression fromAbsolute(ColumnMetadata column, FieldPath prefix, boolean negated, FilterElement conditions)
+        {
+            AbstractType<?> elementType = elementType(column, prefix);
+            return new ElementMatchExpression(column, prefix, negated, relativize(column, prefix, elementType, conditions));
+        }
+
+        private static FilterElement relativize(ColumnMetadata column, FieldPath prefix, AbstractType<?> elementType, FilterElement conditions)
+        {
+            List<Expression> expressions = new ArrayList<>(conditions.expressions.size());
+            for (Expression expression : conditions.expressions)
+            {
+                FieldPath path = expression.fieldPath();
+                if (!(expression instanceof FieldExpression)
+                    || ((FieldExpression) expression).isRelative()
+                    || !expression.column.equals(column)
+                    || !path.isStrictlyUnder(prefix))
+                    throw new IllegalArgumentException(String.format("Not a condition on the elements of %s: %s", column.name, expression));
+                expressions.add(FieldExpression.relative(column, elementType, path.relativeTo(prefix), expression.operator, expression.value, expression.analyzer()));
+            }
+            List<FilterElement> children = new ArrayList<>(conditions.children.size());
+            for (FilterElement child : conditions.children)
+                children.add(relativize(column, prefix, elementType, child));
+            return new FilterElement(conditions.isDisjunction, expressions, children);
+        }
+
+        /**
+         * @return the type of the elements reached by the prefix
+         * @throws InvalidRequestException if the prefix doesn't reach the elements of a collection of UDTs or tuples
+         * of the column
+         */
+        static AbstractType<?> elementType(ColumnMetadata column, FieldPath prefix)
+        {
+            List<FieldPath.Step> steps = prefix.steps();
+            AbstractType<?> elementType;
+            try
+            {
+                elementType = prefix.leafType(column.type).unwrap();
+            }
+            catch (IllegalStateException e)
+            {
+                throw new InvalidRequestException(String.format("Invalid CONTAINS (...) path %s for column %s of type %s: %s",
+                                                                prefix, column.name, column.type.asCQL3Type(), e.getMessage()));
+            }
+            if (steps.get(steps.size() - 1).kind != FieldPath.Step.Kind.ELEMENTS || !(elementType.isUDT() || elementType.isTuple()))
+                throw new InvalidRequestException(String.format("Invalid CONTAINS (...) path %s for column %s of type %s: it doesn't reach the elements of a collection of UDTs or tuples",
+                                                                prefix, column.name, column.type.asCQL3Type()));
+            if (steps.indexOf(FieldPath.Step.ELEMENTS) != steps.size() - 1)
+                throw new InvalidRequestException(String.format("Invalid CONTAINS (...) path %s for column %s of type %s: nested collections are not supported",
+                                                                prefix, column.name, column.type.asCQL3Type()));
+            return elementType;
+        }
+
+        /**
+         * @return the path to the elements of the collection
+         */
+        @Override
+        public FieldPath fieldPath()
+        {
+            return prefix;
+        }
+
+        /**
+         * @return the conditions on each element, relative field expressions (see {@link FieldExpression#isRelative()})
+         */
+        public FilterElement conditions()
+        {
+            return conditions;
+        }
+
+        /**
+         * Returns the candidates of this group: the expressions on the absolute paths of its positive conditions
+         * ({@code addrs.city = 'Rome' AND addrs.zip = 100} for {@code addrs CONTAINS (city = 'Rome' AND
+         * zip = 100 AND zip != 5)}), with the structure of the group. Each of them is satisfied by the rows where
+         * some element satisfies the condition, so they select a superset of the rows satisfying the group. The
+         * negative conditions ({@code !=}, {@code NOT IN}, {@code NOT CONTAINS}) are on the same element: they select
+         * nothing on their own, they're left out (an OR with one of them selects anything).
+         *
+         * @return the candidates, {@code null} if they don't restrict the rows (or for {@code NOT CONTAINS (...)},
+         * whose rows are not a subset of anything but the whole table)
+         */
+        @Nullable
+        public FilterElement candidates()
+        {
+            return candidates;
+        }
+
+        @Nullable
+        private FilterElement candidates(FilterElement element)
+        {
+            List<Expression> expressions = new ArrayList<>(element.expressions.size());
+            List<FilterElement> children = new ArrayList<>(element.children.size());
+            for (Expression expression : element.expressions)
+            {
+                if (!expression.operator.isNegation())
+                    expressions.add(new FieldExpression(column, prefix.concat(expression.fieldPath()), expression.operator, expression.value, expression.analyzer()));
+                else if (element.isDisjunction)
+                    return null;
+            }
+            for (FilterElement child : element.children)
+            {
+                FilterElement candidates = candidates(child);
+                if (candidates != null)
+                    children.add(candidates);
+                else if (element.isDisjunction)
+                    return null;
+            }
+            if (expressions.isEmpty() && children.isEmpty())
+                return null;
+            return new FilterElement(element.isDisjunction, expressions, children);
+        }
+
+        /**
+         * @return the expressions of the {@link #candidates()}, empty if there are none
+         */
+        public List<Expression> candidateExpressions()
+        {
+            return candidateExpressions;
+        }
+
+        @Override
+        public void validate()
+        {
+            // the conditions are validated when they're added to their builder
+        }
+
+        @Override
+        protected int numFilteredValues()
+        {
+            return conditions.numFilteredValues();
+        }
+
+        @Override
+        public boolean isSatisfiedBy(TableMetadata metadata, DecoratedKey partitionKey, Row row, long nowInSec)
+        {
+            boolean found = column.isComplex()
+                            ? prefix.anyValue(column.type, row.getComplexColumnData(column), nowInSec, this, MATCHED_BY)
+                            : prefix.anyValue(column.type, getValue(metadata, partitionKey, row, nowInSec), this, MATCHED_BY);
+            return negated != found;
+        }
+
+        @Override
+        public boolean isSatisfiedByColumnValue(ByteBuffer columnValue)
+        {
+            return negated != prefix.anyValue(column.type, columnValue, this, MATCHED_BY);
+        }
+
+        /**
+         * @return whether the element satisfies the conditions
+         */
+        private static boolean isSatisfiedByElement(FilterElement conditions, ByteBuffer element)
+        {
+            if (conditions.isDisjunction)
+            {
+                for (Expression expression : conditions.expressions)
+                    if (expression.isSatisfiedByColumnValue(element))
+                        return true;
+                for (FilterElement child : conditions.children)
+                    if (isSatisfiedByElement(child, element))
+                        return true;
+                return conditions.isEmpty();
+            }
+
+            for (Expression expression : conditions.expressions)
+                if (!expression.isSatisfiedByColumnValue(element))
+                    return false;
+            for (FilterElement child : conditions.children)
+                if (!isSatisfiedByElement(child, element))
+                    return false;
+            return true;
+        }
+
+        @Override
+        public String toCQLString(Redaction redaction)
+        {
+            String collection = prefix.toCQLString(column.type);
+            return String.format("%s%s %s (%s)",
+                                 column.name.toCQLString(),
+                                 collection.isEmpty() ? "" : '.' + collection,
+                                 negated ? "NOT CONTAINS" : "CONTAINS",
+                                 conditions.toCQLString(redaction));
+        }
+
+        @Override
+        public boolean equals(Object o)
+        {
+            return super.equals(o)
+                   && prefix.equals(((ElementMatchExpression) o).prefix)
+                   && sameConditions(conditions, ((ElementMatchExpression) o).conditions);
+        }
+
+        private static boolean sameConditions(FilterElement a, FilterElement b)
+        {
+            if (a.isDisjunction != b.isDisjunction
+                || !a.expressions.equals(b.expressions)
+                || a.children.size() != b.children.size())
+                return false;
+            for (int i = 0; i < a.children.size(); i++)
+                if (!sameConditions(a.children.get(i), b.children.get(i)))
+                    return false;
+            return true;
+        }
+
+        @Override
+        public int hashCode()
+        {
+            return 31 * super.hashCode() + prefix.hashCode();
+        }
+
+        @Override
+        protected Kind kind()
+        {
+            return Kind.ELEMENT_MATCH;
         }
     }
 

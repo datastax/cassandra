@@ -1,7 +1,7 @@
 = Indexes on UDT and tuple fields
-:description: Index and query the fields of user-defined type (UDT) and tuple columns with SAI.
+:description: Index and query the fields of user-defined type (UDT) and tuple columns with SAI, including the fields of the elements of collections.
 
-SAI can index a single field of a user-defined type (UDT) or tuple column, at any nesting depth.
+SAI can index a single field of a user-defined type (UDT) or tuple column, at any nesting depth, including the fields of the elements of lists and sets of UDTs or tuples.
 Queries restrict the fields directly in the `WHERE` clause.
 An index on a field is an ordinary SAI index on the values of that field: it has its own name, options and analyzer, and the same on-disk format as an index on a column.
 
@@ -123,11 +123,69 @@ SELECT * FROM places WHERE addr.tags NOT CONTAINS 'x';  -- row 2
 SELECT * FROM places WHERE addr.tags = {'y'};           -- row 2
 ----
 
+== A list or set of UDTs: CONTAINS (...)
+
+The fields of the elements of a list or set of UDTs or tuples are indexed with a path through the collection: `addrs.city` is the `city` of every element of `addrs` (the explicit form `values(addrs).city` is the same index).
+
+They are restricted with a group, `CONTAINS (...)`, on the collection: the names inside the parentheses are the fields of an element, and the row is selected when *some element* satisfies all the conditions of the group.
+`NOT CONTAINS (...)` selects the rows where *no element* does, so it includes the rows without elements.
+
+[source,language-cql]
+----
+CREATE TABLE companies (
+    id int PRIMARY KEY,
+    addrs list<frozen<address>>            -- also set<frozen<address>>
+);
+
+CREATE INDEX ON companies (addrs.city) USING 'sai';
+CREATE INDEX ON companies (addrs.zip) USING 'sai';
+
+INSERT INTO companies (id, addrs) VALUES (1, [{city: 'Rome', zip: 200}, {city: 'Milan', zip: 100}]);
+INSERT INTO companies (id, addrs) VALUES (2, [{city: 'Rome', zip: 100}]);
+INSERT INTO companies (id) VALUES (3);
+
+SELECT * FROM companies WHERE addrs CONTAINS (city = 'Milan');      -- row 1: some element is in Milan
+SELECT * FROM companies WHERE addrs NOT CONTAINS (city = 'Milan');  -- rows 2 and 3: no element is in Milan
+SELECT * FROM companies WHERE addrs CONTAINS (zip >= 150);          -- row 1
+
+-- row 2: an element in Rome with zip 100
+SELECT * FROM companies WHERE addrs CONTAINS (city = 'Rome' AND zip = 100);
+
+-- OR and negations inside the group: row 1
+SELECT * FROM companies WHERE addrs CONTAINS (city = 'Rome' AND (zip >= 150 OR street = 'x') AND zip != 100);
+
+-- rows 1 and 3: no element in Rome with zip 100
+SELECT * FROM companies WHERE addrs NOT CONTAINS (city = 'Rome' AND zip = 100) ALLOW FILTERING;
+----
+
+Groups are independent from each other and from the other restrictions: each may be satisfied by a different element.
+
+[source,language-cql]
+----
+-- rows 1 and 2: an element in Rome and an element (the same or another one) with zip 100
+SELECT * FROM companies WHERE addrs CONTAINS (city = 'Rome') AND addrs CONTAINS (zip = 100);
+----
+
+* The fields of the elements are only restricted inside a group: `addrs.city = 'Rome'` is refused.
+* The names inside the group are relative to the element, at any depth (`loc.lat` for a UDT inside the element).
+* A group accepts the operators of the field restrictions, combined with `AND` and `OR`.
+* The elements of the collection of a group must be UDTs or tuples.
+A term in parentheses after `CONTAINS` is still a term: `ts CONTAINS ('foo', 1)` looks for a tuple in a list of tuples.
+* Inside a group, a field without a value satisfies no condition, `!=` included, except `NOT CONTAINS`.
+* The group can be on a collection of tuples (`ts CONTAINS (field1 = 'foo' AND field2 = 2)`) or on a collection inside a UDT (`p.names CONTAINS (first = 'Bilbo' AND last = 'Baggins')`).
+* A collection field of the element is restricted as a whole: `addrs CONTAINS (tags CONTAINS 'x')`.
+* The indexes on the fields serve a group through its positive conditions (`=`, `IN`, ranges, `LIKE`, `:`, `CONTAINS`, `IS NOT NULL`); the rows they find are then checked element by element.
+A group doesn't need `ALLOW FILTERING` when the indexes serve one of the positive conditions of its top-level `AND` (or all the conditions of an `OR`), even if its other conditions aren't indexed.
+* `NOT CONTAINS (...)` needs `ALLOW FILTERING`, except with a single `=`, `IN` or `CONTAINS` (`addrs NOT CONTAINS (city = 'Rome')`, `addrs NOT CONTAINS (zip IN (100, 200))`, `addrs NOT CONTAINS (tags CONTAINS 'x')`), which an index without analyzer on the field serves.
+* A `NOT IN` with an empty list restricts nothing, as outside the groups: `addrs CONTAINS (zip NOT IN ())` selects the rows with at least one element.
+* Nested collections are not supported: a path crosses one list or set only, groups can't be nested, and neither the collection of a group nor the fields inside it can be reached through another collection.
+A `list<frozen<list<frozen<address>>>>`, or a list of UDTs that hold a list of UDTs, can't be searched by the fields of the inner elements, and those fields can't be indexed.
+
 == Index targets
 
 * Names that need quotes are quoted on each step: `"Addr"."City"`.
 * The default index name is built from the table, the column and the path: `users_addr_city_idx`.
-* `DESCRIBE` shows the target in canonical form: `addr.tags` (the values of a collection field) is shown as `values(addr.tags)`.
+* `DESCRIBE` shows the target in canonical form: `values(addrs).city` is shown as `addrs.city`, and `addr.tags` (the values of a collection field) as `values(addr.tags)`.
 * The SAI system views `system_views.indexes` and `system_views.sai_column_indexes` show the column in `column_name`, the path in `field_path` (`city`, `loc.lat`; raw names, as `column_name`) and the canonical target in `target` (`addr.city`, `values(addr.tags)`, `full(addr.tags)`).
 * The usual SAI options apply: `CREATE INDEX ON users (addr.street) USING 'sai' WITH OPTIONS = {'case_sensitive': 'false'}`.
 
@@ -137,8 +195,13 @@ Each index costs about as much as an index on a column; see the `sai_indexes_per
 These targets are refused:
 
 * a field of a map, vector or `duration` type;
+* a path through a map (the fields of the keys or of the values of a map of UDTs or tuples);
+* a path through more than one list or set (nested collections);
 * `keys()` or `entries()` on a field;
-* a field target with a legacy secondary index or a custom index class: only SAI indexes fields.
+* a field target with a legacy secondary index or a custom index class: only SAI indexes fields;
+* `index_analyzer` and `query_analyzer` on a field inside a collection (for example `addrs.city`).
+A tokenized query could match each token in a different element of the collection in the index, but only in a single element when the rows are filtered, so the results would depend on the consistency level.
+The normalizing options `case_sensitive`, `normalize` and `ascii` are allowed there, and analyzers are allowed on the fields of single UDTs and tuples.
 
 `ALTER TYPE ... ADD` is supported (the values written before have no value for the new field).
 `ALTER TYPE ... RENAME` of a field used by an index target is refused: drop the index first, rename the field, and create the index again.
@@ -172,9 +235,11 @@ Field restrictions are only accepted in `SELECT` statements: not in the `WHERE` 
 == Limitations
 
 * `IS NULL` is not supported (on fields or columns).
-* No map fields: a field of a map type can't be restricted or indexed.
+On the fields inside collections, `NOT CONTAINS (field IS NOT NULL)` selects the rows where no element has the field.
+* No maps: a field of a map type, and the fields of the keys or values of a map of UDTs or tuples, can't be restricted or indexed, and `CONTAINS (...)` isn't supported on maps.
 * No `ORDER BY` (including ANN and BM25) and no `GROUP BY` on fields.
 * No vector or `duration` fields.
+* A query returns whole rows, not the matching elements.
 * A value whose term is larger than the maximum term size of the index (8 KiB by default; for an index with an analyzer, the size of the analyzed value) isn't indexed: the write only logs a warning, and the queries served by the index, `IS NOT NULL` included, don't return the row, while the same queries with `ALLOW FILTERING` on a table without index do.
 This is the behaviour of the indexes on columns too.
 * An empty value of a type other than the strings (it can only be written with the blob conversions, for example `blobAsInt(0x)`) isn't indexed: `IS NOT NULL` served by the index doesn't return the row, while `ALLOW FILTERING` on a table without index does.
@@ -186,7 +251,7 @@ A query with a field restriction that reaches a replica that isn't upgraded fail
 [[dse-search-migration]]
 == Migrating from DSE Search
 
-DSE Search indexes every field of a UDT or tuple column as a search field named by its dotted path (`addr.city`, `t.field1`), and queries them with the tuple query parser (`{!tuple}`) in `solr_query`.
+DSE Search indexes every field of a UDT or tuple column as a search field named by its dotted path (`addr.city`, `t.field1`, `addrs.city`), and queries them with the tuple query parser (`{!tuple}`) in `solr_query`.
 The following table gives the CQL counterpart of each form.
 For `CREATE SEARCH INDEX ... WITH COLUMNS p.age`, create one SAI index per field the queries use: `CREATE INDEX ON t (p.age) USING 'sai'`.
 
@@ -230,17 +295,21 @@ For `CREATE SEARCH INDEX ... WITH COLUMNS p.age`, create one SAI index per field
 | `WHERE x != 23`, `x NOT IN (23, 45)`
 | as in DSE, a field without a value doesn't match; the raw values are compared, whatever the index options
 
+| `{!tuple}(addrs.x:* AND -addrs.x:23)`, `{!tuple}(addrs.x:* AND -addrs.x:(23 OR 45))` (some element has `x`, and it isn't 23)
+| `WHERE addrs CONTAINS (x != 23) ALLOW FILTERING`, `addrs CONTAINS (x NOT IN (23, 45)) ALLOW FILTERING`
+| `addrs NOT CONTAINS (x = 23)` means "no element has `x` = 23" (it includes the rows without elements, and excludes `[23, 45]`)
+
 | `{!tuple}direc.time:"1970-01-17T15:17:11.014Z"`
 | `WHERE direc.time = '1970-01-17T15:17:11.014Z'`
 | dates
 
-| `{!tuple}addr.city:*`
-| `WHERE addr.city IS NOT NULL`
+| `{!tuple}addr.city:*`, `{!tuple}addrs.street:*`
+| `WHERE addr.city IS NOT NULL`, `addrs CONTAINS (street IS NOT NULL)` (some element)
 | empty strings are values in SAI, not in DSE
 
 | `-direc.empty_field:[* TO *]`, `*:* AND NOT addr.loc.lat:*`
-| no `IS NULL`
-| not supported
+| no `IS NULL`; `addrs NOT CONTAINS (street IS NOT NULL)` for collections
+| not supported on single fields
 
 | `{!tuple}direc.listfield:listval1`, `{!tuple}addr.tags:y`
 | `WHERE direc.listfield CONTAINS 'listval1'`, `addr.tags CONTAINS 'y'`
@@ -249,6 +318,46 @@ For `CREATE SEARCH INDEX ... WITH COLUMNS p.age`, create one SAI index per field
 | `{!tuple}tuplewithcollection.field3:(text1 OR text3)`
 | `WHERE tuplewithcollection.field3 CONTAINS 'text1' OR tuplewithcollection.field3 CONTAINS 'text3'`
 |
+
+| `{!tuple}addrs.city:Rome`, `{!tuple}tuplecollection_list.field1:3`, `{!tuple}names.first:foo`
+| `WHERE addrs CONTAINS (city = 'Rome')`, `tuplecollection_list CONTAINS (field1 = 3)`, `names CONTAINS (first = 'foo')`
+| some element
+
+| `{!tuple}direc.names.firstname:Bilbo`, `{!tuple}direc.names.hobbies:swim1`
+| `WHERE direc.names CONTAINS (firstname = 'Bilbo')`, `direc.names CONTAINS (hobbies CONTAINS 'swim1')`
+| a collection inside a UDT; not supported when `direc` is itself inside a collection (nested collections)
+
+| `{!tuple}addrs.city:Rome AND addrs.zip:100`
+| `WHERE addrs CONTAINS (city = 'Rome' AND zip = 100)`
+| the same element
+
+| `{!tuple}addrs.city:Rome OR addrs.city:Milan`
+| `WHERE addrs CONTAINS (city IN ('Rome', 'Milan'))`, or `addrs CONTAINS (city = 'Rome' OR city = 'Milan')`
+|
+
+| `{!tuple}addrs.city:Rome AND NOT addrs.zip:100`
+| `WHERE addrs CONTAINS (city = 'Rome' AND zip != 100)`
+| an element without zip doesn't satisfy `zip != 100` (it does in DSE)
+
+| `{!tuple}addrs.zip:[150 TO *]`, `{!tuple}addrs.loc.lat:[2 TO 6]`
+| `WHERE addrs CONTAINS (zip >= 150)`, `addrs CONTAINS (loc.lat >= 2 AND loc.lat <= 6)`
+| the bounds of a range go in the same group: two groups may be satisfied by different elements
+
+| `{"q": "{!tuple}addrs.city:Rome", "fq": "{!tuple}addrs.zip:100"}`
+| `WHERE addrs CONTAINS (city = 'Rome') AND addrs CONTAINS (zip = 100)`
+| independent elements
+
+| `-{!tuple}addrs.city:Rome AND addrs.zip:100`
+| `WHERE addrs NOT CONTAINS (city = 'Rome' AND zip = 100) ALLOW FILTERING`
+| includes the rows without elements
+
+| `{!tuple}addrs.zip:200 AND addrs.loc.lat:1.0` (no match in DSE: different nesting levels)
+| `WHERE addrs CONTAINS (zip = 200 AND loc.lat = 1.0)` (matches)
+| more than DSE
+
+| `id:1 AND {!tuple}addrs.city:Rome`, `({!tuple}a AND {!tuple}b)`, `({!tuple}a OR {!tuple}b)`
+| `WHERE id = 1 AND addrs CONTAINS (city = 'Rome')`, `a AND b`, `a OR b`
+| ordinary AND / OR across columns
 
 | `{!tuple}direc.mapfieldkey2:dynVal2` (map entries as dynamic fields)
 | not supported
@@ -262,12 +371,16 @@ For `CREATE SEARCH INDEX ... WITH COLUMNS p.age`, create one SAI index per field
 | no `ORDER BY` or `GROUP BY` on a field
 | same as DSE
 
+| `map<text, frozen<udt>>` (refused by DSE)
+| not supported
+| same as DSE
+
 | `+{docValues}+`, `copyField`
 | not needed: every indexed field is searchable; no copy fields
 |
 
 | phrase, fuzzy and regex queries
-| `:` with an analyzer on a field; no fuzzy or regex
+| `:` with an analyzer on a single field (not inside collections); no fuzzy or regex
 | as on columns
 |===
 

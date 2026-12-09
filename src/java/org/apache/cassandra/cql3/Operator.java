@@ -624,6 +624,31 @@ public enum Operator
     }
 
     /**
+     * Checks if this operator is the negation of another one ({@code !=}, {@code NOT IN}, {@code NOT CONTAINS [KEY]},
+     * {@code NOT LIKE}): it excludes the values that the other operator accepts.
+     *
+     * @return {@code true} if this operator is a negation, {@code false} otherwise.
+     */
+    public boolean isNegation()
+    {
+        switch (this)
+        {
+            case NEQ:
+            case NOT_IN:
+            case NOT_CONTAINS:
+            case NOT_CONTAINS_KEY:
+            case NOT_LIKE_PREFIX:
+            case NOT_LIKE_SUFFIX:
+            case NOT_LIKE_CONTAINS:
+            case NOT_LIKE_MATCHES:
+            case NOT_LIKE:
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    /**
      * Checks if this operator is CONTAINS KEY operator.
      * @return {@code true} if this operator is a CONTAINS operator, {@code false} otherwise.
      */

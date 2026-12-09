@@ -54,6 +54,9 @@ import static org.apache.cassandra.cql3.statements.RequestValidations.invalidReq
 public final class SingleColumnRelation extends Relation
 {
     private final ColumnIdentifier entity;
+    public static final String FIELD_OF_ELEMENTS_MESSAGE =
+    "Invalid restriction on %s: the fields of the elements of the collection %s are restricted with %s CONTAINS (%s ...)";
+
     /**
      * The names of the fields of the path to the restricted field of a UDT or tuple column (see {@link FieldPath}),
      * {@code null} for a relation on the whole column: {@code city} for {@code addr.city = 'Rome'}.
@@ -65,6 +68,11 @@ public final class SingleColumnRelation extends Relation
     private final List<Term.Raw> inValues;
     /** The escape character of a LIKE pattern ({@code LIKE <value> ESCAPE <escape>}), {@code null} if none. */
     private final Term.Raw escape;
+    /**
+     * Whether this is a relation of a {@code CONTAINS (...)} group, on the absolute path (see
+     * {@link #withColumnPrefix}): only those may have a path through the elements of a collection.
+     */
+    private final boolean inElementGroup;
 
     private SingleColumnRelation(ColumnIdentifier entity, Term.Raw mapKey, Operator type, Term.Raw value, List<Term.Raw> inValues)
     {
@@ -79,7 +87,20 @@ public final class SingleColumnRelation extends Relation
                                  List<Term.Raw> inValues,
                                  Term.Raw escape)
     {
+        this(entity, fieldNames, mapKey, type, value, inValues, escape, false);
+    }
+
+    private SingleColumnRelation(ColumnIdentifier entity,
+                                 @Nullable List<FieldIdentifier> fieldNames,
+                                 Term.Raw mapKey,
+                                 Operator type,
+                                 Term.Raw value,
+                                 List<Term.Raw> inValues,
+                                 Term.Raw escape,
+                                 boolean inElementGroup)
+    {
         assert fieldNames == null || (!fieldNames.isEmpty() && mapKey == null);
+        this.inElementGroup = inElementGroup;
         this.entity = entity;
         this.fieldNames = fieldNames == null ? null : List.copyOf(fieldNames);
         this.mapKey = mapKey;
@@ -220,8 +241,7 @@ public final class SingleColumnRelation extends Relation
      * Resolves the path to the restricted field against the type of the column.
      *
      * @return the path to the restricted field, {@code null} for a relation on the whole column
-     * @throws InvalidRequestException if the path doesn't designate a field of the column, or if it designates a
-     * field inside a collection
+     * @throws InvalidRequestException if the path doesn't designate a field of the column
      */
     @Nullable
     private FieldPath fieldPath(ColumnMetadata columnDef)
@@ -229,14 +249,30 @@ public final class SingleColumnRelation extends Relation
         if (fieldNames == null)
             return null;
 
+        FieldPath path;
         try
         {
-            return FieldPath.resolve(columnDef.type, fieldNames);
+            path = FieldPath.resolve(columnDef.type, fieldNames);
         }
         catch (InvalidRequestException e)
         {
             throw invalidRequest("Invalid restriction on %s: %s", entityAsString(), e.getMessage());
         }
+
+        // the fields of the elements of a collection are only restricted in a group on the collection
+        if (path.hasElements() && !inElementGroup)
+        {
+            int collectionNames = path.elementsPrefix().names(columnDef.type).size();
+            String collection = collectionNames == 0
+                                ? entity.toCQLString()
+                                : entity.toCQLString() + '.' + FieldPath.toCQLString(fieldNames.subList(0, collectionNames));
+            throw invalidRequest(FIELD_OF_ELEMENTS_MESSAGE,
+                                 entityAsString(),
+                                 collection,
+                                 collection,
+                                 FieldPath.toCQLString(fieldNames.subList(collectionNames, fieldNames.size())));
+        }
+        return path;
     }
 
     @Override
@@ -261,6 +297,46 @@ public final class SingleColumnRelation extends Relation
             case LT: return new SingleColumnRelation(entity, fieldNames, null, Operator.LTE, value, null, null);
             default: return this;
         }
+    }
+
+    /**
+     * Turns a relation of a {@code CONTAINS (...)} group (see {@link ElementMatchRelation}), whose names are a path
+     * relative to the elements of a collection ({@code city} in {@code addrs CONTAINS (city = 'Rome')}), into
+     * the same relation on the absolute path from the column ({@code addrs.city = 'Rome'}).
+     *
+     * @param column the column of the collection
+     * @param collectionPath the names of the path from the column to the collection, empty if it's the column
+     * @return the relation on the absolute path
+     */
+    SingleColumnRelation withColumnPrefix(ColumnIdentifier column, List<FieldIdentifier> collectionPath)
+    {
+        assert mapKey == null;
+        List<FieldIdentifier> names = new ArrayList<>(collectionPath.size() + 1 + (fieldNames == null ? 0 : fieldNames.size()));
+        names.addAll(collectionPath);
+        // the first name, parsed as a column name, is that of a field of the elements
+        names.add(FieldIdentifier.forInternalString(entity.toString()));
+        if (fieldNames != null)
+            names.addAll(fieldNames);
+        return new SingleColumnRelation(column, names, null, relationType, value, inValues, escape, true);
+    }
+
+    /**
+     * @return the relation satisfied when this relation isn't, on the same operands: the {@code !=} of an {@code =},
+     * the {@code NOT IN} of an {@code IN} and the {@code NOT CONTAINS} of a {@code CONTAINS}; {@code null} for the
+     * other relations
+     */
+    @Nullable
+    SingleColumnRelation negation()
+    {
+        Operator negation;
+        switch (relationType)
+        {
+            case EQ: negation = Operator.NEQ; break;
+            case IN: negation = Operator.NOT_IN; break;
+            case CONTAINS: negation = Operator.NOT_CONTAINS; break;
+            default: return null;
+        }
+        return new SingleColumnRelation(entity, fieldNames, mapKey, negation, value, inValues, escape, inElementGroup);
     }
 
     public Relation renameIdentifier(ColumnIdentifier from, ColumnIdentifier to)
@@ -290,6 +366,9 @@ public final class SingleColumnRelation extends Relation
 
         if (isIN())
             return String.format("%s IN %s", entityAsString, inValues == null ? value : Tuples.tupleToString(inValues));
+
+        if (relationType == Operator.NOT_IN)
+            return String.format("%s NOT IN %s", entityAsString, inValues == null ? value : Tuples.tupleToString(inValues));
 
         if (escape != null)
             return String.format("%s %s %s ESCAPE %s", entityAsString, relationType, value, escape);

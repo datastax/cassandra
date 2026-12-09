@@ -106,8 +106,8 @@ New features
       NOT CONTAINS (collection fields) and IS NOT NULL. These restrictions need ALLOW FILTERING. A field without a
       value satisfies no restriction, != and NOT IN included, except NOT CONTAINS.
       Limitations: no IS NULL restriction; no restrictions on the fields of map type; no ORDER BY or GROUP BY on
-      fields; no restrictions on the fields of the elements of collections of UDTs or tuples. Field restrictions
-      are only accepted in SELECT WHERE clauses (not in the WHERE clauses of UPDATE, DELETE or materialized views).
+      fields. Field restrictions are only accepted in SELECT WHERE clauses (not in the WHERE clauses of UPDATE,
+      DELETE or materialized views).
     - SAI indexes on the fields of UDT and tuple columns: CREATE INDEX ON t (addr.city) USING 'sai' indexes one field
       of a frozen or non-frozen UDT or tuple column, at any nesting depth (p.home.loc.lat, t.field2); addr.tags
       indexes the values of a collection field, full(addr.tags) its whole value. The field indexes serve =, !=, <, <=,
@@ -117,6 +117,17 @@ New features
       Limitations: one index per field; no analyzers on collection fields; no map, vector or duration fields; no
       ORDER BY, BM25 or ANN on fields; ALTER TYPE ... RENAME of an indexed field is refused. See the SAI
       documentation page "Indexes on UDT and tuple fields", which also maps the DSE Search tuple queries.
+    - The fields of the elements of lists and sets of UDTs or tuples can be restricted and indexed by SAI too:
+      CREATE INDEX ON t (addrs.city) USING 'sai' (values(addrs).city is the same target). These fields are
+      restricted with a group on the collection, whose names are the fields of an element:
+      addrs CONTAINS (city = 'Rome' AND zip >= 100) selects the rows where some element satisfies all the conditions
+      (AND, OR and nested fields are accepted inside), and addrs NOT CONTAINS (...) those where no element does.
+      Groups are independent: addrs CONTAINS (city = 'Rome') AND addrs CONTAINS (zip = 100) may be satisfied by
+      two elements. A path through a collection is not a restriction: addrs.city = 'Rome' is refused.
+      Limitations: no maps (the fields of the keys or values of a map of UDTs or tuples can't be restricted or
+      indexed, and CONTAINS (...) isn't supported on maps); no nested collections (a path crosses one list or set,
+      and groups can't be nested); index_analyzer and query_analyzer are refused on the fields inside collections
+      ('case_sensitive', 'normalize' and 'ascii' are allowed); CONTAINS (...) is only accepted in SELECT.
     - The system views system_views.indexes and system_views.sai_column_indexes have two new columns: field_path
       (the path to the indexed field, null for an index on a column) and target (the index target in CQL form).
 
@@ -133,7 +144,8 @@ Upgrading
       receives a read failure ("... failures: UNKNOWN from ..."), never wrong results.
     - Before downgrading to a version without this feature, drop the indexes on UDT and tuple fields: the older
       version can't load them.
-    - SAI NOT CONTAINS and NOT CONTAINS KEY on non-frozen collection columns no longer subtract the rows of the index
+    - SAI NOT CONTAINS and NOT CONTAINS KEY on non-frozen collection columns (and NOT CONTAINS (...) groups with a
+      single =, IN or CONTAINS on the fields inside collections) no longer subtract the rows of the index
       terms that may be stale, which returned too few rows: when a source (memtable or SSTable) may hold expired cells
       (TTL), it doesn't subtract its keys, and when the table has partition deletions or range tombstones (or, for the
       SSTables of tables with clustering columns, any tombstone), the restriction is evaluated by scanning the keys and

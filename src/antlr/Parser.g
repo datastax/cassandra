@@ -899,7 +899,7 @@ createIndexStatement returns [CreateIndexStatement.Raw stmt]
 
 indexIdent [List<IndexTarget.Raw> targets]
     : c=cident p=fieldPath?                               { $targets.add(IndexTarget.Raw.simpleIndexOn(c, p)); }
-    | K_VALUES '(' c=cident p=fieldPath? ')'              { $targets.add(IndexTarget.Raw.valuesOf(c, p)); }
+    | K_VALUES '(' c=cident p=fieldPath? ')' e=fieldPath? { $targets.add(IndexTarget.Raw.valuesOf(c, p, e)); }
     | K_KEYS '(' c=cident ')'                             { $targets.add(IndexTarget.Raw.keysOf(c)); }
     | K_ENTRIES '(' c=cident ')'                          { $targets.add(IndexTarget.Raw.keysAndValuesOf(c)); }
     | K_FULL '(' c=cident p=fieldPath? ')'                { $targets.add(IndexTarget.Raw.fullCollection(c, p)); }
@@ -1849,7 +1849,13 @@ relation[WhereClause.Builder clauses]
         { $clauses.add(SingleColumnRelation.createInRelation($name.id, p, inValues)); }
     | name=cident p=fieldPath? K_NOT K_IN inValues=singleColumnInValues
             { $clauses.add(SingleColumnRelation.createNotInRelation($name.id, p, inValues)); }
-    | name=cident p=fieldPath? rt=containsOperator t=term { $clauses.add(SingleColumnRelation.create(name, p, rt, t)); }
+    | name=cident p=fieldPath?
+      ( (K_CONTAINS elementMatchGroup)=> K_CONTAINS g=elementMatchGroup
+            { $clauses.add(ElementMatchRelation.create(name, p, false, g)); }
+      | (K_NOT K_CONTAINS elementMatchGroup)=> K_NOT K_CONTAINS g=elementMatchGroup
+            { $clauses.add(ElementMatchRelation.create(name, p, true, g)); }
+      | rt=containsOperator t=term { $clauses.add(SingleColumnRelation.create(name, p, rt, t)); }
+      )
     | name=cident '[' key=term ']' type=relationType t=term { $clauses.add(new SingleColumnRelation(name, key, type, t)); }
     | ids=tupleOfIdentifiers
       ( K_IN
@@ -1881,6 +1887,19 @@ relation[WhereClause.Builder clauses]
       | type=relationType tupleMarker=markerForTuple /* (a, b, c) >= ? */
           { $clauses.add(MultiColumnRelation.createNonInRelation(ids, type, tupleMarker)); }
       )
+    ;
+
+/**
+ * The conditions on one element of a collection of UDTs or tuples, for example the '(city = 'Rome' AND zip = 100)' of
+ * 'WHERE addrs CONTAINS (city = 'Rome' AND zip = 100)': a WHERE expression whose names are paths relative to the
+ * element. The syntactic predicates of the relation try the group before the term: a term in parentheses is a tuple
+ * literal ('CONTAINS ('foo', 1)') or starts with a type cast ('CONTAINS (int) 1'), and no term is a WHERE expression.
+ * The rule is memoized so that the groups nested in a group, which are refused later, are not parsed twice per level.
+ */
+elementMatchGroup returns [WhereClause clause]
+    options { memoize=true; }
+    @init { WhereClause.Builder builder = new WhereClause.Builder(); }
+    : '(' expression[builder] ')' { $clause = builder.build(); }
     ;
 
 containsOperator returns [Operator o]
