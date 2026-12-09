@@ -2304,6 +2304,62 @@
     </testmacro>
   </target>
 
+  <!-- JVM arguments of the DSE 6 compatibility dtests (pass them as -Dtest.jvm.args to test-jvm-dtest-some): opens
+       for the jamm of the HCD 1.2 instances, and on JDK 17+ the security manager the HCD 1.2 nodetool installs. -->
+  <condition property="dse.compat.security.manager.arg" value="-Djava.security.manager=allow" else="">
+    <not><equals arg1="${ant.java.version}" arg2="11"/></not>
+  </condition>
+  <property name="dse.compat.test.jvm.args"
+            value="--add-opens java.base/java.util.concurrent.atomic=ALL-UNNAMED
+                   --add-opens java.base/java.util.concurrent=ALL-UNNAMED
+                   --add-opens java.base/java.util.concurrent.locks=ALL-UNNAMED ${dse.compat.security.manager.arg}"/>
+  <!-- Must match DseDialectTestBase.HCD12_DTEST_JAR_VERSION (checked by _check-hcd12-dtest-jar). -->
+  <property name="dse.compat.hcd12.dtest.jar.version" value="4.0.11.0"/>
+  <property name="dse.compat.hcd12.dtest.jar"
+            value="${build.dir}/hcd12-dtest-jar/dtest-${dse.compat.hcd12.dtest.jar.version}.jar"/>
+  <property name="dse.compat.test.base"
+            value="${test.distributed.src}/org/apache/cassandra/distributed/test/dsecompat/DseDialectTestBase.java"/>
+
+  <!-- The DSE 6 compatibility dtests (test/distributed/.../dsecompat): HCD 1.2 nodes upgraded in place to this build.
+       They need the HCD 1.2 dtest jar from test/bin/build-hcd12-dtest-jar.sh (JDK 11), in a directory of its own.
+       Run one class with -Dtest.name=<simple class name>; each class runs in its own JVM. -->
+  <target name="_check-hcd12-dtest-jar">
+    <fail message="${dse.compat.hcd12.dtest.jar} is missing:
+                   build it with test/bin/build-hcd12-dtest-jar.sh (needs a JDK 11)">
+      <condition><not><available file="${dse.compat.hcd12.dtest.jar}"/></not></condition>
+    </fail>
+    <fail message="dse.compat.hcd12.dtest.jar.version (${dse.compat.hcd12.dtest.jar.version}) differs from
+                   HCD12_DTEST_JAR_VERSION in ${dse.compat.test.base}: the tests would skip themselves">
+      <condition>
+        <not>
+          <resourcecontains resource="${dse.compat.test.base}"
+                            substring="HCD12_DTEST_JAR_VERSION = &quot;${dse.compat.hcd12.dtest.jar.version}&quot;;"/>
+        </not>
+      </condition>
+    </fail>
+    <fail message="No DSE 6 compatibility test matches -Dtest.name=${test.name}:
+                   give a simple class name (or a file name pattern) under dsecompat/">
+      <condition>
+        <resourcecount when="equal" count="0">
+          <fileset dir="${test.distributed.src}" includes="**/dsecompat/${test.name}.java"/>
+        </resourcecount>
+      </condition>
+    </fail>
+  </target>
+  <target name="test-jvm-dtest-dse" depends="_check-hcd12-dtest-jar, dtest-jar"
+          description="Execute the DSE 6 compatibility in-jvm dtests">
+    <testmacro inputdir="${test.distributed.src}" timeout="${test.distributed.timeout}" forkmode="perTest"
+               showoutput="true" filter="**/dsecompat/${test.name}.java">
+      <!-- the HCD 1.2 instances carry an older jamm that measures objects by reflection on JDK 17 -->
+      <jvmarg line="${dse.compat.test.jvm.args}"/>
+      <jvmarg value="-Dlogback.configurationFile=test/conf/logback-dtest.xml"/>
+      <jvmarg value="-Dcassandra.ring_delay_ms=10000"/>
+      <jvmarg value="-Dcassandra.tolerate_sstable_size=true"/>
+      <jvmarg value="-Dcassandra.skip_sync=true" />
+      <jvmarg value="-Xmx8G"/>
+    </testmacro>
+  </target>
+
   <!-- Use this with an FQDN for test class or upgrade test, and an optional csv list of methods like this:
       ant test-jvm-dtest-some -Dtest.name=org.apache.cassandra.distributed.test.ResourceLeakTest
       ant test-jvm-dtest-some -Dtest.name=org.apache.cassandra.distributed.test.ResourceLeakTest -Dtest.methods=looperTest
