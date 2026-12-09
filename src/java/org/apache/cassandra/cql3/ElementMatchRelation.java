@@ -60,6 +60,9 @@ public final class ElementMatchRelation extends Relation
     public static final String ON_MAP_MESSAGE =
     "CONTAINS (...) is not supported on maps: %s is of type %s";
 
+    public static final String NESTED_COLLECTION_MESSAGE =
+    "Invalid restriction on %s: nested collections are not supported";
+
     public static final String UNSUPPORTED_RELATION_MESSAGE =
     "Only relations on the fields of the elements are supported in CONTAINS (...) groups: %s";
 
@@ -134,6 +137,10 @@ public final class ElementMatchRelation extends Relation
             }
         }
 
+        // the collection is reached through UDTs and tuples only
+        if (collectionPath != null && collectionPath.hasElements())
+            throw invalidRequest(NESTED_COLLECTION_MESSAGE, collectionAsString());
+
         AbstractType<?> collectionType = (collectionPath == null ? column.type : collectionPath.leafType(column.type)).unwrap();
         checkFalse(collectionType instanceof MapType, ON_MAP_MESSAGE, collectionAsString(), collectionType.asCQL3Type());
         checkTrue(collectionType.isCollection() && FieldPath.isTupleOrUDT(FieldPath.Step.ELEMENTS.apply(collectionType).unwrap()),
@@ -143,16 +150,15 @@ public final class ElementMatchRelation extends Relation
         List<FieldIdentifier> collectionNames = fieldNames == null ? Collections.emptyList() : fieldNames;
         ElementMatchRestriction.Group root = group(table, prefix, collectionNames, clause.root().conjunctiveForm(), boundNames, indexHints);
 
-        // a NOT CONTAINS (...) group with a single equality is the != on its field: no element is equal (the = on a
-        // field always compares the values, whatever the indexes)
+        // a NOT CONTAINS (...) group with a single =, IN or CONTAINS is the negation of that relation on the field,
+        // which no element may satisfy: the indexes serve it as "all the rows but those with a matching element"
         SingleColumnRestriction reduced = null;
         if (negated)
         {
             SingleColumnRelation relation = root.singleLeaf() == null ? null : singleRelation(clause.root());
-            if (relation != null && relation.operator() == Operator.EQ)
-                reduced = (SingleColumnRestriction) relation.withColumnPrefix(entity, collectionNames)
-                                                            .withOperator(Operator.NEQ)
-                                                            .toRestriction(table, boundNames, indexHints);
+            SingleColumnRelation negation = relation == null ? null : relation.withColumnPrefix(entity, collectionNames).negation();
+            if (negation != null)
+                reduced = (SingleColumnRestriction) negation.toRestriction(table, boundNames, indexHints);
         }
 
         return new ElementMatchRestriction(column, prefix, negated, root, reduced, toCQLString());

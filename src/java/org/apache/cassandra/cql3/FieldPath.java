@@ -127,12 +127,15 @@ public final class FieldPath
         StringBuilder prefix = new StringBuilder();
         for (FieldIdentifier name : names)
         {
-            // cross the lists and sets, whose elements must be UDTs or tuples to access a field of them
+            // cross a list or set, whose elements must be UDTs or tuples to access a field of them: once per path
             while (type.isCollection())
             {
                 CollectionType<?> collection = (CollectionType<?>) type;
                 if (collection.kind == CollectionType.Kind.MAP)
                     throw new InvalidRequestException(String.format("Cannot access field %s of %s of type %s: field paths through maps are not supported",
+                                                                    name, describe(prefix), type.asCQL3Type()));
+                if (steps.contains(Step.ELEMENTS))
+                    throw new InvalidRequestException(String.format("Cannot access field %s of %s of type %s: nested collections are not supported",
                                                                     name, describe(prefix), type.asCQL3Type()));
                 type = elementsType(collection);
                 steps.add(Step.ELEMENTS);
@@ -265,6 +268,17 @@ public final class FieldPath
     {
         assert isStrictlyUnder(prefix) : this + " is not under " + prefix;
         return new FieldPath(steps.subList(prefix.steps.size(), steps.size()));
+    }
+
+    /**
+     * @return the steps of this path up to the elements of the collection it crosses: the prefix of the paths
+     * relative to those elements
+     */
+    public FieldPath elementsPrefix()
+    {
+        int index = steps.indexOf(Step.ELEMENTS);
+        assert index >= 0 : this + " doesn't cross a collection";
+        return new FieldPath(steps.subList(0, index + 1));
     }
 
     /**

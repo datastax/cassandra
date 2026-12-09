@@ -37,17 +37,19 @@ import org.apache.cassandra.schema.ColumnMetadata;
  * some element of a collection of UDTs or tuples satisfies all the conditions of the group, or, for
  * {@code NOT CONTAINS (...)}, no element does (a row without elements satisfies it). The elements are those reached
  * by the {@link #fieldPath() prefix} (see {@link FieldPath#elementsOf}), the conditions are restrictions on the
- * absolute paths under the prefix, as if they were written outside the group ({@code addrs.city = 'Rome'}), but they
- * are evaluated on each element (see {@link RowFilter.ElementMatchExpression}).
+ * absolute paths under the prefix ({@code addrs.city}, a path that CQL only accepts in index targets), but they are
+ * evaluated on each element (see {@link RowFilter.ElementMatchExpression}).
  * <p>
  * Indexes: the positive conditions of a {@code CONTAINS (...)} group, each on "some element", select a superset of
  * the rows satisfying the group (the candidates); the negative ones ({@code !=}, {@code NOT IN},
  * {@code NOT CONTAINS}) are element-level, they select nothing. So the group is served by the indexes if they serve
  * enough of its positive conditions to restrict the rows: one of an AND, all of an OR (see {@link #restricts}); the
  * other conditions, and the same-element check, are evaluated on the candidate rows. A {@code NOT CONTAINS (...)}
- * group can't be served by the superset (it isn't subtracted), except if it's a single equality, which is the
- * {@code !=} on its field ({@code addrs NOT CONTAINS (city = 'Rome')} is {@code addrs.city != 'Rome'}): the
- * group is then replaced by that {@code !=} (its {@link #reduced} restriction), whatever the indexes.
+ * group can't be served by the superset (it isn't subtracted), except if it has a single {@code =}, {@code IN} or
+ * {@code CONTAINS}: it is then the negation of that relation on the absolute path ({@code !=}, {@code NOT IN},
+ * {@code NOT CONTAINS}), which on a path through a collection is satisfied when no element matches, and which the
+ * index on the field serves. The group is replaced by that negation (its {@link #reduced} restriction), whatever the
+ * indexes.
  * <p>
  * A {@code NOT IN} with an empty list restricts nothing, as outside the groups: a group left without conditions is
  * satisfied by any element.
@@ -56,7 +58,7 @@ public final class ElementMatchRestriction extends SingleColumnRestriction
 {
     private final boolean negated;
     private final Group root;
-    // the restriction replacing the group: the != of a NOT CONTAINS (...) group with a single equality
+    // the restriction replacing the group: the negation of the single =, IN or CONTAINS of a NOT CONTAINS (...) group
     @Nullable
     private final SingleColumnRestriction reduced;
     // the CQL form of the group, for messages
@@ -87,7 +89,7 @@ public final class ElementMatchRestriction extends SingleColumnRestriction
 
     /**
      * Whether no index can serve this group: a {@code NOT CONTAINS (...)} group that isn't replaced by a
-     * {@code !=}, which has no candidates and is always filtered.
+     * negation, which has no candidates and is always filtered.
      */
     public boolean isFilteredOnly()
     {

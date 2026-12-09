@@ -2240,6 +2240,11 @@ public class RowFilter
             if (steps.get(steps.size() - 1).kind != FieldPath.Step.Kind.FIELD)
                 throw new InvalidRequestException(String.format("Invalid field path %s for %s %s of type %s: it doesn't end with a field",
                                                                 fieldPath, root, column.name, rootType.asCQL3Type()));
+            // a path crosses a collection at most once, and never inside the elements of a group
+            long crossed = steps.stream().filter(step -> step.kind == FieldPath.Step.Kind.ELEMENTS).count();
+            if (crossed > (isRelative ? 0 : 1))
+                throw new InvalidRequestException(String.format("Invalid field path %s for %s %s of type %s: nested collections are not supported",
+                                                                fieldPath, root, column.name, rootType.asCQL3Type()));
             this.isMultiValued = fieldPath.hasElements();
             // the coordinator only builds these expressions on supported fields, with supported operators; a replica
             // checks what it reads
@@ -2386,6 +2391,33 @@ public class RowFilter
                 default:
                     return isSatisfiedBy(fieldType, fieldValue);
             }
+        }
+
+        @Override
+        public String toCQLString(Redaction redaction)
+        {
+            if (isRelative || !fieldPath.hasElements())
+                return super.toCQLString(redaction);
+
+            // An expression on the fields of the elements of a collection is written as the group that CQL accepts:
+            // 'addrs CONTAINS (city = 'Rome')', and for a negation, which no element may violate,
+            // 'addrs NOT CONTAINS (city = 'Rome')'.
+            Operator positive;
+            switch (operator)
+            {
+                case NEQ: positive = Operator.EQ; break;
+                case NOT_IN: positive = Operator.IN; break;
+                case NOT_CONTAINS: positive = Operator.CONTAINS; break;
+                default: positive = operator;
+            }
+            FieldPath prefix = fieldPath.elementsPrefix();
+            String collection = prefix.toCQLString(column.type);
+            FieldExpression condition = relative(column, prefix.leafType(column.type).unwrap(), fieldPath.relativeTo(prefix), positive, value, analyzer());
+            return String.format("%s%s %s (%s)",
+                                 column.name.toCQLString(),
+                                 collection.isEmpty() ? "" : '.' + collection,
+                                 positive == operator ? "CONTAINS" : "NOT CONTAINS",
+                                 condition.toCQLString(redaction));
         }
 
         @Override
