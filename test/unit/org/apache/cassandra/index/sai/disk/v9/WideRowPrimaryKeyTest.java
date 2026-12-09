@@ -23,19 +23,32 @@ import java.util.Arrays;
 import com.google.common.base.Stopwatch;
 import org.junit.Test;
 
+import org.apache.cassandra.db.Clustering;
 import org.apache.cassandra.db.DecoratedKey;
 import org.apache.cassandra.index.sai.disk.PrimaryKeyMap;
 import org.apache.cassandra.index.sai.disk.format.IndexComponents;
 import org.apache.cassandra.index.sai.disk.format.IndexDescriptor;
 import org.apache.cassandra.index.sai.utils.AbstractPrimaryKeyTest;
 import org.apache.cassandra.index.sai.utils.PrimaryKey;
+import org.apache.cassandra.index.sai.utils.TypeUtil;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
+import org.apache.cassandra.utils.bytecomparable.ByteComparable;
 
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 public class WideRowPrimaryKeyTest extends AbstractPrimaryKeyTest
 {
+    @Test
+    public void testStaticRowKeyEncoding()
+    {
+        V9RowAwarePrimaryKeyFactory factory = new V9RowAwarePrimaryKeyFactory(compositePartitionMultipleClusteringAsc.comparator);
+        DecoratedKey partitionKey = makeKey(compositePartitionMultipleClusteringAsc, 1, 1);
+        PrimaryKey rowKey = factory.create(partitionKey, makeClustering(compositePartitionMultipleClusteringAsc, "a", "b"));
+        PrimaryKey staticRowKey = factory.create(partitionKey, Clustering.STATIC_CLUSTERING);
+        assertEquals(0, ByteComparable.compare(staticRowKey::asComparableBytes, rowKey.forStaticRow()::asComparableBytes, TypeUtil.BYTE_COMPARABLE_VERSION));
+    }
+
     @Test
     public void testRandomly() throws Throwable
     {

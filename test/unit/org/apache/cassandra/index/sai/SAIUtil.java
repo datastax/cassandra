@@ -56,17 +56,31 @@ public class SAIUtil
         setCurrentVersion(new CustomVersionSelector(defaultVersion, versionsPerKeyspace));
     }
 
-    public static void setCurrentVersion(Version.Selector versionSelector)
+    /**
+     * Sets the version selector without updating the existing indexes, which keep the version they were created with,
+     * as with a custom selector whose version changes at runtime.
+     */
+    public static void setVersionSelector(Version.Selector versionSelector)
     {
         try
         {
-            // set the current version
             Field field = Version.class.getDeclaredField("SELECTOR");
             field.setAccessible(true);
             Field modifiersField = ReflectionUtils.getField(Field.class, "modifiers");
             modifiersField.setAccessible(true);
             field.set(null, versionSelector);
+        }
+        catch (Exception e)
+        {
+            throw new RuntimeException(e);
+        }
+    }
 
+    public static void setCurrentVersion(Version.Selector versionSelector)
+    {
+        setVersionSelector(versionSelector);
+        try
+        {
             // update the index contexts for each keyspace
             for (String keyspaceName : Schema.instance.getKeyspaces())
             {
@@ -83,7 +97,7 @@ public class SAIUtil
                             StorageAttachedIndex sai = (StorageAttachedIndex)index;
                             IndexContext context = sai.getIndexContext();
 
-                            field = IndexContext.class.getDeclaredField("version");
+                            Field field = IndexContext.class.getDeclaredField("version");
                             field.setAccessible(true);
                             field.set(context, version);
 
