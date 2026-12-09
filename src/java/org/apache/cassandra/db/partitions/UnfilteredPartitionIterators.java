@@ -324,6 +324,9 @@ public abstract class UnfilteredPartitionIterators
         {
             try (UnfilteredRowIterator partition = iterator.next())
             {
+                // DSE 6.8 and 6.9 return the partitions they find nothing in, and leave them out of their digests
+                if (digest.digestsAsDse6() && partition.isEmpty())
+                    continue;
                 UnfilteredRowIterators.digest(partition, digest, version);
             }
         }
