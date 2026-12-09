@@ -26,7 +26,7 @@ import org.apache.cassandra.config.DatabaseDescriptor;
 
 /**
  * Counts the requests this node refused because of the DSE 6 compatibility mode, by what was refused: the
- * message features that cannot be sent to a DSE 6 peer (verbs and reads the pre-4.0 dialect lacks). The counters are
+ * message features that cannot be sent to a DSE 6 peer and the statements DSE 6 cannot follow. The counters are
  * shown by {@code nodetool compatstatus}, so that an operator sees what the upgrade window is holding back.
  * <p>
  * The counters are keyed by free-form names chosen by the callers; a counter is created on first use. New refusals
