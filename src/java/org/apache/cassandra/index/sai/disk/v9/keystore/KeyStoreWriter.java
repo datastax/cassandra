@@ -120,7 +120,7 @@ public class KeyStoreWriter implements Closeable
      * Appends a key at the end of the sequence.
      *
      * @throws IOException              if write to disk fails
-     * @throws IllegalArgumentException if the key is not greater than the previous added key
+     * @throws IllegalArgumentException if the key is empty or not greater than the previous added key
      */
     public void add(final @Nonnull ByteComparable key) throws IOException
     {
@@ -128,6 +128,10 @@ public class KeyStoreWriter implements Closeable
         copyBytes(key, tempKey);
 
         BytesRef keyRef = tempKey.get();
+
+        // An empty key would be written as a repeat of the previous key
+        if (keyRef.length == 0)
+            throw new IllegalArgumentException("Keys must not be empty");
 
         if (clustering && inPartition && compareKeys(keyRef, prevKey.get()) <= 0)
                 throw new IllegalArgumentException("Clustering keys must be in ascending lexicographical order");

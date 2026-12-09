@@ -18,7 +18,6 @@
 
 package org.apache.cassandra.index.sai.disk.v9;
 
-import java.io.IOException;
 import java.util.Arrays;
 
 import javax.annotation.concurrent.NotThreadSafe;
@@ -98,9 +97,10 @@ public class WidePrimaryKeyMap extends SkinnyPrimaryKeyMap
                 this.clusteringKeyReader = new KeyLookup(clustingingKeyBlocksFileLocal, clusteringKeyBlockOffsetsFileLocal,
                                                          clusteringKeyMeta, clusteringKeyBlockOffsetsMeta);
             }
-            catch (IOException e)
+            catch (Throwable t)
             {
-                throw Throwables.unchecked(Throwables.close(e, clusteringKeyBlockOffsetsFileLocal, clustingingKeyBlocksFileLocal, partitionToSizeFileLocal));
+                t = Throwables.close(t, clusteringKeyBlockOffsetsFileLocal, clustingingKeyBlocksFileLocal, partitionToSizeFileLocal);
+                throw Throwables.unchecked(Throwables.perform(t, super::close));
             }
             this.clusteringComparator = sstable.metadata().comparator;
 
@@ -270,16 +270,9 @@ public class WidePrimaryKeyMap extends SkinnyPrimaryKeyMap
             // the floor is the *greatest* row ID associated with this prefix.
             if (key.isTokenOnly())
                 return lastRowOfToken(rowId);
+            // rowId is the first row of the partition
             if (isPartitionKey(key))
-                return startOfNextPartition(rowId) - 1;
-
-            // If STATIC CLUSTERING, then rowID is the last row in the matching partition.
-            // Floor reverts to return the first row in the partition instead.
-            if (readClusteringKey(rowId).isEmpty())
-            {
-                long partitionId = rowIdToPartitionIdArray.get(rowId);
-                return rowIdToPartitionIdArray.ceilingIndex(partitionId);
-            }
+                return jumpToNextPartitionStart(rowId) - 1;
 
             return rowId;
         }
@@ -364,18 +357,5 @@ public class WidePrimaryKeyMap extends SkinnyPrimaryKeyMap
         while (nextPartitionStart < rowIdToTokenArray.length() && rowIdToTokenArray.get(nextPartitionStart) == token)
             nextPartitionStart = jumpToNextPartitionStart(nextPartitionStart);
         return nextPartitionStart - 1;
-    }
-
-    // Returns the first rowId of the next partition or the number of rows if supplied rowId is in the last partition
-    private long startOfNextPartition(long rowId)
-    {
-        long partitionId = rowIdToPartitionIdArray.get(rowId);
-        long partitionSize = partitionIdToSizeArray.get(partitionId);
-        if (partitionSize == -1)
-            return rowIdToPartitionIdArray.length();
-
-        // Find the first row of this partition, then add partition size
-        long firstRowOfPartition = rowIdToPartitionIdArray.ceilingIndex(partitionId);
-        return firstRowOfPartition + partitionSize;
     }
 }

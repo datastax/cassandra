@@ -172,7 +172,8 @@ public class V9SSTableComponentsWriter implements PerSSTableWriter
     @Override
     public void complete(Stopwatch stopwatch) throws IOException
     {
-        partitionSizeWriter.add(partitionRowCount);
+        if (partitionId >= 0)
+            partitionSizeWriter.add(partitionRowCount);
         IOUtils.close(tokenWriter, partitionSizeWriter, partitionRowsWriter,
                       partitionKeysWriter, clusteringKeysWriter, metadataWriter);
         perSSTableComponents.markComplete();
