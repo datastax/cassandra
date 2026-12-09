@@ -108,7 +108,7 @@ public class Dse6StartupChecksTest
     {
         modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
         storageModeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
-        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.HCD_1);
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.UPGRADING);
         dataDirectoriesBefore = DatabaseDescriptor.getAllDataFileLocations();
         commitLogBefore = DatabaseDescriptor.getCommitLogLocation();
         metadataBefore = DatabaseDescriptor.getMetadataDirectory();
@@ -148,7 +148,7 @@ public class Dse6StartupChecksTest
 
     private static void none()
     {
-        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.HCD_1);
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.UPGRADING);
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
     }
 
@@ -490,7 +490,7 @@ public class Dse6StartupChecksTest
         assertThat(DseUpgradeMarker.writeIfAbsent()).isTrue();
         assertThatThrownBy(() -> StartupChecks.checkDsePeersWithoutFlag.execute(OPTIONS))
         .isInstanceOf(StartupException.class)
-        .hasMessageContaining("storage_compatibility_mode is HCD_1 but the DSE 6 upgrade marker")
+        .hasMessageContaining("storage_compatibility_mode is UPGRADING but the DSE 6 upgrade marker")
         .hasMessageContaining(DseUpgradeMarker.FILE_NAME + " is present: DSE 6 peers may still be in the cluster")
         .hasMessageContaining("once every node runs this software, delete the marker")
         .hasMessageContaining(STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS.getKey() + "=true")
@@ -651,7 +651,7 @@ public class Dse6StartupChecksTest
         writePeersRecord("10.0.0.2:7000", "10.0.0.3:7000");
         assertThatThrownBy(() -> StartupChecks.checkDsePeersWithoutFlag.execute(OPTIONS))
         .isInstanceOf(StartupException.class)
-        .hasMessage("storage_compatibility_mode is HCD_1 but the record of DSE 6 peers " + DsePeersRecord.path() +
+        .hasMessage("storage_compatibility_mode is UPGRADING but the record of DSE 6 peers " + DsePeersRecord.path() +
                     " listing " +
                     "[10.0.0.2:7000, 10.0.0.3:7000] is present: DSE 6 peers may still be in the cluster. Set " +
                     "storage_compatibility_mode: DSE_6_8 or DSE_6_9, or the record empties itself once " +
@@ -696,7 +696,7 @@ public class Dse6StartupChecksTest
         Files.createDirectories(DsePeersRecord.path());
         assertThatThrownBy(() -> StartupChecks.checkDsePeersWithoutFlag.execute(OPTIONS))
         .isInstanceOf(StartupException.class)
-        .hasMessageStartingWith("storage_compatibility_mode is HCD_1 but the record of DSE 6 peers " +
+        .hasMessageStartingWith("storage_compatibility_mode is UPGRADING but the record of DSE 6 peers " +
                                 DsePeersRecord.path() + " cannot be read (")
         .hasMessageContaining("): DSE 6 peers may still be in the cluster. Set storage_compatibility_mode: " +
                               "DSE_6_8 or DSE_6_9, or make the record readable, or start with ")
