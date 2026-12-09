@@ -68,6 +68,8 @@ public final class IndexMetadata
     public static final Serializer serializer = new Serializer();
 
     static final String INDEX_POSTFIX = "_idx";
+    /** The class name of SAI indexes created on DSE 6.8, an alias of SAI for schemas loaded from DSE. */
+    public static final String DSE_STORAGE_ATTACHED_INDEX = "com.datastax.bdp.index.StorageAttachedIndex";
     /**
      * A mapping of user-friendly index names to their fully qualified index class names.
      */
@@ -83,6 +85,7 @@ public final class IndexMetadata
     {
         indexNameAliases.put(StorageAttachedIndex.NAME, StorageAttachedIndex.class.getCanonicalName());
         indexNameAliases.put(StorageAttachedIndex.class.getSimpleName().toLowerCase(), StorageAttachedIndex.class.getCanonicalName());
+        indexNameAliases.put(DSE_STORAGE_ATTACHED_INDEX.toLowerCase(), StorageAttachedIndex.class.getCanonicalName());
         loadTrustedIndexImplementations(CassandraRelevantProperties.TRUSTED_INDEX_IMPLEMENTATIONS.getString());
     }
 
