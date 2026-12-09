@@ -303,6 +303,16 @@ public class CassandraDaemon
             throw e;
         }
 
+        // before the keyspaces are opened, so that no sstable of a DSE feature is read
+        try
+        {
+            DseNonCoreTraces.verifyAtStartup();
+        }
+        catch (StartupException e)
+        {
+            exitOrFail(e.returnCode, e.getMessage(), e.getCause());
+        }
+
         setupVirtualKeyspaces();
 
         try
@@ -392,6 +402,16 @@ public class CassandraDaemon
 
         // Prepared statements
         QueryProcessor.instance.preloadPreparedStatements();
+
+        // reads system_auth: after the schema load and the commit log replay, before the node joins the ring
+        try
+        {
+            DseAccessControlCheck.verifyAtStartup();
+        }
+        catch (StartupException e)
+        {
+            exitOrFail(e.returnCode, e.getMessage(), e.getCause());
+        }
 
         // Server-side half of the nodetool extensions (see NodeToolServerExtension): typically registers the MBeans
         // that the commands contributed through NodeToolExtension talk to. Runs before the node joins the ring, so

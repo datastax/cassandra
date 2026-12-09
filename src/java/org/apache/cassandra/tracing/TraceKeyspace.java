@@ -30,6 +30,7 @@ import org.apache.cassandra.db.Mutation;
 import org.apache.cassandra.db.partitions.PartitionUpdate;
 import org.apache.cassandra.db.rows.Row;
 import org.apache.cassandra.gms.Gossiper;
+import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.schema.KeyspaceMetadata;
 import org.apache.cassandra.schema.KeyspaceParams;
 import org.apache.cassandra.schema.SchemaConstants;
@@ -114,6 +115,12 @@ public final class TraceKeyspace
                                        Tables.of(Sessions, Events));
     }
 
+    // not with a pre-4.0 node in the cluster, nor in the DSE 6 mode, where system_traces keeps DSE's definition
+    private static boolean writesPortColumns()
+    {
+        return !DseCompat.enabled() && !Gossiper.instance.hasMajorVersion3OrUnknownNodes();
+    }
+
     static Mutation makeStartSessionMutation(ByteBuffer sessionId,
                                              InetAddress client,
                                              Map<String, String> parameters,
@@ -127,7 +134,7 @@ public final class TraceKeyspace
         rb.ttl(ttl)
           .add("client", client)
           .add("coordinator", FBUtilities.getBroadcastAddressAndPort().getAddress());
-        if (!Gossiper.instance.hasMajorVersion3OrUnknownNodes())
+        if (writesPortColumns())
             rb.add("coordinator_port", FBUtilities.getBroadcastAddressAndPort().getPort());
         rb.add("request", request)
           .add("started_at", new Date(startedAt))
@@ -154,7 +161,7 @@ public final class TraceKeyspace
 
         rowBuilder.add("activity", message)
                   .add("source", FBUtilities.getBroadcastAddressAndPort().getAddress());
-        if (!Gossiper.instance.hasMajorVersion3OrUnknownNodes())
+        if (writesPortColumns())
             rowBuilder.add("source_port", FBUtilities.getBroadcastAddressAndPort().getPort());
         rowBuilder.add("thread", threadName);
 
