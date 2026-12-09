@@ -499,16 +499,14 @@ public class OutboundConnection
         JVMStabilityInspector.inspectThrowable(t);
         releaseCapacity(1, canonicalSize(message));
         errorCount += 1;
-        errorBytes += pre40 ? pre40SizeOrCanonical(message, messagingVersion) : message.serializedSize(messagingVersion);
+        // a pre-4.0 sizing may be what failed: the canonical size was computed when the message was queued
+        errorBytes += pre40 ? canonicalSize(message) : message.serializedSize(messagingVersion);
         callbacks.onFailedSerialize(message, template.to, messagingVersion, bytesWrittenToNetwork, t);
     }
 
     /**
-     * DSE 6 compatibility mode: a request whose verb does not exist in the pre-4.0 dialect, queued before the peer's
-     * version was known (MessagingService refuses it before queuing otherwise), fails to serialize on a connection
-     * that turned out to speak that dialect. It is dropped once, counted as a refusal, and its callback fails at once;
-     * the message cannot be sized at the connection's version, so its canonical size is accounted. Like any message
-     * that fails to serialize, it also counts in the connection's error count and bytes.
+     * DSE 6 mode: a verb the pre-4.0 dialect lacks fails when sized, before any byte is written; the message is
+     * dropped, counted as a refusal, and its callback fails at once.
      */
     private void onRefusedForPre40Peer(Message<?> message)
     {
@@ -519,23 +517,6 @@ public class OutboundConnection
         errorBytes += canonicalSize(message);
         DseCompatRefusals.refused(DseCompat.refusedVerb(message.verb()));
         callbacks.onRefused(message, template.to);
-    }
-
-    /**
-     * The size at a pre-4.0 version of a message that failed to serialize, or its canonical size when it cannot even be
-     * sized at that version: this must not throw, or the message would never leave the queue.
-     */
-    private int pre40SizeOrCanonical(Message<?> message, int messagingVersion)
-    {
-        try
-        {
-            return message.serializedSize(messagingVersion);
-        }
-        catch (Throwable t)
-        {
-            JVMStabilityInspector.inspectThrowable(t);
-            return canonicalSize(message);
-        }
     }
 
     /**
@@ -1174,9 +1155,8 @@ public class OutboundConnection
                         assert !state.isClosed();
 
                         MessagingSuccess success = result.success();
-                        // DSE 6 compatibility mode: the peer's version rose to 4.0 or later while this connection was made
-                        // in the dialect; it is made again, with the 4.0-style handshake: at once the first time, then
-                        // with the delays of a failed attempt, so that a version going back and forth cannot spin
+                        // DSE 6 mode: made in the dialect for a peer now at 4.0 or later; remade at once the first
+                        // time, then with the delays of a failed attempt, so that a changing version cannot spin
                         if (DseCompat.enabled() && DseDialectVersions.supersededDialect(settings.to, success.messagingVersion, MessagingService.instance().versions))
                         {
                             success.channel.close();

@@ -92,17 +92,7 @@ class HandshakeProtocol
 
         /**
          * The version a pre-4.0 peer reads from the flags (bits 8-15); 4.0+ peers only check that it is not below 4.0.
-         * <ul>
-         *   <li>Outside the DSE 6 compatibility mode it is always {@code acceptVersions.min}.</li>
-         *   <li>In DSE 6 compatibility mode a 4.0-style first message carries the version we request, raised to at
-         *       least 13 ({@code VERSION_50}; the current version for an unknown peer, as HCD 1.2 does), so that a DSE
-         *       peer answers with its own version ({@code relative << 8}) and we reconnect in the dialect:
-         *       DSE echoes 12 as a 4-byte 12 (as the source of DSE 6.9 has it), which a 4.0 reader cannot tell from the
-         *       start of a 12-byte Accept.</li>
-         *   <li>Pre-4.0 first messages carry only this and no accepted range: {@link #acceptVersions} is null for them.
-         *       They exist only in DSE 6 compatibility mode: DSE sends one with {@link DseCompat#DSE_VERSION_BYTE},
-         *       and we send one at {@link DseCompat#DSE_DIALECT} to a peer we know to speak the dialect.</li>
-         * </ul>
+         * Outside the DSE 6 compatibility mode it is always {@code acceptVersions.min}.
          */
         final int requestMessagingVersion;
         // the messagingVersion bounds the sender will accept to initiate a connection;
@@ -189,9 +179,7 @@ class HandshakeProtocol
 
                 int framingBits = getBits(flags, 2, 1) | (getBits(flags, 4, 1) << 1);
 
-                // DSE 6 compatibility mode: DSE's first message (0xFF and its relative version), or a plain pre-4.0 one
-                // (a DSE peer reconnecting with the version it learnt, or an HCD 1.2 node forced to the 3.0.14 dialect);
-                // both are 8 bytes, without address or CRC, and are answered with a 4-byte version
+                // DSE 6 mode: a DSE-flagged or plain pre-4.0 first message, 8 bytes without address or CRC
                 if (DseCompat.enabled() &&
                     (DseCompat.isDseFlaggedInitiate(requestedMessagingVersion, minMessagingVersion, maxMessagingVersion) ||
                      DseCompat.isPre40Initiate(requestedMessagingVersion, minMessagingVersion, maxMessagingVersion)))
@@ -279,10 +267,7 @@ class HandshakeProtocol
 
         final int useMessagingVersion;
         final int maxMessagingVersion;
-        /**
-         * DSE 6 compatibility mode: the 4 bytes of a pre-4.0 reply as the peer sent them, before a DSE version is mapped
-         * to the dialect in {@link #maxMessagingVersion}; 0 for a 4.0-style reply.
-         */
+        /** The raw 4-byte version of a pre-4.0 reply (DSE 6 mode), 0 for a 4.0-style reply. */
         final int pre40PeerVersion;
 
         Accept(int useMessagingVersion, int maxMessagingVersion)
@@ -325,10 +310,8 @@ class HandshakeProtocol
         }
 
         /**
-         * @param requestMessagingVersion the version our first message requested; below 4.0 it was a pre-4.0 message
-         *                                and the peer answers with 4 bytes only (DSE 6 compatibility mode)
-         * @return an {@link Accept} whose {@code useMessagingVersion} is 0 for a pre-4.0 reply: {@code maxMessagingVersion}
-         *         is then the dialect to use with that peer, or to reconnect with
+         * @param requestMessagingVersion the version our first message requested; below 4.0 the reply is 4 bytes
+         * @return for a pre-4.0 reply, {@code useMessagingVersion} 0 and the dialect as {@code maxMessagingVersion}
          */
         static Accept maybeDecode(ByteBuf in, int requestMessagingVersion) throws InvalidCrc
         {
@@ -385,17 +368,9 @@ class HandshakeProtocol
     }
 
     /**
-     * The third message of the handshake, sent by pre-4.0 peers on reception of a pre-4.0 {@link Accept}; DSE 6
-     * compatibility mode only. It contains:
-     *   1) the connection initiator's messaging version (4 bytes): in DSE 6 mode always {@link DseCompat#DSE_DIALECT},
-     *      whichever product sends it, because that is what we answered with;
-     *   2) the connection initiator's broadcast address as encoded by {@link InetAddressAndPort.Serializer} at
-     *      version 3.0: 5 bytes for an IPv4 address, 17 for an IPv6 one, no port. Any other size of address is refused
-     *      ({@link InvalidPre40Address}): the peer may not pick the port it is registered under.
-     * DSE appends its own parameters block after that when talking to another DSE node; at version 11 it does not, and
-     * nothing after the address is read here.
-     * <p>
-     * This message concludes the legacy handshake protocol.
+     * The third and last message of a pre-4.0 handshake (DSE 6 mode): the initiator's version (4 bytes, the dialect),
+     * then its broadcast address at version 3.0 (5 bytes for IPv4, 17 for IPv6, no port; any other size is refused
+     * with {@link InvalidPre40Address}). Nothing after the address is read.
      */
     static class ConfirmOutboundPre40
     {

@@ -54,9 +54,7 @@ public final class ForwardingInfo implements Serializable
     }
 
     /**
-     * @return {@code true} if all the targets are to get the message under the id {@code id}, {@code false} otherwise.
-     * A coordinator from 4.0 on lists the id of its message for every target; a DSE 6 coordinator (DSE 6
-     * compatibility mode) lists an id of its own for each target, as Cassandra 3.0 did.
+     * @return {@code true} if all the targets get the message under {@code id} (never from a DSE 6 coordinator)
      */
     public boolean useSameMessageID(long id)
     {
@@ -76,11 +74,7 @@ public final class ForwardingInfo implements Serializable
             biConsumer.accept(messageIds[i], targets.get(i));
     }
 
-    /**
-     * Serializer; below {@link MessagingService#VERSION_40} (the pre-4.0 dialect of the DSE 6 compatibility mode)
-     * the count and the message ids are 4-byte ints and the addresses carry no port, the {@code FWD_TO} layout of
-     * Cassandra 3.0.
-     */
+    /** Below 4.0 (DSE 6 mode), the Cassandra 3.0 {@code FWD_TO} layout: int count and ids, addresses without port. */
     static final IVersionedSerializer<ForwardingInfo> serializer = new IVersionedSerializer<ForwardingInfo>()
     {
         public void serialize(ForwardingInfo forwardTo, DataOutputPlus out, int version) throws IOException
