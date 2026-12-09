@@ -586,8 +586,7 @@ public abstract class ReadResponse
 
                 // In theory, we should deserialize/re-serialize if the version asked is different from the current
                 // version as the content could have a different serialization format. So far though, we haven't made
-                // change to partition iterators serialization since 3.0 so we skip this, except for a pre-4.0 peer
-                // (DSE 6), which reads a LIVE deletion time only in its own encoding (see DataResponse#pre40Data).
+                // change to partition iterators serialization since 3.0 so we skip this, except for a pre-4.0 peer.
                 ByteBuffer data = pre40 ? ((DataResponse) response).pre40Data(version) : ((DataResponse) response).data;
                 size += ByteBufferUtil.serializedSizeWithVIntLength(data);
             }

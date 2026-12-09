@@ -92,11 +92,8 @@ public class RequestCallbacks implements OutboundMessageCallbacks
     }
 
     /**
-     * When the response to the request with this id, read from a pre-4.0 peer (DSE 6 compatibility mode), expires on
-     * receipt: at the deadline of the request's callback. Such a peer stamps a response with the start of the
-     * operation and names only the generic response verbs, whose own timeout would drop, for instance, a TRUNCATE
-     * response that took longer than the RPC timeout. Without a callback, the response verb's own expiry applies:
-     * nothing waits for that response anyway.
+     * The expiry of a pre-4.0 response (DSE 6 mode): its callback's deadline, since the generic response verb's own
+     * timeout would drop, say, a slow TRUNCATE response; the verb's expiry without a callback.
      */
     long pre40ResponseExpiresAtNanos(long id, InetAddressAndPort peer, Verb responseVerb, long createdAtNanos)
     {
@@ -371,8 +368,8 @@ public class RequestCallbacks implements OutboundMessageCallbacks
 
     /**
      * A request refused because its verb does not exist in the pre-4.0 dialect the peer speaks (DSE 6 compatibility
-     * mode), before it was queued or when it was serialized: its callback fails at once, with
-     * {@link RequestFailureReason#UNKNOWN}, instead of timing out. Such requests never carry forwarding targets (only
+     * mode) when it was serialized: its callback fails at once, with {@link RequestFailureReason#UNKNOWN}, instead of
+     * timing out. Such requests never carry forwarding targets (only
      * mutations do, and they exist in the dialect).
      */
     @Override

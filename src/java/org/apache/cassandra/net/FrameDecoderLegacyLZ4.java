@@ -62,12 +62,8 @@ class FrameDecoderLegacyLZ4 extends FrameDecoderLegacy
     }
 
     /**
-     * Takes the decompressed bytes of each LZ4 block that {@link LZ4Decoder} hands on, as {@link ShareableBytes}, which
-     * {@link FrameDecoder#channelRead} refuses (it takes only the buffers of the transport), with one reference that we
-     * own from here on: {@link FrameDecoderLegacy#decode} always releases it. Once we have been discarded after a fatal
-     * error, the blocks still handed on are released unread: one read can carry several LZ4 blocks, and the LZ4
-     * decoder hands on the rest of them after the failure; decoding them would queue frames that nothing ever
-     * releases, and keep channelInactive from reaching the handlers after us.
+     * Takes the {@link ShareableBytes} of each block {@link LZ4Decoder} decompressed, owning their reference; once
+     * discarded after a fatal error, releases unread the blocks of the same read that still arrive.
      */
     @Override
     public void channelRead(ChannelHandlerContext ctx, Object msg) throws IOException
