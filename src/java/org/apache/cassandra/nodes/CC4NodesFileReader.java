@@ -61,6 +61,7 @@ import org.apache.cassandra.db.SystemKeyspace;
 import org.apache.cassandra.db.commitlog.CommitLogPosition;
 import org.apache.cassandra.dht.Token;
 import org.apache.cassandra.locator.InetAddressAndPort;
+import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.utils.CassandraVersion;
 import org.msgpack.jackson.dataformat.MessagePackFactory;
 
@@ -298,7 +299,7 @@ final class CC4NodesFileReader
         Path nodesDir = getCC4NodesDirectory();
         if (nodesDir == null)
             return;
-        if (DatabaseDescriptor.isDse6CompatibilityMode())
+        if (DseCompat.enabled())
         {
             // a rolled-back DSE node restarts from these files: leave them exactly where they are
             logger.info("Leaving the DSE node metadata directory {} in place (storage_compatibility_mode {})", nodesDir,

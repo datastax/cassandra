@@ -26,7 +26,6 @@ import org.junit.Test;
 
 import org.apache.cassandra.Util;
 import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.cql3.FieldIdentifier;
 import org.apache.cassandra.db.lifecycle.LifecycleTransaction;
@@ -280,25 +279,16 @@ public class Dse6FrozenUdtDigestTest extends CQLTester
      */
     private ByteBuffer dse6DialectDataDigest() throws IOException
     {
-        InternodeCompatibilityMode internodeModeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
-        try
+        ReadCommand command = Util.cmd(getCurrentColumnFamilyStore(), 0).build();
+        ReadResponse response = received(command, MessagingService.VERSION_3014);
+        try (UnfilteredPartitionIterator partitions = response.makeIterator(command);
+             UnfilteredRowIterator partition = partitions.next())
         {
-            ReadCommand command = Util.cmd(getCurrentColumnFamilyStore(), 0).build();
-            ReadResponse response = received(command, MessagingService.VERSION_3014);
-            try (UnfilteredPartitionIterator partitions = response.makeIterator(command);
-                 UnfilteredRowIterator partition = partitions.next())
-            {
-                Row row = (Row) partition.next();
-                ColumnMetadata v = command.metadata().getColumn(ByteBufferUtil.bytes("v"));
-                assertThat(row.getCell(v).buffer()).isEqualTo(TWO_FIELDS);
-            }
-            return response.digest(command);
+            Row row = (Row) partition.next();
+            ColumnMetadata v = command.metadata().getColumn(ByteBufferUtil.bytes("v"));
+            assertThat(row.getCell(v).buffer()).isEqualTo(TWO_FIELDS);
         }
-        finally
-        {
-            DatabaseDescriptor.setInternodeCompatibilityMode(internodeModeBefore);
-        }
+        return response.digest(command);
     }
 
     /**

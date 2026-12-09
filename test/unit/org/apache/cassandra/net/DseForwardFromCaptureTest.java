@@ -27,7 +27,6 @@ import org.junit.Test;
 
 import org.apache.cassandra.SchemaLoader;
 import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.db.Mutation;
 import org.apache.cassandra.db.marshal.Int32Type;
 import org.apache.cassandra.db.marshal.LongType;
@@ -42,6 +41,7 @@ import org.apache.cassandra.schema.TableId;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.Hex;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.apache.cassandra.net.MessagingService.VERSION_3014;
 import static org.apache.cassandra.utils.MonotonicClock.Global.approxTime;
@@ -189,7 +189,7 @@ public class DseForwardFromCaptureTest
                      "00000000001fa6080d38616337363835663a3831303201",
                      159986, "192.168.57.13", PAXOS_SERIAL_CANARY, 2020000462, "8ac7685f:8102", 8102));
 
-    private static InternodeCompatibilityMode modeBefore;
+    private static StorageCompatibilityMode modeBefore;
     private static TableMetadata defaultCanary;
     private static TableMetadata paxosSerialCanary;
 
@@ -201,14 +201,14 @@ public class DseForwardFromCaptureTest
         paxosSerialCanary = canary("paxos_serial", PAXOS_SERIAL_CANARY);
         SchemaLoader.createKeyspace("lab", KeyspaceParams.simple(1), defaultCanary);
         SchemaLoader.createKeyspace("paxos_serial", KeyspaceParams.simple(1), paxosSerialCanary);
-        modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        modeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
     }
 
     @AfterClass
     public static void restoreMode()
     {
-        DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
+        DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
     }
 
     /**
@@ -348,7 +348,7 @@ public class DseForwardFromCaptureTest
     public void refusedInModeNone()
     {
         byte[] packet = Hex.hexToBytes(DSE_FORWARDER_MUTATION);
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
+        DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
         try
         {
             assertThatThrownBy(() -> Message.serializer.inferMessageSize(ByteBuffer.wrap(packet), 0, packet.length, VERSION_3014))
@@ -360,7 +360,7 @@ public class DseForwardFromCaptureTest
         }
         finally
         {
-            DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         }
     }
 

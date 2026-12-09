@@ -36,7 +36,6 @@ import org.junit.Test;
 
 import org.apache.cassandra.Util;
 import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.cql3.ColumnIdentifier;
 import org.apache.cassandra.db.compaction.OperationType;
 import org.apache.cassandra.db.lifecycle.LifecycleTransaction;
@@ -69,6 +68,7 @@ import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.schema.TableMetadataRef;
 import org.apache.cassandra.utils.ByteBufferUtil;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -345,10 +345,10 @@ public class SerializationHeaderTest
         DeletionTime deletion = DeletionTime.build(stats.minTimestamp + 10, minLocalDeletionTime + 10);
         int[] pre40 = { MessagingService.VERSION_30, MessagingService.VERSION_3014 };
 
-        InternodeCompatibilityMode previous = DatabaseDescriptor.getInternodeCompatibilityMode();
+        StorageCompatibilityMode previous = DatabaseDescriptor.getStorageCompatibilityMode();
         try
         {
-            DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
             for (MessagingService.Version version : MessagingService.Version.values())
             {
                 for (SerializationHeader header : new SerializationHeader[]{ forMessaging, forSSTable })
@@ -408,7 +408,7 @@ public class SerializationHeaderTest
             assertThat(written(pastCapForMessaging, DeletionTime.LIVE, MessagingService.VERSION_40))
                 .isEqualTo(written(pastCapForMessaging, DeletionTime.LIVE));
 
-            DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
+            DatabaseDescriptor.setStorageCompatibilityMode(previous);
             for (int version : pre40)
                 assertThat(written(forMessaging, DeletionTime.LIVE, version))
                     .isEqualTo(written(forMessaging, DeletionTime.LIVE));
@@ -420,7 +420,7 @@ public class SerializationHeaderTest
         }
         finally
         {
-            DatabaseDescriptor.setInternodeCompatibilityMode(previous);
+            DatabaseDescriptor.setStorageCompatibilityMode(previous);
         }
     }
 

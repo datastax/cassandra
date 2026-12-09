@@ -25,7 +25,6 @@ import java.util.UUID;
 
 import com.clearspring.analytics.stream.cardinality.HyperLogLogPlus;
 import com.clearspring.analytics.stream.cardinality.ICardinality;
-import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.db.Clustering;
 import org.apache.cassandra.db.ClusteringBound;
 import org.apache.cassandra.db.ClusteringBoundOrBoundary;
@@ -42,6 +41,7 @@ import org.apache.cassandra.db.rows.Cell;
 import org.apache.cassandra.db.rows.Unfiltered;
 import org.apache.cassandra.io.sstable.SSTable;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
+import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.service.ActiveRepairService;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.utils.ByteBufferUtil;
@@ -63,7 +63,7 @@ public class MetadataCollector implements PartitionStatisticsCollector
      * {@code MetadataCollector.defaultCellPerPartitionCountHistogram} asks for 114 buckets, 115 entries (114 bucket
      * offsets and the overflow bucket) in {@code Statistics.db}, in each of the 94 releases DSE 6.8.0 to 6.8.66 and
      * 6.9.0 to 6.9.26, and CASSANDRA-15164's 118 is in none of them (the sstables DSE 6.8.65 and 6.9.26 wrote under
-     * {@code test/data/dse-compat} agree); outside {@code DSE_6} this software writes 118 buckets, 119
+     * {@code test/data/dse-compat} agree); outside the DSE 6 mode this software writes 118 buckets, 119
      * entries. DSE adds the histograms of a table's sstables up in {@code TableMetrics.combineHistograms}, the code
      * before CASSANDRA-16259, with no check that they have the same length: when a shorter histogram
      * follows a longer one it fails, as DSE 6.8.65's {@code nodetool tablehistograms} and insights reporting did after
@@ -75,7 +75,7 @@ public class MetadataCollector implements PartitionStatisticsCollector
 
     /**
      * The cell count histogram of a new sstable: in the DSE 6 compatibility mode, and for a tool whose
-     * storage_compatibility_mode is DSE_6_8 or DSE_6_9 ({@link DatabaseDescriptor#isDse6SSTableOutput()}), with DSE 6's
+     * storage_compatibility_mode is DSE_6_8 or DSE_6_9 ({@link DseCompat#writesForDse6()}), with DSE 6's
      * {@link #DSE_6_CELL_COUNT_BUCKETS} buckets, whose largest offset is 1996099046 cells: a partition with more
      * cells is counted in the overflow bucket, as DSE counts it. When this software reads such an sstable from disk it
      * clears that bucket with a WARN ({@link StatsMetadata}), but the reader a flush or a compaction opens keeps the
@@ -86,7 +86,7 @@ public class MetadataCollector implements PartitionStatisticsCollector
      */
     static EstimatedHistogram defaultCellPerPartitionCountHistogram()
     {
-        if (DatabaseDescriptor.isDse6SSTableOutput())
+        if (DseCompat.writesForDse6())
             return new EstimatedHistogram(DSE_6_CELL_COUNT_BUCKETS);
         // EH of 118 can track a max value of 4139110981, i.e., > 4B cells
         return new EstimatedHistogram(118);

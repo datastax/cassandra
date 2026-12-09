@@ -42,7 +42,6 @@ import ch.qos.logback.core.read.ListAppender;
 import org.apache.cassandra.SchemaLoader;
 import org.apache.cassandra.Util;
 import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.dsecompat.DseFixtures.DseVersion;
 import org.apache.cassandra.gms.ApplicationState;
@@ -85,8 +84,7 @@ public class DseDialectVersionsTest
     /** Set to make the injected rule raise the version once, see {@link #raiseVersionOnce}. */
     private static final AtomicBoolean raiseVersion = new AtomicBoolean();
 
-    private InternodeCompatibilityMode modeBefore;
-    private StorageCompatibilityMode storageModeBefore;
+    private static StorageCompatibilityMode storageModeBefore;
     private int minClusterVersionBefore;
 
     @BeforeClass
@@ -103,7 +101,6 @@ public class DseDialectVersionsTest
     @Before
     public void saveState()
     {
-        modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
         storageModeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
         // resetting a version does not recompute the minimum when the map becomes empty: restored after each test
         minClusterVersionBefore = MessagingService.instance().versions.minClusterVersion;
@@ -112,7 +109,6 @@ public class DseDialectVersionsTest
     @After
     public void restoreState()
     {
-        DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
         DatabaseDescriptor.setStorageCompatibilityMode(storageModeBefore);
         DsePeers.reset();
         MessagingService.instance().versions.minClusterVersion = minClusterVersionBefore;
@@ -121,12 +117,11 @@ public class DseDialectVersionsTest
     private static void dse6()
     {
         DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
     }
 
     private static void none()
     {
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
+        DatabaseDescriptor.setStorageCompatibilityMode(storageModeBefore);
     }
 
     static IPeerInfo peer(InetAddressAndPort address, String releaseVersion)
