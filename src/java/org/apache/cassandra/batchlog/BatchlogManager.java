@@ -125,6 +125,11 @@ public class BatchlogManager implements BatchlogManagerMBean
     // How many kept batch ids an error message lists
     private static final int KEPT_BATCHES_LISTED = 10;
 
+    // When an operator may delete a batch that is not replayed
+    private static final String DELETE_CONDITION = "only once its mutations are found on their replicas, or their " +
+                                                   "loss is accepted: a repair restores only the mutations that " +
+                                                   "reached at least one replica";
+
     // What an operator can do with a batch this node cannot replay
     private static final String RECOVERY = "Deleting a batch drops its mutations, which may not have reached any " +
                                            "replica. To keep them, save the row (SELECT id, mutations, version FROM " +
@@ -134,9 +139,7 @@ public class BatchlogManager implements BatchlogManagerMBean
                                            "gc_grace_seconds of the tables of the batch has passed since it was " +
                                            "written (a replay drops an older batch, and one naming a table that " +
                                            "node does not have). Delete the row on this node (DELETE FROM " +
-                                           "system.batches WHERE id = <id>) only once its mutations are found on " +
-                                           "their replicas, or their loss is accepted: a repair restores only the " +
-                                           "mutations that reached at least one replica";
+                                           "system.batches WHERE id = <id>) " + DELETE_CONDITION;
 
     // Single-thread executor service for scheduling and serializing log replay.
     private final ScheduledExecutorPlus batchlogTasks;
@@ -278,13 +281,25 @@ public class BatchlogManager implements BatchlogManagerMBean
                 throw e;
             // nodetool prints only the root cause, and may not have this class: the message carries the whole failure,
             // which the replay task has logged
-            Throwable failure = e.getCause();
-            StringBuilder message = new StringBuilder(failure.getMessage());
-            message.append(". The decoding failed with ").append(failure.getCause());
-            for (Throwable suppressed : failure.getSuppressed())
-                message.append(". ").append(suppressed.getMessage());
-            throw new IllegalStateException(message.toString());
+            throw new IllegalStateException(failureMessage(e.getCause()));
         }
+    }
+
+    /**
+     * The message of a failure of a replay: for a batch that cannot be decoded, also its decoding error, with its
+     * causes, and the failures attached to it, such as the kept batches.
+     */
+    public static String failureMessage(Throwable failure)
+    {
+        if (!(failure instanceof UndecodableBatchException))
+            return failure.getMessage();
+        StringBuilder message = new StringBuilder(failure.getMessage());
+        message.append(". The decoding failed with ").append(failure.getCause());
+        for (Throwable cause = failure.getCause().getCause(); cause != null; cause = cause.getCause())
+            message.append(", caused by ").append(cause);
+        for (Throwable suppressed : failure.getSuppressed())
+            message.append(". ").append(suppressed.getMessage() == null ? suppressed : suppressed.getMessage());
+        return message.toString();
     }
 
     public Future<?> startBatchlogReplay()
@@ -512,15 +527,14 @@ public class BatchlogManager implements BatchlogManagerMBean
                     String message = String.format("Batch %s of system.batches (messaging version %d) cannot be " +
                                                    "decoded; the replay stops at it and tries again at its next " +
                                                    "run. If it keeps failing, check the schema agreement (nodetool " +
-                                                   "describecluster); if the schema agrees, the row is corrupt. " +
-                                                   "Deleting it drops its mutations, which may not have reached " +
-                                                   "any replica: save the row (SELECT id, mutations, version FROM " +
-                                                   "system.batches WHERE id = %s) and delete it on this node " +
-                                                   "(DELETE FROM system.batches WHERE id = %s) only once its " +
-                                                   "mutations are found on their replicas, or their loss is " +
-                                                   "accepted: a repair restores only the mutations that reached at " +
-                                                   "least one replica",
-                                                   id, version, id, id);
+                                                   "describecluster); if the schema agrees, the row is corrupt " +
+                                                   "and its mutations cannot be read from it. Deleting it drops " +
+                                                   "them, and they may not have reached any replica: save the row " +
+                                                   "(SELECT id, mutations, version FROM system.batches WHERE id = " +
+                                                   "%s), check the writes of the batch with the application that " +
+                                                   "issued them, and delete the row on this node (DELETE FROM " +
+                                                   "system.batches WHERE id = %s) %s",
+                                                   id, version, id, id, DELETE_CONDITION);
                     decodeFailure = new UndecodableBatchException(message, e);
                     break;
                 }
@@ -709,7 +723,8 @@ public class BatchlogManager implements BatchlogManagerMBean
     }
 
     /** A batch at a messaging version this node decodes failed to decode: the replay cycle fails at it. */
-    private static class UndecodableBatchException extends IllegalStateException
+    @VisibleForTesting
+    static class UndecodableBatchException extends IllegalStateException
     {
         UndecodableBatchException(String message, Throwable cause)
         {

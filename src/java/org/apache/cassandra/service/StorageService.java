@@ -5455,8 +5455,9 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
         catch (ExecutionException e)
         {
             setMode(DECOMMISSION_FAILED, true);
-            logger.error("Error while decommissioning node: {}", e.getCause().getMessage());
-            throw new RuntimeException("Error while decommissioning node: " + e.getCause().getMessage());
+            String message = BatchlogManager.failureMessage(e.getCause());
+            logger.error("Error while decommissioning node: {}", message);
+            throw new RuntimeException("Error while decommissioning node: " + message);
         }
         catch (Throwable t)
         {

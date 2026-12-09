@@ -43,9 +43,11 @@ public interface BatchlogManagerMBean
 
     /**
      * Forces batchlog replay. Blocks until completion. Fails, after replaying the others, while batches written at a
-     * messaging version this node does not decode are kept in the batchlog. Fails at a batch at a version it decodes
-     * that cannot be decoded, after replaying and deleting the batches before it; the batches after it wait for the
-     * next replay.
+     * messaging version this node does not decode are kept in the batchlog (an ExecutionException caused by an
+     * IllegalStateException that lists them). Fails at a batch at a version it decodes that cannot be decoded, after
+     * replaying and deleting the batches before it; the batches after it wait for the next replay (an
+     * IllegalStateException without a cause, whose message names the batch and carries its decoding error and the
+     * kept batches).
      */
     public void forceBatchlogReplay() throws Exception;
 }
