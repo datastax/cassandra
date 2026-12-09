@@ -26,10 +26,19 @@ import java.util.concurrent.Callable;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
+import org.apache.cassandra.batchlog.Batch;
+import org.apache.cassandra.batchlog.BatchlogManager;
+import org.apache.cassandra.db.DecoratedKey;
+import org.apache.cassandra.db.Mutation;
+import org.apache.cassandra.db.marshal.Int32Type;
 import org.apache.cassandra.dht.Murmur3Partitioner;
 import org.apache.cassandra.distributed.api.ConsistencyLevel;
 import org.apache.cassandra.distributed.shared.ClusterUtils;
 import org.apache.cassandra.net.MessagingService;
+import org.apache.cassandra.schema.Schema;
+import org.apache.cassandra.schema.TableMetadata;
+import org.apache.cassandra.utils.ByteBufferUtil;
+import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.TimeUUID;
 import org.apache.cassandra.utils.concurrent.ImmediateFuture;
 import org.junit.Test;
@@ -300,6 +309,58 @@ public class DecommissionTest extends TestBaseImpl
                 assertFalse(StorageService.instance.getTokenMetadata().isLeaving(getBroadcastAddressAndPort()));
                 assertEquals(NORMAL.name(), StorageService.instance.getOperationMode());
                 assertEquals(COMPLETED.name(), StorageService.instance.getBootstrapState());
+
+                // once the row is deleted, the decommission completes
+                executeInternal("DELETE FROM system.batches WHERE id = ?", id);
+                try
+                {
+                    StorageService.instance.decommission(true);
+                }
+                catch (InterruptedException e)
+                {
+                    throw new RuntimeException(e);
+                }
+                assertEquals(DECOMMISSIONED.name(), StorageService.instance.getBootstrapState());
+            });
+        }
+    }
+
+    @Test
+    public void testDecommissionFailsAtUndecodableBatch() throws Throwable
+    {
+        try (Cluster cluster = init(Cluster.build(2)
+                                           .withConfig(config -> config.with(GOSSIP)
+                                                                       .with(NETWORK))
+                                           .start()))
+        {
+            // the batchlog replay task also reports its failure as uncaught
+            cluster.setUncaughtExceptionsFilter(t -> t.getMessage() != null &&
+                                                     t.getMessage().contains("cannot be decoded"));
+            cluster.schemaChange("CREATE TABLE " + KEYSPACE + ".tbl (pk int PRIMARY KEY, v int)");
+            cluster.get(1).runOnInstance(() -> {
+                // a batch naming a column this node does not have cannot be decoded
+                TableMetadata withAdded = Schema.instance.getTableMetadata(KEYSPACE, "tbl")
+                                                         .unbuild()
+                                                         .addRegularColumn("added", Int32Type.instance)
+                                                         .build();
+                DecoratedKey key = withAdded.partitioner.decorateKey(ByteBufferUtil.bytes(0));
+                Mutation.SimpleBuilder mutation = Mutation.simpleBuilder(KEYSPACE, key);
+                mutation.update(withAdded).row().add("added", 1);
+                TimeUUID id = TimeUUID.Generator.nextTimeUUID();
+                BatchlogManager.store(Batch.createLocal(id, FBUtilities.timestampMicros(), List.of(mutation.build())));
+
+                // the decommission fails at the batchlog replay, with the decoding error of the batch
+                try
+                {
+                    StorageService.instance.decommission(true);
+                    fail("the decommission should fail at the batch");
+                }
+                catch (Throwable t)
+                {
+                    assertTrue(t.getMessage(), t.getMessage().contains(id.toString()));
+                    assertTrue(t.getMessage(), t.getMessage().contains("Unknown column added"));
+                }
+                assertEquals(DECOMMISSION_FAILED.name(), StorageService.instance.getOperationMode());
 
                 // once the row is deleted, the decommission completes
                 executeInternal("DELETE FROM system.batches WHERE id = ?", id);
