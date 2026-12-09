@@ -31,7 +31,6 @@ import org.apache.cassandra.Util;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.exceptions.RequestFailureReason;
 import org.apache.cassandra.locator.InetAddressAndPort;
-import org.apache.cassandra.service.DsePeersRecord;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.apache.cassandra.net.ConnectionType.LARGE_MESSAGES;
@@ -76,14 +75,14 @@ public class Dse6RefusedVerbTest
     {
         modeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
         DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
-        DseCompatRefusals.reset();
+        DseCompatRefusalsCounters.clear();
     }
 
     @After
     public void restoreMode()
     {
         DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
-        DseCompatRefusals.reset();
+        DseCompatRefusalsCounters.clear();
     }
 
     /** Refused before it is queued: no connection is even opened, and the callback fails at once instead of timing out. */
@@ -94,7 +93,6 @@ public class Dse6RefusedVerbTest
         MessagingService messaging = MessagingService.instance();
         int minClusterVersionBefore = messaging.versions.minClusterVersion;
         messaging.versions.set(dsePeer, VERSION_3014);
-        assertTrue("a peer at the dialect is recorded as a DSE peer", DsePeersRecord.peers().contains(dsePeer));
         try
         {
             CompletableFuture<RequestFailureReason> failure = new CompletableFuture<>();
@@ -139,7 +137,6 @@ public class Dse6RefusedVerbTest
         MessagingService messaging = MessagingService.instance();
         int minClusterVersionBefore = messaging.versions.minClusterVersion;
         messaging.versions.set(peer, VERSION_3014);
-        assertFalse("without the mode no DSE peer is recorded", DsePeersRecord.peers().contains(peer));
         try
         {
             CompletableFuture<RequestFailureReason> failure = new CompletableFuture<>();
@@ -158,15 +155,12 @@ public class Dse6RefusedVerbTest
     }
 
     /**
-     * Forgets the version of the peer, which in DSE 6 compatibility mode also drops it from the record of DSE peers once
-     * the record is written, and restores the lowest version of the cluster, which forgetting the last remaining version
-     * leaves as it was.
+     * Forgets the version of the peer and restores the lowest version of the cluster, which forgetting the last
+     * remaining version leaves as it was.
      */
-    private static void forget(MessagingService messaging, InetAddressAndPort peer, int minClusterVersionBefore) throws Exception
+    private static void forget(MessagingService messaging, InetAddressAndPort peer, int minClusterVersionBefore)
     {
         messaging.versions.reset(peer);
-        DsePeersRecord.awaitPersisted();
-        assertFalse(DsePeersRecord.peers().contains(peer));
         messaging.versions.minClusterVersion = minClusterVersionBefore;
     }
 
@@ -234,7 +228,7 @@ public class Dse6RefusedVerbTest
             inbound.close().get(30, TimeUnit.SECONDS);
             Verb.ECHO_REQ.unsafeSetHandler(echoHandler);
             MessagingService.instance().versions.reset(endpoint);
-            DseCompatRefusals.reset();
+            DseCompatRefusalsCounters.clear();
         }
     }
 }

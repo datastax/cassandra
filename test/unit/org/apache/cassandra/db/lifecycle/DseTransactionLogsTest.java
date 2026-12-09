@@ -18,13 +18,11 @@ package org.apache.cassandra.db.lifecycle;
 
 import java.io.IOException;
 import java.nio.file.Files;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.stream.Collectors;
 
-import com.google.common.collect.Sets;
 import org.junit.After;
 import org.junit.BeforeClass;
 import org.junit.Test;
@@ -89,51 +87,20 @@ public class DseTransactionLogsTest
     }
 
     @Test
-    public void theNameHasNoFormatAndATypeDse6KnowsOnlyInDse6Mode()
+    public void theNameHasNoFormatAndTheTypeCompactionInDse6Mode()
     {
         TimeUUID id = TimeUUID.Generator.nextTimeUUID();
         assertThat(LogFile.fileName(BTI_BB, OperationType.MAJOR_COMPACTION, id)).isEqualTo("bti-bb_txn_majorcompaction_" + id + ".log");
         assertThat(LogFile.fileName(BTI_BB, OperationType.FLUSH, id)).isEqualTo("bti-bb_txn_flush_" + id + ".log");
 
         DatabaseDescriptor.setStorageCompatibilityMode(DSE_6_8);
-        assertThat(LogFile.fileName(BTI_BB, OperationType.FLUSH, id)).isEqualTo("bb_txn_flush_" + id + ".log");
-        assertThat(LogFile.fileName(BTI_BB, OperationType.COMPACTION, id)).isEqualTo("bb_txn_compaction_" + id + ".log");
-        // types DSE 6 refuses to start on are written as compaction
-        assertThat(LogFile.fileName(BTI_BB, OperationType.MAJOR_COMPACTION, id)).isEqualTo("bb_txn_compaction_" + id + ".log");
-        assertThat(LogFile.fileName(BTI_BB, OperationType.TRUNCATE_TABLE, id)).isEqualTo("bb_txn_compaction_" + id + ".log");
-    }
-
-    @Test
-    public void everyOperationTypeGetsANameDse6AcceptsAndThisSoftwareReadsBack()
-    {
-        // the types DSE 6.9.26 and DSE 6.8.65 accept in a log name, and those they refuse to start on
-        assertThat(DseTransactionLogs.DSE_OPERATION_TYPES)
-        .containsExactlyInAnyOrder("anticompactionafterrepair", "cleanup", "compaction", "countercachesave", "flush",
-                                   "indexsummaryredistribution", "keycachesave", "relocatesstablestocorrectdisk",
-                                   "removedeleteddata", "restore", "rowcachesave", "scrub", "secondaryindexbuild", "stream",
-                                   "tombstonecompaction", "unknowncompactiontype", "upgradesstables", "validation", "verify",
-                                   "viewbuild", "write");
-        Set<String> refusedByDse = Set.of("cancelalloperations", "local-onlysstablediscard",
-                                          "local-onlysstableloadingduringnodeinitialization", "majorcompaction",
-                                          "regionbootstrap", "regiondecommission", "regionrepair", "remotecompaction",
-                                          "remotereload", "remotereloadforrepair", "removeunreadablesstables", "tabledropped",
-                                          "tabletruncated");
-        // every type of this software is one or the other
-        Set<String> fileNames = Arrays.stream(OperationType.values()).map(type -> type.fileName).collect(Collectors.toSet());
-        assertThat(Sets.union(DseTransactionLogs.DSE_OPERATION_TYPES, refusedByDse)).isEqualTo(fileNames);
-        assertThat(Sets.intersection(DseTransactionLogs.DSE_OPERATION_TYPES, refusedByDse)).isEmpty();
-
-        DatabaseDescriptor.setStorageCompatibilityMode(DSE_6_8);
-        TimeUUID id = TimeUUID.Generator.nextTimeUUID();
         for (OperationType type : OperationType.values())
         {
             String name = LogFile.fileName(BTI_BB, type, id);
+            assertThat(name).isEqualTo("bb_txn_compaction_" + id + ".log");
             Matcher matcher = LogFile.FILE_REGEX.matcher(name);
             assertThat(matcher.matches()).as(name).isTrue();
-            assertThat(matcher.group(1)).as(name).isEqualTo("bb_");
-            assertThat(matcher.group(2)).as(name).isEqualTo(refusedByDse.contains(type.fileName) ? "compaction" : type.fileName);
-            assertThat(OperationType.fromFileName(matcher.group(2))).as(name)
-                                                                     .isEqualTo(refusedByDse.contains(type.fileName) ? OperationType.COMPACTION : type);
+            assertThat(OperationType.fromFileName(matcher.group(2))).as(name).isEqualTo(OperationType.COMPACTION);
         }
     }
 
