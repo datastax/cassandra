@@ -24,9 +24,6 @@ import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
-import java.util.function.Supplier;
-
-import com.google.common.annotations.VisibleForTesting;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.io.util.File;
@@ -39,9 +36,7 @@ import org.apache.cassandra.utils.SyncUtil;
  * <p>
  * The node writes it on its first start in the DSE 6 compatibility mode. While it exists, a start outside the mode
  * is refused, because DSE peers may still be in the cluster and a node without the mode cannot talk to them. The
- * operator deletes it once every node of the cluster runs this software, before dropping the mode. No
- * release-version heuristics are used to detect DSE peers at startup: the marker and the record of DSE 6 peers
- * ({@link DsePeersRecord}) are the only evidence the check of a start outside the mode uses.
+ * operator deletes it once every node of the cluster runs this software, before dropping the mode.
  */
 public final class DseUpgradeMarker
 {
@@ -67,35 +62,11 @@ public final class DseUpgradeMarker
     }
 
     /**
-     * Creates the marker if it is absent and syncs it and its directory to disk; returns true if it was created by
-     * this call. The creation is atomic ({@code CREATE_NEW}), so of two concurrent callers only one creates it. Only
-     * the existence of the file matters: when its content cannot be built or written, the file is kept as it is
-     * (empty or partial) and the failure is thrown.
+     * Creates the marker if it is absent and syncs it and its directory to disk; returns true if this call created it.
+     * Only the existence of the file matters: when its content cannot be written, the file is kept and the failure
+     * is thrown. CREATE_NEW: of two concurrent callers only one creates it.
      */
     public static boolean writeIfAbsent() throws IOException
-    {
-        // built only after CREATE_NEW succeeded: a failure to build it leaves the created file in place and is thrown,
-        // like a failure to write it
-        Supplier<String> content = () -> "DSE 6 in-place upgrade in progress on this node since " + FBUtilities.now() + " (" +
-                                         FBUtilities.getBroadcastAddressAndPort() + "). Delete this file only after every node " +
-                                         "of the cluster runs this software, before restarting with " +
-                                         "storage_compatibility_mode: UPGRADING.\n";
-        return writeIfAbsent(content, (channel, bytes) -> {
-            while (bytes.hasRemaining())
-                channel.write(bytes);
-            SyncUtil.force(channel, true);
-        });
-    }
-
-    /** Writes the content of a newly created marker and forces it to disk. */
-    @VisibleForTesting
-    interface ContentWriter
-    {
-        void write(FileChannel channel, ByteBuffer content) throws IOException;
-    }
-
-    @VisibleForTesting
-    static boolean writeIfAbsent(Supplier<String> content, ContentWriter writer) throws IOException
     {
         Path path = path();
         Files.createDirectories(path.getParent());
@@ -109,21 +80,21 @@ public final class DseUpgradeMarker
             return false;
         }
 
-        // the file exists from here on: a failure to write its content keeps it, so the evidence of the upgrade is not lost
         try (FileChannel created = channel)
         {
-            writer.write(created, ByteBuffer.wrap(content.get().getBytes(StandardCharsets.UTF_8)));
+            String content = "DSE 6 in-place upgrade in progress on this node since " + FBUtilities.now() + " (" +
+                             FBUtilities.getBroadcastAddressAndPort() + "). Delete this file only after every node " +
+                             "of the cluster runs this software, before restarting with " +
+                             "storage_compatibility_mode: UPGRADING.\n";
+            ByteBuffer bytes = ByteBuffer.wrap(content.getBytes(StandardCharsets.UTF_8));
+            while (bytes.hasRemaining())
+                created.write(bytes);
+            SyncUtil.force(created, true);
         }
         finally
         {
             SyncUtil.trySyncDir(new File(path.getParent()));
         }
         return true;
-    }
-
-    @VisibleForTesting
-    public static boolean delete() throws IOException
-    {
-        return Files.deleteIfExists(path());
     }
 }

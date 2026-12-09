@@ -55,6 +55,7 @@ import org.apache.cassandra.io.util.DataOutputPlus;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.locator.TokenMetadata;
 import org.apache.cassandra.net.DseCompatRefusals;
+import org.apache.cassandra.net.DseCompatRefusalsCounters;
 import org.apache.cassandra.net.Message;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.net.NoPayload;
@@ -100,14 +101,14 @@ public class Dse6ReadGuardTest extends CQLTester
     public void saveMode()
     {
         modeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
-        DseCompatRefusals.reset();
+        DseCompatRefusalsCounters.clear();
     }
 
     @After
     public void restoreMode()
     {
         DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
-        DseCompatRefusals.reset();
+        DseCompatRefusalsCounters.clear();
     }
 
     @Test
@@ -313,9 +314,7 @@ public class Dse6ReadGuardTest extends CQLTester
      * The common case in a mixed cluster: this node has a connection pool to a DSE 6 peer of the ring, recorded at
      * version 11 (here the pool's connections are never established, as nothing listens at the peer's address, port
      * 1, so their version is the recorded one). CNDB-19234's own check refuses the read first, in its generic words:
-     * the guard is not reached, and nothing is counted. In {@code DSE_6} recording the peer at version 11 also enters
-     * it in the record of DSE 6 peers ({@code DsePeersRecord}), and forgetting it leaves it; the test checks that it is
-     * gone from the record and its file at the end.
+     * the guard is not reached, and nothing is counted.
      */
     @Test
     public void optimizerOptionsCheckRefusesFirstWithAPoolToADsePeer() throws Throwable
@@ -358,9 +357,6 @@ public class Dse6ReadGuardTest extends CQLTester
                 try
                 {
                     messaging.versions.reset(dsePeer);
-                    DsePeersRecord.awaitPersisted();
-                    assertFalse(DsePeersRecord.peers().contains(dsePeer));
-                    assertFalse(DsePeersRecord.persistedPeers().contains(dsePeer.getHostAddressAndPort()));
                     assertEquals(minClusterVersionBefore, messaging.versions.minClusterVersion);
                 }
                 finally

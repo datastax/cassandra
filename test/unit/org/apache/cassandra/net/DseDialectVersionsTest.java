@@ -58,7 +58,6 @@ import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.nodes.IPeerInfo;
 import org.apache.cassandra.nodes.Nodes;
 import org.apache.cassandra.nodes.PeerInfo;
-import org.apache.cassandra.service.DsePeersRecord;
 import org.apache.cassandra.utils.CassandraVersion;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 
@@ -589,47 +588,7 @@ public class DseDialectVersionsTest
         }
     }
 
-    /**
-     * A peer seeded at the dialect is assumed, not seen, at it: it does not enter the record of DSE peers the startup
-     * checks read (in memory nor in the persisted file), which a handshake, its gossip or its answer in the dialect to the
-     * probe fill; a peer already on record stays there.
-     */
-    @Test
-    public void seededPeersStayOutOfTheRecordOfDsePeers() throws Exception
-    {
-        dse6();
-        InetAddressAndPort dse = InetAddressAndPort.getByName("127.0.0.222:7000");
-        InetAddressAndPort onRecord = InetAddressAndPort.getByName("127.0.0.229:7000");
-        EndpointMessagingVersions versions = MessagingService.instance().versions;
-        DsePeersRecord.clear();
-        try
-        {
-            // a peer on the record loaded at startup, whose version this node does not know yet
-            DsePeersRecord.versionRecorded(onRecord, DSE_DIALECT);
-            assertThat(DseDialectVersions.seed(Stream.of(peer(dse, DSE_RELEASE), peer(onRecord, DSE_RELEASE)), versions)).containsExactly(dse, onRecord);
-            assertThat(versions.getRaw(dse)).isEqualTo(DSE_DIALECT);
-            DsePeersRecord.awaitPersisted();
-            assertThat(DsePeersRecord.peers()).doesNotContain(dse).contains(onRecord);
-            assertThat(DsePeersRecord.persistedPeers()).doesNotContain(dse.getHostAddressAndPort()).contains(onRecord.getHostAddressAndPort());
-
-            // what an inbound handshake or gossip does (EndpointMessagingVersions.set) records it
-            versions.set(dse, DSE_DIALECT);
-            assertThat(DsePeersRecord.peers()).contains(dse);
-            versions.reset(dse);
-            assertThat(DsePeersRecord.peers()).doesNotContain(dse);
-            // and so does its answer in the dialect to the 4.0-style probe
-            DseDialectVersions.answeredInTheDialect(dse, DSE_DIALECT);
-            assertThat(DsePeersRecord.peers()).contains(dse);
-        }
-        finally
-        {
-            versions.reset(dse);
-            versions.reset(onRecord);
-            DsePeersRecord.clear();
-        }
-    }
-
-    /** Assuming a version never replaces a known one, lowers the minimum like any version, and records nothing. */
+    /** Assuming a version never replaces a known one and lowers the minimum like any version. */
     @Test
     public void assumingAVersion() throws Exception
     {
@@ -637,7 +596,6 @@ public class DseDialectVersionsTest
         InetAddressAndPort known = InetAddressAndPort.getByName("127.0.0.230:7000");
         InetAddressAndPort unknown = InetAddressAndPort.getByName("127.0.0.231:7000");
         EndpointMessagingVersions versions = MessagingService.instance().versions;
-        DsePeersRecord.clear();
         try
         {
             versions.set(known, VERSION_40);
@@ -647,20 +605,11 @@ public class DseDialectVersionsTest
             assertThat(versions.assume(unknown, DSE_DIALECT)).isTrue();
             assertThat(versions.getRaw(unknown)).isEqualTo(DSE_DIALECT);
             assertThat(versions.minClusterVersion).isEqualTo(DSE_DIALECT);
-            DsePeersRecord.awaitPersisted();
-            assertThat(DsePeersRecord.peers()).doesNotContain(unknown);
-            assertThat(DsePeersRecord.persistedPeers()).doesNotContain(unknown.getHostAddressAndPort());
-            // the record follows this map: setting the same version is a sighting, recorded and persisted
-            versions.set(unknown, DSE_DIALECT);
-            DsePeersRecord.awaitPersisted();
-            assertThat(DsePeersRecord.peers()).contains(unknown);
-            assertThat(DsePeersRecord.persistedPeers()).contains(unknown.getHostAddressAndPort());
         }
         finally
         {
             versions.reset(known);
             versions.reset(unknown);
-            DsePeersRecord.clear();
         }
     }
 }

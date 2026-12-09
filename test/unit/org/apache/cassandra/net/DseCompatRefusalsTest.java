@@ -35,7 +35,7 @@ public class DseCompatRefusalsTest
     @After
     public void reset()
     {
-        DseCompatRefusals.reset();
+        DseCompatRefusalsCounters.clear();
     }
 
     @Test
