@@ -107,8 +107,13 @@ public class InternodeCompatibilityModeToolTest
             {
                 toolConfig.storage_compatibility_mode = StorageCompatibilityMode.DSE_6_9;
                 assertThat(Version.current("ks")).isEqualTo(Version.CA);
-                toolConfig.storage_compatibility_mode = StorageCompatibilityMode.HCD_1;
-                assertThat(Version.current("ks")).isEqualTo(Version.Selector.DEFAULT_VERSION);
+                for (StorageCompatibilityMode other : StorageCompatibilityMode.values())
+                {
+                    if (other.name().startsWith("DSE_"))
+                        continue;
+                    toolConfig.storage_compatibility_mode = other;
+                    assertThat(Version.current("ks")).isEqualTo(Version.Selector.DEFAULT_VERSION);
+                }
             }
             finally
             {
@@ -116,10 +121,15 @@ public class InternodeCompatibilityModeToolTest
             }
 
             // a tool with another storage mode does not write for DSE 6
-            Config hcd1 = new Config();
-            hcd1.storage_compatibility_mode = StorageCompatibilityMode.HCD_1;
-            DatabaseDescriptor.applyInternodeCompatibilityMode(hcd1);
-            assertThat(DatabaseDescriptor.isDse6SSTableOutput()).isFalse();
+            for (StorageCompatibilityMode other : StorageCompatibilityMode.values())
+            {
+                if (other.name().startsWith("DSE_"))
+                    continue;
+                Config config = new Config();
+                config.storage_compatibility_mode = other;
+                DatabaseDescriptor.applyInternodeCompatibilityMode(config);
+                assertThat(DatabaseDescriptor.isDse6SSTableOutput()).isFalse();
+            }
 
             // the compressor checks are part of the on-disk half: a tool refuses what the daemon refuses
             for (Config.FlushCompression refused : new Config.FlushCompression[]{ Config.FlushCompression.adaptive, Config.FlushCompression.none })
