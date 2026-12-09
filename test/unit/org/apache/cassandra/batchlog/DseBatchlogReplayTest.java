@@ -24,6 +24,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 
 import ch.qos.logback.classic.Level;
@@ -58,6 +59,7 @@ import static org.apache.cassandra.utils.TimeUUID.Generator.atUnixMillis;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
 
 /**
  * The batches DSE 6 left in {@code system.batches} of a node before its upgrade are replayed by this software, with
@@ -75,6 +77,8 @@ public class DseBatchlogReplayTest extends CQLTester
     private static final String EXPECTED69 = "expected69";
     private static final String COLUMNS = "(id int, ck text, fu frozen<addr>, l list<int>, m map<text, int>, n bigint, s int static, " +
                                           "tp frozen<tuple<int, text>>, u addr, v text, PRIMARY KEY (id, ck))";
+    /** A messaging version of DSE's range that none of DSE 6 stores. */
+    private static final int OTHER_DSE_VERSION = 7 << 8;
 
     private StorageCompatibilityMode modeBefore;
 
@@ -170,6 +174,66 @@ public class DseBatchlogReplayTest extends CQLTester
                     found++;
             assertEquals(appender.list.toString(), 1, found);
         });
+    }
+
+    /** The versions DSE 6 stored are supported in every mode; the rest of DSE's range is not. */
+    @Test
+    public void supportsTheVersionsDse6Stored()
+    {
+        for (int version : new int[]{ DseCompat.DSE_60_VERSION, DseCompat.DSE_603_VERSION, DseCompat.DSE_68_VERSION,
+                                      DseCompat.DSE_681_VERSION, DseCompat.DSE_69_VERSION, DseCompat.DSE_697_VERSION })
+            assertTrue(Integer.toString(version), BatchlogManager.isSupportedVersion(version));
+        for (int version : new int[]{ DseCompat.DSE_60_VERSION + 1, OTHER_DSE_VERSION, Integer.MAX_VALUE })
+            assertFalse(Integer.toString(version), BatchlogManager.isSupportedVersion(version));
+    }
+
+    /**
+     * A batch at a version of DSE's range that none of DSE 6 stored is kept without being decoded, and a forced replay
+     * and a decommission fail while it is there; the DSE 6.8.65 batch next to it is replayed, and a DSE 6 batch does
+     * not make a decommission fail.
+     */
+    @Test
+    public void keepsABatchOfAnotherDseVersion() throws Throwable
+    {
+        TimeUUID other = batchId(0);
+        storeBatch(other, OTHER_DSE_VERSION, DseFixtures.fixtureHintMutations(DseVersion.DSE_6_8_65));
+        storeBatch(batchId(1), storedVersion(DseVersion.DSE_6_8_65),
+                   DseFixtures.fixtureHintMutations(DseVersion.DSE_6_8_65));
+
+        try
+        {
+            BatchlogManager.instance.forceBatchlogReplay();
+            fail("Expected the forced replay to fail while the batch is kept");
+        }
+        catch (ExecutionException e)
+        {
+            assertKeptBatchFailure(e.getCause(), other);
+        }
+        assertEquals(Collections.singleton(other), storedBatchIds());
+        assertReplayed(DseVersion.DSE_6_8_65);
+        try
+        {
+            BatchlogManager.instance.checkNoKeptBatches();
+            fail("Expected the decommission check to fail while the batch is kept");
+        }
+        catch (IllegalStateException e)
+        {
+            assertKeptBatchFailure(e, other);
+        }
+
+        execute("DELETE FROM system.batches WHERE id = ?", other);
+        TimeUUID dse68 = batchId(2);
+        storeBatch(dse68, storedVersion(DseVersion.DSE_6_8_65),
+                   DseFixtures.fixtureHintMutations(DseVersion.DSE_6_8_65));
+        BatchlogManager.instance.checkNoKeptBatches();
+        assertEquals(Collections.singleton(dse68), storedBatchIds());
+    }
+
+    private static void assertKeptBatchFailure(Throwable failure, TimeUUID id)
+    {
+        assertTrue(failure.toString(), failure instanceof IllegalStateException);
+        assertTrue(failure.getMessage(), failure.getMessage().startsWith("1 batch of system.batches"));
+        assertTrue(failure.getMessage(), failure.getMessage().contains(id.toString()));
     }
 
     /**
