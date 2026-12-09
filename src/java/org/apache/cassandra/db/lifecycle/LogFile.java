@@ -561,7 +561,7 @@ final class LogFile implements AutoCloseable
     {
         // DSE 6 compatibility: while the node, or a tool, writes the sstables DSE 6 reads, the name DSE 6 reads too
         if (DseCompat.writesForDse6())
-            return DseTransactionLogs.fileName(version, type, id);
+            return DseTransactionLogs.fileName(version, id);
 
         // For pre-5.0 versions, only BigFormat is supported, and the file name includes only the version string.
         // To retain the ability to downgrade to 4.x, we keep the old file naming scheme for BigFormat sstables

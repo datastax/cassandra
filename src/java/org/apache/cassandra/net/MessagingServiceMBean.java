@@ -21,7 +21,6 @@ package org.apache.cassandra.net;
 
 import java.io.IOException;
 import java.net.UnknownHostException;
-import java.util.List;
 import java.util.Map;
 
 /**
@@ -154,30 +153,14 @@ public interface MessagingServiceMBean
     /** The configured {@code storage_compatibility_mode}. */
     public String getStorageCompatibilityMode();
 
-    /** The selected sstable format and the version it writes, e.g. {@code bti-bb}. */
-    public String getSSTableFormatVersion();
-
-    /** The raw messaging version recorded for every known peer, keyed by address with port. */
-    public Map<String, Integer> getEndpointMessagingVersions();
-
     /**
-     * In DSE 6 compatibility mode, the peers whose gossip {@code NET_VERSION} is a DSE messaging version (256 or more),
-     * that is the DSE 6 nodes of the cluster, and the peers identified as DSE nodes by a handshake, keyed by address
-     * with port; the value names their release version, the gossiped {@code NET_VERSION}, when they gossip one, their
-     * DSE version, and whether a handshake identified them as DSE nodes. This node and the nodes that left the ring
-     * (decommissioned or removed, {@code DsePeers.hasLeftTheRing}) are not listed. Empty with the mode off.
+     * In the DSE 6 mode, the DSE peers known from gossip or a handshake, keyed by address with port, with their
+     * versions and how they were identified; this node and the nodes that left the ring are not listed.
      */
     public Map<String, String> getDsePeers();
 
     /** The requests refused because of the DSE 6 compatibility mode, by reason (see {@code DseCompatRefusals}). */
     public Map<String, Long> getDseCompatRefusals();
-
-    /**
-     * The peers on record as speaking the pre-4.0 dialect (DSE 6), address with port, as this node also persists them,
-     * then the lines of the persisted record that are not addresses with port, trimmed and sorted; empty outside
-     * {@code DSE_6}.
-     */
-    public List<String> getDsePeersOnRecord();
 
     void reloadSslCertificates() throws IOException;
 }

@@ -79,7 +79,6 @@ public class Dse6UpgradeNodesPersistenceTest extends CQLTester
         }
         finally
         {
-            Dse6UpgradeNodesPersistence.resetPendingCompletion();
             DatabaseDescriptor.setMetadataDirectory(originalMetadataDir);
             DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
             new File(tempDir).deleteRecursive();
@@ -178,7 +177,7 @@ public class Dse6UpgradeNodesPersistenceTest extends CQLTester
         Path marker = nodes.resolve(Dse6UpgradeNodesPersistence.IMPORT_MARKER_NAME);
         Files.write(marker, "local=absent\npeers=absent\n".getBytes(StandardCharsets.UTF_8));
         DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
-        assertThat(Dse6UpgradeNodesPersistence.importState()).isEqualTo(ImportState.STALE);
+        assertThat(Dse6UpgradeNodesPersistence.importState(false)).isEqualTo(ImportState.STALE);
 
         // the loads run while Nodes is initialised, when no flush can end: with the flag dropped they flush nothing
         // at all and archive the directory themselves, as the CC4 import does
