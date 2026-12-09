@@ -405,7 +405,7 @@ public class ReplicaFilteringProtection<E extends Endpoints<E>>
             String redactedMessage = cachedRowsFailMessage(Redaction.REDACT);
 
             logger.error(redactedMessage);
-            Tracing.traceSensitive("{}", sensitiveMessage, redactedMessage);
+            Tracing.traceSensitive(sensitiveMessage, redactedMessage);
             throw new OverloadedException(redactedMessage);
         }
     }

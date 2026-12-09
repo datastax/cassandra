@@ -30,6 +30,8 @@ import com.google.common.base.Preconditions;
 import com.google.common.collect.ListMultimap;
 import com.google.common.collect.Multimap;
 import com.google.common.collect.Sets;
+
+import org.apache.cassandra.db.marshal.Redaction;
 import org.apache.cassandra.utils.ByteBufferUtil;
 import org.junit.After;
 import org.junit.Assert;
@@ -644,7 +646,7 @@ public class OperationTest extends IndexingSchemaLoader
         }
 
         @Override
-        public String toCQLString(boolean redact)
+        public String toCQLString(Redaction redaction)
         {
             return String.format("%s %s %s",
                     column.name.toCQLString(),

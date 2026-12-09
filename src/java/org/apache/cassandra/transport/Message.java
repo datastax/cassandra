@@ -236,9 +236,10 @@ public abstract class Message
         }
 
         /**
-         * Returns a string representation of this request. Implementations that can contain sensitive data, such as the
-         * values in a CQL query, should redact it when asked to do so. Redaction should be applied when the
-         * representation is written to logs, and it shouldn't be applied when it is meant for authorized users.
+         * Returns a string representation of this request. Subclasses should override the method and redact sensitive
+         * data when requested. Examples of sensitive data are columns values in a CQL query, or any other value that
+         * shouldn't be printed into logs. Redaction should be applied when the string representation is written to logs,
+         * and it shouldn't be applied when it is meant for authorized users.
          *
          * @param redaction whether the sensitive data in the request should be redacted
          * @return the string representation of this request

@@ -1583,11 +1583,6 @@ public class RowFilter
             return "";
         }
 
-        public String toCQLString(boolean redact)
-        {
-            return toCQLString(redact ? Redaction.REDACT : Redaction.NONE);
-        }
-
         public static class Serializer
         {
             public void serialize(Expression expression, DataOutputPlus out, int version) throws IOException
@@ -2361,11 +2356,6 @@ public class RowFilter
     {
         private static final DeserializerRegistry deserializers = new DeserializerRegistry();
 
-        @Override
-        public String toCQLString(Redaction redaction)
-        {
-            return toCQLString(redaction.shouldRedact());
-        }
         private static final class DeserializerRegistry
         {
             private final AtomicInteger counter = new AtomicInteger(0);
