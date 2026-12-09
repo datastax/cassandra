@@ -114,6 +114,8 @@ public abstract class AbstractCell<V> extends Cell<V>
     {
         if (isCounterCell())
             digest.updateWithCounterContext(value(), accessor());
+        else if (digest.digestsAsDse6() && column.type.isUDT() && !column.type.isMultiCell() && !isTombstone())
+            digest.update(((UserType) column.type).padWithNullFields(value(), accessor()), accessor());
         else
             digest.update(value(), accessor());
 
