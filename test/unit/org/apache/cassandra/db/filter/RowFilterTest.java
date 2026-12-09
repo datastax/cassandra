@@ -606,6 +606,36 @@ public class RowFilterTest
                                                                Operator.EQ, Int32Type.instance.decompose(1), null))
             .isInstanceOf(InvalidRequestException.class)
             .hasMessageContaining("Field paths through maps are not supported");
+
+        // a path crosses a collection at most once: not a list inside the elements of a list, nor a list of lists
+        TupleType withList = new TupleType(Arrays.asList(Int32Type.instance, ListType.getInstance(ADDRESS.freeze(), false)));
+        ColumnMetadata listOfTuples = ColumnMetadata.regularColumn("testks", "fields", "lt", ListType.getInstance(withList, true));
+        assertThatThrownBy(() -> new RowFilter.FieldExpression(listOfTuples,
+                                                               FieldPath.of(Arrays.asList(FieldPath.Step.ELEMENTS, FieldPath.Step.field(1),
+                                                                                          FieldPath.Step.ELEMENTS, FieldPath.Step.field(0))),
+                                                               Operator.EQ, utf8("Rome"), null))
+            .isInstanceOf(InvalidRequestException.class)
+            .hasMessageContaining("Invalid field path [*, 1, *, 0] for column lt of type ")
+            .hasMessageContaining("nested collections are not supported");
+        ColumnMetadata listOfLists = ColumnMetadata.regularColumn("testks", "fields", "ll",
+                                                                  ListType.getInstance(ListType.getInstance(ADDRESS.freeze(), false), true));
+        assertThatThrownBy(() -> new RowFilter.FieldExpression(listOfLists,
+                                                               FieldPath.of(Arrays.asList(FieldPath.Step.ELEMENTS, FieldPath.Step.ELEMENTS,
+                                                                                          FieldPath.Step.field(0))),
+                                                               Operator.EQ, utf8("Rome"), null))
+            .isInstanceOf(InvalidRequestException.class)
+            .hasMessageContaining("nested collections are not supported");
+        // a path relative to the elements of a group crosses no collection
+        assertThatThrownBy(() -> RowFilter.FieldExpression.relative(listOfTuples, withList,
+                                                                    FieldPath.of(Arrays.asList(FieldPath.Step.field(1), FieldPath.Step.ELEMENTS,
+                                                                                               FieldPath.Step.field(0))),
+                                                                    Operator.EQ, utf8("Rome"), null))
+            .isInstanceOf(InvalidRequestException.class)
+            .hasMessageContaining("Invalid field path [1, *, 0] for the elements of column lt of type ")
+            .hasMessageContaining("nested collections are not supported");
+        // one crossing is fine
+        assertThat(new RowFilter.FieldExpression(listOfTuples, FieldPath.of(Arrays.asList(FieldPath.Step.ELEMENTS, FieldPath.Step.field(0))),
+                                                 Operator.EQ, int32(1), null).fieldPath().hasElements()).isTrue();
     }
 
     private static TableMetadata collectionFieldsTable()
@@ -657,11 +687,12 @@ public class RowFilterTest
             }
         }
 
-        // the CQL forms name the fields, the elements are implicit
-        assertThat(filter.expressions().get(0).toString()).isEqualTo("addrs.city = 'Rome'");
-        assertThat(filter.expressions().get(1).toString()).isEqualTo("addrs.loc.lat >= 2.0");
-        assertThat(filter.expressions().get(3).toString()).isEqualTo("faddrs.tags CONTAINS 'y'");
-        assertThat(filter.expressions().get(5).toString()).isEqualTo("cl.field2 < 3");
+        // the CQL forms are the groups of a single condition, a negation is the group that no element satisfies
+        assertThat(filter.expressions().get(0).toString()).isEqualTo("addrs CONTAINS (city = 'Rome')");
+        assertThat(filter.expressions().get(1).toString()).isEqualTo("addrs CONTAINS (loc.lat >= 2.0)");
+        assertThat(filter.expressions().get(2).toString()).isEqualTo("addrs NOT CONTAINS (zip = 100)");
+        assertThat(filter.expressions().get(3).toString()).isEqualTo("faddrs CONTAINS (tags CONTAINS 'y')");
+        assertThat(filter.expressions().get(5).toString()).isEqualTo("cl CONTAINS (field2 < 3)");
     }
 
     private static Cell<?> listCell(ColumnMetadata column, ByteBuffer element)
@@ -896,7 +927,7 @@ public class RowFilterTest
         builder.addElementMatch(addrs, FieldPath.elementsOf(null), false, romeConditions(builder, addrs));
         RowFilter.ElementMatchExpression match = (RowFilter.ElementMatchExpression) builder.build().expressions().get(0);
         assertThat(match.candidates().toCQLString(org.apache.cassandra.db.marshal.Redaction.NONE))
-            .isEqualTo("addrs.city = 'Rome' AND (addrs.zip >= 150 OR addrs.loc.lat < 2.0)");
+            .isEqualTo("addrs CONTAINS (city = 'Rome') AND (addrs CONTAINS (zip >= 150) OR addrs CONTAINS (loc.lat < 2.0))");
         assertThat(match.candidateExpressions()).hasSize(3);
 
         builder = RowFilter.builder(false);
@@ -1089,10 +1120,10 @@ public class RowFilterTest
         conditions.add(faddrs, path(faddrs.type, "city"), Operator.EQ, utf8("Rome"));
         builder.addElementMatch(faddrs, FieldPath.elementsOf(null), false, conditions.buildElement());
         RowFilter filter = builder.build();
-        assertThat(filter.expressions().get(0).toString()).isEqualTo("addrs.city IS NOT NULL");
+        assertThat(filter.expressions().get(0).toString()).isEqualTo("addrs CONTAINS (city IS NOT NULL)");
         assertThat(filter.expressions().get(1).toString()).isEqualTo("faddrs CONTAINS (loc.lat IS NOT NULL AND city = 'Rome')");
         assertThat(((RowFilter.ElementMatchExpression) filter.expressions().get(1)).candidates().toCQLString(Redaction.NONE))
-            .isEqualTo("faddrs.loc.lat IS NOT NULL AND faddrs.city = 'Rome'");
+            .isEqualTo("faddrs CONTAINS (loc.lat IS NOT NULL) AND faddrs CONTAINS (city = 'Rome')");
         for (RowFilter.Expression expression : filter.expressions())
         {
             try (DataOutputBuffer out = new DataOutputBuffer())

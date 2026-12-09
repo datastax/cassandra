@@ -1016,9 +1016,12 @@ def _relation_column_type(ctxt, cass):
 
 @completer_for('relFieldPath', 'rel_field')
 def select_relation_field_completer(ctxt, cass):
-    """ The fields of the column, or of the elements of a collection column, after "column." """
+    """
+    The fields of a UDT or tuple column after "column.": the fields of the elements of a collection are restricted
+    in a CONTAINS (...) group.
+    """
     cql_type = _relation_column_type(ctxt, cass)
-    return [] if cql_type is None else _field_names(ctxt, cass, cql_type, True)
+    return [] if cql_type is None else _field_names(ctxt, cass, cql_type, False)
 
 
 @completer_for('elementCondition', 'elem_lhs')

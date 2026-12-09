@@ -46,10 +46,10 @@ import org.apache.cassandra.index.sai.disk.format.Version;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * Random writes to a list, a set and a frozen list of UDTs, and random restrictions on the fields of their
- * elements and {@code CONTAINS (...)} groups, checked against a model of the rows, with SAI indexes on a random
- * subset of the fields: the queries are served by the indexes, by the filtering, or by both, and must give the rows
- * of the model whatever the indexes, with the data in the memtable, in several SSTables and compacted.
+ * Random writes to a list, a set and a frozen list of UDTs, and random {@code CONTAINS (...)} groups on their
+ * elements, checked against a model of the rows, with SAI indexes on a random subset of the fields: the queries are
+ * served by the indexes, by the filtering, or by both, and must give the rows of the model whatever the indexes, with
+ * the data in the memtable, in several SSTables and compacted.
  * <p>
  * It runs on several on-disk versions of SAI, from the first one (not row aware), and on SSTables of two versions.
  * <p>
@@ -142,15 +142,18 @@ public class UdtCollectionFieldRandomizedTest extends SAITester
     {
         final String cql;
         final boolean negative;
+        // for a negative condition, the CQL of the positive one it negates: = for !=, IN for NOT IN
+        final String positive;
         // whether an element whose field has a value satisfies the condition (for a negative one: is excluded by it)
         final Predicate<Element> matches;
         // an empty NOT IN restricts nothing
         final boolean always;
 
-        Condition(String cql, boolean negative, boolean always, Predicate<Element> matches)
+        Condition(String cql, String positive, boolean always, Predicate<Element> matches)
         {
             this.cql = cql;
-            this.negative = negative;
+            this.negative = positive != null;
+            this.positive = positive;
             this.always = always;
             this.matches = matches;
         }
@@ -161,7 +164,10 @@ public class UdtCollectionFieldRandomizedTest extends SAITester
             return always || (negative ? !matches.test(element) && hasField(element) : matches.test(element));
         }
 
-        /** On a path: some element satisfies a positive condition, no element is excluded by a negative one. */
+        /**
+         * As a restriction of its own (see {@link UdtCollectionFieldRandomizedTest#restriction}): some element
+         * satisfies a positive condition, no element is excluded by a negative one.
+         */
         boolean satisfiedBy(Collection<Element> elements)
         {
             if (always)
@@ -327,17 +333,18 @@ public class UdtCollectionFieldRandomizedTest extends SAITester
         switch (getRandom().nextIntBetween(0, 5))
         {
             case 0:
-                return new Condition("city = '" + a + '\'', false, false, e -> a.equals(e.city));
+                return new Condition("city = '" + a + '\'', null, false, e -> a.equals(e.city));
             case 1:
-                return new Condition("city != '" + a + '\'', true, false, e -> a.equals(e.city));
+                return new Condition("city != '" + a + '\'', "city = '" + a + '\'', false, e -> a.equals(e.city));
             case 2:
-                return new Condition("city IN ('" + a + "', '" + b + "')", false, false, e -> a.equals(e.city) || b.equals(e.city));
+                return new Condition("city IN ('" + a + "', '" + b + "')", null, false, e -> a.equals(e.city) || b.equals(e.city));
             case 3:
-                return new Condition("city NOT IN ('" + a + "', '" + b + "')", true, false, e -> a.equals(e.city) || b.equals(e.city));
+                return new Condition("city NOT IN ('" + a + "', '" + b + "')", "city IN ('" + a + "', '" + b + "')", false,
+                                     e -> a.equals(e.city) || b.equals(e.city));
             case 4:
-                return new Condition("city NOT IN ()", true, true, e -> false);
+                return new Condition("city NOT IN ()", "city IN ()", true, e -> false);
             default:
-                return new Condition("city IS NOT NULL", false, false, e -> e.city != null);
+                return new Condition("city IS NOT NULL", null, false, e -> e.city != null);
         }
     }
 
@@ -348,25 +355,37 @@ public class UdtCollectionFieldRandomizedTest extends SAITester
         switch (getRandom().nextIntBetween(0, 6))
         {
             case 0:
-                return new Condition("zip = " + a, false, false, e -> e.zip != null && e.zip == a);
+                return new Condition("zip = " + a, null, false, e -> e.zip != null && e.zip == a);
             case 1:
-                return new Condition("zip != " + a, true, false, e -> e.zip != null && e.zip == a);
+                return new Condition("zip != " + a, "zip = " + a, false, e -> e.zip != null && e.zip == a);
             case 2:
-                return new Condition("zip < " + a, false, false, e -> e.zip != null && e.zip < a);
+                return new Condition("zip < " + a, null, false, e -> e.zip != null && e.zip < a);
             case 3:
-                return new Condition("zip >= " + a, false, false, e -> e.zip != null && e.zip >= a);
+                return new Condition("zip >= " + a, null, false, e -> e.zip != null && e.zip >= a);
             case 4:
-                return new Condition("zip IN (" + a + ", " + b + ')', false, false, e -> e.zip != null && (e.zip == a || e.zip == b));
+                return new Condition("zip IN (" + a + ", " + b + ')', null, false, e -> e.zip != null && (e.zip == a || e.zip == b));
             case 5:
-                return new Condition("zip NOT IN (" + a + ", " + b + ')', true, false, e -> e.zip != null && (e.zip == a || e.zip == b));
+                return new Condition("zip NOT IN (" + a + ", " + b + ')', "zip IN (" + a + ", " + b + ')', false,
+                                     e -> e.zip != null && (e.zip == a || e.zip == b));
             default:
-                return new Condition("zip IS NOT NULL", false, false, e -> e.zip != null);
+                return new Condition("zip IS NOT NULL", null, false, e -> e.zip != null);
         }
     }
 
     /**
-     * @return a restriction on a random column, in CQL form, and its model: a restriction on the path to a field, or
-     * a group of one to three conditions
+     * @return the restriction of a single condition on the given column: the group of a positive condition, the
+     * {@code NOT CONTAINS} group of the positive form of a negative one (no element matches it), which is reduced to
+     * the negation on the field
+     */
+    private static String restriction(String column, Condition condition)
+    {
+        return condition.negative ? column + " NOT CONTAINS (" + condition.positive + ')'
+                                  : column + " CONTAINS (" + condition.cql + ')';
+    }
+
+    /**
+     * @return a restriction on a random column, in CQL form, and its model: a single condition (see
+     * {@link #restriction}), or a group of one to three conditions
      */
     private Map.Entry<String, Predicate<ModelRow>> randomRestriction()
     {
@@ -374,7 +393,7 @@ public class UdtCollectionFieldRandomizedTest extends SAITester
         if (getRandom().nextIntBetween(0, 2) == 0)
         {
             Condition condition = randomCondition();
-            return Map.entry(column + '.' + condition.cql, row -> condition.satisfiedBy(row.elements(column)));
+            return Map.entry(restriction(column, condition), row -> condition.satisfiedBy(row.elements(column)));
         }
 
         boolean negated = getRandom().nextIntBetween(0, 3) == 0;

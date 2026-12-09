@@ -31,8 +31,10 @@ import org.junit.runner.RunWith;
 import org.junit.runners.Parameterized;
 
 import org.apache.cassandra.cql3.ColumnSpecification;
+import org.apache.cassandra.cql3.ElementMatchRelation;
 import org.apache.cassandra.cql3.QueryOptions;
 import org.apache.cassandra.cql3.QueryProcessor;
+import org.apache.cassandra.cql3.SingleColumnRelation;
 import org.apache.cassandra.cql3.UntypedResultSet;
 import org.apache.cassandra.cql3.restrictions.StatementRestrictions;
 import org.apache.cassandra.cql3.statements.SelectStatement;
@@ -58,16 +60,18 @@ import org.apache.cassandra.transport.messages.ResultMessage;
 import org.apache.cassandra.utils.FBUtilities;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * CQL {@code WHERE} restrictions on the fields inside collections (HCD-653, phase P3): the fields of the elements of
- * lists and sets of UDTs and tuples, and of the values of maps of them, the collections inside UDTs and tuples, at any
- * depth, and the leaf collections inside the elements ({@code addrs.tags CONTAINS 'y'}).
+ * lists and sets of UDTs and tuples, also of the collections inside UDTs and tuples, and the leaf collections inside
+ * the elements ({@code addrs CONTAINS (tags CONTAINS 'y')}). A path crosses one collection: the fields of its
+ * elements are restricted in {@code CONTAINS (...)} groups, never with an implicit path ({@code addrs.city}).
  * <p>
- * A relation on such a field is satisfied by the rows where <em>some</em> element satisfies it; the AND-ed relations
- * are independent (each may be satisfied by a different element); {@code !=}, {@code NOT IN} and
- * {@code NOT CONTAINS} are satisfied by the rows where <em>no</em> element is equal to (contains) the value, including
- * the rows without elements.
+ * A group of a single condition is satisfied by the rows where <em>some</em> element satisfies it; the AND-ed groups
+ * are independent (each may be satisfied by a different element); {@code NOT CONTAINS (...)} of a single {@code =},
+ * {@code IN} or {@code CONTAINS} is satisfied by the rows where <em>no</em> element is equal to (contains) the value,
+ * including the rows without elements, and is served by the index on the field.
  * <p>
  * Every query on an indexed field is also run with {@code ALLOW FILTERING} on a twin table without any index, which
  * must give the same rows. The tests are run on frozen and on non-frozen collections.
@@ -314,65 +318,71 @@ public class UdtCollectionFieldQueryTest extends SAITester
 
         inAllStates(() -> {
             // some element
-            assertIds("addrs.city = 'Rome'", 1, 2);                              // {!tuple}addrs.city:Rome
-            assertIds("addrs.city = 'Milan'", 1);
-            assertIds("addrs.city = 'rome'");
-            assertIds("addrs.zip = 100", 1, 2);
-            assertIds("addrs.zip = 300", 5);
-            assertIds("addrs.zip >= 150", 1, 5);                                 // {!tuple}addrs.zip:[150 TO *]
-            assertIds("addrs.loc.lat >= 2 AND addrs.loc.lat <= 6", 1, 2);        // {!tuple}addrs.loc.lat:[2 TO 6]
-            assertIds("addrs.loc.lat < 2", 1);
-            assertIds("addrs.tags CONTAINS 'y'", 1, 2);                          // {!tuple}addrs.tags:y
-            assertIds("addrs.tags CONTAINS 'z'", 1);
-            assertIds("addrs.tags CONTAINS 'w'");
-            assertIds("addrs.city IN ('Milan', 'Turin')", 1);                    // {!tuple}addrs.city:Rome OR addrs.city:Milan
-            assertIds("addrs.city IN ('Rome', 'Milan')", 1, 2);
-            assertIds("addrs.zip IN (300, 400)", 5);
-            assertIds("addrs.city >= 'N'", 1, 2);
-            assertIds("addrs.city < 'N'", 1);
-            assertIndexedIdsBound("addrs.street LIKE ?", new Object[]{ "b%" }, 1, 2);
-            assertIndexedIdsBound("addrs.street LIKE ?", new Object[]{ "%c" }, 2);
+            assertIds("addrs CONTAINS (city = 'Rome')", 1, 2);                      // {!tuple}addrs.city:Rome
+            assertIds("addrs CONTAINS (city = 'Milan')", 1);
+            assertIds("addrs CONTAINS (city = 'rome')");
+            assertIds("addrs CONTAINS (zip = 100)", 1, 2);
+            assertIds("addrs CONTAINS (zip = 300)", 5);
+            assertIds("addrs CONTAINS (zip >= 150)", 1, 5);                         // {!tuple}addrs.zip:[150 TO *]
+            assertIds("addrs CONTAINS (loc.lat >= 2 AND loc.lat <= 6)", 1, 2);      // {!tuple}addrs.loc.lat:[2 TO 6]
+            assertIds("addrs CONTAINS (loc.lat >= 2) AND addrs CONTAINS (loc.lat <= 6)", 1, 2);
+            assertIds("addrs CONTAINS (loc.lat < 2)", 1);
+            assertIds("addrs CONTAINS (tags CONTAINS 'y')", 1, 2);                  // {!tuple}addrs.tags:y
+            assertIds("addrs CONTAINS (tags CONTAINS 'z')", 1);
+            assertIds("addrs CONTAINS (tags CONTAINS 'w')");
+            assertIds("addrs CONTAINS (city IN ('Milan', 'Turin'))", 1);            // {!tuple}addrs.city:Rome OR addrs.city:Milan
+            assertIds("addrs CONTAINS (city IN ('Rome', 'Milan'))", 1, 2);
+            assertIds("addrs CONTAINS (zip IN (300, 400))", 5);
+            assertIds("addrs CONTAINS (city >= 'N')", 1, 2);
+            assertIds("addrs CONTAINS (city < 'N')", 1);
+            assertIndexedIdsBound("addrs CONTAINS (street LIKE ?)", new Object[]{ "b%" }, 1, 2);
+            assertIndexedIdsBound("addrs CONTAINS (street LIKE ?)", new Object[]{ "%c" }, 2);
 
-            // independent: each relation may be satisfied by a different element
-            assertIds("addrs.city = 'Rome' AND addrs.zip = 100", 1, 2);          // {"q": "{!tuple}addrs.city:Rome", "fq": "{!tuple}addrs.zip:100"}
-            assertIds("addrs.city = 'Rome' AND addrs.city = 'Milan'", 1);
-            assertIds("addrs.city = 'Milan' AND addrs.loc.lat > 4");
-            assertIds("addrs.city = 'Rome' AND addrs.loc.lat > 4", 2);
-            assertIds("addrs.tags CONTAINS 'x' AND addrs.tags CONTAINS 'z'", 1);
+            // independent: each group may be satisfied by a different element
+            assertIds("addrs CONTAINS (city = 'Rome') AND addrs CONTAINS (zip = 100)", 1, 2); // {"q": "{!tuple}addrs.city:Rome", "fq": "{!tuple}addrs.zip:100"}
+            assertIds("addrs CONTAINS (city = 'Rome') AND addrs CONTAINS (city = 'Milan')", 1);
+            assertIds("addrs CONTAINS (city = 'Milan') AND addrs CONTAINS (loc.lat > 4)");
+            assertIds("addrs CONTAINS (city = 'Rome') AND addrs CONTAINS (loc.lat > 4)", 2);
+            assertIds("addrs CONTAINS (tags CONTAINS 'x') AND addrs CONTAINS (tags CONTAINS 'z')", 1);
             // two bounds on the same field are independent too: here a single element can't satisfy both
-            assertIds("addrs.zip > 150 AND addrs.zip < 150", 1);
-            assertIds("addrs.loc.lat < 2 AND addrs.loc.lat > 2", 1);
-            assertIds("addrs.zip >= 150 AND addrs.zip < 300", 1);
-            assertIds("addrs.zip > 150 AND addrs.zip > 250", 5);
+            assertIds("addrs CONTAINS (zip > 150) AND addrs CONTAINS (zip < 150)", 1);
+            assertIds("addrs CONTAINS (loc.lat < 2) AND addrs CONTAINS (loc.lat > 2)", 1);
+            assertIds("addrs CONTAINS (zip >= 150) AND addrs CONTAINS (zip < 300)", 1);
+            assertIds("addrs CONTAINS (zip > 150) AND addrs CONTAINS (zip > 250)", 5);
 
             // no element: the rows without elements, or whose elements have no value for the field, are included
-            assertIds("addrs.zip != 100", 3, 4, 5);                             // -{!tuple}addrs.zip:100
-            assertIds("addrs.zip != 200", 2, 3, 4, 5);
-            assertIds("addrs.zip NOT IN (100, 300)", 3, 4);
-            // the != on a text field inside collections is served by the index (as NOT CONTAINS on set<text> is)
-            assertIds("addrs.city != 'Rome'", 3, 4, 5);
-            assertIds("addrs.city NOT IN ('Milan', 'Turin')", 2, 3, 4, 5);
-            assertIds("addrs.city NOT IN ('Milan', 'Turin', 'Rome')", 3, 4, 5);
-            assertIds("addrs.zip NOT IN (100, 200, 300)", 3, 4);
-            assertIds("addrs.city >= 'N' AND addrs.city != 'Milan'", 2);
-            assertIds("addrs.tags NOT CONTAINS 'y'", 3, 4, 5);
-            assertIds("addrs.tags NOT CONTAINS 'z'", 2, 3, 4, 5);
-            // a range and a != on the same field are independent: no element is excluded from the range alone
-            assertIds("addrs.zip >= 100 AND addrs.zip != 100", 5);
-            assertIds("addrs.city = 'Rome' AND addrs.zip != 100");
-            assertIds("addrs.zip > 150 AND addrs.zip != 300", 1);
+            assertIds("addrs NOT CONTAINS (zip = 100)", 3, 4, 5);                   // -{!tuple}addrs.zip:100
+            assertIds("addrs NOT CONTAINS (zip = 200)", 2, 3, 4, 5);
+            assertIds("addrs NOT CONTAINS (zip IN (100, 300))", 3, 4);
+            // on a text field it's served by the index (as NOT CONTAINS on set<text> is)
+            assertIds("addrs NOT CONTAINS (city = 'Rome')", 3, 4, 5);
+            assertIds("addrs NOT CONTAINS (city IN ('Milan', 'Turin'))", 2, 3, 4, 5);
+            assertIds("addrs NOT CONTAINS (city IN ('Milan', 'Turin', 'Rome'))", 3, 4, 5);
+            assertIds("addrs NOT CONTAINS (zip IN (100, 200, 300))", 3, 4);
+            assertIds("addrs CONTAINS (city >= 'N') AND addrs NOT CONTAINS (city = 'Milan')", 2);
+            assertIds("addrs NOT CONTAINS (tags CONTAINS 'y')", 3, 4, 5);
+            assertIds("addrs NOT CONTAINS (tags CONTAINS 'z')", 2, 3, 4, 5);
+            // a range and a NOT CONTAINS on the same field are independent: no element is excluded from the range
+            assertIds("addrs CONTAINS (zip >= 100) AND addrs NOT CONTAINS (zip = 100)", 5);
+            assertIds("addrs CONTAINS (city = 'Rome') AND addrs NOT CONTAINS (zip = 100)");
+            assertIds("addrs CONTAINS (zip > 150) AND addrs NOT CONTAINS (zip = 300)", 1);
+            // some element differs, not the same as no element is equal
+            assertIds("addrs CONTAINS (zip != 100) ALLOW FILTERING", 1, 5);
 
             // combined with other restrictions
-            assertIds("id = 1 AND addrs.city = 'Rome'", 1);                     // id:1 AND {!tuple}addrs.city:Rome
-            assertIds("addrs.city = 'Milan' OR addrs.zip = 300", 1, 5);
-            assertIds("(addrs.city = 'Rome' AND addrs.zip = 200) OR addrs.tags CONTAINS 'y'", 1, 2);
-            // a multi-valued != in a disjunction
-            assertIds("addrs.zip != 100 OR addrs.city = 'Milan'", 1, 3, 4, 5);
-            assertIds("addrs.city != 'Rome' OR addrs.zip = 200", 1, 3, 4, 5);
+            assertIds("id = 1 AND addrs CONTAINS (city = 'Rome')", 1);              // id:1 AND {!tuple}addrs.city:Rome
+            assertIds("addrs CONTAINS (city = 'Milan') OR addrs CONTAINS (zip = 300)", 1, 5);
+            assertIds("(addrs CONTAINS (city = 'Rome') AND addrs CONTAINS (zip = 200)) OR addrs CONTAINS (tags CONTAINS 'y')", 1, 2);
+            // a NOT CONTAINS group served by the index in a disjunction
+            assertIds("addrs NOT CONTAINS (zip = 100) OR addrs CONTAINS (city = 'Milan')", 1, 3, 4, 5);
+            assertIds("addrs NOT CONTAINS (city = 'Rome') OR addrs CONTAINS (zip = 200)", 1, 3, 4, 5);
         });
 
         // the paging and LIMIT
-        for (String where : new String[]{ "addrs.city = 'Rome'", "addrs.zip != 100", "addrs.city = 'Rome' AND addrs.zip = 100", "addrs.tags NOT CONTAINS 'z'" })
+        for (String where : new String[]{ "addrs CONTAINS (city = 'Rome')",
+                                          "addrs NOT CONTAINS (zip = 100)",
+                                          "addrs CONTAINS (city = 'Rome') AND addrs CONTAINS (zip = 100)",
+                                          "addrs NOT CONTAINS (tags CONTAINS 'z')" })
             assertPaging(where);
     }
 
@@ -414,23 +424,26 @@ public class UdtCollectionFieldQueryTest extends SAITester
         write("INSERT INTO %s (id, ts) VALUES (3, [(null, 2), ('baz', null)])");
 
         inAllStates(() -> {
-            assertIds("ts.field1 = 'foo'", 1, 2);                                // tuplecollection_list.field1:3
-            assertIds("ts.field2 = 1", 1);
-            assertIds("ts.field2 > 1", 1, 2, 3);
-            // independent: DSE {!tuple}ts.field1:foo AND ts.field2:2 (same element) matches nothing
-            assertIds("ts.field1 = 'foo' AND ts.field2 = 2", 1);
-            assertIds("ts.field1 = 'foo' AND ts.field2 = 1", 1);
-            assertIds("ts.field1 = 'baz' AND ts.field2 = 2", 3);
-            assertIds("ts.field2 != 2", 2);
-            assertIds("ts.field1 != 'foo' ALLOW FILTERING", 3);
-            assertIds("ts.field2 IN (3, 4)", 2);
+            assertIds("ts CONTAINS (field1 = 'foo')", 1, 2);                        // tuplecollection_list.field1:3
+            assertIds("ts CONTAINS (field2 = 1)", 1);
+            assertIds("ts CONTAINS (field2 > 1)", 1, 2, 3);
+            // the same element: DSE {!tuple}ts.field1:foo AND ts.field2:2 matches nothing
+            assertIds("ts CONTAINS (field1 = 'foo' AND field2 = 2)");
+            // independent
+            assertIds("ts CONTAINS (field1 = 'foo') AND ts CONTAINS (field2 = 2)", 1);
+            assertIds("ts CONTAINS (field1 = 'foo') AND ts CONTAINS (field2 = 1)", 1);
+            assertIds("ts CONTAINS (field1 = 'baz') AND ts CONTAINS (field2 = 2)", 3);
+            assertIds("ts NOT CONTAINS (field2 = 2)", 2);
+            assertIds("ts NOT CONTAINS (field1 = 'foo') ALLOW FILTERING", 3);
+            assertIds("ts CONTAINS (field2 IN (3, 4))", 2);
         });
     }
 
     /**
      * The collections inside UDTs and tuples (DSE {@code direc.names.firstname}, {@code direc.names.hobbies},
-     * {@code tuplewithtuplecollection.field3.field1}), and the UDTs inside collections inside UDTs inside
-     * collections.
+     * {@code tuplewithtuplecollection.field3.field1}), restricted with groups on them. The collections inside the
+     * elements of collections are refused: a path crosses one collection, in the index targets and in the
+     * restrictions, inside groups too.
      */
     @Test
     public void testNestedCollections() throws Throwable
@@ -446,8 +459,12 @@ public class UdtCollectionFieldQueryTest extends SAITester
         index("direc.names.hobbies");
         index("direc.listfield");
         index("tt.field3.field1");
-        index("dirs.names.firstname");
         index("dirs.city");
+
+        String nested = ": nested collections are not supported";
+        assertThatThrownBy(() -> execute("CREATE INDEX ON %s(dirs.names.firstname) USING 'sai'"))
+        .hasMessageContaining("Cannot access field firstname of field names of type ")
+        .hasMessageContaining(nested);
 
         String bilbo = "{firstname: 'Bilbo', lastname: 'Baggins', hobbies: {'swim1', 'eat'}}";
         String sam = "{firstname: 'Sam', lastname: 'Gamgee', hobbies: {'cook'}}";
@@ -457,26 +474,51 @@ public class UdtCollectionFieldQueryTest extends SAITester
         write("INSERT INTO %s (id, direc, tt, dirs) VALUES (2, {city: 'mad', names: [" + frodo + "]}, (2, 'b', [(6, 'z')]), [{city: 'mad', names: [" + frodo + ", " + sam + "]}])");
         write("INSERT INTO %s (id, direc, tt, dirs) VALUES (3, {city: 'bcn', names: []}, (3, 'c', []), [{city: 'bcn'}])");
 
+        // two levels of collections, outside and inside groups
+        String firstname = "Invalid restriction on dirs.names.firstname: Cannot access field firstname of field names of type ";
+        String hobbies = "Invalid restriction on dirs.names.hobbies: Cannot access field hobbies of field names of type ";
+        String[][] refused = { { "dirs.names.firstname = 'Sam'", firstname },
+                               { "dirs.names.hobbies CONTAINS 'cook'", hobbies },
+                               { "dirs CONTAINS (names.firstname = 'Sam')", firstname },
+                               { "dirs NOT CONTAINS (names.firstname = 'Sam')", firstname },
+                               { "dirs CONTAINS (city = 'mad' AND names.hobbies CONTAINS 'cook')", hobbies },
+                               { "dirs.names CONTAINS (firstname = 'Sam')",
+                                 String.format(ElementMatchRelation.NESTED_COLLECTION_MESSAGE, "dirs.names") } };
+        for (String[] entry : refused)
+        {
+            assertThatThrownBy(() -> execute("SELECT id FROM %s WHERE " + entry[0] + " ALLOW FILTERING"))
+            .as(entry[0])
+            .hasMessageContaining(entry[1])
+            .hasMessageContaining(nested);
+        }
+        // the implicit path through one collection
+        assertInvalidMessage(String.format(SingleColumnRelation.FIELD_OF_ELEMENTS_MESSAGE, "direc.names.firstname", "direc.names", "direc.names", "firstname"),
+                             "SELECT id FROM %s WHERE direc.names.firstname = 'Bilbo'");
+        assertInvalidMessage(String.format(SingleColumnRelation.FIELD_OF_ELEMENTS_MESSAGE, "tt.field3.field1", "tt.field3", "tt.field3", "field1"),
+                             "SELECT id FROM %s WHERE tt.field3.field1 = 9");
+        assertInvalidMessage(String.format(SingleColumnRelation.FIELD_OF_ELEMENTS_MESSAGE, "dirs.city", "dirs", "dirs", "city"),
+                             "SELECT id FROM %s WHERE dirs.city = 'mad'");
+
         inAllStates(() -> {
-            assertIds("direc.names.firstname = 'Bilbo'", 1);                     // direc.names.firstname:Bilbo
-            assertIds("direc.names.firstname IN ('Sam', 'Frodo')", 1, 2);
-            assertIds("direc.names.hobbies CONTAINS 'swim1'", 1);                // direc.names.hobbies:swim1
-            assertIds("direc.names.hobbies NOT CONTAINS 'cook'", 2, 3);
-            assertIds("direc.listfield CONTAINS 'listval1'", 1);                 // direc.listfield:listval1
-            assertIds("tt.field3.field1 = 9", 1);                                // tuplewithtuplecollection.field3.field1:9
-            assertIds("tt.field3.field1 = 6", 1, 2);
-            assertIds("tt.field3.field1 > 6", 1);
-            assertIds("tt.field3.field1 != 6", 3);
+            assertIds("direc.names CONTAINS (firstname = 'Bilbo')", 1);              // direc.names.firstname:Bilbo
+            assertIds("direc.names CONTAINS (firstname IN ('Sam', 'Frodo'))", 1, 2);
+            assertIds("direc.names CONTAINS (hobbies CONTAINS 'swim1')", 1);         // direc.names.hobbies:swim1
+            assertIds("direc.names NOT CONTAINS (hobbies CONTAINS 'cook')", 2, 3);
+            assertIds("direc.listfield CONTAINS 'listval1'", 1);                     // direc.listfield:listval1
+            assertIds("tt.field3 CONTAINS (field1 = 9)", 1);                         // tuplewithtuplecollection.field3.field1:9
+            assertIds("tt.field3 CONTAINS (field1 = 6)", 1, 2);
+            assertIds("tt.field3 CONTAINS (field1 > 6)", 1);
+            assertIds("tt.field3 NOT CONTAINS (field1 = 6)", 3);
             // independent, also on an unindexed field
-            assertIds("direc.names.firstname = 'Bilbo' AND direc.names.lastname = 'Gamgee' ALLOW FILTERING", 1);
-            assertIds("direc.names.firstname = 'Frodo' AND direc.names.lastname = 'Gamgee' ALLOW FILTERING");
-            assertIds("tt.field3.field1 = 9 AND tt.field3.field2 = 'y' ALLOW FILTERING", 1);
-            // two levels of collections
-            assertIds("dirs.names.firstname = 'Sam'", 1, 2);
-            assertIds("dirs.names.firstname = 'Bilbo' AND dirs.city = 'mad'", 1);
-            assertIds("dirs.names.firstname != 'Sam' ALLOW FILTERING", 3);
-            assertIds("dirs.names.hobbies CONTAINS 'cook' ALLOW FILTERING", 1, 2);
-            assertIds("dirs.names.lastname = 'Baggins' AND dirs.city != 'mad' ALLOW FILTERING");
+            assertIds("direc.names CONTAINS (firstname = 'Bilbo') AND direc.names CONTAINS (lastname = 'Gamgee') ALLOW FILTERING", 1);
+            assertIds("direc.names CONTAINS (firstname = 'Frodo') AND direc.names CONTAINS (lastname = 'Gamgee') ALLOW FILTERING");
+            assertIds("tt.field3 CONTAINS (field1 = 9) AND tt.field3 CONTAINS (field2 = 'y') ALLOW FILTERING", 1);
+            // the UDTs inside a collection: their fields, and their collection fields as a whole
+            assertIds("dirs CONTAINS (city = 'mad')", 1, 2);
+            assertIds("dirs NOT CONTAINS (city = 'mad')", 3);
+            assertIds("dirs CONTAINS (city = 'bcn' AND names CONTAINS " + bilbo + ") ALLOW FILTERING", 1);
+            assertIds("dirs CONTAINS (names CONTAINS " + sam + ") ALLOW FILTERING", 1, 2);
+            assertIds("dirs CONTAINS (city = 'bcn' AND names CONTAINS " + sam + ") ALLOW FILTERING");
         });
     }
 
@@ -505,12 +547,12 @@ public class UdtCollectionFieldQueryTest extends SAITester
             appendElement(kind, 1, turin, literal(kind, rome, milan, turin));
             removeFirstElement(kind, 2, rome, literal(kind));
             CheckedFunction afterFirst = () -> {
-                assertIds("addrs.city = 'Rome'", 1);
-                assertIds("addrs.city = 'Turin'", 1);
-                assertIds("addrs.zip = 200", 1);
-                assertIds("addrs.zip != 100", 2);
-                assertIds("addrs.zip != 400", 1, 2);
-                assertIds("addrs.zip > 250", 1);
+                assertIds("addrs CONTAINS (city = 'Rome')", 1);
+                assertIds("addrs CONTAINS (city = 'Turin')", 1);
+                assertIds("addrs CONTAINS (zip = 200)", 1);
+                assertIds("addrs NOT CONTAINS (zip = 100)", 2);
+                assertIds("addrs NOT CONTAINS (zip = 400)", 1, 2);
+                assertIds("addrs CONTAINS (zip > 250)", 1);
             };
             afterFirst.apply();
 
@@ -521,14 +563,14 @@ public class UdtCollectionFieldQueryTest extends SAITester
             appendElement(kind, 1, naples, literal(kind, milan, turin, naples));
             appendElement(kind, 2, naples, literal(kind, naples));
             checkFlushedAndCompacted(() -> {
-                assertIds("addrs.city = 'Rome'");
-                assertIds("addrs.zip = 200");
-                assertIds("addrs.city = 'Naples'", 1, 2);
-                assertIds("addrs.city = 'Naples' AND addrs.city = 'Milan'", 1);
-                assertIds("addrs.zip != 200", 1, 2);
-                assertIds("addrs.zip != 100", 2);
-                assertIds("addrs.zip >= 400", 1, 2);
-                assertIds("addrs.city != 'Turin' ALLOW FILTERING", 2);
+                assertIds("addrs CONTAINS (city = 'Rome')");
+                assertIds("addrs CONTAINS (zip = 200)");
+                assertIds("addrs CONTAINS (city = 'Naples')", 1, 2);
+                assertIds("addrs CONTAINS (city = 'Naples') AND addrs CONTAINS (city = 'Milan')", 1);
+                assertIds("addrs NOT CONTAINS (zip = 200)", 1, 2);
+                assertIds("addrs NOT CONTAINS (zip = 100)", 2);
+                assertIds("addrs CONTAINS (zip >= 400)", 1, 2);
+                assertIds("addrs NOT CONTAINS (city = 'Turin') ALLOW FILTERING", 2);
             });
 
             // a list element replaced by its index
@@ -536,9 +578,9 @@ public class UdtCollectionFieldQueryTest extends SAITester
             {
                 write("UPDATE %s SET addrs[0] = " + rome + " WHERE id = 1");
                 checkFlushedAndCompacted(() -> {
-                    assertIds("addrs.city = 'Milan'");
-                    assertIds("addrs.city = 'Rome'", 1);
-                    assertIds("addrs.zip != 100", 1, 2);
+                    assertIds("addrs CONTAINS (city = 'Milan')");
+                    assertIds("addrs CONTAINS (city = 'Rome')", 1);
+                    assertIds("addrs NOT CONTAINS (zip = 100)", 1, 2);
                 });
             }
         }
@@ -606,14 +648,14 @@ public class UdtCollectionFieldQueryTest extends SAITester
         write("INSERT INTO %s (id, addrs) VALUES (4, null)");
 
         inAllStates(() -> {
-            assertIds("addrs.city = 'Rome'", 1);
-            assertIds("addrs.zip = 1", 1);
-            assertIds("addrs.zip > 0", 1, 2);
-            assertIds("addrs.zip != 1", 2, 3, 4);
-            assertIds("addrs.zip NOT IN (1, 2)", 3, 4);
-            assertIds("addrs.city != 'Milan' ALLOW FILTERING", 2, 3, 4);
-            assertIds("addrs.city IN ('Rome', 'Turin')", 1, 3);
-            assertIds("addrs.street = ''", 3);
+            assertIds("addrs CONTAINS (city = 'Rome')", 1);
+            assertIds("addrs CONTAINS (zip = 1)", 1);
+            assertIds("addrs CONTAINS (zip > 0)", 1, 2);
+            assertIds("addrs NOT CONTAINS (zip = 1)", 2, 3, 4);
+            assertIds("addrs NOT CONTAINS (zip IN (1, 2))", 3, 4);
+            assertIds("addrs NOT CONTAINS (city = 'Milan') ALLOW FILTERING", 2, 3, 4);
+            assertIds("addrs CONTAINS (city IN ('Rome', 'Turin'))", 1, 3);
+            assertIds("addrs CONTAINS (street = '')", 3);
         });
 
         if (!frozen)
@@ -623,14 +665,14 @@ public class UdtCollectionFieldQueryTest extends SAITester
             write("UPDATE %s SET addrs = addrs - [{city: 'Milan'}] WHERE id = 1");
             write("DELETE addrs[0] FROM %s WHERE id = 1");
             checkFlushedAndCompacted(() -> {
-                assertIds("addrs.city = 'Rome'", 1);
-                assertIds("addrs.city = 'Milan'");
-                assertIds("addrs.zip = 1", 1);
+                assertIds("addrs CONTAINS (city = 'Rome')", 1);
+                assertIds("addrs CONTAINS (city = 'Milan')");
+                assertIds("addrs CONTAINS (zip = 1)", 1);
             });
             write("UPDATE %s SET addrs = addrs - [{city: 'Rome', zip: 1}] WHERE id = 1");
             checkFlushedAndCompacted(() -> {
-                assertIds("addrs.city = 'Rome'");
-                assertIds("addrs.zip != 1", 1, 2, 3, 4);
+                assertIds("addrs CONTAINS (city = 'Rome')");
+                assertIds("addrs NOT CONTAINS (zip = 1)", 1, 2, 3, 4);
             });
         }
     }
@@ -650,32 +692,37 @@ public class UdtCollectionFieldQueryTest extends SAITester
         write("INSERT INTO %s (id, addrs) VALUES (3, [{city: 'Paris'}])");
 
         inAllStates(() -> {
-            assertIndexedIds("addrs.city : 'rome'", 1, 2);
-            assertIndexedIds("addrs.city : 'MILAN' AND addrs.city : 'rome'", 1);
-            assertInvalidMessage("Index on column addrs.city does not support LIKE restrictions",
-                                 "SELECT id FROM %s WHERE addrs.city LIKE 'mi%%'");
+            assertIndexedIds("addrs CONTAINS (city : 'rome')", 1, 2);
+            assertIndexedIds("addrs CONTAINS (city : 'MILAN') AND addrs CONTAINS (city : 'rome')", 1);
+            assertInvalidMessage(String.format(StatementRestrictions.RESTRICTION_REQUIRES_INDEX_MESSAGE, "LIKE", "addrs.city LIKE 'mi%'"),
+                                 "SELECT id FROM %s WHERE addrs CONTAINS (city LIKE 'mi%%')");
             // the equalities, the ranges and the exclusions aren't served by the index
-            for (String where : new String[]{ "addrs.city = 'Rome'", "addrs.city IN ('Rome', 'Paris')", "addrs.city >= 'p'", "addrs.city >= 'p' AND addrs.city < 's'", "addrs.city != 'rome'", "addrs.city NOT IN ('PARIS', 'milan')" })
-                assertInvalidMessage("has an index but does not support the operators specified in the query",
+            for (String where : new String[]{ "addrs CONTAINS (city = 'Rome')",
+                                              "addrs CONTAINS (city IN ('Rome', 'Paris'))",
+                                              "addrs CONTAINS (city >= 'p')",
+                                              "addrs CONTAINS (city >= 'p' AND city < 's')",
+                                              "addrs NOT CONTAINS (city = 'rome')",
+                                              "addrs NOT CONTAINS (city IN ('PARIS', 'milan'))" })
+                assertInvalidMessage(String.format(StatementRestrictions.FIELD_REQUIRES_ALLOW_FILTERING_MESSAGE, where),
                                      "SELECT id FROM %s WHERE " + where);
             // with ALLOW FILTERING, on the values
-            assertIds("addrs.city = 'rome' ALLOW FILTERING");
-            assertIds("addrs.city = 'Rome' ALLOW FILTERING", 1);
-            assertIds("addrs.city IN ('Rome', 'Paris') ALLOW FILTERING", 1, 3);
-            assertIds("addrs.city >= 'p' AND addrs.city < 's' ALLOW FILTERING");
-            assertIds("addrs.city >= 'P' AND addrs.city < 'S' ALLOW FILTERING", 1, 2, 3);
-            assertIds("addrs.city != 'rome' ALLOW FILTERING", 1, 2, 3);
-            assertIds("addrs.city != 'ROME' ALLOW FILTERING", 1, 3);
-            assertIds("addrs.city NOT IN ('PARIS', 'milan') ALLOW FILTERING", 1, 2, 3);
-            assertIds("addrs.city NOT IN ('Paris', 'Milan') ALLOW FILTERING", 2);
-            assertIds("addrs.city >= 'A' AND addrs.city != 'Rome' ALLOW FILTERING", 2, 3);
+            assertIds("addrs CONTAINS (city = 'rome') ALLOW FILTERING");
+            assertIds("addrs CONTAINS (city = 'Rome') ALLOW FILTERING", 1);
+            assertIds("addrs CONTAINS (city IN ('Rome', 'Paris')) ALLOW FILTERING", 1, 3);
+            assertIds("addrs CONTAINS (city >= 'p') AND addrs CONTAINS (city < 's') ALLOW FILTERING");
+            assertIds("addrs CONTAINS (city >= 'P') AND addrs CONTAINS (city < 'S') ALLOW FILTERING", 1, 2, 3);
+            assertIds("addrs NOT CONTAINS (city = 'rome') ALLOW FILTERING", 1, 2, 3);
+            assertIds("addrs NOT CONTAINS (city = 'ROME') ALLOW FILTERING", 1, 3);
+            assertIds("addrs NOT CONTAINS (city IN ('PARIS', 'milan')) ALLOW FILTERING", 1, 2, 3);
+            assertIds("addrs NOT CONTAINS (city IN ('Paris', 'Milan')) ALLOW FILTERING", 2);
+            assertIds("addrs CONTAINS (city >= 'A') AND addrs NOT CONTAINS (city = 'Rome') ALLOW FILTERING", 2, 3);
             // the : served by the index, the exclusion filtering the values
-            assertIndexedIds("addrs.city : 'rome' AND addrs.city != 'Rome' ALLOW FILTERING", 2);
+            assertIndexedIds("addrs CONTAINS (city : 'rome') AND addrs NOT CONTAINS (city = 'Rome') ALLOW FILTERING", 2);
         });
     }
 
     /**
-     * Bind markers on fields inside collections get the type and the name of the field of the elements.
+     * Bind markers in groups get the type and the absolute name of the field of the elements.
      */
     @Test
     public void testPreparedStatements() throws Throwable
@@ -686,7 +733,8 @@ public class UdtCollectionFieldQueryTest extends SAITester
         index("addrs.tags");
         insertAddresses(Kind.LIST);
 
-        ResultMessage.Prepared prepared = prepare("SELECT id FROM %s WHERE addrs.city = ? AND addrs.zip > ? AND addrs.tags CONTAINS ? AND addrs.zip IN ?");
+        ResultMessage.Prepared prepared = prepare("SELECT id FROM %s WHERE addrs CONTAINS (city = ?) AND addrs CONTAINS (zip > ?) " +
+                                                  "AND addrs CONTAINS (tags CONTAINS ?) AND addrs CONTAINS (zip IN ?)");
         List<ColumnSpecification> names = prepared.metadata.names;
         assertThat(names).hasSize(4);
         assertThat(names.get(0).name.toString()).isEqualTo("addrs.city");
@@ -697,13 +745,13 @@ public class UdtCollectionFieldQueryTest extends SAITester
         assertThat(names.get(3).type).isEqualTo(ListType.getInstance(Int32Type.instance, false));
 
         inAllStates(() -> {
-            assertIdsBound("addrs.city = ?", new Object[]{ "Rome" }, 1, 2);
-            assertIdsBound("addrs.city = ? AND addrs.zip = ?", new Object[]{ "Rome", 100 }, 1, 2);
-            assertIdsBound("addrs.zip > ? AND addrs.zip < ?", new Object[]{ 150, 150 }, 1);
-            assertIdsBound("addrs.tags CONTAINS ?", new Object[]{ "y" }, 1, 2);
-            assertIdsBound("addrs.zip IN ?", new Object[]{ list(300, 400) }, 5);
-            assertIdsBound("addrs.zip NOT IN ?", new Object[]{ list(100, 300) }, 3, 4);
-            assertIdsBound("addrs.zip != :v", new Object[]{ 100 }, 3, 4, 5);
+            assertIdsBound("addrs CONTAINS (city = ?)", new Object[]{ "Rome" }, 1, 2);
+            assertIdsBound("addrs CONTAINS (city = ?) AND addrs CONTAINS (zip = ?)", new Object[]{ "Rome", 100 }, 1, 2);
+            assertIdsBound("addrs CONTAINS (zip > ?) AND addrs CONTAINS (zip < ?)", new Object[]{ 150, 150 }, 1);
+            assertIdsBound("addrs CONTAINS (tags CONTAINS ?)", new Object[]{ "y" }, 1, 2);
+            assertIdsBound("addrs CONTAINS (zip IN ?)", new Object[]{ list(300, 400) }, 5);
+            assertIdsBound("addrs NOT CONTAINS (zip IN ?)", new Object[]{ list(100, 300) }, 3, 4);
+            assertIdsBound("addrs NOT CONTAINS (zip = :v)", new Object[]{ 100 }, 3, 4, 5);
         });
     }
 
@@ -725,19 +773,19 @@ public class UdtCollectionFieldQueryTest extends SAITester
         write("INSERT INTO %s (p, k, c, s, id) VALUES (0, [{lat: 3.0}], {('a', 4)}, [{lon: 6.0}, {lon: 7.0}], 3)");
 
         inAllStates(() -> {
-            assertIds("k.lat = 2.0", 1, 2);
-            assertIds("k.lat > 2.5", 3);
-            assertIds("k.lat != 1.0", 3);
-            assertIds("c.field2 = 2", 1);
-            assertIds("c.field2 > 2", 2, 3);
-            assertIds("c.field2 != 1", 2, 3);
-            assertIds("c.field1 = 'a' AND c.field2 = 4 ALLOW FILTERING", 3);
-            assertIds("s.lon = 5.0", 1, 2);
-            assertIds("s.lon >= 6.0 AND k.lat = 3.0", 3);
-            assertIds("k.lat = 1.0 AND c.field2 = 3", 2);
-            // != on the field of a static column: the static row of the partition
-            assertIds("s.lon != 5.0", 3);
-            assertIds("s.lon NOT IN (6.0, 8.0)", 1, 2);
+            assertIds("k CONTAINS (lat = 2.0)", 1, 2);
+            assertIds("k CONTAINS (lat > 2.5)", 3);
+            assertIds("k NOT CONTAINS (lat = 1.0)", 3);
+            assertIds("c CONTAINS (field2 = 2)", 1);
+            assertIds("c CONTAINS (field2 > 2)", 2, 3);
+            assertIds("c NOT CONTAINS (field2 = 1)", 2, 3);
+            assertIds("c CONTAINS (field1 = 'a') AND c CONTAINS (field2 = 4) ALLOW FILTERING", 3);
+            assertIds("s CONTAINS (lon = 5.0)", 1, 2);
+            assertIds("s CONTAINS (lon >= 6.0) AND k CONTAINS (lat = 3.0)", 3);
+            assertIds("k CONTAINS (lat = 1.0) AND c CONTAINS (field2 = 3)", 2);
+            // NOT CONTAINS on a static column: the static row of the partition
+            assertIds("s NOT CONTAINS (lon = 5.0)", 3);
+            assertIds("s NOT CONTAINS (lon IN (6.0, 8.0))", 1, 2);
         });
 
         // an element added to the static column
@@ -746,14 +794,14 @@ public class UdtCollectionFieldQueryTest extends SAITester
         else
             write("UPDATE %s SET s = s + [{lon: 8.0}] WHERE p = 0 AND k = [{lat: 3.0}]");
         checkFlushedAndCompacted(() -> {
-            assertIds("s.lon = 8.0", 3);
-            assertIds("s.lon != 8.0", 1, 2);
+            assertIds("s CONTAINS (lon = 8.0)", 3);
+            assertIds("s NOT CONTAINS (lon = 8.0)", 1, 2);
         });
     }
 
     /**
      * The elements that expire (TTL) after being indexed, in the memtable and in an SSTable flushed before the
-     * expiration: the != / NOT IN / NOT CONTAINS served as "all the keys minus the keys with an equal term" must not
+     * expiration: the NOT CONTAINS groups served as "all the keys minus the keys with an equal term" must not
      * subtract the keys of the rows whose term expired.
      */
     @Test
@@ -786,12 +834,12 @@ public class UdtCollectionFieldQueryTest extends SAITester
             int[] ids = flushBeforeExpiry ? new int[]{ 1, 2, 11, 12 } : new int[]{ 1, 2 };
             Object[] all = Arrays.stream(ids).boxed().toArray();
             CheckedFunction check = () -> {
-                assertIds("addrs.zip = 100");
-                assertIds("addrs.zip != 100", all);
-                assertIds("addrs.zip NOT IN (100, 300)", all);
-                assertIds("addrs.city != 'Rome'", all);
-                assertIds("addrs.tags NOT CONTAINS 't'", all);
-                assertIds("addrs.zip != 100 AND v = 0 ALLOW FILTERING", all);
+                assertIds("addrs CONTAINS (zip = 100)");
+                assertIds("addrs NOT CONTAINS (zip = 100)", all);
+                assertIds("addrs NOT CONTAINS (zip IN (100, 300))", all);
+                assertIds("addrs NOT CONTAINS (city = 'Rome')", all);
+                assertIds("addrs NOT CONTAINS (tags CONTAINS 't')", all);
+                assertIds("addrs NOT CONTAINS (zip = 100) AND v = 0 ALLOW FILTERING", all);
                 if (!frozen)
                 {
                     // the NOT CONTAINS on a whole collection column shares the plan
@@ -831,9 +879,9 @@ public class UdtCollectionFieldQueryTest extends SAITester
             assertThat(zip.hasShadowingDeletions(now)).isFalse();
             assertThat(zip.getLiveMemtableIndexes()).noneMatch(index -> index.mayHaveExpiredTerms(now));
             assertThat(zip.getView().getIndexes()).noneMatch(index -> IndexContext.mayHaveExpiredTerms(index.getSSTable(), now));
-            assertIds("addrs.zip != 100", 1, 3);
-            assertIds("addrs.zip NOT IN (100, 200)", 3);
-            assertIds("addrs.city != 'Rome'", 1, 3);
+            assertIds("addrs NOT CONTAINS (zip = 100)", 1, 3);
+            assertIds("addrs NOT CONTAINS (zip IN (100, 200))", 3);
+            assertIds("addrs NOT CONTAINS (city = 'Rome')", 1, 3);
         };
         check.apply();
         flushBoth();
@@ -857,13 +905,13 @@ public class UdtCollectionFieldQueryTest extends SAITester
         write("INSERT INTO %s (id, v) VALUES (1, 0)");
 
         checkFlushedAndCompacted(() -> {
-            assertIds("addrs.city != 'Rome'", 1);
-            assertIds("addrs.city NOT IN ('Rome')", 1);
-            assertIds("addrs.city NOT IN ('Rome', 'Milan')", 1);
-            assertIds("addrs.zip != 100", 1);
-            assertIds("addrs.zip NOT IN (100, 200)", 1);
-            assertIds("addrs.tags NOT CONTAINS 'x'", 1);
-            assertIds("addrs.city = 'Rome'", 2);
+            assertIds("addrs NOT CONTAINS (city = 'Rome')", 1);
+            assertIds("addrs NOT CONTAINS (city IN ('Rome'))", 1);
+            assertIds("addrs NOT CONTAINS (city IN ('Rome', 'Milan'))", 1);
+            assertIds("addrs NOT CONTAINS (zip = 100)", 1);
+            assertIds("addrs NOT CONTAINS (zip IN (100, 200))", 1);
+            assertIds("addrs NOT CONTAINS (tags CONTAINS 'x')", 1);
+            assertIds("addrs CONTAINS (city = 'Rome')", 2);
         });
     }
 
@@ -888,16 +936,16 @@ public class UdtCollectionFieldQueryTest extends SAITester
         write("UPDATE %s SET name = '' WHERE id = 3");
         write("UPDATE %s SET name = '' WHERE id = 1");
         checkFlushedAndCompacted(() -> {
-            assertIds("addrs.street = ''", 1, 2);
-            assertIds("addrs.street = 'x'", 2);
+            assertIds("addrs CONTAINS (street = '')", 1, 2);
+            assertIds("addrs CONTAINS (street = 'x')", 2);
             assertIds("name = ''", 1, 3);
             assertIds("name = 'x'");
         });
     }
 
     /**
-     * A NOT IN on an indexed field inside collections is a single NOT_EQ with exclusions, served by one anti-join
-     * (all the keys minus the keys matching any of the values), not one anti-join per value.
+     * A NOT CONTAINS group of a single IN on an indexed field of the elements is a single NOT_EQ with exclusions,
+     * served by one anti-join (all the keys minus the keys matching any of the values), not one anti-join per value.
      */
     @Test
     public void testNotInPlan() throws Throwable
@@ -906,9 +954,9 @@ public class UdtCollectionFieldQueryTest extends SAITester
         index("addrs.zip");
         index("addrs.city");
 
-        for (String where : new String[]{ "addrs.zip NOT IN (1, 2, 3)", "addrs.city NOT IN ('a', 'b', 'c')" })
+        for (String where : new String[]{ "addrs NOT CONTAINS (zip IN (1, 2, 3))", "addrs NOT CONTAINS (city IN ('a', 'b', 'c'))" })
         {
-            List<Expression> expressions = analyze(where);
+            List<Expression> expressions = analyze(rowFilter(where).expressions());
             assertThat(expressions).as(where).hasSize(1);
             Expression notIn = expressions.get(0);
             assertThat(notIn.getOp()).isEqualTo(Expression.Op.NOT_EQ);
@@ -916,36 +964,56 @@ public class UdtCollectionFieldQueryTest extends SAITester
             assertThat(notIn.negations()).hasSize(3);
         }
 
-        // the != are combined, but not with the other expressions on the field
-        List<Expression> expressions = analyze("addrs.zip > 0 AND addrs.zip != 1 AND addrs.zip != 2");
-        assertThat(expressions).hasSize(2);
-        assertThat(expressions.get(0).getOp()).isEqualTo(Expression.Op.RANGE);
-        assertThat(expressions.get(1).getOp()).isEqualTo(Expression.Op.NOT_EQ);
-        assertThat(expressions.get(1).negations()).hasSize(2);
+        // the NOT CONTAINS groups of a single = are combined, but not with the positive group on the field, whose
+        // candidates are analyzed on their own
+        RowFilter filter = rowFilter("addrs CONTAINS (zip > 0) AND addrs NOT CONTAINS (zip = 1) AND addrs NOT CONTAINS (zip = 2)");
+        List<RowFilter.Expression> groups = filter.expressions()
+                                                  .stream()
+                                                  .filter(e -> e instanceof RowFilter.ElementMatchExpression)
+                                                  .collect(Collectors.toList());
+        assertThat(groups).hasSize(1);
+        List<Expression> negations = analyze(filter.expressions()
+                                                   .stream()
+                                                   .filter(e -> !(e instanceof RowFilter.ElementMatchExpression))
+                                                   .collect(Collectors.toList()));
+        assertThat(negations).hasSize(1);
+        assertThat(negations.get(0).getOp()).isEqualTo(Expression.Op.NOT_EQ);
+        assertThat(negations.get(0).negations()).hasSize(2);
+        List<Expression> candidates = analyze(((RowFilter.ElementMatchExpression) groups.get(0)).candidates().expressions());
+        assertThat(candidates).hasSize(1);
+        assertThat(candidates.get(0).getOp()).isEqualTo(Expression.Op.RANGE);
     }
 
     /**
-     * @return the SAI expressions of the given restrictions, as analyzed by the query planner
+     * @return the row filter of the given restrictions
      */
-    private List<Expression> analyze(String where) throws Exception
+    private RowFilter rowFilter(String where)
     {
         String query = "SELECT id FROM " + KEYSPACE + '.' + currentTable() + " WHERE " + where;
         ClientState state = ClientState.forInternalCalls();
         SelectStatement statement = (SelectStatement) QueryProcessor.parseStatement(query, state);
-        RowFilter filter = statement.getRowFilter(QueryOptions.DEFAULT, state);
+        return statement.getRowFilter(QueryOptions.DEFAULT, state);
+    }
+
+    /**
+     * @return the SAI expressions of the given row filter expressions, as analyzed by the query planner
+     */
+    private List<Expression> analyze(List<RowFilter.Expression> expressions) throws Exception
+    {
         ColumnFamilyStore cfs = getCurrentColumnFamilyStore();
         ReadCommand command = PartitionRangeReadCommand.allDataRead(cfs.metadata(), FBUtilities.nowInSeconds());
         QueryController controller = new QueryController(cfs, command, V1OnDiskFormat.instance.indexFeatureSet(), new QueryContext(), null);
         Method analyzeGroup = Operation.class.getDeclaredMethod("analyzeGroup", QueryController.class, Operation.OperationType.class, List.class);
         analyzeGroup.setAccessible(true);
         @SuppressWarnings("unchecked")
-        ListMultimap<ColumnMetadata, Expression> analyzed = (ListMultimap<ColumnMetadata, Expression>) analyzeGroup.invoke(null, controller, Operation.OperationType.AND, new ArrayList<>(filter.expressions()));
+        ListMultimap<ColumnMetadata, Expression> analyzed = (ListMultimap<ColumnMetadata, Expression>) analyzeGroup.invoke(null, controller, Operation.OperationType.AND, new ArrayList<>(expressions));
         return new ArrayList<>(analyzed.values());
     }
 
     /**
-     * The guardrail on the intersections of filtered mutable columns: each restriction on a field inside a
-     * non-frozen collection may be satisfied by a different element, that is, by a different cell.
+     * The guardrail on the intersections of filtered mutable columns: each group on a non-frozen collection may be
+     * satisfied by a different element, that is, by a different cell; the conditions of a group are on the same
+     * element.
      */
     @Test
     public void testIntersectionGuardrail()
@@ -954,10 +1022,12 @@ public class UdtCollectionFieldQueryTest extends SAITester
         String place = createType(keyspace, "CREATE TYPE %s (city text, zip int)");
         String table = createTable(keyspace, "CREATE TABLE %s (id int PRIMARY KEY, addrs " + collection(Kind.LIST, "frozen<" + place + '>') + ", v int)");
 
-        assertThat(intersectionWarnings(keyspace, table, "addrs.city = 'x'")).isFalse();
-        assertThat(intersectionWarnings(keyspace, table, "addrs.city = 'x' AND addrs.city = 'y'")).isEqualTo(!frozen);
-        assertThat(intersectionWarnings(keyspace, table, "addrs.city = 'x' AND addrs.zip = 1")).isEqualTo(!frozen);
-        assertThat(intersectionWarnings(keyspace, table, "addrs.city = 'x' AND v = 1")).isTrue();
+        assertThat(intersectionWarnings(keyspace, table, "addrs CONTAINS (city = 'x')")).isFalse();
+        assertThat(intersectionWarnings(keyspace, table, "addrs CONTAINS (city = 'x' AND zip = 1)")).isFalse();
+        assertThat(intersectionWarnings(keyspace, table, "addrs CONTAINS (city = 'x') AND addrs CONTAINS (city = 'y')")).isEqualTo(!frozen);
+        assertThat(intersectionWarnings(keyspace, table, "addrs CONTAINS (city = 'x') AND addrs CONTAINS (zip = 1)")).isEqualTo(!frozen);
+        assertThat(intersectionWarnings(keyspace, table, "addrs CONTAINS (city = 'x') AND addrs NOT CONTAINS (zip = 1)")).isEqualTo(!frozen);
+        assertThat(intersectionWarnings(keyspace, table, "addrs CONTAINS (city = 'x') AND v = 1")).isTrue();
     }
 
     private static boolean intersectionWarnings(String keyspace, String table, String where)
@@ -986,27 +1056,37 @@ public class UdtCollectionFieldQueryTest extends SAITester
                     "lm list<frozen<map<int, frozen<" + geo + ">>>>)");
         index("addrs.city");
 
+        // the implicit paths through the collection
+        assertInvalidMessage(String.format(SingleColumnRelation.FIELD_OF_ELEMENTS_MESSAGE, "addrs.city", "addrs", "addrs", "city"),
+                             "SELECT id FROM %s WHERE addrs.city = 'Rome'");
+        assertInvalidMessage(String.format(SingleColumnRelation.FIELD_OF_ELEMENTS_MESSAGE, "addrs.city", "addrs", "addrs", "city"),
+                             "SELECT id FROM %s WHERE addrs.city != 'Rome' ALLOW FILTERING");
+        assertInvalidMessage(String.format(SingleColumnRelation.FIELD_OF_ELEMENTS_MESSAGE, "addrs.loc.lat", "addrs", "addrs", "loc.lat"),
+                             "SELECT id FROM %s WHERE addrs.loc.lat IS NOT NULL ALLOW FILTERING");
+        assertInvalidMessage(String.format(SingleColumnRelation.FIELD_OF_ELEMENTS_MESSAGE, "addrs.tags", "addrs", "addrs", "tags"),
+                             "SELECT id FROM %s WHERE addrs.tags CONTAINS 'a' ALLOW FILTERING");
+
         // the error messages name the field
         assertInvalidMessage("Invalid restriction on addrs.nope: Undefined field nope in the column of type",
-                             "SELECT id FROM %s WHERE addrs.nope = 1 ALLOW FILTERING");
+                             "SELECT id FROM %s WHERE addrs CONTAINS (nope = 1) ALLOW FILTERING");
         assertInvalidMessage("Invalid STRING constant (a) for",
-                             "SELECT id FROM %s WHERE addrs.zip = 'a' ALLOW FILTERING");
+                             "SELECT id FROM %s WHERE addrs CONTAINS (zip = 'a') ALLOW FILTERING");
         assertInvalidMessage("Cannot use CONTAINS on non-collection field addrs.city",
-                             "SELECT id FROM %s WHERE addrs.city CONTAINS 'R' ALLOW FILTERING");
+                             "SELECT id FROM %s WHERE addrs CONTAINS (city CONTAINS 'R') ALLOW FILTERING");
         assertInvalidMessage("is not supported on fields: addrs.tags",
-                             "SELECT id FROM %s WHERE addrs.tags CONTAINS KEY 'a' ALLOW FILTERING");
-        assertInvalidMessage(String.format(StatementRestrictions.FIELD_REQUIRES_ALLOW_FILTERING_MESSAGE, "addrs.zip"),
-                             "SELECT id FROM %s WHERE addrs.zip = 1");
-        // the != on a text field inside collections is served by its (non-tokenizing) index
-        assertEmpty(execute("SELECT id FROM %s WHERE addrs.city != 'Rome'"));
-        // the index on the values of a leaf collection inside the elements doesn't serve != on the whole leaf, alone
-        // or with a restriction it serves (the tokenizing indexes, which serve no !=, are refused on these fields,
-        // see UdtFieldIndexDDLTest)
+                             "SELECT id FROM %s WHERE addrs CONTAINS (tags CONTAINS KEY 'a') ALLOW FILTERING");
+        assertInvalidMessage(String.format(StatementRestrictions.FIELD_REQUIRES_ALLOW_FILTERING_MESSAGE, "addrs CONTAINS (zip = 1)"),
+                             "SELECT id FROM %s WHERE addrs CONTAINS (zip = 1)");
+        // a NOT CONTAINS group of a single = on a text field is served by its (non-tokenizing) index
+        assertEmpty(execute("SELECT id FROM %s WHERE addrs NOT CONTAINS (city = 'Rome')"));
+        // the index on the values of a leaf collection inside the elements doesn't serve the NOT CONTAINS group of an
+        // = on the whole leaf, alone or with a restriction it serves (the tokenizing indexes, which serve no !=, are
+        // refused on these fields, see UdtFieldIndexDDLTest)
         index("addrs.tags");
-        assertInvalidMessage(String.format(StatementRestrictions.HAS_UNSUPPORTED_INDEX_RESTRICTION_MESSAGE_SINGLE, "addrs.tags"),
-                             "SELECT id FROM %s WHERE addrs.tags != {'a'}");
-        assertInvalidMessage(String.format(StatementRestrictions.HAS_UNSUPPORTED_INDEX_RESTRICTION_MESSAGE_SINGLE, "addrs.tags"),
-                             "SELECT id FROM %s WHERE addrs.tags CONTAINS 'a' AND addrs.tags != {'b'}");
+        assertInvalidMessage(String.format(StatementRestrictions.FIELD_REQUIRES_ALLOW_FILTERING_MESSAGE, "addrs NOT CONTAINS (tags = "),
+                             "SELECT id FROM %s WHERE addrs NOT CONTAINS (tags = {'a'})");
+        assertInvalidMessage(String.format(StatementRestrictions.FIELD_REQUIRES_ALLOW_FILTERING_MESSAGE, "addrs NOT CONTAINS (tags = "),
+                             "SELECT id FROM %s WHERE addrs CONTAINS (tags CONTAINS 'a') AND addrs NOT CONTAINS (tags = {'b'})");
         // the paths through maps, by their keys or by their values
         for (String column : new String[]{ "mk", "mv", "fm", "lm" })
         {
@@ -1017,17 +1097,18 @@ public class UdtCollectionFieldQueryTest extends SAITester
             assertInvalidMessage("field paths through maps are not supported",
                                  "SELECT id FROM %s WHERE " + column + ".lat IS NOT NULL ALLOW FILTERING");
         }
-        // IS NOT NULL (P5, see UdtFieldIsNotNullTest), served by the index on the field
+        // IS NOT NULL (P5, see UdtFieldIsNotNullTest), served by the index on the field; the conditions of a group
+        // are on the same element (P4, see UdtElementMatchQueryTest)
         execute("INSERT INTO %s (id, addrs) VALUES (1, [{city: 'Rome'}, {zip: 1}])");
         execute("INSERT INTO %s (id, addrs) VALUES (2, [{zip: 1}])");
-        assertRows(execute("SELECT id FROM %s WHERE addrs.city IS NOT NULL"), row(1));
+        assertRows(execute("SELECT id FROM %s WHERE addrs CONTAINS (city IS NOT NULL)"), row(1));
+        assertEmpty(execute("SELECT id FROM %s WHERE addrs CONTAINS (city = 'Rome' AND zip = 1)"));
+        assertRows(execute("SELECT id FROM %s WHERE addrs CONTAINS (city = 'Rome') AND addrs CONTAINS (zip = 1) ALLOW FILTERING"), row(1));
         execute("DELETE FROM %s WHERE id IN (1, 2)");
-        // the same element: CONTAINS (P4, see UdtElementMatchQueryTest)
-        assertEmpty(execute("SELECT id FROM %s WHERE addrs CONTAINS (city = 'Rome')"));
         // only in SELECT
-        assertInvalidMessage(String.format(StatementRestrictions.FIELD_RESTRICTIONS_ONLY_IN_SELECT_MESSAGE, "addrs.city = 'a'"),
-                             "DELETE FROM %s WHERE id = 1 AND addrs.city = 'a'");
+        assertInvalidMessage(String.format(StatementRestrictions.FIELD_RESTRICTIONS_ONLY_IN_SELECT_MESSAGE, "addrs CONTAINS (city = 'a')"),
+                             "DELETE FROM %s WHERE id = 1 AND addrs CONTAINS (city = 'a')");
         // null values
-        assertInvalidMessage("Unsupported null value for field addrs.city", "SELECT id FROM %s WHERE addrs.city = ?", (Object) null);
+        assertInvalidMessage("Unsupported null value for field addrs.city", "SELECT id FROM %s WHERE addrs CONTAINS (city = ?)", (Object) null);
     }
 }

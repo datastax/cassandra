@@ -26,6 +26,7 @@ import org.junit.AfterClass;
 import org.junit.BeforeClass;
 import org.junit.Test;
 
+import org.apache.cassandra.cql3.SingleColumnRelation;
 import org.apache.cassandra.distributed.Cluster;
 import org.apache.cassandra.distributed.api.ConsistencyLevel;
 import org.apache.cassandra.distributed.test.TestBaseImpl;
@@ -35,10 +36,12 @@ import static org.apache.cassandra.distributed.api.ConsistencyLevel.QUORUM;
 import static org.apache.cassandra.distributed.api.Feature.GOSSIP;
 import static org.apache.cassandra.distributed.api.Feature.NETWORK;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * SAI indexes on the fields of UDT and tuple columns on a cluster of 3 nodes with RF 3: the field
- * restrictions ({@code RowFilter} expressions of kind FIELD) and the {@code CONTAINS (...)} groups (kind
+ * restrictions ({@code RowFilter} expressions of kind FIELD, also the {@code NOT CONTAINS (...)} groups with a single
+ * {@code =} or {@code IN}, on the path through the collection) and the other {@code CONTAINS (...)} groups (kind
  * ELEMENT_MATCH) are serialized to the replicas, served by their indexes, and re-applied by the coordinator when it
  * reconciles the replicas' responses (replica filtering protection). Every query is run from each coordinator, on the
  * indexed table and with ALLOW FILTERING on a twin table without indexes. Asserted:
@@ -195,15 +198,18 @@ public class UdtFieldIndexDistributedTest extends TestBaseImpl
             assertIds(cl, "t.field2 = 2", 2);
             assertIds(cl, "addr.city = 'Rome' OR t.field2 = 2", 1, 2);
             // the fields inside collections: some element, the same element, no element
-            assertIds(cl, "addrs.city = 'Rome'", 1, 2);
-            assertIds(cl, "addrs.city = 'Rome' AND addrs.zip = 100", 1, 2);
+            assertIds(cl, "addrs CONTAINS (city = 'Rome')", 1, 2);
+            assertIds(cl, "addrs CONTAINS (city = 'Rome') AND addrs CONTAINS (zip = 100)", 1, 2);
             assertIds(cl, "addrs CONTAINS (city = 'Rome' AND zip = 100)", 2);
             assertIds(cl, "addrs CONTAINS (city = 'Rome' AND zip != 100)", 1);
             assertIds(cl, "addrs CONTAINS (city = 'Milan' OR zip = 100)", 1, 2);
             assertIds(cl, "addrs NOT CONTAINS (city = 'Milan')", 2, 3);
             assertIds(cl, "addrs NOT CONTAINS (city = 'Rome' AND zip = 200) ALLOW FILTERING", 2, 3);
-            assertIds(cl, "addrs.zip != 200", 2, 3);
+            assertIds(cl, "addrs NOT CONTAINS (zip = 200)", 2, 3);
         }
+        // the fields of the elements are only restricted in a group on the collection
+        assertThatThrownBy(() -> CLUSTER.coordinator(1).execute(withKeyspace("SELECT id FROM %s." + table + " WHERE addrs.city = 'Rome'"), ALL))
+        .hasMessageContaining(String.format(SingleColumnRelation.FIELD_OF_ELEMENTS_MESSAGE, "addrs.city", "addrs", "addrs", "city"));
     }
 
     /**
@@ -226,8 +232,8 @@ public class UdtFieldIndexDistributedTest extends TestBaseImpl
         assertIds(ALL, "addr.city = 'Naples'", 11);
         assertIds(ALL, "addrs CONTAINS (city = 'Turin' AND zip = 1)", 12);
         assertIds(ALL, "addrs CONTAINS (city = 'Turin' AND zip = 3)", 11);
-        assertIds(ALL, "addrs.city = 'Turin' AND addrs.zip = 1", 12);
-        assertIds(ALL, "addrs.zip = 2", new Integer[0]);
+        assertIds(ALL, "addrs CONTAINS (city = 'Turin') AND addrs CONTAINS (zip = 1)", 12);
+        assertIds(ALL, "addrs CONTAINS (zip = 2)", new Integer[0]);
         assertIds(ALL, "p.age = 60", 12);
         assertIds(ALL, "p.age = 70", 11);
         assertIds(ALL, "p.age >= 60 AND p.age < 65", 12);
@@ -235,14 +241,14 @@ public class UdtFieldIndexDistributedTest extends TestBaseImpl
         // with paging
         assertPagedIds(ALL, 1, "addr.city = 'Turin'", 12);
         assertPagedIds(ALL, 1, "addrs CONTAINS (city = 'Turin' AND zip = 1)", 12);
-        assertPagedIds(ALL, 1, "addrs.city = 'Turin'", 11, 12);
+        assertPagedIds(ALL, 1, "addrs CONTAINS (city = 'Turin')", 11, 12);
         assertPagedIds(ALL, 2, "p.age >= 60", 11, 12);
     }
 
     /**
      * Replicas with different elements of a non-frozen collection: an element added, or removed, on one replica
-     * only. The restrictions on "some element" and on "no element" ({@code !=}, {@code NOT IN},
-     * {@code NOT CONTAINS (...)}) are those of the reconciled rows at ALL: the coordinator fetches the rows that
+     * only. The restrictions on "some element" ({@code CONTAINS (...)}) and on "no element"
+     * ({@code NOT CONTAINS (...)}) are those of the reconciled rows at ALL: the coordinator fetches the rows that
      * some replica didn't return and filters them again, whatever the index that serves the query.
      */
     @Test
@@ -257,28 +263,27 @@ public class UdtFieldIndexDistributedTest extends TestBaseImpl
         writeOnNode(3, "UPDATE %t SET addrs = addrs + [{city: 'Rome', zip: 2}] WHERE id = 41");
         writeOnNode(3, "UPDATE %t SET addrs = addrs - [{city: 'Rome', zip: 2}] WHERE id = 42");
 
-        assertIds(ALL, "addrs.city = 'Rome'", 41);
-        assertIds(ALL, "addrs.zip = 2", 41);
+        assertIds(ALL, "addrs CONTAINS (city = 'Rome')", 41);
+        assertIds(ALL, "addrs CONTAINS (zip = 2)", 41);
         assertIds(ALL, "addrs CONTAINS (city = 'Rome' AND zip = 2)", 41);
         assertIds(ALL, "addrs CONTAINS (city = 'Turin' AND zip != 2)", 41, 42);
         // no element in Rome
-        assertIds(ALL, "addrs.city != 'Rome'", 42, 43);
-        assertIds(ALL, "addrs.city NOT IN ('Rome', 'Genoa')", 42);
-        assertIds(ALL, "addrs.zip NOT IN (2, 9)", 42, 43);
         assertIds(ALL, "addrs NOT CONTAINS (city = 'Rome')", 42, 43);
+        assertIds(ALL, "addrs NOT CONTAINS (city IN ('Rome', 'Genoa'))", 42);
+        assertIds(ALL, "addrs NOT CONTAINS (zip IN (2, 9))", 42, 43);
         assertIds(ALL, "addrs NOT CONTAINS (city = 'Rome' AND zip = 2) ALLOW FILTERING", 42, 43);
-        assertIds(ALL, "addrs.city != 'Rome' AND addrs.zip = 1", 42);
-        assertPagedIds(ALL, 1, "addrs.city != 'Rome'", 42, 43);
+        assertIds(ALL, "addrs NOT CONTAINS (city = 'Rome') AND addrs CONTAINS (zip = 1)", 42);
+        assertPagedIds(ALL, 1, "addrs NOT CONTAINS (city = 'Rome')", 42, 43);
         // without the indexes
-        assertIndexedIds(ALL, "addrs.city != 'Rome' ALLOW FILTERING WITH excluded_indexes = {*}", 42, 43);
+        assertIndexedIds(ALL, "addrs NOT CONTAINS (city = 'Rome') ALLOW FILTERING WITH excluded_indexes = {*}", 42, 43);
         assertIndexedIds(ALL, "addrs CONTAINS (city = 'Rome' AND zip = 2) ALLOW FILTERING WITH excluded_indexes = {*}", 41);
 
         // the same after the flush of the replicas
         CLUSTER.forEach(node -> node.flush(KEYSPACE));
-        assertIds(ALL, "addrs.city = 'Rome'", 41);
-        assertIds(ALL, "addrs.city != 'Rome'", 42, 43);
-        assertIds(ALL, "addrs.zip NOT IN (2, 9)", 42, 43);
+        assertIds(ALL, "addrs CONTAINS (city = 'Rome')", 41);
         assertIds(ALL, "addrs NOT CONTAINS (city = 'Rome')", 42, 43);
+        assertIds(ALL, "addrs NOT CONTAINS (zip IN (2, 9))", 42, 43);
+        assertIds(ALL, "addrs NOT CONTAINS (city = 'Rome' AND zip = 2) ALLOW FILTERING", 42, 43);
         assertIds(ALL, "addrs CONTAINS (city = 'Rome' AND zip = 2)", 41);
     }
 
@@ -304,8 +309,8 @@ public class UdtFieldIndexDistributedTest extends TestBaseImpl
         assertIds(QUORUM, "addr.city = 'Naples'", 13);
         assertIds(QUORUM, "addrs CONTAINS (city = 'Turin' AND zip = 1)", 14);
         assertIds(QUORUM, "addrs CONTAINS (city = 'Turin' AND zip = 3)", 13);
-        assertIds(QUORUM, "addrs.city = 'Turin' AND addrs.zip = 1", 14);
-        assertIds(QUORUM, "addrs.zip = 2", new Integer[0]);
+        assertIds(QUORUM, "addrs CONTAINS (city = 'Turin') AND addrs CONTAINS (zip = 1)", 14);
+        assertIds(QUORUM, "addrs CONTAINS (zip = 2)", new Integer[0]);
         assertIds(QUORUM, "p.age = 60", 14);
         assertIds(QUORUM, "p.age = 70", 13);
         assertIds(QUORUM, "id IN (13, 14, 15) AND addrs NOT CONTAINS (city = 'Turin' AND zip = 1) ALLOW FILTERING", 13, 15);
@@ -377,7 +382,7 @@ public class UdtFieldIndexDistributedTest extends TestBaseImpl
             writeOnNode(node, "UPDATE %t USING TIMESTAMP 2 SET addrs = [{city: 'ROME', zip: 2}] WHERE id = 32");
         }
 
-        assertIndexedIds(QUORUM, "addrs.city : 'rome'", 32);
+        assertIndexedIds(QUORUM, "addrs CONTAINS (city : 'rome')", 32);
         assertIndexedIds(QUORUM, "addrs CONTAINS (city : 'rome' AND zip = 2)", 32);
         assertIndexedIds(QUORUM, "addrs CONTAINS (city : 'rome' AND zip = 1)");
         assertIndexedIds(QUORUM, "addrs NOT CONTAINS (city : 'rome') ALLOW FILTERING", 31);
@@ -385,7 +390,7 @@ public class UdtFieldIndexDistributedTest extends TestBaseImpl
         assertIds(QUORUM, "addrs NOT CONTAINS (city = 'ROME') ALLOW FILTERING", 31);
         assertIds(QUORUM, "addrs NOT CONTAINS (city = 'rome') ALLOW FILTERING", 31, 32);
         assertIds(QUORUM, "addrs CONTAINS (city = 'ROME' AND zip = 2) ALLOW FILTERING", 32);
-        assertIds(QUORUM, "addrs.zip = 1", 31);
+        assertIds(QUORUM, "addrs CONTAINS (zip = 1)", 31);
     }
 
     /**
@@ -422,7 +427,7 @@ public class UdtFieldIndexDistributedTest extends TestBaseImpl
 
         for (String where : new String[]{ "addr.city = 'Bari'",
                                           "addrs CONTAINS (city = 'Lecce' AND zip >= 100)",
-                                          "addr.city = 'Bari' AND addrs.zip >= 100" })
+                                          "addr.city = 'Bari' AND addrs CONTAINS (zip >= 100)" })
         {
             for (ConsistencyLevel cl : new ConsistencyLevel[]{ QUORUM, ALL })
             {

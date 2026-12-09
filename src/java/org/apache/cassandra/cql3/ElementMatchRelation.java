@@ -137,14 +137,13 @@ public final class ElementMatchRelation extends Relation
             }
         }
 
-        // the collection is reached through UDTs and tuples only
-        if (collectionPath != null && collectionPath.hasElements())
-            throw invalidRequest(NESTED_COLLECTION_MESSAGE, collectionAsString());
-
         AbstractType<?> collectionType = (collectionPath == null ? column.type : collectionPath.leafType(column.type)).unwrap();
         checkFalse(collectionType instanceof MapType, ON_MAP_MESSAGE, collectionAsString(), collectionType.asCQL3Type());
         checkTrue(collectionType.isCollection() && FieldPath.isTupleOrUDT(FieldPath.Step.ELEMENTS.apply(collectionType).unwrap()),
                   NOT_A_COLLECTION_OF_UDTS_MESSAGE, collectionAsString(), collectionType.asCQL3Type());
+        // the collection is reached through UDTs and tuples only
+        if (collectionPath != null && collectionPath.hasElements())
+            throw invalidRequest(NESTED_COLLECTION_MESSAGE, collectionAsString());
 
         FieldPath prefix = FieldPath.elementsOf(collectionPath);
         List<FieldIdentifier> collectionNames = fieldNames == null ? Collections.emptyList() : fieldNames;

@@ -719,8 +719,7 @@ public final class FieldPath
     }
 
     /**
-     * Calls the consumer with the elements of a serialized frozen list or set, or with the values of a serialized
-     * frozen map; the {@code null} elements are skipped.
+     * Calls the consumer with the elements of a serialized frozen list or set; the {@code null} elements are skipped.
      */
     public static void forEachElement(CollectionType<?> type, ByteBuffer value, Consumer<ByteBuffer> consumer)
     {
@@ -731,19 +730,17 @@ public final class FieldPath
     }
 
     /**
-     * @return whether the predicate accepts some element of a serialized frozen list or set, or some value of a
-     * serialized frozen map; the {@code null} elements are skipped, and the visit stops at the first accepted element
+     * @return whether the predicate accepts some element of a serialized frozen list or set; the {@code null}
+     * elements are skipped, and the visit stops at the first accepted element
      */
     public static boolean anyElement(CollectionType<?> type, ByteBuffer value, Predicate<ByteBuffer> predicate)
     {
+        assert type.kind != CollectionType.Kind.MAP : type;
         ValueAccessor<ByteBuffer> accessor = ByteBufferAccessor.instance;
         int count = CollectionSerializer.readCollectionSize(value, accessor);
         int offset = CollectionSerializer.sizeOfCollectionSize();
         for (int i = 0; i < count; i++)
         {
-            if (type.kind == CollectionType.Kind.MAP)
-                offset += CollectionSerializer.skipValue(value, accessor, offset);
-
             ByteBuffer element = CollectionSerializer.readValue(value, accessor, offset);
             offset += CollectionSerializer.sizeOfValue(element, accessor);
             if (element != null && predicate.test(element))
@@ -753,7 +750,7 @@ public final class FieldPath
     }
 
     /**
-     * @return the type of the elements of a list or a set, or of the values of a map
+     * @return the type of the elements of a list or a set
      */
     public static AbstractType<?> elementsType(CollectionType<?> type)
     {
@@ -763,10 +760,8 @@ public final class FieldPath
                 return ((ListType<?>) type).getElementsType();
             case SET:
                 return ((SetType<?>) type).getElementsType();
-            case MAP:
-                return ((MapType<?, ?>) type).getValuesType();
             default:
-                throw new AssertionError("Unknown collection kind " + type.kind);
+                throw new AssertionError("No elements in a collection of kind " + type.kind);
         }
     }
 

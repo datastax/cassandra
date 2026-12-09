@@ -258,11 +258,22 @@ public class FieldPathTest
             assertThat(spec.type).isEqualTo(UTF8Type.instance);
         }
 
-        // a collection inside a UDT inside a collection
+        // a collection inside a UDT
         UserType name = udt("name", false, "first", UTF8Type.instance, "last", UTF8Type.instance);
         UserType family = udt("family", false, "names", ListType.getInstance(name, false)).freeze();
+        assertThat(resolve(family, "names", "first").steps()).containsExactly(Step.field(0), Step.ELEMENTS, Step.field(0));
+
+        // a path crosses one collection: not a collection inside the elements of another one
         AbstractType<?> families = ListType.getInstance(family, true);
-        assertThat(resolve(families, "names", "first").steps()).containsExactly(Step.ELEMENTS, Step.field(0), Step.ELEMENTS, Step.field(0));
+        assertThat(resolve(families, "names").steps()).containsExactly(Step.ELEMENTS, Step.field(0));
+        assertThatThrownBy(() -> resolve(families, "names", "first")).isInstanceOf(InvalidRequestException.class)
+                                                                    .hasMessageStartingWith("Cannot access field first of field names of type ")
+                                                                    .hasMessageEndingWith(": nested collections are not supported");
+        // nor a collection of collections
+        AbstractType<?> lists = ListType.getInstance(ListType.getInstance(frozen, false), true);
+        assertThatThrownBy(() -> resolve(lists, "city")).isInstanceOf(InvalidRequestException.class)
+                                                       .hasMessageStartingWith("Cannot access field city of the column of type ")
+                                                       .hasMessageEndingWith(": nested collections are not supported");
 
         // list of tuples
         AbstractType<?> tuples = ListType.getInstance(new TupleType(Arrays.asList(UTF8Type.instance, Int32Type.instance)), true);
@@ -327,6 +338,28 @@ public class FieldPathTest
         assertThat(path(Step.ELEMENTS, Step.field(1))).isNotEqualTo(path(Step.field(1)));
         assertThat(path(Step.ELEMENTS, Step.field(1)).toString()).isEqualTo("[*, 1]");
         assertThatThrownBy(() -> Step.field(-1)).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    public void testElementsPrefix()
+    {
+        UserType frozen = ADDRESS.freeze();
+        AbstractType<?> list = ListType.getInstance(frozen, true);
+        FieldPath lat = resolve(list, "loc", "lat");
+        assertThat(lat.elementsPrefix()).isEqualTo(path(Step.ELEMENTS));
+        assertThat(lat.elementsPrefix()).isEqualTo(FieldPath.elementsOf(null));
+        assertThat(lat.relativeTo(lat.elementsPrefix())).isEqualTo(resolve(frozen, "loc", "lat"));
+
+        // a collection inside a UDT
+        UserType holder = udt("holder", false, "n", Int32Type.instance, "addrs", ListType.getInstance(frozen, false)).freeze();
+        FieldPath city = resolve(holder, "addrs", "city");
+        assertThat(city.elementsPrefix()).isEqualTo(path(Step.field(1), Step.ELEMENTS));
+        assertThat(city.elementsPrefix()).isEqualTo(FieldPath.elementsOf(resolve(holder, "addrs")));
+        assertThat(city.elementsPrefix().names(holder)).isEqualTo(names("addrs"));
+        assertThat(city.relativeTo(city.elementsPrefix())).isEqualTo(path(Step.field(1)));
+
+        // a path that doesn't cross a collection
+        assertThatThrownBy(() -> resolve(holder, "n").elementsPrefix()).isInstanceOf(AssertionError.class);
     }
 
     @Test

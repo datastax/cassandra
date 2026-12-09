@@ -23,6 +23,7 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.junit.runners.Parameterized;
 
+import org.apache.cassandra.cql3.SingleColumnRelation;
 import org.apache.cassandra.index.sai.SAITester;
 
 /**
@@ -324,11 +325,16 @@ public class DseSearchUdtCompatibilityTest extends SAITester
     {
         createCql3TupleTestTables();
         inAllStates(() -> {
-            assertIds("direc.names.firstname IS NOT NULL", 1, 2);        // {!tuple}direc.names.firstname:*
-            assertIds("direc.names.firstname = 'Bilbo'", 1);             // {!tuple}direc.names.firstname:Bilbo
-            assertIds("direc.names.firstname = 'Frodo'", 1);             // {!tuple}direc.names.firstname:Frodo
-            assertIds("tuplewithtuplecollection.field3.field1 CONTAINS 9", 1); // {!tuple}tuplewithtuplecollection.field3.field1:9
+            assertIds("direc.names CONTAINS (firstname IS NOT NULL)", 1, 2); // {!tuple}direc.names.firstname:*
+            assertIds("direc.names CONTAINS (firstname = 'Bilbo')", 1);      // {!tuple}direc.names.firstname:Bilbo
+            assertIds("direc.names CONTAINS (firstname = 'Frodo')", 1);      // {!tuple}direc.names.firstname:Frodo
+            // {!tuple}tuplewithtuplecollection.field3.field1:9
+            assertIds("tuplewithtuplecollection.field3 CONTAINS (field1 CONTAINS 9)", 1);
         });
+        // the fields of the elements are only restricted in a group on the collection
+        assertInvalidMessage(String.format(SingleColumnRelation.FIELD_OF_ELEMENTS_MESSAGE,
+                                           "direc.names.firstname", "direc.names", "direc.names", "firstname"),
+                             "SELECT id FROM %s WHERE direc.names.firstname = 'Bilbo' ALLOW FILTERING");
     }
 
     /**
@@ -340,21 +346,23 @@ public class DseSearchUdtCompatibilityTest extends SAITester
     {
         createCql3TupleTestTables();
         inAllStates(() -> {
-            assertIds("direc.names.hobbies CONTAINS 'swim1'", 1);        // {!tuple}direc.names.hobbies:swim1
-            assertIds("direc.names.hobbies CONTAINS 'swim2'", 2);        // {!tuple}direc.names.hobbies:swim2
-            assertIds("direc.names.hobbies CONTAINS 'walk1'", 1);        // {!tuple}direc.names.hobbies:walk1
+            assertIds("direc.names CONTAINS (hobbies CONTAINS 'swim1')", 1); // {!tuple}direc.names.hobbies:swim1
+            assertIds("direc.names CONTAINS (hobbies CONTAINS 'swim2')", 2); // {!tuple}direc.names.hobbies:swim2
+            assertIds("direc.names CONTAINS (hobbies CONTAINS 'walk1')", 1); // {!tuple}direc.names.hobbies:walk1
             // {!tuple}direc.names.firstname:Bilbo AND direc.names.hobbies:swim1 (the same element)
             assertIds("direc.names CONTAINS (firstname = 'Bilbo' AND hobbies CONTAINS 'swim1')", 1);
             assertIds("direc.names CONTAINS (firstname = 'Frodo' AND hobbies CONTAINS 'swim1')");
             // {"q": "{!tuple}direc.names.firstname:Frodo", "fq": "{!tuple}direc.names.hobbies:swim1"} (any element each)
-            assertIds("direc.names.firstname = 'Frodo' AND direc.names.hobbies CONTAINS 'swim1'", 1);
+            assertIds("direc.names CONTAINS (firstname = 'Frodo') AND direc.names CONTAINS (hobbies CONTAINS 'swim1')", 1);
 
             // the tuple counterpart: lists of int inside the tuples of a list inside a tuple
-            assertIds("tuplewithtuplecollection.field3.field1 CONTAINS 12", 2); // {!tuple}tuplewithtuplecollection.field3.field1:12
+            // {!tuple}tuplewithtuplecollection.field3.field1:12
+            assertIds("tuplewithtuplecollection.field3 CONTAINS (field1 CONTAINS 12)", 2);
             // {!tuple}tuplewithtuplecollection.field3.field1:9 AND tuplewithtuplecollection.field3.field1:10 (same element)
             assertIds("tuplewithtuplecollection.field3 CONTAINS (field1 CONTAINS 9 AND field1 CONTAINS 10)", 1);
             assertIds("tuplewithtuplecollection.field3 CONTAINS (field1 CONTAINS 9 AND field1 CONTAINS 11)");
-            assertIds("tuplewithtuplecollection.field3.field1 CONTAINS 9 AND tuplewithtuplecollection.field3.field1 CONTAINS 11", 1);
+            assertIds("tuplewithtuplecollection.field3 CONTAINS (field1 CONTAINS 9) AND " +
+                      "tuplewithtuplecollection.field3 CONTAINS (field1 CONTAINS 11)", 1);
         });
     }
 
@@ -366,12 +374,12 @@ public class DseSearchUdtCompatibilityTest extends SAITester
     {
         createCql3TupleTestTables();
         inAllStates(() -> {
-            assertIds("udtcol_list.street IS NOT NULL", 1, 2);       // {!tuple}udtcol_list.street:*
-            assertIds("udtcol_set.street IS NOT NULL", 1);           // {!tuple}udtcol_set.street:*
-            assertIds("tuplecollection_list.field1 = 3", 1);         // {!tuple}tuplecollection_list.field1:3
-            assertIds("tuplecollection_set.field1 = 3", 1, 2);       // {!tuple}tuplecollection_set.field1:3
-            assertIds("udtcol_list.city = 'mad'", 1, 2);             // {!tuple}udtcol_list.city:mad
-            assertIds("tuplecollection_list.field1 >= 4", 1, 2);     // {!tuple}tuplecollection_list.field1:[4 TO *]
+            assertIds("udtcol_list CONTAINS (street IS NOT NULL)", 1, 2);   // {!tuple}udtcol_list.street:*
+            assertIds("udtcol_set CONTAINS (street IS NOT NULL)", 1);       // {!tuple}udtcol_set.street:*
+            assertIds("tuplecollection_list CONTAINS (field1 = 3)", 1);     // {!tuple}tuplecollection_list.field1:3
+            assertIds("tuplecollection_set CONTAINS (field1 = 3)", 1, 2);   // {!tuple}tuplecollection_set.field1:3
+            assertIds("udtcol_list CONTAINS (city = 'mad')", 1, 2);         // {!tuple}udtcol_list.city:mad
+            assertIds("tuplecollection_list CONTAINS (field1 >= 4)", 1, 2); // {!tuple}tuplecollection_list.field1:[4 TO *]
             // -{!tuple}udtcol_list.street:* (no element with a street, including the rows without elements)
             assertIds("udtcol_list NOT CONTAINS (street IS NOT NULL) ALLOW FILTERING", 3, 4);
         });
@@ -388,14 +396,15 @@ public class DseSearchUdtCompatibilityTest extends SAITester
         createCql3TupleTestTables();
         inAllStates(() -> {
             assertIds("direc.name.firstname IN ('Bilbo', 'Sam')", 1, 2, 3);           // {!tuple}direc.name.firstname:(Bilbo OR Sam)
-            assertIds("udtcol_list.name.firstname IN ('Bilbo', 'Sam')", 1, 3);        // {!tuple}udtcol_list.name.firstname:(Bilbo OR Sam)
+            // {!tuple}udtcol_list.name.firstname:(Bilbo OR Sam)
+            assertIds("udtcol_list CONTAINS (name.firstname IN ('Bilbo', 'Sam'))", 1, 3);
             // ({!tuple}direc.name.firstname:Bilbo OR {!tuple}direc.name.firstname:Sam), and the same with
             // {!tuple v='direc.name.firstname:Bilbo OR direc.name.firstname:Sam'}
             assertIds("direc.name.firstname = 'Bilbo' OR direc.name.firstname = 'Sam'", 1, 2, 3);
             // ({!tuple}direc.name.firstname:Sam AND {!tuple}udtcol_list.name.firstname:Sam), and the same with
             // +{!tuple v='direc.name.firstname:Sam'} +{!tuple v='udtcol_list.name.firstname:Sam'}
-            assertIds("direc.name.firstname = 'Sam' AND udtcol_list.name.firstname = 'Sam'", 3);
-            assertIds("direc.name.firstname = 'Sam' AND udtcol_list.name.firstname = 'Bilbo'");
+            assertIds("direc.name.firstname = 'Sam' AND udtcol_list CONTAINS (name.firstname = 'Sam')", 3);
+            assertIds("direc.name.firstname = 'Sam' AND udtcol_list CONTAINS (name.firstname = 'Bilbo')");
             // ({!tuple}tuplewithcollection.field3:text3 AND {!tuple}tuplecolumn.field2:text)
             assertIds("tuplewithcollection.field3 CONTAINS 'text3' AND tuplecolumn.field2 = 'text'", 2);
             assertIds("tuplewithcollection.field3 CONTAINS 'text3' AND tuplecolumn.field2 = 'text3'");
@@ -406,7 +415,7 @@ public class DseSearchUdtCompatibilityTest extends SAITester
             assertIds("udtcol_list CONTAINS (city = 'bcn' AND name.firstname = 'Bilbo')", 1);
             assertIds("udtcol_list CONTAINS (city = 'mad' AND name.firstname = 'Bilbo')");
             // {"q": "{!tuple}udtcol_list.city:mad", "fq": "{!tuple}udtcol_list.name.firstname:Bilbo"} (any element each)
-            assertIds("udtcol_list.city = 'mad' AND udtcol_list.name.firstname = 'Bilbo'", 1);
+            assertIds("udtcol_list CONTAINS (city = 'mad') AND udtcol_list CONTAINS (name.firstname = 'Bilbo')", 1);
             // {!tuple}udtcol_list.city:mad OR udtcol_list.name.firstname:Sam (within the element)
             assertIds("udtcol_list CONTAINS (city = 'mad' OR name.firstname = 'Sam')", 1, 2, 3);
             // {!tuple}udtcol_list.city:bcn AND NOT udtcol_list.name.firstname:Bilbo (within the element)
@@ -497,20 +506,20 @@ public class DseSearchUdtCompatibilityTest extends SAITester
         write("INSERT INTO %s (id, names, nameset, before, after) VALUES (2, [], {}, 1, 1)");
 
         inAllStates(() -> {
-            assertIds("names.first = 'foo'", 1);        // {!tuple}names.first:foo
-            assertIds("names.last = 'bar'", 1);         // {!tuple}names.last:bar
-            assertIds("names.first = 'John'", 1);       // {!tuple}names.first:John
-            assertIds("names.last = 'Smith'", 1);       // {!tuple}names.last:Smith
-            assertIds("nameset.first = 'John'", 1);     // {!tuple}nameset.first:John
+            assertIds("names CONTAINS (first = 'foo')", 1);     // {!tuple}names.first:foo
+            assertIds("names CONTAINS (last = 'bar')", 1);      // {!tuple}names.last:bar
+            assertIds("names CONTAINS (first = 'John')", 1);    // {!tuple}names.first:John
+            assertIds("names CONTAINS (last = 'Smith')", 1);    // {!tuple}names.last:Smith
+            assertIds("nameset CONTAINS (first = 'John')", 1);  // {!tuple}nameset.first:John
             assertIds("before = 0 AND after = 0", 1);   // before:0 AND after:0
             // the same element, and independent elements
             assertIds("names CONTAINS (first = 'John' AND last = 'Smith')", 1);
             assertIds("names CONTAINS (first = 'John' AND last = 'bar')");
-            assertIds("names.first = 'John' AND names.last = 'bar'", 1);
+            assertIds("names CONTAINS (first = 'John') AND names CONTAINS (last = 'bar')", 1);
 
             // the empty frozen collections: the row is there (id:*, id IS NOT NULL), and it has no element
             assertRows(execute("SELECT id FROM %s WHERE id = 2"), row(2));
-            assertIds("names.first IS NOT NULL", 1);
+            assertIds("names CONTAINS (first IS NOT NULL)", 1);
             assertIds("names NOT CONTAINS (first IS NOT NULL) ALLOW FILTERING", 2);
             assertIds("nameset NOT CONTAINS (first = 'foo')", 2);
         });
@@ -840,7 +849,7 @@ public class DseSearchUdtCompatibilityTest extends SAITester
     /**
      * u_list and u_set: 1 = [{Rome, 200, lat 1}, {Milan, 100, lat 3}], 2 = [{Rome, 100, lat 5}]; in a tuple query,
      * the AND of conditions on the elements is on the same element ({@code CONTAINS (...)}), while separate
-     * {@code q} and {@code fq} are on any element each (AND-ed relations).
+     * {@code q} and {@code fq} are on any element each (AND-ed groups).
      */
     private void testCollectionOfUdts(String kind) throws Throwable
     {
@@ -859,28 +868,32 @@ public class DseSearchUdtCompatibilityTest extends SAITester
         write("INSERT INTO %s (id) VALUES (3)");
 
         inAllStates(() -> {
-            assertIds("addrs.city = 'Rome'", 1, 2);                                     // {!tuple}addrs.city:Rome
+            assertIds("addrs CONTAINS (city = 'Rome')", 1, 2);                          // {!tuple}addrs.city:Rome
             assertIds("addrs CONTAINS (city = 'Rome' AND zip = 100)", 2);       // {!tuple}addrs.city:Rome AND addrs.zip:100
             assertIds("addrs CONTAINS (city = 'Rome' OR city = 'Milan')", 1, 2); // {!tuple}addrs.city:Rome OR addrs.city:Milan
-            assertIds("addrs.city IN ('Rome', 'Milan')", 1, 2);
+            assertIds("addrs CONTAINS (city IN ('Rome', 'Milan'))", 1, 2);
             assertIds("addrs CONTAINS (city = 'Rome' AND zip != 100)", 1);      // {!tuple}addrs.city:Rome AND NOT addrs.zip:100
-            assertIds("addrs.zip >= 150", 1);                                           // {!tuple}addrs.zip:[150 TO *]
+            assertIds("addrs CONTAINS (zip >= 150)", 1);                                // {!tuple}addrs.zip:[150 TO *]
             assertIds("addrs CONTAINS (loc.lat >= 2 AND loc.lat <= 6)", 1, 2);  // {!tuple}addrs.loc.lat:[2 TO 6]
-            assertIds("addrs.tags CONTAINS 'y'", 1, 2);                                 // {!tuple}addrs.tags:y
-            assertIds("addrs.city = 'Rome' AND addrs.zip = 100", 1, 2);                 // {"q": "{!tuple}addrs.city:Rome", "fq": "{!tuple}addrs.zip:100"}
-            assertIds("id = 1 AND addrs.city = 'Rome'", 1);                             // id:1 AND {!tuple}addrs.city:Rome
+            assertIds("addrs CONTAINS (tags CONTAINS 'y')", 1, 2);                      // {!tuple}addrs.tags:y
+            // {"q": "{!tuple}addrs.city:Rome", "fq": "{!tuple}addrs.zip:100"}
+            assertIds("addrs CONTAINS (city = 'Rome') AND addrs CONTAINS (zip = 100)", 1, 2);
+            assertIds("id = 1 AND addrs CONTAINS (city = 'Rome')", 1);                  // id:1 AND {!tuple}addrs.city:Rome
             // {!tuple}addrs.zip:200 AND addrs.loc.lat:1.0 mixes nesting levels and matches nothing in DSE, though
             // row 1 has that element: CONTAINS (...) matches it
             assertIds("addrs CONTAINS (zip = 200 AND loc.lat = 1.0)", 1);
             // -{!tuple}addrs.city:Rome AND addrs.zip:100 (no such element, including the rows without elements)
             assertIds("addrs NOT CONTAINS (city = 'Rome' AND zip = 100) ALLOW FILTERING", 1, 3);
             // -{!tuple}addrs.city:Rome
-            assertIds("addrs.city != 'Rome'", 3);
-            assertIds("addrs.loc.lat IS NOT NULL", 1, 2);                               // {!tuple}addrs.loc.lat:*
+            assertIds("addrs NOT CONTAINS (city = 'Rome')", 3);
+            assertIds("addrs CONTAINS (loc.lat IS NOT NULL)", 1, 2);                    // {!tuple}addrs.loc.lat:*
             // {!tuple}addrs.city:Rome AND {!tuple}addrs.zip:100 (unparenthesized, second parser ignored): none in
             // DSE; the CQL AND is an ordinary AND (any element each)
-            assertIds("addrs.city = 'Rome' AND addrs.zip = 200", 1);
+            assertIds("addrs CONTAINS (city = 'Rome') AND addrs CONTAINS (zip = 200)", 1);
         });
+        // the fields of the elements are only restricted in a group on the collection
+        assertInvalidMessage(String.format(SingleColumnRelation.FIELD_OF_ELEMENTS_MESSAGE, "addrs.city", "addrs", "addrs", "city"),
+                             "SELECT id FROM %s WHERE addrs.city = 'Rome' ALLOW FILTERING");
         // sort on addrs.zip: "Sorting on Tuple fields is not supported. Offending field [addrs.zip]"
         assertInvalidSyntax("SELECT id FROM %s ORDER BY addrs.zip LIMIT 10");
     }
@@ -888,8 +901,8 @@ public class DseSearchUdtCompatibilityTest extends SAITester
     /**
      * The DSE Graph negations on the fields inside collections, {@code (x:* AND -x:23)} and
      * {@code (x:* AND -x:(23 OR 45))} after the tuple parser, are evaluated on each element: some element has the
-     * field and it isn't 23. That's a {@code CONTAINS (...)} group with {@code !=} / {@code NOT IN}; the
-     * {@code !=} / {@code NOT IN} on the field outside a group means "no element is equal", which selects the
+     * field and it isn't 23. That's a {@code CONTAINS (...)} group with {@code !=} / {@code NOT IN}; a
+     * {@code NOT CONTAINS (...)} group with {@code =} / {@code IN} means "no element is equal", which selects the
      * opposite rows: not [23, 45], but the rows without elements.
      */
     @Test
@@ -906,11 +919,13 @@ public class DseSearchUdtCompatibilityTest extends SAITester
         inAllStates(() -> {
             // {!tuple}(addrs.zip:* AND -addrs.zip:23): row 1 (the element 45)
             assertIds("addrs CONTAINS (zip != 23) ALLOW FILTERING", 1);
-            assertIds("addrs.zip != 23", 3, 4);
+            assertIds("addrs NOT CONTAINS (zip = 23)", 3, 4);
             // {!tuple}(addrs.zip:* AND -addrs.zip:(23 OR 45)): none
             assertIds("addrs CONTAINS (zip NOT IN (23, 45)) ALLOW FILTERING");
-            assertIds("addrs.zip NOT IN (23, 45)", 3, 4);
+            assertIds("addrs NOT CONTAINS (zip IN (23, 45))", 3, 4);
         });
+        assertInvalidMessage(String.format(SingleColumnRelation.FIELD_OF_ELEMENTS_MESSAGE, "addrs.zip", "addrs", "addrs", "zip"),
+                             "SELECT id FROM %s WHERE addrs.zip != 23 ALLOW FILTERING");
     }
 
     /**
@@ -945,9 +960,9 @@ public class DseSearchUdtCompatibilityTest extends SAITester
         inAllStates(() -> {
             assertIds("ts CONTAINS (field1 = 'foo' AND field2 = 2)");      // {!tuple}ts.field1:foo AND ts.field2:2
             assertIds("ts CONTAINS (field1 = 'foo' AND field2 = 1)", 1);   // {!tuple}ts.field1:foo AND ts.field2:1
-            assertIds("ts.field1 = 'foo' AND ts.field2 = 2", 1);                   // separate q and fq
-            assertIds("ts.field1 = 'foo'", 1);                                     // {!tuple}ts.field1:foo
-            assertIds("ts.field2 > 1", 1, 2);                                      // {!tuple}ts.field2:{1 TO *]
+            assertIds("ts CONTAINS (field1 = 'foo') AND ts CONTAINS (field2 = 2)", 1); // separate q and fq
+            assertIds("ts CONTAINS (field1 = 'foo')", 1);                          // {!tuple}ts.field1:foo
+            assertIds("ts CONTAINS (field2 > 1)", 1, 2);                           // {!tuple}ts.field2:{1 TO *]
         });
     }
 }

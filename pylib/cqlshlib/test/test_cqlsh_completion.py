@@ -178,12 +178,9 @@ class TestCqlshCompletion(CqlshCompletionCase):
         pass
 
     def test_complete_udt_fields_in_select(self):
-        # the fields of a UDT column, and of the elements of a collection of UDTs
+        # the fields of a UDT column; those of the elements of a collection of UDTs are in CONTAINS (...) groups
         self.trycompletions('SELECT * FROM songs WHERE info.',
                             choices=['founded', 'members', 'description'],
-                            other_choices_ok=True)
-        self.trycompletions('SELECT * FROM users WHERE addresses.',
-                            choices=['city', 'address', 'zip'],
                             other_choices_ok=True)
         self.trycompletions('SELECT * FROM songs WHERE info.description ',
                             choices=['=', '!=', '<', '<=', '>', '>=', 'IN', 'NOT', 'IS', 'LIKE', 'CONTAINS', '.'],
@@ -193,6 +190,9 @@ class TestCqlshCompletion(CqlshCompletionCase):
         # CONTAINS (...) groups: the fields of the elements, AND and OR inside
         self.trycompletions('SELECT * FROM users WHERE addresses NOT ',
                             immediate='CONTAINS ( ')
+        self.trycompletions('SELECT * FROM users WHERE addresses CONTAINS ',
+                            choices=['('],
+                            other_choices_ok=True)
         self.trycompletions('SELECT * FROM users WHERE addresses CONTAINS (',
                             choices=['city', 'address', 'zip', '('],
                             other_choices_ok=True)

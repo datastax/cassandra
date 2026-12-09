@@ -504,6 +504,45 @@ public class UdtFieldIndexDDLTest extends SAITester
         assertInvalidMessage("cannot be created over multiple columns", "CREATE CUSTOM INDEX ON %s(addr.street, n) USING 'sai'");
     }
 
+    /**
+     * A target crosses at most one collection: the collections inside the elements of a collection and the
+     * collections of collections are refused.
+     */
+    @Test
+    public void testNestedCollections() throws Throwable
+    {
+        String holder = createType("CREATE TYPE %s (n int, addrs frozen<list<frozen<" + address + ">>>)");
+        createTable("CREATE TABLE %s (id int PRIMARY KEY, hs list<frozen<" + holder + ">>, " +
+                    "ll list<frozen<list<frozen<" + address + ">>>>, p frozen<" + holder + ">)");
+
+        String[][] refused = { { "hs.addrs.city", "Cannot access field city of field addrs of type " },
+                               { "values(hs).addrs.city", "Cannot access field city of field addrs of type " },
+                               { "values(hs.addrs).city", "Cannot access field city of field addrs of type " },
+                               { "hs.addrs.tags", "Cannot access field tags of field addrs of type " },
+                               { "ll.city", "Cannot access field city of the column of type " },
+                               { "values(ll).city", "Cannot access field city of the column of type " } };
+        for (String[] target : refused)
+        {
+            assertThatThrownBy(() -> execute("CREATE INDEX ON %s(" + target[0] + ") USING 'sai'"))
+            .as(target[0])
+            .isInstanceOf(InvalidRequestException.class)
+            .hasMessageContaining(target[1])
+            .hasMessageContaining(": nested collections are not supported");
+        }
+        assertThat(table().indexes.size()).isZero();
+
+        // through one collection
+        index("n_idx", "hs.n");
+        index("city_idx", "p.addrs.city");
+        assertThat(target("n_idx")).isEqualTo("hs.n");
+        assertThat(target("city_idx")).isEqualTo("p.addrs.city");
+        execute("INSERT INTO %s (id, hs, p) VALUES (1, [{n: 1}], {addrs: [{city: 'Rome'}]})");
+        assertIndexContent(() -> {
+            assertMatches("n_idx", 1, 1);
+            assertMatches("city_idx", "Rome", 1);
+        });
+    }
+
     @Test
     public void testDuplicates() throws Throwable
     {

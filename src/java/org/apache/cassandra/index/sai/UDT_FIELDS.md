@@ -25,7 +25,7 @@ CREATE INDEX ON users (addr.city) USING 'sai';
 CREATE INDEX ON users (p.age) USING 'sai';
 CREATE INDEX ON users (addrs.zip) USING 'sai';
 SELECT * FROM users WHERE addr.city = 'Rome' AND p.age > 40;
-SELECT * FROM users WHERE addrs.zip >= 150;                                       -- some element
+SELECT * FROM users WHERE addrs CONTAINS (zip >= 150);                    -- some element
 SELECT * FROM users WHERE addrs CONTAINS (city = 'Rome' AND zip = 100);   -- the same element
 SELECT * FROM users WHERE t.field2 IN (1, 2) ALLOW FILTERING;
 SELECT * FROM users WHERE addr.loc.lat IS NOT NULL ALLOW FILTERING;
@@ -43,8 +43,9 @@ Design principles:
 2. **The results don't depend on the indexes.** Every operator but `:` compares the values of the field, with
    an index, with `ALLOW FILTERING` or both, and the coordinator can re-apply it when it reconciles the
    replicas. The exceptions are the values an index doesn't hold (6).
-3. **Collections are visible, not hidden.** A restriction on a field inside a collection means "some
-   element"; conditions on the same element are written explicitly with `CONTAINS (...)`.
+3. **Collections are visible, not hidden.** The fields of the elements of a collection are restricted in a
+   group on the collection, `addrs CONTAINS (...)`, which means "some element satisfies the conditions"; a path
+   through a collection (`addrs.city`) is an index target, not a restriction.
 
 The examples of this document use the schema above. The user documentation is
 `doc/modules/cassandra/pages/developing/cql/indexing/sai/udt-tuple-fields.adoc`.
@@ -75,12 +76,13 @@ The target is the column name followed by the path to the field:
 | `addr.city`, `p.age` | a field of a frozen or non-frozen UDT | `WHERE addr.city = 'Rome'`, `WHERE p.age > 40` |
 | `p.home.loc.lat` | a nested field, any depth | `WHERE p.home.loc.lat >= 1.0` |
 | `t.field2` | a tuple component | `WHERE t.field2 IN (1, 2)` |
-| `addrs.city`, `values(addrs).city` | a field of the elements of a list or set (the same index) | `WHERE addrs.city = 'Rome'` (some element is in Rome) |
+| `addrs.city`, `values(addrs).city` | a field of the elements of a list or set (the same index) | `WHERE addrs CONTAINS (city = 'Rome')` (some element is in Rome) |
 | `addr.tags` | a collection field: its values | `WHERE addr.tags CONTAINS 'y'` |
 | `full(addr.tags)` | a frozen collection field as a whole | `WHERE addr.tags = {'x', 'y'}` |
 
-- A path crosses the elements of a list or set implicitly, at any number of levels: `addrs.city` is the `city`
-  of every element of `addrs`.
+- A path crosses the elements of one list or set: `addrs.city` is the `city` of every element of `addrs`.
+  Nested collections are refused: a path can't cross a second collection (a list of UDTs that hold a list of
+  UDTs, a `list<frozen<list<frozen<address>>>>`).
 - Maps are refused: a path can't end with a field of map type (`addr.m`) nor cross a map of UDTs or tuples
   (`m.city`), and `CONTAINS (...)` isn't supported on maps. DSE Search refuses maps of UDTs too.
 - `keys()` and `entries()` on a field are refused, as are the fields of vector or `duration` type and the
@@ -129,21 +131,22 @@ on clustering columns.
 
 ### 3.3 Fields inside collections
 
-On a path through a collection, a restriction is satisfied when **some** element satisfies it, and `!=`,
-`NOT IN` and `NOT CONTAINS` when **no** element does, so they include the rows without elements. AND-ed
-restrictions are independent: `addrs.city = 'Rome' AND addrs.zip = 100` accepts a row with an element in
-Rome and another element with zip 100. Two bounds on one path are independent too (`addrs.zip >= 150 AND
-addrs.zip < 300` is not a range on one element). This matches DSE's separate `q` / `fq` clauses, CQL's
-`CONTAINS a AND CONTAINS b`, and the dotted paths of document databases.
+A path through a collection is not accepted as a restriction: `addrs.city = 'Rome'` is refused, with a
+message that gives the group form. `CONTAINS` keeps operating on the collection, and the fields of its
+elements are named inside the parentheses (3.4). Internally the conditions of a group are still expressions
+on the absolute path (`addrs.city`), which is how the indexes are found; on such a path a positive expression
+is satisfied when **some** element satisfies it, and a negation (`!=`, `NOT IN`, `NOT CONTAINS`) when **no**
+element does, so it includes the rows without elements. The only expressions on a path through a collection
+that reach the replicas outside a group are the negations of 3.4.
 
-### 3.4 Conditions on the same element: `CONTAINS (...)`
+### 3.4 The fields of the elements: `CONTAINS (...)`
 
 ```
 INSERT INTO users (id, addrs) VALUES (1, [{city: 'Rome', zip: 200}, {city: 'Milan', zip: 100}]);
 INSERT INTO users (id, addrs) VALUES (2, [{city: 'Rome', zip: 100}]);
 
 -- some element in Rome, some element with zip 100: rows 1 and 2
-SELECT id FROM users WHERE addrs.city = 'Rome' AND addrs.zip = 100;
+SELECT id FROM users WHERE addrs CONTAINS (city = 'Rome') AND addrs CONTAINS (zip = 100);
 -- one element in Rome with zip 100: row 2
 SELECT id FROM users WHERE addrs CONTAINS (city = 'Rome' AND zip = 100);
 
@@ -159,24 +162,30 @@ SELECT id FROM users WHERE ts CONTAINS (field1 = 'foo' AND field2 = 2);
   `NOT CONTAINS (...)` by the rows where no element does.
 - The names inside the group are relative to the element, at any depth, so conditions on different
   nesting levels combine (DSE can't). The group accepts the operators of 3.2 with `AND`, `OR` and
-  parentheses; groups can't be nested; `ELEMENT` is a new unreserved keyword.
-- The collection of a group must have UDTs or tuples as elements: on a `list<frozen<list<frozen<address>>>>`
-  the path `addrs.city` is accepted (some element of some inner list) but a group on `addrs` is refused.
+  parentheses; groups can't be nested. There is no new keyword: the parser tries the group before the term,
+  and a term in parentheses (a tuple literal, a type cast) is never a WHERE expression.
+- The collection of a group must have UDTs or tuples as elements, and is reached through UDTs and tuples
+  only (`p.names CONTAINS (...)`); the paths inside the group don't cross another collection. A collection
+  field of the element is restricted as a whole (`addrs CONTAINS (tags CONTAINS 'x')`).
 - Inside an element, an unset field satisfies no condition, `!=` included (DSE's `NOT zip:100` matches the
   elements without `zip`; see 6).
 - A `NOT IN` with an empty list restricts nothing, as outside the groups: a group left without conditions is
   satisfied by any element.
-- Groups are independent from each other and from the restrictions outside them.
+- Groups are independent from each other and from the restrictions outside them: two groups on one
+  collection may be satisfied by different elements, as `c CONTAINS a AND c CONTAINS b` and DSE's separate
+  `q` / `fq` clauses. The two bounds of a range on one element go in the same group.
 - A group needs no `ALLOW FILTERING` when an index serves one positive condition of its top-level `AND`
-  (or all the conditions of an `OR`). `NOT CONTAINS (...)` needs `ALLOW FILTERING`, except the
-  single-equality group, which is exactly `addrs.city != 'Rome'`, whatever the indexes.
+  (or all the conditions of an `OR`). `NOT CONTAINS (...)` needs `ALLOW FILTERING`, except a group with a
+  single `=`, `IN` or `CONTAINS`: it is the negation of that relation on the absolute path ("no element
+  matches"), which the index on the field serves.
 
-Alternatives considered for the syntax: implicit grouping as in DSE (AND-ed conditions on one collection
-mean the same element), rejected because it makes independent conditions impossible to write and
-contradicts `CONTAINS a AND CONTAINS b`; a partial literal `addrs CONTAINS {city: 'Rome', zip: 100}`,
+Alternatives considered for the syntax: implicit paths through the collection (`addrs.city = 'Rome'`),
+rejected in the discussion of CASSANDRA-21928 because they make a projection of the collection look like a
+column, and with implicit grouping as in DSE (AND-ed conditions on one collection mean the same element)
+independent conditions can't be written; a partial literal `addrs CONTAINS {city: 'Rome', zip: 100}`,
 rejected because that literal means equality with a whole element today and can't express ranges or `OR`;
-`ANY addrs SATISFIES (...)` (N1QL), two new keywords for the same power; `CONTAINS (...)` without a keyword,
-ambiguous with tuple literals and casts.
+`ANY addrs SATISFIES (...)` (N1QL), two new keywords for the same power; a keyword after `CONTAINS`
+(`CONTAINS ELEMENT (...)`), not needed since no term is a WHERE expression.
 
 ## 4. Architecture
 
@@ -284,8 +293,8 @@ query with `ALLOW FILTERING` on a table without indexes (the "twin table" oracle
   alternative, element ordinals in the postings with a positional intersection, needs a new on-disk version
   to save some false-positive reads; the query trace reports the rows the group rejected.
   `NOT CONTAINS (...)` has no candidates (subtracting a superset would drop rows): it is a filter over the
-  other restrictions or a full scan with `ALLOW FILTERING`, except the single-equality group, which the CQL
-  layer rewrites to the `!=` on the path.
+  other restrictions or a full scan with `ALLOW FILTERING`, except the groups with a single `=`, `IN` or
+  `CONTAINS`, which the CQL layer rewrites to the `!=`, `NOT IN` or `NOT CONTAINS` on the path.
 
 ### 4.6 Analyzers
 
@@ -336,15 +345,16 @@ query with `ALLOW FILTERING` on a table without indexes (the "twin table" oracle
 - `ORDER BY` (including ANN and BM25) on fields.
 - `IS NULL` on fields (and columns).
 - `GROUP BY` on fields.
-- Nested groups; returning the matching elements rather than whole rows.
+- Nested collections: nested groups (`a CONTAINS (b CONTAINS (...))`) and paths through more than one
+  collection, also as index targets. Returning the matching elements rather than whole rows.
 - Inside a group, an unset field doesn't satisfy `!=` (DSE's `NOT f:v` does); `addrs CONTAINS
-  (x != 23)` is the DSE form, `addrs.x != 23` is "no element equals". On collections,
+  (x != 23)` is the DSE form, `addrs NOT CONTAINS (x = 23)` is "no element equals". On collections,
   `NOT CONTAINS (f IS NOT NULL)` gives "no element has the field".
 - As the indexes on collection columns, an index on a field inside a non-frozen collection loses a value that
   two elements of a row have when one of the two is removed or overwritten while the row is in the memtable:
   the queries served by the index miss the row, the filtering returns it. It is a problem of the write path
   of the collection indexes, to be fixed there.
-- The negations on non-frozen collections (`!=`, `NOT IN`, `NOT CONTAINS`, `NOT CONTAINS (...)`) are
+- The negations on non-frozen collections (`NOT CONTAINS`, `NOT CONTAINS (...)`) are
   evaluated by each replica on its own data: when the replicas hold different elements of a row, a row that
   matches once reconciled can be rejected by every replica, as for `NOT CONTAINS` on collection columns.
 
