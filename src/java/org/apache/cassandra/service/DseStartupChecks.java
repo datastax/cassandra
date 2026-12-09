@@ -42,6 +42,7 @@ import org.apache.cassandra.config.StartupChecksOptions;
 import org.apache.cassandra.db.Directories;
 import org.apache.cassandra.db.SystemKeyspace;
 import org.apache.cassandra.db.commitlog.CommitLogDescriptor;
+import org.apache.cassandra.exceptions.ConfigurationException;
 import org.apache.cassandra.exceptions.StartupException;
 import org.apache.cassandra.io.FSError;
 import org.apache.cassandra.io.sstable.Descriptor;
@@ -107,6 +108,31 @@ public final class DseStartupChecks
                                            DatabaseDescriptor.getStorageCompatibilityMode(), DseUpgradeMarker.path(),
                                            ignoreKey);
             throw new StartupException(StartupException.ERR_WRONG_CONFIG, message);
+        }
+    };
+
+    /** In the DSE 6 mode, refuses a DSE version this node may not gossip ({@link DseCompat#gossipedDseVersion}). */
+    public static final StartupCheck checkDse6GossipedDseVersion = new StartupCheck()
+    {
+        @Override
+        public void execute(StartupChecksOptions options) throws StartupException
+        {
+            if (!DseCompat.enabled())
+                return;
+            String dseVersion;
+            try
+            {
+                dseVersion = DseCompat.gossipedDseVersion();
+            }
+            catch (ConfigurationException e)
+            {
+                throw new StartupException(StartupException.ERR_WRONG_CONFIG, e.getMessage());
+            }
+            if (dseVersion == null)
+                logger.warn("This node gossips no DSE version ({}={}): the index range reads of DSE nodes to it fail " +
+                            "unless they run with -Ddse.disable_endpoint_group_range_reads=true",
+                            CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_DSE_VERSION.getKey(),
+                            DseCompat.NO_DSE_VERSION);
         }
     };
 

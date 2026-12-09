@@ -178,6 +178,8 @@ import org.apache.cassandra.metrics.Sampler;
 import org.apache.cassandra.metrics.SamplingManager;
 import org.apache.cassandra.metrics.StorageMetrics;
 import org.apache.cassandra.net.AsyncOneResponse;
+import org.apache.cassandra.net.DseCompat;
+import org.apache.cassandra.net.DseDialectVersions;
 import org.apache.cassandra.net.Message;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.repair.RepairCoordinator;
@@ -1263,6 +1265,7 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
             appStates.put(ApplicationState.RPC_ADDRESS, valueFactory.rpcaddress(FBUtilities.getJustBroadcastNativeAddress()));
             appStates.put(ApplicationState.RELEASE_VERSION, valueFactory.releaseVersion());
             appStates.put(ApplicationState.SSTABLE_VERSIONS, valueFactory.sstableVersions(sstablesTracker.versionsInUse()));
+            DseCompat.addDseState(appStates, valueFactory);
 
             logger.debug("Starting up server gossip");
             Gossiper.instance.register(this);
@@ -2956,9 +2959,19 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
 
     private void updateNetVersion(InetAddressAndPort endpoint, VersionedValue value)
     {
+        if (DseCompat.enabled())
+        {
+            DseDialectVersions.recordGossipedNetVersion(endpoint, value.value);
+            return;
+        }
         try
         {
-            MessagingService.instance().versions.set(endpoint, Integer.parseInt(value.value));
+            int version = Integer.parseInt(value.value);
+            // while the nodes leave the DSE 6 mode, a node still in it gossips 12
+            if (DseDialectVersions.isPublishedVersionOfDseModePeer(endpoint, version))
+                MessagingService.instance().versions.setUnlessHigher(endpoint, version);
+            else
+                MessagingService.instance().versions.set(endpoint, version);
         }
         catch (NumberFormatException e)
         {
@@ -3846,6 +3859,14 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
         // Then, the node may have been upgraded and changed its messaging protocol version. If so, we
         // want to update that before we mark the node live again to avoid problems like CASSANDRA-11128.
         VersionedValue netVersion = state.getApplicationState(ApplicationState.NET_VERSION);
+        // DSE 6 mode: the state given is from before the restart, which may have changed the NET_VERSION (an upgrade or
+        // a rollback); the gossiper stored the new state already
+        if (DseCompat.enabled())
+        {
+            EndpointState current = Gossiper.instance.getEndpointStateForEndpoint(endpoint);
+            if (current != null && current != state)
+                netVersion = current.getApplicationState(ApplicationState.NET_VERSION);
+        }
         if (netVersion != null)
             updateNetVersion(endpoint, netVersion);
     }
