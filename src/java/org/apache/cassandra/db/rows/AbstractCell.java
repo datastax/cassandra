@@ -26,6 +26,7 @@ import org.apache.cassandra.db.context.CounterContext;
 import org.apache.cassandra.db.marshal.AbstractType;
 import org.apache.cassandra.db.marshal.CollectionType;
 import org.apache.cassandra.db.marshal.MultiCellCapableType;
+import org.apache.cassandra.db.marshal.UserType;
 import org.apache.cassandra.db.marshal.ValueAccessor;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.serializers.MarshalException;
@@ -212,6 +213,22 @@ public abstract class AbstractCell<V> extends Cell<V>
                                  column().name,
                                  path() == null ? "?" : ct.nameComparator().getString(path().get(0)),
                                  isTombstone() ? "<tombstone>" : ct.valueComparator().getString(value(), accessor()),
+                                 livenessInfoString());
+        }
+        if (type instanceof UserType && type.isMultiCell())
+        {
+            // the cell holds one field, not the whole value: rendered with the UDT type, its bytes would be read as
+            // field lengths, and a length read from text can ask for an allocation of gigabytes
+            UserType ut = (UserType) type;
+            ByteBuffer fieldPath = path() == null ? null : path().get(0);
+            int field = fieldPath != null && fieldPath.remaining() == 2 ? ByteBufferUtil.toShort(fieldPath) : -1;
+            boolean known = field >= 0 && field < ut.size();
+            return String.format("[%s.%s=%s %s]",
+                                 column().name,
+                                 known ? ut.fieldNameAsString(field) : "?",
+                                 isTombstone() ? "<tombstone>"
+                                               : known ? safeToString(ut.fieldType(field))
+                                                       : "0x" + ByteBufferUtil.bytesToHex(buffer()),
                                  livenessInfoString());
         }
         if (isTombstone())
