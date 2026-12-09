@@ -123,6 +123,13 @@ public class CqlParserTest
         assertEquals("id = 1 AND (addrs CONTAINS (city = 'a') OR v = 2) AND addrs CONTAINS (zip = 1)", clause.toCQLString());
 
         parseAndCountErrors("addrs CONTAINS (city = 1", 1, CqlParser::whereClause);
+        // nested groups, refused later, parse in linear time
+        int depth = 60;
+        String nested = "a CONTAINS (".repeat(depth) + "x = 1" + ")".repeat(depth);
+        long start = System.nanoTime();
+        assertEquals(nested, WhereClause.parse(nested).toCQLString());
+        assertTrue(System.nanoTime() - start < java.util.concurrent.TimeUnit.SECONDS.toNanos(10));
+
         parseAndCountErrors("addrs CONTAINS ()", 1, CqlParser::whereClause);
         parseAndCountErrors("addrs CONTAINS (city = 1 AND)", 1, CqlParser::whereClause);
     }

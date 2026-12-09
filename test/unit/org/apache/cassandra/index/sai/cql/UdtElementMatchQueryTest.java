@@ -1065,7 +1065,7 @@ public class UdtElementMatchQueryTest extends SAITester
 
         // the syntax: a group has conditions, and () is no term
         assertInvalidSyntax("SELECT id FROM %s WHERE addrs CONTAINS () ALLOW FILTERING");
-        assertInvalidSyntax("SELECT id FROM %s WHERE addrs CONTAINS (...) city = 'a' ALLOW FILTERING");
+        assertInvalidSyntax("SELECT id FROM %s WHERE addrs CONTAINS (city = 'a' ALLOW FILTERING");
         assertInvalidSyntax("SELECT id FROM %s WHERE addrs CONTAINS (city = 'a' AND) ALLOW FILTERING");
     }
 }

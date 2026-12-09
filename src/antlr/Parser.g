@@ -1894,8 +1894,10 @@ relation[WhereClause.Builder clauses]
  * 'WHERE addrs CONTAINS (city = 'Rome' AND zip = 100)': a WHERE expression whose names are paths relative to the
  * element. The syntactic predicates of the relation try the group before the term: a term in parentheses is a tuple
  * literal ('CONTAINS ('foo', 1)') or starts with a type cast ('CONTAINS (int) 1'), and no term is a WHERE expression.
+ * The rule is memoized so that the groups nested in a group, which are refused later, are not parsed twice per level.
  */
 elementMatchGroup returns [WhereClause clause]
+    options { memoize=true; }
     @init { WhereClause.Builder builder = new WhereClause.Builder(); }
     : '(' expression[builder] ')' { $clause = builder.build(); }
     ;

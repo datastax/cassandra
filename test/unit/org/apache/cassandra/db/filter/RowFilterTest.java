@@ -1057,7 +1057,7 @@ public class RowFilterTest
     /**
      * The deserialization of the groups refuses the prefixes that don't reach the elements of a collection of UDTs or
      * tuples, the conditions that aren't relative field expressions on the column of the group or whose relative
-     * paths don't match the elements, an empty group and an operator other than CONTAINS / NOT CONTAINS.
+     * paths don't match the elements and an operator other than CONTAINS / NOT CONTAINS.
      */
     @Test
     public void testElementMatchDeserializationErrors() throws IOException
@@ -1077,7 +1077,7 @@ public class RowFilterTest
                                    out -> { out.writeUnsignedVInt32(2); out.writeByte(1); out.writeByte(1); },
                                    out -> writeCondition(out, addrs, city), "Invalid CONTAINS (...) path");
         // the conditions: a whole-column expression, a condition on another column, a path out of the elements,
-        // a path ending with the elements, an empty group
+        // a path ending with the elements
         assertElementMatchRejected(metadata, version, addrs, Operator.CONTAINS, elements,
                                    out -> {
                                        out.writeUnsignedVInt32(1);

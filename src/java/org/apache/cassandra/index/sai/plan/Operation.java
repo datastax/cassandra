@@ -195,8 +195,8 @@ public class Operation
                     // satisfied by some element (by no element for a NEQ), possibly a different one for each
                     // expression, as RowFilter.FieldExpression evaluates them, while a combined range (or a range with
                     // exclusions) would be evaluated on each element, requiring a single element to satisfy all of
-                    // them (e.g. 'addrs.zip >= 150 AND addrs.zip < 300' selects the rows with an element whose zip
-                    // is >= 150, and an element whose zip is < 300). The only exception is the AND of NEQs (a NOT IN):
+                    // them (e.g. the candidates of 'addrs CONTAINS (zip >= 150 AND zip < 300)' select the rows with an
+                    // element whose zip is >= 150, and an element whose zip is < 300). The only exception is the AND of NEQs (a NOT IN):
                     // "no element is equal to a" and "no element is equal to b" is "no element is equal to a or b",
                     // one NOT_EQ with exclusions, served by a single anti-join (all the keys minus the keys matching
                     // any of the values, see Expression#negations) and evaluated as "no value excluded" on each element.

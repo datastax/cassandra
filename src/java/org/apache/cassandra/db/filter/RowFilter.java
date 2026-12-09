@@ -2185,7 +2185,7 @@ public class RowFilter
      * A row where the field is unset (or the column is null) doesn't satisfy the expression, except for
      * {@link Operator#NOT_CONTAINS}, as for {@link SimpleExpression}.
      * <p>
-     * A path through collections ({@link FieldPath#hasElements() elements} of lists and sets) reaches
+     * A path through a collection ({@link FieldPath#hasElements() elements} of a list or set) reaches
      * any number of values per row, the field of each element (the unset fields are skipped). The expression is then
      * satisfied by the rows where <em>some</em> value satisfies it, but for the negative operators ({@code !=},
      * {@code NOT IN}, {@code NOT CONTAINS}), satisfied by the rows where <em>no</em> value equals (contains) the value
@@ -2241,8 +2241,8 @@ public class RowFilter
                 throw new InvalidRequestException(String.format("Invalid field path %s for %s %s of type %s: it doesn't end with a field",
                                                                 fieldPath, root, column.name, rootType.asCQL3Type()));
             // a path crosses a collection at most once, and never inside the elements of a group
-            long crossed = steps.stream().filter(step -> step.kind == FieldPath.Step.Kind.ELEMENTS).count();
-            if (crossed > (isRelative ? 0 : 1))
+            int crossed = steps.indexOf(FieldPath.Step.ELEMENTS);
+            if (crossed >= 0 && (isRelative || crossed != steps.lastIndexOf(FieldPath.Step.ELEMENTS)))
                 throw new InvalidRequestException(String.format("Invalid field path %s for %s %s of type %s: nested collections are not supported",
                                                                 fieldPath, root, column.name, rootType.asCQL3Type()));
             this.isMultiValued = fieldPath.hasElements();
@@ -2473,8 +2473,8 @@ public class RowFilter
      * {@link FieldPath#serialize}), then the conditions as a {@link FilterElement} whose expressions are all
      * {@link Kind#FIELD} expressions on the same column, written as usual (column name, operator, path, value) but
      * with the path relative to the elements. The deserialization refuses a prefix that doesn't reach the elements of
-     * a collection of UDTs or tuples, conditions of other kinds or on another column, relative paths that don't
-     * match the type of the elements, and an empty group.
+     * a collection of UDTs or tuples, conditions of other kinds or on another column, and relative paths that don't
+     * match the type of the elements.
      * <p>
      * The SAI indexes serve a {@code CONTAINS (...)} group through its {@link #candidates() candidates}, a superset
      * of the rows satisfying it, then they post-filter the candidate rows with this expression.
@@ -2554,6 +2554,9 @@ public class RowFilter
             }
             if (steps.get(steps.size() - 1).kind != FieldPath.Step.Kind.ELEMENTS || !(elementType.isUDT() || elementType.isTuple()))
                 throw new InvalidRequestException(String.format("Invalid CONTAINS (...) path %s for column %s of type %s: it doesn't reach the elements of a collection of UDTs or tuples",
+                                                                prefix, column.name, column.type.asCQL3Type()));
+            if (steps.indexOf(FieldPath.Step.ELEMENTS) != steps.size() - 1)
+                throw new InvalidRequestException(String.format("Invalid CONTAINS (...) path %s for column %s of type %s: nested collections are not supported",
                                                                 prefix, column.name, column.type.asCQL3Type()));
             return elementType;
         }

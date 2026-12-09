@@ -423,9 +423,9 @@ public abstract class RestrictionSet implements Restrictions
             {
                 // If this restriction is part of a disjunction query then we don't want
                 // to merge the restrictions, we just add the new restriction.
-                // The AND-ed restrictions on a field inside collection elements are independent: each of them is
-                // satisfied by some element (e.g. 'addrs.city = 'Rome' AND addrs.city = 'Milan'' selects the rows
-                // with an element in Rome and an element in Milan), so they aren't merged either.
+                // The AND-ed restrictions on the elements of a collection are independent: each of them is satisfied
+                // by some element (e.g. 'addrs CONTAINS (city = 'Rome') AND addrs CONTAINS (city = 'Milan')' selects
+                // the rows with an element in Rome and an element in Milan), so they aren't merged either.
                 addRestrictionForColumns(columnDefs, restriction, null);
             }
             else

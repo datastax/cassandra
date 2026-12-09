@@ -54,8 +54,8 @@ import org.apache.cassandra.utils.ByteBufferUtil;
 
 /**
  * The path from a column of a table to a value nested in it: a field of a user-defined type, a component of a
- * tuple, possibly through the elements of lists and sets, at any depth (for example
- * {@code addrs.loc.lat} on a {@code list<frozen<address>>} column).
+ * tuple, at any depth, possibly through the elements of one list or set (for example {@code addrs.loc.lat} on a
+ * {@code list<frozen<address>>} column).
  * <p>
  * The path is relative to the type of the column in the schema, frozen or not, and it reads the values of the column
  * in both forms: the serialized value of a frozen column or of a primary key column, and the cells of a non-frozen
@@ -65,8 +65,9 @@ import org.apache.cassandra.utils.ByteBufferUtil;
  * <ul>
  *     <li>{@link Step.Kind#FIELD}: the field of a UDT or the component of a tuple at a position. Tuple components
  *     have no names: in CQL they are named {@code field1}, {@code field2}, ... (1-based, as DSE Search does).</li>
- *     <li>{@link Step.Kind#ELEMENTS}: every element of a list or a set. It is implicit in
- *     CQL: it is inserted when a field is accessed on a collection whose elements are UDTs or tuples.</li>
+ *     <li>{@link Step.Kind#ELEMENTS}: every element of a list or a set. It has no name: it is inserted when a
+ *     field is accessed on a collection whose elements are UDTs or tuples, in an index target ({@code addrs.city})
+ *     and for the conditions of a {@code CONTAINS (...)} group on the collection.</li>
  * </ul>
  * Paths use positions, not names: they are not affected by adding fields to a type ({@code ALTER TYPE ... ADD}),
  * and values written before a field was added are shorter, so the missing trailing fields read as {@code null}.
