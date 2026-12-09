@@ -17,13 +17,16 @@
  */
 package org.apache.cassandra.batchlog;
 
+import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.*;
 import java.util.concurrent.ExecutionException;
 
+import com.google.common.base.Throwables;
 import com.google.common.collect.Lists;
 
 import org.junit.*;
+import org.junit.function.ThrowingRunnable;
 
 import org.apache.cassandra.SchemaLoader;
 import org.apache.cassandra.Util;
@@ -32,6 +35,8 @@ import org.apache.cassandra.db.partitions.Partition;
 import org.apache.cassandra.gms.IFailureDetector;
 import org.apache.cassandra.hints.HintsService;
 import org.apache.cassandra.io.util.DataOutputBuffer;
+import org.apache.cassandra.io.util.File;
+import org.apache.cassandra.io.util.FileInputStreamPlus;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.metrics.StorageMetrics;
 import org.apache.cassandra.net.MessagingService;
@@ -39,6 +44,8 @@ import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.SchemaConstants;
+import org.apache.cassandra.schema.SchemaTestUtil;
+import org.apache.cassandra.schema.TableId;
 import org.apache.cassandra.cql3.UntypedResultSet;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.DecoratedKey;
@@ -47,6 +54,7 @@ import org.apache.cassandra.db.Mutation;
 import org.apache.cassandra.db.RowUpdateBuilder;
 import org.apache.cassandra.db.SystemKeyspace;
 import org.apache.cassandra.db.commitlog.CommitLogPosition;
+import org.apache.cassandra.db.marshal.AsciiType;
 import org.apache.cassandra.db.marshal.BytesType;
 import org.apache.cassandra.db.partitions.PartitionUpdate;
 import org.apache.cassandra.db.rows.Row;
@@ -75,6 +83,9 @@ public class BatchlogManagerTest
     private static final String CF_STANDARD3 = "Standard3";
     private static final String CF_STANDARD4 = "Standard4";
     private static final String CF_STANDARD5 = "Standard5";
+    private static final String CF_STANDARD6 = "Standard6";
+    private static final String CF_STANDARD7 = "Standard7";
+    private static final String CF_DSE68 = "Dse68";
 
     static PartitionerSwitcher sw;
 
@@ -90,7 +101,11 @@ public class BatchlogManagerTest
                                     SchemaLoader.standardCFMD(KEYSPACE1, CF_STANDARD2, 1, BytesType.instance),
                                     SchemaLoader.standardCFMD(KEYSPACE1, CF_STANDARD3, 1, BytesType.instance),
                                     SchemaLoader.standardCFMD(KEYSPACE1, CF_STANDARD4, 1, BytesType.instance),
-                                    SchemaLoader.standardCFMD(KEYSPACE1, CF_STANDARD5, 1, BytesType.instance));
+                                    SchemaLoader.standardCFMD(KEYSPACE1, CF_STANDARD5, 1, BytesType.instance),
+                                    SchemaLoader.standardCFMD(KEYSPACE1, CF_STANDARD6, 1, BytesType.instance),
+                                    SchemaLoader.standardCFMD(KEYSPACE1, CF_STANDARD7, 1, BytesType.instance),
+                                    SchemaLoader.standardCFMD(KEYSPACE1, CF_DSE68, 1, BytesType.instance)
+                                                .id(TableId.fromString("397cb220-bedc-11ee-a2a7-39f39072efe4")));
     }
 
     @AfterClass
@@ -561,7 +576,8 @@ public class BatchlogManagerTest
         TableMetadata cfm = Keyspace.open(KEYSPACE1).getColumnFamilyStore(CF_STANDARD4).metadata();
         long timestamp = currentTimeMillis() - BatchlogManager.getBatchlogTimeout();
 
-        // the batch in the middle of the scan has a messaging version this node does not know
+        // the batch in the middle of the scan has a messaging version this node does not support, and mutations that
+        // decode at it: it is kept without decoding them
         TimeUUID undecodable = atUnixMillis(timestamp, 5);
         for (int i = 0; i < 10; i++)
         {
@@ -570,16 +586,7 @@ public class BatchlogManagerTest
                                 .add("val", "val" + i)
                                 .build();
             if (i == 5)
-            {
-                ByteBuffer serialized;
-                try (DataOutputBuffer out = new DataOutputBuffer())
-                {
-                    Mutation.serializer.serialize(mutation, out, MessagingService.current_version);
-                    serialized = ByteBuffer.wrap(out.toByteArray());
-                }
-                executeInternal("INSERT INTO system.batches (id, mutations, version) VALUES (?, ?, ?)",
-                                undecodable, Collections.singletonList(serialized), Integer.MAX_VALUE);
-            }
+                storeAtUnsupportedVersion(undecodable, mutation);
             else
             {
                 BatchlogManager.store(Batch.createLocal(atUnixMillis(timestamp, i), timestamp * 1000,
@@ -587,11 +594,221 @@ public class BatchlogManagerTest
             }
         }
 
-        BatchlogManager.instance.startBatchlogReplay().get();
+        // a decommission refuses to start before any replay has found the batch
+        String checked = keptBatchesFailure(BatchlogManager.instance::checkNoKeptBatches);
+        assertTrue(checked, checked.contains(undecodable.toString()));
 
+        // the scheduled replay replays the others and completes
+        BatchlogManager.instance.performInitialReplay();
         assertEquals(1, BatchlogManager.instance.countAllBatches() - initialAllBatches);
         assertFalse(executeInternal("SELECT id FROM system.batches WHERE id = ?", undecodable).isEmpty());
         String count = String.format("SELECT count(*) FROM \"%s\".\"%s\"", KEYSPACE1, CF_STANDARD4);
         assertEquals(9, executeInternal(count).one().getLong("count"));
+
+        // a forced replay, and a decommission before the node leaves the ring, fail while the batch is kept
+        String message = keptBatchesFailure(() -> BatchlogManager.instance.startBatchlogReplay().get());
+        assertTrue(message, message.startsWith("1 batch of system.batches"));
+        assertTrue(message, message.contains(undecodable.toString()));
+        // the recovery: the row is deleted only once its mutations are found on their replicas
+        assertTrue(message, message.contains("Delete the row on this node (DELETE FROM system.batches WHERE id = " +
+                                             "<id>) only once its mutations are found on their replicas, or their " +
+                                             "loss is accepted"));
+        assertEquals(message, keptBatchesFailure(BatchlogManager.instance::checkNoKeptBatches));
+        assertFalse(executeInternal("SELECT id FROM system.batches WHERE id = ?", undecodable).isEmpty());
+
+        executeInternal("DELETE FROM system.batches WHERE id = ?", undecodable);
+        BatchlogManager.instance.startBatchlogReplay().get();
+        BatchlogManager.instance.checkNoKeptBatches();
+    }
+
+    @Test
+    public void testKeptBatchesFailureListsTenIds() throws Exception
+    {
+        TableMetadata cfm = Keyspace.open(KEYSPACE1).getColumnFamilyStore(CF_STANDARD4).metadata();
+        long timestamp = currentTimeMillis() - BatchlogManager.getBatchlogTimeout();
+        List<TimeUUID> ids = new ArrayList<>();
+        for (int i = 0; i < 11; i++)
+        {
+            Mutation mutation = new RowUpdateBuilder(cfm, timestamp * 1000, ByteBufferUtil.bytes(100 + i))
+                                .clustering("name")
+                                .add("val", "val" + i)
+                                .build();
+            TimeUUID id = atUnixMillis(timestamp, i);
+            storeAtUnsupportedVersion(id, mutation);
+            ids.add(id);
+        }
+
+        String message = keptBatchesFailure(() -> BatchlogManager.instance.startBatchlogReplay().get());
+        assertTrue(message, message.startsWith("11 batches of system.batches"));
+        assertTrue(message, message.contains(" and 1 more"));
+        assertEquals(message, 10, ids.stream().filter(id -> message.contains(id.toString())).count());
+
+        for (TimeUUID id : ids)
+            executeInternal("DELETE FROM system.batches WHERE id = ?", id);
+        BatchlogManager.instance.startBatchlogReplay().get();
+    }
+
+    /**
+     * Stores a batch of the mutation at a messaging version below the lowest this node supports, at which its bytes
+     * still decode.
+     */
+    private static void storeAtUnsupportedVersion(TimeUUID id, Mutation mutation) throws Exception
+    {
+        ByteBuffer serialized;
+        try (DataOutputBuffer out = new DataOutputBuffer())
+        {
+            Mutation.serializer.serialize(mutation, out, MessagingService.VERSION_40);
+            serialized = ByteBuffer.wrap(out.toByteArray());
+        }
+        executeInternal("INSERT INTO system.batches (id, mutations, version) VALUES (?, ?, ?)",
+                        id, Collections.singletonList(serialized), MessagingService.VERSION_30);
+    }
+
+    @Test
+    public void testBatchesAtWrittenVersionsAreReplayed() throws Exception
+    {
+        TableMetadata cfm = Keyspace.open(KEYSPACE1).getColumnFamilyStore(CF_STANDARD7).metadata();
+        long timestamp = currentTimeMillis() - BatchlogManager.getBatchlogTimeout();
+        List<TimeUUID> ids = new ArrayList<>();
+        for (MessagingService.Version version : MessagingService.Version.values())
+        {
+            if (version.value < MessagingService.minimum_version)
+                continue;
+            // every version from the minimum is accepted, including those this node does not write
+            assertTrue(version.toString(), BatchlogManager.isSupportedVersion(version.value));
+            if (version.value > MessagingService.maximum_version)
+                continue;
+            Mutation mutation = new RowUpdateBuilder(cfm, timestamp * 1000, ByteBufferUtil.bytes(version.value))
+                                .clustering("name")
+                                .add("val", "val" + version.value)
+                                .build();
+            ByteBuffer serialized;
+            try (DataOutputBuffer out = new DataOutputBuffer())
+            {
+                Mutation.serializer.serialize(mutation, out, version.value);
+                serialized = ByteBuffer.wrap(out.toByteArray());
+            }
+            TimeUUID id = atUnixMillis(timestamp, ids.size());
+            executeInternal("INSERT INTO system.batches (id, mutations, version) VALUES (?, ?, ?)",
+                            id, Collections.singletonList(serialized), version.value);
+            ids.add(id);
+        }
+        // the mutations of a batch DSE 6.8 serialized at VERSION_DSE_68, which this node does not write
+        TimeUUID dse68 = atUnixMillis(timestamp, ids.size());
+        executeInternal("INSERT INTO system.batches (id, mutations, version) VALUES (?, ?, ?)",
+                        dse68, dse68Mutations(), MessagingService.VERSION_DSE_68);
+        ids.add(dse68);
+
+        BatchlogManager.instance.startBatchlogReplay().get();
+        for (TimeUUID id : ids)
+            assertTrue(id.toString(), executeInternal("SELECT id FROM system.batches WHERE id = ?", id).isEmpty());
+        for (MessagingService.Version version : MessagingService.Version.values())
+        {
+            if (version.value < MessagingService.minimum_version || version.value > MessagingService.maximum_version)
+                continue;
+            String select = String.format("SELECT val FROM \"%s\".\"%s\" WHERE key = int_as_blob(%d)",
+                                          KEYSPACE1, CF_STANDARD7, version.value);
+            assertEquals(version.toString(), "val" + version.value, executeInternal(select).one().getString("val"));
+        }
+        String count = String.format("SELECT count(*) FROM \"%s\".\"%s\"", KEYSPACE1, CF_DSE68);
+        assertEquals(10, executeInternal(count).one().getLong("count"));
+    }
+
+    /** The mutations of the batch in test/data/serialization/DSE_68/batch.bin, as DSE 6.8 stores them. */
+    private static List<ByteBuffer> dse68Mutations() throws IOException
+    {
+        try (FileInputStreamPlus in = new FileInputStreamPlus(new File("test/data/serialization/DSE_68/batch.bin")))
+        {
+            TimeUUID.deserialize(in);
+            in.readLong();
+            int count = in.readUnsignedVInt32();
+            List<ByteBuffer> mutations = new ArrayList<>(count);
+            for (int i = 0; i < count; i++)
+                mutations.add(ByteBufferUtil.readWithVIntLength(in));
+            return mutations;
+        }
+    }
+
+    /** The message of the failure of the check, which must fail because batches are kept. */
+    private static String keptBatchesFailure(ThrowingRunnable check)
+    {
+        Throwable failure = assertThrows(Throwable.class, check);
+        if (failure instanceof ExecutionException)
+            failure = failure.getCause();
+        assertTrue(failure.toString(), failure instanceof IllegalStateException);
+        return failure.getMessage();
+    }
+
+    @Test
+    public void testBatchWithUnknownColumnIsReplayedOnceColumnIsAdded() throws Exception
+    {
+        TableMetadata cfm = Keyspace.open(KEYSPACE1).getColumnFamilyStore(CF_STANDARD6).metadata();
+        TableMetadata withAdded = cfm.unbuild().addRegularColumn("added", AsciiType.instance).build();
+        long timestamp = currentTimeMillis() - BatchlogManager.getBatchlogTimeout();
+        Mutation mutation = new RowUpdateBuilder(withAdded, timestamp * 1000, ByteBufferUtil.bytes(0))
+                            .clustering("name")
+                            .add("added", "value")
+                            .build();
+        TimeUUID id = atUnixMillis(timestamp, 2);
+        BatchlogManager.store(Batch.createLocal(id, timestamp * 1000, Collections.singletonList(mutation)));
+        // system.batches is scanned in id order: the batch before it is replayed and deleted although the cycle
+        // fails, the batch after it is left to the next cycle
+        TimeUUID before = atUnixMillis(timestamp, 0);
+        TimeUUID after = atUnixMillis(timestamp, 3);
+        storeOne(cfm, before, timestamp, 1, "before");
+        storeOne(cfm, after, timestamp, 2, "after");
+        // a batch at a version this node does not decode, scanned before it and kept: reported with the failure
+        TimeUUID kept = atUnixMillis(timestamp, 1);
+        storeAtUnsupportedVersion(kept, mutation);
+        long replayedBefore = BatchlogManager.instance.getTotalBatchesReplayed();
+
+        // the column is not in this node's schema yet
+        try
+        {
+            BatchlogManager.instance.startBatchlogReplay().get();
+            fail("Expected the replay to fail");
+        }
+        catch (ExecutionException e)
+        {
+            // the failure names the batch and its decoding error
+            assertTrue(e.getCause().getMessage(), e.getCause().getMessage().contains(id.toString()));
+            String message = Throwables.getRootCause(e).getMessage();
+            assertTrue(message, message.contains("added"));
+            Throwable[] suppressed = e.getCause().getSuppressed();
+            assertEquals(1, suppressed.length);
+            assertTrue(suppressed[0].getMessage(), suppressed[0].getMessage().startsWith("1 batch of system.batches"));
+        }
+        assertFalse(executeInternal("SELECT id FROM system.batches WHERE id = ?", id).isEmpty());
+        assertTrue(executeInternal("SELECT id FROM system.batches WHERE id = ?", before).isEmpty());
+        assertFalse(executeInternal("SELECT id FROM system.batches WHERE id = ?", after).isEmpty());
+        assertEquals(1, BatchlogManager.instance.getTotalBatchesReplayed() - replayedBefore);
+        String selectVal = "SELECT val FROM \"%s\".\"%s\" WHERE key = int_as_blob(%d)";
+        UntypedResultSet replayed = executeInternal(String.format(selectVal, KEYSPACE1, CF_STANDARD6, 1));
+        assertEquals("before", replayed.one().getString("val"));
+        assertTrue(executeInternal(String.format(selectVal, KEYSPACE1, CF_STANDARD6, 2)).isEmpty());
+
+        executeInternal("DELETE FROM system.batches WHERE id = ?", kept);
+        SchemaTestUtil.announceTableUpdate(withAdded);
+        BatchlogManager.instance.startBatchlogReplay().get();
+
+        // the next cycle replays the batch that failed and the one after it, not the one before it again
+        assertEquals(3, BatchlogManager.instance.getTotalBatchesReplayed() - replayedBefore);
+        assertTrue(executeInternal("SELECT id FROM system.batches WHERE id = ?", id).isEmpty());
+        assertTrue(executeInternal("SELECT id FROM system.batches WHERE id = ?", after).isEmpty());
+        String select = String.format("SELECT added FROM \"%s\".\"%s\" WHERE key = int_as_blob(0)",
+                                      KEYSPACE1, CF_STANDARD6);
+        assertEquals("value", executeInternal(select).one().getString("added"));
+        replayed = executeInternal(String.format(selectVal, KEYSPACE1, CF_STANDARD6, 2));
+        assertEquals("after", replayed.one().getString("val"));
+    }
+
+    /** Stores a batch of one row of {@code cfm}, key {@code key}, with {@code val} set to {@code value}. */
+    private static void storeOne(TableMetadata cfm, TimeUUID id, long timestamp, int key, String value)
+    {
+        Mutation mutation = new RowUpdateBuilder(cfm, timestamp * 1000, ByteBufferUtil.bytes(key))
+                            .clustering("name")
+                            .add("val", value)
+                            .build();
+        BatchlogManager.store(Batch.createLocal(id, timestamp * 1000, Collections.singletonList(mutation)));
     }
 }
