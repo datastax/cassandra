@@ -44,6 +44,7 @@ import org.apache.cassandra.db.rows.Row;
 import org.apache.cassandra.db.rows.Rows;
 import org.apache.cassandra.db.rows.Unfiltered;
 import org.apache.cassandra.db.rows.UnfilteredRowIterator;
+import org.apache.cassandra.db.transform.Transformation;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.MockSchema;
 import org.apache.cassandra.schema.TableMetadata;
@@ -55,6 +56,7 @@ import static org.apache.cassandra.utils.ByteBufferUtil.bytes;
 import static org.apache.cassandra.utils.ByteBufferUtil.getArray;
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 
 public class RepairedDataInfoTest
 {
@@ -194,6 +196,52 @@ public class RepairedDataInfoTest
         // The partition is completely empty, so nothing should be added to the digest
         byte[] fromRepairedInfo = consume(partition);
         assertEquals(0, fromRepairedInfo.length);
+    }
+
+    @Test
+    public void digestOfLocalDataResponse()
+    {
+        Row row = row(0, 1, nowInSec);
+        UnfilteredRowIterator partition = partition(bytes(0), row);
+        Digest manualDigest = addToDigest(Digest.forRepairedDataTracking(),
+                                          partition.partitionKey().getKey(),
+                                          partition.partitionLevelDeletion(),
+                                          Rows.EMPTY_STATIC_ROW,
+                                          row);
+        DecoratedKey key = metadata.partitioner.decorateKey(partition.partitionKey().getKey());
+        ReadCommand command = SinglePartitionReadCommand.fullPartitionRead(metadata, nowInSec, key);
+        RepairedDataInfo info = info();
+        info.prepare(cfs, nowInSec, Long.MAX_VALUE);
+        try (UnfilteredPartitionIterator iterator = info.withRepairedDataInfo(partitions(partition)))
+        {
+            ReadResponse response = command.createResponse(iterator, info);
+            assertArrayEquals(manualDigest.digest(), getArray(response.repairedDataDigest()));
+        }
+    }
+
+    /** A local data response takes the conclusiveness as it is once its data is built: marked while iterating. */
+    @Test
+    public void conclusivenessOfLocalDataResponse()
+    {
+        UnfilteredRowIterator partition = partition(bytes(0), row(0, 1, nowInSec));
+        DecoratedKey key = metadata.partitioner.decorateKey(partition.partitionKey().getKey());
+        ReadCommand command = SinglePartitionReadCommand.fullPartitionRead(metadata, nowInSec, key);
+        RepairedDataInfo info = info();
+        info.prepare(cfs, nowInSec, Long.MAX_VALUE);
+        Transformation<UnfilteredRowIterator> markInconclusive = new Transformation<UnfilteredRowIterator>()
+        {
+            @Override
+            protected UnfilteredRowIterator applyToPartition(UnfilteredRowIterator rows)
+            {
+                info.markInconclusive();
+                return rows;
+            }
+        };
+        UnfilteredPartitionIterator tracked = info.withRepairedDataInfo(partitions(partition));
+        try (UnfilteredPartitionIterator iterator = Transformation.apply(tracked, markInconclusive))
+        {
+            assertFalse(command.createResponse(iterator, info).isRepairedDigestConclusive());
+        }
     }
 
     private RepairedDataInfo info()
