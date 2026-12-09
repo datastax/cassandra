@@ -274,8 +274,9 @@ public class Dse6RefusedVerbTest
         InboundSockets inbound = new InboundSockets(new InboundConnectionSettings().withAcceptMessaging(null));
         inbound.open().sync();
         InetAddressAndPort endpoint = inbound.sockets().stream().map(s -> s.settings.bindAddress).findFirst().get();
-        int minClusterVersionBefore = MessagingService.instance().versions.minClusterVersion;
-        MessagingService.instance().versions.set(endpoint, VERSION_3014);
+        MessagingService messaging = MessagingService.instance();
+        int minClusterVersionBefore = messaging.versions.minClusterVersion;
+        messaging.versions.set(endpoint, VERSION_3014);
         CountDownLatch delivered = new CountDownLatch(1);
         Supplier<? extends IVerbHandler<?>> echoHandler =
             Verb.ECHO_REQ.unsafeSetHandler(() -> message -> delivered.countDown());
@@ -287,7 +288,7 @@ public class Dse6RefusedVerbTest
             // the connection is established at 11 when the message is serialized
             CompletableFuture<RequestFailureReason> failure = new CompletableFuture<>();
             Message<PingRequest> ping = Message.out(Verb.PING_REQ, PingRequest.forSmall);
-            MessagingService.instance().callbacks.addWithExpiration(failureCallback(failure), ping, endpoint);
+            messaging.callbacks.addWithExpiration(failureCallback(failure), ping, endpoint);
             outbound.enqueue(ping);
             outbound.enqueue(Message.out(Verb.ECHO_REQ, noPayload));
 
@@ -295,7 +296,7 @@ public class Dse6RefusedVerbTest
                        delivered.await(30, TimeUnit.SECONDS));
             // its callback fails at once
             assertSame(type.toString(), RequestFailureReason.UNKNOWN, failure.get(10, TimeUnit.SECONDS));
-            assertNull(MessagingService.instance().callbacks.get(ping.id(), endpoint));
+            assertNull(messaging.callbacks.get(ping.id(), endpoint));
             Util.spinAssertEquals(0, outbound::pendingCount, 10);
             assertEquals(type + " connection at the dialect", VERSION_3014, outbound.messagingVersion());
             assertEquals(type + " refused message dropped once", 1, outbound.errorCount());
@@ -312,7 +313,7 @@ public class Dse6RefusedVerbTest
             outbound.close(false).get(30, TimeUnit.SECONDS);
             inbound.close().get(30, TimeUnit.SECONDS);
             Verb.ECHO_REQ.unsafeSetHandler(echoHandler);
-            forget(MessagingService.instance(), endpoint, minClusterVersionBefore);
+            forget(messaging, endpoint, minClusterVersionBefore);
             DseCompatRefusalsCounters.clear();
         }
     }
