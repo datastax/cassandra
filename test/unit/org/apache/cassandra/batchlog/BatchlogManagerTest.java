@@ -609,6 +609,10 @@ public class BatchlogManagerTest
         String message = keptBatchesFailure(() -> BatchlogManager.instance.startBatchlogReplay().get());
         assertTrue(message, message.startsWith("1 batch of system.batches"));
         assertTrue(message, message.contains(undecodable.toString()));
+        // the recovery: the row is deleted only once its mutations are found on their replicas
+        assertTrue(message, message.contains("Delete the row on this node (DELETE FROM system.batches WHERE id = " +
+                                             "<id>) only once its mutations are found on their replicas, or their " +
+                                             "loss is accepted"));
         assertEquals(message, keptBatchesFailure(BatchlogManager.instance::checkNoKeptBatches));
         assertFalse(executeInternal("SELECT id FROM system.batches WHERE id = ?", undecodable).isEmpty());
 
