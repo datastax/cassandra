@@ -468,6 +468,7 @@ public class VectorMemtableIndex extends AbstractMemtableIndex
     @Override
     public void markExpiringTerm(long localExpirationTime)
     {
+        // not tracked, see above
     }
 
     @Override
@@ -479,6 +480,7 @@ public class VectorMemtableIndex extends AbstractMemtableIndex
     @Override
     public void markShadowingDeletion()
     {
+        // not tracked, see above
     }
 
     @Override

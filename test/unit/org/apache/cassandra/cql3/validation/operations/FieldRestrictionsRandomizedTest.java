@@ -140,6 +140,7 @@ public class FieldRestrictionsRandomizedTest extends CQLTester
      */
     protected void afterTableCreated()
     {
+        // nothing to do by default
     }
 
     /**
@@ -149,6 +150,7 @@ public class FieldRestrictionsRandomizedTest extends CQLTester
      */
     protected void afterFlush(int count) throws Throwable
     {
+        // nothing to do by default
     }
 
     /**

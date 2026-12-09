@@ -1236,9 +1236,9 @@ public class IndexContext
             // treat static cell retrieval the same was as regular
             // only if row kind is STATIC otherwise return null
             case STATIC:
-                if (!row.isStatic())
-                    return null;
             case REGULAR:
+                if (column.isStatic() && !row.isStatic())
+                    return null;
                 if (column.type.isMultiCell())
                     return fieldPath.singleValue(row.getComplexColumnData(column), nowInSecs);
                 Cell<?> cell = row.getCell(column);
@@ -1275,9 +1275,9 @@ public class IndexContext
             // treat static cell retrieval the same was as regular
             // only if row kind is STATIC otherwise return null
             case STATIC:
-                if (!row.isStatic())
-                    return null;
             case REGULAR:
+                if (column.isStatic() && !row.isStatic())
+                    return null;
                 if (column.type.isMultiCell())
                 {
                     ComplexColumnData data = row.getComplexColumnData(column);

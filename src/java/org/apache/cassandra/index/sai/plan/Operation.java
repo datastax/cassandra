@@ -44,6 +44,7 @@ import org.apache.cassandra.index.sai.analyzer.AbstractAnalyzer;
 import org.apache.cassandra.index.sai.utils.TreeFormatter;
 import org.apache.cassandra.index.sai.utils.TypeUtil;
 import org.apache.cassandra.schema.ColumnMetadata;
+import org.apache.cassandra.serializers.CollectionSerializer;
 import org.apache.cassandra.serializers.ListSerializer;
 
 public class Operation
@@ -374,7 +375,7 @@ public class Operation
                 int offset = ListSerializer.sizeOfCollectionSize();
                 for (int index = 0; index < size; index++)
                 {
-                    ByteBuffer value = ListSerializer.readValue(expression.getIndexValue(), ByteBufferAccessor.instance, offset);
+                    ByteBuffer value = CollectionSerializer.readValue(expression.getIndexValue(), ByteBufferAccessor.instance, offset);
                     // an IN on a field is an OR of EQs on the same field
                     RowFilter.Expression eq = expression.fieldPath() == null
                                               ? new RowFilter.SimpleExpression(expression.column(), Operator.EQ, value, expression.analyzer(), expression.annOptions())
