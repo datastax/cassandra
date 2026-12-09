@@ -1857,7 +1857,7 @@ public class RowFilter
                             throw new IOException("Invalid CONTAINS ELEMENT operator " + operator);
                         AbstractType<?> elementType = ElementMatchExpression.elementType(column, prefix);
                         FilterElement conditions = FilterElement.serializer.deserialize(in, version, metadata, indexHints, new ElementGroup(column, prefix, elementType));
-                        return new ElementMatchExpression(column, prefix, elementType, operator == Operator.NOT_CONTAINS, conditions);
+                        return new ElementMatchExpression(column, prefix, operator == Operator.NOT_CONTAINS, conditions);
                     case VECTOR_RADIUS:
                         Operator boundaryOperator = Operator.readFrom(in);
                         ByteBuffer distance = ByteBufferUtil.readWithShortLength(in);
@@ -2452,7 +2452,6 @@ public class RowFilter
         private static final BiPredicate<ElementMatchExpression, ByteBuffer> MATCHED_BY = (e, element) -> isSatisfiedByElement(e.conditions, element);
 
         private final FieldPath prefix;
-        private final AbstractType<?> elementType;
         private final boolean negated;
         // the conditions on each element: relative field expressions
         private final FilterElement conditions;
@@ -2461,11 +2460,10 @@ public class RowFilter
         private final FilterElement candidates;
         private final List<Expression> candidateExpressions;
 
-        private ElementMatchExpression(ColumnMetadata column, FieldPath prefix, AbstractType<?> elementType, boolean negated, FilterElement conditions)
+        private ElementMatchExpression(ColumnMetadata column, FieldPath prefix, boolean negated, FilterElement conditions)
         {
             super(column, negated ? Operator.NOT_CONTAINS : Operator.CONTAINS, ByteBufferUtil.EMPTY_BYTE_BUFFER);
             this.prefix = prefix;
-            this.elementType = elementType;
             this.negated = negated;
             this.conditions = conditions;
             this.candidates = negated ? null : candidates(conditions);
@@ -2482,7 +2480,7 @@ public class RowFilter
         public static ElementMatchExpression fromAbsolute(ColumnMetadata column, FieldPath prefix, boolean negated, FilterElement conditions)
         {
             AbstractType<?> elementType = elementType(column, prefix);
-            return new ElementMatchExpression(column, prefix, elementType, negated, relativize(column, prefix, elementType, conditions));
+            return new ElementMatchExpression(column, prefix, negated, relativize(column, prefix, elementType, conditions));
         }
 
         private static FilterElement relativize(ColumnMetadata column, FieldPath prefix, AbstractType<?> elementType, FilterElement conditions)
