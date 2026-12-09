@@ -21,9 +21,9 @@ import org.junit.Before;
 import org.junit.Test;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.db.ReadCommand;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
@@ -35,18 +35,18 @@ import static org.junit.Assert.assertTrue;
  */
 public class Dse6EndpointGroupingTest extends CQLTester
 {
-    private InternodeCompatibilityMode modeBefore;
+    private StorageCompatibilityMode modeBefore;
 
     @Before
     public void saveMode()
     {
-        modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
+        modeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
     }
 
     @After
     public void restoreMode()
     {
-        DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
+        DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
     }
 
     @Test
@@ -57,10 +57,10 @@ public class Dse6EndpointGroupingTest extends CQLTester
         ReadCommand command = parseReadCommand("SELECT * FROM %s WHERE v = 1");
         assertNotNull(command.indexQueryPlan());
 
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
+        DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
         assertTrue(RangeCommandIterator.supportsEndpointGrouping(command));
 
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         assertFalse(RangeCommandIterator.supportsEndpointGrouping(command));
     }
 }

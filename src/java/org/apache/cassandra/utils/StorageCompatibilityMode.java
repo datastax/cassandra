@@ -49,14 +49,14 @@ public enum StorageCompatibilityMode
 
     /**
      * As {@link #HCD_1}, for a node upgraded in place from DSE 6.8: the DSE 6 compatibility mode
-     * ({@link org.apache.cassandra.config.InternodeCompatibilityMode#DSE_6}), with SAI indexes written in the on-disk
+     * ({@link #isDse6()}), with SAI indexes written in the on-disk
      * version DSE 6.8 writes, {@code aa} (the default SAI version selector).
      */
     DSE_6_8(4),
 
     /**
      * As {@link #HCD_1}, for a node upgraded in place from DSE 6.9: the DSE 6 compatibility mode
-     * ({@link org.apache.cassandra.config.InternodeCompatibilityMode#DSE_6}), with SAI indexes written in the on-disk
+     * ({@link #isDse6()}), with SAI indexes written in the on-disk
      * version DSE 6.9 writes, {@code ca} (the default SAI version selector).
      */
     DSE_6_9(4),
@@ -98,7 +98,10 @@ public enum StorageCompatibilityMode
     }
 
     /**
-     * Whether this is the mode of a node upgraded in place from DSE 6: {@link #DSE_6_8} or {@link #DSE_6_9}.
+     * Whether this is the mode of a node upgraded in place from DSE 6: {@link #DSE_6_8} or {@link #DSE_6_9}. The node
+     * keeps what it writes readable by DSE 6 (trie sstables at version {@code bb} with numeric generations), requires
+     * {@code paxos_variant: v1} and speaks the pre-4.0 dialect with DSE 6 peers; tools and clients run with the mode
+     * {@code NONE} and inherit the on-disk half only.
      */
     public boolean isDse6()
     {

@@ -20,6 +20,7 @@ import org.junit.Test;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.distributed.shared.WithProperties;
+import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.schema.DefaultCompressionSelector;
 import org.apache.cassandra.tools.ToolRunner.ToolResult;
 
@@ -59,7 +60,7 @@ public class Dse6WriterToolsTest extends OfflineToolUtils
         {
             // the options of the tool's JVM do not stop its initialization, which is what a read-only tool needs
             DatabaseDescriptor.toolInitialization();
-            assertThat(DatabaseDescriptor.isDse6SSTableOutput()).isTrue();
+            assertThat(DseCompat.writesForDse6()).isTrue();
             assertThat(DatabaseDescriptor.getSelectedSSTableFormat().getLatestVersion().version).isEqualTo("cc");
             assertReadOnlyToolRuns();
             assertWriterToolsRefused(SELECTOR_REFUSAL);

@@ -29,10 +29,10 @@ import org.junit.Test;
 
 import org.apache.cassandra.Util;
 import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.exceptions.RequestFailureReason;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.service.DsePeersRecord;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.apache.cassandra.net.ConnectionType.LARGE_MESSAGES;
 import static org.apache.cassandra.net.ConnectionType.SMALL_MESSAGES;
@@ -57,7 +57,7 @@ public class Dse6RefusedVerbTest
     private static final SocketFactory factory = new SocketFactory();
     private static final String PING_REFUSAL = "verb PING_REQ to a DSE 6 peer";
 
-    private InternodeCompatibilityMode modeBefore;
+    private StorageCompatibilityMode modeBefore;
 
     @BeforeClass
     public static void startup()
@@ -74,15 +74,15 @@ public class Dse6RefusedVerbTest
     @Before
     public void dse6Mode()
     {
-        modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        modeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         DseCompatRefusals.reset();
     }
 
     @After
     public void restoreMode()
     {
-        DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
+        DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
         DseCompatRefusals.reset();
     }
 
@@ -134,7 +134,7 @@ public class Dse6RefusedVerbTest
     @Test
     public void notRefusedWithTheModeOff() throws Throwable
     {
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
+        DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
         InetAddressAndPort peer = InetAddressAndPort.getByName("127.0.0.78:7012");
         MessagingService messaging = MessagingService.instance();
         int minClusterVersionBefore = messaging.versions.minClusterVersion;
