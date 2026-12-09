@@ -174,7 +174,7 @@ public class StorageAttachedIndexQueryPlan implements Index.QueryPlan
         if (expression.isUserDefined())
             return false;
 
-        // a CONTAINS ELEMENT group is served through its candidates (the positive conditions on the absolute paths),
+        // a CONTAINS (...) group is served through its candidates (the positive conditions on the absolute paths),
         // with the same rules as the other expressions: one in an AND, all in an OR
         if (expression instanceof RowFilter.ElementMatchExpression)
         {

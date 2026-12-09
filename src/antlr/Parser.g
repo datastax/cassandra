@@ -1850,9 +1850,9 @@ relation[WhereClause.Builder clauses]
     | name=cident p=fieldPath? K_NOT K_IN inValues=singleColumnInValues
             { $clauses.add(SingleColumnRelation.createNotInRelation($name.id, p, inValues)); }
     | name=cident p=fieldPath?
-      ( (K_CONTAINS K_ELEMENT elementMatchGroup)=> K_CONTAINS K_ELEMENT g=elementMatchGroup
+      ( (K_CONTAINS elementMatchGroup)=> K_CONTAINS g=elementMatchGroup
             { $clauses.add(ElementMatchRelation.create(name, p, false, g)); }
-      | (K_NOT K_CONTAINS K_ELEMENT elementMatchGroup)=> K_NOT K_CONTAINS K_ELEMENT g=elementMatchGroup
+      | (K_NOT K_CONTAINS elementMatchGroup)=> K_NOT K_CONTAINS g=elementMatchGroup
             { $clauses.add(ElementMatchRelation.create(name, p, true, g)); }
       | rt=containsOperator t=term { $clauses.add(SingleColumnRelation.create(name, p, rt, t)); }
       )
@@ -1891,9 +1891,9 @@ relation[WhereClause.Builder clauses]
 
 /**
  * The conditions on one element of a collection of UDTs or tuples, for example the '(city = 'Rome' AND zip = 100)' of
- * 'WHERE addrs CONTAINS ELEMENT (city = 'Rome' AND zip = 100)': a WHERE expression whose names are paths relative
- * to the element. The syntactic predicates of the relation keep 'CONTAINS element(x)' a call to a function named
- * 'element', as no term is a WHERE expression.
+ * 'WHERE addrs CONTAINS (city = 'Rome' AND zip = 100)': a WHERE expression whose names are paths relative to the
+ * element. The syntactic predicates of the relation try the group before the term: a term in parentheses is a tuple
+ * literal ('CONTAINS ('foo', 1)') or starts with a type cast ('CONTAINS (int) 1'), and no term is a WHERE expression.
  */
 elementMatchGroup returns [WhereClause clause]
     @init { WhereClause.Builder builder = new WhereClause.Builder(); }
@@ -2140,7 +2140,6 @@ basic_unreserved_keyword returns [String str]
         | K_RECORD
         | K_ANN
         | K_BM25
-        | K_ELEMENT
         | K_OFFSET
         | K_DETERMINISTIC
         | K_MONOTONIC

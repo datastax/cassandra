@@ -760,7 +760,7 @@ syntax_rules += r'''
                    | [rel_lhs]=<cident> <relFieldPath> ( "=" | "<" | ">" | "<=" | ">=" | "!=" | ":" | "LIKE" | "CONTAINS" | "NOT" "CONTAINS" ) <term>
                    | [rel_lhs]=<cident> <relFieldPath> "IS" "NOT" "NULL"
                    | [rel_lhs]=<cident> <relFieldPath> "NOT"? "IN" "(" <term> ( "," <term> )* ")"
-                   | [rel_lhs]=<cident> <relFieldPath>? "NOT"? "CONTAINS" "ELEMENT" "(" <elementGroup> ")"
+                   | [rel_lhs]=<cident> <relFieldPath>? "NOT"? "CONTAINS" "(" <elementGroup> ")"
                    ;
 <relFieldPath> ::= "." [rel_field]=<identifier> ( "." <identifier> )*
                  ;
@@ -1023,7 +1023,7 @@ def select_relation_field_completer(ctxt, cass):
 
 @completer_for('elementCondition', 'elem_lhs')
 def element_condition_lhs_completer(ctxt, cass):
-    """ The fields of the elements of the collection column of a CONTAINS ELEMENT group. """
+    """ The fields of the elements of the collection column of a CONTAINS (...) group. """
     cql_type = _relation_column_type(ctxt, cass)
     fields = [] if cql_type is None else _field_names(ctxt, cass, cql_type, True)
     return fields if fields else [Hint('<field of the elements>')]

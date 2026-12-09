@@ -152,7 +152,7 @@ public class QueryContext
     private long postFilteringReadLatency = 0;
 
     /**
-     * Number of rows evaluated by the same-element filter of the {@code CONTAINS ELEMENT} groups whose index candidates
+     * Number of rows evaluated by the same-element filter of the {@code CONTAINS (...)} groups whose index candidates
      * are the source of the keys (no OR above the group).
      */
     private long elementFilterCandidates = 0;
@@ -434,7 +434,7 @@ public class QueryContext
     }
 
     /**
-     * @return the number of index candidate rows evaluated by the same-element filter of {@code CONTAINS ELEMENT}
+     * @return the number of index candidate rows evaluated by the same-element filter of {@code CONTAINS (...)}
      * groups
      */
     public long elementFilterCandidates()
@@ -444,7 +444,7 @@ public class QueryContext
     }
 
     /**
-     * @return the number of index candidate rows rejected by the same-element filter of {@code CONTAINS ELEMENT}
+     * @return the number of index candidate rows rejected by the same-element filter of {@code CONTAINS (...)}
      * groups: no single element satisfies the group
      */
     public long elementFilterRejections()

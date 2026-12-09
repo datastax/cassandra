@@ -1417,7 +1417,7 @@ public class SecondaryIndexManager implements IndexRegistry, INotificationConsum
     {
         for (RowFilter.Expression expression : rowFilter.expressions())
         {
-            // the operator of a CONTAINS ELEMENT group is CONTAINS, but its index restrictions are its candidates
+            // the operator of a CONTAINS (...) group is CONTAINS, but its index restrictions are its candidates
             if (expression instanceof RowFilter.ElementMatchExpression)
             {
                 for (RowFilter.Expression candidate : ((RowFilter.ElementMatchExpression) expression).candidateExpressions())

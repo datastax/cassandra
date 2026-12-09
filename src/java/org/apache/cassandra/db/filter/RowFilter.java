@@ -896,7 +896,7 @@ public class RowFilter
         }
 
         /**
-         * Returns a builder of the conditions of a {@code CONTAINS ELEMENT} group (see
+         * Returns a builder of the conditions of a {@code CONTAINS (...)} group (see
          * {@link #addElementMatch}), or of a part of them, an AND or an OR: it adds the expressions to a filter
          * element of its own (see {@link #buildElement()}), using the index registry and hints of this builder, so
          * that the expressions on the fields of the elements get the analyzers of the indexes as outside groups.
@@ -928,11 +928,11 @@ public class RowFilter
         }
 
         /**
-         * Adds a {@code CONTAINS ELEMENT} group, see {@link ElementMatchExpression}.
+         * Adds a {@code CONTAINS (...)} group, see {@link ElementMatchExpression}.
          *
          * @param column the column of the collection
          * @param prefix the path to the elements of the collection (see {@link FieldPath#elementsOf})
-         * @param negated {@code true} for {@code NOT CONTAINS ELEMENT}
+         * @param negated {@code true} for {@code NOT CONTAINS (...)}
          * @param conditions the conditions on each element, expressions on the absolute paths (from the column) of
          * fields of the elements, as {@link #add(ColumnMetadata, FieldPath, Operator, ByteBuffer)} makes them
          */
@@ -1453,7 +1453,7 @@ public class RowFilter
     }
 
     /**
-     * The group of the {@code CONTAINS ELEMENT} conditions being deserialized (see {@link ElementMatchExpression}).
+     * The group of the {@code CONTAINS (...)} conditions being deserialized (see {@link ElementMatchExpression}).
      */
     private static final class ElementGroup
     {
@@ -1804,7 +1804,7 @@ public class RowFilter
                 Kind kind = Kind.fromVal(in.readByte());
                 // the conditions of a group are expressions on the fields of its elements
                 if (group != null && kind != Kind.FIELD)
-                    throw new IOException("Invalid CONTAINS ELEMENT condition of kind " + kind + " on " + group.column.name);
+                    throw new IOException("Invalid CONTAINS (...) condition of kind " + kind + " on " + group.column.name);
 
                 // custom expressions (3.0+ only) do not contain a column or operator, only a value
                 if (kind == Kind.CUSTOM)
@@ -1844,7 +1844,7 @@ public class RowFilter
                         if (group != null)
                         {
                             if (!column.equals(group.column))
-                                throw new IOException("Invalid CONTAINS ELEMENT condition on column " + column.name + " in a group on " + group.column.name);
+                                throw new IOException("Invalid CONTAINS (...) condition on column " + column.name + " in a group on " + group.column.name);
                             // the path is relative to the elements, the analyzer that of the index on the absolute path
                             Index.Analyzer conditionAnalyzer = indexRegistry.getAnalyzerFor(column, group.prefix.concat(fieldPath), operator, fieldValue, indexHints).orElse(null);
                             return FieldExpression.relative(column, group.elementType, fieldPath, operator, fieldValue, conditionAnalyzer);
@@ -1854,7 +1854,7 @@ public class RowFilter
                     case ELEMENT_MATCH:
                         FieldPath prefix = FieldPath.deserialize(in);
                         if (operator != Operator.CONTAINS && operator != Operator.NOT_CONTAINS)
-                            throw new IOException("Invalid CONTAINS ELEMENT operator " + operator);
+                            throw new IOException("Invalid CONTAINS (...) operator " + operator);
                         AbstractType<?> elementType = ElementMatchExpression.elementType(column, prefix);
                         FilterElement conditions = FilterElement.serializer.deserialize(in, version, metadata, indexHints, new ElementGroup(column, prefix, elementType));
                         return new ElementMatchExpression(column, prefix, operator == Operator.NOT_CONTAINS, conditions);
@@ -2271,7 +2271,7 @@ public class RowFilter
         }
 
         /**
-         * Creates an expression of a {@code CONTAINS ELEMENT} group (see {@link ElementMatchExpression}), whose path
+         * Creates an expression of a {@code CONTAINS (...)} group (see {@link ElementMatchExpression}), whose path
          * is relative to the elements of a collection of the column: it's evaluated on each element (see
          * {@link #isSatisfiedByColumnValue}), as a single-cell value of the type of the elements.
          *
@@ -2391,7 +2391,7 @@ public class RowFilter
         @Override
         protected String targetCQLString()
         {
-            // a relative path is written as in a CONTAINS ELEMENT group, without the column
+            // a relative path is written as in a CONTAINS (...) group, without the column
             if (isRelative)
                 return fieldPath.toCQLString(rootType);
             return column.name.toCQLString() + '.' + fieldPath.toCQLString(column.type);
@@ -2423,9 +2423,9 @@ public class RowFilter
     }
 
     /**
-     * A {@code CONTAINS ELEMENT} group: {@code addrs CONTAINS ELEMENT (city = 'Rome' AND zip = 100)} is satisfied by
+     * A {@code CONTAINS (...)} group: {@code addrs CONTAINS (city = 'Rome' AND zip = 100)} is satisfied by
      * the rows where some element of the collection satisfies all the conditions of the group, its filter element of
-     * expressions on the fields of the elements, and {@code addrs NOT CONTAINS ELEMENT (...)} by those where no
+     * expressions on the fields of the elements, and {@code addrs NOT CONTAINS (...)} by those where no
      * element does (including the rows without elements). The {@code null} elements and the unset fields never
      * satisfy a condition (but the negative ones, see {@link FieldExpression}).
      * <p>
@@ -2437,14 +2437,14 @@ public class RowFilter
      * prefix followed by the relative path), as outside groups.
      * <p>
      * Serialization (kind {@link Kind#ELEMENT_MATCH}): after the column name and the operator ({@link Operator#CONTAINS},
-     * or {@link Operator#NOT_CONTAINS} for {@code NOT CONTAINS ELEMENT}), the prefix (see
+     * or {@link Operator#NOT_CONTAINS} for {@code NOT CONTAINS (...)}), the prefix (see
      * {@link FieldPath#serialize}), then the conditions as a {@link FilterElement} whose expressions are all
      * {@link Kind#FIELD} expressions on the same column, written as usual (column name, operator, path, value) but
      * with the path relative to the elements. The deserialization refuses a prefix that doesn't reach the elements of
      * a collection of UDTs or tuples, conditions of other kinds or on another column, relative paths that don't
      * match the type of the elements, and an empty group.
      * <p>
-     * The SAI indexes serve a {@code CONTAINS ELEMENT} group through its {@link #candidates() candidates}, a superset
+     * The SAI indexes serve a {@code CONTAINS (...)} group through its {@link #candidates() candidates}, a superset
      * of the rows satisfying it, then they post-filter the candidate rows with this expression.
      */
     public static class ElementMatchExpression extends Expression
@@ -2473,7 +2473,7 @@ public class RowFilter
         /**
          * @param column the column of the collection
          * @param prefix the path to the elements of the collection
-         * @param negated {@code true} for {@code NOT CONTAINS ELEMENT}
+         * @param negated {@code true} for {@code NOT CONTAINS (...)}
          * @param conditions the conditions on each element, expressions on absolute paths under the prefix
          * @return the expression of the group, with the conditions made relative to the elements
          */
@@ -2517,11 +2517,11 @@ public class RowFilter
             }
             catch (IllegalStateException e)
             {
-                throw new InvalidRequestException(String.format("Invalid CONTAINS ELEMENT path %s for column %s of type %s: %s",
+                throw new InvalidRequestException(String.format("Invalid CONTAINS (...) path %s for column %s of type %s: %s",
                                                                 prefix, column.name, column.type.asCQL3Type(), e.getMessage()));
             }
             if (steps.get(steps.size() - 1).kind != FieldPath.Step.Kind.ELEMENTS || !(elementType.isUDT() || elementType.isTuple()))
-                throw new InvalidRequestException(String.format("Invalid CONTAINS ELEMENT path %s for column %s of type %s: it doesn't reach the elements of a collection of UDTs or tuples",
+                throw new InvalidRequestException(String.format("Invalid CONTAINS (...) path %s for column %s of type %s: it doesn't reach the elements of a collection of UDTs or tuples",
                                                                 prefix, column.name, column.type.asCQL3Type()));
             return elementType;
         }
@@ -2545,13 +2545,13 @@ public class RowFilter
 
         /**
          * Returns the candidates of this group: the expressions on the absolute paths of its positive conditions
-         * ({@code addrs.city = 'Rome' AND addrs.zip = 100} for {@code addrs CONTAINS ELEMENT (city = 'Rome' AND
+         * ({@code addrs.city = 'Rome' AND addrs.zip = 100} for {@code addrs CONTAINS (city = 'Rome' AND
          * zip = 100 AND zip != 5)}), with the structure of the group. Each of them is satisfied by the rows where
          * some element satisfies the condition, so they select a superset of the rows satisfying the group. The
          * negative conditions ({@code !=}, {@code NOT IN}, {@code NOT CONTAINS}) are on the same element: they select
          * nothing on their own, they're left out (an OR with one of them selects anything).
          *
-         * @return the candidates, {@code null} if they don't restrict the rows (or for {@code NOT CONTAINS ELEMENT},
+         * @return the candidates, {@code null} if they don't restrict the rows (or for {@code NOT CONTAINS (...)},
          * whose rows are not a subset of anything but the whole table)
          */
         @Nullable
@@ -2652,7 +2652,7 @@ public class RowFilter
             return String.format("%s%s %s (%s)",
                                  column.name.toCQLString(),
                                  collection.isEmpty() ? "" : '.' + collection,
-                                 negated ? "NOT CONTAINS ELEMENT" : "CONTAINS ELEMENT",
+                                 negated ? "NOT CONTAINS" : "CONTAINS",
                                  conditions.toCQLString(redaction));
         }
 

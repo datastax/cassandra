@@ -33,20 +33,20 @@ import org.apache.cassandra.schema.ColumnMetadata;
 
 
 /**
- * The restriction of a {@code CONTAINS ELEMENT} group ({@code addrs CONTAINS ELEMENT (city = 'Rome' AND zip = 100)}):
+ * The restriction of a {@code CONTAINS (...)} group ({@code addrs CONTAINS (city = 'Rome' AND zip = 100)}):
  * some element of a collection of UDTs or tuples satisfies all the conditions of the group, or, for
- * {@code NOT CONTAINS ELEMENT}, no element does (a row without elements satisfies it). The elements are those reached
+ * {@code NOT CONTAINS (...)}, no element does (a row without elements satisfies it). The elements are those reached
  * by the {@link #fieldPath() prefix} (see {@link FieldPath#elementsOf}), the conditions are restrictions on the
  * absolute paths under the prefix, as if they were written outside the group ({@code addrs.city = 'Rome'}), but they
  * are evaluated on each element (see {@link RowFilter.ElementMatchExpression}).
  * <p>
- * Indexes: the positive conditions of a {@code CONTAINS ELEMENT} group, each on "some element", select a superset of
+ * Indexes: the positive conditions of a {@code CONTAINS (...)} group, each on "some element", select a superset of
  * the rows satisfying the group (the candidates); the negative ones ({@code !=}, {@code NOT IN},
  * {@code NOT CONTAINS}) are element-level, they select nothing. So the group is served by the indexes if they serve
  * enough of its positive conditions to restrict the rows: one of an AND, all of an OR (see {@link #restricts}); the
- * other conditions, and the same-element check, are evaluated on the candidate rows. A {@code NOT CONTAINS ELEMENT}
+ * other conditions, and the same-element check, are evaluated on the candidate rows. A {@code NOT CONTAINS (...)}
  * group can't be served by the superset (it isn't subtracted), except if it's a single equality, which is the
- * {@code !=} on its field ({@code addrs NOT CONTAINS ELEMENT (city = 'Rome')} is {@code addrs.city != 'Rome'}): the
+ * {@code !=} on its field ({@code addrs NOT CONTAINS (city = 'Rome')} is {@code addrs.city != 'Rome'}): the
  * group is then replaced by that {@code !=} (its {@link #reduced} restriction), whatever the indexes.
  * <p>
  * A {@code NOT IN} with an empty list restricts nothing, as outside the groups: a group left without conditions is
@@ -56,7 +56,7 @@ public final class ElementMatchRestriction extends SingleColumnRestriction
 {
     private final boolean negated;
     private final Group root;
-    // the restriction replacing the group: the != of a NOT CONTAINS ELEMENT group with a single equality
+    // the restriction replacing the group: the != of a NOT CONTAINS (...) group with a single equality
     @Nullable
     private final SingleColumnRestriction reduced;
     // the CQL form of the group, for messages
@@ -65,7 +65,7 @@ public final class ElementMatchRestriction extends SingleColumnRestriction
     /**
      * @param columnDef the column of the collection
      * @param prefix the path to the elements of the collection (see {@link FieldPath#elementsOf})
-     * @param negated {@code true} for {@code NOT CONTAINS ELEMENT}
+     * @param negated {@code true} for {@code NOT CONTAINS (...)}
      * @param root the conditions on each element
      * @param reduced the restriction replacing the group, if any
      * @param cql the CQL form of the group
@@ -86,7 +86,7 @@ public final class ElementMatchRestriction extends SingleColumnRestriction
     }
 
     /**
-     * Whether no index can serve this group: a {@code NOT CONTAINS ELEMENT} group that isn't replaced by a
+     * Whether no index can serve this group: a {@code NOT CONTAINS (...)} group that isn't replaced by a
      * {@code !=}, which has no candidates and is always filtered.
      */
     public boolean isFilteredOnly()
@@ -110,7 +110,7 @@ public final class ElementMatchRestriction extends SingleColumnRestriction
     protected SingleRestriction doMergeWith(SingleRestriction otherRestriction)
     {
         // the restrictions on paths through collections are never merged (see RestrictionSet.Builder)
-        throw new UnsupportedOperationException("CONTAINS ELEMENT restrictions are never merged: " + cql);
+        throw new UnsupportedOperationException("CONTAINS (...) restrictions are never merged: " + cql);
     }
 
     @Override
@@ -129,7 +129,7 @@ public final class ElementMatchRestriction extends SingleColumnRestriction
     public MultiClusteringBuilder appendTo(MultiClusteringBuilder builder, QueryOptions options)
     {
         // a restriction on fields never selects clusterings
-        throw new UnsupportedOperationException("CONTAINS ELEMENT restrictions don't select clusterings: " + cql);
+        throw new UnsupportedOperationException("CONTAINS (...) restrictions don't select clusterings: " + cql);
     }
 
     @Override

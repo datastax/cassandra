@@ -50,7 +50,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * present: in a frozen value, a component that is present and not null (a value written before an
  * {@code ALTER TYPE ... ADD} doesn't have the new field); in a non-frozen UDT, a live cell. An empty string is set,
  * as for the literal columns, but the empty values of the other types are not (the indexes don't index them). On a
- * path through collections, some element has the field set; in a {@code CONTAINS ELEMENT} group, the element.
+ * path through collections, some element has the field set; in a {@code CONTAINS (...)} group, the element.
  * <p>
  * An index on the field serves it by the scan of all its terms. Every query on the indexed table is also run with
  * {@code ALLOW FILTERING} on a twin table without any index, which must give the same rows. The tests are run on
@@ -344,14 +344,14 @@ public class UdtFieldIsNotNullTest extends SAITester
             assertIds("addr.country IS NOT NULL", 2);
             assertIds("addrs.country IS NOT NULL", 2);
             assertIds("addr.city IS NOT NULL", 1, 2, 3);
-            assertIds("addrs CONTAINS ELEMENT (country IS NOT NULL AND city = 'Milan') ALLOW FILTERING");
-            assertIds("addrs CONTAINS ELEMENT (country IS NOT NULL)", 2);
+            assertIds("addrs CONTAINS (country IS NOT NULL AND city = 'Milan') ALLOW FILTERING");
+            assertIds("addrs CONTAINS (country IS NOT NULL)", 2);
         });
     }
 
     /**
      * IS NOT NULL on a field inside collections: some element has the field set (DSE
-     * {@code {!tuple}udtcol_list.street:*}); in a CONTAINS ELEMENT group, the element; NOT CONTAINS ELEMENT, no
+     * {@code {!tuple}udtcol_list.street:*}); in a CONTAINS (...) group, the element; NOT CONTAINS (...), no
      * element (including the rows without elements).
      */
     @Test
@@ -378,21 +378,21 @@ public class UdtFieldIsNotNullTest extends SAITester
             assertIds("addrs.street IS NOT NULL AND addrs.loc.lat IS NOT NULL", 1);
             assertIds("addrs.city IS NOT NULL AND addrs.city = 'Milan'", 1);
             // the same element
-            assertIds("addrs CONTAINS ELEMENT (loc.lat IS NOT NULL AND city = 'Rome')", 1, 2);
-            assertIds("addrs CONTAINS ELEMENT (loc.lat IS NOT NULL AND zip = 100)", 2);
-            assertIds("addrs CONTAINS ELEMENT (street IS NOT NULL AND loc.lat IS NOT NULL)", 1);
-            assertIds("addrs CONTAINS ELEMENT (street IS NOT NULL AND city IS NOT NULL AND zip = 100)", 1);
-            assertIds("addrs CONTAINS ELEMENT (street IS NOT NULL)", 1, 5);
-            assertIds("addrs CONTAINS ELEMENT (loc IS NOT NULL OR zip = 300) ALLOW FILTERING", 1, 2, 5);
-            assertIds("addrs CONTAINS ELEMENT (loc.lat IS NOT NULL OR zip = 300)", 1, 2, 5);
+            assertIds("addrs CONTAINS (loc.lat IS NOT NULL AND city = 'Rome')", 1, 2);
+            assertIds("addrs CONTAINS (loc.lat IS NOT NULL AND zip = 100)", 2);
+            assertIds("addrs CONTAINS (street IS NOT NULL AND loc.lat IS NOT NULL)", 1);
+            assertIds("addrs CONTAINS (street IS NOT NULL AND city IS NOT NULL AND zip = 100)", 1);
+            assertIds("addrs CONTAINS (street IS NOT NULL)", 1, 5);
+            assertIds("addrs CONTAINS (loc IS NOT NULL OR zip = 300) ALLOW FILTERING", 1, 2, 5);
+            assertIds("addrs CONTAINS (loc.lat IS NOT NULL OR zip = 300)", 1, 2, 5);
             // no element
-            assertIds("addrs NOT CONTAINS ELEMENT (city IS NOT NULL) ALLOW FILTERING", 3, 4, 5);
-            assertIds("addrs NOT CONTAINS ELEMENT (street IS NOT NULL AND city IS NOT NULL) ALLOW FILTERING", 2, 3, 4, 5);
-            assertIds("addrs.zip = 300 AND addrs NOT CONTAINS ELEMENT (city IS NOT NULL) ALLOW FILTERING", 5);
+            assertIds("addrs NOT CONTAINS (city IS NOT NULL) ALLOW FILTERING", 3, 4, 5);
+            assertIds("addrs NOT CONTAINS (street IS NOT NULL AND city IS NOT NULL) ALLOW FILTERING", 2, 3, 4, 5);
+            assertIds("addrs.zip = 300 AND addrs NOT CONTAINS (city IS NOT NULL) ALLOW FILTERING", 5);
         });
 
         assertPaging("addrs.street IS NOT NULL OR addrs.city IS NOT NULL");
-        assertPaging("addrs CONTAINS ELEMENT (loc.lat IS NOT NULL AND city = 'Rome')");
+        assertPaging("addrs CONTAINS (loc.lat IS NOT NULL AND city = 'Rome')");
 
         // an element added to, or removed from, a non-frozen list
         if (!frozen)
@@ -401,8 +401,8 @@ public class UdtFieldIsNotNullTest extends SAITester
             write("DELETE addrs[1] FROM %s WHERE id = 1");
             inAllStates(() -> {
                 assertIds("addrs.city IS NOT NULL", 1, 2, 5);
-                assertIds("addrs CONTAINS ELEMENT (street IS NOT NULL AND city IS NOT NULL)", 1);
-                assertIds("addrs NOT CONTAINS ELEMENT (city IS NOT NULL) ALLOW FILTERING", 3, 4);
+                assertIds("addrs CONTAINS (street IS NOT NULL AND city IS NOT NULL)", 1);
+                assertIds("addrs NOT CONTAINS (city IS NOT NULL) ALLOW FILTERING", 3, 4);
             });
         }
     }
@@ -427,8 +427,8 @@ public class UdtFieldIsNotNullTest extends SAITester
             assertIds("addr.city IS NOT NULL AND addr.city = 'rome' ALLOW FILTERING");
             assertIds("addr.city IS NOT NULL AND addr.city = 'Rome' ALLOW FILTERING", 1);
             assertIds("addrs.city IS NOT NULL", 1, 2);
-            assertIndexedIds("addrs CONTAINS ELEMENT (city IS NOT NULL AND city : 'rome')", 1);
-            assertIds("addrs CONTAINS ELEMENT (city IS NOT NULL AND zip = 1) ALLOW FILTERING");
+            assertIndexedIds("addrs CONTAINS (city IS NOT NULL AND city : 'rome')", 1);
+            assertIds("addrs CONTAINS (city IS NOT NULL AND zip = 1) ALLOW FILTERING");
         });
     }
 
@@ -509,10 +509,10 @@ public class UdtFieldIsNotNullTest extends SAITester
     {
         createTable("CREATE TABLE %s (id int PRIMARY KEY, addr " + udt(address) + ", addrs " + list("frozen<" + address + '>') + ')');
         index("addr.city");
-        RowFilter filter = rowFilter("addr.city IS NOT NULL AND addrs CONTAINS ELEMENT (loc.lat IS NOT NULL AND city = 'a') ALLOW FILTERING");
+        RowFilter filter = rowFilter("addr.city IS NOT NULL AND addrs CONTAINS (loc.lat IS NOT NULL AND city = 'a') ALLOW FILTERING");
         // the order of the expressions depends on the kinds of the columns
         assertThat(filter.toCQLString(org.apache.cassandra.db.marshal.Redaction.NONE))
-            .contains("addrs CONTAINS ELEMENT (loc.lat IS NOT NULL AND city = 'a')")
+            .contains("addrs CONTAINS (loc.lat IS NOT NULL AND city = 'a')")
             .contains("addr.city IS NOT NULL");
         RowFilter.Expression isNotNull = filter.expressions().stream().filter(e -> e.column().name.toString().equals("addr")).findFirst().get();
         assertThat(isNotNull).isInstanceOf(RowFilter.FieldExpression.class);
@@ -551,9 +551,9 @@ public class UdtFieldIsNotNullTest extends SAITester
         // unindexed fields need ALLOW FILTERING
         assertInvalidMessage(String.format(StatementRestrictions.FIELD_REQUIRES_ALLOW_FILTERING_MESSAGE, "addr.zip"),
                              "SELECT id FROM %s WHERE addr.zip IS NOT NULL");
-        // a NOT CONTAINS ELEMENT is never served by the candidates
-        assertInvalidMessage(String.format(StatementRestrictions.NOT_CONTAINS_ELEMENT_REQUIRES_ALLOW_FILTERING_MESSAGE, "addrs NOT CONTAINS ELEMENT (city IS NOT NULL)"),
-                             "SELECT id FROM %s WHERE addrs NOT CONTAINS ELEMENT (city IS NOT NULL)");
+        // a NOT CONTAINS (...) is never served by the candidates
+        assertInvalidMessage(String.format(StatementRestrictions.NOT_CONTAINS_ELEMENT_REQUIRES_ALLOW_FILTERING_MESSAGE, "addrs NOT CONTAINS (city IS NOT NULL)"),
+                             "SELECT id FROM %s WHERE addrs NOT CONTAINS (city IS NOT NULL)");
         assertInvalidMessage("Undefined field nope", "SELECT id FROM %s WHERE addr.nope IS NOT NULL ALLOW FILTERING");
         // only in SELECT
         assertInvalidMessage(String.format(StatementRestrictions.FIELD_RESTRICTIONS_ONLY_IN_SELECT_MESSAGE, "addr.city IS NOT NULL"),

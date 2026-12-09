@@ -299,7 +299,7 @@ public class UdtCollectionFieldQueryTest extends SAITester
     /**
      * The u_list queries of the DSE Search reference run, with the {@code solr_query} of each CQL query, on a
      * collection of the given kind. In DSE the AND inside one tuple query is on the same element; the CQL AND is
-     * independent (the DSE separate {@code q} and {@code fq}), the same element is {@code CONTAINS ELEMENT} (see
+     * independent (the DSE separate {@code q} and {@code fq}), the same element is {@code CONTAINS (...)} (see
      * {@code UdtElementMatchQueryTest}).
      */
     private void testCollectionOfUDTs(Kind kind) throws Throwable
@@ -1022,8 +1022,8 @@ public class UdtCollectionFieldQueryTest extends SAITester
         execute("INSERT INTO %s (id, addrs) VALUES (2, [{zip: 1}])");
         assertRows(execute("SELECT id FROM %s WHERE addrs.city IS NOT NULL"), row(1));
         execute("DELETE FROM %s WHERE id IN (1, 2)");
-        // the same element: CONTAINS ELEMENT (P4, see UdtElementMatchQueryTest)
-        assertEmpty(execute("SELECT id FROM %s WHERE addrs CONTAINS ELEMENT (city = 'Rome')"));
+        // the same element: CONTAINS (P4, see UdtElementMatchQueryTest)
+        assertEmpty(execute("SELECT id FROM %s WHERE addrs CONTAINS (city = 'Rome')"));
         // only in SELECT
         assertInvalidMessage(String.format(StatementRestrictions.FIELD_RESTRICTIONS_ONLY_IN_SELECT_MESSAGE, "addrs.city = 'a'"),
                              "DELETE FROM %s WHERE id = 1 AND addrs.city = 'a'");

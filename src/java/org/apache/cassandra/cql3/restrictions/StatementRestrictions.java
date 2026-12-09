@@ -119,15 +119,15 @@ public class StatementRestrictions
     REQUIRES_ALLOW_FILTERING_MESSAGE + ". No index serves the restrictions on %s";
 
     public static final String NOT_CONTAINS_ELEMENT_REQUIRES_ALLOW_FILTERING_MESSAGE = ALLOW_FILTERING_MESSAGE +
-            "%s is not served by the indexes: a NOT CONTAINS ELEMENT group is filtered, except a single equality. " +
+            "%s is not served by the indexes: a NOT CONTAINS (...) group is filtered, except a single equality. " +
             "If you want to execute this query despite the performance unpredictability, use ALLOW FILTERING";
 
     /**
-     * The message for filtered-only {@code NOT CONTAINS ELEMENT} groups next to other restrictions on fields that
+     * The message for filtered-only {@code NOT CONTAINS (...)} groups next to other restrictions on fields that
      * no index serves: the groups, then the other fields.
      */
     public static final String NOT_CONTAINS_ELEMENT_AND_FIELDS_REQUIRE_ALLOW_FILTERING_MESSAGE = ALLOW_FILTERING_MESSAGE +
-            "%s is not served by the indexes: a NOT CONTAINS ELEMENT group is filtered, except a single equality. " +
+            "%s is not served by the indexes: a NOT CONTAINS (...) group is filtered, except a single equality. " +
             "No index serves the restrictions on %s. " +
             "If you want to execute this query despite the performance unpredictability, use ALLOW FILTERING";
 
@@ -472,7 +472,7 @@ public class StatementRestrictions
              */
             for (Relation relation : element.relations())
             {
-                // the CONTAINS ELEMENT groups restrict fields: they are field relations, whose operator isn't that of
+                // the CONTAINS (...) groups restrict fields: they are field relations, whose operator isn't that of
                 // a relation on a column
                 boolean isElementMatch = relation instanceof ElementMatchRelation;
                 if (!isElementMatch
@@ -958,7 +958,7 @@ public class StatementRestrictions
                 Set<String> unindexedFields = getUnindexedFields(table, indexHints, columnRestrictions);
                 if (!unindexedFields.isEmpty() && Guardrails.allowFilteringEnabled.isEnabled(state))
                 {
-                    // the NOT CONTAINS ELEMENT groups need ALLOW FILTERING whatever the indexes on their fields: say
+                    // the NOT CONTAINS (...) groups need ALLOW FILTERING whatever the indexes on their fields: say
                     // so, and name the other restricted fields that no index serves, if any
                     Set<String> filteredGroups = getFilteredOnlyGroups(columnRestrictions);
                     if (filteredGroups.isEmpty())
@@ -1548,7 +1548,7 @@ public class StatementRestrictions
     }
 
     /**
-     * @return the CQL forms of the {@code NOT CONTAINS ELEMENT} groups that no index can serve (see
+     * @return the CQL forms of the {@code NOT CONTAINS (...)} groups that no index can serve (see
      * {@link ElementMatchRestriction#isFilteredOnly()})
      */
     private static Set<String> getFilteredOnlyGroups(Iterable<Restriction> restrictions)

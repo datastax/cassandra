@@ -263,8 +263,8 @@ public final class SingleColumnRelation extends Relation
     }
 
     /**
-     * Turns a relation of a {@code CONTAINS ELEMENT} group (see {@link ElementMatchRelation}), whose names are a path
-     * relative to the elements of a collection ({@code city} in {@code addrs CONTAINS ELEMENT (city = 'Rome')}), into
+     * Turns a relation of a {@code CONTAINS (...)} group (see {@link ElementMatchRelation}), whose names are a path
+     * relative to the elements of a collection ({@code city} in {@code addrs CONTAINS (city = 'Rome')}), into
      * the same relation on the absolute path from the column ({@code addrs.city = 'Rome'}).
      *
      * @param column the column of the collection

@@ -777,7 +777,7 @@ public class RowFilterTest
     }
 
     /**
-     * Builds the conditions of a CONTAINS ELEMENT group on the given column: city = 'Rome' AND zip != 100 AND
+     * Builds the conditions of a CONTAINS (...) group on the given column: city = 'Rome' AND zip != 100 AND
      * (zip >= 150 OR loc.lat < 2), with the absolute paths, as the restrictions add them.
      */
     private static RowFilter.FilterElement romeConditions(RowFilter.Builder builder, ColumnMetadata column)
@@ -793,7 +793,7 @@ public class RowFilterTest
     }
 
     /**
-     * The CONTAINS ELEMENT groups (kind ELEMENT_MATCH) survive a serialization round trip, with conditions relative
+     * The CONTAINS (...) groups (kind ELEMENT_MATCH) survive a serialization round trip, with conditions relative
      * to the elements, and their serialized size is the number of bytes written.
      */
     @Test
@@ -842,10 +842,10 @@ public class RowFilterTest
         }
 
         // the CQL forms, with the conditions relative to the elements
-        assertThat(filter.expressions().get(0).toString()).isEqualTo("addrs CONTAINS ELEMENT (city = 'Rome' AND zip != 100 AND (zip >= 150 OR loc.lat < 2.0))");
-        assertThat(filter.expressions().get(1).toString()).isEqualTo("faddrs NOT CONTAINS ELEMENT (city = 'Rome' AND zip != 100 AND (zip >= 150 OR loc.lat < 2.0))");
-        assertThat(filter.expressions().get(2).toString()).isEqualTo("faddrs CONTAINS ELEMENT (tags CONTAINS 'y' AND city IN ['a', ...)");
-        assertThat(filter.expressions().get(3).toString()).isEqualTo("cl CONTAINS ELEMENT (field1 = 'a' AND field2 < 3)");
+        assertThat(filter.expressions().get(0).toString()).isEqualTo("addrs CONTAINS (city = 'Rome' AND zip != 100 AND (zip >= 150 OR loc.lat < 2.0))");
+        assertThat(filter.expressions().get(1).toString()).isEqualTo("faddrs NOT CONTAINS (city = 'Rome' AND zip != 100 AND (zip >= 150 OR loc.lat < 2.0))");
+        assertThat(filter.expressions().get(2).toString()).isEqualTo("faddrs CONTAINS (tags CONTAINS 'y' AND city IN ['a', ...)");
+        assertThat(filter.expressions().get(3).toString()).isEqualTo("cl CONTAINS (field1 = 'a' AND field2 < 3)");
 
         // the relative paths: the field steps from the elements
         RowFilter.ElementMatchExpression rome = (RowFilter.ElementMatchExpression) filter.expressions().get(0);
@@ -884,7 +884,7 @@ public class RowFilterTest
     /**
      * The candidates of a group: the positive conditions on the absolute paths, a superset of the rows satisfying
      * the group; none for an OR with a negative condition, for a group of negative conditions only and for NOT
-     * CONTAINS ELEMENT.
+     * CONTAINS (...).
      */
     @Test
     public void testElementMatchCandidates()
@@ -918,7 +918,7 @@ public class RowFilterTest
     }
 
     /**
-     * The filtering of the groups: some element satisfies all the conditions (none for NOT CONTAINS ELEMENT, also
+     * The filtering of the groups: some element satisfies all the conditions (none for NOT CONTAINS (...), also
      * satisfied by a row without elements), on non-frozen and frozen collections and on clustering columns.
      */
     @Test
@@ -1044,7 +1044,7 @@ public class RowFilterTest
                                    out -> writeCondition(out, addrs, city), "it doesn't reach the elements of a collection of UDTs or tuples");
         assertElementMatchRejected(metadata, version, addrs, Operator.CONTAINS,
                                    out -> { out.writeUnsignedVInt32(2); out.writeByte(1); out.writeByte(1); },
-                                   out -> writeCondition(out, addrs, city), "Invalid CONTAINS ELEMENT path");
+                                   out -> writeCondition(out, addrs, city), "Invalid CONTAINS (...) path");
         // the conditions: a whole-column expression, a condition on another column, a path out of the elements,
         // a path ending with the elements, an empty group
         assertElementMatchRejected(metadata, version, addrs, Operator.CONTAINS, elements,
@@ -1056,9 +1056,9 @@ public class RowFilterTest
                                        ByteBufferUtil.writeWithShortLength(utf8("Rome"), out);
                                        out.writeBoolean(false);
                                        out.writeUnsignedVInt32(0);
-                                   }, "Invalid CONTAINS ELEMENT condition of kind SIMPLE");
+                                   }, "Invalid CONTAINS (...) condition of kind SIMPLE");
         assertElementMatchRejected(metadata, version, addrs, Operator.CONTAINS, elements,
-                                   out -> writeCondition(out, faddrs, city), "Invalid CONTAINS ELEMENT condition on column faddrs");
+                                   out -> writeCondition(out, faddrs, city), "Invalid CONTAINS (...) condition on column faddrs");
         assertElementMatchRejected(metadata, version, addrs, Operator.CONTAINS, elements,
                                    out -> writeCondition(out, addrs, o -> { o.writeUnsignedVInt32(1); o.writeByte(0); o.writeUnsignedVInt32(9); }),
                                    "Invalid field path [9] for the elements of column addrs");
@@ -1067,7 +1067,7 @@ public class RowFilterTest
                                    "Invalid field path");
         // the operator
         assertElementMatchRejected(metadata, version, addrs, Operator.EQ, elements,
-                                   out -> writeCondition(out, addrs, city), "Invalid CONTAINS ELEMENT operator");
+                                   out -> writeCondition(out, addrs, city), "Invalid CONTAINS (...) operator");
     }
 
     /**
@@ -1090,7 +1090,7 @@ public class RowFilterTest
         builder.addElementMatch(faddrs, FieldPath.elementsOf(null), false, conditions.buildElement());
         RowFilter filter = builder.build();
         assertThat(filter.expressions().get(0).toString()).isEqualTo("addrs.city IS NOT NULL");
-        assertThat(filter.expressions().get(1).toString()).isEqualTo("faddrs CONTAINS ELEMENT (loc.lat IS NOT NULL AND city = 'Rome')");
+        assertThat(filter.expressions().get(1).toString()).isEqualTo("faddrs CONTAINS (loc.lat IS NOT NULL AND city = 'Rome')");
         assertThat(((RowFilter.ElementMatchExpression) filter.expressions().get(1)).candidates().toCQLString(Redaction.NONE))
             .isEqualTo("faddrs.loc.lat IS NOT NULL AND faddrs.city = 'Rome'");
         for (RowFilter.Expression expression : filter.expressions())

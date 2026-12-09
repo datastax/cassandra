@@ -410,7 +410,7 @@ public class Operation
         static Node buildExpression(QueryController controller, RowFilter.Expression expression, boolean isDisjunction)
         {
             // the groups are built by buildTree, which knows whether an OR is above them
-            assert !(expression instanceof RowFilter.ElementMatchExpression) : "CONTAINS ELEMENT groups are built by buildTree: " + expression;
+            assert !(expression instanceof RowFilter.ElementMatchExpression) : "CONTAINS (...) groups are built by buildTree: " + expression;
 
             // a restriction on a field that no index serves only filters the rows
             if (expression.fieldPath() != null && !controller.getContext(expression).isIndexed())
@@ -673,9 +673,9 @@ public class Operation
     }
 
     /**
-     * A {@code CONTAINS ELEMENT} group (see {@link RowFilter.ElementMatchExpression}): its keys are those of its
+     * A {@code CONTAINS (...)} group (see {@link RowFilter.ElementMatchExpression}): its keys are those of its
      * candidates, the AND / OR of the expressions on the absolute paths of its positive conditions, a superset of
-     * the rows satisfying it (the whole table if there are no candidates, e.g. for {@code NOT CONTAINS ELEMENT}, which
+     * the rows satisfying it (the whole table if there are no candidates, e.g. for {@code NOT CONTAINS (...)}, which
      * is never subtracted); its filter evaluates the group on each element (see {@link FilterTree.ElementFilter}).
      */
     public static class ElementNode extends Node

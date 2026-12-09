@@ -79,27 +79,38 @@ public class CqlParserTest
     }
 
     /**
-     * {@code CONTAINS ELEMENT (...)} is a group of relations on the elements of a collection, but {@code ELEMENT} is
-     * an unreserved keyword: {@code CONTAINS element(...)} stays a call to a function named {@code element}, and
-     * {@code element} a valid column and field name.
+     * {@code CONTAINS (...)} is a group of relations on the elements of a collection when the parentheses hold a
+     * WHERE expression; a term in parentheses (a tuple literal, a term after a type cast) is still a term.
      */
     @Test
     public void testContainsElement() throws Exception
     {
-        assertElementMatch("addrs CONTAINS ELEMENT (city = 'Rome' AND zip = 100)", false, "addrs CONTAINS ELEMENT (city = 'Rome' AND zip = 100)");
-        assertElementMatch("addrs NOT CONTAINS ELEMENT (city = 'Rome')", true, "addrs NOT CONTAINS ELEMENT (city = 'Rome')");
-        assertElementMatch("addrs contains element ((city = 'Rome' OR zip >= 1) AND loc.lat < 2)", false,
-                           "addrs CONTAINS ELEMENT ((city = 'Rome' OR zip >= 1) AND loc.lat < 2)");
-        assertElementMatch("p.home.names CONTAINS ELEMENT (first = ? AND last IN ('a', 'b'))", false,
-                           "p.home.names CONTAINS ELEMENT (first = ? AND last IN ('a', 'b'))");
-        assertElementMatch("element CONTAINS ELEMENT (element = 1)", false, "element CONTAINS ELEMENT (element = 1)");
-        assertElementMatch("addrs CONTAINS ELEMENT (city LIKE 'R%' AND tags NOT CONTAINS 'x' AND zip NOT IN (1, 2))", false,
-                           "addrs CONTAINS ELEMENT (city LIKE 'R%' AND tags NOT CONTAINS 'x' AND zip NOT IN (1, 2))");
+        assertElementMatch("addrs CONTAINS (city = 'Rome' AND zip = 100)", false, "addrs CONTAINS (city = 'Rome' AND zip = 100)");
+        assertElementMatch("addrs NOT CONTAINS (city = 'Rome')", true, "addrs NOT CONTAINS (city = 'Rome')");
+        assertElementMatch("addrs contains ((city = 'Rome' OR zip >= 1) AND loc.lat < 2)", false,
+                           "addrs CONTAINS ((city = 'Rome' OR zip >= 1) AND loc.lat < 2)");
+        assertElementMatch("p.home.names CONTAINS (first = ? AND last IN ('a', 'b'))", false,
+                           "p.home.names CONTAINS (first = ? AND last IN ('a', 'b'))");
+        assertElementMatch("element CONTAINS (element = 1)", false, "element CONTAINS (element = 1)");
+        // names that are also type or function names, and the forms that need the whole group to tell them from a term
+        assertElementMatch("addrs CONTAINS (text = 'x')", false, "addrs CONTAINS (text = 'x')");
+        assertElementMatch("addrs CONTAINS (loc.lat < 2)", false, "addrs CONTAINS (loc.lat < 2)");
+        assertElementMatch("addrs CONTAINS (count > 0 AND key = 1)", false, "addrs CONTAINS (count > 0 AND key = 1)");
+        assertElementMatch("addrs CONTAINS (f : 'x')", false, "addrs CONTAINS (f : 'x')");
+        assertElementMatch("addrs CONTAINS ((city = 'a') OR zip = 1)", false, "addrs CONTAINS (city = 'a' OR zip = 1)");
+        assertElementMatch("addrs CONTAINS (token(id) > 0)", false, "addrs CONTAINS (token(id) > 0)");
+        assertElementMatch("addrs CONTAINS ((city, zip) = ('a', 1))", false, "addrs CONTAINS ((city, zip) = ('a', 1))");
+        assertElementMatch("addrs CONTAINS (city LIKE 'R%' AND tags NOT CONTAINS 'x' AND zip NOT IN (1, 2))", false,
+                           "addrs CONTAINS (city LIKE 'R%' AND tags NOT CONTAINS 'x' AND zip NOT IN (1, 2))");
 
-        // calls to a function named element
-        for (String cql : new String[]{ "c CONTAINS element(1)", "c CONTAINS element(?)", "c NOT CONTAINS element(:x)",
-                                        "c CONTAINS element(foo(1))", "c CONTAINS element((int) 1)", "c CONTAINS element('a', 1)",
-                                        "c CONTAINS KEY element(1)", "c CONTAINS ELEMENT ()" })
+        // terms in parentheses, and after CONTAINS KEY
+        for (String cql : new String[]{ "c CONTAINS ('foo', 1)", "c CONTAINS (1)", "c CONTAINS (?)", "c NOT CONTAINS (:x)",
+                                        "c CONTAINS ((1, 2), (3, 4))", "c CONTAINS ((1, 2))", "c CONTAINS (1 + 2)",
+                                        "c CONTAINS (int) 1", "c CONTAINS (int) 1 + 2", "c NOT CONTAINS (text) ?",
+                                        "c CONTAINS (address) {city: 'x'}", "c CONTAINS (ks.address) {city: 'x'}",
+                                        "c CONTAINS (frozen<address>) {city: 'x'}", "c CONTAINS (foo(1), 2)",
+                                        "c CONTAINS (ks.foo(1))", "c CONTAINS (token(1), 1)", "c CONTAINS ((a) (1))",
+                                        "c CONTAINS element(1)", "c CONTAINS KEY (1)", "c CONTAINS KEY (int) 1" })
         {
             WhereClause clause = WhereClause.parse(cql);
             List<Relation> relations = clause.root().relations();
@@ -108,11 +119,12 @@ public class CqlParserTest
         }
 
         // a group in a WHERE clause with other relations
-        WhereClause clause = WhereClause.parse("id = 1 AND (addrs CONTAINS ELEMENT (city = 'a') OR v = 2) AND addrs CONTAINS ELEMENT (zip = 1)");
-        assertEquals("id = 1 AND (addrs CONTAINS ELEMENT (city = 'a') OR v = 2) AND addrs CONTAINS ELEMENT (zip = 1)", clause.toCQLString());
+        WhereClause clause = WhereClause.parse("id = 1 AND (addrs CONTAINS (city = 'a') OR v = 2) AND addrs CONTAINS (zip = 1)");
+        assertEquals("id = 1 AND (addrs CONTAINS (city = 'a') OR v = 2) AND addrs CONTAINS (zip = 1)", clause.toCQLString());
 
-        parseAndCountErrors("addrs CONTAINS ELEMENT (city = 1", 1, CqlParser::whereClause);
-        parseAndCountErrors("addrs CONTAINS ELEMENT city = 1", 1, CqlParser::whereClause);
+        parseAndCountErrors("addrs CONTAINS (city = 1", 1, CqlParser::whereClause);
+        parseAndCountErrors("addrs CONTAINS ()", 1, CqlParser::whereClause);
+        parseAndCountErrors("addrs CONTAINS (city = 1 AND)", 1, CqlParser::whereClause);
     }
 
     private static void assertElementMatch(String cql, boolean negated, String expected) throws Exception

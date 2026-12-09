@@ -190,15 +190,15 @@ class TestCqlshCompletion(CqlshCompletionCase):
                             other_choices_ok=True)
         self.trycompletions('SELECT * FROM songs WHERE info.description IS ',
                             immediate='NOT NULL ')
-        # CONTAINS ELEMENT groups: the fields of the elements, AND and OR inside
+        # CONTAINS (...) groups: the fields of the elements, AND and OR inside
         self.trycompletions('SELECT * FROM users WHERE addresses NOT ',
-                            immediate='CONTAINS ELEMENT ( ')
-        self.trycompletions('SELECT * FROM users WHERE addresses CONTAINS ELEMENT (',
+                            immediate='CONTAINS ( ')
+        self.trycompletions('SELECT * FROM users WHERE addresses CONTAINS (',
                             choices=['city', 'address', 'zip', '('],
                             other_choices_ok=True)
-        self.trycompletions("SELECT * FROM users WHERE addresses CONTAINS ELEMENT (city = 'Austin' ",
+        self.trycompletions("SELECT * FROM users WHERE addresses CONTAINS (city = 'Austin' ",
                             choices=[')', 'AND', 'OR'])
-        self.trycompletions("SELECT * FROM users WHERE addresses CONTAINS ELEMENT (city = 'Austin' AND zip IS NOT NULL) ",
+        self.trycompletions("SELECT * FROM users WHERE addresses CONTAINS (city = 'Austin' AND zip IS NOT NULL) ",
                             choices=['AND', 'ALLOW', 'GROUP', 'LIMIT', 'ORDER', 'PER', 'WITH', ';'],
                             other_choices_ok=True)
 

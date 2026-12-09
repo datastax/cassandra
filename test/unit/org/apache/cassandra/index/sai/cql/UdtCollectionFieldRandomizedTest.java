@@ -47,7 +47,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * Random writes to a list, a set and a frozen list of UDTs, and random restrictions on the fields of their
- * elements and {@code CONTAINS ELEMENT} groups, checked against a model of the rows, with SAI indexes on a random
+ * elements and {@code CONTAINS (...)} groups, checked against a model of the rows, with SAI indexes on a random
  * subset of the fields: the queries are served by the indexes, by the filtering, or by both, and must give the rows
  * of the model whatever the indexes, with the data in the memtable, in several SSTables and compacted.
  * <p>
@@ -382,7 +382,7 @@ public class UdtCollectionFieldRandomizedTest extends SAITester
         List<Condition> conditions = new ArrayList<>();
         for (int i = getRandom().nextIntBetween(1, 3); i > 0; i--)
             conditions.add(randomCondition());
-        String cql = column + (negated ? " NOT" : "") + " CONTAINS ELEMENT ("
+        String cql = column + (negated ? " NOT" : "") + " CONTAINS ("
                      + conditions.stream().map(c -> c.cql).collect(Collectors.joining(isDisjunction ? " OR " : " AND ")) + ')';
         Predicate<Element> element = e -> isDisjunction ? conditions.stream().anyMatch(c -> c.satisfiedBy(e))
                                                         : conditions.stream().allMatch(c -> c.satisfiedBy(e));

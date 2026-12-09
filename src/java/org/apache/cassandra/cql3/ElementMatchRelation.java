@@ -40,11 +40,11 @@ import static org.apache.cassandra.cql3.statements.RequestValidations.checkTrue;
 import static org.apache.cassandra.cql3.statements.RequestValidations.invalidRequest;
 
 /**
- * A {@code CONTAINS ELEMENT} group: {@code addrs CONTAINS ELEMENT (city = 'Rome' AND zip = 100)} selects the rows
+ * A {@code CONTAINS (...)} group: {@code addrs CONTAINS (city = 'Rome' AND zip = 100)} selects the rows
  * where some element of the collection {@code addrs} satisfies all the conditions of the group, and
- * {@code addrs NOT CONTAINS ELEMENT (...)} those where no element does (including the rows without elements).
+ * {@code addrs NOT CONTAINS (...)} those where no element does (including the rows without elements).
  * <p>
- * The collection is a column, or a field of a UDT or tuple column ({@code p.home.names CONTAINS ELEMENT (...)}), of
+ * The collection is a column, or a field of a UDT or tuple column ({@code p.home.names CONTAINS (...)}), of
  * type list or set of UDTs or tuples, frozen or not. The conditions are a WHERE expression (AND,
  * OR, parentheses) of relations whose names are paths relative to the elements, at any depth ({@code loc.lat < 2}),
  * with the operators of the relations on fields (see {@link SingleColumnRelation}): they're the relations on the
@@ -55,13 +55,13 @@ import static org.apache.cassandra.cql3.statements.RequestValidations.invalidReq
 public final class ElementMatchRelation extends Relation
 {
     public static final String NOT_A_COLLECTION_OF_UDTS_MESSAGE =
-    "CONTAINS ELEMENT requires a collection of user-defined types or tuples, but %s is of type %s";
+    "CONTAINS (...) requires a collection of user-defined types or tuples, but %s is of type %s";
 
     public static final String ON_MAP_MESSAGE =
-    "CONTAINS ELEMENT is not supported on maps: %s is of type %s";
+    "CONTAINS (...) is not supported on maps: %s is of type %s";
 
     public static final String UNSUPPORTED_RELATION_MESSAGE =
-    "Only relations on the fields of the elements are supported in CONTAINS ELEMENT groups: %s";
+    "Only relations on the fields of the elements are supported in CONTAINS (...) groups: %s";
 
     private final ColumnIdentifier entity;
     /** The names of the path from the column to the collection, {@code null} if the collection is the column. */
@@ -83,7 +83,7 @@ public final class ElementMatchRelation extends Relation
      * @param entity the column of the collection
      * @param fieldNames the names of the path from the column to the collection, {@code null} or empty if the
      * collection is the column
-     * @param negated {@code true} for {@code NOT CONTAINS ELEMENT}
+     * @param negated {@code true} for {@code NOT CONTAINS (...)}
      * @param clause the conditions on each element, with names relative to the elements
      */
     public static ElementMatchRelation create(ColumnIdentifier entity, @Nullable List<FieldIdentifier> fieldNames, boolean negated, WhereClause clause)
@@ -143,7 +143,7 @@ public final class ElementMatchRelation extends Relation
         List<FieldIdentifier> collectionNames = fieldNames == null ? Collections.emptyList() : fieldNames;
         ElementMatchRestriction.Group root = group(table, prefix, collectionNames, clause.root().conjunctiveForm(), boundNames, indexHints);
 
-        // a NOT CONTAINS ELEMENT group with a single equality is the != on its field: no element is equal (the = on a
+        // a NOT CONTAINS (...) group with a single equality is the != on its field: no element is equal (the = on a
         // field always compares the values, whatever the indexes)
         SingleColumnRestriction reduced = null;
         if (negated)
@@ -202,7 +202,7 @@ public final class ElementMatchRelation extends Relation
                                               IndexHints indexHints)
     {
         if (relation instanceof ElementMatchRelation)
-            throw invalidRequest("Nested CONTAINS ELEMENT groups are not supported: %s", relation);
+            throw invalidRequest("Nested CONTAINS (...) groups are not supported: %s", relation);
         if (!(relation instanceof SingleColumnRelation) || ((SingleColumnRelation) relation).getMapKey() != null)
             throw invalidRequest(UNSUPPORTED_RELATION_MESSAGE, relation);
 
@@ -311,7 +311,7 @@ public final class ElementMatchRelation extends Relation
     @Override
     public String toCQLString()
     {
-        return String.format("%s %s (%s)", collectionAsString(), negated ? "NOT CONTAINS ELEMENT" : "CONTAINS ELEMENT", clause.toCQLString());
+        return String.format("%s %s (%s)", collectionAsString(), negated ? "NOT CONTAINS" : "CONTAINS", clause.toCQLString());
     }
 
     @Override

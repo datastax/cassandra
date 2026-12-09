@@ -160,7 +160,7 @@ public class FilterTree
     /**
      * The filter of an expression that is evaluated as the queries without index evaluate it, by the expression
      * itself (see {@link Operation.RowFilterNode}): a restriction on a field of a UDT or tuple column, or a
-     * {@code CONTAINS ELEMENT} group (see {@link ElementFilter}).
+     * {@code CONTAINS (...)} group (see {@link ElementFilter}).
      */
     static class RowFilterExpressionFilter extends FilterTree
     {
@@ -195,7 +195,7 @@ public class FilterTree
     }
 
     /**
-     * The filter of a {@code CONTAINS ELEMENT} group: it evaluates the conditions of the group on each element of
+     * The filter of a {@code CONTAINS (...)} group: it evaluates the conditions of the group on each element of
      * the collection, as {@link RowFilter.ElementMatchExpression} does (the same evaluation as the filtering without
      * index and as the coordinator's, so that the results are the same). The indexes only select its candidate rows
      * (see {@link Operation.ElementNode}): the rows where each positive condition is satisfied by some element, which
@@ -240,7 +240,7 @@ public class FilterTree
         public boolean isSatisfiedBy(DecoratedKey key, Unfiltered currentCluster, Row staticRow)
         {
             // the static row alone never satisfies a group on the clustering or regular columns, not even a
-            // NOT CONTAINS ELEMENT
+            // NOT CONTAINS (...)
             boolean satisfied = super.isSatisfiedBy(key, currentCluster, staticRow);
             // the rows, not the check of the static row of a partition without matching rows
             if (counts && currentCluster != null && currentCluster.isRow() && !((Row) currentCluster).isStatic())

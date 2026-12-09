@@ -121,12 +121,12 @@ New features
       CREATE INDEX ON t (addrs.city) USING 'sai' (values(addrs).city is the same target). A restriction on such a
       field is satisfied by some element (addrs.city = 'Rome'), and !=, NOT IN and NOT CONTAINS by no element;
       AND-ed restrictions may be satisfied by different elements. The conditions on the same element are written as
-      a group: addrs CONTAINS ELEMENT (city = 'Rome' AND zip >= 100), with AND, OR and nested fields inside, and
-      addrs NOT CONTAINS ELEMENT (...) for "no element". ELEMENT is a new unreserved keyword.
+      a group: addrs CONTAINS (city = 'Rome' AND zip >= 100), with AND, OR and nested fields inside, and
+      addrs NOT CONTAINS (...) for "no element". ELEMENT is a new unreserved keyword.
       Limitations: no maps (the fields of the keys or values of a map of UDTs or tuples can't be restricted or
-      indexed, and CONTAINS ELEMENT isn't supported on maps); index_analyzer and query_analyzer are refused on the
+      indexed, and CONTAINS (...) isn't supported on maps); index_analyzer and query_analyzer are refused on the
       fields inside collections ('case_sensitive', 'normalize' and 'ascii' are allowed); groups can't be nested;
-      CONTAINS ELEMENT is only accepted in SELECT.
+      CONTAINS (...) is only accepted in SELECT.
     - The system views system_views.indexes and system_views.sai_column_indexes have two new columns: field_path
       (the path to the indexed field, null for an index on a column) and target (the index target in CQL form).
 

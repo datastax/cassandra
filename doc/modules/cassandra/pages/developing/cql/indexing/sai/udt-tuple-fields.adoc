@@ -160,21 +160,21 @@ SELECT * FROM companies WHERE addrs.city = 'Rome' AND addrs.zip = 100;
 
 The same applies to a collection of tuples (`ts list<frozen<tuple<text, int>>>`: `ts.field1 = 'foo'`) and to a collection inside a UDT (`p.names.first = 'Bilbo'`, where `names` is a `frozen<list<frozen<fullname>>>` field).
 
-== Conditions on the same element: CONTAINS ELEMENT
+== Conditions on the same element: CONTAINS (...)
 
-To require that a single element satisfies several conditions, group them with `CONTAINS ELEMENT`.
+To require that a single element satisfies several conditions, group them with `CONTAINS (...)`.
 With the table `companies` of the previous section:
 
 [source,language-cql]
 ----
 -- row 2: an element in Rome with zip 100
-SELECT * FROM companies WHERE addrs CONTAINS ELEMENT (city = 'Rome' AND zip = 100);
+SELECT * FROM companies WHERE addrs CONTAINS (city = 'Rome' AND zip = 100);
 
 -- OR and negations inside the group: row 1
-SELECT * FROM companies WHERE addrs CONTAINS ELEMENT (city = 'Rome' AND (zip >= 150 OR street = 'x') AND zip != 100);
+SELECT * FROM companies WHERE addrs CONTAINS (city = 'Rome' AND (zip >= 150 OR street = 'x') AND zip != 100);
 
 -- rows 1 and 3: no element in Rome with zip 100 (including the rows without elements)
-SELECT * FROM companies WHERE addrs NOT CONTAINS ELEMENT (city = 'Rome' AND zip = 100) ALLOW FILTERING;
+SELECT * FROM companies WHERE addrs NOT CONTAINS (city = 'Rome' AND zip = 100) ALLOW FILTERING;
 ----
 
 * The names inside the group are relative to the element, at any depth (`loc.lat` for a UDT inside the element): conditions on fields of different nesting levels can be combined.
@@ -182,11 +182,11 @@ SELECT * FROM companies WHERE addrs NOT CONTAINS ELEMENT (city = 'Rome' AND zip 
 * The elements of the collection of a group must be UDTs or tuples: a group on a list of lists is refused, while the paths cross both levels.
 * Inside a group, a field without a value satisfies no condition, `!=` included, except `NOT CONTAINS`.
 * Groups are independent from each other and from the restrictions outside them.
-* The group can be on a collection of tuples (`ts CONTAINS ELEMENT (field1 = 'foo' AND field2 = 2)`) or on a collection inside a UDT (`p.names CONTAINS ELEMENT (first = 'Bilbo' AND last = 'Baggins')`).
+* The group can be on a collection of tuples (`ts CONTAINS (field1 = 'foo' AND field2 = 2)`) or on a collection inside a UDT (`p.names CONTAINS (first = 'Bilbo' AND last = 'Baggins')`).
 * The indexes on the fields serve a group through its positive conditions (`=`, `IN`, ranges, `LIKE`, `:`, `CONTAINS`, `IS NOT NULL`); the rows they find are then checked element by element.
 A group doesn't need `ALLOW FILTERING` when the indexes serve one of the positive conditions of its top-level `AND` (or all the conditions of an `OR`), even if its other conditions aren't indexed.
-* `NOT CONTAINS ELEMENT` needs `ALLOW FILTERING`, except with a single equality: `addrs NOT CONTAINS ELEMENT (city = 'Rome')` is `addrs.city != 'Rome'`, served by an index without analyzer on the field.
-* A `NOT IN` with an empty list restricts nothing, as outside the groups: `addrs CONTAINS ELEMENT (zip NOT IN ())` selects the rows with at least one element.
+* `NOT CONTAINS (...)` needs `ALLOW FILTERING`, except with a single equality: `addrs NOT CONTAINS (city = 'Rome')` is `addrs.city != 'Rome'`, served by an index without analyzer on the field.
+* A `NOT IN` with an empty list restricts nothing, as outside the groups: `addrs CONTAINS (zip NOT IN ())` selects the rows with at least one element.
 
 == Index targets
 
@@ -241,8 +241,8 @@ Field restrictions are only accepted in `SELECT` statements: not in the `WHERE` 
 == Limitations
 
 * `IS NULL` is not supported (on fields or columns).
-On the fields inside collections, `NOT CONTAINS ELEMENT (field IS NOT NULL)` selects the rows where no element has the field.
-* No maps: a field of a map type, and the fields of the keys or values of a map of UDTs or tuples, can't be restricted or indexed, and `CONTAINS ELEMENT` isn't supported on maps.
+On the fields inside collections, `NOT CONTAINS (field IS NOT NULL)` selects the rows where no element has the field.
+* No maps: a field of a map type, and the fields of the keys or values of a map of UDTs or tuples, can't be restricted or indexed, and `CONTAINS (...)` isn't supported on maps.
 * No `ORDER BY` (including ANN and BM25) and no `GROUP BY` on fields.
 * No vector or `duration` fields.
 * A query returns whole rows, not the matching elements.
@@ -302,7 +302,7 @@ For `CREATE SEARCH INDEX ... WITH COLUMNS p.age`, create one SAI index per field
 | as in DSE, a field without a value doesn't match; the raw values are compared, whatever the index options
 
 | `{!tuple}(addrs.x:* AND -addrs.x:23)`, `{!tuple}(addrs.x:* AND -addrs.x:(23 OR 45))` (some element has `x`, and it isn't 23)
-| `WHERE addrs CONTAINS ELEMENT (x != 23) ALLOW FILTERING`, `addrs CONTAINS ELEMENT (x NOT IN (23, 45)) ALLOW FILTERING`
+| `WHERE addrs CONTAINS (x != 23) ALLOW FILTERING`, `addrs CONTAINS (x NOT IN (23, 45)) ALLOW FILTERING`
 | `addrs.x != 23` means "no element has `x` = 23" (it includes the rows without elements, and excludes `[23, 45]`)
 
 | `{!tuple}direc.time:"1970-01-17T15:17:11.014Z"`
@@ -314,7 +314,7 @@ For `CREATE SEARCH INDEX ... WITH COLUMNS p.age`, create one SAI index per field
 | empty strings are values in SAI, not in DSE
 
 | `-direc.empty_field:[* TO *]`, `*:* AND NOT addr.loc.lat:*`
-| no `IS NULL`; `addrs NOT CONTAINS ELEMENT (street IS NOT NULL)` for collections
+| no `IS NULL`; `addrs NOT CONTAINS (street IS NOT NULL)` for collections
 | not supported on single fields
 
 | `{!tuple}direc.listfield:listval1`, `{!tuple}addr.tags:y`
@@ -334,19 +334,19 @@ For `CREATE SEARCH INDEX ... WITH COLUMNS p.age`, create one SAI index per field
 | collections at any level
 
 | `{!tuple}addrs.city:Rome AND addrs.zip:100`
-| `WHERE addrs CONTAINS ELEMENT (city = 'Rome' AND zip = 100)`
+| `WHERE addrs CONTAINS (city = 'Rome' AND zip = 100)`
 | the same element
 
 | `{!tuple}addrs.city:Rome OR addrs.city:Milan`
-| `WHERE addrs.city IN ('Rome', 'Milan')`, or `addrs CONTAINS ELEMENT (city = 'Rome' OR city = 'Milan')`
+| `WHERE addrs.city IN ('Rome', 'Milan')`, or `addrs CONTAINS (city = 'Rome' OR city = 'Milan')`
 |
 
 | `{!tuple}addrs.city:Rome AND NOT addrs.zip:100`
-| `WHERE addrs CONTAINS ELEMENT (city = 'Rome' AND zip != 100)`
+| `WHERE addrs CONTAINS (city = 'Rome' AND zip != 100)`
 | an element without zip doesn't satisfy `zip != 100` (it does in DSE)
 
 | `{!tuple}addrs.zip:[150 TO *]`, `{!tuple}addrs.loc.lat:[2 TO 6]`
-| `WHERE addrs.zip >= 150`, `addrs CONTAINS ELEMENT (loc.lat >= 2 AND loc.lat <= 6)`
+| `WHERE addrs.zip >= 150`, `addrs CONTAINS (loc.lat >= 2 AND loc.lat <= 6)`
 | AND-ed bounds outside a group may be satisfied by different elements
 
 | `{"q": "{!tuple}addrs.city:Rome", "fq": "{!tuple}addrs.zip:100"}`
@@ -354,11 +354,11 @@ For `CREATE SEARCH INDEX ... WITH COLUMNS p.age`, create one SAI index per field
 | independent elements
 
 | `-{!tuple}addrs.city:Rome AND addrs.zip:100`
-| `WHERE addrs NOT CONTAINS ELEMENT (city = 'Rome' AND zip = 100) ALLOW FILTERING`
+| `WHERE addrs NOT CONTAINS (city = 'Rome' AND zip = 100) ALLOW FILTERING`
 | includes the rows without elements
 
 | `{!tuple}addrs.zip:200 AND addrs.loc.lat:1.0` (no match in DSE: different nesting levels)
-| `WHERE addrs CONTAINS ELEMENT (zip = 200 AND loc.lat = 1.0)` (matches)
+| `WHERE addrs CONTAINS (zip = 200 AND loc.lat = 1.0)` (matches)
 | more than DSE
 
 | `id:1 AND {!tuple}addrs.city:Rome`, `({!tuple}a AND {!tuple}b)`, `({!tuple}a OR {!tuple}b)`

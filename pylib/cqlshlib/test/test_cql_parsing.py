@@ -711,7 +711,7 @@ class TestCqlParsing(TestCase):
         pass
 
     def test_complete_udt_field_paths(self):
-        # field paths in index targets and in SELECT relations, CONTAINS ELEMENT groups and IS NOT NULL on fields,
+        # field paths in index targets and in SELECT relations, CONTAINS (...) groups and IS NOT NULL on fields,
         # with a fake connection giving the table metadata
         column = namedtuple('column', ['name', 'cql_type'])
         index = namedtuple('index', ['index_options'])
@@ -755,18 +755,18 @@ class TestCqlParsing(TestCase):
         self.assertEqual({'NOT NULL '}, complete('SELECT * FROM ks.tab WHERE addr.city IS '))
         self.assertIn('IN', complete('SELECT * FROM ks.tab WHERE addr.city NOT '))
         self.assertIn('ELEMENT', complete('SELECT * FROM ks.tab WHERE addrs CONTAINS '))
-        self.assertEqual({'CONTAINS ELEMENT ( '}, complete('SELECT * FROM ks.tab WHERE addrs NOT '))
+        self.assertEqual({'CONTAINS ( '}, complete('SELECT * FROM ks.tab WHERE addrs NOT '))
         # inside a group: the fields of the elements, the operators, AND / OR, nested parentheses
-        # (after "CONTAINS ELEMENT (" the terms of a plain CONTAINS are candidates too: element(...) is a function call)
-        candidates = complete('SELECT * FROM ks.tab WHERE addrs CONTAINS ELEMENT (')
+        # (after "CONTAINS (" the terms of a plain CONTAINS are candidates too: element(...) is a function call)
+        candidates = complete('SELECT * FROM ks.tab WHERE addrs CONTAINS (')
         self.assertTrue({'city', 'zip', '"Mixed"', '('} <= candidates)
         self.assertFalse({'id', 'addrs', 'n'} & candidates)
-        self.assertEqual({'city', 'zip', '"Mixed"', '('}, fields(complete('SELECT * FROM ks.tab WHERE addrs CONTAINS ELEMENT (city = 1 OR ')))
-        self.assertTrue({'=', '!=', 'IN', 'NOT', 'IS', '.'} <= complete('SELECT * FROM ks.tab WHERE addrs CONTAINS ELEMENT (city '))
-        self.assertEqual({')', 'AND', 'OR'}, complete('SELECT * FROM ks.tab WHERE addrs CONTAINS ELEMENT (city = 1 '))
-        self.assertEqual({')', 'AND', 'OR'}, complete('SELECT * FROM ks.tab WHERE addrs CONTAINS ELEMENT (city IS NOT NULL '))
-        self.assertEqual({')', 'AND', 'OR'}, complete("SELECT * FROM ks.tab WHERE addrs CONTAINS ELEMENT (zip NOT IN (1, 2) "))
-        self.assertIn('ALLOW', complete('SELECT * FROM ks.tab WHERE addrs CONTAINS ELEMENT ((city = 1 OR zip != 2) AND zip > 0) '))
+        self.assertEqual({'city', 'zip', '"Mixed"', '('}, fields(complete('SELECT * FROM ks.tab WHERE addrs CONTAINS (city = 1 OR ')))
+        self.assertTrue({'=', '!=', 'IN', 'NOT', 'IS', '.'} <= complete('SELECT * FROM ks.tab WHERE addrs CONTAINS (city '))
+        self.assertEqual({')', 'AND', 'OR'}, complete('SELECT * FROM ks.tab WHERE addrs CONTAINS (city = 1 '))
+        self.assertEqual({')', 'AND', 'OR'}, complete('SELECT * FROM ks.tab WHERE addrs CONTAINS (city IS NOT NULL '))
+        self.assertEqual({')', 'AND', 'OR'}, complete("SELECT * FROM ks.tab WHERE addrs CONTAINS (zip NOT IN (1, 2) "))
+        self.assertIn('ALLOW', complete('SELECT * FROM ks.tab WHERE addrs CONTAINS ((city = 1 OR zip != 2) AND zip > 0) '))
         self.assertIn('ALLOW', complete("SELECT * FROM ks.tab WHERE t.field1 IN ('a', 'b') "))
         # UPDATE and DELETE don't accept field restrictions: their relations are unchanged
         self.assertEqual({'=', '<=', '>=', '>', '<', 'CONTAINS', 'IN', '['}, complete('UPDATE ks.tab SET n = 1 WHERE id '))

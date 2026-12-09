@@ -1035,7 +1035,7 @@ public class QueryController implements Plan.Executor, Plan.CostEstimator
         closeUnusedIterators();
         closeQueryViews();
         if (queryContext.elementFilterCandidates() > 0)
-            Tracing.trace("CONTAINS ELEMENT: {} of {} rows evaluated by the same-element filter rejected",
+            Tracing.trace("CONTAINS (...): {} of {} rows evaluated by the same-element filter rejected",
                           queryContext.elementFilterRejections(), queryContext.elementFilterCandidates());
         if (tableQueryMetrics != null)
             tableQueryMetrics.record(queryContext, command);
