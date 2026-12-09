@@ -402,7 +402,7 @@ public final class CreateIndexStatement extends AlterSchemaStatement
         }
 
         // The collections inside UDTs and tuples are always frozen: full() indexes them as a whole, while a simple
-        // target or values() indexes their elements (the values of maps), as for non-frozen collection columns.
+        // target or values() indexes their elements, as for non-frozen collection columns.
         if (target.type == Type.FULL && !leafType.isCollection())
             throw ire(FULL_ON_FROZEN_COLLECTIONS);
 

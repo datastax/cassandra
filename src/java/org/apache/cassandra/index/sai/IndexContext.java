@@ -149,7 +149,7 @@ public class IndexContext
     // the path to the indexed field of the column, null if the whole column is indexed
     @Nullable
     private final FieldPath fieldPath;
-    // whether the indexed field is a collection indexed by its elements (map values)
+    // whether the indexed field is a list or set indexed by its elements
     private final boolean unpacksLeafCollection;
     // whether a row can have more than one indexed value, see isMultiValued()
     private final boolean isMultiValued;

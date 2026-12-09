@@ -155,8 +155,8 @@ public class TypeUtil
      * @param columnMetadata the indexed column
      * @param indexType the type of index target
      * @param fieldPath the path to the indexed field of the column, or {@code null} if the whole column is indexed
-     * @return the type of the indexed values: for a field, that of the field (the leaf), or that of its elements
-     * (map values) if it's a collection indexed by its values
+     * @return the type of the indexed values: for a field, that of the field (the leaf), or that of its elements if
+     * it's a list or set indexed by its values
      */
     public static AbstractType<?> cellValueType(ColumnMetadata columnMetadata, IndexTarget.Type indexType, @Nullable FieldPath fieldPath)
     {
