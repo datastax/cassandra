@@ -123,22 +123,15 @@ public class DseCompatTest
         assertThat(DseCompat.storedDecodingVersion(DseCompat.DSE_60_VERSION)).isEqualTo(MessagingService.VERSION_40);
         assertThat(DseCompat.storedDecodingVersion(DseCompat.DSE_603_VERSION)).isEqualTo(MessagingService.VERSION_40);
         for (int dse68OrLater : new int[]{ DseCompat.DSE_68_VERSION, DseCompat.DSE_681_VERSION, DseCompat.DSE_69_VERSION, DseCompat.DSE_697_VERSION })
-        {
             assertThat(DseCompat.storedDecodingVersion(dse68OrLater)).as("%d", dse68OrLater).isEqualTo(MessagingService.VERSION_DSE_68);
-            assertThat(DseCompat.isUnknownStoredDseVersion(dse68OrLater)).as("%d", dse68OrLater).isFalse();
-        }
         // what DSE 6.8.65 and 6.9.26 store: their relative version, the byte of their first handshake message, shifted
         assertThat(DseCompat.DSE_681_VERSION).isEqualTo(DseVersion.DSE_6_8_65.relativeMessagingVersion << 8).isEqualTo(1024);
         assertThat(DseCompat.DSE_697_VERSION).isEqualTo(DseVersion.DSE_6_9_26.relativeMessagingVersion << 8).isEqualTo(1536);
 
         // a value in DSE's range that is none of DSE 6's versions is never decoded as this software's own layout
         for (int unknown : new int[]{ DseCompat.DSE_60_VERSION + 1, 7 << 8, Integer.MAX_VALUE })
-        {
-            assertThat(DseCompat.isUnknownStoredDseVersion(unknown)).as("%d", unknown).isTrue();
             assertThatThrownBy(() -> DseCompat.storedDecodingVersion(unknown)).isInstanceOf(IllegalArgumentException.class)
                                                                                 .hasMessage("Not a DSE 6 messaging version: " + unknown);
-        }
-        assertThat(DseCompat.isUnknownStoredDseVersion(MessagingService.VERSION_40)).isFalse();
         assertThat(DseCompat.DSE_STORED_VERSIONS_TEXT).isEqualTo("256, 512, 768, 1024, 1280 or 1536");
     }
 
@@ -155,12 +148,8 @@ public class DseCompatTest
         assertThat(DseCompat.isPre40Initiate(MessagingService.VERSION_40, MessagingService.VERSION_40, MessagingService.current_version)).isFalse();
         // a DSE messaging version, from the handshake or from gossip, maps to the dialect; other values stay as they are
         for (DseVersion version : DseVersion.values())
-        {
-            int dseVersion = version.relativeMessagingVersion << 8;
-            assertThat(DseCompat.dialectFor(dseVersion)).as(version.name()).isEqualTo(DseCompat.DSE_DIALECT);
-            assertThat(DseCompat.messagingVersionFromGossip(dseVersion)).as(version.name()).isEqualTo(DseCompat.DSE_DIALECT);
-        }
-        assertThat(DseCompat.messagingVersionFromGossip(MessagingService.VERSION_40)).isEqualTo(MessagingService.VERSION_40);
+            assertThat(DseCompat.dialectFor(version.relativeMessagingVersion << 8)).as(version.name()).isEqualTo(DseCompat.DSE_DIALECT);
+        assertThat(DseCompat.dialectFor(MessagingService.VERSION_40)).isEqualTo(MessagingService.VERSION_40);
         assertThat(DseCompat.dialectFor(MessagingService.VERSION_3014)).isEqualTo(MessagingService.VERSION_3014);
         assertThat(DseCompat.DSE_DIALECT).isEqualTo(MessagingService.VERSION_3014);
     }
@@ -188,23 +177,17 @@ public class DseCompatTest
         {
             assertThat(DseCompat.gossipedDseVersion()).isEqualTo("6.8.1");
         }
-        try (WithProperties v680 = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_DSE_VERSION, "6.8.0"))
-        {
-            assertThat(DseCompat.gossipedDseVersion()).isEqualTo("6.8.0");
-        }
         try (WithProperties none = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_DSE_VERSION,
                                                             DseCompat.NO_DSE_VERSION))
         {
             assertThat(DseCompat.gossipedDseVersion()).isNull();
         }
-        for (String refused : new String[]{ "6.8.2", "6.9.26", "6.8", "6.8.1.0", "" })
+        for (String refused : new String[]{ "6.8.0", "6.8.2", "6.9.26", "6.8", "6.8.1.0", "" })
         {
             try (WithProperties other = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_DSE_VERSION, refused))
             {
                 String message = STORAGE_COMPATIBILITY_MODE_DSE_VERSION.getKey() + " is '" + refused + "': it must " +
-                                 "be 'none' or the DSE version 6.8.0 or 6.8.1, so that DSE nodes do not send this " +
-                                 "node the range reads of a storage-attached index query with a verb only DSE nodes " +
-                                 "understand";
+                                 "be '6.8.1' or 'none'";
                 assertThatThrownBy(DseCompat::gossipedDseVersion).as(refused)
                                                                  .isInstanceOf(ConfigurationException.class)
                                                                  .hasMessage(message);

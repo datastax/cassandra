@@ -74,11 +74,8 @@ import org.msgpack.jackson.dataformat.MessagePackFactory;
  * During a CC4-to-CC5 upgrade, this reader provides a migration path
  * by reading those files and producing CC5-compatible objects.
  *
- * DSE 6.8 and 6.9 write the same two files with the same encoding but partly different keys: plain
- * addresses ({@code broadcast_address}, {@code listen_address}, {@code native_transport_address},
- * {@code rpc_address}, {@code peer}, {@code preferred_ip}) with the ports in their own keys
- * ({@code storage_port}, {@code native_transport_port}), and a 6.9 node without peers writes an empty map
- * instead of an empty array. Both layouts are read; the DSE keys never occur in a CC4 file.
+ * DSE 6.8 and 6.9 write the same files with partly different keys (plain addresses, ports in their own keys) and,
+ * without peers, an empty map; both layouts are read.
  */
 final class CC4NodesFileReader
 {
@@ -153,19 +150,6 @@ final class CC4NodesFileReader
     static UUID readLocalHostId()
     {
         return readLocalWithoutRecovery("host id", CC4LocalInfo.class, cc4Local -> cc4Local.hostId);
-    }
-
-    /**
-     * Reads only the release version of {@code nodes/local}, without the transaction recovery of
-     * {@link #tryReadLocalInfo()}: in DSE 6 compatibility mode DSE's own files stay in place, and their release
-     * names the DSE version this node ran.
-     *
-     * @return the release version, or null if the nodes directory, the local file or its release version is absent
-     * @throws RuntimeException if the local file exists but cannot be read or parsed
-     */
-    static CassandraVersion readLocalReleaseVersion()
-    {
-        return readLocalWithoutRecovery("release version", CC4LocalInfo.class, cc4Local -> cc4Local.releaseVersion);
     }
 
     /**
@@ -290,9 +274,7 @@ final class CC4NodesFileReader
     /**
      * Renames the CC4 nodes directory to {@code nodes.migrated} so subsequent restarts
      * do not attempt migration again. In the DSE 6 compatibility mode the directory is left
-     * in place instead: a node rolled back to DSE restarts from these files (the import is then recorded by
-     * the marker of {@link Dse6UpgradeNodesPersistence}). Its callers never call it in that mode ({@link Nodes} never
-     * takes {@link CC4UpgradeNodesPersistence} in it); the check is a defensive guard for any future caller.
+     * in place: a node rolled back to DSE restarts from these files.
      */
     static void archiveCC4NodesDirectory()
     {
@@ -343,9 +325,7 @@ final class CC4NodesFileReader
 
     /**
      * Handle CC4's transactional file recovery: if a .old backup exists,
-     * it means a transaction was interrupted. Restore from .old.
-     * DSE 6 recovers its own files the same way when it reads them, so a DSE file is restored to what DSE itself
-     * would start from.
+     * it means a transaction was interrupted. Restore from .old, as DSE 6 does with its own files.
      */
     private static void maybeRecoverTransaction(Path originalPath, Path backupPath, Path tempPath)
     {
@@ -527,11 +507,7 @@ final class CC4NodesFileReader
         return InetAddressAndPort.getByAddressOverrideDefaults(address, port != null ? port : defaultPort);
     }
 
-    /**
-     * The native transport address of a DSE entry: {@code native_transport_address}, else the deprecated
-     * {@code rpc_address} DSE writes next to it, with {@code native_transport_port} or the configured
-     * native port.
-     */
+    /** {@code native_transport_address}, else {@code rpc_address}, with {@code native_transport_port} or default. */
     private static InetAddressAndPort dseNativeAddress(InetAddress nativeTransportAddress, InetAddress rpcAddress, Integer nativeTransportPort)
     {
         InetAddress address = nativeTransportAddress != null ? nativeTransportAddress : rpcAddress;
@@ -561,12 +537,8 @@ final class CC4NodesFileReader
         InetAddressAndPort broadcastAddressAndPort;
         @JsonProperty("listen_address_and_port")
         InetAddressAndPort listenAddressAndPort;
-        // DSE 6 keys: plain addresses, ports in their own keys.
-        // DSE keys deliberately ignored (recomputed at startup, DSE-only, or without an HCD 2.0 counterpart):
-        // key, native_transport_port_ssl, storage_port_ssl, jmx_port, dse_version, graph, server_id,
-        // workload, workloads, cql_version, gossip_generation, native_protocol_version,
-        // last_nodesync_checkpoint_time. rpc_address is read only as the last fallback for the native address.
-        // graph, workload and workloads are not imported; readLocalWorkloads reads them on their own.
+        // DSE 6 keys: plain addresses, ports in their own keys; the other DSE keys are ignored (the workload ones
+        // are read by readLocalWorkloads)
         @JsonProperty("native_transport_address")
         InetAddress nativeTransportAddress;
         @JsonProperty("rpc_address")
@@ -606,10 +578,8 @@ final class CC4NodesFileReader
         Collection<Token> tokens;
         @JsonProperty("native_transport_address_and_port")
         InetAddressAndPort nativeTransportAddressAndPort;
-        // DSE 6 keys: peer and preferred_ip are plain addresses, their port is storage_port.
-        // DSE keys deliberately ignored: native_transport_port_ssl, storage_port_ssl, jmx_port, dse_version,
-        // graph, server_id, workload, workloads. rpc_address is read only as the last fallback for the native address.
-        // graph, workload and workloads are not imported; readPeerWorkloads reads them on their own.
+        // DSE 6 keys: peer and preferred_ip are plain addresses with storage_port; the other DSE keys are ignored
+        // (the workload ones are read by readPeerWorkloads)
         @JsonProperty("native_transport_address")
         InetAddress nativeTransportAddress;
         @JsonProperty("rpc_address")
@@ -748,9 +718,8 @@ final class CC4NodesFileReader
     }
 
     /**
-     * An address written as a msgpack string: an IP literal with an optional port ({@code 10.0.0.1:7000},
-     * {@code [2001:db8::1]:7000}; an IPv6 literal takes a port only in brackets, a bare one is an address without a
-     * port). A host name is refused rather than resolved, so that a string value never waits on name resolution.
+     * An IP literal with an optional port, written as a msgpack string ({@code [2001:db8::1]:7000} for IPv6); a host
+     * name is refused rather than resolved.
      */
     private static InetAddressAndPort textualAddressAndPort(JsonParser jsonParser) throws IOException
     {
