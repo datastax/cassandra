@@ -1031,6 +1031,9 @@ public enum CassandraRelevantProperties
     // Higher percentages will result in more memory utilized to store the extra postings mappings and larger graph
     // file sizes to store the empty nodes.
     SAI_VECTOR_ORDINAL_HOLE_DENSITY_LIMIT("cassandra.sai.vector.ordinal_hole_density_limit", "0.01"),
+    // Whether graph cleanup at flush, index build and compaction reconnects every node that the entry node cannot reach
+    // (JVector's orphan repair); read once, when the node first builds a vector graph
+    SAI_VECTOR_RECONNECT_ORPHANS("cassandra.sai.vector.reconnect_orphans", "true"),
 
     /**
      * The maximum number of primary keys that a WHERE clause may materialize before the query planner switches
