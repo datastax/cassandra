@@ -20,6 +20,8 @@ package org.apache.cassandra.index.sai.disk.v9.keystore;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -36,6 +38,7 @@ import org.apache.cassandra.db.marshal.UTF8Type;
 import org.apache.cassandra.dht.Murmur3Partitioner;
 import org.apache.cassandra.index.sai.SAITester;
 import org.apache.cassandra.index.sai.SAIUtil;
+import org.apache.cassandra.index.sai.disk.format.IndexComponent;
 import org.apache.cassandra.index.sai.disk.format.IndexComponentType;
 import org.apache.cassandra.index.sai.disk.format.IndexComponents;
 import org.apache.cassandra.index.sai.disk.format.IndexDescriptor;
@@ -49,9 +52,11 @@ import org.apache.cassandra.index.sai.utils.SAICodecUtils;
 import org.apache.cassandra.index.sai.utils.SaiRandomizedTest;
 import org.apache.cassandra.index.sai.utils.TypeUtil;
 import org.apache.cassandra.io.util.FileHandle;
+import org.apache.cassandra.io.util.RandomAccessReader;
 import org.apache.cassandra.utils.bytecomparable.ByteComparable;
 import org.apache.cassandra.utils.bytecomparable.ByteSource;
 import org.apache.cassandra.utils.bytecomparable.ByteSourceInverse;
+import org.apache.lucene.index.CorruptIndexException;
 import org.apache.lucene.store.IndexInput;
 
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -106,6 +111,16 @@ public class KeyLookupTest extends SaiRandomizedTest
     }
 
     @Test
+    public void testEmptyKeyException() throws Exception
+    {
+        writeKeys(writer -> {
+            writer.add(ByteComparable.preencoded(VERSION, makeKey(1)));
+            assertThatThrownBy(() -> writer.add(ByteComparable.preencoded(VERSION, new byte[0])))
+            .isInstanceOf(IllegalArgumentException.class);
+        }, false);
+    }
+
+    @Test
     public void testFileValidation() throws Exception
     {
         List<PrimaryKey> primaryKeys = new ArrayList<>();
@@ -147,6 +162,35 @@ public class KeyLookupTest extends SaiRandomizedTest
         assertTrue(validateComponent(components, IndexComponentType.PARTITION_KEY_BLOCKS, false));
         assertTrue(validateComponent(components, IndexComponentType.PARTITION_KEY_BLOCK_OFFSETS, true));
         assertTrue(validateComponent(components, IndexComponentType.PARTITION_KEY_BLOCK_OFFSETS, false));
+    }
+
+    @Test
+    public void testFailedOpenLeavesKeysFileOpen() throws Exception
+    {
+        writeTerms(new ArrayList<>());
+        IndexComponents.ForRead components = indexDescriptor.perSSTableComponents();
+        IndexComponent.ForRead keys = components.get(IndexComponentType.PARTITION_KEY_BLOCKS);
+        IndexComponent.ForRead offsets = components.get(IndexComponentType.PARTITION_KEY_BLOCK_OFFSETS);
+        try (FileChannel channel = FileChannel.open(keys.file().toPath(), StandardOpenOption.WRITE))
+        {
+            channel.truncate(channel.size() - 1);
+        }
+
+        MetadataSource metadataSource = MetadataSource.loadMetadata(components);
+        NumericValuesMeta blockPointersMeta = new NumericValuesMeta(metadataSource.get(offsets));
+        KeyLookupMeta keyLookupMeta = new KeyLookupMeta(metadataSource.get(keys));
+        try (FileHandle keysData = keys.createFileHandle();
+             FileHandle blockOffsets = offsets.createFileHandle())
+        {
+            assertThatThrownBy(() -> new KeyLookup(keysData, blockOffsets, keyLookupMeta, blockPointersMeta))
+            .hasStackTraceContaining(CorruptIndexException.class.getName());
+
+            // the keys file handle is shared with the other cursors
+            try (RandomAccessReader keysReader = keysData.createReader())
+            {
+                keysReader.readByte();
+            }
+        }
     }
 
     @Test

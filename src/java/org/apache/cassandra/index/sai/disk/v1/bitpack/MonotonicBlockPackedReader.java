@@ -105,8 +105,21 @@ public class MonotonicBlockPackedReader implements LongArray.Factory
                 return blockOffsets.get(block);
             }
 
+            // The block minimums are below the first values of the blocks, so the value searches don't apply
             @Override
             public long indexOf(long value)
+            {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
+            public long ceilingIndex(long value)
+            {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
+            public long floorIndex(long value)
             {
                 throw new UnsupportedOperationException();
             }
