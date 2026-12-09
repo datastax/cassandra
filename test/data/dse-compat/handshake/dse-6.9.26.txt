@@ -1,5 +1,5 @@
-# DSE 6.9.26 storage-port handshakes, collector capture captures/hs-6926/hs-6926-dse-node-3.lab.pcap (A31)
-# (restarted node 192.168.57.13; msg1/msg3/frame1 client->server, msg2 server->client)
+# DSE 6.9.26 storage-port handshakes, captured on the restarted third node of a three-node cluster
+# (msg1/msg3/frame1 client->server, msg2 server->client)
 # (frame1: the first frame of the segment that follows msg3, cut at 4 + its declared length; see README)
 connection 192.168.57.11 -> 192.168.57.13
 msg1 ca552dfa0600ff00
