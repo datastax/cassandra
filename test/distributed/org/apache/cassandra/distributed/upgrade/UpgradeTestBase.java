@@ -261,7 +261,13 @@ public class UpgradeTestBase extends DistributedTestBase
         {
             if (!SUPPORTED_UPGRADE_PATHS.hasEdge(from, CURRENT))
                 throw new AssertionError("Upgrading from " + from + " to " + CURRENT + " isn't directly supported and must go through other versions first; supported paths: " + SUPPORTED_UPGRADE_PATHS.findPaths(from, CURRENT));
-            TestVersions tests = new TestVersions(this.versions.getLatest(from), Arrays.asList(this.versions.getLatest(CURRENT)));
+            return singleUpgrade(this.versions.getLatest(from), this.versions.getLatest(CURRENT));
+        }
+
+        /** Will test this specific upgrade path, between versions the caller found (for example elsewhere) **/
+        public TestCase singleUpgrade(Version from, Version to)
+        {
+            TestVersions tests = new TestVersions(from, Arrays.asList(to));
             logger.info("Adding upgrade of {}", tests);
             this.upgrade.add(tests);
             return this;
