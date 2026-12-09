@@ -101,19 +101,29 @@ class HandshakeProtocol
         final ConnectionType type;
         final Framing framing;
         final InetAddressAndPort from;
+        /** DSE's own messaging version ({@code relative << 8}) a DSE-flagged first message carries, else -1. */
+        final int dseMessagingVersion;
 
         Initiate(AcceptVersions acceptVersions, ConnectionType type, Framing framing, InetAddressAndPort from)
         {
             this(acceptVersions.min, acceptVersions, type, framing, from);
         }
 
-        Initiate(int requestMessagingVersion, AcceptVersions acceptVersions, ConnectionType type, Framing framing, InetAddressAndPort from)
+        Initiate(int requestMessagingVersion, AcceptVersions acceptVersions, ConnectionType type, Framing framing,
+                 InetAddressAndPort from)
+        {
+            this(requestMessagingVersion, acceptVersions, type, framing, from, -1);
+        }
+
+        private Initiate(int requestMessagingVersion, AcceptVersions acceptVersions, ConnectionType type,
+                         Framing framing, InetAddressAndPort from, int dseMessagingVersion)
         {
             this.requestMessagingVersion = requestMessagingVersion;
             this.acceptVersions = acceptVersions;
             this.type = type;
             this.framing = framing;
             this.from = from;
+            this.dseMessagingVersion = dseMessagingVersion;
         }
 
         /** A pre-4.0 first message: requested version only, no accepted range, no address, no CRC. */
@@ -180,14 +190,21 @@ class HandshakeProtocol
                 int framingBits = getBits(flags, 2, 1) | (getBits(flags, 4, 1) << 1);
 
                 // DSE 6 mode: a DSE-flagged or plain pre-4.0 first message, 8 bytes without address or CRC
-                if (DseCompat.enabled() &&
-                    (DseCompat.isDseFlaggedInitiate(requestedMessagingVersion, minMessagingVersion, maxMessagingVersion) ||
-                     DseCompat.isPre40Initiate(requestedMessagingVersion, minMessagingVersion, maxMessagingVersion)))
+                if (DseCompat.enabled())
                 {
-                    ConnectionType pre40Type = getBits(flags, 3, 1) == 1 ? ConnectionType.STREAMING : ConnectionType.fromId(getBits(flags, 0, 2));
-                    Framing pre40Framing = Framing.forId(framingBits);
-                    buf.skipBytes(nio.position() - start);
-                    return new Initiate(requestedMessagingVersion, null, pre40Type, pre40Framing, null);
+                    boolean flagged = DseCompat.isDseFlaggedInitiate(requestedMessagingVersion, minMessagingVersion,
+                                                                     maxMessagingVersion);
+                    if (flagged || DseCompat.isPre40Initiate(requestedMessagingVersion, minMessagingVersion,
+                                                             maxMessagingVersion))
+                    {
+                        ConnectionType pre40Type = getBits(flags, 3, 1) == 1
+                                                   ? ConnectionType.STREAMING
+                                                   : ConnectionType.fromId(getBits(flags, 0, 2));
+                        Framing pre40Framing = Framing.forId(framingBits);
+                        buf.skipBytes(nio.position() - start);
+                        return new Initiate(requestedMessagingVersion, null, pre40Type, pre40Framing, null,
+                                            flagged ? maxMessagingVersion << 8 : -1);
+                    }
                 }
 
                 // legacy pre40 messagingVersion flag
@@ -214,7 +231,8 @@ class HandshakeProtocol
                     throw new InvalidCrc(read, computed);
 
                 buf.skipBytes(nio.position() - start);
-                return new Initiate(requestedMessagingVersion, new AcceptVersions(minMessagingVersion, maxMessagingVersion), type, framing, from);
+                return new Initiate(requestedMessagingVersion,
+                                    new AcceptVersions(minMessagingVersion, maxMessagingVersion), type, framing, from);
 
             }
             catch (EOFException e)
@@ -240,7 +258,8 @@ class HandshakeProtocol
         public String toString()
         {
             if (isPre40())
-                return String.format("Initiate(pre-4.0, request: %d, type: %s, framing: %s)", requestMessagingVersion, type, framing);
+                return String.format("Initiate(pre-4.0, request: %d, type: %s, framing: %s)",
+                                     requestMessagingVersion, type, framing);
             return String.format("Initiate(min: %d, max: %d, type: %s, framing: %s, from: %s)",
                                  acceptVersions.min,
                                  acceptVersions.max,
@@ -423,7 +442,8 @@ class HandshakeProtocol
             try (DataInputBuffer input = new DataInputBuffer(nio, false))
             {
                 int version = input.readInt();
-                // the address is always in the 3.0 layout here, whatever version number precedes it (DSE writes its own)
+                // the address is always in the 3.0 layout here, whatever version number precedes it (DSE writes its
+                // own)
                 InetAddressAndPort address = inetAddressAndPortSerializer.deserialize(input, VERSION_30);
                 in.skipBytes(nio.position() - start);
                 return new ConfirmOutboundPre40(version, address);
@@ -455,11 +475,15 @@ class HandshakeProtocol
         @Override
         public String toString()
         {
-            return String.format("ConfirmOutboundPre40(maxMessagingVersion: %d; address: %s)", maxMessagingVersion, from);
+            return String.format("ConfirmOutboundPre40(maxMessagingVersion: %d; address: %s)",
+                                 maxMessagingVersion, from);
         }
     }
 
-    /** The third message of a pre-4.0 handshake names an address that is neither IPv4 nor IPv6 (DSE 6 compatibility mode). */
+    /**
+     * The third message of a pre-4.0 handshake names an address that is neither IPv4 nor IPv6 (DSE 6 compatibility
+     * mode).
+     */
     static class InvalidPre40Address extends Exception
     {
         final int size;

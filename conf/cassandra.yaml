@@ -1658,7 +1658,9 @@ server_encryption_options:
   # optional defaults to true if internode_encryption is none
   # optional: true
   # If enabled, will open up an encrypted listening socket on ssl_storage_port. Should only be used
-  # during upgrade to 4.0; otherwise, set to false.
+  # during upgrade to 4.0; otherwise, set to false. In the DSE 6 compatibility mode the node also
+  # listens there for DSE 6 nodes when internode_encryption is not none: leave this false.
+  # See docs/dse-to-cc5/RUNBOOK.md, "3b. The node itself".
   legacy_ssl_storage_port_enabled: false
   # Set to a valid keystore if internode_encryption is dc, rack or all
   keystore: conf/.keystore
