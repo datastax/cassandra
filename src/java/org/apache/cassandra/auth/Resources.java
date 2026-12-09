@@ -66,6 +66,18 @@ public final class Resources
      */
     public static IResource fromName(String name)
     {
+        IResource resource = tryFromName(name);
+        if (resource == null)
+            throw new IllegalArgumentException(String.format("Name %s is not valid for any resource type", name));
+        return resource;
+    }
+
+    /**
+     * As {@link #fromName(String)}, but null for a resource type this software does not have, such as DSE's
+     * {@code rows/…} or {@code search/…}; a malformed name of a known type still throws.
+     */
+    public static IResource tryFromName(String name)
+    {
         if (name.startsWith(RoleResource.root().getName()))
             return RoleResource.fromName(name);
         else if (name.startsWith(DataResource.root().getName()))
@@ -75,6 +87,6 @@ public final class Resources
         else if (name.startsWith(JMXResource.root().getName()))
             return JMXResource.fromName(name);
         else
-            throw new IllegalArgumentException(String.format("Name %s is not valid for any resource type", name));
+            return null;
     }
 }
