@@ -157,10 +157,23 @@ public class BatchlogManager implements BatchlogManagerMBean
         BatchlogManagerInterceptor interceptor = BatchlogManagerInterceptor.instance;
         logger.info("Batchlog interceptor: {}", interceptor.getClass().getName());
 
-        batchlogTasks.scheduleWithFixedDelay(this::replayFailedBatches,
+        batchlogTasks.scheduleWithFixedDelay(this::scheduledReplay,
                                              StorageService.RING_DELAY_MILLIS,
                                              REPLAY_INTERVAL,
                                              MILLISECONDS);
+    }
+
+    /** A replay of the schedule: a batch that keeps failing to decode is logged at most once a minute. */
+    private void scheduledReplay()
+    {
+        try
+        {
+            replayFailedBatches();
+        }
+        catch (UndecodableBatchException e)
+        {
+            NoSpamLogger.log(logger, NoSpamLogger.Level.ERROR, 1, TimeUnit.MINUTES, "Batchlog replay failed", e);
+        }
     }
 
     public void shutdownAndWait(long timeout, TimeUnit unit) throws InterruptedException, TimeoutException
@@ -262,7 +275,25 @@ public class BatchlogManager implements BatchlogManagerMBean
     {
         // If a replay is already in progress this request will be executed after it completes.
         return batchlogTasks.submit(() -> {
-            replayFailedBatches();
+            try
+            {
+                replayFailedBatches();
+            }
+            catch (UndecodableBatchException e)
+            {
+                // the kept batches are reported too
+                try
+                {
+                    IllegalStateException kept = keptBatchesFailure();
+                    if (kept != null)
+                        e.addSuppressed(kept);
+                }
+                catch (RuntimeException r)
+                {
+                    e.addSuppressed(r);
+                }
+                throw e;
+            }
             return keptBatchesFailure();
         }).flatMap(failure -> failure == null ? ImmediateFuture.success(null) : ImmediateFuture.failure(failure));
     }
@@ -423,6 +454,7 @@ public class BatchlogManager implements BatchlogManagerMBean
         Set<TimeUUID> replayedBatches = new HashSet<>();
         Exception caughtException = null;
         int skipped = 0;
+        UndecodableBatchException decodeFailure = null;
 
         // Snapshot before the scan: only batches memoized by EARLIER cycles get their callbacks
         // retried in this cycle. A callback failing during this cycle's scan is retried on the
@@ -459,7 +491,8 @@ public class BatchlogManager implements BatchlogManagerMBean
                 catch (RuntimeException | AssertionError e)
                 {
                     // the failure can go away (a column added by a schema change that has not reached this node yet):
-                    // fail the cycle, so that the next one decodes the batch again
+                    // stop the scan at it and fail the cycle once what it sent is finished, so that the next cycle
+                    // decodes the batch again without sending the others again
                     String message = String.format("Batch %s of system.batches (messaging version %d) cannot be " +
                                                    "decoded; the replay stops at it and tries again at its next " +
                                                    "run. If it keeps failing, check the schema agreement (nodetool " +
@@ -467,7 +500,8 @@ public class BatchlogManager implements BatchlogManagerMBean
                                                    "repair the keyspaces written by logged batches, then delete " +
                                                    "the row on this node (DELETE FROM system.batches WHERE id = %s)",
                                                    id, version, id);
-                    throw new IllegalStateException(message, e);
+                    decodeFailure = new UndecodableBatchException(message, e);
+                    break;
                 }
                 if (batch.replay(rateLimiter) > 0)
                 {
@@ -522,6 +556,10 @@ public class BatchlogManager implements BatchlogManagerMBean
             if (batchesAwaitingInterceptor.remove(id) != null)
                 ++totalBatchesReplayed;
         }
+
+        // the scan bound does not advance: the next cycle starts again before the batch that failed to decode
+        if (decodeFailure != null)
+            throw decodeFailure;
     }
 
     /**
@@ -647,6 +685,15 @@ public class BatchlogManager implements BatchlogManagerMBean
     public static long getBatchlogTimeout()
     {
         return BATCHLOG_REPLAY_TIMEOUT; // enough time for the actual write + BM removal mutation
+    }
+
+    /** A batch at a messaging version this node decodes failed to decode: the replay cycle fails at it. */
+    private static class UndecodableBatchException extends IllegalStateException
+    {
+        UndecodableBatchException(String message, Throwable cause)
+        {
+            super(message, cause);
+        }
     }
 
     private static class ReplayingBatch

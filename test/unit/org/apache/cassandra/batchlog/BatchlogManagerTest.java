@@ -749,8 +749,18 @@ public class BatchlogManagerTest
                             .clustering("name")
                             .add("added", "value")
                             .build();
-        TimeUUID id = atUnixMillis(timestamp, 0);
+        TimeUUID id = atUnixMillis(timestamp, 2);
         BatchlogManager.store(Batch.createLocal(id, timestamp * 1000, Collections.singletonList(mutation)));
+        // system.batches is scanned in id order: the batch before it is replayed and deleted although the cycle
+        // fails, the batch after it is left to the next cycle
+        TimeUUID before = atUnixMillis(timestamp, 0);
+        TimeUUID after = atUnixMillis(timestamp, 3);
+        storeOne(cfm, before, timestamp, 1, "before");
+        storeOne(cfm, after, timestamp, 2, "after");
+        // a batch at a version this node does not decode, scanned before it and kept: reported with the failure
+        TimeUUID kept = atUnixMillis(timestamp, 1);
+        storeAtUnsupportedVersion(kept, mutation);
+        long replayedBefore = BatchlogManager.instance.getTotalBatchesReplayed();
 
         // the column is not in this node's schema yet
         try
@@ -764,14 +774,41 @@ public class BatchlogManagerTest
             assertTrue(e.getCause().getMessage(), e.getCause().getMessage().contains(id.toString()));
             String message = Throwables.getRootCause(e).getMessage();
             assertTrue(message, message.contains("added"));
+            Throwable[] suppressed = e.getCause().getSuppressed();
+            assertEquals(1, suppressed.length);
+            assertTrue(suppressed[0].getMessage(), suppressed[0].getMessage().startsWith("1 batch of system.batches"));
         }
         assertFalse(executeInternal("SELECT id FROM system.batches WHERE id = ?", id).isEmpty());
+        assertTrue(executeInternal("SELECT id FROM system.batches WHERE id = ?", before).isEmpty());
+        assertFalse(executeInternal("SELECT id FROM system.batches WHERE id = ?", after).isEmpty());
+        assertEquals(1, BatchlogManager.instance.getTotalBatchesReplayed() - replayedBefore);
+        String selectVal = "SELECT val FROM \"%s\".\"%s\" WHERE key = int_as_blob(%d)";
+        UntypedResultSet replayed = executeInternal(String.format(selectVal, KEYSPACE1, CF_STANDARD6, 1));
+        assertEquals("before", replayed.one().getString("val"));
+        assertTrue(executeInternal(String.format(selectVal, KEYSPACE1, CF_STANDARD6, 2)).isEmpty());
 
+        executeInternal("DELETE FROM system.batches WHERE id = ?", kept);
         SchemaTestUtil.announceTableUpdate(withAdded);
         BatchlogManager.instance.startBatchlogReplay().get();
 
+        // the next cycle replays the batch that failed and the one after it, not the one before it again
+        assertEquals(3, BatchlogManager.instance.getTotalBatchesReplayed() - replayedBefore);
         assertTrue(executeInternal("SELECT id FROM system.batches WHERE id = ?", id).isEmpty());
-        String select = String.format("SELECT added FROM \"%s\".\"%s\"", KEYSPACE1, CF_STANDARD6);
+        assertTrue(executeInternal("SELECT id FROM system.batches WHERE id = ?", after).isEmpty());
+        String select = String.format("SELECT added FROM \"%s\".\"%s\" WHERE key = int_as_blob(0)",
+                                      KEYSPACE1, CF_STANDARD6);
         assertEquals("value", executeInternal(select).one().getString("added"));
+        replayed = executeInternal(String.format(selectVal, KEYSPACE1, CF_STANDARD6, 2));
+        assertEquals("after", replayed.one().getString("val"));
+    }
+
+    /** Stores a batch of one row of {@code cfm}, key {@code key}, with {@code val} set to {@code value}. */
+    private static void storeOne(TableMetadata cfm, TimeUUID id, long timestamp, int key, String value)
+    {
+        Mutation mutation = new RowUpdateBuilder(cfm, timestamp * 1000, ByteBufferUtil.bytes(key))
+                            .clustering("name")
+                            .add("val", value)
+                            .build();
+        BatchlogManager.store(Batch.createLocal(id, timestamp * 1000, Collections.singletonList(mutation)));
     }
 }
