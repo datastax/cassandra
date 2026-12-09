@@ -36,7 +36,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
 /**
- * Compaction and verification read sstables with scan readers, which bypass the chunk cache; range reads use it.
+ * Compaction, verification and key reads read sstables with scan readers, which bypass the chunk cache; range reads use it.
  */
 public class ScanReaderChunkCacheTest extends CQLTester
 {
@@ -80,6 +80,17 @@ public class ScanReaderChunkCacheTest extends CQLTester
                                                       IVerifier.options().extendedVerification(true).build()))
         {
             verifier.verify();
+        }
+        assertEquals(0, ChunkCache.instance.sizeOfFile(sstable.getDataFile()));
+    }
+
+    @Test
+    public void testKeyReaderBypassesChunkCache() throws Exception
+    {
+        try (KeyReader keys = sstable.keyReader())
+        {
+            //noinspection StatementWithEmptyBody
+            while (keys.advance());
         }
         assertEquals(0, ChunkCache.instance.sizeOfFile(sstable.getDataFile()));
     }
