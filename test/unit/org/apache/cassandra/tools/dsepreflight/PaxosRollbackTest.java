@@ -1139,17 +1139,21 @@ public class PaxosRollbackTest
             commits.add(commit(paxos, intKey(id), RF3, timeUuid(base), update(id, 1, HCD_VERSION), HCD_VERSION));
         // this node the whole quorum: no read protects the round
         commits.add(accept(paxos, intKey(7), RF1, timeUuid(base), update(7, 1, HCD_VERSION), HCD_VERSION));
+        // a keyspace without replicas: handled by hand in every topology
+        commits.add(emptyProposal(paxos, NO_REPLICA, intKey(1)));
         writeSSTable(paxosDirectory(node), paxos, BtiFormat.getInstance(), commits);
 
         Run run = assertExit(run(node), DsePreflight.EXIT_BLOCKED);
-        assertThat(run.report.partitions).hasSize(partitions + 1);
-        assertThat(run.out).contains("Partitions listed, counted by table (" + (partitions + 1) + " partitions, " +
+        assertThat(run.report.partitions).hasSize(partitions + 2);
+        assertThat(run.out).contains("Partitions listed, counted by table (" + (partitions + 2) + " partitions, " +
                                      "more than " + PaxosRollback.PRINTED_PARTITIONS + "; the JSON report of --json " +
-                                     "lists each one):\n" +
-                                     "  rf1.t: CANNOT BE PROTECTED")
+                                     "lists each one):\n")
+                           .contains("  rf1.t: CANNOT BE PROTECTED")
                            .contains("  rf3.px: READ at SERIAL: " + partitions + "\n")
-                           .contains("Partitions that need a decision, by table (what to do, then the rows " +
-                                     "listed):\n  rf1.t\n")
+                           .contains("Partitions decided one by one, by table (what to do, then the rows " +
+                                     "listed):\n")
+                           .contains("\n  rf1.t\n")
+                           .contains("\n  no_replica.t\n")
                            .contains(partitions + " reads are listed, too many to print: --cql <file> writes them to " +
                                      "files.")
                            .doesNotContain("SELECT ")
@@ -1166,11 +1170,15 @@ public class PaxosRollbackTest
         assertThat(written.out).contains("cqlsh input written to " + cql.toAbsolutePath() + " (" + partitions +
                                          " reads at SERIAL)");
 
-        // two data centers: each partition needs the serial consistency of its keyspace, which only the counts show
+        // two data centers: each partition of rf3 and rf1 needs the serial consistency of its keyspace, which only the
+        // counts show; the one without replicas is still printed
         twoDataCentersOfThreeNodes(node);
         Run choose = assertExit(run(node), DsePreflight.EXIT_BLOCKED);
         assertThat(choose.out).contains("  rf3.px: CHOOSE: " + partitions + "\n")
-                              .doesNotContain("Partitions that need a decision")
+                              .contains("Partitions decided one by one, by table (what to do, then the rows " +
+                                        "listed):\n")
+                              .contains("\n  no_replica.t\n")
+                              .doesNotContain("\n  rf1.t\n")
                               .doesNotContain("rf3.px\n");
         assertThat(choose.out.length()).isLessThan(10_000);
     }
@@ -1511,6 +1519,16 @@ public class PaxosRollbackTest
         assertThat(run.reads(EVERYWHERE, intKey(1))).containsExactly("null CHOOSE");
         assertThat(only(run.partition(EVERYWHERE, hex(intKey(1)))).reason)
         .contains("the nodes files do not tell how many nodes each data center has");
+
+        // the file of the reads after DSE starts says it too: at SERIAL a factor of 2 has no quorum without this node
+        DseNodeFixture twoReplicas = nodeWithEmptyPaxosSnapshot();
+        Files.delete(twoReplicas.metadata.resolve("nodes").resolve("local"));
+        writeSSTable(paxosDirectory(twoReplicas), paxos, BtiFormat.getInstance(),
+                     List.of(emptyProposal(paxos, RF2, intKey(1))));
+        Run afterStart = assertExit(run(twoReplicas, "--serial-consistency", "rf2=SERIAL"), DsePreflight.EXIT_READY);
+        assertThat(afterStart.report.singleDataCenter).isNull();
+        assertThat(afterStart.reads(RF2, intKey(1))).containsExactly("SERIAL AFTER_START");
+        assertThat(PaxosRollback.cqlAfterStart(afterStart.report)).contains("\n-- " + nodeCountsUnknown + "\n");
 
         // an absent nodes/peers tells nothing about the other nodes either
         DseNodeFixture noPeers = nodeWithEmptyPaxosSnapshot();
