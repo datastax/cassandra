@@ -51,8 +51,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * the two nodes of this software talk at a 4.0 or later version, so the port this node dials a DSE node on
  * ({@code DseTlsPorts.withDsePort}) is covered by {@code DseTlsPortsTest}. The first start stands for DSE 6: both
  * nodes start without the mode, on the storage settings DSE reads. Node 1 is then upgraded, restarted in
- * {@code DSE_6_8} as an upgraded DSE 6.8 node starts; node 2, a node of this software without the mode, does not
- * listen there.
+ * {@code DSE_6_8} as an upgraded DSE 6.8 node starts; node 2 stands for a node outside the mode, as in
+ * {@code UPGRADING}, and does not listen there.
  */
 public class Dse6InternodeTlsPortTest extends AbstractEncryptionOptionsImpl
 {
