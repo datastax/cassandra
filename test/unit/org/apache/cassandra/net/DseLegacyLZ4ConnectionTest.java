@@ -52,7 +52,6 @@ import net.jpountz.lz4.LZ4Factory;
 import org.apache.cassandra.Util;
 import org.apache.cassandra.config.Config;
 import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.dsecompat.DseFixtures;
 import org.apache.cassandra.dsecompat.DseFixtures.DseVersion;
 import org.apache.cassandra.io.IVersionedAsymmetricSerializer;
@@ -62,6 +61,7 @@ import org.apache.cassandra.net.OutboundConnectionInitiator.Result;
 import org.apache.cassandra.net.OutboundConnectionInitiator.Result.MessagingSuccess;
 import org.apache.cassandra.net.OutboundConnectionInitiator.SslFallbackConnectionType;
 import org.apache.cassandra.net.OutboundConnectionSettings.Framing;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 import org.apache.cassandra.utils.concurrent.AsyncPromise;
 
 import static org.apache.cassandra.net.ConnectionType.SMALL_MESSAGES;
@@ -93,7 +93,7 @@ public class DseLegacyLZ4ConnectionTest
 
     private static Supplier<? extends IVersionedAsymmetricSerializer<?, ?>> legacyVerbSerializer;
 
-    private InternodeCompatibilityMode modeBefore;
+    private StorageCompatibilityMode modeBefore;
     private Config.InternodeCompression compressionBefore;
 
     @BeforeClass
@@ -113,15 +113,15 @@ public class DseLegacyLZ4ConnectionTest
     @Before
     public void dse6()
     {
-        modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
+        modeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
         compressionBefore = DatabaseDescriptor.internodeCompression();
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
     }
 
     @After
     public void restore()
     {
-        DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
+        DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
         DatabaseDescriptor.setInternodeCompression(compressionBefore);
     }
 

@@ -51,6 +51,7 @@ import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.io.sstable.format.Version;
 import org.apache.cassandra.io.sstable.format.big.BigFormat;
 import org.apache.cassandra.io.util.File;
+import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.utils.Throwables;
 import org.apache.cassandra.utils.TimeUUID;
 
@@ -280,7 +281,7 @@ final class LogFile implements AutoCloseable
         if (truncateMillis(record.updateTime) != truncateMillis(record.status.onDiskRecord.updateTime) && record.status.onDiskRecord.updateTime > 0)
         {
             // DSE 6 compatibility: the remove records written in this mode take the stats file's time (DseTransactionLogs)
-            if (DatabaseDescriptor.isDse6SSTableOutput() && DseTransactionLogs.isDse6RemoveRecord(record, existingFiles))
+            if (DseCompat.writesForDse6() && DseTransactionLogs.isDse6RemoveRecord(record, existingFiles))
                 return;
 
             // handle the case where we have existing broken transaction file on disk, where the update time is
@@ -517,7 +518,7 @@ final class LogFile implements AutoCloseable
         StringBuilder str = new StringBuilder();
         str.append('[');
         // DSE 6 compatibility: the name on disk, which differs from getFileName() for a log written in another mode
-        str.append(DatabaseDescriptor.isDse6SSTableOutput() ? nameOnDisk() : getFileName());
+        str.append(DseCompat.writesForDse6() ? nameOnDisk() : getFileName());
         str.append(" in ");
         str.append(replicas.getDirectories());
         str.append(']');
@@ -559,7 +560,7 @@ final class LogFile implements AutoCloseable
     static String fileName(Version version, OperationType type, TimeUUID id)
     {
         // DSE 6 compatibility: while the node, or a tool, writes the sstables DSE 6 reads, the name DSE 6 reads too
-        if (DatabaseDescriptor.isDse6SSTableOutput())
+        if (DseCompat.writesForDse6())
             return DseTransactionLogs.fileName(version, type, id);
 
         // For pre-5.0 versions, only BigFormat is supported, and the file name includes only the version string.

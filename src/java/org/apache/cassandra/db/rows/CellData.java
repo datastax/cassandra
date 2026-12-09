@@ -25,6 +25,7 @@ import org.apache.cassandra.db.DeletionPurger;
 import org.apache.cassandra.db.IDataSize;
 import org.apache.cassandra.db.TypeSizes;
 import org.apache.cassandra.db.marshal.ValueAccessor;
+import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.utils.CassandraUInt;
 import org.apache.cassandra.utils.memory.ByteBufferCloner;
@@ -58,8 +59,8 @@ public interface CellData<V, C extends CellData<?, ?>> extends IDataSize
         // Nodes in HCD_1 and CASSANDRA_4 advertise the messaging version of UPGRADING, so the cluster version can't tell
         // whether a peer still writes formats limited to 2038.
         // bti bb stores signed 32-bit deletion times: the tools and clients of a DSE 6 mode, which run with the
-        // storage mode NONE, are capped too (DatabaseDescriptor#isDse6SSTableOutput).
-        return DatabaseDescriptor.getStorageCompatibilityMode().disabled() && !DatabaseDescriptor.isDse6SSTableOutput()
+        // storage mode NONE, are capped too (DseCompat#writesForDse6).
+        return DatabaseDescriptor.getStorageCompatibilityMode().disabled() && !DseCompat.writesForDse6()
                ? MAX_DELETION_TIME
                : MAX_DELETION_TIME_2038_LEGACY_CAP;
     }

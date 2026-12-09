@@ -24,7 +24,6 @@ import org.junit.Before;
 import org.junit.Test;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.db.marshal.Int32Type;
 import org.apache.cassandra.db.partitions.UnfilteredPartitionIterator;
@@ -48,20 +47,17 @@ import static org.assertj.core.api.Assertions.assertThat;
 public class Dse6StaticColumnFetchTest extends CQLTester
 {
     private StorageCompatibilityMode storageMode;
-    private InternodeCompatibilityMode internodeMode;
 
     @Before
     public void saveModes()
     {
         storageMode = DatabaseDescriptor.getStorageCompatibilityMode();
-        internodeMode = DatabaseDescriptor.getInternodeCompatibilityMode();
     }
 
     @After
     public void restoreModes()
     {
         DatabaseDescriptor.setStorageCompatibilityMode(storageMode);
-        DatabaseDescriptor.setInternodeCompatibilityMode(internodeMode);
     }
 
     @Test
@@ -72,7 +68,6 @@ public class Dse6StaticColumnFetchTest extends CQLTester
         flush();
         ColumnMetadata s1 = currentTableMetadata().getColumn(ByteBufferUtil.bytes("s1"));
 
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
         for (StorageCompatibilityMode mode : new StorageCompatibilityMode[]{ DSE_6_8, DSE_6_9 })
         {
             DatabaseDescriptor.setStorageCompatibilityMode(mode);
@@ -102,7 +97,6 @@ public class Dse6StaticColumnFetchTest extends CQLTester
         execute("INSERT INTO %s (k, c, s, v) VALUES (0, 0, {1: 10, 2: 20}, 3)");
         flush();
 
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
         for (StorageCompatibilityMode mode : new StorageCompatibilityMode[]{ DSE_6_8, DSE_6_9 })
         {
             DatabaseDescriptor.setStorageCompatibilityMode(mode);

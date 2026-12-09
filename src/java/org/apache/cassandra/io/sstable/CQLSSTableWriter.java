@@ -38,6 +38,7 @@ import com.google.common.collect.Sets;
 
 import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.config.DseCompatibilityConfig;
 import org.apache.cassandra.cql3.ColumnSpecification;
 import org.apache.cassandra.cql3.QueryOptions;
 import org.apache.cassandra.cql3.QueryProcessor;
@@ -678,7 +679,7 @@ public class CQLSSTableWriter implements Closeable
                                      "Local keyspaces were not loaded. If this is running as a client, please make sure to add %s=true system property.",
                                      CassandraRelevantProperties.FORCE_LOAD_LOCAL_KEYSPACES.getKey());
             // here rather than on the disk writer thread of an unsorted writer, where a refusal can leave it blocked
-            DatabaseDescriptor.checkDseToolSSTableOutput();
+            DseCompatibilityConfig.checkToolSSTableOutput();
 
             // Assign the default max SSTable size if not defined in builder
             if (isMaxSSTableSizeUnset())

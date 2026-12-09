@@ -29,7 +29,6 @@ import org.junit.Test;
 
 import org.apache.cassandra.Util;
 import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.cql3.ColumnIdentifier;
 import org.apache.cassandra.db.Columns;
 import org.apache.cassandra.db.RegularAndStaticColumns;
@@ -43,6 +42,7 @@ import org.apache.cassandra.io.util.DataInputBuffer;
 import org.apache.cassandra.io.util.DataInputPlus;
 import org.apache.cassandra.io.util.DataOutputBuffer;
 import org.apache.cassandra.locator.SimpleSnitch;
+import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.TableMetadata;
@@ -558,15 +558,15 @@ public class ColumnFilterTest
     @Test
     public void pre40Layouts() throws IOException
     {
-        InternodeCompatibilityMode before = DatabaseDescriptor.getInternodeCompatibilityMode();
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        StorageCompatibilityMode before = DatabaseDescriptor.getStorageCompatibilityMode();
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         try
         {
             checkPre40Layouts();
         }
         finally
         {
-            DatabaseDescriptor.setInternodeCompatibilityMode(before);
+            DatabaseDescriptor.setStorageCompatibilityMode(before);
         }
     }
 
@@ -588,7 +588,7 @@ public class ColumnFilterTest
     {
         setMinVersion("4.0.0.6865");
         RegularAndStaticColumns queried = RegularAndStaticColumns.builder().add(s1).build();
-        assertThat(DatabaseDescriptor.isDse6CompatibilityMode()).isFalse();
+        assertThat(DseCompat.enabled()).isFalse();
         ColumnFilter modeOff = ColumnFilter.selection(metadata, queried, false);
         assertEquals("*/[s1]", modeOff.toString());
         assertThat(serialize(modeOff, MessagingService.VERSION_3014))
@@ -601,9 +601,8 @@ public class ColumnFilterTest
         .isEqualTo(serialize(staticContentModeOff, MessagingService.VERSION_40));
         assertThat(serialize(staticContentModeOff, MessagingService.VERSION_3014)[0]).isEqualTo((byte) 0x0b);
 
-        StorageCompatibilityMode storageModeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
-        InternodeCompatibilityMode before = DatabaseDescriptor.getInternodeCompatibilityMode();
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        StorageCompatibilityMode before = DatabaseDescriptor.getStorageCompatibilityMode();
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         try
         {
             // FETCH_ALL_REGULARS (0x01) | HAS_QUERIED (0x02), no FETCH_ALL_STATICS (0x08)
@@ -649,8 +648,7 @@ public class ColumnFilterTest
         }
         finally
         {
-            DatabaseDescriptor.setInternodeCompatibilityMode(before);
-            DatabaseDescriptor.setStorageCompatibilityMode(storageModeBefore);
+            DatabaseDescriptor.setStorageCompatibilityMode(before);
         }
     }
 
@@ -661,7 +659,7 @@ public class ColumnFilterTest
     @Test
     public void pre40LayoutsAreUnchangedWithTheModeOff() throws IOException
     {
-        assertThat(DatabaseDescriptor.isDse6CompatibilityMode()).isFalse();
+        assertThat(DseCompat.enabled()).isFalse();
         ColumnFilter wildcard = ColumnFilter.all(metadata);
         ColumnFilter allStatics = ColumnFilter.allRegularColumnsBuilder(metadata, true).add(v1).build();
         ColumnFilter queriedStatics = ColumnFilter.allRegularColumnsBuilder(metadata, false).add(v1).build();
@@ -683,6 +681,10 @@ public class ColumnFilterTest
         ColumnFilter allStatics = ColumnFilter.allRegularColumnsBuilder(metadata, true).add(v1).build();
         ColumnFilter queriedStatics = ColumnFilter.allRegularColumnsBuilder(metadata, false).add(v1).build();
         RegularAndStaticColumns queried = RegularAndStaticColumns.of(v1);
+        // in the mode a selection that returns static content queries every static column, as DSE coordinators do
+        RegularAndStaticColumns queriedWithStatics = RegularAndStaticColumns.builder().add(s1).add(s2).add(v1).build();
+        assertThat(allStatics.queriedColumns()).isEqualTo(queriedWithStatics);
+        assertThat(queriedStatics.queriedColumns()).isEqualTo(queried);
 
         // wildcard: header only at 10, header and fetched columns from 11, FETCH_ALL_STATICS from 4.0
         assertThat(serialize(wildcard, MessagingService.VERSION_30)).isEqualTo(new byte[]{ 0x01 });
@@ -692,11 +694,11 @@ public class ColumnFilterTest
         .isEqualTo(bytes(0x09, metadata.regularAndStaticColumns()));
 
         // a selection that fetches every column: FETCH_ALL_REGULARS and HAS_QUERIED, never FETCH_ALL_STATICS below 4.0
-        assertThat(serialize(allStatics, MessagingService.VERSION_30)).isEqualTo(bytes(0x03, queried));
+        assertThat(serialize(allStatics, MessagingService.VERSION_30)).isEqualTo(bytes(0x03, queriedWithStatics));
         assertThat(serialize(allStatics, MessagingService.VERSION_3014))
-        .isEqualTo(bytes(0x03, allStatics.fetchedColumns(), queried));
+        .isEqualTo(bytes(0x03, allStatics.fetchedColumns(), queriedWithStatics));
         assertThat(serialize(allStatics, MessagingService.VERSION_40))
-        .isEqualTo(bytes(0x0B, allStatics.fetchedColumns(), queried));
+        .isEqualTo(bytes(0x0B, allStatics.fetchedColumns(), queriedWithStatics));
         assertThat(serialize(queriedStatics, MessagingService.VERSION_3014))
         .isEqualTo(bytes(0x03, queriedStatics.fetchedColumns(), queried));
 
@@ -707,9 +709,10 @@ public class ColumnFilterTest
                                                 MessagingService.VERSION_30);
             assertThat(received.fetchesAllColumns(true)).isTrue();
             assertThat(received.fetchesAllColumns(false)).isTrue();
-            assertThat(received.queriedColumns()).isEqualTo(queried);
+            assertThat(received.queriedColumns()).isEqualTo(filter.queriedColumns());
             assertThat(received.fetchedColumns()).isEqualTo(metadata.regularAndStaticColumns());
-            assertFetchedQueried(true, false, received, s1, s2, v2, escaped);
+            assertFetchedQueried(true, false, received, v2, escaped);
+            assertFetchedQueried(true, filter == allStatics, received, s1, s2);
             assertFetchedQueried(true, true, received, v1);
 
             // at 11 the sender lists the columns it fetches
