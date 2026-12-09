@@ -268,7 +268,23 @@ public class BatchlogManager implements BatchlogManagerMBean
 
     public void forceBatchlogReplay() throws Exception
     {
-        startBatchlogReplay().get();
+        try
+        {
+            startBatchlogReplay().get();
+        }
+        catch (ExecutionException e)
+        {
+            if (!(e.getCause() instanceof UndecodableBatchException))
+                throw e;
+            // nodetool prints only the root cause, and may not have this class: the message carries the whole failure,
+            // which the replay task has logged
+            Throwable failure = e.getCause();
+            StringBuilder message = new StringBuilder(failure.getMessage());
+            message.append(". The decoding failed with ").append(failure.getCause());
+            for (Throwable suppressed : failure.getSuppressed())
+                message.append(". ").append(suppressed.getMessage());
+            throw new IllegalStateException(message.toString());
+        }
     }
 
     public Future<?> startBatchlogReplay()

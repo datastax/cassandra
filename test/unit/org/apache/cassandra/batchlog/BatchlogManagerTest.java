@@ -22,7 +22,6 @@ import java.nio.ByteBuffer;
 import java.util.*;
 import java.util.concurrent.ExecutionException;
 
-import com.google.common.base.Throwables;
 import com.google.common.collect.Lists;
 
 import org.junit.*;
@@ -762,21 +761,22 @@ public class BatchlogManagerTest
         storeAtUnsupportedVersion(kept, mutation);
         long replayedBefore = BatchlogManager.instance.getTotalBatchesReplayed();
 
-        // the column is not in this node's schema yet
+        // the column is not in this node's schema yet: a JMX client gets one IllegalStateException, the root cause
+        // nodetool prints, that names the batch, its decoding error and the kept batch
         try
         {
-            BatchlogManager.instance.startBatchlogReplay().get();
+            BatchlogManager.instance.forceBatchlogReplay();
             fail("Expected the replay to fail");
         }
-        catch (ExecutionException e)
+        catch (IllegalStateException e)
         {
-            // the failure names the batch and its decoding error
-            assertTrue(e.getCause().getMessage(), e.getCause().getMessage().contains(id.toString()));
-            String message = Throwables.getRootCause(e).getMessage();
-            assertTrue(message, message.contains("added"));
-            Throwable[] suppressed = e.getCause().getSuppressed();
-            assertEquals(1, suppressed.length);
-            assertTrue(suppressed[0].getMessage(), suppressed[0].getMessage().startsWith("1 batch of system.batches"));
+            assertEquals(IllegalStateException.class, e.getClass());
+            assertNull(e.getCause());
+            String message = e.getMessage();
+            assertTrue(message, message.contains(id.toString()));
+            assertTrue(message, message.contains("Unknown column added"));
+            assertTrue(message, message.contains("1 batch of system.batches"));
+            assertTrue(message, message.contains(kept.toString()));
         }
         assertFalse(executeInternal("SELECT id FROM system.batches WHERE id = ?", id).isEmpty());
         assertTrue(executeInternal("SELECT id FROM system.batches WHERE id = ?", before).isEmpty());
