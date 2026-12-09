@@ -1125,6 +1125,8 @@ public class OutboundConnection
             // our connection settings, possibly updated on retry
             int messagingVersion = template.endpointToVersion().get(template.to);
             OutboundConnectionSettings settings;
+            /** DSE 6 compatibility mode: a connection made in a superseded dialect was made again at once already. */
+            boolean remadeAfterSupersededDialect;
 
             /**
              * If we failed for any reason, try again
@@ -1137,12 +1139,23 @@ public class OutboundConnection
                     noSpamLogger.error("{} failed to connect", id(), cause);
 
                 JVMStabilityInspector.inspectThrowable(cause);
+                retryLater(cause);
+            }
 
+            /**
+             * Schedules the next attempt after the current delay (the delay doubles up to a second), or none without
+             * messages; also used in DSE 6 compatibility mode, with no cause, for a connection made again that is not a
+             * failure.
+             */
+            private void retryLater(Throwable cause)
+            {
                 if (hasPending())
                 {
                     boolean isSSLFailure = isSSLError(cause);
                     Promise<Result<MessagingSuccess>> result = AsyncPromise.withExecutor(eventLoop);
-                    state = new Connecting(state.disconnected(), result, eventLoop.schedule(() -> attempt(result, isSSLFailure), max(100, retryRateMillis), MILLISECONDS));
+                    state = new Connecting(state.disconnected(), result,
+                                           eventLoop.schedule(() -> attempt(result, isSSLFailure),
+                                                              max(100, retryRateMillis), MILLISECONDS));
                     retryRateMillis = min(1000, retryRateMillis * 2);
                 }
                 else
@@ -1161,6 +1174,25 @@ public class OutboundConnection
                         assert !state.isClosed();
 
                         MessagingSuccess success = result.success();
+                        // DSE 6 compatibility mode: the peer's version rose to 4.0 or later while this connection was made
+                        // in the dialect; it is made again, with the 4.0-style handshake: at once the first time, then
+                        // with the delays of a failed attempt, so that a version going back and forth cannot spin
+                        if (DseCompat.enabled() && DseDialectVersions.supersededDialect(settings.to, success.messagingVersion, MessagingService.instance().versions))
+                        {
+                            success.channel.close();
+                            if (remadeAfterSupersededDialect)
+                            {
+                                noSpamLogger.info("{} made in the pre-4.0 dialect again, although {} is at messaging version 4.0 or later; retrying later",
+                                                  id(), settings.to);
+                                retryLater(null);
+                            }
+                            else
+                            {
+                                remadeAfterSupersededDialect = true;
+                                initiate();
+                            }
+                            break;
+                        }
                         messagingVersion = success.messagingVersion;
                         settings.endpointToVersion.set(settings.to, messagingVersion);
                         debug.onConnect(success.messagingVersion, settings);
@@ -1198,6 +1230,13 @@ public class OutboundConnection
                                     success.messagingVersion,
                                     settings.framing,
                                     encryptionConnectionSummary(channel));
+                        // DSE 6 compatibility mode: a version raised after the check above and before the state was
+                        // published found the connection still connecting, so its interrupt did nothing; the
+                        // reconnection is a new Initiate, at once, which only a further raise in this window repeats
+                        if (DseCompat.enabled()
+                            && DseDialectVersions.supersededDialect(settings.to, success.messagingVersion,
+                                                                    MessagingService.instance().versions))
+                            disconnectGracefully(established);
                         break;
 
                     case RETRY:
@@ -1207,6 +1246,9 @@ public class OutboundConnection
                         // the messaging version we connected with was incorrect; try again with the one supplied by the remote host
                         messagingVersion = result.retry().withMessagingVersion;
                         settings.endpointToVersion.set(settings.to, messagingVersion);
+                        // DSE 6 compatibility mode: a peer answering in the dialect is recorded at it by the node too
+                        if (DseCompat.enabled() && messagingVersion < MessagingService.VERSION_40)
+                            DseDialectVersions.answeredInTheDialect(settings.to, messagingVersion);
 
                         initiate();
                         break;
@@ -1245,6 +1287,10 @@ public class OutboundConnection
                  * port being selected if configured with legacy_ssl_storage_port_enabled=true.
                  */
                 int knownMessagingVersion = messagingVersion();
+                // DSE 6 compatibility mode: a peer taken for a pre-4.0 node that the node now knows at 4.0 or later
+                if (DseCompat.enabled())
+                    knownMessagingVersion = DseDialectVersions.connectionVersion(template.to, knownMessagingVersion, template.endpointToVersion(),
+                                                                                 MessagingService.instance().versions);
                 if (knownMessagingVersion != messagingVersion)
                 {
                     logger.trace("Endpoint version changed from {} to {} since connection initialized, updating.",
@@ -1269,7 +1315,7 @@ public class OutboundConnection
                 {
                     logger.info("ConnectionId {} is falling back to {} reconnect strategy for retry", id(), fallBackSslFallbackConnectionTypes[index]);
                 }
-                initiateMessaging(eventLoop, type, fallBackSslFallbackConnectionTypes[index], settings, result)
+                initiateMessaging(eventLoop, type, fallBackSslFallbackConnectionTypes[index], settings, messagingVersion, result)
                 .addListener(future -> {
                     if (future.isCancelled())
                         return;
