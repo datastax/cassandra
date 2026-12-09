@@ -34,7 +34,6 @@ import org.apache.cassandra.gms.VersionedValue;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.net.DseCompatRefusals;
 import org.apache.cassandra.net.DseCompatRefusalsCounters;
-import org.apache.cassandra.net.DsePeers;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.tools.ToolRunner;
@@ -145,24 +144,10 @@ public class CompatStatusTest extends CQLTester
             List<String> lines = Arrays.asList(tool.getStdout().split("\\R"));
             assertThat(lines).contains("DSE peers                    : 1")
                              .contains(String.format("  %-45s %s", "127.0.0.44:7000",
-                                                     "release 4.0.0.6865, NET_VERSION 1024, DSE 6.8.65, not identified as DSE by a handshake"));
-
-            // identified by a handshake: the evidence is shown, also for a peer without a gossip state
-            InetAddressAndPort handshakeOnly = InetAddressAndPort.getByName("127.0.0.47:7000");
-            DsePeers.identify(dsePeer, "DSE-flagged first handshake message");
-            DsePeers.identify(handshakeOnly, "handshake reply with the DSE messaging version 1536");
-            tool = ToolRunner.invokeNodetool("compatstatus");
-            tool.assertOnCleanExit();
-            assertThat(tool.getStdout().split("\\R"))
-            .containsSequence("DSE peers                    : 2",
-                              String.format("  %-45s %s", "127.0.0.44:7000",
-                                            "release 4.0.0.6865, NET_VERSION 1024, DSE 6.8.65, identified as DSE (DSE-flagged first handshake message)"),
-                              String.format("  %-45s %s", "127.0.0.47:7000",
-                                            "NET_VERSION unknown, identified as DSE (handshake reply with the DSE messaging version 1536)"));
+                                                     "release 4.0.0.6865, NET_VERSION 1024, DSE 6.8.65"));
         }
         finally
         {
-            DsePeers.reset();
             DatabaseDescriptor.setStorageCompatibilityMode(storageModeBefore);
             Gossiper.instance.endpointStateMap.remove(dsePeer);
             StorageService.instance.getTokenMetadata().removeEndpoint(dsePeer);
@@ -171,8 +156,9 @@ public class CompatStatusTest extends CQLTester
 
     /**
      * The attribute itself: empty without the mode; in DSE_6 mode a DSE node gossiping its DSE version is listed even
-     * without a release or a DSE version in its {@code DSE_GOSSIP_STATE}, while the DSE nodes that left the ring
-     * (decommissioned or removed) and the nodes gossiping a version below 256 are not, identified or not.
+     * without a release or a DSE version in its {@code DSE_GOSSIP_STATE}, and so is a node at the pre-4.0 version
+     * without a gossiped version, while the DSE nodes that left the ring (decommissioned or removed), the nodes
+     * gossiping a version below 256 and the nodes at 4.0 or later without a gossiped version are not.
      */
     @Test
     public void dsePeersAttributeLeavesOutNodesThatLeftTheRing() throws Exception
@@ -181,31 +167,40 @@ public class CompatStatusTest extends CQLTester
         InetAddressAndPort left = InetAddressAndPort.getByName("127.0.0.49:7000");
         InetAddressAndPort removed = InetAddressAndPort.getByName("127.0.0.50:7000");
         InetAddressAndPort hcd = InetAddressAndPort.getByName("127.0.0.51:7000");
+        InetAddressAndPort atTheDialect = InetAddressAndPort.getByName("127.0.0.52:7000");
+        InetAddressAndPort upgraded = InetAddressAndPort.getByName("127.0.0.53:7000");
         gossip(bare, Map.of(ApplicationState.NET_VERSION, "1536", ApplicationState.X_11_PADDING, "{\"workload\":\"Cassandra\"}"));
         gossip(left, Map.of(ApplicationState.NET_VERSION, "1536", ApplicationState.STATUS_WITH_PORT, VersionedValue.STATUS_LEFT + ",0,0"));
         gossip(removed, Map.of(ApplicationState.NET_VERSION, "1024", ApplicationState.STATUS_WITH_PORT, VersionedValue.REMOVED_TOKEN + ",0,0"));
         gossip(hcd, Map.of(ApplicationState.NET_VERSION, String.valueOf(MessagingService.VERSION_3014)));
+        gossip(atTheDialect, Map.of(ApplicationState.RELEASE_VERSION, "4.0.0.6865"));
+        gossip(upgraded, Map.of(ApplicationState.RELEASE_VERSION, "5.0.7.0"));
+        int minClusterVersionBefore = MessagingService.instance().versions.minClusterVersion;
+        MessagingService.instance().versions.set(hcd, MessagingService.VERSION_3014);
+        MessagingService.instance().versions.set(atTheDialect, MessagingService.VERSION_3014);
+        MessagingService.instance().versions.set(upgraded, MessagingService.current_version);
         StorageCompatibilityMode modeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
         try
         {
             DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
-            DsePeers.identify(left, "DSE-flagged first handshake message");
-            DsePeers.identify(removed, "DSE-flagged first handshake message");
+            MessagingService.instance().versions.set(left, MessagingService.VERSION_3014);
             assertThat(MessagingService.instance().getDsePeers())
-            .containsExactlyInAnyOrderEntriesOf(Map.of("127.0.0.48:7000", "release unknown, NET_VERSION 1536, not identified as DSE by a handshake"));
+            .containsExactlyInAnyOrderEntriesOf(Map.of("127.0.0.48:7000", "release unknown, NET_VERSION 1536",
+                                                       "127.0.0.52:7000", "release 4.0.0.6865, NET_VERSION unknown"));
 
             DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
             assertThat(MessagingService.instance().getDsePeers()).isEmpty();
         }
         finally
         {
-            DsePeers.reset();
             DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
-            for (InetAddressAndPort peer : new InetAddressAndPort[]{ bare, left, removed, hcd })
+            for (InetAddressAndPort peer : new InetAddressAndPort[]{ bare, left, removed, hcd, atTheDialect, upgraded })
             {
+                MessagingService.instance().versions.reset(peer);
                 Gossiper.instance.endpointStateMap.remove(peer);
                 StorageService.instance.getTokenMetadata().removeEndpoint(peer);
             }
+            MessagingService.instance().versions.minClusterVersion = minClusterVersionBefore;
         }
     }
 

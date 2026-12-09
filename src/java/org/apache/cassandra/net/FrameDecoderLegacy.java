@@ -32,11 +32,7 @@ import static org.apache.cassandra.net.OutboundConnections.LARGE_MESSAGE_THRESHO
  * Legacy (pre-4.0) messaging protocol does not natively support framing, however. The job
  * of {@link FrameDecoderLegacy} is turn a raw stream of messages, serialized back to back,
  * into a sequence of frames that adhere to 4.0+ conventions.
- *
- * A header the pre-4.0 codec refuses ({@link Message.InvalidPre40MessageException},
- * {@link Message.OversizedMessageException}: a length that cannot be, or a message above the maximum size) is not a
- * corrupt frame: the exception ends the connection through the handler's exception path, and the close discards the
- * stash.
+ * A header the pre-4.0 codec refuses throws, which closes the connection and discards the stash.
  */
 class FrameDecoderLegacy extends FrameDecoder
 {

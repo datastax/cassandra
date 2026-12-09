@@ -154,8 +154,8 @@ public interface MessagingServiceMBean
     public String getStorageCompatibilityMode();
 
     /**
-     * In the DSE 6 mode, the DSE peers known from gossip or a handshake, keyed by address with port, with their
-     * versions and how they were identified; this node and the nodes that left the ring are not listed.
+     * In the DSE 6 mode, the peers gossiping a DSE messaging version or known at the pre-4.0 one without a gossiped
+     * version, keyed by address with port, with their versions; the nodes that left the ring are not listed.
      */
     public Map<String, String> getDsePeers();
 
