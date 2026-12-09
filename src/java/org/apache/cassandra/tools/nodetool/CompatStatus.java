@@ -35,12 +35,14 @@ import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 /**
  * Shows the compatibility mode the node runs with, the sstable format it writes, what it knows about its peers'
- * messaging versions, the DSE 6 peers it has on record and the requests it refused because of the upgrade: the
- * operator's view during an in-place upgrade from DataStax Enterprise 6.
+ * messaging versions, the DSE peers it sees in gossip or has identified by a handshake, the DSE 6 peers it has on
+ * record and the requests it refused because of the upgrade: the operator's view during an in-place upgrade from
+ * DataStax Enterprise 6.
  */
 @Command(name = "compatstatus", description = "Print the storage compatibility mode, the sstable format written, " +
-                                              "the messaging version of every known peer, the DSE 6 peers on record " +
-                                              "and the requests refused during the upgrade")
+                                              "the messaging version of every known peer, the DSE peers seen in " +
+                                              "gossip or identified by a handshake, the DSE 6 peers on record and " +
+                                              "the requests refused during the upgrade")
 public class CompatStatus extends NodeTool.NodeToolCmd
 {
     /** What is printed for an attribute the node does not have: a server older than this nodetool. */
@@ -82,11 +84,17 @@ public class CompatStatus extends NodeTool.NodeToolCmd
             out.printf("  %-45s %d%s%n", e.getKey(), version, note);
         }
 
-        // the record of DSE 6 peers exists in DSE_6 mode only; its entries that are not addresses with port are counted and listed too
+        // the DSE peers and their record exist in the DSE 6 mode only; the record's entries that are not addresses with
+        // port are counted and listed too
         // a name this nodetool does not know (a newer server) is not a DSE 6 mode
         boolean dse6 = Arrays.stream(StorageCompatibilityMode.values())
                              .anyMatch(m -> m.isDse6() && m.name().equals(mode));
         String notInTheMode = " (storage_compatibility_mode " + mode + ')';
+        if (dse6)
+            printDsePeers(probe, out);
+        else
+            out.printf("DSE peers                    : not tracked%s%n", notInTheMode);
+
         List<String> onRecord = dse6 ? ifReported(probe::getDsePeersOnRecord) : null;
         if (!dse6)
             out.printf("DSE 6 peers on record        : not maintained%s%n", notInTheMode);
@@ -119,6 +127,21 @@ public class CompatStatus extends NodeTool.NodeToolCmd
     private static boolean isDseGossipValue(int rawVersion)
     {
         return DseCompat.messagingVersionFromGossip(rawVersion) != rawVersion;
+    }
+
+    @VisibleForTesting
+    static void printDsePeers(NodeProbe probe, PrintStream out)
+    {
+        Map<String, String> reported = ifReported(probe::getDsePeers);
+        if (reported == null)
+        {
+            out.printf("DSE peers                    : %s%n", NOT_REPORTED);
+            return;
+        }
+        Map<String, String> dsePeers = new TreeMap<>(reported);
+        out.printf("DSE peers                    : %d%n", dsePeers.size());
+        for (Map.Entry<String, String> e : dsePeers.entrySet())
+            out.printf("  %-45s %s%n", e.getKey(), e.getValue());
     }
 
     /**
