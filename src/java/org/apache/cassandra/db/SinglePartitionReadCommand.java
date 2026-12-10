@@ -1265,15 +1265,15 @@ public class SinglePartitionReadCommand extends ReadCommand implements SinglePar
     }
 
     @Override
-    public String toString()
+    public String toString(Redaction redaction)
     {
         return String.format("Read(%s columns=%s rowFilter=%s limits=%s key=%s filter=%s, nowInSec=%d)",
                              metadata().toString(),
                              columnFilter(),
-                             rowFilter(),
+                             rowFilter().toCQLString(redaction),
                              limits(),
-                             metadata().partitionKeyType.getString(partitionKey().getKey()),
-                             clusteringIndexFilter.toString(metadata()),
+                             metadata().partitionKeyType.getString(partitionKey().getKey(), redaction),
+                             clusteringIndexFilter.toString(metadata(), redaction),
                              nowInSec());
     }
 

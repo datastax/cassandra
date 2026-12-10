@@ -654,12 +654,6 @@ public class OperationTest extends IndexingSchemaLoader
                     operator,
                     ByteBufferUtil.bytesToHex(value));
         }
-
-        @Override
-        public String toString()
-        {
-            return String.format("%s %s %s", column.name.toString(), operator, ByteBufferUtil.bytesToHex(value));
-        }
     }
 
     private static DecoratedKey buildKey(Object... key) {

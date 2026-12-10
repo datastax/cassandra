@@ -159,13 +159,14 @@ public class ClusteringIndexNamesFilter extends AbstractClusteringIndexFilter
         return false;
     }
 
-    public String toString(TableMetadata metadata)
+    @Override
+    public String toString(TableMetadata metadata, Redaction redaction)
     {
         StringBuilder sb = new StringBuilder();
         sb.append("names(");
         int i = 0;
         for (Clustering<?> clustering : clusterings)
-            sb.append(i++ == 0 ? "" : ", ").append(clustering.toString(metadata));
+            sb.append(i++ == 0 ? "" : ", ").append(clustering.toString(metadata, redaction));
         if (reversed)
             sb.append(", reversed");
         return sb.append(')').toString();

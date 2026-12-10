@@ -40,6 +40,7 @@ import org.apache.cassandra.utils.ByteArrayUtil;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.bytecomparable.ByteComparable.Version;
 import org.apache.cassandra.utils.bytecomparable.ByteSource;
+import org.apache.cassandra.utils.redaction.Redaction;
 
 /**
  * A clustering prefix is the unit of what a {@link ClusteringComparator} can compare.
@@ -266,9 +267,9 @@ public interface ClusteringPrefix<V> extends IMeasurableMemory, Clusterable
         return accessor().toBuffer(get(i));
     }
 
-    default String stringAt(int i, ClusteringComparator comparator)
+    default String stringAt(int i, ClusteringComparator comparator, Redaction redaction)
     {
-        return comparator.subtype(i).getString(get(i), accessor());
+        return comparator.subtype(i).getString(get(i), accessor(), redaction);
     }
 
     default void validate()
@@ -328,12 +329,24 @@ public interface ClusteringPrefix<V> extends IMeasurableMemory, Clusterable
     }
 
     /**
+     * Generates a proper string representation of the prefix, redacting its values so the result is safe to log.
+     *
+     * @param metadata the metadata for the table the clustering prefix is of.
+     * @return a human-readable string representation for this prefix.
+     */
+    default String toString(TableMetadata metadata)
+    {
+        return toString(metadata, Redaction.REDACT);
+    }
+
+    /**
      * Generates a proper string representation of the prefix.
      *
      * @param metadata the metadata for the table the clustering prefix is of.
-     * @return a human-readable string representation fo this prefix.
+     * @param redaction whether the values of the prefix should be redacted
+     * @return a human-readable string representation for this prefix.
      */
-    public String toString(TableMetadata metadata);
+    String toString(TableMetadata metadata, Redaction redaction);
 
     /**
      * Returns this prefix as a start bound.

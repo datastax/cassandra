@@ -141,9 +141,10 @@ public class ClusteringIndexSliceFilter extends AbstractClusteringIndexFilter
         return slices.intersects(slice);
     }
 
-    public String toString(TableMetadata metadata)
+    @Override
+    public String toString(TableMetadata metadata, Redaction redaction)
     {
-        return String.format("slice(slices=%s, reversed=%b)", slices, reversed);
+        return String.format("slice(slices=%s, reversed=%b)", slices.toString(redaction), reversed);
     }
 
     @Override

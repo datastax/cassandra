@@ -21,6 +21,7 @@ import org.apache.cassandra.db.ClusteringPrefix;
 import org.apache.cassandra.db.Digest;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.db.Clusterable;
+import org.apache.cassandra.utils.redaction.Redaction;
 
 /**
  * Unfiltered is the common class for the main constituent of an unfiltered partition.
@@ -70,9 +71,30 @@ public interface Unfiltered extends Clusterable
     public boolean hasInvalidDeletions();
     public boolean isEmpty();
 
-    public String toString(TableMetadata metadata);
-    public String toString(TableMetadata metadata, boolean fullDetails);
-    public String toString(TableMetadata metadata, boolean includeClusterKeys, boolean fullDetails);
+    default String toString(TableMetadata metadata)
+    {
+        return toString(metadata, false);
+    }
+
+    default String toString(TableMetadata metadata, boolean fullDetails)
+    {
+        return toString(metadata, true, fullDetails);
+    }
+
+    default String toString(TableMetadata metadata, boolean includeClusterKeys, boolean fullDetails)
+    {
+        return toString(metadata, includeClusterKeys, fullDetails, Redaction.REDACT);
+    }
+
+    /**
+     * Returns a human-readable representation of this unfiltered.
+     *
+     * @param metadata the metadata of the table this unfiltered belongs to
+     * @param includeClusterKeys whether the clustering values should be included
+     * @param fullDetails whether to include all the details, such as liveness info and timestamps
+     * @param redaction whether the user data in this unfiltered, such as clustering and cell values, should be redacted
+     */
+    String toString(TableMetadata metadata, boolean includeClusterKeys, boolean fullDetails, Redaction redaction);
 
     default boolean isRow()
     {

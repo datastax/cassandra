@@ -66,6 +66,7 @@ import org.apache.cassandra.utils.bytecomparable.ByteComparable;
 import org.apache.cassandra.utils.bytecomparable.ByteSource;
 import org.apache.cassandra.utils.memory.Cloner;
 import org.apache.cassandra.utils.memory.EnsureOnHeap;
+import org.apache.cassandra.utils.redaction.Redaction;
 
 /// In-memory partition backed by a deletion-aware trie. The rows of the partition are values in the leaves of the trie,
 /// where the key to the row is only stored as the path to reach that leaf; static rows are also treated as a row with
@@ -711,9 +712,9 @@ public class TrieBackedPartitionStage3 implements Partition
     }
 
     @Override
-    public String toString()
+    public final String toString()
     {
-        return Partition.toString(this);
+        return Partition.toString(this, Redaction.REDACT);
     }
 
     /// A snapshot of the current [TrieBackedPartitionStage3] data, copied on heap when retrieved.

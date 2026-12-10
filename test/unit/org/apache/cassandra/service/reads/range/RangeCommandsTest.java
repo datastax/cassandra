@@ -40,6 +40,7 @@ import org.apache.cassandra.exceptions.ConfigurationException;
 import org.apache.cassandra.index.StubIndex;
 import org.apache.cassandra.schema.IndexMetadata;
 import org.apache.cassandra.transport.Dispatcher;
+import org.apache.cassandra.utils.redaction.Redaction;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.MAX_CONCURRENT_RANGE_REQUESTS;
 import static org.apache.cassandra.db.ConsistencyLevel.ONE;
@@ -291,6 +292,12 @@ public class RangeCommandsTest extends CQLTester
         public DataLimits withBytesLimit(int bytesLimit)
         {
             return wrapped.withBytesLimit(bytesLimit);
+        }
+
+        @Override
+        public String toString(Redaction redaction)
+        {
+            return wrapped.toString(redaction);
         }
 
         @Override
