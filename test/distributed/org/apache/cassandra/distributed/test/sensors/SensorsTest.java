@@ -250,6 +250,7 @@ public class SensorsTest extends TestBaseImpl
         result.add(new Object[]{ "tbl: range read (paging)", new String[]{ write }, range, new String[]{ READ_TBL, READ_EXECUTION_TIME_TBL, READ_COST, TOTAL_COST }, true, null, Config.PaxosVariant.v1 });
         result.add(new Object[]{ "tbl: range read (no paging)", new String[]{ write }, range, new String[]{ READ_TBL, READ_EXECUTION_TIME_TBL, READ_COST, TOTAL_COST }, false, null, Config.PaxosVariant.v1 });
         result.add(new Object[]{ "tbl: SERIAL read [v1]", new String[]{ write }, read, new String[]{ READ_TBL, READ_EXECUTION_TIME_TBL, WRITE_TBL, WRITE_EXECUTION_TIME_TBL, READ_COST, WRITE_COST, TOTAL_COST }, false, ConsistencyLevel.SERIAL, Config.PaxosVariant.v1 });
+        result.add(new Object[]{ "tbl: SERIAL read (paging)", new String[]{ write }, read, new String[]{ READ_TBL, READ_EXECUTION_TIME_TBL, WRITE_TBL, WRITE_EXECUTION_TIME_TBL, READ_COST, WRITE_COST, TOTAL_COST }, true, ConsistencyLevel.SERIAL, Config.PaxosVariant.v1 });
         result.add(new Object[]{ "tbl: SERIAL read [v2]", new String[]{ write }, read, new String[]{ READ_TBL, READ_EXECUTION_TIME_TBL, WRITE_TBL, WRITE_EXECUTION_TIME_TBL, READ_COST, WRITE_COST, TOTAL_COST }, false, ConsistencyLevel.SERIAL, Config.PaxosVariant.v2 });
         result.add(new Object[]{ "tbl: LOCAL_SERIAL read [v1]", new String[]{ write }, read, new String[]{ READ_TBL, READ_EXECUTION_TIME_TBL, WRITE_TBL, WRITE_EXECUTION_TIME_TBL, READ_COST, WRITE_COST, TOTAL_COST }, false, ConsistencyLevel.LOCAL_SERIAL, Config.PaxosVariant.v1 });
         result.add(new Object[]{ "tbl: LOCAL_SERIAL read [v2]", new String[]{ write }, read, new String[]{ READ_TBL, READ_EXECUTION_TIME_TBL, WRITE_TBL, WRITE_EXECUTION_TIME_TBL, READ_COST, WRITE_COST, TOTAL_COST }, false, ConsistencyLevel.LOCAL_SERIAL, Config.PaxosVariant.v2 });
@@ -508,7 +509,7 @@ public class SensorsTest extends TestBaseImpl
                (IIsolatedExecutor.SerializableConsumer<AtomicReference<Map<String, ByteBuffer>>>)
                (reference) -> {
                    CassandraRelevantProperties.SENSORS_VIA_NATIVE_PROTOCOL.setBoolean(propagateViaNativeProtocol);
-                   ResultMessage<?> result = serialCL != null ? executeWithResultSerial(query, serialCL)
+                   ResultMessage<?> result = serialCL != null ? executeWithResultSerial(query, serialCL, paging)
                                                               : paging ? executeWithResult(query)
                                                                        : executeWithResultNoPaging(query);
                    reference.set(result.getCustomPayload());
@@ -566,14 +567,14 @@ public class SensorsTest extends TestBaseImpl
 
     /**
      * Executes a query with the given serial consistency level ({@code SERIAL} or {@code LOCAL_SERIAL}), routing
-     * through {@code StorageProxy.readWithPaxos}. Always uses {@link PageSize#NONE} since SERIAL reads are
-     * single-partition and the non-paging path is sufficient.
+     * through {@code StorageProxy.readWithPaxos}. Uses a page size of 512 rows when {@code paging} is {@code true}
+     * (taking the paging path), otherwise {@link PageSize#NONE} (taking the non-paging path).
      */
-    private static ResultMessage<?> executeWithResultSerial(String query, String serialConsistencyLevel)
+    private static ResultMessage<?> executeWithResultSerial(String query, String serialConsistencyLevel, boolean paging)
     {
         QueryHandler.Prepared prepared = QueryProcessor.prepareInternal(query);
         QueryOptions options = QueryOptions.create(org.apache.cassandra.db.ConsistencyLevel.valueOf(serialConsistencyLevel),
-                                                   null, false, PageSize.NONE, null, null,
+                                                   null, false, paging ? PageSize.inRows(512) : PageSize.NONE, null, null,
                                                    ProtocolVersion.CURRENT, prepared.keyspace);
         return prepared.statement.execute(QueryProcessor.internalQueryState(), options, Dispatcher.RequestTime.forImmediateExecution());
     }
