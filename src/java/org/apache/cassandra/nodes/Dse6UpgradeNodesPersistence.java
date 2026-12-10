@@ -268,16 +268,6 @@ public class Dse6UpgradeNodesPersistence extends NodesPersistence
         return CC4NodesFileReader.readLocalWorkloads();
     }
 
-    /**
-     * The DSE workload fields of every entry of {@code nodes/peers}, read without recovering an interrupted DSE write.
-     * @return the fields of every entry, empty if there is no {@code nodes/peers} or it holds no peer
-     * @throws RuntimeException if the file exists but cannot be read or parsed
-     */
-    public static List<DseNodeWorkloads> peerWorkloadsInNodesDirectory()
-    {
-        return CC4NodesFileReader.readPeerWorkloads();
-    }
-
     /** On a re-import, keeps per table the later truncation record of DSE's file and of the tables (same host id). */
     private static void keepLaterTruncationRecords(LocalInfo migrated, LocalInfo fromTables)
     {
