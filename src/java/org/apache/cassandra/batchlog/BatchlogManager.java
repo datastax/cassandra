@@ -73,6 +73,7 @@ import org.apache.cassandra.locator.ReplicaLayout;
 import org.apache.cassandra.locator.ReplicaPlan;
 import org.apache.cassandra.locator.Replicas;
 import org.apache.cassandra.metrics.StorageMetrics;
+import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.net.Message;
 import org.apache.cassandra.net.MessageFlag;
 import org.apache.cassandra.net.MessagingService;
@@ -433,10 +434,22 @@ public class BatchlogManager implements BatchlogManagerMBean
                          id, version, RECOVERY.replace("<id>", id.toString()));
     }
 
-    /** Whether the serializers of this node decode a mutation at {@code version}. */
+    /**
+     * Whether this node decodes the mutations of a batch stored with {@code version} (a DSE 6 version through
+     * {@link DseCompat#storedDecodingVersion}).
+     */
     @VisibleForTesting
     static boolean isSupportedVersion(int version)
     {
+        // the rows DSE 6 left in system.batches carry DSE's messaging versions, in every mode
+        try
+        {
+            version = DseCompat.storedDecodingVersion(version);
+        }
+        catch (IllegalArgumentException e)
+        {
+            return false;
+        }
         if (version < MessagingService.minimum_version)
             return false;
         for (MessagingService.Version v : MessagingService.Version.values())
@@ -814,7 +827,8 @@ public class BatchlogManager implements BatchlogManagerMBean
                 ret += serializedMutation.remaining();
                 try (DataInputBuffer in = new DataInputBuffer(serializedMutation, true))
                 {
-                    addMutation(Mutation.serializer.deserialize(in, version));
+                    // the rows DSE 6 left in system.batches carry DSE's messaging versions, in every mode
+                    addMutation(Mutation.serializer.deserialize(in, DseCompat.storedDecodingVersion(version)));
                 }
             }
 

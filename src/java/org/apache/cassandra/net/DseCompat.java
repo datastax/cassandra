@@ -58,11 +58,6 @@ public final class DseCompat
     /** DSE 6.9.7 and later, relative version 6 (see {@link #DSE_60_VERSION}). */
     public static final int DSE_697_VERSION = 6 << 8;
 
-    /** The DSE 6 messaging versions {@link #storedDecodingVersion} maps, as error messages list them. */
-    public static final String DSE_STORED_VERSIONS_TEXT = String.format("%d, %d, %d, %d, %d or %d", DSE_60_VERSION, DSE_603_VERSION,
-                                                                        DSE_68_VERSION, DSE_681_VERSION, DSE_69_VERSION,
-                                                                        DSE_697_VERSION);
-
     /** The lowest DSE messaging version in a handshake or a gossiped {@code NET_VERSION}; see {@link #dialectFor}. */
     public static final int DSE_HANDSHAKE_MIN = DSE_60_VERSION;
 
