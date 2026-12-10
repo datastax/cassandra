@@ -1,4 +1,3 @@
-<<<<<<< HEAD
 5.0.9
  * Report cancelled read command execution to coordinator as a RequestFailure.TIMEOUT (CASSANDRA-21468)
  * Remove inFlightEcho entry on ECHO_REQ failure (CASSANDRA-21428)
