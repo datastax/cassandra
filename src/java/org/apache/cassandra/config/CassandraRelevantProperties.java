@@ -980,12 +980,6 @@ public enum CassandraRelevantProperties
     /** Whether to validate terms that will be SAI indexed at the coordinator */
     SAI_VALIDATE_TERMS_AT_COORDINATOR("cassandra.sai.validate_terms_at_coordinator", "true"),
 
-    // Vectors an Affine INT8 memtable index records, and searches exactly, before it fixes the mean it centers on
-    SAI_VECTOR_AINT8_COLD_START_VECTORS("cassandra.sai.vector.aint8_cold_start_vectors", "1024"),
-    // Build and search memtable vector indexes with Affine INT8 codes, reranked with the full-precision vectors (read
-    // from the memtable's stored cells on trie memtables). False falls back to full-precision memtable indexes; read
-    // when each memtable index is created, so a change applies from the next memtable.
-    SAI_VECTOR_AINT8_LIVE_INDEX("cassandra.sai.vector.aint8_live_index", "true"),
     // When writing a vector graph built from sstables (compaction, index build, streaming), encode layer 0 nodes in
     // parallel and subsequently use async io for writes. Defaults to false. When not set, the deprecated
     // cassandra.sai.vector.encode_and_write_graph_in_parallel.enabled is used.
@@ -1029,6 +1023,15 @@ public enum CassandraRelevantProperties
     SAI_VECTOR_FLUSH_PERIOD_IN_MILLIS("cassandra.sai.vector_flush_period_in_millis", "-1"),
     // Use non-positive value to disable it. When num of rows in SAI vector memtable index reaches the threshold, it triggers flush
     SAI_VECTOR_FLUSH_THRESHOLD_MAX_ROWS("cassandra.sai.vector_flush_threshold_max_rows", "-1"),
+
+    // How memtable vector indexes build and search their graphs: aint8 (Affine INT8 codes) or fp (full-precision
+    // vectors). aint8 reranks with the full-precision vectors, read from the memtable's stored cells on trie memtables.
+    // Read when each memtable index is created, so a change applies from the next memtable. Flushed segments are written
+    // the same way whatever the memtable index used.
+    SAI_VECTOR_LIVE_INDEX("cassandra.sai.vector.live_index", "aint8"),
+    // Vectors a compressed memtable index records, and searches exactly, before it fixes its model (for Affine INT8,
+    // the mean it centers on) when it has none to start from
+    SAI_VECTOR_LIVE_INDEX_COLD_START_VECTORS("cassandra.sai.vector.live_index_cold_start_vectors", "1024"),
 
     // NVQ number of subvectors. This isn't really expected to change much so we're only exposing
     // it as a global variable in case it's needed.

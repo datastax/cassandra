@@ -102,7 +102,7 @@ public class VectorMemtableIndex extends AbstractMemtableIndex
         this.graph = new CassandraOnHeapGraph<>(indexContext, true, mt);
     }
 
-    /** Whether this index builds its graph with Affine INT8 codes and reranks with full-precision vectors. */
+    /** Whether this index builds its graph with compressed codes and reranks with full-precision vectors. */
     public boolean hasCompressedLiveIndex()
     {
         return graph.hasCompressedLiveIndex();
@@ -115,13 +115,20 @@ public class VectorMemtableIndex extends AbstractMemtableIndex
         return graph.vectorsHoldingCopies();
     }
 
-    /** The number of distinct vectors this index holds. */
     @VisibleForTesting
     public boolean isReachable(VectorFloat<?> vector) throws IOException
     {
         return graph.isReachable(vector);
     }
 
+    /** The mean an Affine INT8 live index centers its codes on; null while it is cold, or for other indexes. */
+    @VisibleForTesting
+    public VectorFloat<?> liveIndexMean()
+    {
+        return graph.liveIndexMean();
+    }
+
+    /** The number of distinct vectors this index holds. */
     @VisibleForTesting
     public int distinctVectors()
     {

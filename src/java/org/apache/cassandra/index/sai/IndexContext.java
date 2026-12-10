@@ -62,6 +62,7 @@ import org.apache.cassandra.index.sai.analyzer.AbstractAnalyzer;
 import org.apache.cassandra.index.sai.disk.format.IndexFeatureSet;
 import org.apache.cassandra.index.sai.disk.format.Version;
 import org.apache.cassandra.index.sai.disk.v1.IndexWriterConfig;
+import org.apache.cassandra.index.sai.disk.vector.LiveIndexMean;
 import org.apache.cassandra.index.sai.disk.vector.VectorValidation;
 import org.apache.cassandra.index.sai.iterators.KeyRangeAntiJoinIterator;
 import org.apache.cassandra.index.sai.iterators.KeyRangeIterator;
@@ -140,6 +141,8 @@ public class IndexContext
     private final VectorSimilarityFunction vectorSimilarityFunction;
 
     private final ConcurrentMap<Memtable, MemtableIndex> liveMemtables = new ConcurrentHashMap<>();
+    // the mean vector memtable indexes center Affine INT8 codes on, carried across memtables
+    private final LiveIndexMean liveIndexMean = new LiveIndexMean();
 
     private final IndexViewManager viewManager;
     @SuppressWarnings("OptionalUsedAsFieldOrParameterType")
@@ -644,6 +647,12 @@ public class IndexContext
     public View getView()
     {
         return viewManager.getView();
+    }
+
+    /** The mean vector this index's memtable indexes center Affine INT8 codes on; see {@link LiveIndexMean}. */
+    public LiveIndexMean getLiveIndexMean()
+    {
+        return liveIndexMean;
     }
 
     public View getReferencedView(long timeoutNanos)

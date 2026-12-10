@@ -30,6 +30,7 @@ import org.slf4j.LoggerFactory;
 import io.github.jbellis.jvector.graph.ImmutableGraphIndex;
 import io.github.jbellis.jvector.graph.GraphSearcher;
 import io.github.jbellis.jvector.graph.disk.feature.FeatureId;
+import io.github.jbellis.jvector.graph.disk.feature.NVQ;
 import io.github.jbellis.jvector.graph.disk.OnDiskGraphIndex;
 import io.github.jbellis.jvector.graph.similarity.DefaultSearchScoreProvider;
 import io.github.jbellis.jvector.graph.similarity.SearchScoreProvider;
@@ -75,6 +76,9 @@ public class CassandraDiskAnn
     private final Set<FeatureId> features;
     private final ImmutableGraphIndex graph;
     private final boolean usesNVQ;
+    // the mean the graph's NVQ vectors are centered on: the mean of the segment's vectors; null without NVQ
+    @Nullable
+    private final VectorFloat<?> nvqMean;
     private final VectorSimilarityFunction similarityFunction;
     @Nullable
     private final CompressedVectors compressedVectors;
@@ -107,6 +111,7 @@ public class CassandraDiskAnn
         features = rawGraph.getFeatureSet();
         graph = rawGraph;
         usesNVQ = features.contains(FeatureId.NVQ_VECTORS);
+        nvqMean = usesNVQ ? ((NVQ) rawGraph.getFeatures().get(FeatureId.NVQ_VECTORS)).getNVQuantization().globalMean : null;
 
         // This is helpful for understanding what features are enabled for a given index. Features is an EnumSet
         // so the toString() method will print all the enabled features.
@@ -336,6 +341,13 @@ public class CassandraDiskAnn
     public boolean containsUnitVectors()
     {
         return pqUnitVectors;
+    }
+
+    /** The mean of the segment's vectors, which its NVQ vectors are centered on; null without NVQ. */
+    @Nullable
+    public VectorFloat<?> nvqMean()
+    {
+        return nvqMean;
     }
 
     public int maxDegree()
