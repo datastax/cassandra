@@ -18,6 +18,7 @@
 package org.apache.cassandra.net;
 
 import java.io.IOException;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.SocketAddress;
 import java.security.cert.Certificate;
@@ -433,6 +434,10 @@ public class InboundConnectionInitiator
                 return;
             }
 
+            // DSE 6.8.65 hangs up after the answer and reconnects with a plain message, which may be handled at once
+            // on another event loop: remember first who it said it is
+            if (initiate.announcesDse())
+                AnnouncedDsePeers.record(remote.getAddress(), initiate.dseMessagingVersion);
             logger.debug("peer {} sent a pre-4.0 handshake (requested version {}); answering {}", remote, requested, DseCompat.DSE_DIALECT);
             ByteBuf response = HandshakeProtocol.Accept.respondPre40(DseCompat.DSE_DIALECT, ctx.alloc());
             AsyncChannelPromise.writeAndFlush(ctx, response, (ChannelFutureListener) future -> {
@@ -490,6 +495,8 @@ public class InboundConnectionInitiator
                 failHandshake(ctx);
                 return;
             }
+            InetAddress source = ((InetSocketAddress) ctx.channel().remoteAddress()).getAddress();
+            AnnouncedDsePeers.rekey(source, confirmOutboundPre40.from);
             setupMessagingPipeline(confirmOutboundPre40.from, DseCompat.DSE_DIALECT, DseCompat.DSE_DIALECT, ctx.pipeline());
         }
 
