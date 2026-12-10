@@ -83,8 +83,9 @@ import static org.junit.Assert.assertTrue;
  * longer owned when configured to reject such hints); a hint they fail to apply gets a failure response. A hint file is
  * therefore removed only once every hint in it was acknowledged; without an acknowledgement, or with a failure
  * response, the file stays and is sent again, and a WARN names the node, the count and the file. The DSE_5_1 mode sends
- * hints to a peer at version 11 the same way and logs the same WARN; DSE 5.1.51 answers as DSE 6 does, except that a
- * hint whose write fails asynchronously gets no answer.
+ * hints to a peer at version 11 the same way and logs the same WARN; DSE 5.1.51 answers as DSE 6 does (it re-hints,
+ * then acknowledges, a hint of a range it no longer owns), except that a hint whose write fails asynchronously gets no
+ * answer.
  * <p>
  * The responses are built byte by byte in DSE's layout at version 11 (the Cassandra 3.0 header), read with the pre-4.0
  * codec ({@code Message.Serializer.deserialize} at version 11; the header-first path of the inbound handler reads the
