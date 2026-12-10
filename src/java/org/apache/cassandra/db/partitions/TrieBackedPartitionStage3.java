@@ -543,6 +543,16 @@ public class TrieBackedPartitionStage3 implements Partition
                                                                 BYTE_COMPARABLE_VERSION);
     }
 
+    /// The static row with only the columns selected, never null.
+    private Row staticRow(ColumnFilter selection)
+    {
+        if (selection.fetchedColumns().statics.isEmpty())
+            return Rows.EMPTY_STATIC_ROW;
+
+        Row row = staticRow().filter(selection, metadata());
+        return row == null ? Rows.EMPTY_STATIC_ROW : row;
+    }
+
     /// Implementation of [UnfilteredRowIterator] for this partition.
     ///
     /// Currently, this implementation has to revert the transformation done to partition-level deletions. To do that,
@@ -558,12 +568,12 @@ public class TrieBackedPartitionStage3 implements Partition
         final DeletionAwareTrie<Object, TrieTombstoneMarker> trie;
         final Row staticRow;
 
-        protected UnfilteredIterator(ColumnFilter selection, DeletionAwareTrie<Object, TrieTombstoneMarker> trie, boolean reversed)
+        protected UnfilteredIterator(ColumnFilter selection, DeletionAwareTrie<Object, TrieTombstoneMarker> trie, Row staticRow, boolean reversed)
         {
-            this(selection, trie, reversed, TrieBackedPartitionStage3.this.partitionLevelDeletion());
+            this(selection, trie, staticRow, reversed, TrieBackedPartitionStage3.this.partitionLevelDeletion());
         }
 
-        private UnfilteredIterator(ColumnFilter selection, DeletionAwareTrie<Object, TrieTombstoneMarker> trie, boolean reversed, DeletionTime partitionLevelDeletion)
+        private UnfilteredIterator(ColumnFilter selection, DeletionAwareTrie<Object, TrieTombstoneMarker> trie, Row staticRow, boolean reversed, DeletionTime partitionLevelDeletion)
         {
             super(trie.mergedTrieSwitchable(TrieBackedPartitionStage3::combineDataAndDeletion),
                   Direction.fromBoolean(reversed));
@@ -571,8 +581,7 @@ public class TrieBackedPartitionStage3 implements Partition
             this.selection = selection;
             this.reversed = reversed;
             this.partitionLevelDeletion = partitionLevelDeletion;
-            Row staticRow = TrieBackedPartitionStage3.this.staticRow().filter(selection, metadata());
-            this.staticRow = staticRow != null ? staticRow : Rows.EMPTY_STATIC_ROW;
+            this.staticRow = staticRow;
         }
 
         @Override
@@ -669,17 +678,13 @@ public class TrieBackedPartitionStage3 implements Partition
 
     public UnfilteredRowIterator unfilteredIterator(ColumnFilter selection, ByteComparable[] bounds, boolean reversed)
     {
+        Row staticRow = staticRow(selection);
         if (bounds.length == 0)
-        {
-            Row staticRow = staticRow().filter(selection, metadata());
-            if (staticRow == null)
-                staticRow = Rows.EMPTY_STATIC_ROW;
             return UnfilteredRowIterators.noRowsIterator(metadata, partitionKey, staticRow, partitionLevelDeletion(), reversed);
-        }
 
         DeletionAwareTrie<Object, TrieTombstoneMarker> slicedTrie =
             trie.intersect(TrieSet.ranges(BYTE_COMPARABLE_VERSION, bounds));
-        return new UnfilteredIterator(selection, slicedTrie, reversed);
+        return new UnfilteredIterator(selection, slicedTrie, staticRow, reversed);
     }
 
     public UnfilteredRowIterator unfilteredIterator(ColumnFilter selection, Slices slices, boolean reversed)
