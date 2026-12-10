@@ -41,6 +41,7 @@ import org.apache.cassandra.db.rows.Cell;
 import org.apache.cassandra.db.rows.DeserializationHelper;
 import org.apache.cassandra.db.rows.Row;
 import org.apache.cassandra.db.rows.UnfilteredRowIterator;
+import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.SchemaConstants;
@@ -147,7 +148,8 @@ public class PaxosRows
         if (cell == null)
             throw new IllegalStateException();
 
-        return PartitionUpdate.fromBytes(cell.buffer(), version);
+        // the rows DSE 6 left in system.paxos carry DSE's messaging versions, in every mode
+        return PartitionUpdate.fromBytes(cell.buffer(), DseCompat.storedDecodingVersion(version));
     }
 
     private static Ballot getBallot(Row row, ColumnMetadata cmeta)
@@ -182,7 +184,8 @@ public class PaxosRows
             if (!proposalValue.hasRemaining())
                 return true;
 
-            return isEmpty(proposalValue, DeserializationHelper.Flag.LOCAL, key);
+            int version = DseCompat.storedDecodingVersion(proposalVersion);
+            return isEmpty(proposalValue, DeserializationHelper.Flag.LOCAL, key, version);
         }
         catch (IOException e)
         {
