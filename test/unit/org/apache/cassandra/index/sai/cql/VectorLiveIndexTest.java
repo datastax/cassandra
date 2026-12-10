@@ -285,7 +285,7 @@ public class VectorLiveIndexTest extends VectorTester
         if (compressed && memtable.equals("trie"))
             assertEquals(liveIndex, 0, index.vectorsHoldingCopies());
         else
-            assertEquals(liveIndex, index.distinctVectors(), index.vectorsHoldingCopies());
+            assertEquals(liveIndex, index.getRowCount(), index.vectorsHoldingCopies());
     }
 
     // ---------------------------------------------------------------------------------------------

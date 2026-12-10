@@ -81,9 +81,9 @@ import io.github.jbellis.jvector.vector.types.VectorTypeSupport;
 import org.agrona.collections.IntHashSet;
 import org.apache.cassandra.concurrent.ExecutorPlus;
 import org.apache.cassandra.config.CassandraRelevantProperties;
+import org.apache.cassandra.db.Clustering;
 import org.apache.cassandra.db.compaction.CompactionSSTable;
 import org.apache.cassandra.db.marshal.VectorType;
-import org.apache.cassandra.db.Clustering;
 import org.apache.cassandra.db.memtable.Memtable;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.index.sai.IndexContext;
@@ -191,7 +191,7 @@ public class CassandraOnHeapGraph<T> implements Accountable
         // A memtable index builds its graph with compressed codes (Affine INT8 by default) and reranks with
         // full-precision vectors, read from the memtable's stored cells where the memtable keeps them in place.
         // Indexes built for writing (compaction, index builds), versions without V5 postings and the fp setting keep
-        // today's full-precision graph.
+        // the full-precision graph.
         String liveKind = CassandraRelevantProperties.SAI_VECTOR_LIVE_INDEX.getString();
         boolean compressedLive = forSearching && memtable != null && usesCompressedLiveIndex(context.version());
         memtableVectors = compressedLive ? new MemtableVectorValues(dimension) : null;
@@ -250,12 +250,14 @@ public class CassandraOnHeapGraph<T> implements Accountable
                 options.globallyCenter = false;
                 StreamingPQIndex.Model model = null;
                 var onDisk = getPqIfPresent(context, preferredCompression::equals);
+                Object previous = context.getLiveIndexModel();
                 if (onDisk != null && onDisk.pq.getOriginalDimension() == dimension)
                     model = new StreamingPQIndex.Model(onDisk.pq, similarityFunction);
-                else if (context.getLiveIndexModel() instanceof StreamingPQIndex.Model
-                         && ((StreamingPQIndex.Model) context.getLiveIndexModel()).similarityFunction() == similarityFunction)
-                    model = (StreamingPQIndex.Model) context.getLiveIndexModel();
+                else if (previous instanceof StreamingPQIndex.Model
+                         && ((StreamingPQIndex.Model) previous).similarityFunction() == similarityFunction)
+                    model = (StreamingPQIndex.Model) previous;
                 liveModel = model;
+                // a cold start trains 256 clusters per subspace, as flushes do (see computeOrRefineFrom)
                 liveIndex = model != null
                             ? StreamingPQIndex.withModel(vectorValues, model, builders, options)
                             : StreamingPQIndex.coldStart(vectorValues, similarityFunction, preferredCompression.getCompressedSize(),
@@ -329,6 +331,7 @@ public class CassandraOnHeapGraph<T> implements Accountable
     }
 
     /** Whether this index builds its graph with compressed codes and reranks with full precision. */
+    @VisibleForTesting
     public boolean hasCompressedLiveIndex()
     {
         return liveIndex != null;
@@ -814,7 +817,7 @@ public class CassandraOnHeapGraph<T> implements Accountable
                                  : NVQuantization.compute(vectorValues, NUM_SUB_VECTORS);
 
             try (var indexWriter = createIndexWriter(indexFile, termsOffset, perIndexComponents.context(), ordinalMapper, compressor, nvq);
-                 var view = builder().getGraph().getView())
+                 var view = builder.getGraph().getView())
             {
                 indexWriter.getOutput().seek(indexFile.length()); // position at the end of the previous segment before writing our own header
                 SAICodecUtils.writeHeader(SAICodecUtils.toLuceneOutput(indexWriter.getOutput()), perIndexComponents.version());
