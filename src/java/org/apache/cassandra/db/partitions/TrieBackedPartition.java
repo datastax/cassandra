@@ -759,22 +759,18 @@ public class TrieBackedPartition implements Partition
         return MERGE_TOMBSTONE_RANGES;
     }
 
-    private static final InMemoryBaseTrie.UpsertTransformer<Object, TrieTombstoneMarker> IGNORE_UPDATE = (left, right) -> left;
-
     /// Resolver for applying incoming deletions to existing data in trie-backed partitions. We assume that the data is
-    /// not affected by the deletion.
+    /// not affected by the deletion. Null, so that mutators skip applying the deletions.
     public static InMemoryBaseTrie.UpsertTransformer<Object, TrieTombstoneMarker> noIncomingSelfDeletion()
     {
-        return IGNORE_UPDATE;
+        return null;
     }
 
-    private static final BiFunction<TrieTombstoneMarker, Object, Object> IGNORE_EXISTING = (left, right) -> right;
-
     /// Resolver for applying existing deletions to incoming data in trie-backed partitions. We assume that the data is
-    /// not affected by the deletion.
+    /// not affected by the deletion. Null, so that mutators skip applying the deletions.
     public static BiFunction<TrieTombstoneMarker, Object, Object> noExistingSelfDeletion()
     {
-        return IGNORE_EXISTING;
+        return null;
     }
 
     protected static InMemoryDeletionAwareTrie<Object, TrieTombstoneMarker> newTrieWithPartitionMarker()
