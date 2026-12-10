@@ -52,7 +52,7 @@ final class AnnouncedDsePeers
      */
     static void record(InetAddress source, int dseVersion)
     {
-        if (recordUnlessRemoved(InetAddressAndPort.getByAddress(source), dseVersion))
+        if (recordUnlessRemoved(source, dseVersion))
             logger.debug("DSE 6 compatibility mode: {} sent a DSE-flagged first message at DSE messaging version {}; " +
                          "used for the TLS port of that address and to record it at the dialect while its gossip " +
                          "names no DSE version",
@@ -70,20 +70,20 @@ final class AnnouncedDsePeers
             return;
         Integer version = ANNOUNCED.remove(source);
         if (version != null)
-            recordUnlessRemoved(peer, version);
+            recordUnlessRemoved(peer.getAddress(), version);
     }
 
     /**
-     * Records {@code version} at {@code peer}'s address unless the gossiper has just removed {@code peer}, and returns
-     * whether that changed the recorded version. The gossiper quarantines a removed peer before it forgets its
-     * announcement, and the check runs in the same {@code compute} as the record, so a handshake in flight during the
-     * removal brings nothing back.
+     * Records {@code version} at {@code address} unless the gossiper has just removed an endpoint at that address, at
+     * any port, as {@link #forget} forgets every port; returns whether that changed the recorded version. The gossiper
+     * quarantines a removed peer before it forgets its announcement, and the check runs in the same {@code compute} as
+     * the record, so a handshake in flight during the removal brings nothing back.
      */
-    private static boolean recordUnlessRemoved(InetAddressAndPort peer, int version)
+    private static boolean recordUnlessRemoved(InetAddress address, int version)
     {
         boolean[] changed = { false };
-        ANNOUNCED.compute(peer.getAddress(), (address, current) -> {
-            if (Gossiper.instance.inJustRemovedEndpoints(peer))
+        ANNOUNCED.compute(address, (key, current) -> {
+            if (Gossiper.instance.inJustRemovedAddresses(address))
                 return current;
             changed[0] = current == null || current != version;
             return version;

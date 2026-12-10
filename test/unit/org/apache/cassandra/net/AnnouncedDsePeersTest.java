@@ -115,6 +115,23 @@ public class AnnouncedDsePeersTest
         assertThat(AnnouncedDsePeers.announced(removed)).isFalse();
     }
 
+    /** An endpoint removed at a port other than the storage port quarantines its whole address, as forgetting does. */
+    @Test
+    public void nothingIsRecordedForAnAddressRemovedAtAnotherPort() throws Exception
+    {
+        InetAddressAndPort removed = InetAddressAndPort.getByName("127.0.0.237:7001");
+        assertThat(removed.getPort()).isNotEqualTo(DatabaseDescriptor.getStoragePort());
+        Gossiper.instance.replacementQuarantine(removed);
+
+        AnnouncedDsePeers.record(removed.getAddress(), DseCompat.DSE_681_VERSION);
+        assertThat(AnnouncedDsePeers.announced(removed)).isFalse();
+
+        InetAddressAndPort source = InetAddressAndPort.getByName("127.0.0.238");
+        AnnouncedDsePeers.record(source.getAddress(), DseCompat.DSE_681_VERSION);
+        AnnouncedDsePeers.rekey(source.getAddress(), InetAddressAndPort.getByAddress(removed.getAddress()));
+        assertThat(AnnouncedDsePeers.announced(removed)).isFalse();
+    }
+
     /** An announcement is logged at DEBUG when the DSE version recorded for its address changes. */
     @Test
     public void announcementIsLoggedWhenItsVersionChanges() throws Exception

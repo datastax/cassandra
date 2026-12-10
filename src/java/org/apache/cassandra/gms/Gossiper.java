@@ -20,6 +20,7 @@ package org.apache.cassandra.gms;
 import java.io.ByteArrayInputStream;
 import java.io.DataInputStream;
 import java.io.IOException;
+import java.net.InetAddress;
 import java.net.UnknownHostException;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -1436,9 +1437,21 @@ public class Gossiper implements IFailureDetectionEventListener, GossiperMBean, 
         return endpointStateMap.get(ep);
     }
 
+    @VisibleForTesting
     public boolean inJustRemovedEndpoints(InetAddressAndPort ep)
     {
         return justRemovedEndpoints.containsKey(ep);
+    }
+
+    /** Whether an endpoint at {@code address}, at any port, is quarantined after its removal. */
+    public boolean inJustRemovedAddresses(InetAddress address)
+    {
+        for (InetAddressAndPort ep : justRemovedEndpoints.keySet())
+        {
+            if (ep.getAddress().equals(address))
+                return true;
+        }
+        return false;
     }
 
     public EndpointState copyEndpointStateForEndpoint(InetAddressAndPort ep)
