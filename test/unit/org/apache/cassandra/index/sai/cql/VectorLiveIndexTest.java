@@ -36,6 +36,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 
+import io.github.jbellis.jvector.graph.StreamingAffineInt8Index;
+import io.github.jbellis.jvector.graph.StreamingPQIndex;
 import io.github.jbellis.jvector.vector.VectorizationProvider;
 import io.github.jbellis.jvector.vector.types.VectorFloat;
 import org.junit.After;
@@ -63,7 +65,7 @@ import static org.junit.Assert.assertTrue;
  * index is still cold, or whose rows are all deleted) and truncation, with searches running while memtables flush and
  * are discarded. Each case runs with today's full-precision live index, with the Affine INT8 (AINT8) live index, which
  * builds its graph with 8-bit codes and reranks with the full-precision vectors that a trie memtable stores (other
- * memtables keep their own copies).
+ * memtables keep their own copies), and with the PQ live index, which does the same with PQ codes.
  * <p>
  * Every search asks for the whole live graph ({@code rerank_k} at least the number of distinct vectors, brute force
  * off), so its results must be the exact nearest rows of a model of the table.
@@ -89,7 +91,9 @@ public class VectorLiveIndexTest extends VectorTester
         return List.of(new Object[]{ "fp-trie", "fp", 1024, "trie" },
                        new Object[]{ "aint8-trie", "aint8", 16, "trie" },
                        new Object[]{ "aint8-cold-trie", "aint8", 100_000, "trie" },
-                       new Object[]{ "aint8-skiplist", "aint8", 16, "skiplist" });
+                       new Object[]{ "aint8-skiplist", "aint8", 16, "skiplist" },
+                       // PQ trains after at least its 256 clusters' worth of vectors
+                       new Object[]{ "pq-trie", "pq", 256, "trie" });
     }
 
     private final Random random = new Random(42);
@@ -440,10 +444,27 @@ public class VectorLiveIndexTest extends VectorTester
         float[] expected = meanOfRows();
         flush();
         write(10, 0, randomVector());
-        var model = memtableIndex().liveIndexStartModel();
+        var model = (StreamingAffineInt8Index.Model) memtableIndex().liveIndexStartModel();
         assertNotNull(model);
         assertEquals(100, model.count());
         assertMean(expected, model.mean());
+        assertExact("euclidean", 10);
+    }
+
+    /** The next memtable's PQ index starts from the PQ of the newest flushed segment, as flushes reuse it. */
+    @Test
+    public void testPqStartsFromOnDiskPq()
+    {
+        Assume.assumeTrue(kind.equals("pq"));
+        createVectorTable("euclidean");
+        load(11, 100); // enough rows for the flush to write PQ
+        flush();
+        write(11, 0, randomVector());
+        var model = (StreamingPQIndex.Model) memtableIndex().liveIndexStartModel();
+        assertNotNull(model);
+        var sai = (StorageAttachedIndex) getCurrentColumnFamilyStore().indexManager.listIndexes().iterator().next();
+        var segment = sai.getIndexContext().getView().getIndexes().iterator().next().getSegments().get(0);
+        assertEquals(((V2VectorIndexSearcher) segment.getIndexSearcher()).getPQ(), model.codebooks());
         assertExact("euclidean", 10);
     }
 
