@@ -1294,7 +1294,10 @@ public class OutboundConnection
                 int index = sslFallbackEnabled && settings.withEncryption() && settings.encryption.getOptional() ?
                             (int) (connectionAttempts - 1) % fallBackSslFallbackConnectionTypes.length : 0;
                 SslFallbackConnectionType sslConnectionType = fallBackSslFallbackConnectionTypes[index];
-                sslConnectionType = DseTlsPorts.sslFallback(settings, messagingVersion, sslConnectionType);
+                // DSE 6 mode: no plain-text retry of an encrypted connection to a peer that may be DSE
+                if (sslConnectionType == SslFallbackConnectionType.NO_SSL
+                    && DseTlsPorts.refusesPlainTextRetry(settings, messagingVersion))
+                    sslConnectionType = SslFallbackConnectionType.SERVER_CONFIG;
                 if (sslConnectionType != SslFallbackConnectionType.SERVER_CONFIG)
                 {
                     logger.info("ConnectionId {} is falling back to {} reconnect strategy for retry",

@@ -527,14 +527,14 @@ public class DseDialectVersionsTest
     }
 
     /**
-     * A plain pre-4.0 handshake at 11 from the address of a DSE-flagged first message lowers the version of a peer
-     * gossiping 4.0 or later, as DSE 6.8.65 reconnects once rolled back. Upgraded again, the peer may still send a
-     * plain message at 11 from a stale version of this node, recorded at the dialect while the flagged message is
-     * known; its first 4.0-style handshake raises it to 4.0 or later and forgets the flagged message, so that a later
-     * plain message at 11 no longer lowers it.
+     * A plain pre-4.0 handshake at 11 from a peer that announced DSE lowers the version of a peer gossiping 4.0 or
+     * later, as DSE 6.8.65 reconnects once rolled back. Upgraded again, the peer may still send a plain message at 11
+     * from a stale version of this node, recorded at the dialect while the announcement is known; its first 4.0-style
+     * handshake raises it to 4.0 or later and forgets the announcement, so that a later plain message at 11 no longer
+     * lowers it.
      */
     @Test
-    public void pre40HandshakeAfterAFlaggedFirstMessageFromTheSameAddressLowersThePeer() throws Exception
+    public void pre40HandshakeFromAPeerThatAnnouncedDseLowersIt() throws Exception
     {
         dse6();
         InetAddressAndPort rolledBack = InetAddressAndPort.getByName("127.0.0.226:7000");
@@ -543,7 +543,7 @@ public class DseDialectVersionsTest
         try
         {
             versions.set(rolledBack, current_version);
-            DseDialectVersions.flaggedFirstMessage(rolledBack.getAddress(), DseCompat.DSE_681_VERSION);
+            AnnouncedDsePeers.record(rolledBack.getAddress(), DseCompat.DSE_681_VERSION);
             DseDialectVersions.recordHandshakeVersion(rolledBack, DSE_DIALECT, DSE_DIALECT);
             assertThat(versions.getRaw(rolledBack)).isEqualTo(DSE_DIALECT);
 
@@ -552,7 +552,7 @@ public class DseDialectVersionsTest
             assertThat(versions.getRaw(rolledBack)).isEqualTo(DSE_DIALECT);
             DseDialectVersions.recordHandshakeVersion(rolledBack, current_version, current_version);
             assertThat(versions.getRaw(rolledBack)).isEqualTo(current_version);
-            assertThat(DseDialectVersions.flaggedDseVersion(rolledBack)).isEqualTo(-1);
+            assertThat(AnnouncedDsePeers.version(rolledBack)).isEqualTo(-1);
             DseDialectVersions.recordHandshakeVersion(rolledBack, DSE_DIALECT, DSE_DIALECT);
             assertThat(versions.getRaw(rolledBack)).isEqualTo(current_version);
         }
@@ -560,52 +560,16 @@ public class DseDialectVersionsTest
         {
             Gossiper.instance.unsafeAnnulEndpoint(rolledBack);
             versions.reset(rolledBack);
-            DseDialectVersions.forgetFlaggedFirstMessages();
+            AnnouncedDsePeers.forgetAll();
         }
-    }
-
-    /** A DSE-flagged first message is logged at DEBUG when the DSE version recorded for its address changes. */
-    @Test
-    public void flaggedFirstMessageIsLoggedWhenItsVersionChanges() throws Exception
-    {
-        InetAddressAndPort peer = InetAddressAndPort.getByName("127.0.0.228:7000");
-        Logger dialectLogger = (Logger) LoggerFactory.getLogger(DseDialectVersions.class);
-        Level levelBefore = dialectLogger.getLevel();
-        ListAppender<ILoggingEvent> appender = new ListAppender<>();
-        appender.start();
-        dialectLogger.addAppender(appender);
-        dialectLogger.setLevel(Level.DEBUG);
-        try
-        {
-            DseDialectVersions.flaggedFirstMessage(peer.getAddress(), DseCompat.DSE_681_VERSION);
-            DseDialectVersions.flaggedFirstMessage(peer.getAddress(), DseCompat.DSE_681_VERSION);
-            DseDialectVersions.flaggedFirstMessage(peer.getAddress(), DseCompat.DSE_697_VERSION);
-            assertThat(appender.list).filteredOn(e -> e.getFormattedMessage().contains("DSE-flagged first message"))
-                                     .extracting(ILoggingEvent::getFormattedMessage)
-                                     .containsExactly(flaggedLine(DseCompat.DSE_681_VERSION),
-                                                      flaggedLine(DseCompat.DSE_697_VERSION));
-        }
-        finally
-        {
-            dialectLogger.detachAppender(appender);
-            dialectLogger.setLevel(levelBefore);
-            DseDialectVersions.forgetFlaggedFirstMessages();
-        }
-    }
-
-    private static String flaggedLine(int version)
-    {
-        return "DSE 6 compatibility mode: 127.0.0.228 sent a DSE-flagged first message at DSE messaging version " +
-               version + "; used for the TLS port of that address and to record it at the dialect while its " +
-               "gossip names no DSE version";
     }
 
     /**
-     * The gossiper's removal of an endpoint (decommission, removenode, assassinate, replacement) forgets the
-     * DSE-flagged first message of its address in the DSE 6 mode; outside the mode the gossiper's removal forgets nothing.
+     * The gossiper's removal of an endpoint (decommission, removenode, assassinate, replacement) forgets whether its
+     * address announced DSE in the DSE 6 mode; outside the mode the gossiper's removal forgets nothing.
      */
     @Test
-    public void removedEndpointForgetsItsFlaggedFirstMessage() throws Exception
+    public void removedEndpointForgetsItsDseAnnouncement() throws Exception
     {
         InetAddressAndPort removed = InetAddressAndPort.getByName("127.0.0.227:7000");
         try
@@ -615,10 +579,10 @@ public class DseDialectVersionsTest
             {
                 DatabaseDescriptor.setStorageCompatibilityMode(mode);
                 Gossiper.instance.initializeNodeUnsafe(removed, UUID.randomUUID(), VERSION_40, 1);
-                DseDialectVersions.flaggedFirstMessage(removed.getAddress(), DseCompat.DSE_681_VERSION);
+                AnnouncedDsePeers.record(removed.getAddress(), DseCompat.DSE_681_VERSION);
                 Gossiper.instance.removeEndpoint(removed);
                 int expected = mode.isDse6() ? -1 : DseCompat.DSE_681_VERSION;
-                assertThat(DseDialectVersions.flaggedDseVersion(removed)).as(mode.name()).isEqualTo(expected);
+                assertThat(AnnouncedDsePeers.version(removed)).as(mode.name()).isEqualTo(expected);
                 Gossiper.instance.unsafeAnnulEndpoint(removed);
             }
         }
@@ -626,7 +590,7 @@ public class DseDialectVersionsTest
         {
             Gossiper.instance.unsafeAnnulEndpoint(removed);
             MessagingService.instance().versions.reset(removed);
-            DseDialectVersions.forgetFlaggedFirstMessages();
+            AnnouncedDsePeers.forgetAll();
         }
     }
 

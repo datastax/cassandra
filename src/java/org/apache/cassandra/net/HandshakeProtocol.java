@@ -132,6 +132,12 @@ class HandshakeProtocol
             return acceptVersions == null;
         }
 
+        /** Whether this is a DSE-flagged first message, which announces DSE ({@link AnnouncedDsePeers}). */
+        boolean announcesDse()
+        {
+            return dseMessagingVersion > 0;
+        }
+
         private int encodeFlags()
         {
             int flags = 0;

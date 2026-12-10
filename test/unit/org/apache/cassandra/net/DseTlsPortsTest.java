@@ -72,9 +72,9 @@ import static org.assertj.core.api.Assertions.assertThat;
  * {@code legacy_ssl_storage_port_enabled} is false, because DSE 6 nodes dial an upgraded node there for the connections
  * they encrypt (DSE 6.8 and 6.9 before 6.9.7 always, DSE 6.9.7+ once it has stored a messaging version below DSE
  * 6.9.7's for the node); it dials a DSE 6 peer on {@code ssl_storage_port} below DSE 6.9.7 and on {@code storage_port}
- * from 6.9.7 on, by the DSE version gossip, a DSE-flagged first message or the stored release gives, and by
- * {@code legacy_ssl_storage_port_enabled} when none does. With {@code NONE} the sockets and the ports are the upstream
- * ones.
+ * from 6.9.7 on, by the DSE version gossip, a DSE announcement ({@link AnnouncedDsePeers}) or the stored release gives,
+ * and by {@code legacy_ssl_storage_port_enabled} when none does. With {@code NONE} the sockets and the ports are the
+ * upstream ones.
  */
 public class DseTlsPortsTest
 {
@@ -323,9 +323,9 @@ public class DseTlsPortsTest
 
     /**
      * The outbound port in the DSE 6 mode: gossip's NET_VERSION first (a DSE one, or one below 256 that is no DSE
-     * node's), then the DSE version of a DSE-flagged first message from the peer's address, then the stored release
-     * (no gossip state, or one without NET_VERSION, as right after a restart), then the setting; never for an
-     * unencrypted connection or a peer at 4.0 or later, never with NONE.
+     * node's), then the DSE version the peer's address announced, then the stored release (no gossip state, or one
+     * without NET_VERSION, as right after a restart), then the setting; never for an unencrypted connection or a peer
+     * at 4.0 or later, never with NONE.
      */
     @Test
     public void theOutboundPortOfADsePeer() throws Exception
@@ -340,13 +340,13 @@ public class DseTlsPortsTest
         InetAddressAndPort unknown = InetAddressAndPort.getByName("127.0.0.236:" + storage);
         InetAddressAndPort dse68SavedState = InetAddressAndPort.getByName("127.0.0.237:" + storage);
         InetAddressAndPort hcd12AtTheDialect = InetAddressAndPort.getByName("127.0.0.238:" + storage);
-        // nodes rolled back to DSE whose gossip state is still the stale one of this software: the DSE version of the
-        // flagged first message from their address picks the port
+        // nodes rolled back to DSE whose gossip state is still the stale one of this software: the DSE version their
+        // address announced picks the port
         InetAddressAndPort rolledBackTo69 = InetAddressAndPort.getByName("127.0.0.247:" + storage);
         InetAddressAndPort rolledBackTo697 = InetAddressAndPort.getByName("127.0.0.248:" + storage);
-        // a gossiped DSE version beats the flagged message; the flagged message beats the stored release
-        InetAddressAndPort dse68GossipedFlagged697 = InetAddressAndPort.getByName("127.0.0.249:" + storage);
-        InetAddressAndPort dse68StoredFlagged697 = InetAddressAndPort.getByName("127.0.0.250:" + storage);
+        // a gossiped DSE version beats the announcement; the announcement beats the stored release
+        InetAddressAndPort dse68GossipedAnnounced697 = InetAddressAndPort.getByName("127.0.0.249:" + storage);
+        InetAddressAndPort dse68StoredAnnounced697 = InetAddressAndPort.getByName("127.0.0.250:" + storage);
         try
         {
             Gossiper.instance.initializeNodeUnsafe(dse697Gossiped, UUID.randomUUID(), DseCompat.DSE_697_VERSION, 1);
@@ -364,14 +364,14 @@ public class DseTlsPortsTest
             // gossip has the last word: a stale stored release of an upgraded node is not read
             Nodes.peers().update(upgradedGossiped, p -> p.setReleaseVersion(DSE_68_RELEASE), true);
             Gossiper.instance.initializeNodeUnsafe(rolledBackTo69, UUID.randomUUID(), VERSION_40, 1);
-            DseDialectVersions.flaggedFirstMessage(rolledBackTo69.getAddress(), DseCompat.DSE_69_VERSION);
+            AnnouncedDsePeers.record(rolledBackTo69.getAddress(), DseCompat.DSE_69_VERSION);
             Gossiper.instance.initializeNodeUnsafe(rolledBackTo697, UUID.randomUUID(), VERSION_40, 1);
-            DseDialectVersions.flaggedFirstMessage(rolledBackTo697.getAddress(), DseCompat.DSE_697_VERSION);
-            Gossiper.instance.initializeNodeUnsafe(dse68GossipedFlagged697, UUID.randomUUID(),
+            AnnouncedDsePeers.record(rolledBackTo697.getAddress(), DseCompat.DSE_697_VERSION);
+            Gossiper.instance.initializeNodeUnsafe(dse68GossipedAnnounced697, UUID.randomUUID(),
                                                    DseCompat.DSE_681_VERSION, 1);
-            DseDialectVersions.flaggedFirstMessage(dse68GossipedFlagged697.getAddress(), DseCompat.DSE_697_VERSION);
-            Nodes.peers().update(dse68StoredFlagged697, p -> p.setReleaseVersion(DSE_68_RELEASE), true);
-            DseDialectVersions.flaggedFirstMessage(dse68StoredFlagged697.getAddress(), DseCompat.DSE_697_VERSION);
+            AnnouncedDsePeers.record(dse68GossipedAnnounced697.getAddress(), DseCompat.DSE_697_VERSION);
+            Nodes.peers().update(dse68StoredAnnounced697, p -> p.setReleaseVersion(DSE_68_RELEASE), true);
+            AnnouncedDsePeers.record(dse68StoredAnnounced697.getAddress(), DseCompat.DSE_697_VERSION);
 
             mode(StorageCompatibilityMode.DSE_6_8);
             assertThat(DseTlsPorts.listensTlsOnStoragePort(dse697Gossiped)).isTrue();
@@ -385,8 +385,8 @@ public class DseTlsPortsTest
             assertThat(DseTlsPorts.listensTlsOnStoragePort(hcd12AtTheDialect)).isNull();
             assertThat(DseTlsPorts.listensTlsOnStoragePort(rolledBackTo69)).isFalse();
             assertThat(DseTlsPorts.listensTlsOnStoragePort(rolledBackTo697)).isTrue();
-            assertThat(DseTlsPorts.listensTlsOnStoragePort(dse68GossipedFlagged697)).isFalse();
-            assertThat(DseTlsPorts.listensTlsOnStoragePort(dse68StoredFlagged697)).isTrue();
+            assertThat(DseTlsPorts.listensTlsOnStoragePort(dse68GossipedAnnounced697)).isFalse();
+            assertThat(DseTlsPorts.listensTlsOnStoragePort(dse68StoredAnnounced697)).isTrue();
 
             for (boolean legacyPort : new boolean[]{ false, true })
             {
@@ -401,8 +401,8 @@ public class DseTlsPortsTest
                 assertThat(port(hcd12AtTheDialect, options, DSE_DIALECT)).isEqualTo(legacyPort ? ssl : storage);
                 assertThat(port(rolledBackTo69, options, DSE_DIALECT)).isEqualTo(ssl);
                 assertThat(port(rolledBackTo697, options, DSE_DIALECT)).isEqualTo(storage);
-                assertThat(port(dse68GossipedFlagged697, options, DSE_DIALECT)).isEqualTo(ssl);
-                assertThat(port(dse68StoredFlagged697, options, DSE_DIALECT)).isEqualTo(storage);
+                assertThat(port(dse68GossipedAnnounced697, options, DSE_DIALECT)).isEqualTo(ssl);
+                assertThat(port(dse68StoredAnnounced697, options, DSE_DIALECT)).isEqualTo(storage);
                 // a peer at 4.0 or later is always dialled on storage_port
                 assertThat(port(dse68Gossiped, options, current_version)).isEqualTo(storage);
                 assertThat(port(dse68Gossiped, options, VERSION_40)).isEqualTo(storage);
@@ -424,12 +424,12 @@ public class DseTlsPortsTest
         {
             for (InetAddressAndPort peer : Set.of(dse697Gossiped, dse68Gossiped, upgradedGossiped, dse68SavedState,
                                                   hcd12AtTheDialect, rolledBackTo69, rolledBackTo697,
-                                                  dse68GossipedFlagged697))
+                                                  dse68GossipedAnnounced697))
                 Gossiper.instance.unsafeAnnulEndpoint(peer);
             for (InetAddressAndPort peer : Set.of(dse69Stored, dse68Stored, upgradedGossiped, dse68SavedState,
-                                                  hcd12AtTheDialect, dse68StoredFlagged697))
+                                                  hcd12AtTheDialect, dse68StoredAnnounced697))
                 Nodes.peers().remove(peer, true, true);
-            DseDialectVersions.forgetFlaggedFirstMessages();
+            AnnouncedDsePeers.forgetAll();
         }
     }
 
@@ -571,7 +571,7 @@ public class DseTlsPortsTest
             Nodes.peers().remove(rolledBack, true, true);
             versions.reset(rolledBack);
             versions.reset(FBUtilities.getBroadcastAddressAndPort());
-            DseDialectVersions.forgetFlaggedFirstMessages();
+            AnnouncedDsePeers.forgetAll();
         }
     }
 

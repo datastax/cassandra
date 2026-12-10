@@ -31,7 +31,6 @@ import org.apache.cassandra.gms.ApplicationState;
 import org.apache.cassandra.gms.EndpointState;
 import org.apache.cassandra.gms.Gossiper;
 import org.apache.cassandra.locator.InetAddressAndPort;
-import org.apache.cassandra.net.OutboundConnectionInitiator.SslFallbackConnectionType;
 import org.apache.cassandra.utils.CassandraVersion;
 import org.apache.cassandra.utils.NoSpamLogger;
 
@@ -81,33 +80,35 @@ public final class DseTlsPorts
     }
 
     /**
-     * {@code strategy}, except {@link SslFallbackConnectionType#SERVER_CONFIG} in place of {@code NO_SSL} when
-     * {@link #refusesPlainFallback} refuses it. The streaming connection factory stops when the result differs.
+     * Whether an encrypted connection must not be retried in plain text, by
+     * {@link #refusesPlainTextRetry(OutboundConnectionSettings, int, EndpointMessagingVersions,
+     * EndpointMessagingVersions)} with the connection's and the node's versions. Call it only before a
+     * {@link OutboundConnectionInitiator.SslFallbackConnectionType#NO_SSL} attempt: a refusal is logged at WARN once a
+     * minute per peer.
      */
-    public static SslFallbackConnectionType sslFallback(OutboundConnectionSettings settings, int messagingVersion,
-                                                        SslFallbackConnectionType strategy)
+    public static boolean refusesPlainTextRetry(OutboundConnectionSettings settings, int messagingVersion)
     {
-        if (strategy != SslFallbackConnectionType.NO_SSL || !DseCompat.enabled()
-            || !refusesPlainFallback(settings, messagingVersion, settings.endpointToVersion(),
-                                     MessagingService.instance().versions))
-            return strategy;
+        if (!DseCompat.enabled()
+            || !refusesPlainTextRetry(settings, messagingVersion, settings.endpointToVersion(),
+                                      MessagingService.instance().versions))
+            return false;
 
         NoSpamLogger.log(logger, NoSpamLogger.Level.WARN, settings.to.toString(), 1, TimeUnit.MINUTES,
                          "DSE 6 compatibility mode: not retrying the encrypted internode connections to {} " +
                          "in plain text; check that it accepts TLS on port {}",
                          settings.to, settings.connectTo().getPort());
-        return SslFallbackConnectionType.SERVER_CONFIG;
+        return true;
     }
 
     /**
-     * Whether an encrypted connection must not fall back to plain text: in the mode, unless the attempt is at 4.0 or
+     * Whether an encrypted connection must not be retried in plain text: in the mode, unless the attempt is at 4.0 or
      * later and the connection's or the node's versions know the peer at 4.0 or later, neither below. The node's
-     * versions count because the connection's are a copy taken when it was created.
+     * versions count because the connection's are a copy taken when it was created. Logs nothing.
      */
     @VisibleForTesting
-    static boolean refusesPlainFallback(OutboundConnectionSettings settings, int messagingVersion,
-                                        EndpointMessagingVersions connectionVersions,
-                                        EndpointMessagingVersions nodeVersions)
+    static boolean refusesPlainTextRetry(OutboundConnectionSettings settings, int messagingVersion,
+                                         EndpointMessagingVersions connectionVersions,
+                                         EndpointMessagingVersions nodeVersions)
     {
         if (!DseCompat.enabled() || !settings.withEncryption())
             return false;
@@ -121,9 +122,9 @@ public final class DseTlsPorts
 
     /**
      * Whether {@code peer} listens with TLS on {@code storage_port} (DSE 6.9.7 or later), by the DSE version of its
-     * gossiped {@code NET_VERSION}, else by the last DSE-flagged first message from its address (a node rolled back to
-     * DSE whose gossip state is still the stale one of this software), else, without a gossiped {@code NET_VERSION}, by
-     * the release stored for it; null when the one read names no DSE 6 release.
+     * gossiped {@code NET_VERSION}, else by the version its address last announced ({@link AnnouncedDsePeers}), else,
+     * without a gossiped {@code NET_VERSION}, by the release stored for it; null when the one read names no DSE 6
+     * release.
      */
     @VisibleForTesting
     @Nullable
@@ -133,7 +134,7 @@ public final class DseTlsPorts
         boolean gossipsNetVersion = state != null && state.getApplicationState(ApplicationState.NET_VERSION) != null;
         int version = gossipsNetVersion ? DsePeers.gossipedDseVersion(state) : -1;
         if (version < 0)
-            version = DseDialectVersions.flaggedDseVersion(peer);
+            version = AnnouncedDsePeers.version(peer); // no DSE version in gossip: none yet, or stale after a rollback
         if (version >= 0)
             return version >= DseCompat.DSE_697_VERSION;
         return gossipsNetVersion ? null : isDse697OrLater(SystemKeyspace.getReleaseVersion(peer));

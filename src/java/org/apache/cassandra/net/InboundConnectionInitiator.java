@@ -434,10 +434,10 @@ public class InboundConnectionInitiator
                 return;
             }
 
-            // recorded before the answer: DSE 6.8.65 reconnects on it, and the new socket may be handled at once on
-            // another event loop
-            if (initiate.dseMessagingVersion > 0)
-                DseDialectVersions.flaggedFirstMessage(remote.getAddress(), initiate.dseMessagingVersion);
+            // DSE 6.8.65 hangs up after the answer and reconnects with a plain message, which may be handled at once
+            // on another event loop: remember first who it said it is
+            if (initiate.announcesDse())
+                AnnouncedDsePeers.record(remote.getAddress(), initiate.dseMessagingVersion);
             logger.debug("peer {} sent a pre-4.0 handshake (requested version {}); answering {}", remote, requested, DseCompat.DSE_DIALECT);
             ByteBuf response = HandshakeProtocol.Accept.respondPre40(DseCompat.DSE_DIALECT, ctx.alloc());
             AsyncChannelPromise.writeAndFlush(ctx, response, (ChannelFutureListener) future -> {
@@ -496,7 +496,7 @@ public class InboundConnectionInitiator
                 return;
             }
             InetAddress source = ((InetSocketAddress) ctx.channel().remoteAddress()).getAddress();
-            DseDialectVersions.moveFlaggedFirstMessage(source, confirmOutboundPre40.from);
+            AnnouncedDsePeers.rekey(source, confirmOutboundPre40.from);
             setupMessagingPipeline(confirmOutboundPre40.from, DseCompat.DSE_DIALECT, DseCompat.DSE_DIALECT, ctx.pipeline());
         }
 

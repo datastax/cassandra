@@ -60,9 +60,9 @@ public class NettyStreamingConnectionFactory implements StreamingChannel.Factory
         Throwable cause = null;
         for (final SslFallbackConnectionType sslFallbackConnectionType : sslFallbacks)
         {
-            // NO_SSL comes last: stopping at a refused one leaves only the encrypted strategies tried
-            if (DseTlsPorts.sslFallback(settings, messagingVersion, sslFallbackConnectionType)
-                != sslFallbackConnectionType)
+            // DSE 6 mode: no plain-text retry of an encrypted connection to a peer that may be DSE; NO_SSL comes last
+            if (sslFallbackConnectionType == SslFallbackConnectionType.NO_SSL
+                && DseTlsPorts.refusesPlainTextRetry(settings, messagingVersion))
                 break;
             for (int i = 0; i < MAX_CONNECT_ATTEMPTS; i++)
             {

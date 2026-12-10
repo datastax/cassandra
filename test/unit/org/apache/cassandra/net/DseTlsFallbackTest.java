@@ -67,13 +67,14 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * No plain-text fallback towards DSE 6 peers in the DSE 6 compatibility mode ({@link DseTlsPorts#sslFallback}). With
- * optional internode encryption, which {@code internode_encryption: dc} and {@code rack} imply whatever
- * {@code optional} says, {@link OutboundConnection} retries a failed TLS connection with each SSL fallback strategy in
- * turn, the last one without TLS, and the streaming connection factory tries them in the same order. In {@code DSE_6}
- * mode, when the configuration encrypts the connection and the peer is not known at messaging version 4.0 or later,
- * that last strategy is replaced by the configured TLS one for messaging and not tried for streaming, with a WARN once
- * per peer; a peer known at 4.0 or later, an unencrypted connection and mode {@code NONE} keep the upstream fallback.
+ * No plain-text fallback towards DSE 6 peers in the DSE 6 compatibility mode
+ * ({@link DseTlsPorts#refusesPlainTextRetry}). With optional internode encryption, which
+ * {@code internode_encryption: dc} and {@code rack} imply whatever {@code optional} says, {@link OutboundConnection}
+ * retries a failed TLS connection with each SSL fallback strategy in turn, the last one without TLS, and the streaming
+ * connection factory tries them in the same order. In {@code DSE_6} mode, when the configuration encrypts the
+ * connection and the peer is not known at messaging version 4.0 or later, that last strategy is replaced by the
+ * configured TLS one for messaging and not tried for streaming, with a WARN once per peer; a peer known at 4.0 or
+ * later, an unencrypted connection and mode {@code NONE} keep the upstream fallback.
  * <p>
  * The real-socket tests bind addresses 127.0.0.41 to 127.0.0.47 and 127.0.0.51 to 127.0.0.55 on the configured
  * storage port: every address of 127.0.0.0/8 is local on Linux (elsewhere they need loopback aliases), and like
@@ -89,6 +90,8 @@ public class DseTlsFallbackTest
     private static final String WARN_PREFIX =
     "DSE 6 compatibility mode: not retrying the encrypted internode connections to ";
     private static final String FALLING_BACK_TO_NO_SSL = "is falling back to NO_SSL reconnect strategy for retry";
+    private static final String FALLING_BACK_TO_MTLS = "is falling back to MTLS reconnect strategy for retry";
+    private static final String FALLING_BACK_TO_SSL = "is falling back to SSL reconnect strategy for retry";
 
     private static long clockShift;
     private StorageCompatibilityMode modeBefore;
@@ -231,17 +234,16 @@ public class DseTlsFallbackTest
         EndpointMessagingVersions nodeVersions = new EndpointMessagingVersions();
         if (nodeVersion != null)
             nodeVersions.set(settings.to, nodeVersion);
-        assertThat(DseTlsPorts.refusesPlainFallback(settings, messagingVersion, connectionVersions, nodeVersions))
+        assertThat(DseTlsPorts.refusesPlainTextRetry(settings, messagingVersion, connectionVersions, nodeVersions))
         .as(as).isEqualTo(refused);
     }
 
     /**
-     * Only NO_SSL changes, to SERVER_CONFIG, and only when refused; the refusal is logged at WARN once a minute per
-     * peer, and again after the minute; nothing is logged when the fallback is not refused. Here the connection's
-     * versions are the node's.
+     * A plain-text retry is refused only in the mode; the refusal is logged at WARN once a minute per peer, and again
+     * after the minute; nothing is logged when the retry is not refused. Here the connection's versions are the node's.
      */
     @Test
-    public void onlyNoSslIsReplacedAndTheRefusalIsLoggedOnceAMinutePerPeer() throws Exception
+    public void plainTextRetryRefusalIsLoggedOnceAMinutePerPeer() throws Exception
     {
         int storage = DatabaseDescriptor.getStoragePort();
         InetAddressAndPort unknown = InetAddressAndPort.getByName("127.0.0.34:" + storage);
@@ -260,25 +262,21 @@ public class DseTlsFallbackTest
             ServerEncryptionOptions all = encryption(InternodeEncryption.all, true);
             mode(modeBefore);
             for (InetAddressAndPort peer : List.of(unknown, atTheDialect, upgraded, dseGossiped))
-                for (SslFallbackConnectionType strategy : SslFallbackConnectionType.values())
-                    assertThat(DseTlsPorts.sslFallback(settings(peer, all), DSE_DIALECT, strategy)).isEqualTo(strategy);
+                assertThat(DseTlsPorts.refusesPlainTextRetry(settings(peer, all), DSE_DIALECT)).isFalse();
             assertThat(warnings(appender)).isEmpty();
 
             mode(StorageCompatibilityMode.DSE_6_8);
-            // the encrypted strategies, a peer at 4.0 or later and an unencrypted connection are left alone
-            for (InetAddressAndPort peer : List.of(unknown, atTheDialect, upgraded, dseGossiped))
-                for (SslFallbackConnectionType strategy : List.of(SslFallbackConnectionType.SERVER_CONFIG, SslFallbackConnectionType.MTLS, SslFallbackConnectionType.SSL))
-                    assertThat(DseTlsPorts.sslFallback(settings(peer, all), current_version, strategy)).isEqualTo(strategy);
-            assertThat(DseTlsPorts.sslFallback(settings(upgraded, all), current_version, SslFallbackConnectionType.NO_SSL)).isEqualTo(SslFallbackConnectionType.NO_SSL);
-            assertThat(DseTlsPorts.sslFallback(new OutboundConnectionSettings(unknown).withConnectTo(unknown), current_version, SslFallbackConnectionType.NO_SSL))
-            .isEqualTo(SslFallbackConnectionType.NO_SSL);
+            // a peer at 4.0 or later and an unencrypted connection are left alone
+            assertThat(DseTlsPorts.refusesPlainTextRetry(settings(upgraded, all), current_version)).isFalse();
+            assertThat(DseTlsPorts.refusesPlainTextRetry(new OutboundConnectionSettings(unknown).withConnectTo(unknown),
+                                                         current_version)).isFalse();
             assertThat(warnings(appender)).isEmpty();
 
             for (int i = 0; i < 3; i++)
             {
-                assertThat(DseTlsPorts.sslFallback(settings(unknown, all), current_version, SslFallbackConnectionType.NO_SSL)).isEqualTo(SslFallbackConnectionType.SERVER_CONFIG);
-                assertThat(DseTlsPorts.sslFallback(settings(atTheDialect, all), DSE_DIALECT, SslFallbackConnectionType.NO_SSL)).isEqualTo(SslFallbackConnectionType.SERVER_CONFIG);
-                assertThat(DseTlsPorts.sslFallback(settings(dseGossiped, all), current_version, SslFallbackConnectionType.NO_SSL)).isEqualTo(SslFallbackConnectionType.SERVER_CONFIG);
+                assertThat(DseTlsPorts.refusesPlainTextRetry(settings(unknown, all), current_version)).isTrue();
+                assertThat(DseTlsPorts.refusesPlainTextRetry(settings(atTheDialect, all), DSE_DIALECT)).isTrue();
+                assertThat(DseTlsPorts.refusesPlainTextRetry(settings(dseGossiped, all), current_version)).isTrue();
             }
             List<ILoggingEvent> logged = warnings(appender);
             assertThat(logged).hasSize(3);
@@ -288,8 +286,7 @@ public class DseTlsFallbackTest
             assertThat(logged.get(2).getFormattedMessage()).isEqualTo(warning(dseGossiped));
 
             clockShift += TimeUnit.SECONDS.toNanos(61);
-            assertThat(DseTlsPorts.sslFallback(settings(unknown, all), current_version, SslFallbackConnectionType.NO_SSL))
-            .isEqualTo(SslFallbackConnectionType.SERVER_CONFIG);
+            assertThat(DseTlsPorts.refusesPlainTextRetry(settings(unknown, all), current_version)).isTrue();
             assertThat(warnings(appender)).hasSize(4);
             assertThat(warnings(appender).get(3).getFormattedMessage()).isEqualTo(warning(unknown));
         }
@@ -450,6 +447,13 @@ public class DseTlsFallbackTest
                     assertThat(connection.connectionAttempts()).as(as).isGreaterThanOrEqualTo(attempts);
                     assertThat(connection.isConnected()).as(as).isFalse();
                     assertThat(warnings).as(as).hasSize(1);
+                    // the encrypted strategies are still tried, NO_SSL never
+                    List<String> logged = appender.list.stream().map(ILoggingEvent::getFormattedMessage)
+                                                       .filter(m -> m.contains("->" + peer + '-'))
+                                                       .collect(Collectors.toList());
+                    assertThat(logged).as(as).anyMatch(m -> m.contains(FALLING_BACK_TO_MTLS))
+                                      .anyMatch(m -> m.contains(FALLING_BACK_TO_SSL))
+                                      .noneMatch(m -> m.contains(FALLING_BACK_TO_NO_SSL));
                 }
             }
             finally
