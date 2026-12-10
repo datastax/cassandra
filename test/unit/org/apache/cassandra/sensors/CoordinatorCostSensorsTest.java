@@ -59,11 +59,15 @@ import static org.assertj.core.api.Assertions.assertThat;
  * </pre>
  * This lets tests assert exact cost values directly from the byte sensors.
  *
- * <p>Six code paths are covered:
+ * <p>Eight code paths are covered:
  * <ul>
  *   <li><b>Range SELECT</b> — exercises the read path; asserts READ_COST = READ_BYTES and
  *       TOTAL_COST = READ_COST.</li>
- *   <li><b>Single-partition SELECT</b> — same assertions on the single-partition read path.</li>
+ *   <li><b>Single-partition SELECT</b> — same assertions on the single-partition read path; also asserts
+ *       that a regular read has no WRITE_COST.</li>
+ *   <li><b>SERIAL / LOCAL_SERIAL read</b> — goes through {@code StorageProxy.readWithPaxos}, both without
+ *       paging and with a defined page size (the paging path of {@code SelectStatement}); asserts
+ *       WRITE_COST = WRITE_BYTES (Paxos writes) and TOTAL_COST = READ_COST + WRITE_COST.</li>
  *   <li><b>INSERT</b> — exercises the standard write path; asserts WRITE_COST = WRITE_BYTES and
  *       TOTAL_COST = WRITE_COST.</li>
  *   <li><b>Unlogged batch</b> — same path as single INSERT via {@code StorageProxy.mutate()};
@@ -198,16 +202,23 @@ public class CoordinatorCostSensorsTest
     @Test
     public void testCoordinatorAddsReadAndWriteCostSerialRead()
     {
-        assertReadAndWriteCostForSerialRead(ConsistencyLevel.SERIAL);
+        assertReadAndWriteCostForSerialRead(ConsistencyLevel.SERIAL, PageSize.NONE);
     }
 
     @Test
     public void testCoordinatorAddsReadAndWriteCostLocalSerialRead()
     {
-        assertReadAndWriteCostForSerialRead(ConsistencyLevel.LOCAL_SERIAL);
+        assertReadAndWriteCostForSerialRead(ConsistencyLevel.LOCAL_SERIAL, PageSize.NONE);
     }
 
-    private void assertReadAndWriteCostForSerialRead(ConsistencyLevel serialCL)
+    @Test
+    public void testCoordinatorAddsReadAndWriteCostSerialReadWithPaging()
+    {
+        // A defined page size routes the read through SelectStatement's Pager-based execute path
+        assertReadAndWriteCostForSerialRead(ConsistencyLevel.SERIAL, PageSize.inRows(512));
+    }
+
+    private void assertReadAndWriteCostForSerialRead(ConsistencyLevel serialCL, PageSize pageSize)
     {
         // SERIAL/LOCAL_SERIAL reads go through StorageProxy.readWithPaxos: the Paxos Prepare/Propose writes to
         // system.paxos are tracked as WRITE_BYTES, so WRITE_COST must be registered and
@@ -215,7 +226,7 @@ public class CoordinatorCostSensorsTest
         QueryProcessor.Prepared prepared = QueryProcessor.prepareInternal(
                 String.format("SELECT * FROM %s.%s WHERE key = 'row0'", KEYSPACE, TABLE));
         SelectStatement select = (SelectStatement) prepared.statement;
-        select.execute(QueryState.forInternalCalls(), serialQueryOptions(serialCL), Dispatcher.RequestTime.forImmediateExecution());
+        select.execute(QueryState.forInternalCalls(), serialQueryOptions(serialCL, pageSize), Dispatcher.RequestTime.forImmediateExecution());
 
         RequestSensors sensors = RequestTracker.instance.get();
         assertThat(sensors).isNotNull();
@@ -444,13 +455,13 @@ public class CoordinatorCostSensorsTest
                 KEYSPACE);
     }
 
-    private static QueryOptions serialQueryOptions(ConsistencyLevel serialCL)
+    private static QueryOptions serialQueryOptions(ConsistencyLevel serialCL, PageSize pageSize)
     {
         return QueryOptions.create(
                 serialCL,
                 Collections.emptyList(),
                 false,
-                PageSize.NONE,
+                pageSize,
                 null,
                 null,
                 ProtocolVersion.CURRENT,
