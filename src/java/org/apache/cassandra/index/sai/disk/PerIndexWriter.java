@@ -59,5 +59,14 @@ public interface PerIndexWriter
      */
     void abort(Throwable cause);
 
+    /**
+     * Discards the accumulated data and the components already written, for an index build that needs to start again.
+     * Unlike {@link #abort}, there is nothing wrong with the index.
+     */
+    default void discard()
+    {
+        throw new UnsupportedOperationException("Only index builds can be discarded");
+    }
+
     IndexContext indexContext();
 }
