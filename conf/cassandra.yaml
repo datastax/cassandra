@@ -2358,7 +2358,7 @@ storage_compatibility_mode: HCD_1
 # every node of a cluster upgraded in place from DataStax Enterprise 6. The node keeps its on-disk output readable by
 # DSE, for a rollback, and speaks the pre-4.0 internode dialect with DSE peers. It requires sstable format bti,
 # paxos_variant v1, compressors DSE reads for flushes and compactions (a table's own compressor is not checked), and
-# neither CassandraNetworkAuthorizer, CassandraCIDRAuthorizer nor an mTLS authenticator, which read system_auth tables
+# no CassandraNetworkAuthorizer, CassandraCIDRAuthorizer or client mTLS authenticator, which read system_auth tables
 # DSE does not have; offline tools that read this file inherit the on-disk half. Once every node runs this software,
 # delete <metadata_directory>/dse-upgrade-in-progress on every node, set UPGRADING with a rolling restart, then NONE
 # with another one. A node refuses to start in this mode when sstable format, paxos_variant, flush_compression,
