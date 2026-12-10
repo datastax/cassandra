@@ -27,9 +27,8 @@ import javax.annotation.Nullable;
  * {@code nodes/peers} file: {@code workloads}, the set of the DSE workloads the node runs ({@code Cassandra},
  * {@code Search}, {@code Analytics}, {@code Graph}, {@code Unknown}), {@code graph}, true when DSE Graph is enabled,
  * and {@code workload}, the legacy single string ({@code Cassandra}, {@code SearchAnalytics}, ...). This software does
- * not import them: {@link Dse6UpgradeNodesPersistence#localWorkloadsInNodesDirectory()} and
- * {@link Dse6UpgradeNodesPersistence#peerWorkloadsInNodesDirectory()} read them from the files DSE wrote, which stay in
- * place in the DSE 6 compatibility mode.
+ * not import them: {@link Dse6UpgradeNodesPersistence#localWorkloadsInNodesDirectory()} reads them from the file DSE
+ * wrote, which stays in place in the DSE 6 compatibility mode.
  */
 public final class DseNodeWorkloads
 {
