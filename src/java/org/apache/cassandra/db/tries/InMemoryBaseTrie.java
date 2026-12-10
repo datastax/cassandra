@@ -891,8 +891,11 @@ public abstract class InMemoryBaseTrie<T> extends InMemoryReadTrie<T>
     static class ApplyState<T>
     {
         static final int STATE_SIZE = 5;
+        static final int INITIAL_DATA_SIZE = 16 * STATE_SIZE;
+        /// On-heap size of the state's stack, which is allocated on the first application.
+        static final long DATA_ON_HEAP_SIZE = ObjectSizes.sizeOfArray(new int[INITIAL_DATA_SIZE]);
 
-        int[] data = new int[16 * STATE_SIZE];
+        int[] data;
         int currentDepth = -1;
 
         Consumer<? super T> droppedContentCallback = null;
@@ -980,6 +983,8 @@ public abstract class InMemoryBaseTrie<T> extends InMemoryReadTrie<T>
 
         ApplyState<T> start(int root, Consumer<? super T> droppedContentCallback)
         {
+            if (data == null)
+                data = new int[INITIAL_DATA_SIZE];
             this.currentDepth = -1;
             this.droppedContentCallback = droppedContentCallback;
             descendInto(root);

@@ -54,9 +54,9 @@ extends InMemoryBaseTrie<T> implements DeletionAwareTrie<T, D>
     {
         // Measuring the empty size of long-lived tries, because these are the ones for which we want to track size.
         InMemoryBaseTrie<Object> empty = new InMemoryDeletionAwareTrie<>(ByteComparable.Version.OSS50, null, BufferType.ON_HEAP, ExpectedLifetime.LONG, null);
-        EMPTY_SIZE_ON_HEAP = ObjectSizes.measureDeep(empty);
+        EMPTY_SIZE_ON_HEAP = ObjectSizes.measureDeep(empty) + 2 * ApplyState.DATA_ON_HEAP_SIZE;
         empty = new InMemoryDeletionAwareTrie<>(ByteComparable.Version.OSS50, null, BufferType.OFF_HEAP, ExpectedLifetime.LONG, null);
-        EMPTY_SIZE_OFF_HEAP = ObjectSizes.measureDeep(empty);
+        EMPTY_SIZE_OFF_HEAP = ObjectSizes.measureDeep(empty) + 2 * ApplyState.DATA_ON_HEAP_SIZE;
     }
 
     InMemoryDeletionAwareTrie(ByteComparable.Version byteComparableVersion, Predicate<T> shouldPreserveContentWithoutChildren, BufferType bufferType, ExpectedLifetime lifetime, OpOrder opOrder)
