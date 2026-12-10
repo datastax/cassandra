@@ -104,6 +104,7 @@ public class VectorMemtableIndex extends AbstractMemtableIndex
     }
 
     /** Whether this index builds its graph with compressed codes and reranks with full-precision vectors. */
+    @VisibleForTesting
     public boolean hasCompressedLiveIndex()
     {
         return graph.hasCompressedLiveIndex();
@@ -133,13 +134,6 @@ public class VectorMemtableIndex extends AbstractMemtableIndex
     public void closeLiveIndex()
     {
         graph.closeLiveIndex();
-    }
-
-    /** The number of distinct vectors this index holds. */
-    @VisibleForTesting
-    public int distinctVectors()
-    {
-        return graph.size();
     }
 
     @Override
