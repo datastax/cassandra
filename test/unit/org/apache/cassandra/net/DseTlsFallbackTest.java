@@ -390,8 +390,10 @@ public class DseTlsFallbackTest
             }
             else
             {
+                // the encrypted strategies fail first, and the refusal keeps their failure as the cause
                 assertThatThrownBy(() -> NettyStreamingConnectionFactory.connect(template, current_version, StreamingChannel.Kind.CONTROL))
-                .as(as).isInstanceOf(IOException.class).hasMessage("failed to connect to " + peer + " for streaming data");
+                .as(as).isInstanceOf(IOException.class).hasMessage("failed to connect to " + peer + " for streaming data")
+                .hasCauseInstanceOf(Throwable.class);
                 assertThat(warnings(appender)).as(as).hasSize(1);
                 assertThat(warnings(appender).get(0).getFormattedMessage()).as(as).startsWith(WARN_PREFIX + peer + " ");
             }
@@ -433,13 +435,19 @@ public class DseTlsFallbackTest
                 while ((reached ? !connection.isConnected() : connection.connectionAttempts() < attempts) && System.nanoTime() < deadline)
                     Thread.sleep(100);
                 String as = "peer " + peer + " at version " + version + (learntAfter ? " learnt after" : "");
-                List<String> warnings = appender.list.stream().map(ILoggingEvent::getFormattedMessage)
-                                                     .filter(m -> m.startsWith(WARN_PREFIX + peer + " "))
-                                                     .collect(Collectors.toList());
+                // the connection may still be retrying: read the events under the appender's lock
+                List<ILoggingEvent> events;
+                synchronized (appender)
+                {
+                    events = new ArrayList<>(appender.list);
+                }
+                List<String> warnings = events.stream().map(ILoggingEvent::getFormattedMessage)
+                                              .filter(m -> m.startsWith(WARN_PREFIX + peer + " "))
+                                              .collect(Collectors.toList());
                 if (reached)
                 {
                     assertThat(connection.isConnected()).as(as).isTrue();
-                    assertThat(appender.list).as(as).anyMatch(e -> e.getFormattedMessage().contains(FALLING_BACK_TO_NO_SSL));
+                    assertThat(events).as(as).anyMatch(e -> e.getFormattedMessage().contains(FALLING_BACK_TO_NO_SSL));
                     assertThat(warnings).as(as).isEmpty();
                 }
                 else
@@ -448,9 +456,9 @@ public class DseTlsFallbackTest
                     assertThat(connection.isConnected()).as(as).isFalse();
                     assertThat(warnings).as(as).hasSize(1);
                     // the encrypted strategies are still tried, NO_SSL never
-                    List<String> logged = appender.list.stream().map(ILoggingEvent::getFormattedMessage)
-                                                       .filter(m -> m.contains("->" + peer + '-'))
-                                                       .collect(Collectors.toList());
+                    List<String> logged = events.stream().map(ILoggingEvent::getFormattedMessage)
+                                                .filter(m -> m.contains("->" + peer + '-'))
+                                                .collect(Collectors.toList());
                     assertThat(logged).as(as).anyMatch(m -> m.contains(FALLING_BACK_TO_MTLS))
                                       .anyMatch(m -> m.contains(FALLING_BACK_TO_SSL))
                                       .noneMatch(m -> m.contains(FALLING_BACK_TO_NO_SSL));
