@@ -19,6 +19,7 @@ package org.apache.cassandra.db.rows;
 
 import java.nio.ByteBuffer;
 import java.util.AbstractCollection;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Iterator;
 import java.util.Map;
@@ -854,11 +855,16 @@ public class TrieBackedRow extends AbstractRow
 
     }
 
-    public static ColumnMetadata columnMetadataFromPath(byte[] bytes, int byteLength, Columns columns)
+    private static int columnIndexFromPath(byte[] bytes, int byteLength)
     {
         long columnIndex = ByteSourceInverse.getVariableLengthUnsignedInteger(ByteSource.preencoded(bytes, 0, byteLength));
         assert ((int) columnIndex) == columnIndex;
-        return columns.getSimple((int) columnIndex);
+        return (int) columnIndex;
+    }
+
+    public static ColumnMetadata columnMetadataFromPath(byte[] bytes, int byteLength, Columns columns)
+    {
+        return columns.getSimple(columnIndexFromPath(bytes, byteLength));
     }
 
     public static Cell<?> cellFromCellData(CellData<?, ?> value, byte[] bytes, int byteLength, Columns columns)
@@ -1239,67 +1245,129 @@ public class TrieBackedRow extends AbstractRow
     /// intermediate trie. It is meant for the memtable read path, where the returned row must not reference memtable
     /// memory and is usually converted to a [BTreeRow] anyway. Unlike `clone`, the clustering is used as given: it
     /// must not reference memory that may be recycled.
+    ///
+    /// The deletion branches are walked separately from the live data rather than merged with it. A complex column
+    /// deletion must be in a deletion branch at or above the column's root, as it is in memtable and standalone rows.
     public static BTreeRow toBTreeRow(TableMetadata metadata,
                                       Clustering<?> clustering,
                                       DeletionAwareTrie<Object, TrieTombstoneMarker> data,
                                       Cloner cloner)
     {
-        BTreeRow.Builder builder = BTreeRow.sortedBuilder();
-        builder.newRow(clustering);
-        builder.addPrimaryKeyLivenessInfo(getLivenessInfo(data));
-        // Same row deletion as computed by create(), as a plain DeletionTime rather than the trie's marker state.
-        TrieTombstoneMarker deletionRoot = data.deletionAtRoot();
-        TrieTombstoneMarker.Covering rowDeletionTime = deletionRoot != null ? deletionRoot.applicableToPointForward() : null;
-        if (rowDeletionTime != null)
-            builder.addRowDeletion(Deletion.regular(DeletionTime.build(rowDeletionTime.markedForDeleteAt(), rowDeletionTime.localDeletionTime())));
-
         Columns columns = metadata.regularAndStaticColumns().columns(clustering == Clustering.STATIC_CLUSTERING);
-        return data.mergedTrie(TrieBackedRow::cellOrComplexDeletion)
-                   .process(Direction.FORWARD, new BTreeRowCopier(columns, builder, cloner));
+        return data.process(Direction.FORWARD, new BTreeRowCopier(columns, clustering, cloner));
     }
 
-    /// Combine data in the live and deletion branches to find the cells and the complex column deletions of a row.
-    private static Object cellOrComplexDeletion(Object content, TrieTombstoneMarker marker)
-    {
-        if (content instanceof CellData)
-            return content;
-        if (marker == null)
-            return null;
-        // A complex column deletion is introduced by a marker at the column's root. Other markers (row deletion at
-        // the row root, ends of deletion ranges) are not needed: the row deletion is given separately.
-        TrieTombstoneMarker.Covering introducedDeletion = marker.succedingState(Direction.FORWARD);
-        if (introducedDeletion != null && introducedDeletion.deletionKind() == TrieTombstoneMarker.Kind.COLUMN)
-            return introducedDeletion;
-        return null;
-    }
-
-    /// Walker over the result of [#cellOrComplexDeletion], adding every cell (cloned) and complex column deletion to a
-    /// [BTreeRow.Builder].
-    private static class BTreeRowCopier extends TrieEntriesWalker<Object, BTreeRow>
+    /// Walker over the deletion branch and the live data of a row, adding the row's liveness and deletion, every cell
+    /// (cloned) and every complex column deletion to a [BTreeRow.Builder].
+    ///
+    /// The deletion branch at the root of the row is walked before the live data below the root. Its complex column
+    /// deletions are kept until the walk of the live data reaches a later column, as the builder needs them before the
+    /// cells of their column.
+    private static class BTreeRowCopier extends TrieEntriesWalker.DeletionAware<Object, TrieTombstoneMarker, BTreeRow>
     {
         private final Columns columns;
         private final BTreeRow.Builder builder;
         private final Cloner cloner;
 
-        BTreeRowCopier(Columns columns, BTreeRow.Builder builder, Cloner cloner)
+        private LivenessInfo livenessInfo = LivenessInfo.EMPTY;
+        private TrieTombstoneMarker.Covering rowDeletionTime;
+        private boolean deletionsSeen;
+        private boolean rowStarted;
+
+        private int[] complexDeletionColumns;
+        private DeletionTime[] complexDeletions;
+        private int complexDeletionCount;
+        private int complexDeletionsAdded;
+
+        BTreeRowCopier(Columns columns, Clustering<?> clustering, Cloner cloner)
         {
             this.columns = columns;
-            this.builder = builder;
+            this.builder = BTreeRow.sortedBuilder();
             this.cloner = cloner;
+            builder.newRow(clustering);
+        }
+
+        @Override
+        protected void deletionMarker(TrieTombstoneMarker marker, byte[] bytes, int byteLength)
+        {
+            // The first marker, if at the row root, gives the row deletion, as deletionAtRoot() would.
+            if (!deletionsSeen)
+            {
+                deletionsSeen = true;
+                if (byteLength == 0)
+                {
+                    rowDeletionTime = marker.applicableToPointForward();
+                    return;
+                }
+            }
+
+            // A complex column deletion is introduced by a marker at the column's root. Other markers (ends of
+            // deletion ranges) are not needed.
+            TrieTombstoneMarker.Covering introducedDeletion = marker.succedingState(Direction.FORWARD);
+            if (introducedDeletion == null || introducedDeletion.deletionKind() != TrieTombstoneMarker.Kind.COLUMN)
+                return;
+
+            if (complexDeletions == null)
+            {
+                complexDeletionColumns = new int[4];
+                complexDeletions = new DeletionTime[4];
+            }
+            else if (complexDeletionCount == complexDeletions.length)
+            {
+                complexDeletionColumns = Arrays.copyOf(complexDeletionColumns, complexDeletionCount * 2);
+                complexDeletions = Arrays.copyOf(complexDeletions, complexDeletionCount * 2);
+            }
+            complexDeletionColumns[complexDeletionCount] = columnIndexFromPath(bytes, byteLength);
+            complexDeletions[complexDeletionCount] = introducedDeletion;
+            ++complexDeletionCount;
         }
 
         @Override
         protected void content(Object content, byte[] bytes, int byteLength)
         {
-            if (content instanceof CellData)
-                builder.addCell(cellFromCellData((CellData<?, ?>) content, bytes, byteLength, columns).clone(cloner));
-            else
-                builder.addComplexDeletion(columnMetadataFromPath(bytes, byteLength, columns), (DeletionTime) content);
+            if (byteLength == 0)
+            {
+                if (content instanceof LivenessInfo)
+                    livenessInfo = (LivenessInfo) content;
+                return;
+            }
+            if (!(content instanceof CellData))
+                return;
+
+            ByteSource.Peekable pathBytes = ByteSource.preencoded(bytes, 0, byteLength);
+            int columnIndex = (int) ByteSourceInverse.getVariableLengthUnsignedInteger(pathBytes);
+            addComplexDeletionsUpTo(columnIndex);
+            ColumnMetadata column = columns.getSimple(columnIndex);
+            Cell<?> cell = content instanceof Cell ? (Cell<?>) content
+                                                   : ((CellData<?, ?>) content).toCell(column, column.isComplex() ? cellPath(column, pathBytes) : null);
+            builder.addCell(cell.clone(cloner));
+        }
+
+        private void startRow()
+        {
+            if (rowStarted)
+                return;
+            rowStarted = true;
+            builder.addPrimaryKeyLivenessInfo(livenessInfo);
+            // Same row deletion as computed by create(), as a plain DeletionTime rather than the trie's marker.
+            if (rowDeletionTime != null)
+                builder.addRowDeletion(Deletion.regular(DeletionTime.build(rowDeletionTime.markedForDeleteAt(), rowDeletionTime.localDeletionTime())));
+        }
+
+        private void addComplexDeletionsUpTo(int columnIndex)
+        {
+            startRow();
+            while (complexDeletionsAdded < complexDeletionCount && complexDeletionColumns[complexDeletionsAdded] <= columnIndex)
+            {
+                builder.addComplexDeletion(columns.getSimple(complexDeletionColumns[complexDeletionsAdded]), complexDeletions[complexDeletionsAdded]);
+                ++complexDeletionsAdded;
+            }
         }
 
         @Override
         public BTreeRow complete()
         {
+            addComplexDeletionsUpTo(Integer.MAX_VALUE);
             return builder.build();
         }
     }
