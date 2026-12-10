@@ -160,7 +160,7 @@ public class TriePartitionUpdate extends TrieBackedPartition implements Partitio
             columns = new RegularAndStaticColumns(Columns.NONE, Columns.from(row.columns()));
 
         // Only count the row if it has live data, as the other ways of building trie-backed partitions do.
-        boolean hasLiveData = putInTrie(makeNoConflictMutator(trie), metadata, metadata.comparator, row);
+        boolean hasLiveData = putInTrie(trie, makeNoConflictMutator(trie), metadata, metadata.comparator, row);
 
         return new TriePartitionUpdate(metadata, key, columns, stats, hasLiveData ? 1 : 0, row.deletion().isLive() ? 0 : 1, row.dataSize(), trie);
     }

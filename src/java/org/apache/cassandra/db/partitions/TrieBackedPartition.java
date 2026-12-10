@@ -257,6 +257,37 @@ public class TrieBackedPartition implements Partition
         return row.trie().get(ByteComparable.EMPTY) != null;
     }
 
+    /// Put the given row in the trie, used by methods to build stand-alone partitions where each row is new to the
+    /// trie. Rows that are not trie-backed are written directly into the trie.
+    ///
+    /// @param trie       destination trie
+    /// @param mutator    destination trie's mutator, made by [#makeNoConflictMutator]
+    /// @param comparator for converting key to byte-comparable
+    /// @param row        content to put
+    /// @return true if the row has live data, as for [#putInTrie(InMemoryDeletionAwareTrie.Mutator, TableMetadata, ClusteringComparator, Row)]
+    protected static boolean putInTrie(InMemoryDeletionAwareTrie<Object, TrieTombstoneMarker> trie,
+                                       InMemoryDeletionAwareTrie<Object, TrieTombstoneMarker>.Mutator<Object, TrieTombstoneMarker> mutator,
+                                       TableMetadata metadata,
+                                       ClusteringComparator comparator,
+                                       Row row)
+    {
+        if (row instanceof TrieBackedRow)
+            return putInTrie(mutator, metadata, comparator, row);
+
+        try
+        {
+            return TrieBackedRow.putInPartitionTrie(trie,
+                                                    mutator,
+                                                    metadata,
+                                                    comparator.asByteComparable(row.clustering()),
+                                                    row);
+        }
+        catch (TrieSpaceExhaustedException e)
+        {
+            throw new AssertionError(e);
+        }
+    }
+
     protected static
     InMemoryDeletionAwareTrie<Object, TrieTombstoneMarker>.Mutator<Object, TrieTombstoneMarker>
     makeNoConflictMutator(InMemoryDeletionAwareTrie<Object, TrieTombstoneMarker> trie)
@@ -795,7 +826,7 @@ public class TrieBackedPartition implements Partition
         {
             // Only count rows with live data, as the memtable and the partition update builder do. The partition
             // constructor relies on this to decide whether to exclude the static row from the row count.
-            if (putInTrie(mutator, metadata, comparator, row))
+            if (putInTrie(trie, mutator, metadata, comparator, row))
                 ++rowCountIncludingStatic;
             if (collectDataSize)
                 dataSize += row.dataSize();

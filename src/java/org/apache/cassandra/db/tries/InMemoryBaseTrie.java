@@ -1589,6 +1589,44 @@ public abstract class InMemoryBaseTrie<T> extends InMemoryReadTrie<T>
         }
     }
 
+    /// As [#putRecursive(ByteComparable, Object, UpsertTransformer)], with the key given as the first `keyLength`
+    /// bytes of an array of byte-comparable bytes.
+    public <R> void putRecursive(byte[] key, int keyLength, R value, final UpsertTransformer<T, R> transformer) throws TrieSpaceExhaustedException
+    {
+        try
+        {
+            int newRoot = putRecursive(root, key, 0, keyLength, value, transformer);
+            if (newRoot != root)
+                root = newRoot;
+            completeMutation();
+        }
+        catch (Throwable t)
+        {
+            abortMutation();
+            throw t;
+        }
+    }
+
+    private <R> int putRecursive(int node, byte[] key, int pos, int keyLength, R value, final UpsertTransformer<T, R> transformer) throws TrieSpaceExhaustedException
+    {
+        if (pos == keyLength)
+            return applyContent(node, value, false, transformer);
+
+        int transition = key[pos] & 0xFF;
+        int child = getChild(node, transition);
+
+        int newChild = putRecursive(child, key, pos + 1, keyLength, value, transformer);
+        if (newChild == child)
+            return node;
+
+        int skippedContent = followPrefixTransition(node);
+        int attachedChild = !isNull(skippedContent)
+                            ? attachChild(skippedContent, transition, newChild)  // Single path, no copying required
+                            : expandOrCreateChainNode(transition, newChild);
+
+        return preservePrefix(node, skippedContent, attachedChild, false);
+    }
+
     private <R> int putRecursive(int node, ByteSource key, R value, boolean contentAfterBranch, final UpsertTransformer<T, R> transformer) throws TrieSpaceExhaustedException
     {
         int transition = key.next();
