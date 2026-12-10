@@ -97,6 +97,7 @@ public class CommitLog implements CommitLogMBean
     private Set<String> segmentsWithFailedMutations;
     volatile Configuration configuration;
     private boolean started = false;
+    private volatile boolean replayed = false;
 
     @VisibleForTesting
     final MonotonicClock clock;
@@ -174,6 +175,25 @@ public class CommitLog implements CommitLogMBean
         return started;
     }
 
+    /**
+     * For a startup that does not replay through {@link #recoverSegmentsOnDiskWithArchive} with
+     * {@link org.apache.cassandra.db.ColumnFamilyStore.FlushReason#STARTUP}, which marks it, to call once it has
+     * replayed the segments it found on disk.
+     */
+    public void markReplayed()
+    {
+        replayed = true;
+    }
+
+    /**
+     * @return whether the segments found on disk at startup have been replayed; until then, a table may lack writes that
+     * only those segments hold
+     */
+    public boolean isReplayed()
+    {
+        return replayed;
+    }
+
     public boolean hasFilesToReplay()
     {
         return getUnmanagedFiles().length > 0;
@@ -221,6 +241,7 @@ public class CommitLog implements CommitLogMBean
      * Perform recovery on commit logs located in the directory specified by the config file,
      * performing archive and restore before.
      * The recovery is executed as a commit log read followed by a flush.
+     * On a node start, this commit log is then {@link #isReplayed() replayed}.
      *
      * @param flushReason the reason for flushing that fallows commit log reading, use
      *                    {@link org.apache.cassandra.db.ColumnFamilyStore.FlushReason#STARTUP} when recovering on a
@@ -241,7 +262,10 @@ public class CommitLog implements CommitLogMBean
         archiver.maybeRestoreArchive();
 
         // List the files again as archiver may have added segments.
-        return recoverSegmentsOnDiskNoArchive(flushReason, getFilteredFiles(Optional.empty()));
+        Map<Keyspace, Integer> replayedKeyspaces = recoverSegmentsOnDiskNoArchive(flushReason, getFilteredFiles(Optional.empty()));
+        if (flushReason == STARTUP)
+            markReplayed();
+        return replayedKeyspaces;
     }
 
     /**

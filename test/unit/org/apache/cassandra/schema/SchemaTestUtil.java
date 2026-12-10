@@ -18,8 +18,10 @@
 
 package org.apache.cassandra.schema;
 
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.UUID;
 
@@ -33,6 +35,7 @@ import org.apache.cassandra.exceptions.AlreadyExistsException;
 import org.apache.cassandra.exceptions.ConfigurationException;
 import org.apache.cassandra.net.Message;
 import org.apache.cassandra.service.ClientState;
+import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.concurrent.Future;
 
 import static org.apache.cassandra.net.Verb.SCHEMA_PUSH_REQ;
@@ -143,6 +146,21 @@ public class SchemaTestUtil
         Future<?> f = Stage.MIGRATION.submit(() -> {});
         Assert.assertTrue(f.awaitThrowUncheckedOnInterrupt(10, TimeUnit.SECONDS));
         f.rethrowIfFailed();
+    }
+
+    /**
+     * Adds the tables to their existing keyspaces in one schema change, the way a schema push from another node does,
+     * without a statement.
+     */
+    public static void mergeNewTablesLocally(TableMetadata... tables)
+    {
+        List<Mutation> mutations = new ArrayList<>();
+        for (TableMetadata table : tables)
+        {
+            KeyspaceMetadata ksm = Schema.instance.getKeyspaceMetadata(table.keyspace);
+            mutations.add(SchemaKeyspace.makeCreateTableMutation(ksm, table, FBUtilities.timestampMicros()).build());
+        }
+        mergeAndAnnounceLocally(mutations);
     }
 
     public static UUID calculateSchemaDigest()

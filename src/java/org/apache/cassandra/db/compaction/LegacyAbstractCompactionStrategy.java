@@ -35,6 +35,7 @@ import org.apache.cassandra.dht.Range;
 import org.apache.cassandra.dht.Token;
 import org.apache.cassandra.io.sstable.format.SSTableFormat;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
+import org.apache.cassandra.repair.purge.RepairPurgeBound;
 import org.apache.cassandra.utils.Clock;
 
 /**
@@ -306,7 +307,13 @@ abstract class LegacyAbstractCompactionStrategy extends AbstractCompactionStrate
         if (Clock.Global.currentTimeMillis() < sstable.getCreationTimeFor(SSTableFormat.Components.DATA)+ options.getTombstoneCompactionInterval() * 1000)
             return false;
 
-        double droppableRatio = sstable.getEstimatedDroppableTombstoneRatio(gcBefore);
+        // Count only the tombstones a repair has covered as well, so that the sstable is not picked again every
+        // tombstone_compaction_interval for tombstones that cannot be purged. That holds for data this node replicates:
+        // the span bound leaves out the other ranges, whose uncleaned tombstones are still counted. NEVER
+        // (Long.MIN_VALUE) counts none, as the histogram clamps the bound to an int.
+        RepairPurgeBound repairPurgeBound = realm.repairPurgeBound();
+        long purgeBefore = Math.min(gcBefore, repairPurgeBound.minCoveredBefore(sstable.getFirst().getToken(), sstable.getLast().getToken()));
+        double droppableRatio = sstable.getEstimatedDroppableTombstoneRatio(purgeBefore);
         if (droppableRatio <= options.getTombstoneThreshold())
             return false;
 
@@ -320,7 +327,7 @@ abstract class LegacyAbstractCompactionStrategy extends AbstractCompactionStrate
             // there is no overlap, tombstones are safely droppable
             return true;
         }
-        else if (CompactionController.getFullyExpiredSSTables(realm, Collections.singleton(sstable), c -> overlaps, gcBefore).size() > 0)
+        else if (CompactionController.getFullyExpiredSSTables(realm, Collections.singleton(sstable), c -> overlaps, gcBefore, false, repairPurgeBound).size() > 0)
         {
             return true;
         }

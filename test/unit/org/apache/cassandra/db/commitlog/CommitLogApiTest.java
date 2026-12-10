@@ -19,6 +19,7 @@
 package org.apache.cassandra.db.commitlog;
 
 import java.io.IOException;
+import java.nio.file.Files;
 
 import org.junit.Assert;
 import org.junit.Before;
@@ -26,6 +27,7 @@ import org.junit.BeforeClass;
 import org.junit.Test;
 
 import org.apache.cassandra.SchemaLoader;
+import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.exceptions.ConfigurationException;
 import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.io.util.FileUtils;
@@ -57,5 +59,30 @@ public class CommitLogApiTest
         CommitLog.instance.forPath(location);
         Assert.assertNotEquals(original, CommitLog.instance.getSegmentManager());
         Assert.assertEquals(location, CommitLog.instance.getSegmentManager().storageDirectory);
+    }
+
+    /**
+     * A node's startup replays its commit log, as CommitLog#restartUnsafe does too, through this one method.
+     */
+    @Test
+    public void startupReplayMarksReplayed() throws IOException
+    {
+        // a directory of its own, with nothing to replay, so as not to touch the segments of the commit log in use
+        File directory = new File(Files.createTempDirectory("commitlog-replayed"));
+        try
+        {
+            CommitLog commitLog = new CommitLog(CommitLogArchiver.disabled()).forPath(directory);
+            Assert.assertFalse(commitLog.isReplayed());
+
+            commitLog.recoverSegmentsOnDiskWithArchive(ColumnFamilyStore.FlushReason.REMOTE_REPLAY);
+            Assert.assertFalse(commitLog.isReplayed());
+
+            commitLog.recoverSegmentsOnDiskWithArchive(ColumnFamilyStore.FlushReason.STARTUP);
+            Assert.assertTrue(commitLog.isReplayed());
+        }
+        finally
+        {
+            directory.deleteRecursive();
+        }
     }
 }

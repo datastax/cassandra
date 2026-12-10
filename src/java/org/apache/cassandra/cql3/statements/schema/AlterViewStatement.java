@@ -97,6 +97,9 @@ public final class AlterViewStatement extends AlterSchemaStatement
                       "must be set to zero, see CASSANDRA-12868 for more information");
         }
 
+        if (attrs.hasOption(TableParams.Option.COMPACTION))
+            rejectRepairCoveredPurgeOnView(params.compaction);
+
         ViewMetadata newView = view.copy(view.metadata.withSwapped(params));
         return schema.withAddedOrUpdated(keyspace.withSwapped(keyspace.views.withSwapped(newView)));
     }

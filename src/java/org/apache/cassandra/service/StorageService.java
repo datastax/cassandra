@@ -119,6 +119,7 @@ import org.apache.cassandra.db.SnapshotDetailsTabularData;
 import org.apache.cassandra.db.SystemKeyspace;
 import org.apache.cassandra.db.commitlog.CommitLog;
 import org.apache.cassandra.db.compaction.CompactionManager;
+import org.apache.cassandra.db.compaction.CompactionStrategyOptions;
 import org.apache.cassandra.db.compaction.OperationType;
 import org.apache.cassandra.db.guardrails.Guardrails;
 import org.apache.cassandra.db.guardrails.GuardrailsConfig;
@@ -177,6 +178,7 @@ import org.apache.cassandra.locator.TokenMetadataProvider;
 import org.apache.cassandra.metrics.Sampler;
 import org.apache.cassandra.metrics.SamplingManager;
 import org.apache.cassandra.metrics.StorageMetrics;
+import org.apache.cassandra.metrics.TableMetrics;
 import org.apache.cassandra.net.AsyncOneResponse;
 import org.apache.cassandra.net.Message;
 import org.apache.cassandra.net.MessagingService;
@@ -7707,6 +7709,17 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
         TableMetadata table = cfs.metadata.get();
         DecoratedKey dk = table.partitioner.decorateKey(table.partitionKeyType.fromString(key));
         return cfs.getPaxosRepairHistory().ballotForToken(dk.getToken()).toString();
+    }
+
+    public String getRepairPurgeHistory(String keyspace, String table)
+    {
+        ColumnFamilyStore cfs = getValidKeyspace(keyspace).getColumnFamilyStore(table);
+        return String.format("%s=%s, %s=%d, recorded=%s",
+                             CompactionStrategyOptions.ONLY_PURGE_REPAIR_COVERED_TOMBSTONES,
+                             cfs.onlyPurgeRepairCoveredTombstones(),
+                             TableMetrics.OLDEST_REPAIR_COVERED_BEFORE,
+                             cfs.metric.oldestRepairCoveredBefore.getValue(),
+                             CommitLog.instance.isReplayed() ? cfs.getRepairPurgeHistory() : "not loaded: commit log not replayed");
     }
 
     public Long getRepairRpcTimeout()

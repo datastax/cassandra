@@ -36,12 +36,14 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
@@ -149,6 +151,8 @@ import org.apache.cassandra.io.sstable.format.Version;
 import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.io.util.FileOutputStreamPlus;
 import org.apache.cassandra.locator.AbstractReplicationStrategy;
+import org.apache.cassandra.locator.NetworkTopologyStrategy;
+import org.apache.cassandra.locator.SimpleStrategy;
 import org.apache.cassandra.metrics.KeyspaceMetrics;
 import org.apache.cassandra.metrics.Sampler;
 import org.apache.cassandra.metrics.Sampler.Sample;
@@ -157,6 +161,9 @@ import org.apache.cassandra.metrics.TableMetrics;
 import org.apache.cassandra.metrics.TopPartitionTracker;
 import org.apache.cassandra.repair.TableRepairManager;
 import org.apache.cassandra.repair.consistent.admin.PendingStat;
+import org.apache.cassandra.repair.purge.RepairPurgeBound;
+import org.apache.cassandra.repair.purge.RepairPurgeHistory;
+import org.apache.cassandra.repair.purge.TableRepairPurgeHistory;
 import org.apache.cassandra.schema.CompactionParams;
 import org.apache.cassandra.schema.CompactionParams.TombstoneOption;
 import org.apache.cassandra.schema.CompressionParams;
@@ -449,6 +456,37 @@ public class ColumnFamilyStore implements ColumnFamilyStoreMBean, Memtable.Owner
     }
 
     private final PaxosRepairHistoryLoader paxosRepairHistory = new PaxosRepairHistoryLoader();
+
+    // so that a node whose startup never marks its commit log replayed tells why its tables purge nothing
+    private static final AtomicBoolean warnedOfRepairPurgeHistoryBeforeReplay = new AtomicBoolean();
+
+    private class RepairPurgeHistoryLoader
+    {
+        private volatile TableRepairPurgeHistory history;
+
+        TableRepairPurgeHistory get()
+        {
+            if (history != null)
+                return history;
+
+            synchronized (this)
+            {
+                if (history != null)
+                    return history;
+
+                // The history is saved without a flush, so until the commit log is replayed the table may lack its latest
+                // records, and a copy loaded now would be kept, and the next records saved as changes to it.
+                if (!repairPurgeHistoryLoadable(true))
+                    throw new IllegalStateException("The repair purge history of " + metadata +
+                                                    " cannot be loaded before the commit log is replayed");
+
+                history = TableRepairPurgeHistory.load(ColumnFamilyStore.this);
+                return history;
+            }
+        }
+    }
+
+    private final RepairPurgeHistoryLoader repairPurgeHistory = new RepairPurgeHistoryLoader();
 
     // BloomFilterTracker is updated from corresponding {@link SSTableReader}s. Metrics are queried via CFS instance.
     private final BloomFilterTracker bloomFilterTracker = BloomFilterTracker.createMeterTracker();
@@ -941,6 +979,24 @@ public class ColumnFamilyStore implements ColumnFamilyStoreMBean, Memtable.Owner
                 LifecycleTransaction.waitForDeletions(); // just in case an index had a reference on the sstable
             }
         });
+
+        // Only when the table's data is dropped, not on unload, and not for index CFs, which have the ID of their base
+        // table; and only on a server node, as the cleanup when a table is created: a client has no history. A failure
+        // only leaves rows behind for an ID no table has, so it must not stop the invalidation. The removal is
+        // flushed, as when a table is created: a table created again with this ID must not find the rows again once the
+        // end of the commit log is lost.
+        if (dropData && !metadata.get().isIndex() && DatabaseDescriptor.isDaemonInitialized())
+        {
+            try
+            {
+                SystemKeyspace.removeRepairPurgeHistoryIfPresent(metadata.id);
+            }
+            catch (Exception e)
+            {
+                JVMStabilityInspector.inspectThrowable(e);
+                logger.warn("Failed to remove the repair purge history of {}", metadata, e);
+            }
+        }
 
         invalidateCaches();
         if (logger.isTraceEnabled())
@@ -2300,6 +2356,31 @@ public class ColumnFamilyStore implements ColumnFamilyStoreMBean, Memtable.Owner
         return paxosRepairHistory.get().getBallotForToken(key.getToken());
     }
 
+    /**
+     * @return the repair purge history of this table; {@link RepairPurgeHistory#EMPTY} for an index table, which has
+     * the ID of its base table and so must not read the base table's history, and until the commit log is replayed
+     */
+    public RepairPurgeHistory getRepairPurgeHistory()
+    {
+        if (isIndex() || !repairPurgeHistoryLoadable(false))
+            return RepairPurgeHistory.EMPTY;
+
+        return repairPurgeHistory.get().raw();
+    }
+
+    /**
+     * Records a covering repair in the repair purge history of this table; does nothing for an index table, which has
+     * the ID of its base table and so must not write the base table's history. No repair can have run on this node
+     * before its commit log is replayed, so recording before then fails.
+     */
+    public void recordRepairPurgeCoverage(Collection<Range<Token>> ranges, long repairedBefore, Set<UUID> participants)
+    {
+        if (isIndex())
+            return;
+
+        repairPurgeHistory.get().record(ranges, repairedBefore, participants);
+    }
+
     public long gcBefore(long nowInSec)
     {
         return nowInSec - metadata().params.gcGraceSeconds;
@@ -3498,6 +3579,85 @@ public class ColumnFamilyStore implements ColumnFamilyStoreMBean, Memtable.Owner
         // for now the CSM has the up-to-date copy of the params
         CompactionParams params = strategyContainer.getCompactionParams();
         return Boolean.parseBoolean(params.options().get(CompactionStrategyOptions.ONLY_PURGE_REPAIRED_TOMBSTONES));
+    }
+
+    @Override
+    public boolean onlyPurgeRepairCoveredTombstones()
+    {
+        // as for onlyPurgeRepairedTombstones, the CSM has the up-to-date copy of the params
+        CompactionParams params = strategyContainer.getCompactionParams();
+        return Boolean.parseBoolean(params.options().get(CompactionStrategyOptions.ONLY_PURGE_REPAIR_COVERED_TOMBSTONES));
+    }
+
+    /**
+     * Unrestricted for an index table: it is local to this node, and it has the ID of its base table, so the base
+     * table's history must not be loaded through it. Covers nothing outside a running node: an offline tool must not
+     * read the history from the system keyspace, and has no ring to check it against. Nor on a node that has not
+     * replayed its commit log yet, which may hold the latest records of the history. Past those, unrestricted in a
+     * keyspace with a single replica, as {@code hasSingleReplica} tells; any other table follows its history for every
+     * token, so a range that only this node holds is never covered.
+     */
+    @Override
+    public RepairPurgeBound repairPurgeBound()
+    {
+        return repairPurgeBound(true);
+    }
+
+    /**
+     * @return {@link RepairPurgeBound#minCoveredBefore()} of {@link #repairPurgeBound()}, for the table's metric. As the
+     * metric is read while the commit log replays on every start, that does not warn.
+     */
+    public long minRepairCoveredBefore()
+    {
+        return repairPurgeBound(false).minCoveredBefore();
+    }
+
+    private RepairPurgeBound repairPurgeBound(boolean warnBeforeReplay)
+    {
+        if (!onlyPurgeRepairCoveredTombstones() || isIndex())
+            return RepairPurgeBound.UNRESTRICTED;
+
+        if (!DatabaseDescriptor.isDaemonInitialized() || !repairPurgeHistoryLoadable(warnBeforeReplay))
+            return RepairPurgeBound.NOTHING_COVERED;
+
+        if (hasSingleReplica(keyspace.getReplicationStrategy()))
+            return RepairPurgeBound.UNRESTRICTED;
+
+        return repairPurgeHistory.get().effective();
+    }
+
+    /**
+     * Whether the keyspace's schema gives every token one replica in all, across datacenters: no other replica can have
+     * missed a deletion, and no repair can cover one. A validation reads the unrestricted bound as the rule not
+     * applied, so a repair reaching this node while a raise of the replication factor from 1 propagates does not count.
+     * Only for SimpleStrategy and NetworkTopologyStrategy, whose replication factor is the one the schema sets, and not
+     * for subclasses of them: EverywhereStrategy takes it from the ring, where it is 1 on a node that has not heard of
+     * its peers yet, and a strategy not known here may do the same. A table of a LocalStrategy keyspace, which no repair
+     * covers, can have the option only from a local override over JMX, and then purges no tombstone.
+     */
+    private static boolean hasSingleReplica(AbstractReplicationStrategy replication)
+    {
+        Class<?> strategy = replication.getClass();
+        boolean factorFromSchema = strategy == SimpleStrategy.class
+                                   || strategy == NetworkTopologyStrategy.class;
+        return factorFromSchema && replication.getReplicationFactor().allReplicas == 1;
+    }
+
+    /**
+     * @param warnBeforeReplay to warn, once, if not: for the paths that purge or record, not for those that only show
+     * the history, which a metrics scrape or JMX can read during every start
+     * @return whether the commit log has been replayed, which the repair purge history must wait for
+     */
+    private boolean repairPurgeHistoryLoadable(boolean warnBeforeReplay)
+    {
+        if (CommitLog.instance.isReplayed())
+            return true;
+
+        if (warnBeforeReplay && warnedOfRepairPurgeHistoryBeforeReplay.compareAndSet(false, true))
+            logger.warn("Not loading the repair purge history of {}, as the commit log has not been replayed yet: until it " +
+                        "is, the tables with {} purge no tombstones and record no repairs (warned once)",
+                        metadata, CompactionStrategyOptions.ONLY_PURGE_REPAIR_COVERED_TOMBSTONES);
+        return false;
     }
 
     @Override

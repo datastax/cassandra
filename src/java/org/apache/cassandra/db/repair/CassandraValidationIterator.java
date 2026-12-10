@@ -26,6 +26,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.LongPredicate;
+import javax.annotation.Nullable;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
@@ -40,6 +41,7 @@ import org.apache.cassandra.db.DecoratedKey;
 import org.apache.cassandra.db.compaction.CompactionController;
 import org.apache.cassandra.db.compaction.CompactionIterator;
 import org.apache.cassandra.db.compaction.OperationType;
+import org.apache.cassandra.db.lifecycle.CapturedMemtables;
 import org.apache.cassandra.db.lifecycle.SSTableSet;
 import org.apache.cassandra.db.lifecycle.View;
 import org.apache.cassandra.db.rows.UnfilteredRowIterator;
@@ -53,6 +55,7 @@ import org.apache.cassandra.metrics.TopPartitionTracker;
 import org.apache.cassandra.repair.NoSuchRepairSessionException;
 import org.apache.cassandra.repair.SharedContext;
 import org.apache.cassandra.repair.ValidationPartitionIterator;
+import org.apache.cassandra.repair.purge.RepairPurgeBound;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.service.ActiveRepairService;
 import org.apache.cassandra.utils.TimeUUID;
@@ -172,10 +175,19 @@ public class CassandraValidationIterator extends ValidationPartitionIterator
     private final long estimatedPartitions;
     private final Map<Range<Token>, Long> rangePartitionCounts;
 
+    @Nullable
+    private final Long purgeCoverageDataFixedAtSec;
+
     public CassandraValidationIterator(ColumnFamilyStore cfs, SharedContext ctx, Collection<Range<Token>> ranges, TimeUUID parentId, TimeUUID sessionID, boolean isIncremental, long nowInSec, TopPartitionTracker.Collector topPartitionCollector) throws IOException, NoSuchRepairSessionException
     {
         this.cfs = cfs;
         this.ctx = ctx;
+
+        ActiveRepairService.ParentRepairSession prs = ctx.repair().getParentRepairSession(parentId);
+        // only a full repair can cover deletions: an incremental one validates only part of the data, a preview syncs none
+        boolean fullRepair = !isIncremental && !prs.isIncremental && !prs.isPreview();
+        // read before the snapshot is looked for: the session keeps a time only once its snapshot is complete
+        Long snapshotDataFixedAtSec = prs.getSnapshotDataFixedAtSec(cfs.metadata.id);
 
         isGlobalSnapshotValidation = cfs.snapshotExists(parentId.toString());
         if (isGlobalSnapshotValidation)
@@ -184,19 +196,30 @@ public class CassandraValidationIterator extends ValidationPartitionIterator
             snapshotName = sessionID.toString();
         isSnapshotValidation = cfs.snapshotExists(snapshotName);
 
+        // what getPurgeCoverageDataFixedAtSec tells if this validation applies the repair purge rule
+        Long dataFixedAtSec = null;
         if (isSnapshotValidation)
         {
             // If there is a snapshot created for the session then read from there.
             // note that we populate the parent repair session when creating the snapshot, meaning the sstables in the snapshot are the ones we
             // are supposed to validate.
             sstables = cfs.getSnapshotSSTableReaders(snapshotName);
+            // The time is kept only for the snapshot repair takes of all the parent session's ranges. One of narrower
+            // ranges, or one named after the session, may lack data of the ranges validated here.
+            if (isGlobalSnapshotValidation)
+                dataFixedAtSec = snapshotDataFixedAtSec;
         }
         else
         {
             if (!isIncremental && DatabaseDescriptor.enableMemtableAndCommitLog())
             {
                 // flush first so everyone is validating data that is as similar as possible
-                cfs.forceBlockingFlush(ColumnFamilyStore.FlushReason.VALIDATION);
+                // and, for a table whose validation can apply the rule, read the time its data is fixed at; the
+                // option turned on after this tells none
+                if (fullRepair && cfs.onlyPurgeRepairCoveredTombstones())
+                    dataFixedAtSec = CapturedMemtables.readTimeThenFlush(cfs, ctx.clock(), ColumnFamilyStore.FlushReason.VALIDATION, "repair validation");
+                else
+                    cfs.forceBlockingFlush(ColumnFamilyStore.FlushReason.VALIDATION);
                 // Note: we also flush for incremental repair during the anti-compaction process.
             }
             sstables = getSSTablesToValidate(cfs, ctx, ranges, parentId, isIncremental);
@@ -209,7 +232,6 @@ public class CassandraValidationIterator extends ValidationPartitionIterator
 
         Preconditions.checkArgument(sstables != null);
 
-        ActiveRepairService.ParentRepairSession prs = ctx.repair().getParentRepairSession(parentId);
         logger.info("{}, parentSessionId={}: Performing validation compaction on {} sstables in {}.{}",
                     prs.previewKind.logPrefix(sessionID),
                     parentId,
@@ -218,6 +240,7 @@ public class CassandraValidationIterator extends ValidationPartitionIterator
                     cfs.getTableName());
 
         controller = new ValidationCompactionController(cfs, getDefaultGcBefore(cfs, nowInSec));
+        purgeCoverageDataFixedAtSec = fullRepair && controller.repairPurgeBound != RepairPurgeBound.UNRESTRICTED ? dataFixedAtSec : null;
         scanners = cfs.getCompactionStrategyContainer().getScanners(sstables, ranges);
         ci = new ValidationCompactionIterator(scanners.scanners, controller, nowInSec, topPartitionCollector);
 
@@ -240,6 +263,13 @@ public class CassandraValidationIterator extends ValidationPartitionIterator
                 estimatedTotalBytes += positionsForRanges.upperPosition - positionsForRanges.lowerPosition;
         }
         estimatedBytes = estimatedTotalBytes;
+    }
+
+    @Override
+    @Nullable
+    public Long getPurgeCoverageDataFixedAtSec()
+    {
+        return purgeCoverageDataFixedAtSec;
     }
 
     @Override

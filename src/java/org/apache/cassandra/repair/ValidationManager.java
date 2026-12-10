@@ -144,6 +144,10 @@ public class ValidationManager implements IValidationManager
                             state.updated();
                     }
                 }
+                // before the trees are sent, so that it is there by the time the coordinator can ask for it
+                Long dataFixedAtSec = vi.getPurgeCoverageDataFixedAtSec();
+                if (dataFixedAtSec != null)
+                    ctx.repair().recordPurgeCoverage(validator.desc, dataFixedAtSec);
                 validator.complete();
             }
         }

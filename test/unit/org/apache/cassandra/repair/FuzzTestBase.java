@@ -48,6 +48,7 @@ import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import javax.annotation.Nullable;
 
+import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.Iterables;
 import com.google.common.collect.Maps;
 import org.junit.Before;
@@ -77,6 +78,7 @@ import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.Digest;
 import org.apache.cassandra.db.SystemKeyspace;
+import org.apache.cassandra.db.compaction.CompactionStrategyOptions;
 import org.apache.cassandra.db.compaction.ICompactionManager;
 import org.apache.cassandra.db.marshal.EmptyType;
 import org.apache.cassandra.db.repair.CassandraTableRepairManager;
@@ -108,14 +110,18 @@ import org.apache.cassandra.net.RequestCallback;
 import org.apache.cassandra.repair.messages.RepairMessage;
 import org.apache.cassandra.net.Verb;
 import org.apache.cassandra.nodes.Nodes;
+import org.apache.cassandra.repair.messages.PurgeCoverageRecord;
+import org.apache.cassandra.repair.messages.PurgeCoverageRequest;
 import org.apache.cassandra.repair.messages.RepairOption;
 import org.apache.cassandra.repair.messages.ValidationResponse;
+import org.apache.cassandra.repair.purge.PurgeCoverageVerbHandlers;
 import org.apache.cassandra.repair.state.Completable;
 import org.apache.cassandra.repair.state.CoordinatorState;
 import org.apache.cassandra.repair.state.JobState;
 import org.apache.cassandra.repair.state.ParticipateState;
 import org.apache.cassandra.repair.state.SessionState;
 import org.apache.cassandra.repair.state.ValidationState;
+import org.apache.cassandra.schema.CompactionParams;
 import org.apache.cassandra.schema.KeyspaceMetadata;
 import org.apache.cassandra.schema.KeyspaceParams;
 import org.apache.cassandra.schema.SchemaConstants;
@@ -291,6 +297,8 @@ public abstract class FuzzTestBase extends CQLTester.InMemory
         // so don't want to deal with unlucky histories...
         DatabaseDescriptor.setRepairRpcTimeout(TimeUnit.DAYS.toMillis(1));
         DatabaseDescriptor.setRepairPrepareMessageTimeout(TimeUnit.DAYS.toMillis(1));
+        // so that a table can have only_purge_repair_covered_tombstones, and its repairs run the purge coverage round
+        DatabaseDescriptor.setRepairCoveredTombstonePurgeEnabled(true);
 
 
         InMemory.setUpClass();
@@ -333,6 +341,11 @@ public abstract class FuzzTestBase extends CQLTester.InMemory
             TableMetadata tableMetadata = new CassandraGenerators.TableMetadataBuilder().withKeyspaceName(ks).withTableName(name).withTableId(id).withTableKinds(TableMetadata.Kind.REGULAR)
                                                                                         // shouldn't matter, just wanted to avoid UDT as that needs more setup
                                                                                         .withDefaultTypeGen(AbstractTypeGenerators.builder().withTypeKinds(AbstractTypeGenerators.TypeKind.PRIMITIVE).withoutPrimitive(EmptyType.instance).build()).build().generate(qt);
+            // the repairs of one table also run the purge coverage round, under the same faults as the rest
+            if (i == 0)
+                tableMetadata = tableMetadata.unbuild()
+                                             .compaction(CompactionParams.stcs(ImmutableMap.of(CompactionStrategyOptions.ONLY_PURGE_REPAIR_COVERED_TOMBSTONES, "true")))
+                                             .build();
             tableBuilder.add(tableMetadata);
         }
         KeyspaceParams params = KeyspaceParams.simple(3);
@@ -356,7 +369,10 @@ public abstract class FuzzTestBase extends CQLTester.InMemory
             @Override
             public Set<Faults> apply(Cluster.Node node, Message<?> message)
             {
-                if (RepairMessage.ALLOWS_RETRY.contains(message.verb()))
+                if (RepairMessage.ALLOWS_RETRY.contains(message.verb())
+                    // not retried, as a lost one only leaves the repair purge history behind
+                    || message.verb().equals(PURGE_COVERAGE_REQ)
+                    || message.verb().equals(PURGE_COVERAGE_RECORD_REQ))
                 {
                     allowDrop.add(message.id());
                     return Faults.DROPPED;
@@ -1109,6 +1125,8 @@ public abstract class FuzzTestBase extends CQLTester.InMemory
                     private final IVerbHandler<PaxosCleanupHistory> paxosFinishPrepareCleanup = PaxosFinishPrepareCleanup.createVerbHandler(Node.this);
                     private final IVerbHandler<PaxosCleanupResponse> paxosCleanupResponse = PaxosCleanupResponse.createVerbHandler(Node.this);
                     private final IVerbHandler<PaxosCleanupComplete.Request> paxosCleanupComplete = PaxosCleanupComplete.createVerbHandler(Node.this);
+                    private final IVerbHandler<PurgeCoverageRequest> purgeCoverageAsk = PurgeCoverageVerbHandlers.createAskHandler(Node.this);
+                    private final IVerbHandler<PurgeCoverageRecord> purgeCoverageRecord = PurgeCoverageVerbHandlers.createRecordHandler(Node.this);
                     @Override
                     public void doVerb(Message message) throws IOException
                     {
@@ -1132,6 +1150,14 @@ public abstract class FuzzTestBase extends CQLTester.InMemory
                         else if (verb.equals(PAXOS2_CLEANUP_COMPLETE_REQ))
                         {
                             paxosCleanupComplete.doVerb(message);
+                        }
+                        else if (verb.equals(PURGE_COVERAGE_REQ))
+                        {
+                            purgeCoverageAsk.doVerb(message);
+                        }
+                        else if (verb.equals(PURGE_COVERAGE_RECORD_REQ))
+                        {
+                            purgeCoverageRecord.doVerb(message);
                         }
                         else
                         {

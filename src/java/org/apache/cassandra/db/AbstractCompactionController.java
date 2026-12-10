@@ -22,6 +22,7 @@ import java.util.function.LongPredicate;
 
 import org.apache.cassandra.db.compaction.CompactionRealm;
 import org.apache.cassandra.db.rows.UnfilteredRowIterator;
+import org.apache.cassandra.repair.purge.RepairPurgeBound;
 import org.apache.cassandra.schema.CompactionParams;
 
 /**
@@ -32,6 +33,8 @@ public abstract class AbstractCompactionController implements AutoCloseable
     public final CompactionRealm realm;
     public final long gcBefore;
     public final CompactionParams.TombstoneOption tombstoneOption;
+    // read once, so that the whole operation sees one repair purge history
+    public final RepairPurgeBound repairPurgeBound;
 
     protected AbstractCompactionController(final CompactionRealm realm, final long gcBefore, CompactionParams.TombstoneOption tombstoneOption)
     {
@@ -39,6 +42,7 @@ public abstract class AbstractCompactionController implements AutoCloseable
         this.realm = realm;
         this.gcBefore = gcBefore;
         this.tombstoneOption = tombstoneOption;
+        this.repairPurgeBound = realm.repairPurgeBound();
     }
 
     public abstract boolean compactingRepaired();

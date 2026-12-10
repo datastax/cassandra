@@ -42,6 +42,7 @@ import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.locator.AbstractReplicationStrategy;
 import org.apache.cassandra.metrics.TableMetrics;
+import org.apache.cassandra.repair.purge.RepairPurgeBound;
 import org.apache.cassandra.schema.CompactionParams;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.schema.TableMetadataRef;
@@ -155,6 +156,30 @@ public interface CompactionRealm extends SSTableReader.Owner
      * @return true if tombstones should be purged only from repaired sstables.
      */
     boolean onlyPurgeRepairedTombstones();
+
+    /**
+     * Purge decisions must not use this; they consult only {@link #repairPurgeBound()}. An index table has the option
+     * on but is unrestricted, and a change of the compaction params over JMX between two reads could make the two
+     * disagree.
+     *
+     * @return true if tombstones should be purged only once a successful full repair has covered them.
+     */
+    default boolean onlyPurgeRepairCoveredTombstones()
+    {
+        return false;
+    }
+
+    /**
+     * Purge decisions take the option only from this: read it once per operation and use that value throughout, so that
+     * a change of the compaction params in between cannot split the operation.
+     *
+     * @return the limit successful full repairs place on purging tombstones, {@link RepairPurgeBound#UNRESTRICTED}
+     * unless {@link #onlyPurgeRepairCoveredTombstones} is true.
+     */
+    default RepairPurgeBound repairPurgeBound()
+    {
+        return RepairPurgeBound.UNRESTRICTED;
+    }
 
     /**
      * @param sstables
