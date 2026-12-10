@@ -30,6 +30,7 @@ import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 
+import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.db.Keyspace;
 import org.apache.cassandra.dht.Range;
@@ -42,11 +43,13 @@ import org.apache.cassandra.distributed.api.IInvokableInstance;
 import org.apache.cassandra.distributed.api.NodeToolResult;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.distributed.test.TestBaseImpl;
+import org.apache.cassandra.exceptions.StartupException;
 import org.apache.cassandra.gms.Gossiper;
 import org.apache.cassandra.io.sstable.SequenceBasedSSTableId;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.locator.RangesAtEndpoint;
+import org.apache.cassandra.service.DseAccessControlCheck;
 import org.apache.cassandra.service.StorageProxy;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.streaming.StreamOperation;
@@ -66,8 +69,8 @@ import static org.assertj.core.api.Assertions.catchThrowable;
 /**
  * The operational guards of the DSE 6 upgrade on a cluster of this software in {@code DSE_6} mode: every refused
  * operation answers with its error, the schema freeze applies to both statement paths and is lifted by the property,
- * no node can bootstrap or replace, and {@code compatstatus} counts the refusals (the assassination of a lost DSE node
- * is {@link Dse6LostDseNodeTest}'s).
+ * no node can bootstrap or replace, the access-control check refuses a start, and {@code compatstatus} counts the
+ * refusals (the assassination of a lost DSE node is {@link Dse6LostDseNodeTest}'s).
  * <p>
  * A node may only run in {@code DSE_6} mode once it has joined a ring (a former DSE node has), so the nodes
  * are started without the mode first, on the storage settings DSE reads (trie {@code bb}, numeric generations,
@@ -77,6 +80,10 @@ public class Dse6GuardsTest extends TestBaseImpl
 {
     private static final String REASON = ": it is not available while the upgrade from DSE is in progress";
     private static final String SCHEMA_FROZEN = refused("schema change");
+    private static final String ACCESS_CONTROLS_REFUSED = "storage_compatibility_mode DSE_6_8 refuses starting " +
+                                                          "with DSE access controls: this software does not " +
+                                                          "enforce them; found: ";
+    private static final String ROW_GRANT = "VALUES ('analyst', 'rows/top_secret/data/ks1/table1', {'SELECT'})";
     /** A DSE node that exists only in the gossip state injected on node 1. */
     static final String DSE_NODE = "127.0.10.99:7012";
     /** A subnet of its own: in-JVM clusters of other suites on 127.0.0.x must not reach these nodes. */
@@ -365,6 +372,100 @@ public class Dse6GuardsTest extends TestBaseImpl
         return plan.isSuccess() ? null : String.valueOf(plan.cause());
     }
 
+    @Test
+    public void dseAccessControlsRefuseTheStart() throws Throwable
+    {
+        try (Cluster cluster = formerDseNodes(2, builder -> {}))
+        {
+            // a DSE row-level grant, as DSE leaves it in system_auth (on one node: the default RF of system_auth)
+            cluster.coordinator(1).execute("INSERT INTO system_auth.role_permissions (role, resource, permissions) " +
+                                           ROW_GRANT, ConsistencyLevel.ALL);
+            String select = "SELECT role FROM system_auth.role_permissions WHERE role = 'analyst'";
+            int holder = 0;
+            for (int node = 1; node <= 2; node++)
+                if (cluster.get(node).executeInternal(select).length > 0)
+                    holder = node;
+            assertThat(holder).isNotZero();
+            final int replica = holder;
+            final int other = 3 - replica;
+
+            // only this node's replica is read: the other node's preflight report covers the grant
+            cluster.get(other).runOnInstance(Dse6GuardsTest::startupCheck);
+            Throwable local = catchThrowable(() -> cluster.get(replica).runOnInstance(Dse6GuardsTest::startupCheck));
+            assertThat(local).isNotNull();
+            assertThat(messages(local)).contains(ACCESS_CONTROLS_REFUSED + "[row-level grant role 'analyst' on " +
+                                                 "rows/top_secret/data/ks1/table1: [SELECT]]");
+
+            // the replica does not start again in the mode while the grant exists
+            IInvokableInstance node = cluster.get(replica);
+            node.shutdown().get();
+            Throwable failure = catchThrowable(node::startup);
+            assertThat(failure).isNotNull();
+            assertThat(messages(failure)).contains(ACCESS_CONTROLS_REFUSED);
+            shutdownIfRunning(node);
+
+            // nothing of the refusal stays behind: started with the override, the grant removed while the node is up,
+            // the node restarts without any property
+            try (WithProperties properties = ignoreRestrictions())
+            {
+                node.startup();
+            }
+            cluster.coordinator(other).execute("DELETE FROM system_auth.role_permissions WHERE role = 'analyst'",
+                                               ConsistencyLevel.ALL);
+            node.shutdown().get();
+            node.startup();
+        }
+    }
+
+    @Test
+    public void tablesRestrictedToRowsRefuseTheStart() throws Throwable
+    {
+        try (Cluster cluster = formerDseNodes(1, builder -> {}))
+        {
+            // a table as DSE's RESTRICT ROWS ON <table> USING tenant leaves it; the schema is frozen in the mode, the
+            // property lets the test create it
+            try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true))
+            {
+                cluster.schemaChange(withKeyspace("CREATE TABLE %s.restricted (tenant text PRIMARY KEY, v int) " +
+                                                  "WITH extensions = {'DSE_RLACA': 0x74656e616e74, 'other': 0x02}"));
+            }
+            IInvokableInstance node = cluster.get(1);
+            String found = ACCESS_CONTROLS_REFUSED + "[table " + KEYSPACE + ".restricted restricted to rows]";
+            Throwable local = catchThrowable(() -> node.runOnInstance(Dse6GuardsTest::startupCheck));
+            assertThat(local).isNotNull();
+            assertThat(messages(local)).contains(found);
+
+            // the node does not start again in the mode while the table is restricted
+            node.shutdown().get();
+            Throwable failure = catchThrowable(node::startup);
+            assertThat(failure).isNotNull();
+            assertThat(messages(failure)).contains(found);
+            shutdownIfRunning(node);
+
+            // started with the override, which logs what it drops; the extension removed while the node is up, the node
+            // restarts without any property
+            try (WithProperties properties = ignoreRestrictions())
+            {
+                node.startup();
+            }
+            String dropped = "Dropping DSE access controls this software does not enforce .*restricted to rows";
+            assertThat(node.logs().grep(dropped).getResult()).hasSize(1);
+            try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true))
+            {
+                cluster.schemaChange(withKeyspace("ALTER TABLE %s.restricted WITH extensions = {'other': 0x02}"));
+            }
+            node.shutdown().get();
+            node.startup();
+        }
+    }
+
+    private static WithProperties ignoreRestrictions()
+    {
+        CassandraRelevantProperties override =
+            CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS;
+        return new WithProperties().set(override, true);
+    }
+
     /** A node whose start was refused is usually not running any more; one whose start got further is stopped. */
     private static void shutdownIfRunning(IInvokableInstance node) throws Exception
     {
@@ -391,6 +492,19 @@ public class Dse6GuardsTest extends TestBaseImpl
     private static String refused(String what)
     {
         return "storage_compatibility_mode DSE_6_8 refuses " + what + REASON;
+    }
+
+    /** The access-control check, run inside an instance; a refusal surfaces as a RuntimeException. */
+    private static void startupCheck()
+    {
+        try
+        {
+            DseAccessControlCheck.verifyAtStartup();
+        }
+        catch (StartupException e)
+        {
+            throw new RuntimeException(e.getMessage(), e);
+        }
     }
 
     static void assertRefused(NodeToolResult result, String message)
