@@ -28,7 +28,6 @@ import java.nio.file.StandardOpenOption;
 import java.util.List;
 import java.util.Random;
 
-import org.junit.AfterClass;
 import org.junit.BeforeClass;
 import org.junit.Test;
 import org.quicktheories.WithQuickTheories;
@@ -40,10 +39,8 @@ import org.apache.cassandra.config.DataStorageSpec;
 import org.apache.cassandra.io.compress.BufferType;
 import org.apache.cassandra.io.compress.CorruptBlockException;
 import org.apache.cassandra.io.sstable.CorruptSSTableException;
-import org.apache.cassandra.utils.Pair;
 
 import static java.lang.Math.max;
-import static org.apache.cassandra.config.CassandraRelevantProperties.JAVA_IO_TMPDIR;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -69,22 +66,6 @@ public class ReadAheadBufferTest implements WithQuickTheories
         {
             int size = seeded.nextInt((Integer.MAX_VALUE - 1) / 8);
             files[i] = writeFile(seed, size);
-        }
-    }
-
-    @AfterClass
-    public static void cleanup()
-    {
-        for (File f : files)
-        {
-            try
-            {
-                f.delete();
-            }
-            catch (Exception e)
-            {
-                // ignore
-            }
         }
     }
 
@@ -136,7 +117,7 @@ public class ReadAheadBufferTest implements WithQuickTheories
                 // a must still read block 0. A shared buffer would return b's block here.
                 int readSize = Math.min(100, (int) channel.size());
                 ByteBuffer expected = ByteBuffer.allocate(readSize);
-                channel.read(expected, 0);
+                assertEquals(readSize, channel.read(expected, 0));
                 expected.flip();
 
                 ByteBuffer actual = ByteBuffer.allocate(readSize);
@@ -149,9 +130,9 @@ public class ReadAheadBufferTest implements WithQuickTheories
     }
 
     @Test
-    public void failedFillDoesNotKeepThePreviousBlock() throws Exception
+    public void failedLoadInvalidatesBufferedBlock() throws Exception
     {
-        File file = FileUtils.createTempFile("read_ahead_failed_fill", ".bin");
+        File file = FileUtils.createDeletableTempFile("read_ahead_failed_load", ".bin");
         byte[] data = new byte[BUFFER_SIZE * 2];
         new Random(seed).nextBytes(data);
         Files.write(file.toPath(), data);
@@ -160,22 +141,21 @@ public class ReadAheadBufferTest implements WithQuickTheories
              ReadAheadBuffer buffer = new ReadAheadBuffer(channel, BUFFER_SIZE, BufferType.OFF_HEAP))
         {
             buffer.fill(0);
-            // the buffer keeps the channel size it was created with, so loading the second block comes up short
+
+            // The buffer sized itself for the original file, so after truncating, loading the second block comes up short.
             try (FileChannel fileChannel = FileChannel.open(file.toPath(), StandardOpenOption.WRITE))
             {
                 fileChannel.truncate(BUFFER_SIZE + BUFFER_SIZE / 2);
             }
+            // The failed load has overwritten part of the buffer, which held block 0.
             assertThatThrownBy(() -> buffer.fill(BUFFER_SIZE)).isInstanceOf(CorruptBlockException.class);
 
+            // Block 0 must be loaded again rather than served from the partly overwritten buffer.
             buffer.fill(0);
             ByteBuffer actual = ByteBuffer.allocate(100);
             buffer.read(actual, 100);
             actual.flip();
             assertEquals(ByteBuffer.wrap(data, 0, 100), actual);
-        }
-        finally
-        {
-            file.delete();
         }
     }
 
@@ -200,20 +180,21 @@ public class ReadAheadBufferTest implements WithQuickTheories
     protected void testReads(InputData propertyInputs)
     {
         try (ChannelProxy channel = new ChannelProxy(propertyInputs.file);
-             ReadAheadBuffer rab = new ReadAheadBuffer(channel, BUFFER_SIZE, BufferType.OFF_HEAP); )
+             ReadAheadBuffer rab = new ReadAheadBuffer(channel, BUFFER_SIZE, BufferType.OFF_HEAP) )
         {
-            for (Pair<Long, Integer> read : propertyInputs.positionsAndLengths)
+            for (Read read : propertyInputs.reads)
             {
-                testRead(read, channel, rab);
+                testRead(read.position, read.length, channel, rab);
             }
         }
     }
 
-    protected static void testRead(Pair<Long, Integer> read, ChannelProxy bufferedChannel, ReadAheadBuffer rab)
+    protected static void testRead(long position, int length, ChannelProxy bufferedChannel, ReadAheadBuffer rab)
     {
-        int readSize = Math.min(read.right, (int) (bufferedChannel.size() - read.left));
+        int readSize = Math.min(length, (int) (bufferedChannel.size() - position));
         ByteBuffer buf1 = ByteBuffer.allocate(readSize);
-        bufferedChannel.read(buf1, read.left);
+        assertEquals(readSize, bufferedChannel.read(buf1, position));
+        buf1.flip();
 
         ByteBuffer buf2 = ByteBuffer.allocate(readSize);
         try
@@ -221,7 +202,7 @@ public class ReadAheadBufferTest implements WithQuickTheories
             int copied = 0;
             while (copied < readSize)
             {
-                rab.fill(read.left + copied);
+                rab.fill(position + copied);
                 int leftToRead = readSize - copied;
                 if (rab.remaining() >= leftToRead)
                     copied += rab.read(buf2, leftToRead);
@@ -234,6 +215,7 @@ public class ReadAheadBufferTest implements WithQuickTheories
             throw new RuntimeException(e);
         }
 
+        buf2.flip();
         assertEquals(buf1, buf2);
     }
 
@@ -241,18 +223,18 @@ public class ReadAheadBufferTest implements WithQuickTheories
     {
         return arbitrary().pick(List.of(files))
                           .flatMap((file) ->
-                                   lists().of(longs().between(0, fileSize(file)).zip(integers().between(1, 100), Pair::create))
+                                   lists().of(longs().between(0, fileSize(file)).zip(integers().between(1, 100), Read::new))
                                           .ofSizeBetween(5, 10)
-                                          .map(positionsAndLengths -> new InputData(file, positionsAndLengths)));
+                                          .map(reads -> new InputData(file, reads)));
     }
 
     protected Gen<InputData> lastBlockReads()
     {
         return arbitrary().pick(List.of(files))
                           .flatMap((file) ->
-                                   lists().of(longs().between(max(0, fileSize(file) - BUFFER_SIZE), fileSize(file)).zip(integers().between(1, 100), Pair::create))
+                                   lists().of(longs().between(max(0, fileSize(file) - BUFFER_SIZE), fileSize(file)).zip(integers().between(1, 100), Read::new))
                                           .ofSizeBetween(5, 10)
-                                          .map(positionsAndLengths -> new InputData(file, positionsAndLengths)));
+                                          .map(reads -> new InputData(file, reads)));
     }
 
     private long fileSize(File file)
@@ -267,28 +249,38 @@ public class ReadAheadBufferTest implements WithQuickTheories
         }
     }
 
+    private static class Read
+    {
+        private final long position;
+        private final int length;
+
+        private Read(long position, int length)
+        {
+            this.position = position;
+            this.length = length;
+        }
+    }
+
     protected static class InputData
     {
 
         protected final File file;
-        protected final List<Pair<Long, Integer>> positionsAndLengths;
+        protected final List<Read> reads;
 
-        public InputData(File file, List<Pair<Long, Integer>> positionsAndLengths)
+        public InputData(File file, List<Read> reads)
         {
             this.file = file;
-            this.positionsAndLengths = positionsAndLengths;
+            this.reads = reads;
         }
     }
 
     private static File writeFile(int seed, int length)
     {
-        String fileName = "data+" + length + ".bin";
-
         byte[] dataChunk = new byte[4096 * 8];
         java.util.Random random = new Random(seed);
         int writtenData = 0;
 
-        File file = new File(JAVA_IO_TMPDIR.getString(), fileName);
+        File file = FileUtils.createDeletableTempFile("read_ahead_data", ".bin");
         try (FileOutputStream fos = new FileOutputStream(file.toJavaIOFile()))
         {
             while (writtenData < length)

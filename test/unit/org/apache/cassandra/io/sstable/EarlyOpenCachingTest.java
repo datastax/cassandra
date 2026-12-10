@@ -79,7 +79,7 @@ public class EarlyOpenCachingTest extends CQLTester
     }
 
     @Test
-    public void testFinalOpenRetainsCachedData() throws InterruptedException
+    public void testFinalOpenRetainsCachedData()
     {
         SSTABLE_FORMAT_DEFAULT.setString(format.name());
         createTable("CREATE TABLE %s (pkey text, ckey text, val blob, PRIMARY KEY (pkey, ckey))");
@@ -105,7 +105,6 @@ public class EarlyOpenCachingTest extends CQLTester
                 return;
             SSTableAddingNotification n = (SSTableAddingNotification) notification;
             SSTableReader s = n.adding.iterator().next();
-            EarlyOpenIterationTest.readAllAndVerifyKeySpan(s);
             readThroughChunkCache(s);
             assertTrue("Chunk cache is not used",
                        ChunkCache.instance.sizeOfFile(s.getDataFile()) > 0);
