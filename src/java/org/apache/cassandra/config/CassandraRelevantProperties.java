@@ -1099,6 +1099,9 @@ public enum CassandraRelevantProperties
     STORAGE_COMPATIBILITY_MODE_DSE_VERSION("cassandra.storage_compatibility_mode.dse_version", "6.8.1"),
     /** Let a node start outside the DSE 6 compatibility mode while the DSE 6 upgrade marker exists; default false. */
     STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS("cassandra.storage_compatibility_mode.ignore_dse_peers", "false"),
+    /** Lets a node in a DSE mode start with the DSE access controls it does not enforce, dropped; default false. */
+    STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS("cassandra.storage_compatibility_mode.ignore_dse_restrictions",
+                                                       "false"),
     STORAGE_DIR("cassandra.storagedir"),
     STORAGE_HOOK("cassandra.storage_hook"),
     STORAGE_PORT("cassandra.storage_port"),
