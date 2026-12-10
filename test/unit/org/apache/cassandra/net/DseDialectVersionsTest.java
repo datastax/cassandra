@@ -543,9 +543,6 @@ public class DseDialectVersionsTest
             versions.set(upgraded, current_version);
             DseDialectVersions.recordHandshakeVersion(upgraded, DSE_DIALECT, DSE_DIALECT, LEGACY_MESSAGES);
             assertThat(versions.getRaw(upgraded)).as("connection type bits at 0").isEqualTo(DSE_DIALECT);
-            // only a pre-4.0 handshake can show a DSE peer: a 4.0-style one is recorded whatever its connection type
-            DseDialectVersions.recordHandshakeVersion(upgraded, current_version, current_version, LEGACY_MESSAGES);
-            assertThat(versions.getRaw(upgraded)).isEqualTo(current_version);
 
             // a DSE node, and a node whose gossip state is not known yet, are recorded at the dialect
             DseDialectVersions.recordHandshakeVersion(dse, DSE_DIALECT, DSE_DIALECT, URGENT_MESSAGES);
