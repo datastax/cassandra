@@ -235,8 +235,9 @@ public class V1OnDiskFormat implements OnDiskFormat
         if (isVectorDataComponent(context, component.componentType()))
             return;
 
-        // DSE 6.8 can write a TermsData footer checksum that is not the CRC32 of the file
-        // (test/data/dse-compat/README.md), and its files can't be told apart from those written here at that version
+        // The checksum DSE 6.8 writes in a TermsData footer skips some multi-byte writes of its trie writer, so it is
+        // not always the CRC32 of the file (test/data/dse-compat/README.md). DSE 6.8 never checks it, and its files
+        // can't be told apart from those written here at that version
         boolean validatesChecksum = checksum && !(component.componentType() == IndexComponentType.TERMS_DATA
                                                   && component.parent().version() == Version.AA);
 
