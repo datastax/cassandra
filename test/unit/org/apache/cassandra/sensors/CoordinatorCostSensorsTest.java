@@ -189,6 +189,62 @@ public class CoordinatorCostSensorsTest
                 .hasValueSatisfying(s -> assertThat(s.getValue()).isEqualTo(totalCost));
     }
 
+    // ── Multi-partition SELECT ─────────────────────────────────────────────────────
+
+    @Test
+    public void testCoordinatorAddsReadCostMultiPartitionRead()
+    {
+        // Pre-load a second row
+        new RowUpdateBuilder(store.metadata(), 1, "row1")
+                .add("val", "value1")
+                .build()
+                .applyUnsafe();
+
+        Context context = Context.from(store.metadata());
+
+        // Measure single-partition read bytes for row0 and row1
+        double[] singleBytes = new double[2];
+        for (int i = 0; i < 2; i++)
+        {
+            RequestTracker.instance.set(null);
+            QueryProcessor.Prepared prep = QueryProcessor.prepareInternal(
+                    String.format("SELECT * FROM %s.%s WHERE key = 'row%d'", KEYSPACE, TABLE, i));
+            SelectStatement stmt = (SelectStatement) prep.statement;
+            stmt.execute(QueryState.forInternalCalls(), queryOptions(PageSize.NONE), Dispatcher.RequestTime.forImmediateExecution());
+            singleBytes[i] = RequestTracker.instance.get().getSensor(context, Type.READ_BYTES).get().getValue();
+        }
+        double expectedTotalBytes = singleBytes[0] + singleBytes[1];
+
+        // Paged multi-partition read
+        RequestTracker.instance.set(null);
+        SensorsRegistry.instance.clear();
+        SensorsRegistry.instance.onCreateKeyspace(Keyspace.open(KEYSPACE).getMetadata());
+        SensorsRegistry.instance.onCreateTable(store.metadata());
+        QueryProcessor.Prepared prepared = QueryProcessor.prepareInternal(
+                String.format("SELECT * FROM %s.%s WHERE key IN ('row0', 'row1')", KEYSPACE, TABLE));
+        SelectStatement select = (SelectStatement) prepared.statement;
+        select.execute(QueryState.forInternalCalls(), queryOptions(PageSize.inRows(10)), Dispatcher.RequestTime.forImmediateExecution());
+
+        RequestSensors sensors = RequestTracker.instance.get();
+        assertThat(sensors).isNotNull();
+
+        double readBytes = sensors.getSensor(context, Type.READ_BYTES).get().getValue();
+        assertThat(readBytes).as("READ_BYTES must be the sum of all queried partitions").isEqualTo(expectedTotalBytes);
+
+        double readCost = sensors.getSensor(Context.from(sensors), Type.READ_COST).get().getValue();
+        assertThat(readCost).as("READ_COST must equal READ_BYTES").isEqualTo(readBytes);
+
+        double totalCost = sensors.getSensor(Context.from(sensors), Type.TOTAL_COST).get().getValue();
+        assertThat(totalCost).as("TOTAL_COST must equal READ_COST for a pure read").isEqualTo(readCost);
+
+        assertThat(SensorsRegistry.instance.getSensor(Context.from(sensors), Type.READ_COST))
+                .isPresent()
+                .hasValueSatisfying(s -> assertThat(s.getValue()).isEqualTo(readCost));
+        assertThat(SensorsRegistry.instance.getSensor(Context.from(sensors), Type.TOTAL_COST))
+                .isPresent()
+                .hasValueSatisfying(s -> assertThat(s.getValue()).isEqualTo(totalCost));
+    }
+
     // ── INSERT ────────────────────────────────────────────────────────────────────
 
     @Test

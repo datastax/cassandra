@@ -489,19 +489,31 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
         }
         else
         {
-            QueryPager pager = getPager(query, options);
+            boolean sharedSensors = query instanceof SinglePartitionReadQuery.Group
+                                    && ((SinglePartitionReadQuery.Group<?>) query).queries.size() > 1;
+            if (sharedSensors)
+                StorageProxy.beginSharedReadSensors(table);
+            try
+            {
+                QueryPager pager = getPager(query, options);
 
-            rows = execute(state,
-                           Pager.forDistributedQuery(pager, cl, state.getClientState()),
-                           options,
-                           selectors,
-                           pageSize,
-                           nowInSec,
-                           userLimit,
-                           userOffset,
-                           aggregationSpec,
-                           requestTime,
-                           unmask);
+                rows = execute(state,
+                               Pager.forDistributedQuery(pager, cl, state.getClientState()),
+                               options,
+                               selectors,
+                               pageSize,
+                               nowInSec,
+                               userLimit,
+                               userOffset,
+                               aggregationSpec,
+                               requestTime,
+                               unmask);
+            }
+            finally
+            {
+                if (sharedSensors)
+                    StorageProxy.endSharedReadSensors();
+            }
         }
         if (!SchemaConstants.isSystemKeyspace(table.keyspace))
             ClientRequestSizeMetrics.recordReadResponseMetrics(rows, restrictions, selection);
@@ -812,6 +824,7 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
         }
         // The iterator is now closed: any doOnClose callbacks (e.g. StorageProxy.getRangeSlice's populateCostSensors)
         // have fired and sensor values are fully populated before we read them below.
+        StorageProxy.completeSharedReadSensors();
         RequestSensors sensors = RequestTracker.instance.get();
         if (sensors != null)
         {

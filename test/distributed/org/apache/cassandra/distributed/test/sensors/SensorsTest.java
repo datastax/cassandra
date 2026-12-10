@@ -19,14 +19,18 @@
 package org.apache.cassandra.distributed.test.sensors;
 
 import java.io.IOException;
+import java.lang.reflect.Field;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.Consumer;
+import java.util.stream.Collectors;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -166,6 +170,75 @@ public class SensorsTest extends TestBaseImpl
     @Parameterized.Parameter(6)
     public Config.PaxosVariant paxosVariant;
 
+    /**
+     * Optional custom validator to verify specific payload values (e.g. exact byte/cost accumulation)
+     * beyond standard header presence checks.
+     */
+    @Parameterized.Parameter(7)
+    public Consumer<Map<String, ByteBuffer>> customPayloadValidator;
+
+    /**
+     * Encapsulates scenario definitions. Fields match {@link SensorsTest} {@link Parameterized.Parameter}
+     * field names and are accessed reflectively by {@link #toArray()}.
+     */
+    @SuppressWarnings("unused")
+    public static class Scenario
+    {
+        private final String scenarioName;
+        private final String[] prepQueries;
+        private final String testQuery;
+        private final String[] expectedHeaders;
+        private final boolean paging;
+        private final boolean serialConsistency;
+        private final Config.PaxosVariant paxosVariant;
+        private final Consumer<Map<String, ByteBuffer>> customPayloadValidator;
+
+        public Scenario(String scenarioName, String[] prepQueries, String testQuery, String[] expectedHeaders,
+                        boolean paging, boolean serialConsistency, Config.PaxosVariant paxosVariant)
+        {
+            this(scenarioName, prepQueries, testQuery, expectedHeaders, paging, serialConsistency, paxosVariant, null);
+        }
+
+        public Scenario(String scenarioName, String[] prepQueries, String testQuery, String[] expectedHeaders,
+                        boolean paging, boolean serialConsistency, Config.PaxosVariant paxosVariant,
+                        Consumer<Map<String, ByteBuffer>> customPayloadValidator)
+        {
+            this.scenarioName = scenarioName;
+            this.prepQueries = prepQueries;
+            this.testQuery = testQuery;
+            this.expectedHeaders = expectedHeaders;
+            this.paging = paging;
+            this.serialConsistency = serialConsistency;
+            this.paxosVariant = paxosVariant;
+            this.customPayloadValidator = customPayloadValidator;
+        }
+
+        public Object[] toArray()
+        {
+            List<Field> paramFields = Arrays.stream(SensorsTest.class.getDeclaredFields())
+                    .filter(f -> f.isAnnotationPresent(Parameterized.Parameter.class))
+                    .sorted(Comparator.comparingInt(f -> f.getAnnotation(Parameterized.Parameter.class).value()))
+                    .collect(Collectors.toList());
+
+            Object[] params = new Object[paramFields.size()];
+            for (Field testClassField : paramFields)
+            {
+                int index = testClassField.getAnnotation(Parameterized.Parameter.class).value();
+                try
+                {
+                    Field scenarioField = Scenario.class.getDeclaredField(testClassField.getName());
+                    scenarioField.setAccessible(true);
+                    params[index] = scenarioField.get(this);
+                }
+                catch (NoSuchFieldException | IllegalAccessException e)
+                {
+                    throw new RuntimeException("Failed to map parameter field: " + testClassField.getName(), e);
+                }
+            }
+            return params;
+        }
+    }
+
     @BeforeClass
     public static void setupCluster() throws IOException
     {
@@ -206,25 +279,32 @@ public class SensorsTest extends TestBaseImpl
     @Parameterized.Parameters(name = "{0}")
     public static Collection<Object[]> data()
     {
-        List<Object[]> result = new ArrayList<>();
+        List<Scenario> result = new ArrayList<>();
         result.addAll(baselineScenarios());
         result.addAll(secondaryIndexScenarios());
         result.addAll(saiScalarScenarios());
         result.addAll(saiCollectionScenarios());
         result.addAll(conditionalBatchScenarios());
-        return result;
+        return result.stream().map(Scenario::toArray).collect(Collectors.toList());
     }
 
     /**
      * Baseline scenarios: non-indexed writes, reads and CAS on {@value TBL} and {@value TBL_COUNTER}.
      */
-    private static List<Object[]> baselineScenarios()
+    private static List<Scenario> baselineScenarios()
     {
         String[] noPrep = new String[0];
         String write = withKeyspace("INSERT INTO %s." + TBL + "(pk, v1) VALUES (1, 'read me')");
         String counter = withKeyspace("UPDATE %s." + TBL_COUNTER + " SET total = total + 1 WHERE pk = 1");
         String read = withKeyspace("SELECT * FROM %s." + TBL + " WHERE pk=1");
         String range = withKeyspace("SELECT * FROM %s." + TBL);
+        String inRead = withKeyspace("SELECT * FROM %s." + TBL + " WHERE pk IN (1, 2, 3)");
+        String inReadReversed = withKeyspace("SELECT * FROM %s." + TBL + " WHERE pk IN (3, 2, 1)");
+        String inReadMissingKey = withKeyspace("SELECT * FROM %s." + TBL + " WHERE pk IN (1, 999, 3)");
+        String inReadLimit = withKeyspace("SELECT * FROM %s." + TBL + " WHERE pk IN (1, 2, 3) LIMIT 2");
+        String write2 = withKeyspace("INSERT INTO %s." + TBL + "(pk, v1) VALUES (2, 'read me 2')");
+        String write3 = withKeyspace("INSERT INTO %s." + TBL + "(pk, v1) VALUES (3, 'read me 3')");
+        String[] multiPrep = new String[]{ write, write2, write3 };
         String cas = withKeyspace("UPDATE %s." + TBL + " SET v1 = 'cas update' WHERE pk = 1 IF v1 = 'read me'");
         String loggedBatch = String.format("BEGIN BATCH\n" +
                                            "INSERT INTO %s." + TBL + "(pk, v1) VALUES (2, 'read me 2');\n" +
@@ -235,22 +315,27 @@ public class SensorsTest extends TestBaseImpl
                                              "INSERT INTO %s." + TBL + "(pk, v1) VALUES (4, 'read me 3');\n" +
                                              "APPLY BATCH;", KEYSPACE, KEYSPACE);
 
-        List<Object[]> result = new ArrayList<>();
-        result.add(new Object[]{ "tbl: insert", noPrep, write, new String[]{ WRITE_TBL, WRITE_EXECUTION_TIME_TBL, WRITE_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v1 });
-        result.add(new Object[]{ "tbl_counter: counter update", noPrep, counter, new String[]{ WRITE_COUNTER, WRITE_EXECUTION_TIME_COUNTER, WRITE_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v1 });
-        result.add(new Object[]{ "tbl: point read (paging)", new String[]{ write }, read, new String[]{ READ_TBL, READ_EXECUTION_TIME_TBL, READ_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v1 });
-        result.add(new Object[]{ "tbl: point read (no paging)", new String[]{ write }, read, new String[]{ READ_TBL, READ_EXECUTION_TIME_TBL, READ_COST, TOTAL_COST }, false, false, Config.PaxosVariant.v1 });
+        List<Scenario> result = new ArrayList<>();
+        result.add(new Scenario("tbl: insert", noPrep, write, new String[]{ WRITE_TBL, WRITE_EXECUTION_TIME_TBL, WRITE_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v1));
+        result.add(new Scenario("tbl_counter: counter update", noPrep, counter, new String[]{ WRITE_COUNTER, WRITE_EXECUTION_TIME_COUNTER, WRITE_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v1));
+        result.add(new Scenario("tbl: point read (paging)", new String[]{ write }, read, new String[]{ READ_TBL, READ_EXECUTION_TIME_TBL, READ_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v1));
+        result.add(new Scenario("tbl: point read (no paging)", new String[]{ write }, read, new String[]{ READ_TBL, READ_EXECUTION_TIME_TBL, READ_COST, TOTAL_COST }, false, false, Config.PaxosVariant.v1));
+        result.add(new Scenario("tbl: multi-partition read (paging)", multiPrep, inRead, new String[]{ READ_TBL, READ_EXECUTION_TIME_TBL, READ_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v1, multiPartitionValidator(TBL, READ_TBL, 1, 2, 3)));
+        result.add(new Scenario("tbl: multi-partition read (no paging)", multiPrep, inRead, new String[]{ READ_TBL, READ_EXECUTION_TIME_TBL, READ_COST, TOTAL_COST }, false, false, Config.PaxosVariant.v1, multiPartitionValidator(TBL, READ_TBL, 1, 2, 3)));
+        result.add(new Scenario("tbl: multi-partition read reversed (paging)", multiPrep, inReadReversed, new String[]{ READ_TBL, READ_EXECUTION_TIME_TBL, READ_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v1, multiPartitionValidator(TBL, READ_TBL, 1, 2, 3)));
+        result.add(new Scenario("tbl: multi-partition read missing key (paging)", multiPrep, inReadMissingKey, new String[]{ READ_TBL, READ_EXECUTION_TIME_TBL, READ_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v1, multiPartitionValidator(TBL, READ_TBL, 1, 999, 3)));
+        result.add(new Scenario("tbl: multi-partition read with limit (paging)", multiPrep, inReadLimit, new String[]{ READ_TBL, READ_EXECUTION_TIME_TBL, READ_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v1));
         // CAS is a write operation; READ_EXECUTION_TIME is always emitted (Paxos precondition read
         // always executes). READ_BYTES is only emitted when user-table rows are returned — with noPrep
         // the table is empty so READ_BYTES = 0 and is skipped by SensorsCustomParams.
-        result.add(new Object[]{ "tbl: CAS update [v1]", noPrep, cas, new String[]{ WRITE_TBL, WRITE_EXECUTION_TIME_TBL, READ_EXECUTION_TIME_TBL, WRITE_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v1 });
-        result.add(new Object[]{ "tbl: CAS update [v2]", noPrep, cas, new String[]{ WRITE_TBL, WRITE_EXECUTION_TIME_TBL, READ_EXECUTION_TIME_TBL, WRITE_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v2 });
-        result.add(new Object[]{ "tbl: logged batch insert", noPrep, loggedBatch, new String[]{ WRITE_TBL, WRITE_EXECUTION_TIME_TBL, WRITE_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v1 });
-        result.add(new Object[]{ "tbl: unlogged batch insert", noPrep, unloggedBatch, new String[]{ WRITE_TBL, WRITE_EXECUTION_TIME_TBL, WRITE_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v1 });
-        result.add(new Object[]{ "tbl: range read (paging)", new String[]{ write }, range, new String[]{ READ_TBL, READ_EXECUTION_TIME_TBL, READ_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v1 });
-        result.add(new Object[]{ "tbl: range read (no paging)", new String[]{ write }, range, new String[]{ READ_TBL, READ_EXECUTION_TIME_TBL, READ_COST, TOTAL_COST }, false, false, Config.PaxosVariant.v1 });
-        result.add(new Object[]{ "tbl: SERIAL read [v1]", new String[]{ write }, read, new String[]{ READ_TBL, READ_EXECUTION_TIME_TBL, WRITE_TBL, WRITE_EXECUTION_TIME_TBL, READ_COST, TOTAL_COST }, false, true, Config.PaxosVariant.v1 });
-        result.add(new Object[]{ "tbl: SERIAL read [v2]", new String[]{ write }, read, new String[]{ READ_TBL, READ_EXECUTION_TIME_TBL, WRITE_TBL, WRITE_EXECUTION_TIME_TBL, READ_COST, TOTAL_COST }, false, true, Config.PaxosVariant.v2 });
+        result.add(new Scenario("tbl: CAS update [v1]", noPrep, cas, new String[]{ WRITE_TBL, WRITE_EXECUTION_TIME_TBL, READ_EXECUTION_TIME_TBL, WRITE_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v1));
+        result.add(new Scenario("tbl: CAS update [v2]", noPrep, cas, new String[]{ WRITE_TBL, WRITE_EXECUTION_TIME_TBL, READ_EXECUTION_TIME_TBL, WRITE_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v2));
+        result.add(new Scenario("tbl: logged batch insert", noPrep, loggedBatch, new String[]{ WRITE_TBL, WRITE_EXECUTION_TIME_TBL, WRITE_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v1));
+        result.add(new Scenario("tbl: unlogged batch insert", noPrep, unloggedBatch, new String[]{ WRITE_TBL, WRITE_EXECUTION_TIME_TBL, WRITE_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v1));
+        result.add(new Scenario("tbl: range read (paging)", new String[]{ write }, range, new String[]{ READ_TBL, READ_EXECUTION_TIME_TBL, READ_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v1));
+        result.add(new Scenario("tbl: range read (no paging)", new String[]{ write }, range, new String[]{ READ_TBL, READ_EXECUTION_TIME_TBL, READ_COST, TOTAL_COST }, false, false, Config.PaxosVariant.v1));
+        result.add(new Scenario("tbl: SERIAL read [v1]", new String[]{ write }, read, new String[]{ READ_TBL, READ_EXECUTION_TIME_TBL, WRITE_TBL, WRITE_EXECUTION_TIME_TBL, READ_COST, TOTAL_COST }, false, true, Config.PaxosVariant.v1));
+        result.add(new Scenario("tbl: SERIAL read [v2]", new String[]{ write }, read, new String[]{ READ_TBL, READ_EXECUTION_TIME_TBL, WRITE_TBL, WRITE_EXECUTION_TIME_TBL, READ_COST, TOTAL_COST }, false, true, Config.PaxosVariant.v2));
         return result;
     }
 
@@ -259,7 +344,7 @@ public class SensorsTest extends TestBaseImpl
      * CAS (insert via IF NOT EXISTS / update via IF condition), and multi-table batches mixing
      * {@value TBL_2I} and {@value TBL_SAI} (exercises the per-table sensor loop for two distinct tables).
      */
-    private static List<Object[]> secondaryIndexScenarios()
+    private static List<Scenario> secondaryIndexScenarios()
     {
         String[] noPrep = new String[0];
         String write = withKeyspace("INSERT INTO %s." + TBL_2I + "(pk, v1) VALUES (1, '2i read me')");
@@ -297,23 +382,23 @@ public class SensorsTest extends TestBaseImpl
                                                        "INSERT INTO %s." + TBL_SAI + "(pk, v1) VALUES (23, 'mt sai b');\n" +
                                                        "APPLY BATCH;", KEYSPACE, KEYSPACE, KEYSPACE, KEYSPACE);
 
-        List<Object[]> result = new ArrayList<>();
-        result.add(new Object[]{ "2i: insert (insertRow path)", noPrep, write, new String[]{ WRITE_2I, WRITE_EXECUTION_TIME_2I, INDEX_WRITE_2I, WRITE_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v1 });
-        result.add(new Object[]{ "2i: logged batch insert", noPrep, loggedBatch, new String[]{ WRITE_2I, WRITE_EXECUTION_TIME_2I, INDEX_WRITE_2I, WRITE_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v1 });
-        result.add(new Object[]{ "2i: unlogged batch insert", noPrep, unloggedBatch, new String[]{ WRITE_2I, WRITE_EXECUTION_TIME_2I, INDEX_WRITE_2I, WRITE_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v1 });
-        result.add(new Object[]{ "2i: update (updateRow path)", new String[]{ write }, writeUpdate, new String[]{ WRITE_2I, WRITE_EXECUTION_TIME_2I, INDEX_WRITE_2I, WRITE_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v1 });
-        result.add(new Object[]{ "2i: logged batch update", new String[]{ loggedBatch }, loggedBatchUpdate, new String[]{ WRITE_2I, WRITE_EXECUTION_TIME_2I, INDEX_WRITE_2I, WRITE_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v1 });
-        result.add(new Object[]{ "2i: unlogged batch update", new String[]{ unloggedBatch }, unloggedBatchUpdate, new String[]{ WRITE_2I, WRITE_EXECUTION_TIME_2I, INDEX_WRITE_2I, WRITE_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v1 });
+        List<Scenario> result = new ArrayList<>();
+        result.add(new Scenario("2i: insert (insertRow path)", noPrep, write, new String[]{ WRITE_2I, WRITE_EXECUTION_TIME_2I, INDEX_WRITE_2I, WRITE_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v1));
+        result.add(new Scenario("2i: logged batch insert", noPrep, loggedBatch, new String[]{ WRITE_2I, WRITE_EXECUTION_TIME_2I, INDEX_WRITE_2I, WRITE_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v1));
+        result.add(new Scenario("2i: unlogged batch insert", noPrep, unloggedBatch, new String[]{ WRITE_2I, WRITE_EXECUTION_TIME_2I, INDEX_WRITE_2I, WRITE_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v1));
+        result.add(new Scenario("2i: update (updateRow path)", new String[]{ write }, writeUpdate, new String[]{ WRITE_2I, WRITE_EXECUTION_TIME_2I, INDEX_WRITE_2I, WRITE_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v1));
+        result.add(new Scenario("2i: logged batch update", new String[]{ loggedBatch }, loggedBatchUpdate, new String[]{ WRITE_2I, WRITE_EXECUTION_TIME_2I, INDEX_WRITE_2I, WRITE_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v1));
+        result.add(new Scenario("2i: unlogged batch update", new String[]{ unloggedBatch }, unloggedBatchUpdate, new String[]{ WRITE_2I, WRITE_EXECUTION_TIME_2I, INDEX_WRITE_2I, WRITE_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v1));
         // CAS is a write operation; READ_EXECUTION_TIME is always emitted (Paxos precondition read
         // always executes). READ_BYTES is only emitted when user-table rows are returned — IF NOT EXISTS
         // with noPrep: empty table → READ_BYTES = 0, skipped. IF condition: prep row exists →
         // READ_BYTES > 0, also emitted.
-        result.add(new Object[]{ "2i: CAS IF NOT EXISTS (insertRow path) [v1]", noPrep, casInsert, new String[]{ WRITE_2I, WRITE_EXECUTION_TIME_2I, READ_EXECUTION_TIME_2I, INDEX_WRITE_2I, WRITE_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v1 });
-        result.add(new Object[]{ "2i: CAS IF NOT EXISTS (insertRow path) [v2]", noPrep, casInsert, new String[]{ WRITE_2I, WRITE_EXECUTION_TIME_2I, READ_EXECUTION_TIME_2I, INDEX_WRITE_2I, WRITE_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v2 });
-        result.add(new Object[]{ "2i: CAS IF condition (updateRow path) [v1]", new String[]{ write }, cas, new String[]{ WRITE_2I, WRITE_EXECUTION_TIME_2I, READ_2I, READ_EXECUTION_TIME_2I, INDEX_WRITE_2I, READ_COST, WRITE_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v1 });
-        result.add(new Object[]{ "2i: CAS IF condition (updateRow path) [v2]", new String[]{ write }, cas, new String[]{ WRITE_2I, WRITE_EXECUTION_TIME_2I, READ_2I, READ_EXECUTION_TIME_2I, INDEX_WRITE_2I, READ_COST, WRITE_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v2 });
-        result.add(new Object[]{ "2i+sai: multi-table logged batch", noPrep, multiTableLoggedBatch, new String[]{ WRITE_2I, WRITE_EXECUTION_TIME_2I, INDEX_WRITE_2I, WRITE_SAI, WRITE_EXECUTION_TIME_SAI, INDEX_WRITE_SAI, WRITE_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v1 });
-        result.add(new Object[]{ "2i+sai: multi-table unlogged batch", noPrep, multiTableUnloggedBatch, new String[]{ WRITE_2I, WRITE_EXECUTION_TIME_2I, INDEX_WRITE_2I, WRITE_SAI, WRITE_EXECUTION_TIME_SAI, INDEX_WRITE_SAI, WRITE_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v1 });
+        result.add(new Scenario("2i: CAS IF NOT EXISTS (insertRow path) [v1]", noPrep, casInsert, new String[]{ WRITE_2I, WRITE_EXECUTION_TIME_2I, READ_EXECUTION_TIME_2I, INDEX_WRITE_2I, WRITE_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v1));
+        result.add(new Scenario("2i: CAS IF NOT EXISTS (insertRow path) [v2]", noPrep, casInsert, new String[]{ WRITE_2I, WRITE_EXECUTION_TIME_2I, READ_EXECUTION_TIME_2I, INDEX_WRITE_2I, WRITE_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v2));
+        result.add(new Scenario("2i: CAS IF condition (updateRow path) [v1]", new String[]{ write }, cas, new String[]{ WRITE_2I, WRITE_EXECUTION_TIME_2I, READ_2I, READ_EXECUTION_TIME_2I, INDEX_WRITE_2I, READ_COST, WRITE_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v1));
+        result.add(new Scenario("2i: CAS IF condition (updateRow path) [v2]", new String[]{ write }, cas, new String[]{ WRITE_2I, WRITE_EXECUTION_TIME_2I, READ_2I, READ_EXECUTION_TIME_2I, INDEX_WRITE_2I, READ_COST, WRITE_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v2));
+        result.add(new Scenario("2i+sai: multi-table logged batch", noPrep, multiTableLoggedBatch, new String[]{ WRITE_2I, WRITE_EXECUTION_TIME_2I, INDEX_WRITE_2I, WRITE_SAI, WRITE_EXECUTION_TIME_SAI, INDEX_WRITE_SAI, WRITE_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v1));
+        result.add(new Scenario("2i+sai: multi-table unlogged batch", noPrep, multiTableUnloggedBatch, new String[]{ WRITE_2I, WRITE_EXECUTION_TIME_2I, INDEX_WRITE_2I, WRITE_SAI, WRITE_EXECUTION_TIME_SAI, INDEX_WRITE_SAI, WRITE_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v1));
         return result;
     }
 
@@ -322,7 +407,7 @@ public class SensorsTest extends TestBaseImpl
      * and CAS (insert via IF NOT EXISTS / update via IF condition).
      * The update path exercises {@code TrieMemtableIndex.update(ByteBuffer, ByteBuffer)}.
      */
-    private static List<Object[]> saiScalarScenarios()
+    private static List<Scenario> saiScalarScenarios()
     {
         String[] noPrep = new String[0];
         String write = withKeyspace("INSERT INTO %s." + TBL_SAI + "(pk, v1) VALUES (1, 'sai read me')");
@@ -346,21 +431,21 @@ public class SensorsTest extends TestBaseImpl
                                                    "INSERT INTO %s." + TBL_SAI + "(pk, v1) VALUES (4, 'sai updated 3');\n" +
                                                    "APPLY BATCH;", KEYSPACE, KEYSPACE);
 
-        List<Object[]> result = new ArrayList<>();
-        result.add(new Object[]{ "sai: insert (insertRow path)", noPrep, write, new String[]{ WRITE_SAI, WRITE_EXECUTION_TIME_SAI, INDEX_WRITE_SAI, WRITE_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v1 });
-        result.add(new Object[]{ "sai: logged batch insert", noPrep, loggedBatch, new String[]{ WRITE_SAI, WRITE_EXECUTION_TIME_SAI, INDEX_WRITE_SAI, WRITE_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v1 });
-        result.add(new Object[]{ "sai: unlogged batch insert", noPrep, unloggedBatch, new String[]{ WRITE_SAI, WRITE_EXECUTION_TIME_SAI, INDEX_WRITE_SAI, WRITE_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v1 });
-        result.add(new Object[]{ "sai: update (updateRow path)", new String[]{ write }, writeUpdate, new String[]{ WRITE_SAI, WRITE_EXECUTION_TIME_SAI, INDEX_WRITE_SAI, WRITE_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v1 });
-        result.add(new Object[]{ "sai: logged batch update", new String[]{ loggedBatch }, loggedBatchUpdate, new String[]{ WRITE_SAI, WRITE_EXECUTION_TIME_SAI, INDEX_WRITE_SAI, WRITE_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v1 });
-        result.add(new Object[]{ "sai: unlogged batch update", new String[]{ unloggedBatch }, unloggedBatchUpdate, new String[]{ WRITE_SAI, WRITE_EXECUTION_TIME_SAI, INDEX_WRITE_SAI, WRITE_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v1 });
+        List<Scenario> result = new ArrayList<>();
+        result.add(new Scenario("sai: insert (insertRow path)", noPrep, write, new String[]{ WRITE_SAI, WRITE_EXECUTION_TIME_SAI, INDEX_WRITE_SAI, WRITE_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v1));
+        result.add(new Scenario("sai: logged batch insert", noPrep, loggedBatch, new String[]{ WRITE_SAI, WRITE_EXECUTION_TIME_SAI, INDEX_WRITE_SAI, WRITE_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v1));
+        result.add(new Scenario("sai: unlogged batch insert", noPrep, unloggedBatch, new String[]{ WRITE_SAI, WRITE_EXECUTION_TIME_SAI, INDEX_WRITE_SAI, WRITE_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v1));
+        result.add(new Scenario("sai: update (updateRow path)", new String[]{ write }, writeUpdate, new String[]{ WRITE_SAI, WRITE_EXECUTION_TIME_SAI, INDEX_WRITE_SAI, WRITE_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v1));
+        result.add(new Scenario("sai: logged batch update", new String[]{ loggedBatch }, loggedBatchUpdate, new String[]{ WRITE_SAI, WRITE_EXECUTION_TIME_SAI, INDEX_WRITE_SAI, WRITE_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v1));
+        result.add(new Scenario("sai: unlogged batch update", new String[]{ unloggedBatch }, unloggedBatchUpdate, new String[]{ WRITE_SAI, WRITE_EXECUTION_TIME_SAI, INDEX_WRITE_SAI, WRITE_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v1));
         // CAS is a write operation; READ_EXECUTION_TIME is always emitted (Paxos precondition read
         // always executes). READ_BYTES is only emitted when user-table rows are returned — IF NOT EXISTS
         // with noPrep: empty table → READ_BYTES = 0, skipped. IF condition: prep row exists →
         // READ_BYTES > 0, also emitted.
-        result.add(new Object[]{ "sai: CAS IF NOT EXISTS (insertRow path) [v1]", noPrep, casInsert, new String[]{ WRITE_SAI, WRITE_EXECUTION_TIME_SAI, READ_EXECUTION_TIME_SAI, INDEX_WRITE_SAI, WRITE_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v1 });
-        result.add(new Object[]{ "sai: CAS IF NOT EXISTS (insertRow path) [v2]", noPrep, casInsert, new String[]{ WRITE_SAI, WRITE_EXECUTION_TIME_SAI, READ_EXECUTION_TIME_SAI, INDEX_WRITE_SAI, WRITE_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v2 });
-        result.add(new Object[]{ "sai: CAS IF condition (updateRow path) [v1]", new String[]{ write }, cas, new String[]{ WRITE_SAI, WRITE_EXECUTION_TIME_SAI, READ_SAI, READ_EXECUTION_TIME_SAI, INDEX_WRITE_SAI, READ_COST, WRITE_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v1 });
-        result.add(new Object[]{ "sai: CAS IF condition (updateRow path) [v2]", new String[]{ write }, cas, new String[]{ WRITE_SAI, WRITE_EXECUTION_TIME_SAI, READ_SAI, READ_EXECUTION_TIME_SAI, INDEX_WRITE_SAI, READ_COST, WRITE_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v2 });
+        result.add(new Scenario("sai: CAS IF NOT EXISTS (insertRow path) [v1]", noPrep, casInsert, new String[]{ WRITE_SAI, WRITE_EXECUTION_TIME_SAI, READ_EXECUTION_TIME_SAI, INDEX_WRITE_SAI, WRITE_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v1));
+        result.add(new Scenario("sai: CAS IF NOT EXISTS (insertRow path) [v2]", noPrep, casInsert, new String[]{ WRITE_SAI, WRITE_EXECUTION_TIME_SAI, READ_EXECUTION_TIME_SAI, INDEX_WRITE_SAI, WRITE_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v2));
+        result.add(new Scenario("sai: CAS IF condition (updateRow path) [v1]", new String[]{ write }, cas, new String[]{ WRITE_SAI, WRITE_EXECUTION_TIME_SAI, READ_SAI, READ_EXECUTION_TIME_SAI, INDEX_WRITE_SAI, READ_COST, WRITE_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v1));
+        result.add(new Scenario("sai: CAS IF condition (updateRow path) [v2]", new String[]{ write }, cas, new String[]{ WRITE_SAI, WRITE_EXECUTION_TIME_SAI, READ_SAI, READ_EXECUTION_TIME_SAI, INDEX_WRITE_SAI, READ_COST, WRITE_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v2));
         return result;
     }
 
@@ -368,14 +453,14 @@ public class SensorsTest extends TestBaseImpl
      * SAI scenarios on a non-frozen collection column ({@value TBL_COL}): inserts and updates.
      * The update path exercises {@code TrieMemtableIndex.update(Iterator, Iterator)}.
      */
-    private static List<Object[]> saiCollectionScenarios()
+    private static List<Scenario> saiCollectionScenarios()
     {
         String collectionWrite = withKeyspace("INSERT INTO %s." + TBL_COL + "(pk, tags) VALUES (1, {'a', 'b'})");
         String collectionUpdate = withKeyspace("INSERT INTO %s." + TBL_COL + "(pk, tags) VALUES (1, {'c', 'd'})");
 
-        List<Object[]> result = new ArrayList<>();
-        result.add(new Object[]{ "sai collection: insert", new String[0], collectionWrite, new String[]{ WRITE_COL, WRITE_EXECUTION_TIME_COL, INDEX_WRITE_COL, WRITE_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v1 });
-        result.add(new Object[]{ "sai collection: update", new String[]{ collectionWrite }, collectionUpdate, new String[]{ WRITE_COL, WRITE_EXECUTION_TIME_COL, INDEX_WRITE_COL, WRITE_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v1 });
+        List<Scenario> result = new ArrayList<>();
+        result.add(new Scenario("sai collection: insert", new String[0], collectionWrite, new String[]{ WRITE_COL, WRITE_EXECUTION_TIME_COL, INDEX_WRITE_COL, WRITE_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v1));
+        result.add(new Scenario("sai collection: update", new String[]{ collectionWrite }, collectionUpdate, new String[]{ WRITE_COL, WRITE_EXECUTION_TIME_COL, INDEX_WRITE_COL, WRITE_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v1));
         return result;
     }
 
@@ -388,7 +473,7 @@ public class SensorsTest extends TestBaseImpl
      * Multi-statement scenarios below use multiple statements on the same partition to exercise the
      * repeated-same-TableMetadata path through {@code .distinct()} in the sensor loop.
      */
-    private static List<Object[]> conditionalBatchScenarios()
+    private static List<Scenario> conditionalBatchScenarios()
     {
         String[] noPrep = new String[0];
 
@@ -424,24 +509,52 @@ public class SensorsTest extends TestBaseImpl
                                                             "INSERT INTO %s." + TBL_SAI + "(pk, v1) VALUES (10, 'sai multi b');\n" +
                                                             "APPLY BATCH;", KEYSPACE, KEYSPACE);
 
-        List<Object[]> result = new ArrayList<>();
+        List<Scenario> result = new ArrayList<>();
         // Conditional batches route through StorageProxy.cas(); READ_EXECUTION_TIME is always emitted
         // (Paxos precondition read always executes). READ_BYTES is only emitted when user-table rows
         // are returned — IF NOT EXISTS / multi-stmt with noPrep: empty table → READ_BYTES = 0, skipped.
         // IF condition: prep row exists → READ_BYTES > 0, also emitted.
-        result.add(new Object[]{ "2i cond batch: IF NOT EXISTS (insertRow) [v1]", noPrep, conditionalBatch2iInsert, new String[]{ WRITE_2I, WRITE_EXECUTION_TIME_2I, READ_EXECUTION_TIME_2I, INDEX_WRITE_2I, WRITE_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v1 });
-        result.add(new Object[]{ "2i cond batch: IF NOT EXISTS (insertRow) [v2]", noPrep, conditionalBatch2iInsert, new String[]{ WRITE_2I, WRITE_EXECUTION_TIME_2I, READ_EXECUTION_TIME_2I, INDEX_WRITE_2I, WRITE_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v2 });
-        result.add(new Object[]{ "2i cond batch: IF condition (updateRow) [v1]", new String[]{ prep2i }, conditionalBatch2iUpdate, new String[]{ WRITE_2I, WRITE_EXECUTION_TIME_2I, READ_2I, READ_EXECUTION_TIME_2I, INDEX_WRITE_2I, READ_COST, WRITE_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v1 });
-        result.add(new Object[]{ "2i cond batch: IF condition (updateRow) [v2]", new String[]{ prep2i }, conditionalBatch2iUpdate, new String[]{ WRITE_2I, WRITE_EXECUTION_TIME_2I, READ_2I, READ_EXECUTION_TIME_2I, INDEX_WRITE_2I, READ_COST, WRITE_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v2 });
-        result.add(new Object[]{ "2i cond batch: multi-stmt same partition [v1]", noPrep, conditionalBatch2iMultiStmt, new String[]{ WRITE_2I, WRITE_EXECUTION_TIME_2I, READ_EXECUTION_TIME_2I, INDEX_WRITE_2I, WRITE_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v1 });
-        result.add(new Object[]{ "2i cond batch: multi-stmt same partition [v2]", noPrep, conditionalBatch2iMultiStmt, new String[]{ WRITE_2I, WRITE_EXECUTION_TIME_2I, READ_EXECUTION_TIME_2I, INDEX_WRITE_2I, WRITE_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v2 });
-        result.add(new Object[]{ "sai cond batch: IF NOT EXISTS (insertRow) [v1]", noPrep, conditionalBatchSaiInsert, new String[]{ WRITE_SAI, WRITE_EXECUTION_TIME_SAI, READ_EXECUTION_TIME_SAI, INDEX_WRITE_SAI, WRITE_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v1 });
-        result.add(new Object[]{ "sai cond batch: IF NOT EXISTS (insertRow) [v2]", noPrep, conditionalBatchSaiInsert, new String[]{ WRITE_SAI, WRITE_EXECUTION_TIME_SAI, READ_EXECUTION_TIME_SAI, INDEX_WRITE_SAI, WRITE_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v2 });
-        result.add(new Object[]{ "sai cond batch: IF condition (updateRow) [v1]", new String[]{ prepSai }, conditionalBatchSaiUpdate, new String[]{ WRITE_SAI, WRITE_EXECUTION_TIME_SAI, READ_SAI, READ_EXECUTION_TIME_SAI, INDEX_WRITE_SAI, READ_COST, WRITE_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v1 });
-        result.add(new Object[]{ "sai cond batch: IF condition (updateRow) [v2]", new String[]{ prepSai }, conditionalBatchSaiUpdate, new String[]{ WRITE_SAI, WRITE_EXECUTION_TIME_SAI, READ_SAI, READ_EXECUTION_TIME_SAI, INDEX_WRITE_SAI, READ_COST, WRITE_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v2 });
-        result.add(new Object[]{ "sai cond batch: multi-stmt same partition [v1]", noPrep, conditionalBatchSaiMultiStmt, new String[]{ WRITE_SAI, WRITE_EXECUTION_TIME_SAI, READ_EXECUTION_TIME_SAI, INDEX_WRITE_SAI, WRITE_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v1 });
-        result.add(new Object[]{ "sai cond batch: multi-stmt same partition [v2]", noPrep, conditionalBatchSaiMultiStmt, new String[]{ WRITE_SAI, WRITE_EXECUTION_TIME_SAI, READ_EXECUTION_TIME_SAI, INDEX_WRITE_SAI, WRITE_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v2 });
+        result.add(new Scenario("2i cond batch: IF NOT EXISTS (insertRow) [v1]", noPrep, conditionalBatch2iInsert, new String[]{ WRITE_2I, WRITE_EXECUTION_TIME_2I, READ_EXECUTION_TIME_2I, INDEX_WRITE_2I, WRITE_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v1));
+        result.add(new Scenario("2i cond batch: IF NOT EXISTS (insertRow) [v2]", noPrep, conditionalBatch2iInsert, new String[]{ WRITE_2I, WRITE_EXECUTION_TIME_2I, READ_EXECUTION_TIME_2I, INDEX_WRITE_2I, WRITE_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v2));
+        result.add(new Scenario("2i cond batch: IF condition (updateRow) [v1]", new String[]{ prep2i }, conditionalBatch2iUpdate, new String[]{ WRITE_2I, WRITE_EXECUTION_TIME_2I, READ_2I, READ_EXECUTION_TIME_2I, INDEX_WRITE_2I, READ_COST, WRITE_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v1));
+        result.add(new Scenario("2i cond batch: IF condition (updateRow) [v2]", new String[]{ prep2i }, conditionalBatch2iUpdate, new String[]{ WRITE_2I, WRITE_EXECUTION_TIME_2I, READ_2I, READ_EXECUTION_TIME_2I, INDEX_WRITE_2I, READ_COST, WRITE_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v2));
+        result.add(new Scenario("2i cond batch: multi-stmt same partition [v1]", noPrep, conditionalBatch2iMultiStmt, new String[]{ WRITE_2I, WRITE_EXECUTION_TIME_2I, READ_EXECUTION_TIME_2I, INDEX_WRITE_2I, WRITE_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v1));
+        result.add(new Scenario("2i cond batch: multi-stmt same partition [v2]", noPrep, conditionalBatch2iMultiStmt, new String[]{ WRITE_2I, WRITE_EXECUTION_TIME_2I, READ_EXECUTION_TIME_2I, INDEX_WRITE_2I, WRITE_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v2));
+        result.add(new Scenario("sai cond batch: IF NOT EXISTS (insertRow) [v1]", noPrep, conditionalBatchSaiInsert, new String[]{ WRITE_SAI, WRITE_EXECUTION_TIME_SAI, READ_EXECUTION_TIME_SAI, INDEX_WRITE_SAI, WRITE_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v1));
+        result.add(new Scenario("sai cond batch: IF NOT EXISTS (insertRow) [v2]", noPrep, conditionalBatchSaiInsert, new String[]{ WRITE_SAI, WRITE_EXECUTION_TIME_SAI, READ_EXECUTION_TIME_SAI, INDEX_WRITE_SAI, WRITE_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v2));
+        result.add(new Scenario("sai cond batch: IF condition (updateRow) [v1]", new String[]{ prepSai }, conditionalBatchSaiUpdate, new String[]{ WRITE_SAI, WRITE_EXECUTION_TIME_SAI, READ_SAI, READ_EXECUTION_TIME_SAI, INDEX_WRITE_SAI, READ_COST, WRITE_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v1));
+        result.add(new Scenario("sai cond batch: IF condition (updateRow) [v2]", new String[]{ prepSai }, conditionalBatchSaiUpdate, new String[]{ WRITE_SAI, WRITE_EXECUTION_TIME_SAI, READ_SAI, READ_EXECUTION_TIME_SAI, INDEX_WRITE_SAI, READ_COST, WRITE_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v2));
+        result.add(new Scenario("sai cond batch: multi-stmt same partition [v1]", noPrep, conditionalBatchSaiMultiStmt, new String[]{ WRITE_SAI, WRITE_EXECUTION_TIME_SAI, READ_EXECUTION_TIME_SAI, INDEX_WRITE_SAI, WRITE_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v1));
+        result.add(new Scenario("sai cond batch: multi-stmt same partition [v2]", noPrep, conditionalBatchSaiMultiStmt, new String[]{ WRITE_SAI, WRITE_EXECUTION_TIME_SAI, READ_EXECUTION_TIME_SAI, INDEX_WRITE_SAI, WRITE_COST, TOTAL_COST }, true, false, Config.PaxosVariant.v2));
         return result;
+    }
+
+    private static Consumer<Map<String, ByteBuffer>> multiPartitionValidator(String table, String readHeader, int... pks)
+    {
+        return customPayload -> {
+            double inBytes = ByteBufferUtil.toDouble(customPayload.get(readHeader));
+            double inCost = ByteBufferUtil.toDouble(customPayload.get(TOTAL_COST));
+
+            double expectedSum = 0;
+            for (int pk : pks)
+            {
+                AtomicReference<Map<String, ByteBuffer>> singlePayload = new AtomicReference<>();
+                cluster.get(1).acceptsOnInstance((IIsolatedExecutor.SerializableConsumer<AtomicReference<Map<String, ByteBuffer>>>) ref -> {
+                    CassandraRelevantProperties.SENSORS_VIA_NATIVE_PROTOCOL.setBoolean(true);
+                    ResultMessage<?> res = executeWithResult(withKeyspace("SELECT * FROM %s." + table + " WHERE pk = " + pk));
+                    ref.set(res.getCustomPayload());
+                }).accept(singlePayload);
+                if (singlePayload.get() != null && singlePayload.get().containsKey(readHeader))
+                    expectedSum += ByteBufferUtil.toDouble(singlePayload.get().get(readHeader));
+            }
+
+            Assertions.assertThat(inBytes)
+                      .describedAs("Multi-partition read READ_BYTES must equal the sum of queried partitions")
+                      .isEqualTo(expectedSum);
+            Assertions.assertThat(inCost)
+                      .describedAs("Multi-partition read TOTAL_COST must equal the sum of queried partitions")
+                      .isEqualTo(expectedSum);
+        };
     }
 
     @Test
@@ -461,6 +574,9 @@ public class SensorsTest extends TestBaseImpl
                                "unexpected headers indicate a production code path emits a sensor " +
                                "not covered by expectedHeaders")
                   .containsExactlyInAnyOrderElementsOf(Arrays.asList(expectedHeaders));
+
+        if (customPayloadValidator != null)
+            customPayloadValidator.accept(customPayload);
     }
 
     @Test
