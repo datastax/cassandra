@@ -51,6 +51,7 @@ import io.github.jbellis.jvector.graph.RandomAccessVectorValues;
 import io.github.jbellis.jvector.graph.SearchResult;
 import io.github.jbellis.jvector.graph.StreamingAffineInt8Index;
 import io.github.jbellis.jvector.graph.StreamingIndex;
+import io.github.jbellis.jvector.graph.StreamingPQIndex;
 import io.github.jbellis.jvector.graph.disk.OnDiskGraphIndexWriter;
 import io.github.jbellis.jvector.graph.disk.OnDiskParallelGraphIndexWriter;
 import io.github.jbellis.jvector.graph.disk.OrdinalMapper;
@@ -141,11 +142,12 @@ public class CassandraOnHeapGraph<T> implements Accountable
     private final RamAwareVectorValues vectorValues;
     // the memtable's vectors read in place, when a compressed memtable index's memtable keeps values in place; null otherwise
     private final MemtableVectorValues memtableVectors;
-    // the compressed live index (Affine INT8) a memtable index builds and searches its graph
-    // with; null for full-precision memtable indexes and indexes built for writing
+    // the compressed live index (Affine INT8 or PQ) a memtable index builds and searches its graph with; null for
+    // full-precision memtable indexes and indexes built for writing
     private final StreamingIndex<VectorFloat<?>> liveIndex;
-    // the Affine INT8 model liveIndex started from; null when it started cold, and for other indexes
-    private final StreamingAffineInt8Index.Model liveModel;
+    // the model liveIndex started from (StreamingAffineInt8Index.Model or StreamingPQIndex.Model);
+    // null when it started cold, and for full-precision indexes
+    private final Object liveModel;
     // null when the graph is built by liveIndex; see builder()
     private final GraphIndexBuilder builder;
     private final IndexContext context;
@@ -190,6 +192,7 @@ public class CassandraOnHeapGraph<T> implements Accountable
         // full-precision vectors, read from the memtable's stored cells where the memtable keeps them in place.
         // Indexes built for writing (compaction, index builds), versions without V5 postings and the fp setting keep
         // today's full-precision graph.
+        String liveKind = CassandraRelevantProperties.SAI_VECTOR_LIVE_INDEX.getString();
         boolean compressedLive = forSearching && memtable != null && usesCompressedLiveIndex(context.version());
         memtableVectors = compressedLive ? new MemtableVectorValues(dimension) : null;
         vectorValues = memtableVectors != null ? memtableVectors : new ConcurrentVectorValues(dimension);
@@ -235,14 +238,42 @@ public class CassandraOnHeapGraph<T> implements Accountable
             Function<BuildScoreProvider, GraphIndexBuilder> builders =
                 scores -> new GraphIndexBuilder(scores, dimension, maxDegree, beamWidth, overflow, alpha, hierarchy);
             int trainingVectors = CassandraRelevantProperties.SAI_VECTOR_LIVE_INDEX_TRAINING_VECTORS.getInt();
-            // Affine INT8 starts from the model of the column's previous memtable index, when there is one
-            // (none after a restart), and otherwise fixes its mean from its own first vectors
-            var options = new StreamingAffineInt8Index.Options();
-            options.trainingCount = Math.max(trainingVectors, 0);
-            liveModel = context.getLiveIndexModel();
-            liveIndex = liveModel != null
-                        ? StreamingAffineInt8Index.withModel(vectorValues, liveModel, builders, options)
-                        : StreamingAffineInt8Index.coldStart(vectorValues, similarityFunction, builders, options);
+            VectorCompression preferredCompression = sourceModel.compressionProvider.apply(dimension);
+            if ("pq".equalsIgnoreCase(liveKind) && preferredCompression.type == CompressionType.PRODUCT_QUANTIZATION)
+            {
+                // PQ codes of the column's configured size, centered as flushes center them. The model is the newest
+                // on-disk PQ (as flushes reuse it), else the previous memtable index's, else trained after the cold start.
+                var options = new StreamingPQIndex.Options();
+                options.trainingCount = Math.max(trainingVectors, 0);
+                options.globallyCenter = false;
+                StreamingPQIndex.Model model = null;
+                var onDisk = getPqIfPresent(context, preferredCompression::equals);
+                if (onDisk != null && onDisk.pq.getOriginalDimension() == dimension)
+                    model = new StreamingPQIndex.Model(onDisk.pq, similarityFunction);
+                else if (context.getLiveIndexModel() instanceof StreamingPQIndex.Model
+                         && ((StreamingPQIndex.Model) context.getLiveIndexModel()).similarityFunction() == similarityFunction)
+                    model = (StreamingPQIndex.Model) context.getLiveIndexModel();
+                liveModel = model;
+                liveIndex = model != null
+                            ? StreamingPQIndex.withModel(vectorValues, model, builders, options)
+                            : StreamingPQIndex.coldStart(vectorValues, similarityFunction, preferredCompression.getCompressedSize(),
+                                                         256, builders, options);
+            }
+            else
+            {
+                // Affine INT8 starts from the model of the column's previous memtable index, when there is one
+                // (none after a restart), and otherwise fixes its mean from its own first vectors
+                var options = new StreamingAffineInt8Index.Options();
+                options.trainingCount = Math.max(trainingVectors, 0);
+                Object previous = context.getLiveIndexModel();
+                StreamingAffineInt8Index.Model model = previous instanceof StreamingAffineInt8Index.Model
+                                                       && ((StreamingAffineInt8Index.Model) previous).similarityFunction() == similarityFunction
+                                                       ? (StreamingAffineInt8Index.Model) previous : null;
+                liveModel = model;
+                liveIndex = model != null
+                            ? StreamingAffineInt8Index.withModel(vectorValues, model, builders, options)
+                            : StreamingAffineInt8Index.coldStart(vectorValues, similarityFunction, builders, options);
+            }
         }
         else
         {
@@ -264,9 +295,9 @@ public class CassandraOnHeapGraph<T> implements Accountable
         return liveIndex != null ? liveIndex.builder() : builder;
     }
 
-    /** The Affine INT8 model this index started from; null when it started cold, and for other indexes. */
+    /** The model this index's live index started from; null when it started cold, and for full-precision indexes. */
     @VisibleForTesting
-    public StreamingAffineInt8Index.Model liveIndexStartModel()
+    public Object liveIndexStartModel()
     {
         return liveModel;
     }
@@ -279,6 +310,8 @@ public class CassandraOnHeapGraph<T> implements Accountable
     {
         if (liveIndex instanceof StreamingAffineInt8Index)
             return ((StreamingAffineInt8Index) liveIndex).mean();
+        if (liveIndex instanceof StreamingPQIndex)
+            return ((StreamingPQIndex) liveIndex).mean();
         return null;
     }
 
@@ -663,14 +696,13 @@ public class CassandraOnHeapGraph<T> implements Accountable
         // a cold live index fixes its model and builds its graph now, on the vectors it has
         if (liveIndex != null)
             liveIndex.prepareForFlush();
-        // no vectors are added from here on, so the model is final: the next Affine INT8 memtable index starts from
-        // it, the mean this one started from combined with the mean of its own vectors
-        if (liveIndex instanceof StreamingAffineInt8Index)
-        {
-            var model = ((StreamingAffineInt8Index) liveIndex).model();
-            if (model != null)
-                context.setLiveIndexModel(model);
-        }
+        // no vectors are added from here on, so the model is final: the next memtable index starts from it (for
+        // Affine INT8, the mean this one started from combined with the mean of its own vectors)
+        Object model = liveIndex instanceof StreamingAffineInt8Index ? ((StreamingAffineInt8Index) liveIndex).model()
+                       : liveIndex instanceof StreamingPQIndex ? ((StreamingPQIndex) liveIndex).model()
+                       : null;
+        if (model != null)
+            context.setLiveIndexModel(model);
         var it = postingsMap.entrySet().iterator();
         while (it.hasNext()) {
             var entry = it.next();
