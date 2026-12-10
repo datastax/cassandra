@@ -849,6 +849,12 @@ public class CassandraOnHeapGraph<T> implements Accountable
         }
     }
 
+    /**
+     * Page size that graph records are aligned to on JVector file format 7 and later; JVector pads the graph's
+     * header so its records line up with the pages of the whole file.
+     */
+    static final int GRAPH_PAGE_BYTES = 4096;
+
     private RandomAccessOnDiskGraphIndexWriter createIndexWriter(File indexFile, long termsOffset, IndexContext context, OrdinalMapper ordinalMapper, VectorCompressor<?> compressor, NVQuantization nvq) throws IOException
     {
         // A graph built for searching is a memtable's, written at memtable flush with the flush settings. The others are
@@ -866,6 +872,8 @@ public class CassandraOnHeapGraph<T> implements Accountable
             .withVersion(context.version().onDiskFormat().jvectorFileFormatVersion())
             .withMapper(ordinalMapper)
             .with(nvq != null ? new NVQ(nvq) : new InlineVectors(vectorValues.dimension()));
+        if (context.version().onDiskFormat().jvectorFileFormatVersion() >= 7)
+            indexWriterBuilder.withPageAlignment(GRAPH_PAGE_BYTES);
 
         if (compressor instanceof ProductQuantization && JVectorVersionUtil.shouldWriteFused(context.version()))
             indexWriterBuilder.with(new FusedPQ(context.getIndexWriterConfig().getAnnMaxDegree(), (ProductQuantization) compressor));
