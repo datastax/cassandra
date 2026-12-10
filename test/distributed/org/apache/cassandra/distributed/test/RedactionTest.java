@@ -442,6 +442,26 @@ public class RedactionTest extends TestBaseImpl
         }
     }
 
+    /// Verify that the messages of the scrubber run online, such as through `nodetool scrub`, are redacted in the server
+    /// logs. Those messages are produced with an `OutputHandler.LogOutput`, and they include the partition key and the
+    /// clustering and cell values of the rows. The scrubber run offline by `StandaloneScrubber` is not redacted, since
+    /// its output is only seen by the user running the tool, but that is covered by the unit tests.
+    @Test
+    public void testScrubber()
+    {
+        table = "scrubber";
+        cluster.schemaChange(format("CREATE TABLE %s.%s (k text, c text, v text, PRIMARY KEY (k, c))"));
+        coordinator.execute(format("INSERT INTO %s.%s (k, c, v) VALUES ('secret_k', 'secret_c', 'secret_v') USING TTL 3600"),
+                ConsistencyLevel.ALL);
+        node.flush(KEYSPACE);
+
+        // scrubbing with NO_TTL logs, at trace level, the rows whose TTL is removed
+        long mark = node.logs().mark();
+        Assertions.assertThat(node.nodetool("scrub", "--overwrite-ttl", "NO_TTL", KEYSPACE, table)).isZero();
+
+        assertNoSecretsInLogs(mark, "Found row with TTL to remove");
+    }
+
     /// Verify that the log messages for the guardrails about read size use redaction.
     @Test
     public void testReadSizeThresholds()

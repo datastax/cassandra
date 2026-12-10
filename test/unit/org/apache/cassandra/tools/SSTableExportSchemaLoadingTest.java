@@ -80,6 +80,22 @@ public class SSTableExportSchemaLoadingTest extends OfflineToolUtils
     }
 
     @Test
+    public void testCQLRowArgDoesNotRedactValues() throws IOException
+    {
+        // the offline tool is meant to show the actual data, so it should not use the redacted representation
+        String clusteringSSTable = findOneSSTable("legacy_sstables", "legacy_ma_clust");
+        ToolRunner.ToolResult tool = ToolRunner.invokeClass(SSTableExport.class, clusteringSSTable, "-d");
+
+        // rows look like [0]@15 Row[info=[ts=...] ]: '<ck>' | [val=<value> ts=...]
+        Assertions.assertThat(tool.getStdout()).containsPattern("\\]: '\\d+0123456789");
+        Assertions.assertThat(tool.getStdout()).containsPattern("\\[val=[a-z]+ ts=");
+        Assertions.assertThat(tool.getStdout()).doesNotContain("'?'").doesNotContain("val=?");
+        Assertions.assertThat(tool.getCleanedStderr()).isEmpty();
+        tool.assertOnExitCode();
+        assertPostTestEnv();
+    }
+
+    @Test
     public void testPKOnlyArg()
     {
         ToolRunner.ToolResult tool = ToolRunner.invokeClass(SSTableExport.class, sstable, "-e");
