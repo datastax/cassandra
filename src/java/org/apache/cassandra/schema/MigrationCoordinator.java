@@ -774,6 +774,16 @@ public class MigrationCoordinator
         return Pair.create(schemaDestinationEndpoints, schemaEndpointsIgnored);
     }
 
+    /**
+     * In the DSE 6 mode, whether this node answers the endpoint's schema pulls and applies its pushes: only for a peer
+     * at this node's messaging version. DSE 6 merges the schema it pulls, and a table it does not know would stay in
+     * its schema after a rollback.
+     */
+    boolean exchangesSchemaWith(InetAddressAndPort endpoint)
+    {
+        return shouldPushSchemaTo(endpoint);
+    }
+
     private boolean shouldPushSchemaTo(InetAddressAndPort endpoint)
     {
         // only push schema to nodes with known and equal versions
