@@ -50,6 +50,7 @@ import io.github.jbellis.jvector.graph.ImmutableGraphIndex;
 import io.github.jbellis.jvector.graph.RandomAccessVectorValues;
 import io.github.jbellis.jvector.graph.SearchResult;
 import io.github.jbellis.jvector.graph.StreamingAffineInt8Index;
+import io.github.jbellis.jvector.graph.StreamingIndex;
 import io.github.jbellis.jvector.graph.disk.OnDiskGraphIndexWriter;
 import io.github.jbellis.jvector.graph.disk.OnDiskParallelGraphIndexWriter;
 import io.github.jbellis.jvector.graph.disk.OrdinalMapper;
@@ -59,6 +60,7 @@ import io.github.jbellis.jvector.graph.disk.feature.FeatureId;
 import io.github.jbellis.jvector.graph.disk.feature.FusedPQ;
 import io.github.jbellis.jvector.graph.disk.feature.InlineVectors;
 import io.github.jbellis.jvector.graph.disk.feature.NVQ;
+import io.github.jbellis.jvector.graph.similarity.BuildScoreProvider;
 import io.github.jbellis.jvector.graph.similarity.DefaultSearchScoreProvider;
 import io.github.jbellis.jvector.quantization.CompressedVectors;
 import io.github.jbellis.jvector.quantization.PQVectors;
@@ -137,10 +139,11 @@ public class CassandraOnHeapGraph<T> implements Accountable
     private final String source;
     private final ColumnQueryMetrics.VectorIndexMetrics columnQueryMetrics;
     private final RamAwareVectorValues vectorValues;
-    // the memtable's vectors read in place, when an AINT8 memtable index's memtable keeps values in place; null otherwise
+    // the memtable's vectors read in place, when a compressed memtable index's memtable keeps values in place; null otherwise
     private final MemtableVectorValues memtableVectors;
-    // the AINT8 live index a memtable index builds and searches its graph with; null for other indexes
-    private final StreamingAffineInt8Index liveIndex;
+    // the compressed live index (Affine INT8) a memtable index builds and searches its graph
+    // with; null for full-precision memtable indexes and indexes built for writing
+    private final StreamingIndex liveIndex;
     // null when the graph is built by liveIndex; see builder()
     private final GraphIndexBuilder builder;
     private final Memtable memtable;
@@ -179,14 +182,12 @@ public class CassandraOnHeapGraph<T> implements Accountable
         similarityFunction = indexConfig.getSimilarityFunction();
         this.memtable = memtable;
         this.column = context.getDefinition();
-        // A memtable index builds its graph with Affine INT8 codes and reranks with full-precision vectors, read from
-        // the memtable's stored cells where the memtable keeps them in place. Indexes built for writing (compaction,
-        // index builds) and versions without V5 postings keep today's full-precision graph.
-        boolean aint8 = forSearching
-                        && memtable != null
-                        && CassandraRelevantProperties.SAI_VECTOR_AINT8_LIVE_INDEX.getBoolean()
-                        && V5OnDiskFormat.writeV5VectorPostings(context.version());
-        memtableVectors = aint8 ? new MemtableVectorValues(dimension) : null;
+        // A memtable index builds its graph with compressed codes (Affine INT8 by default) and reranks with
+        // full-precision vectors, read from the memtable's stored cells where the memtable keeps them in place.
+        // Indexes built for writing (compaction, index builds), versions without V5 postings and the fp setting keep
+        // today's full-precision graph.
+        boolean compressedLive = forSearching && memtable != null && usesCompressedLiveIndex(context.version());
+        memtableVectors = compressedLive ? new MemtableVectorValues(dimension) : null;
         vectorValues = memtableVectors != null ? memtableVectors : new ConcurrentVectorValues(dimension);
         sourceModel = indexConfig.getSourceModel();
         // We need to be able to inexpensively distinguish different vectors, with a slower path
@@ -209,9 +210,9 @@ public class CassandraOnHeapGraph<T> implements Accountable
         // Assume true until we observe otherwise.
         allVectorsAreUnitLength = true;
 
-        // NVQ is written during compaction, and at the flush of an AINT8 memtable index, which kept the mean NVQ
+        // NVQ is written during compaction, and at the flush of a compressed memtable index, which kept the mean NVQ
         // centers on; other memtable flushes skip it to save on compute costs
-        writeNvq = JVectorVersionUtil.shouldWriteNVQ(dimension, context.version()) && (!forSearching || aint8);
+        writeNvq = JVectorVersionUtil.shouldWriteNVQ(dimension, context.version()) && (!forSearching || compressedLive);
 
         // This is only a warning since it's not a fatal error to write without hierarchy
         if (indexConfig.isHierarchyEnabled() && jvectorVersion < 4)
@@ -224,12 +225,17 @@ public class CassandraOnHeapGraph<T> implements Accountable
         float alpha = indexConfig.getAlpha(dimension > 3 ? 1.2f : 2.0f);
         boolean hierarchy = indexConfig.isHierarchyEnabled() && jvectorVersion >= 4;
         JVectorVersionUtil.applyGraphBuilderSettings();
-        if (aint8)
+        if (compressedLive)
         {
             builder = null;
-            liveIndex = StreamingAffineInt8Index.coldStart(vectorValues, similarityFunction,
-                                                           CassandraRelevantProperties.SAI_VECTOR_AINT8_COLD_START_VECTORS.getInt(),
-                                                           scores -> new GraphIndexBuilder(scores, dimension, maxDegree, beamWidth, overflow, alpha, hierarchy));
+            Function<BuildScoreProvider, GraphIndexBuilder> builders =
+                scores -> new GraphIndexBuilder(scores, dimension, maxDegree, beamWidth, overflow, alpha, hierarchy);
+            int coldStartVectors = CassandraRelevantProperties.SAI_VECTOR_LIVE_INDEX_COLD_START_VECTORS.getInt();
+            // Affine INT8 centers on the mean of the column's flushed vectors, when there is one
+            var mean = context.getLiveIndexMean().get(context);
+            liveIndex = mean != null
+                        ? StreamingAffineInt8Index.withMean(vectorValues, similarityFunction, mean, builders)
+                        : StreamingAffineInt8Index.coldStart(vectorValues, similarityFunction, coldStartVectors, builders);
         }
         else
         {
@@ -244,13 +250,20 @@ public class CassandraOnHeapGraph<T> implements Accountable
         return vectorValues.size();
     }
 
-    /** The graph builder: the AINT8 live index's, whose graph is empty while it is cold, or this index's own. */
+    /** The graph builder: the live index's, whose graph is empty while it is cold, or this index's own. */
     private GraphIndexBuilder builder()
     {
         return liveIndex != null ? liveIndex.builder() : builder;
     }
 
-    /** Whether this index builds its graph with compressed (Affine INT8) codes and reranks with full precision. */
+    /** The mean an Affine INT8 live index centers its codes on; null while it is cold, or for other indexes. */
+    @VisibleForTesting
+    public VectorFloat<?> liveIndexMean()
+    {
+        return liveIndex instanceof StreamingAffineInt8Index ? ((StreamingAffineInt8Index) liveIndex).quantizationMean() : null;
+    }
+
+    /** Whether this index builds its graph with compressed codes and reranks with full precision. */
     public boolean hasCompressedLiveIndex()
     {
         return liveIndex != null;
@@ -268,7 +281,7 @@ public class CassandraOnHeapGraph<T> implements Accountable
 
     /**
      * Whether a search of the live graph can reach {@code vector}'s node from the entry node. Concurrent inserts can
-     * leave a node no other node links to until the graph is cleaned up at flush; a cold AINT8 index scores every
+     * leave a node no other node links to until the graph is cleaned up at flush; a cold live index scores every
      * vector, so all of them are reachable.
      */
     @VisibleForTesting
@@ -737,6 +750,10 @@ public class CassandraOnHeapGraph<T> implements Accountable
                 indexWriter.write(suppliers(view, compressor, nvq, writeFusedPQ));
                 SAICodecUtils.writeFooter(indexWriter.getOutput(), indexWriter.checksum());
                 logger.info("Writing graph took {}ms", (nanoTime() - start) / 1_000_000);
+                // the next Affine INT8 memtable index centers on the mean of this one's vectors with earlier ones
+                if (liveIndex instanceof StreamingAffineInt8Index)
+                    perIndexComponents.context().getLiveIndexMean().add(liveIndex.mean(), vectorValues.size(),
+                                                                         allVectorsAreUnitLength, similarityFunction);
                 long termsLength = indexWriter.getOutput().position() - termsOffset;
 
                 // write remaining footers/checksums
@@ -771,6 +788,13 @@ public class CassandraOnHeapGraph<T> implements Accountable
             indexWriterBuilder.with(new FusedPQ(context.getIndexWriterConfig().getAnnMaxDegree(), (ProductQuantization) compressor));
 
         return indexWriterBuilder.build();
+    }
+
+    /** Whether memtable indexes of {@code version} build their graphs with compressed codes, as configured now. */
+    public static boolean usesCompressedLiveIndex(Version version)
+    {
+        return !"fp".equalsIgnoreCase(CassandraRelevantProperties.SAI_VECTOR_LIVE_INDEX.getString())
+               && V5OnDiskFormat.writeV5VectorPostings(version);
     }
 
     /** Whether to write with the parallel writer: the flush setting for a memtable's graph, else compaction's. */
