@@ -24,6 +24,8 @@ import org.agrona.concurrent.UnsafeBuffer;
 import org.apache.cassandra.db.rows.AbstractBufferCellData;
 import org.apache.cassandra.db.rows.CellData;
 import org.apache.cassandra.db.tries.TrieSpaceExhaustedException;
+import org.apache.cassandra.utils.ByteBufferUtil;
+import org.apache.cassandra.utils.FastByteOperations;
 
 /// [CellData] objects stored in in-memory tries.
 /// Uses one 32-byte cell of an in-memory trie's buffer to store the data of a cell (without path and column id). This
@@ -42,6 +44,13 @@ public abstract class TrieCellData extends AbstractBufferCellData
 
         /// Release a handle which will no longer be used.
         void release(long handle, int length);
+
+        /// Copy the data of the given handle into the given array.
+        default void copy(long handle, int length, byte[] dst)
+        {
+            ByteBuffer src = load(handle, length);
+            FastByteOperations.copy(src, src.position(), dst, 0, length);
+        }
     }
 
     public static final int OFFSET_TIMESTAMP = 24;
@@ -113,6 +122,21 @@ public abstract class TrieCellData extends AbstractBufferCellData
         this.buffer = buffer;
         this.inBufferPos = inBufferPos;
     }
+
+    /// Returns a copy of the value on the heap, as `HeapCloner.instance.clone(value())` does, without making a view of
+    /// the value first.
+    public ByteBuffer copyValueToHeap()
+    {
+        int length = valueSize();
+        if (length == 0)
+            return ByteBufferUtil.EMPTY_BYTE_BUFFER;
+        byte[] copy = new byte[length];
+        copyValue(copy);
+        return ByteBuffer.wrap(copy);
+    }
+
+    /// Copies the value into the given array, which has the value's size.
+    abstract void copyValue(byte[] dst);
 
     @Override
     public boolean isCounterCell()
@@ -191,6 +215,12 @@ public abstract class TrieCellData extends AbstractBufferCellData
             buf.limit(inBufferPos + OFFSET_DATA + length);
             return buf; // we don't need to slice
         }
+
+        @Override
+        void copyValue(byte[] dst)
+        {
+            buffer.getBytes(inBufferPos + OFFSET_DATA, dst, 0, length);
+        }
     }
 
     public static class EmbeddedNoTTL extends Embedded
@@ -257,6 +287,12 @@ public abstract class TrieCellData extends AbstractBufferCellData
             long handle = buffer.getLong(inBufferPos + OFFSET_EXTERNAL_HANDLE);
             int length = buffer.getInt(inBufferPos + OFFSET_EXTERNAL_LENGTH);
             return handler.load(handle, length);
+        }
+
+        @Override
+        void copyValue(byte[] dst)
+        {
+            handler.copy(buffer.getLong(inBufferPos + OFFSET_EXTERNAL_HANDLE), dst.length, dst);
         }
 
         public static void release(UnsafeBuffer buffer, int inBufferPos, ExternalBufferHandler handler)

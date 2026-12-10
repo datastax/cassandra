@@ -1536,6 +1536,12 @@ public class TrieMemtable extends AbstractShardedMemtable
         }
 
         @Override
+        public void copy(long address, int length, byte[] dst)
+        {
+            MemoryUtil.getBytes(address, dst, 0, length);
+        }
+
+        @Override
         long onHeapSize()
         {
             return 0;
