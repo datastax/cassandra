@@ -106,9 +106,10 @@ public class DseHintsAcknowledgementTest
     /** The WARN about a page a DSE 6 node did not acknowledge in full (HintsDispatcher): node, count, file. */
     private static final String WARNING = "Hints not acknowledged by DSE 6 node %s: %d in file %s; " +
                                           "the file is sent again from the first page not acknowledged. If this " +
-                                          "repeats with the node up, not overloaded and NodeSync off on the DSE " +
-                                          "nodes, a hint it dropped (such as one of a table it does not know) holds " +
-                                          "back the file until that hint expires";
+                                          "repeats with the node up, not overloaded, its connection stable and " +
+                                          "NodeSync off on the DSE nodes, it may have dropped a hint (such as one of " +
+                                          "a table it does not know), which holds back the hints to that node until " +
+                                          "it expires";
 
     /**
      * How far the clock of the rate-limited WARN (once every ten minutes per node) is ahead: twenty more minutes for

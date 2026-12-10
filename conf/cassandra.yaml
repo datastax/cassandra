@@ -2359,8 +2359,9 @@ storage_compatibility_mode: HCD_1
 # readable by DSE, for a rollback, and speaks the pre-4.0 internode dialect with DSE peers. It requires sstable format
 # bti, paxos_variant v1 and compressors DSE reads; offline tools that read this file inherit the on-disk half. Once
 # every node runs this software, delete <metadata_directory>/dse-upgrade-in-progress on every node, set UPGRADING
-# with a rolling restart, then NONE with another one. A node refuses to start in this mode with a setting it cannot
-# honor, and the error names the setting to change.
+# with a rolling restart, then NONE with another one. A node refuses to start in this mode when sstable format,
+# paxos_variant, flush_compression or the compression selector break these requirements, and the error names the
+# setting to change.
 
 # Changes defaults considered production safest for HCD users
 # hcd_guardrail_defaults: false
