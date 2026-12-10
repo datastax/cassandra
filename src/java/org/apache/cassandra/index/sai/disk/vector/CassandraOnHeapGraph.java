@@ -195,6 +195,8 @@ public class CassandraOnHeapGraph<T> implements Accountable
         String liveKind = CassandraRelevantProperties.SAI_VECTOR_LIVE_INDEX.getString();
         boolean compressedLive = forSearching && memtable != null && usesCompressedLiveIndex(context.version());
         memtableVectors = compressedLive ? new MemtableVectorValues(dimension) : null;
+        if (memtableVectors != null)
+            readsStoredCells = true;
         vectorValues = memtableVectors != null ? memtableVectors : new ConcurrentVectorValues(dimension);
         sourceModel = indexConfig.getSourceModel();
         // We need to be able to inexpensively distinguish different vectors, with a slower path
@@ -581,6 +583,9 @@ public class CassandraOnHeapGraph<T> implements Accountable
     // Vectors that this thread's current write added to memtable indexes that read the memtable's vectors, attached to
     // the memtable's stored cells once the write completes (see attachStoredCells)
     private static final ThreadLocal<List<Runnable>> pendingStoredCells = ThreadLocal.withInitial(ArrayList::new);
+    // Whether a memtable index has read the memtable's vectors since startup; until one does, writes skip the
+    // stored-cell work below, so full-precision memtable indexes (the fp setting) add none
+    private static volatile boolean readsStoredCells;
 
     private void awaitStoredCell(MemtableVector vector, T key)
     {
@@ -603,6 +608,8 @@ public class CassandraOnHeapGraph<T> implements Accountable
      */
     public static void attachStoredCells()
     {
+        if (!readsStoredCells)
+            return;
         List<Runnable> pending = pendingStoredCells.get();
         if (pending.isEmpty())
             return;
@@ -620,6 +627,8 @@ public class CassandraOnHeapGraph<T> implements Accountable
     /** Drops attachments left by an earlier write on this thread, before a write starts; see {@link #attachStoredCells}. */
     public static void discardPendingStoredCells()
     {
+        if (!readsStoredCells)
+            return;
         pendingStoredCells.get().clear();
     }
 
