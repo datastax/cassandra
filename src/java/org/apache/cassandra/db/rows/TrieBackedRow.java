@@ -1240,13 +1240,14 @@ public class TrieBackedRow extends AbstractRow
     }
 
     /// Materializes the given row branch of a trie (e.g. a memtable row) directly as a [BTreeRow], copying every cell
-    /// to the heap.
+    /// to the heap with `cloner`. With a null `cloner` the cells are not copied and reference the trie's memory.
     ///
     /// The result has the same content as `BTreeRow.asBTreeRow(TrieBackedRow.create(metadata, clustering, data).clone(cloner))`,
     /// but is made with a single walk over the cells and complex column deletions of the trie, without building an
     /// intermediate trie. It is meant for the memtable read path, where the returned row must not reference memtable
     /// memory and is usually converted to a [BTreeRow] anyway. Unlike `clone`, the clustering is used as given: it
-    /// must not reference memory that may be recycled.
+    /// must not reference memory that may be recycled. The flush, which holds the memtable while it writes the rows,
+    /// does not copy.
     ///
     /// The deletion branches are walked separately from the live data rather than merged with it. A complex column
     /// deletion must be in a deletion branch at or above the column's root, as it is in memtable and standalone rows.
@@ -1260,7 +1261,7 @@ public class TrieBackedRow extends AbstractRow
     }
 
     /// Walker over the deletion branch and the live data of a row, adding the row's liveness and deletion, every cell
-    /// (cloned) and every complex column deletion to a [BTreeRow.Builder].
+    /// (cloned if a cloner is given) and every complex column deletion to a [BTreeRow.Builder].
     ///
     /// The deletion branch at the root of the row is walked before the live data below the root. Its complex column
     /// deletions are kept until the walk of the live data reaches a later column, as the builder needs them before the
@@ -1341,18 +1342,19 @@ public class TrieBackedRow extends AbstractRow
             addComplexDeletionsUpTo(columnIndex);
             if (content instanceof Cell)
             {
-                builder.addCell(((Cell<?>) content).clone(cloner));
+                Cell<?> cell = (Cell<?>) content;
+                builder.addCell(cloner != null ? cell.clone(cloner) : cell);
                 return;
             }
 
-            // Make the cell directly from the trie's cell data, copying its value once.
+            // Make the cell directly from the trie's cell data, copying its value at most once.
             ColumnMetadata column = columns.getSimple(columnIndex);
             CellData<?, ?> cellData = (CellData<?, ?>) content;
             builder.addCell(new BufferCell(column,
                                            cellData.timestamp(),
                                            cellData.ttl(),
                                            cellData.localDeletionTimeAsUnsignedInt(),
-                                           copyValue(cellData, cloner),
+                                           cloner != null ? copyValue(cellData, cloner) : cellData.buffer(),
                                            column.isComplex() ? cellPath(column, pathBytes) : null));
         }
 

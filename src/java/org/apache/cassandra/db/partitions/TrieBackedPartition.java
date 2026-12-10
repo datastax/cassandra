@@ -691,6 +691,16 @@ public class TrieBackedPartition implements Partition
         {
             return droppedColumnsSource;
         }
+
+        /// Builds the row as a `BTreeRow` in one walk of the trie, without copying the cells, as the flush writer
+        /// walks a trie-backed row several times. With dropped columns the row stays trie-backed, for its filter.
+        @Override
+        Row toRow(DeletionAwareTrie<Object, TrieTombstoneMarker> data, Clustering<?> clustering)
+        {
+            if (data == null || !droppedColumnsSource.droppedColumns.isEmpty())
+                return super.toRow(data, clustering);
+            return TrieBackedRow.toBTreeRow(metadata, clustering, data, null);
+        }
     }
 
     /// A snapshot of the current [TrieBackedPartition] data, copied on heap when retrieved.
