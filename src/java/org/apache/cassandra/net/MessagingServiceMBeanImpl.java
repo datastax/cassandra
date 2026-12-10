@@ -23,10 +23,16 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 
+import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.gms.ApplicationState;
+import org.apache.cassandra.gms.EndpointState;
+import org.apache.cassandra.gms.Gossiper;
+import org.apache.cassandra.gms.VersionedValue;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.metrics.InternodeOutboundMetrics;
 import org.apache.cassandra.metrics.MessagingMetrics;
 import org.apache.cassandra.security.SSLFactory;
+import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.MBeanWrapper;
 
 public class MessagingServiceMBeanImpl implements MessagingServiceMBean
@@ -288,5 +294,49 @@ public class MessagingServiceMBeanImpl implements MessagingServiceMBean
     public int getVersion(String address) throws UnknownHostException
     {
         return versions.get(address);
+    }
+
+    @Override
+    public String getStorageCompatibilityMode()
+    {
+        return DatabaseDescriptor.getStorageCompatibilityMode().name();
+    }
+
+    @Override
+    public Map<String, String> getDsePeers()
+    {
+        Map<String, String> result = new HashMap<>();
+        InetAddressAndPort self = FBUtilities.getBroadcastAddressAndPort();
+        for (Map.Entry<InetAddressAndPort, EndpointState> e : Gossiper.instance.endpointStateMap.entrySet())
+        {
+            InetAddressAndPort peer = e.getKey();
+            EndpointState state = e.getValue();
+            // a DSE node that left or was removed stays in gossip for days: it is not a peer any more
+            if (peer.equals(self) || DsePeers.hasLeftTheRing(state))
+                continue;
+            int version = DsePeers.gossipedNetVersion(state);
+            // a peer recorded at a DSE peer's version is listed whether its gossiped NET_VERSION is pre-4.0 (DSE 5.1's)
+            // or not known yet
+            Integer recorded = versions.getRawIfKnown(peer);
+            if (!DsePeers.gossipsDseVersion(state) && (version >= MessagingService.VERSION_40 || recorded == null
+                                                       || !DsePeers.isDseVersion(recorded, state)))
+                continue;
+            VersionedValue release = state.getApplicationState(ApplicationState.RELEASE_VERSION);
+            StringBuilder description = new StringBuilder("release ")
+                                        .append(release == null ? "unknown" : release.value)
+                                        .append(", NET_VERSION ")
+                                        .append(version < 0 ? "unknown" : version);
+            String dseVersion = DsePeers.gossipedDseRelease(state);
+            if (dseVersion != null)
+                description.append(", DSE ").append(dseVersion);
+            result.put(peer.getHostAddressAndPort(), description.toString());
+        }
+        return result;
+    }
+
+    @Override
+    public Map<String, Long> getDseCompatRefusals()
+    {
+        return DseCompatRefusals.snapshot();
     }
 }

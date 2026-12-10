@@ -157,6 +157,7 @@ import org.apache.cassandra.utils.MBeanWrapper;
 import org.apache.cassandra.utils.MonotonicClock;
 import org.apache.cassandra.utils.NoSpamLogger;
 import org.apache.cassandra.utils.Pair;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 import org.apache.cassandra.utils.TimeUUID;
 import org.apache.cassandra.utils.concurrent.CountDownLatch;
 import org.apache.cassandra.utils.concurrent.UncheckedInterruptedException;
@@ -1338,9 +1339,13 @@ public class StorageProxy implements StorageProxyMBean
         }
         catch (WriteTimeoutException|WriteFailureException ex)
         {
-            if (consistencyLevel == ConsistencyLevel.ANY)
+            // a hint the DSE 5.1 mode refuses is not stored, so it does not make the write at ANY
+            List<? extends IMutation> toHint = consistencyLevel == ConsistencyLevel.ANY
+                                               ? mutationsToHintAtAny(mutations, responseHandlers)
+                                               : null;
+            if (toHint != null)
             {
-                hintMutations(mutations);
+                hintMutations(toHint);
             }
             else
             {
@@ -1391,6 +1396,33 @@ public class StorageProxy implements StorageProxyMBean
             updateCoordinatorWriteLatencyTableMetric(mutations, latency);
             CostCalculator.populateCostSensors(sensors);
         }
+    }
+
+    /**
+     * The mutations to hint for a write at ANY that was not acknowledged: all of them, or in
+     * {@code storage_compatibility_mode: DSE_5_1} those not yet acknowledged by their handler, and null when a hint of
+     * one of these would not be stored ({@link HintsService#refusal}).
+     */
+    @Nullable
+    private static List<? extends IMutation> mutationsToHintAtAny(
+        List<? extends IMutation> mutations, List<AbstractWriteResponseHandler<IMutation>> responseHandlers)
+    {
+        if (StorageCompatibilityMode.current() != StorageCompatibilityMode.DSE_5_1)
+            return mutations;
+        List<IMutation> toHint = new ArrayList<>(mutations.size());
+        for (int i = 0; i < mutations.size(); i++)
+        {
+            IMutation mutation = mutations.get(i);
+            if (mutation instanceof CounterMutation)
+                continue;
+            if (i < responseHandlers.size() && responseHandlers.get(i).isCompleted()
+                && !responseHandlers.get(i).isCompletedExceptionally())
+                continue;
+            if (HintsService.instance.refusal((Mutation) mutation) != null)
+                return null;
+            toHint.add(mutation);
+        }
+        return toHint;
     }
 
     /**
@@ -2381,6 +2413,8 @@ public class StorageProxy implements StorageProxyMBean
                                          QueryInfoTracker.ReadTracker readTracker)
     throws UnavailableException, IsBootstrappingException, ReadFailureException, ReadTimeoutException, InvalidRequestException
     {
+        DseReadGuard.checkReadCommands(group.queries);
+
         ClientRequestsMetrics metrics = ClientRequestsMetricsProvider.instance.metrics(group.metadata().keyspace);
         ColumnFamilyStore cfs = Keyspace.openAndGetStore(group.metadata());
 
@@ -2812,7 +2846,7 @@ public class StorageProxy implements StorageProxyMBean
                 try (ReadExecutionController controller = command.executionController(trackRepairedStatus);
                      UnfilteredPartitionIterator iterator = command.executeLocally(controller))
                 {
-                    response = command.createResponse(iterator, controller.getRepairedDataInfo());
+                    response = command.createLocalResponse(iterator, controller.getRepairedDataInfo());
                 }
                 catch (RejectException e)
                 {
@@ -2888,6 +2922,8 @@ public class StorageProxy implements StorageProxyMBean
                                                   Dispatcher.RequestTime requestTime,
                                                   ClientState clientState)
     {
+        DseReadGuard.checkReadCommand(command);
+
         if (DatabaseDescriptor.getPartitionDenylistEnabled() && DatabaseDescriptor.getDenylistRangeReadsEnabled())
         {
             final int denylisted = partitionDenylist.getDeniedKeysInRangeCount(command.metadata().id, command.dataRange().keyRange());
@@ -3470,7 +3506,9 @@ public class StorageProxy implements StorageProxyMBean
                     creationTime -= TimeUnit.MILLISECONDS.convert(Math.max(0, approxTime.now() - mutationCreationTimeNanos), NANOSECONDS);
                 }
                 logger.trace("Adding hints for {} with creation time {} ms", validTargets, creationTime);
-                HintsService.instance.write(hostIds, Hint.create(mutation,  creationTime));
+                // refused in DSE_5_1 only: not counted, and a write at ANY times out
+                if (!HintsService.instance.tryWrite(hostIds, Hint.create(mutation,  creationTime)))
+                    return;
                 validTargets.forEach(HintsService.instance.metrics::incrCreatedHints);
                 // Notify the handler only for CL == ANY
                 if (responseHandler != null && responseHandler.replicaPlan.consistencyLevel() == ConsistencyLevel.ANY)
@@ -3914,7 +3952,24 @@ public class StorageProxy implements StorageProxyMBean
     public void setPaxosVariant(String variant)
     {
         Preconditions.checkNotNull(variant);
-        Paxos.setPaxosVariant(Config.PaxosVariant.valueOf(variant));
+        Config.PaxosVariant newVariant = Config.PaxosVariant.valueOf(variant);
+        // DSE peers do not speak Paxos v2; in the DSE 6 mode Paxos.setPaxosVariant also refuses any variant but v1
+        if (isPaxosV2Variant(newVariant))
+            DseUpgradeGuards.refuseWhileUpgrading("changing paxos_variant to " + newVariant);
+        Paxos.setPaxosVariant(newVariant);
+    }
+
+    /** The variants that run the Paxos v2 protocol, which DSE 6 does not speak. */
+    private static boolean isPaxosV2Variant(Config.PaxosVariant variant)
+    {
+        switch (variant)
+        {
+            case v1:
+            case v1_without_linearizable_reads_or_rejected_writes:
+                return false;
+            default:
+                return true;
+        }
     }
 
     @Override

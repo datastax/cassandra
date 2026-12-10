@@ -150,5 +150,18 @@ public interface MessagingServiceMBean
 
     public int getVersion(String address) throws UnknownHostException;
 
+    /** The configured {@code storage_compatibility_mode}. */
+    public String getStorageCompatibilityMode();
+
+    /**
+     * The peers gossiping a DSE messaging version ({@code DsePeers#isDseVersion}) or, in a DSE mode, recorded at a
+     * pre-4.0 one, unless they gossip 4.0 or later, keyed by address with port, with their versions; the nodes that
+     * left the ring are not listed.
+     */
+    public Map<String, String> getDsePeers();
+
+    /** The requests refused because of the DSE 6 compatibility mode, by reason (see {@code DseCompatRefusals}). */
+    public Map<String, Long> getDseCompatRefusals();
+
     void reloadSslCertificates() throws IOException;
 }

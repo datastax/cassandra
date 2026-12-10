@@ -46,6 +46,9 @@ public interface IBitSet extends Closeable
 
     public void serialize(DataOutputPlus out) throws IOException;
 
+    /** The layout of the bloom filters of Cassandra 3.x (big {@code m*}). */
+    void serializeOldBfFormat(DataOutputPlus out) throws IOException;
+
     public long serializedSize();
 
     public void clear();

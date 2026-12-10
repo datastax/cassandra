@@ -425,7 +425,7 @@ public final class MemtableParams
 
     /**
      * Returns the memtable value as a map for CC4 compatibility mode.
-     * Used when storage_compatibility_mode is HCD_1 or CASSANDRA_4.
+     * Used when storage_compatibility_mode is HCD_1, DSE_6_8, DSE_6_9 or CASSANDRA_4.
      *
      * @return Map representation for CC4 schema (frozen&lt;map&lt;text,text&gt;&gt;)
      * @throws ConfigurationException if the memtable type is not compatible with CC4
@@ -455,7 +455,7 @@ public final class MemtableParams
 
         // Validate and map the configuration key to CC4 class name
         // This also validates CC4 compatibility (rejects sharded types, unknown configs)
-        String className = mapCC5KeyToCC4ClassName(configurationKey);
+        String className = mapCC5KeyToCC4ClassName(configurationKey, mode);
 
         // Get the configuration definition to access parameters
         ParameterizedClass definition = CONFIGURATION_DEFINITIONS.get(configurationKey);
@@ -502,10 +502,11 @@ public final class MemtableParams
      * This method combines validation and mapping for use in CC4 compatibility mode.
      *
      * @param configKey The CC5 configuration key (e.g., "trie", "skiplist")
+     * @param mode The storage compatibility mode the refusal of a sharded type names
      * @return The corresponding CC4 class name (e.g., "TrieMemtable")
      * @throws ConfigurationException if the configuration is not compatible with CC4
      */
-    private static String mapCC5KeyToCC4ClassName(String configKey)
+    private static String mapCC5KeyToCC4ClassName(String configKey, StorageCompatibilityMode mode)
     {
         if (configKey == null || configKey.isEmpty())
             throw new ConfigurationException("Configuration key cannot be null or empty");
@@ -518,8 +519,10 @@ public final class MemtableParams
             throw new ConfigurationException(
                 String.format("Memtable configuration '%s' is not compatible with CC4. " +
                              "Sharded memtable types were introduced in CC5. " +
-                             "Please use 'skiplist' or 'trie' when storage_compatibility_mode is HCD_1 or CASSANDRA_4.",
-                             configKey));
+                             "Please use 'skiplist' or 'trie' when storage_compatibility_mode is %s.",
+                             configKey,
+                             mode == StorageCompatibilityMode.HCD_1 || mode == StorageCompatibilityMode.CASSANDRA_4
+                             ? "HCD_1 or CASSANDRA_4" : mode.name()));
         }
 
         // Check if the configuration key exists in CONFIGURATION_DEFINITIONS

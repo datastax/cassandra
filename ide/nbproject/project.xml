@@ -35,6 +35,12 @@
                     <encoding>UTF-8</encoding>
                 </source-folder>
                 <source-folder>
+                    <label>src/dsepreflight</label>
+                    <type>java</type>
+                    <location>${project.dir}/tools/dsepreflight/src</location>
+                    <encoding>UTF-8</encoding>
+                </source-folder>
+                <source-folder>
                     <label>src/stress</label>
                     <type>java</type>
                     <location>${project.dir}/tools/stress/src</location>
@@ -159,6 +165,12 @@
             </export>
             <export>
                 <type>folder</type>
+                <location>${project.dir}/build/classes/dsepreflight</location>
+                <script>../build.xml</script>
+                <build-target>dsepreflight-build</build-target>
+            </export>
+            <export>
+                <type>folder</type>
                 <location>${project.dir}/build/classes/stress</location>
                 <script>../build.xml</script>
                 <build-target>stress-build</build-target>
@@ -206,6 +218,10 @@
                     <source-folder style="packages">
                         <label>src/fqltool</label>
                         <location>${project.dir}/tools/fqltool/src</location>
+                    </source-folder>
+                    <source-folder style="packages">
+                        <label>src/dsepreflight</label>
+                        <location>${project.dir}/tools/dsepreflight/src</location>
                     </source-folder>
                     <source-folder style="packages">
                         <label>src/stress</label>
@@ -285,6 +301,11 @@
                 <built-to>${project.dir}/build/classes/fqltool</built-to>
             </compilation-unit>
             <compilation-unit>
+                <package-root>${project.dir}/tools/dsepreflight/src</package-root>
+                <classpath mode="compile">${cassandra.classpath.jars}:${project.dir}/build/classes/main</classpath>
+                <built-to>${project.dir}/build/classes/dsepreflight</built-to>
+            </compilation-unit>
+            <compilation-unit>
                 <package-root>${project.dir}/tools/stress/src</package-root>
                 <classpath mode="compile">${cassandra.classpath.jars}:${project.dir}/build/classes/main</classpath>
                 <built-to>${project.dir}/build/classes/stress</built-to>
@@ -301,7 +322,7 @@
                 <package-root>${project.dir}/test/simulator/main</package-root>
                 <package-root>${project.dir}/test/simulator/test</package-root>
                 <unit-tests/>
-                <classpath mode="compile">${cassandra.classpath.jars}:${project.dir}/build/classes/main:${project.dir}/build/classes/fqltool/:${project.dir}/build/classes/stress/</classpath>
+                <classpath mode="compile">${cassandra.classpath.jars}:${project.dir}/build/classes/main:${project.dir}/build/classes/fqltool/:${project.dir}/build/classes/stress/:${project.dir}/build/classes/dsepreflight/</classpath>
                 <built-to>${project.dir}/build/test/classes</built-to>
             </compilation-unit>
             <compilation-unit>

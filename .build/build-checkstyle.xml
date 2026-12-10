@@ -42,6 +42,7 @@
             <formatter type="plain"/>
             <formatter type="xml" tofile="${checkstyle.report.file}"/>
             <fileset dir="${build.src.java}" includes="**/*.java"/>
+            <fileset dir="${basedir}/tools/dsepreflight/src" includes="**/*.java"/>
         </checkstyle>
     </target>
 

@@ -62,6 +62,7 @@ import org.apache.cassandra.metrics.ClientRequestSizeMetrics;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.config.Config;
 import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.config.DseCompatibilityConfig;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.ConsistencyLevel;
 import org.apache.cassandra.db.DecoratedKey;
@@ -1574,6 +1575,7 @@ public class Paxos
     public static void setPaxosVariant(Config.PaxosVariant paxosVariant)
     {
         Preconditions.checkNotNull(paxosVariant);
+        DseCompatibilityConfig.checkPaxosVariantAllowed(paxosVariant);
         PAXOS_VARIANT = paxosVariant;
         DatabaseDescriptor.setPaxosVariant(paxosVariant);
     }

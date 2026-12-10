@@ -47,6 +47,15 @@ public enum StorageCompatibilityMode
      */
     HCD_1(4),
 
+    /** As {@link #HCD_1}, for a node upgraded in place from DSE 6.8: SAI indexes in DSE 6.8's version {@code aa}. */
+    DSE_6_8(4),
+
+    /** As {@link #HCD_1}, for a node upgraded in place from DSE 6.9: SAI indexes in DSE 6.9's version {@code ca}. */
+    DSE_6_9(4),
+
+    /** As {@link #HCD_1}, for a node upgraded in place from DSE 5.1.51: sstables, compressors, hints DSE 5.1 reads. */
+    DSE_5_1(4),
+
     /**
      * Use the storage formats of the current version, but disabling features that are not compatible with any
      * not-upgraded nodes in the cluster. Use this during rolling upgrades to a new major Cassandra version. Once all
@@ -83,6 +92,29 @@ public enum StorageCompatibilityMode
         return this.major < major;
     }
 
+    /**
+     * Whether this is the mode of a node upgraded in place from DSE 6: {@link #DSE_6_8} or {@link #DSE_6_9}. The node
+     * keeps what it writes readable by DSE 6 (trie sstables at version {@code bb} with numeric generations), requires
+     * {@code paxos_variant: v1} and speaks the pre-4.0 dialect with DSE 6 peers; tools and clients run with the mode
+     * {@code NONE} and inherit the on-disk half only.
+     */
+    public boolean isDse6()
+    {
+        return this == DSE_6_8 || this == DSE_6_9;
+    }
+
+    /** Whether this is the mode of a node upgraded in place from DSE 5.1: {@link #DSE_5_1}. */
+    public boolean isDse51()
+    {
+        return this == DSE_5_1;
+    }
+
+    /** Whether this is the mode of a node upgraded in place from DSE: {@link #isDse6()} or {@link #isDse51()}. */
+    public boolean isDse()
+    {
+        return isDse6() || isDse51();
+    }
+
     public void validateSstableFormat(SSTableFormat<?, ?> selectedFormat)
     {
         if (selectedFormat.name().equals(BtiFormat.NAME) && this == StorageCompatibilityMode.CASSANDRA_4)
@@ -104,6 +136,9 @@ public enum StorageCompatibilityMode
         {
             case CASSANDRA_4:
             case HCD_1:
+            case DSE_6_8:
+            case DSE_6_9:
+            case DSE_5_1:
                 return MessagingService.VERSION_40;
             case UPGRADING:
             case NONE:

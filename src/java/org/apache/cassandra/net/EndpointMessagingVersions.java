@@ -19,6 +19,7 @@ package org.apache.cassandra.net;
 
 import java.net.UnknownHostException;
 import java.util.Collections;
+import java.util.Set;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.TimeUnit;
 
@@ -63,6 +64,32 @@ public class EndpointMessagingVersions
         return v == null ? version : v;
     }
 
+    /**
+     * Sets {@code version} for {@code endpoint} unless a higher one is known, in one atomic step: a version set
+     * concurrently, by a handshake for example, is never lowered. When the higher version is kept, the cluster minimum
+     * is left to the update that set it, so a minimum computed here cannot overwrite a newer one.
+     */
+    public void setUnlessHigher(InetAddressAndPort endpoint, int version)
+    {
+        logger.trace("Setting version {} for {} unless a higher one is known", version, endpoint);
+        if (versions.merge(endpoint, version, Math::max) == version)
+            minClusterVersion = Collections.min(versions.values());
+    }
+
+    /**
+     * Sets the version assumed for {@code endpoint} before any evidence of it, unless one is known already: in the
+     * DSE 6 mode, the dialect of a peer stored with a DSE 6 release ({@code DseDialectVersions}).
+     * @return true when the version was set, false when one was known already
+     */
+    public boolean assume(InetAddressAndPort endpoint, int version)
+    {
+        logger.trace("Assuming version {} for {}", version, endpoint);
+        if (versions.putIfAbsent(endpoint, version) != null)
+            return false;
+        minClusterVersion = Collections.min(versions.values());
+        return true;
+    }
+
     public void reset(InetAddressAndPort endpoint)
     {
         logger.trace("Resetting version for {}", endpoint);
@@ -98,10 +125,22 @@ public class EndpointMessagingVersions
      */
     public int getRaw(InetAddressAndPort endpoint)
     {
-        Integer v = versions.get(endpoint);
+        Integer v = getRawIfKnown(endpoint);
         if (v == null)
             throw new IllegalStateException("getRawVersion() was called without checking knowsVersion() result first");
         return v;
+    }
+
+    /** The raw version for {@code endpoint}, or null when none is known. */
+    Integer getRawIfKnown(InetAddressAndPort endpoint)
+    {
+        return versions.get(endpoint);
+    }
+
+    /** The endpoints whose version is known (a live view). */
+    Set<InetAddressAndPort> endpoints()
+    {
+        return versions.keySet();
     }
 
     public boolean knows(InetAddressAndPort endpoint)

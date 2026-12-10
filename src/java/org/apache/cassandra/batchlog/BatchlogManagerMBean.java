@@ -45,7 +45,7 @@ public interface BatchlogManagerMBean
      * Forces batchlog replay. Blocks until completion. Fails, after replaying the others, while batches written at a
      * messaging version this node does not decode are kept in the batchlog. Fails at a batch at a version it decodes
      * that cannot be decoded, after replaying and deleting the batches before it; the batches after it wait for the
-     * next replay.
+     * next replay. In DSE_5_1 a batch kept for a refused hint stays in the batchlog and does not fail it.
      */
     public void forceBatchlogReplay() throws Exception;
 }

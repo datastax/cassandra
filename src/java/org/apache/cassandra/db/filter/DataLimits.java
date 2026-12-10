@@ -48,6 +48,7 @@ import org.apache.cassandra.db.transform.StoppingTransformation;
 import org.apache.cassandra.db.transform.Transformation;
 import org.apache.cassandra.io.util.DataInputPlus;
 import org.apache.cassandra.io.util.DataOutputPlus;
+import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.utils.ByteBufferUtil;
@@ -128,12 +129,13 @@ public abstract class DataLimits
          * DSE compatibility values for Kind values. Some of the ordinals may be undefined, in which case the value is null.
          */
         private static final Kind[] DSE_COMPATIBILITY_VALUES;
+        /** The kinds by ordinal, as the DSE 5.1 compatibility mode reads them below 4.0. */
+        private static final Kind[] VALUES = values();
 
         static
         {
-            Kind[] values = values();
-            DSE_COMPATIBILITY_VALUES = new Kind[values.length];
-            for (Kind kind : values)
+            DSE_COMPATIBILITY_VALUES = new Kind[VALUES.length];
+            for (Kind kind : VALUES)
             {
                 if (kind.dseCompatibilityOrdinal != UNDEFINED)
                 {
@@ -143,11 +145,7 @@ public abstract class DataLimits
             }
         }
 
-        /**
-         * Used with DSE compatibility protocol {@link org.apache.cassandra.net.MessagingService.Version#VERSION_30}.
-         * DSE doesn't know {@link #THRIFT_LIMIT} and {@link #SUPER_COLUMN_COUNTING_LIMIT}, so the compatibility
-         * ordinals are shifted by 2.
-         */
+        /** DSE 6's ordinal for this kind, used at versions 10 and 11; DSE 6 lacks the two Thrift kinds. */
         private final int dseCompatibilityOrdinal;
 
         Kind(int dseCompatibilityOrdinal)
@@ -208,6 +206,12 @@ public abstract class DataLimits
     public boolean isGroupByLimit()
     {
         return false;
+    }
+
+    /** The aggregation of a GROUP BY limit, or null for any other limit. */
+    public AggregationSpecification groupBySpecification()
+    {
+        return null;
     }
 
     /**
@@ -981,6 +985,12 @@ public abstract class DataLimits
             return true;
         }
 
+        @Override
+        public AggregationSpecification groupBySpecification()
+        {
+            return groupBySpec;
+        }
+
         public boolean isUnlimited()
         {
             return groupLimit == NO_LIMIT && groupPerPartitionLimit == NO_LIMIT && super.isUnlimited();
@@ -1586,11 +1596,25 @@ public abstract class DataLimits
 
     public static class Serializer
     {
+        /**
+         * The DSE ordinal of a kind in the pre-4.0 layout of the DSE 6 mode; the kinds DSE does not know (never
+         * built by this software) cannot be sent to DSE.
+         */
+        private static int pre40DseCompatibilityOrdinal(Kind kind, int version)
+        {
+            if (kind.dseCompatibilityOrdinal == Kind.UNDEFINED)
+                throw new IllegalStateException("DataLimits.Kind " + kind + " cannot be serialized at messaging version " + version);
+            return kind.dseCompatibilityOrdinal;
+        }
+
         public void serialize(DataLimits limits, DataOutputPlus out, int version, ClusteringComparator comparator) throws IOException
         {
-            // VERSION_30 is used for migration only (DSE <-> CC compatibility is required).
-            // DSE doesn't know THRIFT_LIMIT(2) and SUPER_COLUMN_COUNTING_LIMIT(3), so DSE ordinals must be used here.
-            if (version == MessagingService.VERSION_30)
+            // DSE's ordinals, without THRIFT_LIMIT(2) and SUPER_COLUMN_COUNTING_LIMIT(3), at VERSION_30 (migration
+            // only) and in the DSE 6 mode, as DSE 6 writes them at VERSION_3014; otherwise the enum's
+            if (DseCompat.isPre40Layout(version))
+                out.writeByte(DseCompat.isDse6() ? pre40DseCompatibilityOrdinal(limits.kind(), version)
+                                                 : limits.kind().ordinal()); // DSE 5.1: Apache Cassandra 3.11's
+            else if (version == MessagingService.VERSION_30)
                 out.writeByte(limits.kind().dseCompatibilityOrdinal());
             else
                 out.writeByte(limits.kind().ordinal());
@@ -1639,11 +1663,22 @@ public abstract class DataLimits
         public DataLimits deserialize(DataInputPlus in, int version, TableMetadata metadata) throws IOException
         {
             int ordinal = in.readUnsignedByte();
-            Kind kind = version == MessagingService.VERSION_30 ?
-                        Kind.DSE_COMPATIBILITY_VALUES[ordinal] :
-                        Kind.values()[ordinal];
+            Kind kind;
+            if (DseCompat.isPre40Layout(version))
+            {
+                Kind[] kinds = DseCompat.isDse6() ? Kind.DSE_COMPATIBILITY_VALUES : Kind.VALUES;
+                kind = ordinal < kinds.length ? kinds[ordinal] : null;
+                if (kind == null)
+                    throw new IOException("Unknown DataLimits.Kind ordinal " + ordinal + " at messaging version " + version);
+            }
+            else
+            {
+                kind = version == MessagingService.VERSION_30 ?
+                       Kind.DSE_COMPATIBILITY_VALUES[ordinal] :
+                       Kind.values()[ordinal];
 
-            assert kind != null : "Unknown DataLimits.Kind with ordinal " + ordinal + " and version " + version;
+                assert kind != null : "Unknown DataLimits.Kind with ordinal " + ordinal + " and version " + version;
+            }
 
             switch (kind)
             {

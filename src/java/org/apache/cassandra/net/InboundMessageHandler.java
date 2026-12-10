@@ -131,7 +131,7 @@ public class InboundMessageHandler extends AbstractMessageHandler
         long currentTimeNanos = approxTime.now();
         Header header = serializer.extractHeader(buf, peer, currentTimeNanos, version);
         long timeElapsed = currentTimeNanos - header.createdAtNanos;
-        int size = serializer.inferMessageSize(buf, buf.position(), buf.limit());
+        int size = serializer.inferMessageSize(buf, buf.position(), buf.limit(), version);
 
         if (approxTime.isAfter(currentTimeNanos, header.expiresAtNanos))
         {
@@ -179,6 +179,11 @@ public class InboundMessageHandler extends AbstractMessageHandler
             callbacks.onFailedDeserialize(size, header, e);
             noSpamLogger.info("{} incompatible schema encountered while deserializing a message", this, e);
         }
+        catch (DseRefusedMessageException e)
+        {
+            callbacks.onFailedDeserialize(size, header, e);
+            logRefused(e);
+        }
         catch (Throwable t)
         {
             JVMStabilityInspector.inspectThrowable(t);
@@ -200,6 +205,12 @@ public class InboundMessageHandler extends AbstractMessageHandler
             dispatch(new ProcessSmallMessage(message, size, messageProcessingStartTimeNanos));
     }
 
+    private void logRefused(DseRefusedMessageException e)
+    {
+        NoSpamLogger.log(logger, NoSpamLogger.Level.WARN, peer.toString(), 1, TimeUnit.MINUTES,
+                         "{} refused a message of {}: {}", id(), peer, e.getMessage());
+    }
+
     // for various reasons, it's possible for a large message to be contained in a single frame
     private void processLargeMessage(ShareableBytes bytes, int size, Header header, long handlingStartNanos)
     {
@@ -217,7 +228,7 @@ public class InboundMessageHandler extends AbstractMessageHandler
 
         long currentTimeNanos = approxTime.now();
         Header header = serializer.extractHeader(buf, peer, currentTimeNanos, version);
-        int size = serializer.inferMessageSize(buf, buf.position(), buf.limit());
+        int size = serializer.inferMessageSize(buf, buf.position(), buf.limit(), version);
 
         boolean expired = approxTime.isAfter(currentTimeNanos, header.expiresAtNanos);
         if (!expired && !acquireCapacity(endpointReserve, globalReserve, size, currentTimeNanos, header.expiresAtNanos))
@@ -379,6 +390,11 @@ public class InboundMessageHandler extends AbstractMessageHandler
             {
                 callbacks.onFailedDeserialize(size, header, e);
                 noSpamLogger.info("{} incompatible schema encountered while deserializing a message", InboundMessageHandler.this, e);
+            }
+            catch (DseRefusedMessageException e)
+            {
+                callbacks.onFailedDeserialize(size, header, e);
+                logRefused(e);
             }
             catch (Throwable t)
             {

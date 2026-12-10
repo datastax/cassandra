@@ -151,6 +151,8 @@ public class StartupChecks
                                                                       checkMaxMapCount,
                                                                       checkReadAheadKbSetting,
                                                                       checkDataDirs,
+                                                                      DseStartupChecks.checkDseArtefacts,
+                                                                      DseStartupChecks.checkGossipedDseVersion,
                                                                       checkSSTablesFormat,
                                                                       checkSystemKeyspaceState,
                                                                       checkDatacenter,
@@ -176,6 +178,12 @@ public class StartupChecks
     {
         preFlightChecks.add(test);
         return this;
+    }
+
+    @VisibleForTesting
+    List<StartupCheck> getPreFlightChecks()
+    {
+        return ImmutableList.copyOf(preFlightChecks);
     }
 
     /**
