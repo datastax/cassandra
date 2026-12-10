@@ -303,6 +303,16 @@ public class CassandraDaemon
             throw e;
         }
 
+        // before the keyspaces are opened, so that no sstable of a DSE feature is read
+        try
+        {
+            DseNonCoreTraces.verifyAtStartup();
+        }
+        catch (StartupException e)
+        {
+            exitOrFail(e.returnCode, e.getMessage(), e.getCause());
+        }
+
         setupVirtualKeyspaces();
 
         try

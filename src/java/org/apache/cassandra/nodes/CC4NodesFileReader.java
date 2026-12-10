@@ -27,9 +27,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
-import java.util.ArrayList;
 import java.util.Collection;
-import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -163,37 +161,6 @@ final class CC4NodesFileReader
     static DseNodeWorkloads readLocalWorkloads()
     {
         return readLocalWithoutRecovery("DSE workloads", DseWorkloadFields.class, DseWorkloadFields::toWorkloads);
-    }
-
-    /**
-     * Reads only the addresses and the DSE workload fields of the entries of {@code nodes/peers}, without the
-     * transaction recovery of {@link #tryReadPeers()}.
-     *
-     * @return the fields of every entry, empty if the nodes directory or the peers file is absent or holds no peer
-     * @throws RuntimeException if the peers file exists but cannot be read or parsed
-     */
-    static List<DseNodeWorkloads> readPeerWorkloads()
-    {
-        Path nodesDir = getCC4NodesDirectory();
-        if (nodesDir == null)
-            return Collections.emptyList();
-        Path peersPath = nodesDir.resolve("peers");
-        if (!Files.exists(peersPath))
-            return Collections.emptyList();
-        try (InputStream in = new BufferedInputStream(Files.newInputStream(peersPath, StandardOpenOption.READ)))
-        {
-            if (holdsNoPeer(in))
-                return Collections.emptyList();
-            Collection<DseWorkloadFields> entries = createCC4ObjectMapper().readerFor(new TypeReference<Collection<DseWorkloadFields>>() {}).readValue(in);
-            List<DseNodeWorkloads> workloads = new ArrayList<>(entries.size());
-            for (DseWorkloadFields entry : entries)
-                workloads.add(entry.toWorkloads());
-            return workloads;
-        }
-        catch (Exception e)
-        {
-            throw new RuntimeException("Failed to read the DSE workloads from the node metadata file " + peersPath, e);
-        }
     }
 
     /**
@@ -579,7 +546,6 @@ final class CC4NodesFileReader
         @JsonProperty("native_transport_address_and_port")
         InetAddressAndPort nativeTransportAddressAndPort;
         // DSE 6 keys: peer and preferred_ip are plain addresses with storage_port; the other DSE keys are ignored
-        // (the workload ones are read by readPeerWorkloads)
         @JsonProperty("native_transport_address")
         InetAddress nativeTransportAddress;
         @JsonProperty("rpc_address")

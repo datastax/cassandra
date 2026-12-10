@@ -43,7 +43,8 @@ public final class DseCompatRefusals
         DSE_PEERS_CANNOT_PARSE("DSE peers cannot parse it"),
         UPGRADE_IN_PROGRESS("it is not available while the upgrade from DSE is in progress"),
         ROLLBACK_UNREADABLE("DSE could not read what it writes after a rollback"),
-        NOT_ENFORCED("this software does not enforce them");
+        NOT_ENFORCED("this software does not enforce them"),
+        NOT_SUPPORTED("this software does not support them; remove them on DSE as the preflight report says");
 
         public final String text;
 
