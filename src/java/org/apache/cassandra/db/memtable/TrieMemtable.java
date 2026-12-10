@@ -1078,12 +1078,14 @@ public class TrieMemtable extends AbstractShardedMemtable
         /// [TrieTombstoneMarker.LevelMarker#ROW] on the right.
         static final int TOMBSTONE_ROW_MARKER_AFTER_BRANCH = 3;
 
+        static final int CELL_SIZE = 32;
+
         // Offset values
 
         // Offsets 0 to 24 are cells where the length is given in the offset. Lengths above 16 mean cell has no TTL.
 
-        /// Counter cell whose length is stored in byte 15.
-        static final byte TYPE_CELL_COUNTER = 0x19;
+        /// Cell without TTL whose value does not fit and is stored externally.
+        static final byte TYPE_CELL_EXTERNAL_VALUE_NO_TTL = 0x19;
 
         /// Cell whose value does not fit and is stored externally.
         static final byte TYPE_CELL_EXTERNAL_VALUE = 0x1A;
@@ -1100,11 +1102,9 @@ public class TrieMemtable extends AbstractShardedMemtable
 
         // Tombstone flags
 
-        // The three values below match the ones in [TrieCellData], but they don't necessarily have to
-        // (the equivalence is only used in [#dumpContent]).
+        // Offsets of the fields of one side of a tombstone marker.
         static final int OFFSET_TIMESTAMP = 0x18;
         static final int OFFSET_LOCAL_DELETION_TIME = 0x14;
-        static final int OFFSET_TTL = 0x10;
         static final int OFFSET_TOMBSTONE_KIND = 0x13;
 
         /// Offset to add to the above for the left side of a tombstone marker
@@ -1114,6 +1114,12 @@ public class TrieMemtable extends AbstractShardedMemtable
 
         /// Byte that stores whether the tombstone marker is also a row marker
         static final int OFFSET_TOMBSTONE_IS_ROW_MARKER = 0x00;
+
+        // Liveness info is placed at the start of the cell, as cell data is (see TrieCellData).
+        static final int OFFSET_LIVENESS_TIMESTAMP = TrieCellData.OFFSET_TIMESTAMP;
+        static final int OFFSET_LIVENESS_LOCAL_DELETION_TIME = TrieCellData.OFFSET_LOCAL_DELETION_TIME;
+        static final int OFFSET_LIVENESS_TTL = TrieCellData.OFFSET_TTL;
+        static final int LIVENESS_INFO_SIZE = 16;
 
         @VisibleForTesting
         public TrieSerializer(CellDataBufferManager manager, MemtableShard owner)
@@ -1217,9 +1223,9 @@ public class TrieMemtable extends AbstractShardedMemtable
 
         private int serializeLivenessInfo(LivenessInfo livenessInfo, UnsafeBuffer buffer, int inBufferPos)
         {
-            buffer.putLongOrdered(inBufferPos + OFFSET_TIMESTAMP, livenessInfo.timestamp());
-            buffer.putIntOrdered(inBufferPos + OFFSET_LOCAL_DELETION_TIME, CellData.deletionTimeLongToUnsignedInteger(livenessInfo.localExpirationTime()));
-            buffer.putIntOrdered(inBufferPos + OFFSET_TTL, livenessInfo.ttl());
+            buffer.putLongOrdered(inBufferPos + OFFSET_LIVENESS_TIMESTAMP, livenessInfo.timestamp());
+            buffer.putIntOrdered(inBufferPos + OFFSET_LIVENESS_LOCAL_DELETION_TIME, CellData.deletionTimeLongToUnsignedInteger(livenessInfo.localExpirationTime()));
+            buffer.putIntOrdered(inBufferPos + OFFSET_LIVENESS_TTL, livenessInfo.ttl());
             return TYPE_LIVENESS_INFO;
         }
 
@@ -1289,8 +1295,8 @@ public class TrieMemtable extends AbstractShardedMemtable
         {
             switch (offsetBits)
             {
-                case TYPE_CELL_COUNTER:
-                    return new TrieCellData.Counter(buffer, inBufferPos);
+                case TYPE_CELL_EXTERNAL_VALUE_NO_TTL:
+                    return new TrieCellData.ExternalNoTTL(buffer, inBufferPos, manager);
                 case TYPE_CELL_EXTERNAL_VALUE:
                     return new TrieCellData.External(buffer, inBufferPos, manager);
                 case TYPE_LIVENESS_INFO:
@@ -1307,9 +1313,9 @@ public class TrieMemtable extends AbstractShardedMemtable
 
         private LivenessInfo deserializeLivenessInfo(UnsafeBuffer buffer, int inBufferPos)
         {
-            long timestamp = buffer.getLong(inBufferPos + OFFSET_TIMESTAMP);
-            long localExpirationTime = CellData.deletionTimeUnsignedIntegerToLong(buffer.getInt(inBufferPos + OFFSET_LOCAL_DELETION_TIME));
-            int ttl = buffer.getInt(inBufferPos + OFFSET_TTL);
+            long timestamp = buffer.getLong(inBufferPos + OFFSET_LIVENESS_TIMESTAMP);
+            long localExpirationTime = CellData.deletionTimeUnsignedIntegerToLong(buffer.getInt(inBufferPos + OFFSET_LIVENESS_LOCAL_DELETION_TIME));
+            int ttl = buffer.getInt(inBufferPos + OFFSET_LIVENESS_TTL);
             return LivenessInfo.withExpirationTime(timestamp, ttl, localExpirationTime);
         }
 
@@ -1343,13 +1349,23 @@ public class TrieMemtable extends AbstractShardedMemtable
         @Override
         public boolean releaseNeeded(int offsetBits)
         {
-            return manager.releaseNeeded() && offsetBits == TYPE_CELL_EXTERNAL_VALUE;
+            return manager.releaseNeeded() && (offsetBits == TYPE_CELL_EXTERNAL_VALUE || offsetBits == TYPE_CELL_EXTERNAL_VALUE_NO_TTL);
         }
 
         @Override
         public void release(UnsafeBuffer buffer, int inBufferPos, int offsetBits)
         {
-            TrieCellData.External.release(buffer, inBufferPos, manager);
+            TrieCellData.External.release(buffer, inBufferPos, offsetBits, manager);
+        }
+
+        @Override
+        public int contentSize(int offsetBits)
+        {
+            if (offsetBits <= TYPE_CELL_EXTERNAL_VALUE)
+                return TrieCellData.size(offsetBits);
+            if (offsetBits == TYPE_LIVENESS_INFO)
+                return LIVENESS_INFO_SIZE;
+            return CELL_SIZE;
         }
 
         @Override
@@ -1406,20 +1422,20 @@ public class TrieMemtable extends AbstractShardedMemtable
         {
             // This method dumps the content of the cell using their most common interpretation. While the labels may be
             // incorrect for some types, the data is still presented.
-            return String.format("Payload: length/type %02x data %s ttl %08x ldt %08x timestamp %016x",
+            return String.format("Payload: length/type %02x timestamp %016x ldt %08x ttl %08x data %s",
                                  offsetBits,
+                                 buffer.getLong(inBufferPos + TrieCellData.OFFSET_TIMESTAMP),
+                                 buffer.getInt(inBufferPos + TrieCellData.OFFSET_LOCAL_DELETION_TIME),
+                                 buffer.getInt(inBufferPos + TrieCellData.OFFSET_TTL),
                                  ByteBufferUtil.bytesToHex(buffer.byteBuffer()
                                                                  .duplicate()
-                                                                 .position(inBufferPos + 0)
-                                                                 .limit(inBufferPos + 16)),
-                                 buffer.getInt(inBufferPos + OFFSET_TTL),
-                                 buffer.getInt(inBufferPos + OFFSET_LOCAL_DELETION_TIME),
-                                 buffer.getLong(inBufferPos + OFFSET_TIMESTAMP)
+                                                                 .position(inBufferPos + 16)
+                                                                 .limit(inBufferPos + 32))
             );
         }
     }
 
-    /// Buffer manager for cell data, used to store data that does not fit the 15 bytes for value in the trie block.
+    /// Buffer manager for cell data, used to store data that does not fit in its trie cell.
     @VisibleForTesting
     public static abstract class CellDataBufferManager implements TrieCellData.ExternalBufferHandler
     {
@@ -1447,7 +1463,7 @@ public class TrieMemtable extends AbstractShardedMemtable
         abstract void releaseReferencesUnsafe();
     }
 
-    /// Buffer manager for cell data, used to store data that does not fit the 15 bytes for value in the trie block.
+    /// Buffer manager for cell data, used to store data that does not fit in its trie cell.
     ///
     /// This option stores data in ByteBuffers allocated by the given [MemtableBufferAllocator] and keeps a list of the
     /// ByteBuffers it returned in a long-lived [ContentManagerPojo].
@@ -1532,7 +1548,7 @@ public class TrieMemtable extends AbstractShardedMemtable
         }
     }
 
-    /// Buffer manager for cell data, used to store data that does not fit the 15 bytes for value in the trie block.
+    /// Buffer manager for cell data, used to store data that does not fit in its trie cell.
     ///
     /// This option stores data in native memory using [NativeAllocator] and returns the memory address as handle.
     /// This storage method has no on-heap presence and is as efficient as it gets. Used when the memtable allocation

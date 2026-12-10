@@ -110,6 +110,21 @@ public abstract class InMemoryBaseTrie<T> extends InMemoryReadTrie<T>
         return bufferManager.copyCell(cell);
     }
 
+    /// Returns the content id to use when the given leaf's node gets a prefix node. Content that was a leaf may share its
+    /// cell with the chain node leading to it, and can't stay in that cell once a prefix node refers to it.
+    int unshareLeaf(int contentId, int existingLeaf) throws TrieSpaceExhaustedException
+    {
+        return contentId == existingLeaf && isLeaf(contentId) ? contentManager.unshare(contentId) : contentId;
+    }
+
+    /// Returns true if the cell of the given chain node also holds the content its last node leads to.
+    boolean isCellShared(int chainNode)
+    {
+        int cell = chainNode & -CELL_SIZE;
+        int child = getIntVolatile(cell + LAST_POINTER_OFFSET);
+        return isLeaf(child) && contentManager.cellOrObjectSlotUsed(child) == cell;
+    }
+
     /// Add a new content value.
     ///
     /// @return A content id that can be used to reference the content, a negative number where
@@ -628,6 +643,10 @@ public abstract class InMemoryBaseTrie<T> extends InMemoryReadTrie<T>
                     recycleCell(node);
                     return NONE;
                 }
+                // A reader may still hold the content in this cell, which the chain could later grow over. Replace the
+                // cell instead, which recycles it behind the readers.
+                if (isCellShared(node))
+                    return attachChildToChainCopying(node, transitionByte, newChild);
 
                 putIntVolatile(node + 1, newChild);
                 return node;
@@ -688,6 +707,9 @@ public abstract class InMemoryBaseTrie<T> extends InMemoryReadTrie<T>
         if (offset(existingChild) == LAST_POINTER_OFFSET)
         {
             existingChild = getIntVolatile(existingChild);
+            // The sparse node can't refer to content in a cell that is recycled.
+            if (isLeaf(existingChild))
+                existingChild = contentManager.unshare(existingChild);
             // This was a chain with just one transition which will no longer be referenced.
             // The cell may contain other characters/nodes leading to this, which are also guaranteed to be
             // unreferenced.
@@ -708,7 +730,14 @@ public abstract class InMemoryBaseTrie<T> extends InMemoryReadTrie<T>
             return false;
 
         int newOffset = offset(newChild);
-        return newOffset > CHAIN_MIN_OFFSET && newOffset <= CHAIN_MAX_OFFSET;
+        if (newOffset <= CHAIN_MIN_OFFSET || newOffset > CHAIN_MAX_OFFSET)
+            return false;
+        // In a cell shared with content, the chain can't grow over the content.
+        int cell = newChild & -CELL_SIZE;
+        int child = getIntVolatile(cell + LAST_POINTER_OFFSET);
+        return !isLeaf(child)
+               || contentManager.cellOrObjectSlotUsed(child) != cell
+               || newOffset > contentManager.sizeInCell(child);
     }
 
     /// Create a sparse node with two children.
@@ -748,7 +777,8 @@ public abstract class InMemoryBaseTrie<T> extends InMemoryReadTrie<T>
     }
 
     /// Like [#createNewChainNode], but if the new child is already a chain node and has room, expand
-    /// it instead of creating a brand new node.
+    /// it instead of creating a brand new node. If the new child is content whose cell has room after it, the chain
+    /// node is placed in that cell.
     protected int expandOrCreateChainNode(int transitionByte, int newChild) throws TrieSpaceExhaustedException
     {
         if (isExpandableChain(newChild))
@@ -756,6 +786,15 @@ public abstract class InMemoryBaseTrie<T> extends InMemoryReadTrie<T>
             // attach as a new character in child node
             int newNode = newChild - 1;
             putByte(newNode, (byte) transitionByte);
+            return newNode;
+        }
+
+        if (isLeaf(newChild) && contentManager.canShareCell(newChild))
+        {
+            // The content doesn't read the end of its cell, so this is safe even if the content is already reachable.
+            int newNode = contentManager.cellOrObjectSlotUsed(newChild) + LAST_POINTER_OFFSET - 1;
+            putByte(newNode, (byte) transitionByte);
+            putInt(newNode + 1, newChild);
             return newNode;
         }
 
@@ -779,7 +818,7 @@ public abstract class InMemoryBaseTrie<T> extends InMemoryReadTrie<T>
 
         int offset = offset(child);
         int node;
-        if (offset == SPLIT_OFFSET || isSafeChain && offset > (PREFIX_FLAGS_OFFSET + PREFIX_OFFSET) && offset <= CHAIN_MAX_OFFSET)
+        if (offset == SPLIT_OFFSET || isSafeChain && offset > (PREFIX_FLAGS_OFFSET + PREFIX_OFFSET) && offset <= CHAIN_MAX_OFFSET && !isCellShared(child))
         {
             // We can do an embedded prefix node
             // Note: for chain nodes we have a risk that the node continues beyond the current point, in which case
@@ -867,7 +906,7 @@ public abstract class InMemoryBaseTrie<T> extends InMemoryReadTrie<T>
         // else we have existing prefix node, and we need to reference a new child
         if (isLeaf(existingPreContentNode))
         {
-            return createContentNode(existingPreContentNode, updatedPostContentNode, true);
+            return createContentNode(unshareLeaf(existingPreContentNode, existingPreContentNode), updatedPostContentNode, true);
         }
 
         assert offset(existingPreContentNode) == PREFIX_OFFSET : "Unexpected content in non-prefix and non-leaf node.";
@@ -1194,7 +1233,7 @@ public abstract class InMemoryBaseTrie<T> extends InMemoryReadTrie<T>
 
             if (isLeaf(existingPreContentNode))
                 return contentId != NONE
-                       ? trie.createContentNode(contentId, updatedPostContentNode, true)
+                       ? trie.createContentNode(trie.unshareLeaf(contentId, existingPreContentNode), updatedPostContentNode, true)
                        : updatedPostContentNode;
 
             return applyPrefixChange(updatedPostContentNode,
@@ -1700,7 +1739,7 @@ public abstract class InMemoryBaseTrie<T> extends InMemoryReadTrie<T>
                 return contentId;
 
             // Convert this to prefix node to be able to store both.
-            return createPrefixNode(contentId, addContent(newContent, contentAfterBranch), NONE, false);
+            return createPrefixNode(unshareLeaf(contentId, node), addContent(newContent, contentAfterBranch), NONE, false);
         }
     }
 

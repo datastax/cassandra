@@ -39,6 +39,14 @@ public interface ContentSerializer<T> extends MemoryManager
     /// Returns the value associated with the given special id.
     T special(int id);
 
+    /// Returns the number of bytes at the start of the cell that content with the given offset bits uses. When this
+    /// leaves room, the chain node leading to the content can be placed in the same cell, after the content (see
+    /// [InMemoryBaseTrie#expandOrCreateChainNode]). Content serialized into a new cell must not write beyond this size.
+    default int contentSize(int offsetBits)
+    {
+        return InMemoryReadTrie.CELL_SIZE;
+    }
+
     /// Load the content from the 32-byte cell at the given `inBufferPos` in `buffer`.
     T deserialize(UnsafeBuffer buffer, int inBufferPos, int offsetBits);
 

@@ -559,7 +559,10 @@ public class InMemoryRangeTrie<S extends RangeState<S>> extends InMemoryBaseTrie
 
             // If we only had a descent-path entry before, upgrade to prefix node
             if (isLeaf(existingPreContentNode))
-                return trie.createPrefixNode(descentPathContentId, ascentPathContentId, updatedPostContentNode, true);
+                return trie.createPrefixNode(trie.unshareLeaf(descentPathContentId, existingPreContentNode),
+                                             trie.unshareLeaf(ascentPathContentId, existingPreContentNode),
+                                             updatedPostContentNode,
+                                             true);
 
             return applyPrefixChange(updatedPostContentNode,
                                      existingPreContentNode,

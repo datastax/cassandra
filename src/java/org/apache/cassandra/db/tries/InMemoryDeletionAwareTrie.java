@@ -245,7 +245,7 @@ extends InMemoryBaseTrie<T> implements DeletionAwareTrie<T, D>
 
             // applyPrefixChange does not understand leaf nodes, handle upgrade from one explicitly.
             if (isLeaf(existingPreContentNode))
-                return trie.createPrefixNode(contentId, alternateBranch, updatedPostContentNode, true);
+                return trie.createPrefixNode(trie.unshareLeaf(contentId, existingPreContentNode), alternateBranch, updatedPostContentNode, true);
 
             return applyPrefixChange(updatedPostContentNode,
                                      existingPreContentNode,

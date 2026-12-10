@@ -19,11 +19,13 @@
 package org.apache.cassandra.db.tries;
 
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiFunction;
 import java.util.stream.Collectors;
 
 import com.google.common.collect.Streams;
 
+import org.apache.cassandra.io.compress.BufferType;
 import org.apache.cassandra.utils.bytecomparable.ByteComparable;
 
 import static org.apache.cassandra.db.tries.TrieUtil.VERSION;
@@ -154,9 +156,14 @@ public interface DataPoint
         return fromList(list, false, false);
     }
 
+    /// Whether [#fromList] stores content in trie cells, which chain nodes leading to it share.
+    AtomicBoolean sharedCells = new AtomicBoolean();
+
     static InMemoryDeletionAwareTrie<LivePoint, DeletionMarker> fromList(List<DataPoint> list, boolean forceCopy, boolean deletionsAtRoot)
     {
-        InMemoryDeletionAwareTrie<LivePoint, DeletionMarker> trie = InMemoryDeletionAwareTrie.shortLived(VERSION);
+        InMemoryDeletionAwareTrie<LivePoint, DeletionMarker> trie = sharedCells.get()
+                                                                    ? InMemoryDeletionAwareTrie.longLived(VERSION, BufferType.ON_HEAP, null, new SharedCellsTestSerializer<>())
+                                                                    : InMemoryDeletionAwareTrie.shortLived(VERSION);
         var mutator = trie.mutator(DataPoint::combineLive,
                                    DataPoint::combineDeletion,
                                    DataPoint::deleteLive,

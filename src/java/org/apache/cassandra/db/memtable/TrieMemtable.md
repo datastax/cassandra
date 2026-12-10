@@ -467,65 +467,67 @@ We also have three types of markers that may appear multiple times and carry no 
 these (`LivenessInfo.EMPTY`, `TrieTombstoneMarker.LevelMarker.ROW` and `COMPLEX_COLUMN_MARKER`) we use special
 content ids that use no trie cells.
 
-The tables below describe how the data is stored with an example for each.
+The tables below describe how the data is stored with an example for each. Cell data and liveness info use the start
+of their cell, and the rest of the cell can hold the chain node leading to them (see
+[below](#chain-nodes-in-content-cells)).
 
 ### TrieCellData.Embedded for cells with values up to 16 bytes in length
 
 Cell data that has values up to 16 bytes in length is stored by setting `offsetBits` to the length of the
-value and then filling the cell with:
+value and then filling the start of the cell with:
 
 | bytes | content                      | example           | example decoding   |
 |-------|------------------------------|-------------------|--------------------|
-| 0-15  | value                        | 40744d47 ae147ae1 | 324.83             |
-| 16-19 | ttl                          | 00000000          | NO_TTL             |
-| 20-23 | unsigned local deletion time | FFFFFFFF          | NO_EXPIRATION_TIME |
-| 24-31 | timestamp                    | 00000000 0000016F | 367                |
+| 0-7   | timestamp                    | 00000000 0000016F | 367                |
+| 8-11  | unsigned local deletion time | FFFFFFFF          | NO_EXPIRATION_TIME |
+| 12-15 | ttl                          | 00000000          | NO_TTL             |
+| 16-   | value                        | 40744d47 ae147ae1 | 324.83             |
 
 The example, with `offsetBits == 8`, encodes the cell data `[?=40744d47ae147ae1 ts=367]` for the cell 
-`[total=324.83 ts=367]` from above.
+`[total=324.83 ts=367]` from above, in the first 24 bytes of the cell.
 
 ### TrieCellData.EmbeddedNoTTL for cells with values between 17 and 24 bytes in length with no TTL
 
 If a cell is not expiring or expired/deleted, it has empty TTL and local deletion/expiration time.
-In this case we can use 8 extra bytes for value:
+In this case the value follows the timestamp, which leaves room for 8 more bytes of value:
 
-| bytes | content                     | example                                                                         | example decoding        |
-|-------|-----------------------------|---------------------------------------------------------------------------------|-------------------------|
-| 0-23  | value                       | 53 61 6D 70 6C 65 20 74<br/>65 78 74 20 6F 66 20 32<br/>33 20 62 79 74 65 73 00 | Sample text of 23 bytes |
-| 24-31 | timestamp                   | 00000000 00000160                                                               | 352                     |
+| bytes | content                     | example                                                                      | example decoding        |
+|-------|-----------------------------|------------------------------------------------------------------------------|-------------------------|
+| 0-7   | timestamp                   | 00000000 00000160                                                            | 352                     |
+| 8-    | value                       | 53 61 6D 70 6C 65 20 74<br/>65 78 74 20 6F 66 20 32<br/>33 20 62 79 74 65 73 | Sample text of 23 bytes |
 
 The example, with `offsetBits == 23`, encodes cell data `[?=53616D706C652074657874206F66203233206279746573 ts=352]` 
-containing an ASCII string.
-
-### TrieCellData.Counter for counter cells up to 15 bytes in length
-
-For counters that can be embedded (usually with empty value), we use `offsetBits == 0x19` and store the value
-length in the cell.
-
-| bytes | content                      | example           | example decoding   |
-|-------|------------------------------|-------------------|--------------------|
-| 0-14  | value                        |                   |                    |
-| 15    | value length                 | 00                | empty value        |
-| 16-19 | ttl                          | 00000000          | NO_TTL             |
-| 20-23 | unsigned local deletion time | FFFFFFFF          | NO_EXPIRATION_TIME |
-| 24-31 | timestamp                    | 00000000 0000016D | 365                |
-
+containing an ASCII string, in the first 31 bytes of the cell.
 
 ### TrieCellData.External for cells with values that can't be fitted in the available trie bytes
 
-Externally-stored value of cells use `offsetBits == 0x1A` and the following content:
+Externally-stored values of cells with a TTL or a local deletion time use `offsetBits == 0x1A` and the following
+content:
 
-| bytes | content                      | example           | example decoding         |
-|-------|------------------------------|-------------------|--------------------------|
-| 0     | is counter                   | 00                | non-counter              |
-| 1-3   | _unused_                     |                   |                          |
-| 4-7   | value length                 | 20                | 32 bytes                 |
-| 8-15  | external value handle        | 12345678 90ABCDEF | address in direct memory |
-| 16-19 | ttl                          | 00000000          | NO_TTL                   |
-| 20-23 | unsigned local deletion time | FFFFFFFF          | NO_EXPIRATION_TIME       |
-| 24-31 | timestamp                    | 00000000 0000016C | 364                      |
+| bytes | content                                          | example           | example decoding         |
+|-------|--------------------------------------------------|-------------------|--------------------------|
+| 0-7   | timestamp                                        | 00000000 0000016C | 364                      |
+| 8-11  | unsigned local deletion time                     | 69CFB5AF          | 1775220143               |
+| 12-15 | ttl                                              | 00000E10          | 3600                     |
+| 16-19 | value length, with the sign bit set for counters | 00000020          | 32 bytes, not a counter  |
+| 20-27 | external value handle                            | 12345678 90ABCDEF | address in direct memory |
 
-The example encodes a cell with timestamp 364, no expiration, and a 32-byte value stored in direct memory.
+The example encodes a cell with timestamp 364, a TTL of one hour expiring at 1775220143, and a 32-byte value stored in
+direct memory, in the first 28 bytes of the cell.
+
+### TrieCellData.ExternalNoTTL for cells with no TTL whose values can't be fitted in the available trie bytes
+
+Externally-stored values of cells with no TTL and no local deletion time use `offsetBits == 0x19` and the following
+content:
+
+| bytes | content                                          | example           | example decoding         |
+|-------|--------------------------------------------------|-------------------|--------------------------|
+| 0-7   | timestamp                                        | 00000000 0000016D | 365                      |
+| 8-11  | value length, with the sign bit set for counters | 80000024          | 36 bytes, a counter      |
+| 12-19 | external value handle                            | 12345678 90ABCDEF | address in direct memory |
+
+Counter values are always stored externally, so live counter cells use this type. The example encodes a counter cell
+with timestamp 365 and a 36-byte counter context (one local shard), in the first 20 bytes of the cell.
 
 ### LivenessInfo
 
@@ -533,12 +535,35 @@ We use `offsetBits == 0x1B` for liveness info.
 
 | bytes | content                      | example           | example decoding   |
 |-------|------------------------------|-------------------|--------------------|
-| 0-15  | _unused_                     |                   |                    |
-| 16-19 | ttl                          | 00000000          | NO_TTL             |
-| 20-23 | unsigned local deletion time | FFFFFFFF          | NO_EXPIRATION_TIME |
-| 24-31 | timestamp                    | 00000000 0000016F | 367                |
+| 0-7   | timestamp                    | 00000000 0000016F | 367                |
+| 8-11  | unsigned local deletion time | FFFFFFFF          | NO_EXPIRATION_TIME |
+| 12-15 | ttl                          | 00000000          | NO_TTL             |
 
-The example encodes the `[ts=367]` liveness info object from above.
+The example encodes the `[ts=367]` liveness info object from above, in the first 16 bytes of the cell.
+
+### Chain nodes in content cells
+
+The serializer reports how many bytes at the start of the cell each type uses (`TrieSerializer.contentSize`). When
+content uses fewer than 28 bytes, the chain node leading to it can take the end of its cell, laid out as any chain
+node (see [InMemoryTrie.md](../tries/InMemoryTrie.md#chain-nodes---single-path-multiple-transitions-in-one-cell)): its
+transition bytes end at byte 27 and its child pointer in bytes 28-31 is the id of the content in the same cell. A map
+or set element, or a simple cell, whose path ends in a chain thus takes one cell instead of two, and readers see an
+ordinary chain node and leaf.
+
+| bytes | content                                                 | example  |
+|-------|---------------------------------------------------------|----------|
+| 0-23  | `TrieCellData.Embedded` with an 8-byte value            |          |
+| 24-25 | _unused_                                                |          |
+| 26-27 | transition bytes of the chain node                      | 61 00    |
+| 28-31 | child pointer: the id of the content in this cell       | 800001A8 |
+
+In this example the cell is at bytes `0x1A0`-`0x1BF`, the content's id is `0x800001A8` (the cell, `offsetBits == 8`
+and the sign bit of content ids) and the chain node's pointer is `0x1BA`.
+
+The cell is recycled with the chain node. Content that becomes referenced from anywhere else, by a prefix node when
+the leaf gets children or by a sparse node that replaces the chain, is first copied to a cell of its own, and the
+chain never grows into the content. Releasing such content frees its external value but not the cell. Tombstone
+markers and partition data use the whole cell and never share it.
 
 ### TrieTombstoneMarker
 
@@ -581,10 +606,9 @@ to modify the values in the buffer directly when a row/tombstone is added to the
 
 ### External buffer storage for large values
 
-If a cell value can fit within the up to 24 bytes in the corresponding type of `TrieCellData` block, it is directly
-stored there.
+Values of up to 16 bytes, or 24 bytes for cells with no TTL, are stored in the trie cell, except counter values.
 
-Values that don't fit are stored according to the memtable allocation mode. When the allocation mode is
+Other values are stored according to the memtable allocation mode. When the allocation mode is
 `offheap_objects`, the allocator hands out memory addresses from a direct memory slab. The memtable
 will in this case directly store the memory address in the `TrieCellData` serialization, and wrap it
 in a direct buffer when requested. This is the most efficient mode of operation of the memtable where
