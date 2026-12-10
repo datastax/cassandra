@@ -69,6 +69,9 @@ import org.apache.cassandra.io.util.WrappedDataOutputStreamPlus;
 import org.apache.cassandra.locator.EndpointsForToken;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.locator.ReplicaUtils;
+import org.apache.cassandra.net.DseCompat;
+import org.apache.cassandra.net.DseCompatRefusals;
+import org.apache.cassandra.net.DseRefusedMessageException;
 import org.apache.cassandra.net.Message;
 import org.apache.cassandra.metrics.ClearableHistogram;
 import org.apache.cassandra.net.MessagingService;
@@ -87,10 +90,12 @@ import org.apache.cassandra.streaming.PreviewKind;
 import org.apache.cassandra.tracing.Tracing;
 import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.FBUtilities;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 import org.apache.cassandra.utils.TimeUUID;
 
 import static org.apache.cassandra.utils.ByteBufferUtil.EMPTY_BYTE_BUFFER;
 import static org.apache.cassandra.utils.TimeUUID.Generator.nextTimeUUID;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
@@ -1380,4 +1385,69 @@ public class ReadCommandTest
         return digests.iterator().next();
     }
 
+    /**
+     * In DSE 5.1 compatibility mode a read a DSE 5.1 coordinator forwards for a Thrift client, with Apache Cassandra
+     * 3.x's Thrift flag (0x02), is refused when its message is read, and counted. With {@code NONE} and in
+     * {@code DSE_6_8} it fails as before, with Apache's {@link IllegalStateException}, not counted.
+     */
+    @Test
+    public void thriftReadsOfADse51CoordinatorAreRefusedAndCounted() throws Exception
+    {
+        ColumnFamilyStore cfs = Keyspace.open(KEYSPACE).getColumnFamilyStore(CF2);
+        StorageCompatibilityMode before = DatabaseDescriptor.getStorageCompatibilityMode();
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
+        try
+        {
+            byte[] thrift = thriftFlagged(Util.cmd(cfs, Util.dk("key")).build());
+            long refused = DseCompatRefusals.count(DseCompat.REFUSED_DSE51_THRIFT_READ);
+            assertThatThrownBy(() -> deserializeRead(thrift))
+            .isInstanceOf(DseRefusedMessageException.class)
+            .hasMessage(THRIFT_REFUSED + "the Thrift flag");
+            assertEquals(refused + 1, DseCompatRefusals.count(DseCompat.REFUSED_DSE51_THRIFT_READ));
+
+            for (StorageCompatibilityMode mode : new StorageCompatibilityMode[]{ StorageCompatibilityMode.NONE,
+                                                                                 StorageCompatibilityMode.DSE_6_8 })
+            {
+                DatabaseDescriptor.setStorageCompatibilityMode(mode);
+                assertThatThrownBy(() -> deserializeRead(thrift)).as(mode.name())
+                .isExactlyInstanceOf(IllegalStateException.class)
+                .hasMessage(THRIFT_FLAG_REFUSAL);
+                assertEquals(refused + 1, DseCompatRefusals.count(DseCompat.REFUSED_DSE51_THRIFT_READ));
+            }
+        }
+        finally
+        {
+            DatabaseDescriptor.setStorageCompatibilityMode(before);
+        }
+    }
+
+    private static final String THRIFT_REFUSED = "storage_compatibility_mode DSE_5_1 refuses Thrift read from a " +
+                                                 "DSE 5.1 peer: this software does not serve Thrift clients; set " +
+                                                 "start_rpc: false on the DSE 5.1 nodes; found: ";
+    private static final String THRIFT_FLAG_REFUSAL = "Received a command with the thrift flag set. This means " +
+                                                      "thrift is in use in a mixed 3.0/3.X and 4.0+ cluster, which " +
+                                                      "is unsupported. Make sure to stop using thrift before " +
+                                                      "upgrading to 4.0";
+
+    /** {@code read} at version 11 with Apache Cassandra 3.x's Thrift flag (0x02) set. */
+    private static byte[] thriftFlagged(ReadCommand read) throws IOException
+    {
+        byte[] bytes;
+        try (DataOutputBuffer out = new DataOutputBuffer())
+        {
+            ReadCommand.serializer.serialize(read, out, MessagingService.VERSION_3014);
+            bytes = out.toByteArray();
+        }
+        // the kind, then the flags
+        bytes[1] |= 0x02;
+        return bytes;
+    }
+
+    private static void deserializeRead(byte[] bytes) throws IOException
+    {
+        try (DataInputBuffer in = new DataInputBuffer(bytes))
+        {
+            ReadCommand.serializer.deserialize(in, MessagingService.VERSION_3014);
+        }
+    }
 }

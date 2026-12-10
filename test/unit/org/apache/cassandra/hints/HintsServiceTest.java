@@ -49,15 +49,25 @@ import org.junit.Before;
 import org.junit.BeforeClass;
 import org.junit.Test;
 
+import com.codahale.metrics.Counter;
 import com.datastax.driver.core.utils.MoreFutures;
 import org.apache.cassandra.SchemaLoader;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.DurationSpec;
 import org.apache.cassandra.db.DecoratedKey;
+import org.apache.cassandra.db.Mutation;
+import org.apache.cassandra.db.RowUpdateBuilder;
 import org.apache.cassandra.db.partitions.PartitionUpdate;
+import org.apache.cassandra.db.rows.CellData;
+import org.apache.cassandra.exceptions.WriteTimeoutException;
+import org.apache.cassandra.gms.Gossiper;
+import org.apache.cassandra.gms.IFailureDetector;
 import org.apache.cassandra.io.util.File;
+import org.apache.cassandra.net.DseCompatRefusals;
 import org.apache.cassandra.net.Message;
 import org.apache.cassandra.net.NoPayload;
+import org.apache.cassandra.net.RequestCallbacks;
+import org.apache.cassandra.net.Verb;
 import org.apache.cassandra.locator.AbstractNetworkTopologySnitch;
 import org.apache.cassandra.locator.IEndpointSnitch;
 import org.apache.cassandra.locator.InetAddressAndPort;
@@ -72,6 +82,23 @@ import org.apache.cassandra.net.MockMessagingSpy;
 import org.apache.cassandra.schema.KeyspaceParams;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.utils.concurrent.Future;
+import org.apache.cassandra.transport.Dispatcher;
+import org.apache.cassandra.service.StorageProxy;
+import org.apache.cassandra.service.AbstractWriteResponseHandler;
+import org.apache.cassandra.metrics.DefaultNameFactory;
+import org.apache.cassandra.metrics.CassandraMetricsRegistry;
+import org.apache.cassandra.metrics.ClientRequestsMetricsProvider;
+import org.apache.cassandra.service.ClientState;
+import org.apache.cassandra.locator.ReplicaUtils;
+import org.apache.cassandra.locator.ReplicaPlans;
+import org.apache.cassandra.locator.ReplicaPlan;
+import org.apache.cassandra.dht.Token;
+import org.apache.cassandra.db.WriteType;
+import org.apache.cassandra.db.Keyspace;
+import org.apache.cassandra.db.IMutation;
+import org.apache.cassandra.db.ConsistencyLevel;
+import org.apache.cassandra.utils.FBUtilities;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.apache.cassandra.hints.HintsTestUtil.*;
 import static org.junit.Assert.assertEquals;
@@ -85,7 +112,9 @@ import static org.apache.cassandra.net.Verb.HINT_REQ;
 import static org.apache.cassandra.net.Verb.HINT_RSP;
 import static org.apache.cassandra.net.MockMessagingService.verb;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
@@ -832,5 +861,226 @@ public class HintsServiceTest
             Hint hint = Hint.create(builder.buildAsMutation(), now);
             HintsService.instance.write(hostId, hint);
         }
+    }
+
+    /**
+     * In the DSE 5.1 storage mode a hint re-addressed to all the replicas of its token (a hint of a host that left)
+     * that the mode's hints files cannot hold, a deletion time past 2038, is refused and counted, for all of them.
+     */
+    @Test
+    public void testWriteForAllReplicasRefusedInTheDse51Mode() throws Exception
+    {
+        TokenMetadata tokens = StorageService.instance.getTokenMetadata();
+        InetAddressAndPort peer = InetAddressAndPort.getByName("127.0.0.4");
+        UUID peerHostId = UUID.randomUUID();
+        Mutation mutation = RowUpdateBuilder.deleteRowAt(metadata, FBUtilities.timestampMicros(),
+                                                         CellData.MAX_DELETION_TIME_2038_LEGACY_CAP + 1000L,
+                                                         "refused", "name");
+        StorageCompatibilityMode storageBefore = DatabaseDescriptor.getStorageCompatibilityMode();
+        long refusedBefore = DseCompatRefusals.count(Dse51Hints.REFUSED_HINT);
+        long initialHints = StorageMetrics.totalHints.getCount();
+        // the hint stored outside the mode stays on disk
+        HintsService.instance.pauseDispatch();
+        try
+        {
+            tokens.updateNormalToken(mutation.key().getToken(), peer);
+            tokens.updateHostId(peerHostId, peer);
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
+            HintsService.instance.writeForAllReplicas(Hint.create(mutation, FBUtilities.now().toEpochMilli()));
+            assertEquals(refusedBefore + 1, DseCompatRefusals.count(Dse51Hints.REFUSED_HINT));
+            assertEquals(initialHints, StorageMetrics.totalHints.getCount());
+            assertEquals(0, HintsService.instance.getTotalHintsSize(peerHostId));
+
+            // the same hint outside the mode is stored for the replica
+            DatabaseDescriptor.setStorageCompatibilityMode(storageBefore);
+            HintsService.instance.writeForAllReplicas(Hint.create(mutation, FBUtilities.now().toEpochMilli()));
+            assertEquals(initialHints + 1, StorageMetrics.totalHints.getCount());
+            assertEquals(refusedBefore + 1, DseCompatRefusals.count(Dse51Hints.REFUSED_HINT));
+        }
+        finally
+        {
+            DatabaseDescriptor.setStorageCompatibilityMode(storageBefore);
+            HintsService.instance.deleteAllHintsForEndpoint(peer);
+            tokens.removeEndpoint(peer);
+        }
+    }
+
+    /**
+     * In the DSE 5.1 storage mode a write at ANY whose hint the mode's hints files cannot hold (a deletion time past
+     * 2038) is not answered by the hint: the hint is refused and counted, neither counted as created nor taken as the
+     * write, which then times out as no write took place; outside the mode the same hint is taken as the write.
+     */
+    @Test
+    public void testWriteAtAnyNotAnsweredByARefusedHintInTheDse51Mode() throws Exception
+    {
+        TokenMetadata tokens = StorageService.instance.getTokenMetadata();
+        InetAddressAndPort peer = InetAddressAndPort.getByName("127.0.0.6");
+        UUID peerHostId = UUID.randomUUID();
+        Mutation mutation = RowUpdateBuilder.deleteRowAt(metadata, FBUtilities.timestampMicros(),
+                                                         CellData.MAX_DELETION_TIME_2038_LEGACY_CAP + 1000L,
+                                                         "refused at any", "name");
+        String createdName = "Hints_created-" + peer.toString().replace(':', '.');
+        Counter created = CassandraMetricsRegistry.Metrics.counter(new DefaultNameFactory("HintsService")
+                                                                   .createMetricName(createdName));
+        StorageCompatibilityMode storageBefore = DatabaseDescriptor.getStorageCompatibilityMode();
+        long refusedBefore = DseCompatRefusals.count(Dse51Hints.REFUSED_HINT);
+        HintsService.instance.pauseDispatch();
+        try
+        {
+            Token token = mutation.key().getToken();
+            tokens.updateNormalToken(token, peer);
+            tokens.updateHostId(peerHostId, peer);
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
+            long createdBefore = created.getCount();
+            AbstractWriteResponseHandler<IMutation> refused = submitHintAtAny(mutation, peer, token);
+            assertEquals(refusedBefore + 1, DseCompatRefusals.count(Dse51Hints.REFUSED_HINT));
+            assertEquals(0, refused.ackCount());
+            assertEquals(createdBefore, created.getCount());
+
+            DatabaseDescriptor.setStorageCompatibilityMode(storageBefore);
+            AbstractWriteResponseHandler<IMutation> stored = submitHintAtAny(mutation, peer, token);
+            assertEquals(1, stored.ackCount());
+            assertEquals(createdBefore + 1, created.getCount());
+            assertEquals(refusedBefore + 1, DseCompatRefusals.count(Dse51Hints.REFUSED_HINT));
+        }
+        finally
+        {
+            DatabaseDescriptor.setStorageCompatibilityMode(storageBefore);
+            HintsService.instance.deleteAllHintsForEndpoint(peer);
+            tokens.removeEndpoint(peer);
+        }
+    }
+
+    /**
+     * In the DSE 5.1 storage mode a write at ANY to a replica that is down, whose hint the mode's hints files cannot
+     * hold, times out: the coordinator's fallback for a write at ANY that timed out does not take the refused hint as
+     * the write either; outside the mode the same write succeeds with its hint stored.
+     */
+    @Test
+    public void testMutateAtAnyWithARefusedHintTimesOutInTheDse51Mode() throws Exception
+    {
+        TokenMetadata tokens = StorageService.instance.getTokenMetadata();
+        InetAddressAndPort peer = InetAddressAndPort.getByName("127.0.0.7");
+        UUID peerHostId = UUID.randomUUID();
+        Mutation mutation = RowUpdateBuilder.deleteRowAt(metadata, FBUtilities.timestampMicros(),
+                                                         CellData.MAX_DELETION_TIME_2038_LEGACY_CAP + 1000L,
+                                                         "refused at any by mutate", "name");
+        StorageCompatibilityMode storageBefore = DatabaseDescriptor.getStorageCompatibilityMode();
+        long writeTimeout = DatabaseDescriptor.getWriteRpcTimeout(TimeUnit.MILLISECONDS);
+        HintsService.instance.pauseDispatch();
+        try
+        {
+            tokens.updateNormalToken(mutation.key().getToken(), peer);
+            tokens.updateHostId(peerHostId, peer);
+            DatabaseDescriptor.setWriteRpcTimeout(1000);
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
+            long hintsBefore = StorageMetrics.totalHints.getCount();
+            assertThatThrownBy(() -> mutateAtAny(mutation)).isInstanceOf(WriteTimeoutException.class);
+            assertEquals(hintsBefore, StorageMetrics.totalHints.getCount());
+
+            DatabaseDescriptor.setStorageCompatibilityMode(storageBefore);
+            mutateAtAny(mutation);
+            assertEquals(hintsBefore + 1, StorageMetrics.totalHints.getCount());
+        }
+        finally
+        {
+            DatabaseDescriptor.setWriteRpcTimeout(writeTimeout);
+            DatabaseDescriptor.setStorageCompatibilityMode(storageBefore);
+            HintsService.instance.deleteAllHintsForEndpoint(peer);
+            tokens.removeEndpoint(peer);
+        }
+    }
+
+    /**
+     * In the DSE 5.1 storage mode a write at ANY of two mutations, one acknowledged by its replica whose hint the
+     * mode's hints files cannot hold, the other to a live replica that does not answer, succeeds with the second one
+     * hinted. Outside the mode the coordinator's fallback hints both.
+     */
+    @Test
+    public void testMutateAtAnyWithAnAcknowledgedRefusedHintHintsTheOtherInTheDse51Mode() throws Exception
+    {
+        TokenMetadata tokens = StorageService.instance.getTokenMetadata();
+        InetAddressAndPort peer = InetAddressAndPort.getByName("127.0.0.8");
+        UUID peerHostId = UUID.randomUUID();
+        Mutation acknowledged = RowUpdateBuilder.deleteRowAt(metadata, FBUtilities.timestampMicros(),
+                                                             CellData.MAX_DELETION_TIME_2038_LEGACY_CAP + 1000L,
+                                                             "acknowledged at any", "name");
+        Mutation silent = new RowUpdateBuilder(metadata, FBUtilities.timestampMicros(), "silent at any")
+                          .clustering("column").add("val", "value").build();
+        StorageCompatibilityMode storageBefore = DatabaseDescriptor.getStorageCompatibilityMode();
+        long writeTimeout = DatabaseDescriptor.getWriteRpcTimeout(TimeUnit.MILLISECONDS);
+        HintsService.instance.pauseDispatch();
+        try
+        {
+            tokens.updateNormalToken(silent.key().getToken(), peer);
+            tokens.updateHostId(peerHostId, peer);
+            Gossiper.instance.initializeNodeUnsafe(peer, peerHostId, 1);
+            assertTrue(IFailureDetector.instance.isAlive(peer));
+            // the replica acknowledges the first mutation and never answers for the second, whose callback does not
+            // expire either, so that only the write's own timeout hints it
+            MessagingService.instance().outboundSink.add((message, to) -> {
+                if (!to.equals(peer))
+                    return true;
+                RequestCallbacks.CallbackInfo info = MessagingService.instance().callbacks.remove(message.id(), to);
+                if (message.payload == acknowledged)
+                    info.callback.onResponse(Message.synthetic(peer, Verb.MUTATION_RSP, NoPayload.noPayload));
+                return false;
+            });
+            DatabaseDescriptor.setWriteRpcTimeout(1000);
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
+            assertNotNull(HintsService.instance.refusal(acknowledged));
+            long hintsBefore = StorageMetrics.totalHints.getCount();
+            long refusedBefore = DseCompatRefusals.count(Dse51Hints.REFUSED_HINT);
+            long inProgress = StorageMetrics.totalHintsInProgress.getCount();
+
+            mutateAtAny(List.of(acknowledged, silent));
+            Awaitility.await().atMost(30, TimeUnit.SECONDS)
+                      .until(() -> StorageMetrics.totalHintsInProgress.getCount() == inProgress);
+            assertEquals(hintsBefore + 1, StorageMetrics.totalHints.getCount());
+            assertEquals(refusedBefore, DseCompatRefusals.count(Dse51Hints.REFUSED_HINT));
+
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.NONE);
+            mutateAtAny(List.of(acknowledged, silent));
+            Awaitility.await().atMost(30, TimeUnit.SECONDS)
+                      .until(() -> StorageMetrics.totalHintsInProgress.getCount() == inProgress);
+            assertEquals(hintsBefore + 3, StorageMetrics.totalHints.getCount());
+            assertEquals(refusedBefore, DseCompatRefusals.count(Dse51Hints.REFUSED_HINT));
+        }
+        finally
+        {
+            DatabaseDescriptor.setWriteRpcTimeout(writeTimeout);
+            DatabaseDescriptor.setStorageCompatibilityMode(storageBefore);
+            MessagingService.instance().outboundSink.clear();
+            HintsService.instance.deleteAllHintsForEndpoint(peer);
+            Gossiper.runInGossipStageBlocking(() -> Gossiper.instance.unsafeAnnulEndpoint(peer));
+            tokens.removeEndpoint(peer);
+        }
+    }
+
+    private static void mutateAtAny(Mutation mutation)
+    {
+        mutateAtAny(Collections.singletonList(mutation));
+    }
+
+    private static void mutateAtAny(List<Mutation> mutations)
+    {
+        StorageProxy.mutate(mutations, ConsistencyLevel.ANY, Dispatcher.RequestTime.forImmediateExecution(),
+                            ClientRequestsMetricsProvider.instance.metrics(KEYSPACE), ClientState.forInternalCalls());
+    }
+
+    /** Submits the hint of a write at ANY to the replica, as the write's coordinator does, and waits for its task. */
+    private static AbstractWriteResponseHandler<IMutation> submitHintAtAny(Mutation mutation, InetAddressAndPort peer,
+                                                                           Token token)
+    {
+        Keyspace keyspace = Keyspace.open(KEYSPACE);
+        ReplicaPlan.ForWrite plan = ReplicaPlans.forWrite(keyspace, ConsistencyLevel.ANY, token, ReplicaPlans.writeAll);
+        AbstractWriteResponseHandler<IMutation> handler =
+        keyspace.getReplicationStrategy().getWriteResponseHandler(plan, null, WriteType.SIMPLE, null,
+                                                                  Dispatcher.RequestTime.forImmediateExecution());
+        long inProgress = StorageMetrics.totalHintsInProgress.getCount();
+        StorageProxy.submitHint(mutation, ReplicaUtils.full(peer, token), handler);
+        Awaitility.await().atMost(30, TimeUnit.SECONDS)
+                  .until(() -> StorageMetrics.totalHintsInProgress.getCount() == inProgress);
+        return handler;
     }
 }

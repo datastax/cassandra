@@ -1,0 +1,952 @@
+/*
+ * Copyright IBM Corp.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.cassandra.auth;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.EnumSet;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.stream.Stream;
+
+import org.junit.After;
+import org.junit.AfterClass;
+import org.junit.Before;
+import org.junit.BeforeClass;
+import org.junit.Test;
+
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import com.datastax.driver.core.ResultSet;
+import com.datastax.driver.core.Row;
+import com.datastax.driver.core.exceptions.UnauthorizedException;
+import org.apache.cassandra.config.CassandraRelevantProperties;
+import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.cql3.CQLTester;
+import org.apache.cassandra.cql3.UntypedResultSet;
+import org.apache.cassandra.db.ConsistencyLevel;
+import org.apache.cassandra.db.marshal.UTF8Type;
+import org.apache.cassandra.distributed.shared.WithProperties;
+import org.apache.cassandra.dsecompat.DseFixtures;
+import org.apache.cassandra.io.util.PathUtils;
+import org.apache.cassandra.net.DseCompat;
+import org.apache.cassandra.utils.Pair;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
+
+import static java.lang.String.format;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+/**
+ * {@code system_auth.role_permissions} rows as DataStax Enterprise leaves them after an in-place upgrade:
+ * permission names and resource types this software does not have, and names of known types it cannot parse.
+ * They must be ignored, not break the authorization of the role, the listing of permissions, the warm-up of the
+ * permissions cache or the removal of the role.
+ * <p>
+ * The unknown names are logged once per JVM, so the tests that assert their logging use names of their own, and each
+ * asserts the logging of its own names only.
+ * <p>
+ * DSE writes {@code UPDATE} + {@code TRUNCATE} for {@code GRANT ALL} and a creator's permissions (its
+ * {@code GRANT MODIFY} writes the name {@code MODIFY}): the pair is read as {@code MODIFY}, one of them alone is
+ * dropped; this software's REVOKE MODIFY removes them (DSE's own REVOKE MODIFY leaves them).
+ */
+public class CassandraAuthorizerDseRowsTest extends CQLTester
+{
+    private static final String PASSWORD = "secret";
+    // the start of the INFO logged once when the pair UPDATE + TRUNCATE is read as MODIFY
+    private static final String PAIR_READ_PREFIX = "Reading UPDATE and TRUNCATE granted together";
+
+    private static WithProperties properties;
+
+    @BeforeClass
+    public static void setupClass()
+    {
+        // GRANT and REVOKE run in the DSE 6 mode with allow_ddl only
+        properties = new WithProperties()
+                     .set(CassandraRelevantProperties.ORG_APACHE_CASSANDRA_DISABLE_MBEAN_REGISTRATION, true)
+                     .set(CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true);
+        CQLTester.setUpClass();
+        requireAuthentication();
+        requireNetwork();
+    }
+
+    @AfterClass
+    public static void resetProperties()
+    {
+        properties.close();
+    }
+
+    // what is logged once is static: each test starts afresh
+    @Before
+    @After
+    public void resetLoggedGrants()
+    {
+        CassandraAuthorizer.resetLoggedDseWriteGrants();
+    }
+
+    @Test
+    public void dseGrantsAreIgnoredAndStandardGrantsStillWork() throws Throwable
+    {
+        String role = "dse_app";
+        useSuperUser();
+        String table = createTable("CREATE TABLE %s (k int PRIMARY KEY, v int)");
+        executeNet(format("CREATE ROLE %s WITH login = true AND password = '%s'", role, PASSWORD));
+        executeNet(format("GRANT SELECT ON %s.%s TO %s", KEYSPACE, table, role));
+
+        // What DSE writes: its own permission names mixed into a standard data row...
+        String dataResource = "data/" + KEYSPACE + '/' + table;
+        // (UPDATE and TRUNCATE, which DSE writes together for GRANT ALL and a creator's permissions, have their own tests
+        // below: together they read as MODIFY)
+        execute(format("UPDATE system_auth.role_permissions SET permissions = permissions + {'PROXY.EXECUTE', 'READ', 'WRITE', 'BACKUP'} " +
+                       "WHERE role = '%s' AND resource = '%s'", role, dataResource));
+        // ...its own resource types...
+        String rowsResource = "rows/top_secret/data/" + KEYSPACE + '/' + table;
+        String searchResource = "search/" + KEYSPACE + '.' + table;
+        insertGrant(role, rowsResource, "'SELECT', 'MODIFY'");
+        insertGrant(role, searchResource, "'SEARCH.CREATE', 'SEARCH.ALTER', 'SEARCH.DROP', 'SEARCH.RELOAD', 'SEARCH.REBUILD', 'SEARCH.COMMIT'");
+        insertGrant(role, "rpc/DseClientTool/getData", "'EXECUTE'");
+        insertGrant(role, "authentication_schemes/internal", "'EXECUTE'");
+        // ...and names of known types that this software cannot parse
+        String functionNoArgs = "functions/" + KEYSPACE + "/dse_function";
+        String functionUnknownType = "functions/" + KEYSPACE + "/dse_function[org.apache.cassandra.db.marshal.NoSuchDseType]";
+        insertGrant(role, functionNoArgs, "'EXECUTE'");
+        insertGrant(role, functionUnknownType, "'EXECUTE'");
+
+        IAuthorizer authorizer = DatabaseDescriptor.getAuthorizer();
+        assertThat(authorizer).isInstanceOf(CassandraAuthorizer.class);
+        withLogAppender(CassandraAuthorizer.class, appender -> {
+            // read everything twice: each unknown name is logged once, with the role and the resource of the first row found
+            for (int i = 0; i < 2; i++)
+            {
+                // the listing shows only what exists here
+                assertOnlySelectOnTable(executeNet(format("LIST ALL PERMISSIONS OF %s", role)), role, table);
+
+                // the cache warm-up reads every row and must not throw
+                Map<Pair<AuthenticatedUser, IResource>, Set<Permission>> warm = ((CassandraAuthorizer) authorizer).bulkLoader().get();
+                assertThat(warm.get(Pair.create(new AuthenticatedUser(role), DataResource.table(KEYSPACE, table)))).containsExactly(Permission.SELECT);
+            }
+
+            List<ILoggingEvent> events = appender.list;
+            for (String permission : new String[]{ "PROXY.EXECUTE", "READ", "WRITE", "BACKUP" })
+                assertLoggedOnce(events, "Ignoring the unknown permission '" + permission + "' granted to role '" + role + "' on '");
+            // the permissions of a row whose resource is unknown are dropped with it, without being parsed
+            assertThat(events).noneMatch(e -> e.getFormattedMessage().contains("Ignoring the unknown permission 'SEARCH."));
+            assertLoggedOnce(events, "Ignoring the unknown permission 'BACKUP' granted to role '" + role + "' on '" + dataResource +
+                                     "' in system_auth.role_permissions");
+            assertLoggedOnce(events, "Ignoring the grants to role '" + role + "' on '" + rowsResource +
+                                     "' in system_auth.role_permissions: resources of type 'rows' do not exist here");
+            assertLoggedOnce(events, "Ignoring the grants to role '" + role + "' on '" + searchResource +
+                                     "' in system_auth.role_permissions: resources of type 'search' do not exist here");
+            assertLoggedOnce(events, "resources of type 'rpc' do not exist here");
+            assertLoggedOnce(events, "resources of type 'authentication_schemes' do not exist here");
+            assertLoggedOnce(events, "Ignoring the grants to role '" + role + "' on '" + functionNoArgs +
+                                     "' in system_auth.role_permissions: the name cannot be parsed");
+            assertLoggedOnce(events, "Ignoring the grants to role '" + role + "' on '" + functionUnknownType +
+                                     "' in system_auth.role_permissions: the name cannot be parsed");
+        });
+
+        // and the role can do what it was granted, and only that
+        useUser(role, PASSWORD);
+        executeNet(format("SELECT * FROM %s.%s", KEYSPACE, table));
+        assertThatThrownBy(() -> executeNet(format("INSERT INTO %s.%s (k, v) VALUES (1, 1)", KEYSPACE, table))).isInstanceOf(UnauthorizedException.class);
+
+        // granting and revoking on the row that carries DSE names still works (the row is re-read, so its DSE names go through the tolerant parser)
+        useSuperUser();
+        executeNet(format("GRANT MODIFY ON %s.%s TO %s", KEYSPACE, table, role));
+        executeNet(format("REVOKE SELECT ON %s.%s FROM %s", KEYSPACE, table, role));
+        AuthenticatedUser.permissionsCache.invalidate();
+        useUser(role, PASSWORD);
+        executeNet(format("INSERT INTO %s.%s (k, v) VALUES (1, 1)", KEYSPACE, table));
+        assertThatThrownBy(() -> executeNet(format("SELECT * FROM %s.%s", KEYSPACE, table))).isInstanceOf(UnauthorizedException.class);
+    }
+
+    @Test
+    public void listAllPermissionsAndDropRoleWithDseRows() throws Throwable
+    {
+        String role = "dse_analytics";
+        String proxied = "dse_proxied";
+        useSuperUser();
+        String table = createTable("CREATE TABLE %s (k int PRIMARY KEY, v int)");
+        executeNet(format("CREATE ROLE %s WITH login = true AND password = '%s'", role, PASSWORD));
+        executeNet(format("CREATE ROLE %s", proxied));
+        executeNet(format("GRANT SELECT ON %s.%s TO %s", KEYSPACE, table, role));
+        // names disjoint from the other test (whose rows, if it ran first, were already logged): the proxy login on a
+        // role, the resource manager resources, with their current and their legacy (pre-6) roots
+        insertGrant(role, "roles/" + proxied, "'PROXY.LOGIN'");
+        insertGrant(role, "any_work_pool_in_any_dc/DC1/Analytics", "'CREATE', 'DESCRIBE'");
+        insertGrant(role, "any_submission_in_any_workpool_in_any_dc/DC1/Analytics/app-123", "'MODIFY'");
+        insertGrant(role, "any_work_pool/Analytics", "'CREATE'");
+        insertGrant(role, "any_submission/Analytics/app-123", "'MODIFY'");
+
+        withLogAppender(CassandraAuthorizer.class, appender -> {
+            // LIST ALL PERMISSIONS with no grantee reads every row of role_permissions, the DSE ones included
+            int rowsOfRole = 0;
+            for (Row row : executeNet("LIST ALL PERMISSIONS"))
+            {
+                if (!role.equals(row.getString("role")))
+                    continue;
+                rowsOfRole++;
+                assertThat(row.getString("resource")).isEqualTo("<table " + KEYSPACE + '.' + table + '>');
+                assertThat(row.getString("permission")).isEqualTo("SELECT");
+            }
+            assertThat(rowsOfRole).isEqualTo(1);
+
+            List<ILoggingEvent> events = appender.list;
+            assertLoggedOnce(events, "Ignoring the unknown permission 'PROXY.LOGIN' granted to role '" + role + "' on 'roles/" + proxied + "'");
+            for (String type : new String[]{ "any_work_pool_in_any_dc", "any_submission_in_any_workpool_in_any_dc", "any_work_pool", "any_submission" })
+                assertLoggedOnce(events, "' in system_auth.role_permissions: resources of type '" + type + "' do not exist here");
+        });
+
+        // DROP ROLE removes every row of the role, the DSE ones included
+        assertThat(execute("SELECT resource FROM system_auth.role_permissions WHERE role = ?", role).size()).isEqualTo(6);
+        executeNet(format("DROP ROLE %s", role));
+        assertThat(execute("SELECT resource FROM system_auth.role_permissions WHERE role = ?", role).size()).isZero();
+        assertThat(execute("SELECT role FROM system_auth.roles WHERE role = ?", role).size()).isZero();
+    }
+
+    /**
+     * DSE writes {@code UPDATE} + {@code TRUNCATE} for {@code GRANT ALL} and a creator's permissions: the pair is read
+     * as {@code MODIFY}, and only that, whatever the mode (the rows outlive the flag).
+     */
+    @Test
+    public void dseModifyPairReadsAsModifyInEveryMode() throws Throwable
+    {
+        StorageCompatibilityMode[] modes = { DatabaseDescriptor.getStorageCompatibilityMode(),
+                                             StorageCompatibilityMode.DSE_6_8 };
+        for (StorageCompatibilityMode mode : modes)
+        {
+            String role = "dse_writer_" + mode.name().toLowerCase();
+            useSuperUser();
+            String table = createRoleAndTable(role);
+            insertGrant(role, dataResource(table), "'UPDATE', 'TRUNCATE'");
+            CassandraAuthorizer.resetLoggedDseWriteGrants();
+
+            withMode(mode, () -> withLogAppender(CassandraAuthorizer.class, appender -> {
+                ResultSet listed = executeNet(format("LIST ALL PERMISSIONS OF %s", role));
+                assertOnlyPermissionOnTable(listed, role, table, "MODIFY");
+                Map<Pair<AuthenticatedUser, IResource>, Set<Permission>> warm = ((CassandraAuthorizer) DatabaseDescriptor.getAuthorizer()).bulkLoader().get();
+                assertThat(warm.get(Pair.create(new AuthenticatedUser(role), DataResource.table(KEYSPACE, table)))).containsExactly(Permission.MODIFY);
+
+                useUser(role, PASSWORD);
+                assertWrites(table, true);
+                assertThatThrownBy(() -> executeNet(format("SELECT * FROM %s.%s", KEYSPACE, table))).isInstanceOf(UnauthorizedException.class);
+                assertThatThrownBy(() -> executeNet(format("ALTER TABLE %s.%s WITH comment = 'x'", KEYSPACE, table))).isInstanceOf(UnauthorizedException.class);
+                assertThatThrownBy(() -> executeNet(format("DROP TABLE %s.%s", KEYSPACE, table))).isInstanceOf(UnauthorizedException.class);
+
+                // LIST read this role's row first, so the one-off message names it
+                assertThat(appender.list.stream().filter(e -> e.getLevel() == Level.INFO && e.getFormattedMessage().equals(
+                    "Reading UPDATE and TRUNCATE granted together to role '" + role + "' on '" + dataResource(table) +
+                    "' in system_auth.role_permissions as MODIFY (logged once)")).count())
+                .isEqualTo(1);
+                assertThat(appender.list).noneMatch(e -> e.getLevel() == Level.WARN && e.getFormattedMessage().contains("role '" + role + "'"));
+            }));
+        }
+    }
+
+    /** {@code UPDATE} alone is never widened to {@code MODIFY} (which would also grant truncate): dropped and logged once. */
+    @Test
+    public void dseUpdateAloneIsDropped() throws Throwable
+    {
+        String role = "dse_updater";
+        useSuperUser();
+        String table = createRoleAndTable(role);
+        executeNet(format("GRANT SELECT ON %s.%s TO %s", KEYSPACE, table, role));
+        addNames(role, dataResource(table), "'UPDATE'");
+
+        withLogAppender(CassandraAuthorizer.class, appender -> {
+            for (int i = 0; i < 2; i++)
+                assertOnlyPermissionOnTable(executeNet(format("LIST ALL PERMISSIONS OF %s", role)), role, table, "SELECT");
+            useUser(role, PASSWORD);
+            executeNet(format("SELECT * FROM %s.%s", KEYSPACE, table));
+            assertWrites(table, false);
+
+            assertLoggedOnce(appender.list, "Ignoring the permission 'UPDATE' granted alone to role '" + role + "' on '" + dataResource(table) +
+                                            "' in system_auth.role_permissions: MODIFY would also grant TRUNCATE; GRANT MODIFY if both " +
+                                            "are needed (logged once per role and resource)");
+        });
+
+        // nor does the warm-up of the permissions cache grant more than SELECT
+        Map<Pair<AuthenticatedUser, IResource>, Set<Permission>> warm = ((CassandraAuthorizer) DatabaseDescriptor.getAuthorizer()).bulkLoader().get();
+        assertThat(warm.get(Pair.create(new AuthenticatedUser(role), DataResource.table(KEYSPACE, table)))).containsExactly(Permission.SELECT);
+
+        useSuperUser();
+        executeNet(format("DROP ROLE %s", role));
+    }
+
+    /** {@code TRUNCATE} alone does not grant truncate here, which CQL grants only with {@code MODIFY}. */
+    @Test
+    public void dseTruncateAloneIsDropped() throws Throwable
+    {
+        String role = "dse_truncater";
+        useSuperUser();
+        String table = createRoleAndTable(role);
+        insertGrant(role, dataResource(table), "'TRUNCATE'");
+        try
+        {
+            withLogAppender(CassandraAuthorizer.class, appender -> {
+                useUser(role, PASSWORD);
+                assertWrites(table, false);
+                assertLoggedOnce(appender.list, "Ignoring the permission 'TRUNCATE' granted alone to role '" + role + "' on '" + dataResource(table) +
+                                                "' in system_auth.role_permissions: MODIFY would also grant UPDATE; GRANT MODIFY if both " +
+                                                "are needed");
+            });
+            useSuperUser();
+            assertThat(executeNet(format("LIST ALL PERMISSIONS OF %s", role)).all()).isEmpty();
+        }
+        finally
+        {
+            useSuperUser();
+            executeNet(format("DROP ROLE %s", role));
+        }
+    }
+
+    /**
+     * DSE's UPDATE and TRUNCATE are known on data resources only: elsewhere they are unknown names, never
+     * read as MODIFY (on an MBean it would allow setting attributes).
+     */
+    @Test
+    public void dseNamesOnOtherResourcesAreUnknown() throws Throwable
+    {
+        String role = "dse_jmx";
+        String other = "dse_other_role";
+        useSuperUser();
+        createRoleAndTable(role);
+        executeNet(format("CREATE ROLE %s", other));
+        String mbean = "org.apache.cassandra.db:type=Tables,*";
+        insertGrant(role, "mbean/" + mbean, "'SELECT', 'UPDATE', 'TRUNCATE'");
+        insertGrant(role, "roles/" + other, "'DESCRIBE', 'TRUNCATE'");
+        insertGrant(role, "functions/" + KEYSPACE, "'EXECUTE', 'UPDATE'");
+
+        IAuthorizer authorizer = DatabaseDescriptor.getAuthorizer();
+        AuthenticatedUser user = new AuthenticatedUser(role);
+        withLogAppender(CassandraAuthorizer.class, appender -> {
+            assertThat(authorizer.authorize(user, JMXResource.mbean(mbean))).containsExactly(Permission.SELECT);
+            assertThat(authorizer.authorize(user, RoleResource.role(other))).containsExactly(Permission.DESCRIBE);
+            assertThat(authorizer.authorize(user, FunctionResource.keyspace(KEYSPACE))).containsExactly(Permission.EXECUTE);
+            // no other test puts these names on a resource other than data: this one logs them first, once each
+            assertLoggedOnce(appender.list, "Ignoring the unknown permission 'UPDATE' granted to role '" + role + "' on 'mbean/" + mbean + "'");
+            assertLoggedOnce(appender.list, "Ignoring the unknown permission 'TRUNCATE' granted to role '" + role + "' on 'mbean/" + mbean + "'");
+        });
+        Set<String> listed = new HashSet<>();
+        for (Row row : executeNet(format("LIST ALL PERMISSIONS OF %s", role)))
+            listed.add(row.getString("permission"));
+        assertThat(listed).containsExactlyInAnyOrder("SELECT", "DESCRIBE", "EXECUTE");
+
+        // REVOKE MODIFY on the MBean leaves them alone, like any unknown name
+        ResultSet revoked = executeNet(format("REVOKE MODIFY ON MBEAN '%s' FROM %s", mbean, role));
+        assertThat(revoked.getExecutionInfo().getWarnings()).containsExactly("Role '" + role + "' was not granted MODIFY on <mbean " + mbean + '>');
+        assertThat(storedNamesOf(role, "mbean/" + mbean)).containsExactlyInAnyOrder("SELECT", "UPDATE", "TRUNCATE");
+    }
+
+    /**
+     * Without the mode: GRANT MODIFY leaves a DSE pair as DSE wrote it (held already); REVOKE MODIFY removes DSE's names,
+     * paired or alone, so that neither this node nor a DSE node grants the writes any more; GRANT MODIFY on a lone name
+     * writes MODIFY only.
+     */
+    @Test
+    public void grantAndRevokeModifyOnDseRowsWithoutTheMode() throws Throwable
+    {
+        assertThat(DseCompat.enabled()).isFalse();
+        String role = "dse_granted";
+        useSuperUser();
+        String pairTable = createRoleAndTable(role);
+        String updateTable = createTable("CREATE TABLE %s (k int PRIMARY KEY, v int)");
+        String truncateTable = createTable("CREATE TABLE %s (k int PRIMARY KEY, v int)");
+        insertGrant(role, dataResource(pairTable), "'UPDATE', 'TRUNCATE'");
+        insertGrant(role, dataResource(updateTable), "'UPDATE'");
+        insertGrant(role, dataResource(truncateTable), "'SELECT', 'TRUNCATE'");
+        insertIndexEntry(role, dataResource(updateTable));
+
+        // the pair already is MODIFY: nothing is written, and the read logs nothing
+        withLogAppender(CassandraAuthorizer.class, appender -> {
+            ResultSet granted = executeNet(format("GRANT MODIFY ON %s.%s TO %s", KEYSPACE, pairTable, role));
+            String already = "Role '" + role + "' was already granted MODIFY on <table " + KEYSPACE + '.' + pairTable +
+                             '>';
+            assertThat(granted.getExecutionInfo().getWarnings()).containsExactly(already);
+            assertThat(appender.list).noneMatch(e -> e.getFormattedMessage().startsWith(PAIR_READ_PREFIX));
+        });
+        assertThat(storedNames(role, pairTable)).containsExactlyInAnyOrder("UPDATE", "TRUNCATE");
+
+        // revoking MODIFY removes both DSE names
+        ResultSet revoked = executeNet(format("REVOKE MODIFY ON %s.%s FROM %s", KEYSPACE, pairTable, role));
+        assertThat(revoked.getExecutionInfo().getWarnings()).isEmpty();
+        assertThat(storedNames(role, pairTable)).isEmpty();
+
+        // a lone UPDATE is removed too, with a warning: the role did not hold MODIFY here, but a DSE node honours UPDATE;
+        // the row is left empty, so its entry in the reverse index goes as well
+        withLogAppender(CassandraAuthorizer.class, appender -> {
+            ResultSet revokedLone = executeNet(format("REVOKE MODIFY ON %s.%s FROM %s", KEYSPACE, updateTable, role));
+            String message = "Revoked UPDATE (a DSE permission), granted alone to role '" + role + "' on " +
+                             dataResource(updateTable) + " and not honoured here";
+            assertThat(revokedLone.getExecutionInfo().getWarnings())
+            .containsExactlyInAnyOrder(message, "Role '" + role + "' was not granted MODIFY on <table " + KEYSPACE + '.' + updateTable + '>');
+            assertThat(appender.list).anyMatch(e -> e.getLevel() == Level.INFO && e.getFormattedMessage().equals(message));
+            // the read of REVOKE does not tell the operator to GRANT MODIFY
+            assertThat(appender.list).noneMatch(e -> e.getFormattedMessage().startsWith("Ignoring the permission"));
+        });
+        assertThat(storedNames(role, updateTable)).isEmpty();
+        assertThat(indexEntries(role, dataResource(updateTable))).isZero();
+
+        // GRANT MODIFY on a lone TRUNCATE writes this software's name only, and keeps DSE's
+        executeNet(format("GRANT MODIFY ON %s.%s TO %s", KEYSPACE, truncateTable, role));
+        assertThat(storedNames(role, truncateTable)).containsExactlyInAnyOrder("SELECT", "TRUNCATE", "MODIFY");
+        assertThat(indexEntries(role, dataResource(truncateTable))).isEqualTo(1);
+
+        AuthenticatedUser.permissionsCache.invalidate();
+        useUser(role, PASSWORD);
+        assertWrites(truncateTable, true);
+        assertWrites(pairTable, false);
+        assertWrites(updateTable, false);
+        useSuperUser();
+    }
+
+    /**
+     * In the mode, GRANT MODIFY and GRANT ALL on a data resource write the name MODIFY unless the pair holds it.
+     * REVOKE MODIFY removes a lone TRUNCATE and REVOKE ALL what GRANT ALL wrote (that REVOKE MODIFY always removes DSE's
+     * names is tested by {@link #grantAndRevokeModifyStatementsInTheMode}).
+     */
+    @Test
+    public void grantAndRevokeModifyInTheMode() throws Throwable
+    {
+        String role = "dse_granted_in_mode";
+        useSuperUser();
+        String table = createRoleAndTable(role);
+        String updateTable = createTable("CREATE TABLE %s (k int PRIMARY KEY, v int)");
+        String truncateTable = createTable("CREATE TABLE %s (k int PRIMARY KEY, v int)");
+        String pairTable = createTable("CREATE TABLE %s (k int PRIMARY KEY, v int)");
+        String allTable = createTable("CREATE TABLE %s (k int PRIMARY KEY, v int)");
+        insertGrant(role, dataResource(updateTable), "'UPDATE'");
+        insertGrant(role, dataResource(truncateTable), "'TRUNCATE'");
+        insertGrant(role, dataResource(pairTable), "'UPDATE', 'TRUNCATE'");
+        insertGrant(role, dataResource(allTable), "'UPDATE', 'TRUNCATE'");
+
+        withMode(StorageCompatibilityMode.DSE_6_8, () -> {
+            executeNet(format("GRANT MODIFY ON %s.%s TO %s", KEYSPACE, table, role));
+            assertThat(storedNames(role, table)).containsExactly("MODIFY");
+            assertThat(indexEntries(role, dataResource(table))).isEqualTo(1);
+
+            executeNet(format("GRANT MODIFY ON %s.%s TO %s", KEYSPACE, updateTable, role));
+            assertThat(storedNames(role, updateTable)).containsExactlyInAnyOrder("UPDATE", "MODIFY");
+
+            // the pair is MODIFY already: the client is told so, and nothing is written
+            ResultSet granted = executeNet(format("GRANT MODIFY ON %s.%s TO %s", KEYSPACE, pairTable, role));
+            assertThat(granted.getExecutionInfo().getWarnings()).containsExactly("Role '" + role + "' was already granted MODIFY on <table " + KEYSPACE + '.' + pairTable + '>');
+            assertThat(storedNames(role, pairTable)).containsExactlyInAnyOrder("UPDATE", "TRUNCATE");
+
+            // GRANT ALL over the pair (MODIFY already held) leaves the pair as it is, as DSE's GRANT ALL does
+            executeNet(format("GRANT ALL ON %s.%s TO %s", KEYSPACE, allTable, role));
+            assertThat(storedNames(role, allTable))
+            .containsExactlyInAnyOrder("ALTER", "DROP", "SELECT", "AUTHORIZE", "UPDATE", "TRUNCATE");
+
+            AuthenticatedUser.permissionsCache.invalidate();
+            useUser(role, PASSWORD);
+            assertWrites(table, true);
+            assertWrites(allTable, true);
+            useSuperUser();
+
+            executeNet(format("REVOKE MODIFY ON %s.%s FROM %s", KEYSPACE, table, role));
+            assertThat(storedNames(role, table)).isEmpty();
+            // a lone TRUNCATE revoked in the mode: reported, and removed
+            ResultSet revokedLone = executeNet(format("REVOKE MODIFY ON %s.%s FROM %s", KEYSPACE, truncateTable, role));
+            assertThat(revokedLone.getExecutionInfo().getWarnings())
+            .contains("Revoked TRUNCATE (a DSE permission), granted alone to role '" + role + "' on " +
+                      dataResource(truncateTable) + " and not honoured here");
+            assertThat(storedNames(role, truncateTable)).isEmpty();
+            executeNet(format("REVOKE ALL ON %s.%s FROM %s", KEYSPACE, allTable, role));
+            assertThat(storedNames(role, allTable)).isEmpty();
+            AuthenticatedUser.permissionsCache.invalidate();
+            useUser(role, PASSWORD);
+            assertWrites(table, false);
+            assertWrites(allTable, false);
+            assertWrites(truncateTable, false);
+            useSuperUser();
+        });
+    }
+
+    /**
+     * In the mode, REVOKE MODIFY on a data resource removes DSE's two names, and the name MODIFY (what DSE's GRANT
+     * MODIFY writes), even when the LOCAL_ONE read of the row saw none (a DSE node may just have granted them); GRANT
+     * MODIFY writes the name MODIFY when the read does not see it held. Neither logs what the read found.
+     */
+    @Test
+    public void grantAndRevokeModifyStatementsInTheMode() throws Throwable
+    {
+        String role = "dse_statements";
+        useSuperUser();
+        String table = createRoleAndTable(role);
+        String resource = dataResource(table);
+        insertGrant(role, resource, "'UPDATE', 'TRUNCATE'");
+        List<String> queries = new ArrayList<>();
+        AtomicBoolean readsNothing = new AtomicBoolean();
+        CassandraAuthorizer recording = new AuthTestUtils.LocalCassandraAuthorizer()
+        {
+            @Override
+            UntypedResultSet process(String query, ConsistencyLevel cl)
+            {
+                queries.add(query);
+                if (readsNothing.get() && query.startsWith("SELECT permissions FROM"))
+                    return super.process("SELECT permissions FROM system_auth.role_permissions WHERE role = 'no_such_role' AND resource = 'data'", cl);
+                return super.process(query, cl);
+            }
+        };
+        String read = format("SELECT permissions FROM system_auth.role_permissions WHERE role = '%s' AND resource = '%s'", role, resource);
+        DataResource data = DataResource.table(KEYSPACE, table);
+
+        withMode(StorageCompatibilityMode.DSE_6_8, () -> withLogAppender(CassandraAuthorizer.class, appender -> {
+            String grantModify = format("UPDATE system_auth.role_permissions SET permissions = permissions + " +
+                                        "{'MODIFY'} WHERE role = '%s' AND resource = '%s'", role, resource);
+            String indexEntry = format("INSERT INTO system_auth.resource_role_permissons_index (resource, role) " +
+                                       "VALUES ('%s','%s')", resource, role);
+            AuthenticatedUser system = AuthenticatedUser.SYSTEM_USER;
+            RoleResource grantee = RoleResource.role(role);
+            Set<Permission> modify = EnumSet.of(Permission.MODIFY);
+            Set<Permission> select = EnumSet.of(Permission.SELECT);
+
+            // the row read holds the pair: MODIFY is held, and nothing is written
+            assertThat(recording.grant(system, modify, data, grantee)).isEmpty();
+            assertThat(queries).containsExactly(read);
+            assertThat(storedNamesOf(role, resource)).containsExactlyInAnyOrder("UPDATE", "TRUNCATE");
+
+            // the row read holds a DSE name alone: MODIFY is not held, and is written
+            insertGrant(role, resource, "'UPDATE'");
+            queries.clear();
+            assertThat(recording.grant(system, modify, data, grantee)).containsExactly(Permission.MODIFY);
+            assertThat(queries).containsExactly(read, grantModify, indexEntry);
+            assertThat(storedNamesOf(role, resource)).containsExactlyInAnyOrder("UPDATE", "MODIFY");
+
+            // the read of GRANT and REVOKE logs neither a lone name nor the pair, which leaves the one-off logs to
+            // the next other read
+            insertGrant(role, resource, "'TRUNCATE'");
+            assertThat(recording.revoke(system, select, data, grantee)).isEmpty();
+            assertThat(appender.list).noneMatch(e -> e.getFormattedMessage().startsWith("Ignoring the permission"));
+            recording.list(system, modify, data, grantee);
+            assertThat(appender.list).filteredOn(e -> e.getFormattedMessage().startsWith("Ignoring the permission 'TRUNCATE'"))
+                                     .hasSize(1);
+            insertGrant(role, resource, "'UPDATE', 'TRUNCATE'");
+            assertThat(recording.revoke(system, select, data, grantee)).isEmpty();
+            assertThat(appender.list).noneMatch(e -> e.getFormattedMessage().startsWith(PAIR_READ_PREFIX));
+            recording.list(system, modify, data, grantee);
+            assertThat(appender.list).filteredOn(e -> e.getFormattedMessage().startsWith(PAIR_READ_PREFIX)).hasSize(1);
+
+            // the read sees nothing: both names, and MODIFY, are removed all the same, silently, and the reverse index is left as it is
+            String revokeAll = format("UPDATE system_auth.role_permissions SET permissions = permissions - {'MODIFY','UPDATE','TRUNCATE'} " +
+                                      "WHERE role = '%s' AND resource = '%s'", role, resource);
+            queries.clear();
+            readsNothing.set(true);
+            assertThat(recording.revoke(AuthenticatedUser.SYSTEM_USER, EnumSet.of(Permission.MODIFY), data, RoleResource.role(role))).isEmpty();
+            assertThat(queries).containsExactly(read, revokeAll);
+            assertThat(appender.list).noneMatch(e -> e.getFormattedMessage().startsWith("Revoked "));
+            assertThat(storedNamesOf(role, resource)).isEmpty();
+
+            // the name MODIFY, as DSE's GRANT MODIFY writes it, that the read misses does not outlive the revoke either
+            insertGrant(role, resource, "'MODIFY'");
+            queries.clear();
+            assertThat(recording.revoke(AuthenticatedUser.SYSTEM_USER, EnumSet.of(Permission.MODIFY), data, RoleResource.role(role))).isEmpty();
+            assertThat(queries).containsExactly(read, revokeAll);
+            assertThat(storedNamesOf(role, resource)).isEmpty();
+
+            // a grant the read sees nothing for writes the name MODIFY
+            queries.clear();
+            assertThat(recording.grant(AuthenticatedUser.SYSTEM_USER, EnumSet.of(Permission.MODIFY), data, RoleResource.role(role))).containsExactly(Permission.MODIFY);
+            assertThat(queries).containsExactly(read, grantModify, indexEntry);
+            assertThat(storedNamesOf(role, resource)).containsExactly("MODIFY");
+        }));
+    }
+
+    /** Without the mode, GRANT and REVOKE send the upstream statements for rows without DSE's names. */
+    @Test
+    public void plainGrantAndRevokeStatementsAreUnchangedWithoutTheMode() throws Throwable
+    {
+        assertThat(DseCompat.enabled()).isFalse();
+        String role = "plain_statements";
+        useSuperUser();
+        String table = createRoleAndTable(role);
+        String resource = dataResource(table);
+        List<String> queries = new ArrayList<>();
+        CassandraAuthorizer recording = new AuthTestUtils.LocalCassandraAuthorizer()
+        {
+            @Override
+            UntypedResultSet process(String query, ConsistencyLevel cl)
+            {
+                queries.add(query);
+                return super.process(query, cl);
+            }
+        };
+        String read = format("SELECT permissions FROM system_auth.role_permissions WHERE role = '%s' AND resource = '%s'", role, resource);
+
+        Set<Permission> granted = recording.grant(AuthenticatedUser.SYSTEM_USER, EnumSet.of(Permission.SELECT, Permission.MODIFY), DataResource.table(KEYSPACE, table), RoleResource.role(role));
+        assertThat(granted).containsExactlyInAnyOrder(Permission.SELECT, Permission.MODIFY);
+        assertThat(queries).containsExactly(read,
+                                            format("UPDATE system_auth.role_permissions SET permissions = permissions + {'SELECT','MODIFY'} WHERE role = '%s' AND resource = '%s'", role, resource),
+                                            format("INSERT INTO system_auth.resource_role_permissons_index (resource, role) VALUES ('%s','%s')", resource, role));
+
+        queries.clear();
+        Set<Permission> revoked = recording.revoke(AuthenticatedUser.SYSTEM_USER, EnumSet.of(Permission.SELECT, Permission.MODIFY), DataResource.table(KEYSPACE, table), RoleResource.role(role));
+        assertThat(revoked).containsExactlyInAnyOrder(Permission.SELECT, Permission.MODIFY);
+        assertThat(queries.get(0)).isEqualTo(read);
+        assertThat(queries.get(1)).isIn(format("UPDATE system_auth.role_permissions SET permissions = permissions - {'SELECT','MODIFY'} WHERE role = '%s' AND resource = '%s'", role, resource),
+                                        format("UPDATE system_auth.role_permissions SET permissions = permissions - {'MODIFY','SELECT'} WHERE role = '%s' AND resource = '%s'", role, resource));
+        assertThat(queries.subList(2, queries.size()))
+        .containsExactly(format("DELETE FROM system_auth.resource_role_permissons_index WHERE resource = '%s' and role = '%s'", resource, role));
+    }
+
+    /** Rows without DSE's names are written and read as upstream does without the mode, with no INFO or WARN logged. */
+    @Test
+    public void plainRowsAreUnchangedWithoutTheMode() throws Throwable
+    {
+        assertThat(DseCompat.enabled()).isFalse();
+        String role = "plain_writer";
+        useSuperUser();
+        String table = createRoleAndTable(role);
+        withLogAppender(CassandraAuthorizer.class, appender -> {
+            executeNet(format("GRANT MODIFY ON %s.%s TO %s", KEYSPACE, table, role));
+            executeNet(format("GRANT SELECT ON %s.%s TO %s", KEYSPACE, table, role));
+            assertThat(storedNames(role, table)).containsExactlyInAnyOrder("MODIFY", "SELECT");
+            AuthenticatedUser.permissionsCache.invalidate();
+            useUser(role, PASSWORD);
+            assertWrites(table, true);
+            useSuperUser();
+            ResultSet revoked = executeNet(format("REVOKE MODIFY ON %s.%s FROM %s", KEYSPACE, table, role));
+            assertThat(revoked.getExecutionInfo().getWarnings()).isEmpty();
+            assertThat(storedNames(role, table)).containsExactly("SELECT");
+            assertOnlyPermissionOnTable(executeNet(format("LIST ALL PERMISSIONS OF %s", role)), role, table, "SELECT");
+            assertThat(appender.list).noneMatch(e -> e.getLevel().isGreaterOrEqual(Level.INFO));
+        });
+    }
+
+    /** A row holding MODIFY and one of DSE's names alone grants MODIFY: nothing is dropped or logged. */
+    @Test
+    public void modifyWithOneDseNameReadsAsModify() throws Throwable
+    {
+        String role = "dse_modify_and_update";
+        useSuperUser();
+        String table = createRoleAndTable(role);
+        insertGrant(role, dataResource(table), "'SELECT', 'MODIFY', 'UPDATE'");
+        withLogAppender(CassandraAuthorizer.class, appender -> {
+            assertThat(DatabaseDescriptor.getAuthorizer().authorize(new AuthenticatedUser(role), DataResource.table(KEYSPACE, table)))
+            .containsExactlyInAnyOrder(Permission.SELECT, Permission.MODIFY);
+            assertThat(appender.list).noneMatch(e -> e.getFormattedMessage().contains("role '" + role + "'"));
+        });
+    }
+
+    /**
+     * The rows of {@code system_auth.role_permissions} DSE 6.8.65 wrote (the sstables of {@link DseFixtures#schemaDataDirectory()}):
+     * the permissions DSE grants the creator of a keyspace, a table and their functions, with the creator's
+     * {@code UPDATE} + {@code TRUNCATE} read as MODIFY, and {@code PROXY.LOGIN} and {@code PROXY.EXECUTE} on a role,
+     * which this software does not have, dropped; nothing is granted alone.
+     */
+    @Test
+    public void rowsWrittenByDse6865() throws Throwable
+    {
+        useSuperUser();
+        // DSE's definition of role_permissions, under another name, to read its sstables
+        createTable("CREATE TABLE %s (role text, resource text, permissions set<text>, restricted set<text>, grantables set<text>, " +
+                    "PRIMARY KEY (role, resource))");
+        Path fixture = DseFixtures.schemaDataDirectory().resolve("system_auth").resolve("role_permissions-3afbe79f219431a7add7f5ab90d8ec9c");
+        // the importer takes the keyspace and table from the two last directories of the path
+        Path temp = Files.createTempDirectory("dse-role-permissions");
+        PathUtils.deleteRecursiveOnExit(temp);
+        Path copy = Files.createDirectories(temp.resolve(KEYSPACE).resolve(currentTable()));
+        try (Stream<Path> files = Files.list(fixture))
+        {
+            for (Path file : (Iterable<Path>) files::iterator)
+                Files.copy(file, copy.resolve(file.getFileName()));
+        }
+        assertThat(getCurrentColumnFamilyStore().importNewSSTables(Set.of(copy.toString()), false, false, false, false, false, false, false)).isEmpty();
+        UntypedResultSet rows = execute("SELECT role, resource, permissions FROM %s");
+        assertThat(rows.size()).isEqualTo(25);
+        // as DSE stored them: the creator's UPDATE + TRUNCATE, never alone and never the name MODIFY; PROXY.* the only unknown names
+        assertThat(storedNamesIn(rows, "dseadmin", "data/test_ks_fixture")).contains("UPDATE", "TRUNCATE").doesNotContain("MODIFY");
+        assertThat(storedNamesIn(rows, "dseadmin", "data/test_ks_fixture/t")).contains("UPDATE", "TRUNCATE").doesNotContain("MODIFY");
+        Set<String> unknown = new HashSet<>();
+        for (UntypedResultSet.Row row : rows)
+        {
+            Set<String> names = row.getSet("permissions", UTF8Type.instance);
+            assertThat(names).as(row.getString("resource")).doesNotContain("MODIFY");
+            assertThat(CassandraAuthorizer.dseLoneWriteGrantName(row.getString("resource"), names)).as(row.getString("resource")).isNull();
+            assertThat(CassandraAuthorizer.isKnownResourceName(row.getString("resource"))).as(row.getString("resource")).isTrue();
+            unknown.addAll(CassandraAuthorizer.unknownPermissionNames(row.getString("resource"), names));
+        }
+        assertThat(unknown).containsExactlyInAnyOrder("PROXY.EXECUTE", "PROXY.LOGIN");
+
+        String admin = "dseadmin";
+        executeNet(format("CREATE ROLE %s WITH login = true AND password = '%s'", admin, PASSWORD));
+        for (UntypedResultSet.Row row : rows)
+            execute("INSERT INTO system_auth.role_permissions (role, resource, permissions) VALUES (?, ?, ?)",
+                    row.getString("role"), row.getString("resource"), row.getSet("permissions", UTF8Type.instance));
+        try
+        {
+            IAuthorizer authorizer = DatabaseDescriptor.getAuthorizer();
+            AuthenticatedUser user = new AuthenticatedUser(admin);
+            assertThat(authorizer.authorize(user, DataResource.keyspace("test_ks_fixture")))
+            .containsExactlyInAnyOrder(Permission.CREATE, Permission.ALTER, Permission.DROP, Permission.SELECT, Permission.MODIFY,
+                                       Permission.AUTHORIZE, Permission.DESCRIBE);
+            assertThat(authorizer.authorize(user, DataResource.table("test_ks_fixture", "t")))
+            .containsExactlyInAnyOrder(Permission.ALTER, Permission.DROP, Permission.SELECT, Permission.MODIFY, Permission.AUTHORIZE);
+            assertThat(authorizer.authorize(user, FunctionResource.keyspace("test_ks_fixture")))
+            .containsExactlyInAnyOrder(Permission.CREATE, Permission.ALTER, Permission.DROP, Permission.AUTHORIZE, Permission.EXECUTE);
+
+            // the creator of the role dseadmin, the superuser cassandra, was granted PROXY.LOGIN and PROXY.EXECUTE on it too:
+            // names the authorizer skips (read here without the authorizer, which logs each unknown name once per JVM, and
+            // other tests assert the logging of those two)
+            Set<String> stored = storedNamesOf("cassandra", "roles/" + admin);
+            assertThat(stored).containsExactlyInAnyOrder("ALTER", "AUTHORIZE", "DESCRIBE", "DROP", "PROXY.EXECUTE", "PROXY.LOGIN");
+            assertThat(CassandraAuthorizer.unknownPermissionNames("roles/" + admin, stored)).containsExactly("PROXY.EXECUTE", "PROXY.LOGIN");
+            assertThat(CassandraAuthorizer.dseLoneWriteGrantName("roles/" + admin, stored)).isNull();
+        }
+        finally
+        {
+            for (UntypedResultSet.Row row : rows)
+                execute("DELETE FROM system_auth.role_permissions WHERE role = ? AND resource = ?", row.getString("role"), row.getString("resource"));
+            executeNet(format("DROP ROLE %s", admin));
+        }
+    }
+
+    /**
+     * DSE writes its rows with INSERT, so a row can be left with a null permissions set; GRANT and REVOKE treat it as a
+     * row without permissions, as CassandraAuthorizerTest#testGrantAndRevokeOnRowWithoutPermissions checks with the
+     * base code. Here through the reading of the stored names of DSE's grants, with the client warning of a second
+     * REVOKE.
+     */
+    @Test
+    public void grantAndRevokeOnRowWithoutPermissions() throws Throwable
+    {
+        String role = "dse_emptied";
+        useSuperUser();
+        String table = createRoleAndTable(role);
+        insertGrant(role, dataResource(table), "'SELECT'");
+        execute(format("UPDATE system_auth.role_permissions SET permissions = permissions - {'SELECT'} WHERE role = '%s' AND resource = '%s'", role, dataResource(table)));
+        UntypedResultSet row = execute("SELECT permissions FROM system_auth.role_permissions WHERE role = ? AND resource = ?", role, dataResource(table));
+        assertThat(row.size()).isEqualTo(1);
+        assertThat(row.one().has("permissions")).isFalse();
+
+        executeNet(format("GRANT SELECT ON %s.%s TO %s", KEYSPACE, table, role));
+        assertThat(storedNames(role, table)).containsExactly("SELECT");
+        executeNet(format("REVOKE SELECT ON %s.%s FROM %s", KEYSPACE, table, role));
+        ResultSet revoked = executeNet(format("REVOKE SELECT ON %s.%s FROM %s", KEYSPACE, table, role));
+        assertThat(revoked.getExecutionInfo().getWarnings()).containsExactly("Role '" + role + "' was not granted SELECT on <table " + KEYSPACE + '.' + table + '>');
+        assertThat(storedNames(role, table)).isEmpty();
+    }
+
+    private String createRoleAndTable(String role) throws Throwable
+    {
+        String table = createTable("CREATE TABLE %s (k int PRIMARY KEY, v int)");
+        executeNet(format("CREATE ROLE %s WITH login = true AND password = '%s'", role, PASSWORD));
+        return table;
+    }
+
+    private static String dataResource(String table)
+    {
+        return "data/" + KEYSPACE + '/' + table;
+    }
+
+    private void addNames(String role, String resource, String names) throws Throwable
+    {
+        execute(format("UPDATE system_auth.role_permissions SET permissions = permissions + {%s} WHERE role = '%s' AND resource = '%s'", names, role, resource));
+    }
+
+    private void insertIndexEntry(String role, String resource) throws Throwable
+    {
+        execute(format("INSERT INTO system_auth.resource_role_permissons_index (resource, role) VALUES ('%s', '%s')", resource, role));
+    }
+
+    private int indexEntries(String role, String resource) throws Throwable
+    {
+        return execute("SELECT role FROM system_auth.resource_role_permissons_index WHERE resource = ? AND role = ?", resource, role).size();
+    }
+
+    private Set<String> storedNames(String role, String table) throws Throwable
+    {
+        return storedNamesOf(role, dataResource(table));
+    }
+
+    private Set<String> storedNamesOf(String role, String resource) throws Throwable
+    {
+        UntypedResultSet rows = execute("SELECT permissions FROM system_auth.role_permissions WHERE role = ? AND resource = ?", role, resource);
+        if (rows.isEmpty() || !rows.one().has("permissions"))
+            return Collections.emptySet();
+        return rows.one().getSet("permissions", UTF8Type.instance);
+    }
+
+    // INSERT, UPDATE, DELETE and TRUNCATE, the operations MODIFY covers, as the current user
+    private void assertWrites(String table, boolean allowed) throws Throwable
+    {
+        String[] statements = { format("INSERT INTO %s.%s (k, v) VALUES (1, 1)", KEYSPACE, table),
+                                format("UPDATE %s.%s SET v = 2 WHERE k = 1", KEYSPACE, table),
+                                format("DELETE FROM %s.%s WHERE k = 1", KEYSPACE, table),
+                                format("TRUNCATE %s.%s", KEYSPACE, table) };
+        for (String statement : statements)
+        {
+            if (allowed)
+                executeNet(statement);
+            else
+                assertThatThrownBy(() -> executeNet(statement)).as(statement).isInstanceOf(UnauthorizedException.class);
+        }
+    }
+
+    /**
+     * The rows of {@code system_auth.role_permissions} DSE 5.1.51 wrote: node 1's replica (the role {@code cassandra}
+     * only) as its sstable holds them, and every row as {@code cqlsh} read them across the cluster
+     * ({@code select-system-auth.txt}), given to the authorizer in DSE_5_1. DSE 5.1 writes {@code MODIFY} as one name
+     * and no {@code UPDATE} or {@code TRUNCATE}; its {@code PROXY.*} names and its {@code rows/} grants grant nothing
+     * here (the latter refuse the start, see {@code DseAccessControlCheckDse51Test}).
+     */
+    @Test
+    public void rowsWrittenByDse5151() throws Throwable
+    {
+        useSuperUser();
+        // DSE 5.1's definition of role_permissions, without restricted and grantables, under another name
+        createTable("CREATE TABLE %s (role text, resource text, permissions set<text>, PRIMARY KEY (role, resource))");
+        Path fixture = DseFixtures.dse51().schemaDataDirectory().resolve("system_auth")
+                                  .resolve("role_permissions-3afbe79f219431a7add7f5ab90d8ec9c");
+        Path temp = Files.createTempDirectory("dse51-role-permissions");
+        PathUtils.deleteRecursiveOnExit(temp);
+        Path copy = Files.createDirectories(temp.resolve(KEYSPACE).resolve(currentTable()));
+        try (Stream<Path> files = Files.list(fixture))
+        {
+            for (Path file : (Iterable<Path>) files::iterator)
+                Files.copy(file, copy.resolve(file.getFileName()));
+        }
+        assertThat(getCurrentColumnFamilyStore().importNewSSTables(Set.of(copy.toString()), false, false, false, false,
+                                                                   false, false, false)).isEmpty();
+        UntypedResultSet replica = execute("SELECT role, resource, permissions FROM %s");
+        Map<Pair<String, String>, Set<String>> rows = selectedRolePermissions();
+        assertThat(replica.size()).isEqualTo(3);
+        assertThat(rows).hasSize(7);
+        for (UntypedResultSet.Row row : replica)
+            assertThat(row.getSet("permissions", UTF8Type.instance)).as(row.getString("resource"))
+            .isEqualTo(rows.get(Pair.create(row.getString("role"), row.getString("resource"))));
+        Set<String> unknown = new HashSet<>();
+        for (Map.Entry<Pair<String, String>, Set<String>> row : rows.entrySet())
+        {
+            assertThat(row.getValue()).as(row.getKey().right).doesNotContain("UPDATE", "TRUNCATE");
+            unknown.addAll(CassandraAuthorizer.unknownPermissionNames(row.getKey().right, row.getValue()));
+        }
+        assertThat(unknown).containsExactlyInAnyOrder("PROXY.EXECUTE", "PROXY.LOGIN");
+
+        for (String role : List.of("reader", "writer"))
+            executeNet(format("CREATE ROLE %s WITH login = true AND password = '%s'", role, PASSWORD));
+        for (Map.Entry<Pair<String, String>, Set<String>> row : rows.entrySet())
+            execute("INSERT INTO system_auth.role_permissions (role, resource, permissions) VALUES (?, ?, ?)",
+                    row.getKey().left, row.getKey().right, row.getValue());
+        try
+        {
+            withMode(StorageCompatibilityMode.DSE_5_1, () -> {
+                IAuthorizer authorizer = DatabaseDescriptor.getAuthorizer();
+                AuthenticatedUser writer = new AuthenticatedUser("writer");
+                assertThat(authorizer.authorize(writer, DataResource.table("test_ks", "t")))
+                .containsExactly(Permission.MODIFY);
+                assertThat(authorizer.authorize(writer, DataResource.keyspace("test_ks")))
+                .containsExactly(Permission.SELECT);
+                AuthenticatedUser reader = new AuthenticatedUser("reader");
+                assertThat(authorizer.authorize(reader, DataResource.table("test_ks", "rlac"))).isEmpty();
+                assertThat(authorizer.authorize(reader, DataResource.table("test_ks", "rlac_by_v"))).isEmpty();
+            });
+        }
+        finally
+        {
+            for (Pair<String, String> row : rows.keySet())
+                execute("DELETE FROM system_auth.role_permissions WHERE role = ? AND resource = ?",
+                        row.left, row.right);
+            for (String role : List.of("reader", "writer"))
+                executeNet(format("DROP ROLE %s", role));
+        }
+    }
+
+    /** The first table of {@code select-system-auth.txt}, role_permissions, as (role, resource) to permissions. */
+    private static Map<Pair<String, String>, Set<String>> selectedRolePermissions() throws IOException
+    {
+        Map<Pair<String, String>, Set<String>> rows = new LinkedHashMap<>();
+        for (String line : Files.readAllLines(DseFixtures.dse51().schemaFile("select-system-auth.txt")))
+        {
+            String[] columns = line.split("\\|");
+            if (columns.length != 3 || !columns[2].trim().startsWith("{"))
+            {
+                if (!rows.isEmpty())
+                    break;
+                continue;
+            }
+            Set<String> permissions = new HashSet<>(List.of(columns[2].trim().replaceAll("[{}' ]", "").split(",")));
+            rows.put(Pair.create(columns[0].trim(), columns[1].trim()), permissions);
+        }
+        return rows;
+    }
+
+    private static void withMode(StorageCompatibilityMode mode, ThrowingRunnable test) throws Throwable
+    {
+        StorageCompatibilityMode before = DatabaseDescriptor.getStorageCompatibilityMode();
+        DatabaseDescriptor.setStorageCompatibilityMode(mode);
+        try
+        {
+            test.run();
+        }
+        finally
+        {
+            DatabaseDescriptor.setStorageCompatibilityMode(before);
+        }
+    }
+
+    private interface ThrowingRunnable
+    {
+        void run() throws Throwable;
+    }
+
+    private static Set<String> storedNamesIn(UntypedResultSet rows, String role, String resource)
+    {
+        for (UntypedResultSet.Row row : rows)
+            if (row.getString("role").equals(role) && row.getString("resource").equals(resource))
+                return row.getSet("permissions", UTF8Type.instance);
+        throw new AssertionError("no row of role " + role + " on " + resource);
+    }
+
+    private void insertGrant(String role, String resource, String permissions) throws Throwable
+    {
+        execute(format("INSERT INTO system_auth.role_permissions (role, resource, permissions) VALUES ('%s', '%s', {%s})", role, resource, permissions));
+    }
+
+    private static void assertOnlySelectOnTable(ResultSet listed, String role, String table)
+    {
+        assertOnlyPermissionOnTable(listed, role, table, "SELECT");
+    }
+
+    private static void assertOnlyPermissionOnTable(ResultSet listed, String role, String table, String permission)
+    {
+        int rows = 0;
+        for (Row row : listed)
+        {
+            rows++;
+            assertThat(row.getString("role")).isEqualTo(role);
+            assertThat(row.getString("resource")).isEqualTo("<table " + KEYSPACE + '.' + table + '>');
+            assertThat(row.getString("permission")).isEqualTo(permission);
+        }
+        assertThat(rows).isEqualTo(1);
+    }
+
+    private static void assertLoggedOnce(List<ILoggingEvent> events, String text)
+    {
+        assertThat(events.stream().filter(e -> e.getLevel() == Level.WARN && e.getFormattedMessage().contains(text)).count())
+        .as("warnings containing \"%s\" in %s", text, events)
+        .isEqualTo(1);
+    }
+}
