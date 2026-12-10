@@ -333,9 +333,9 @@ public class DecommissionTest extends TestBaseImpl
                                                                        .with(NETWORK))
                                            .start()))
         {
-            // the batchlog replay task also reports its failure as uncaught
-            cluster.setUncaughtExceptionsFilter(t -> t.getMessage() != null &&
-                                                     t.getMessage().contains("cannot be decoded"));
+            // the batchlog replay task of node 1 also reports its failure as uncaught
+            cluster.setUncaughtExceptionsFilter((node, t) -> node == 1 && t.getMessage() != null &&
+                                                             t.getMessage().contains("cannot be decoded"));
             cluster.schemaChange("CREATE TABLE " + KEYSPACE + ".tbl (pk int PRIMARY KEY, v int)");
             cluster.get(1).runOnInstance(() -> {
                 // a batch naming a column this node does not have cannot be decoded
@@ -346,7 +346,9 @@ public class DecommissionTest extends TestBaseImpl
                 DecoratedKey key = withAdded.partitioner.decorateKey(ByteBufferUtil.bytes(0));
                 Mutation.SimpleBuilder mutation = Mutation.simpleBuilder(KEYSPACE, key);
                 mutation.update(withAdded).row().add("added", 1);
-                TimeUUID id = TimeUUID.Generator.nextTimeUUID();
+                // old enough to be replayed without relying on the decommission sleeping past the batchlog timeout
+                long millis = currentTimeMillis() - BatchlogManager.getBatchlogTimeout();
+                TimeUUID id = TimeUUID.Generator.atUnixMillis(millis, 0);
                 BatchlogManager.store(Batch.createLocal(id, FBUtilities.timestampMicros(), List.of(mutation.build())));
 
                 // the decommission fails at the batchlog replay, with the decoding error of the batch
@@ -361,6 +363,8 @@ public class DecommissionTest extends TestBaseImpl
                     assertTrue(t.getMessage(), t.getMessage().contains("Unknown column added"));
                 }
                 assertEquals(DECOMMISSION_FAILED.name(), StorageService.instance.getOperationMode());
+                // the batch is kept
+                assertFalse(executeInternal("SELECT id FROM system.batches WHERE id = ?", id).isEmpty());
 
                 // once the row is deleted, the decommission completes
                 executeInternal("DELETE FROM system.batches WHERE id = ?", id);
