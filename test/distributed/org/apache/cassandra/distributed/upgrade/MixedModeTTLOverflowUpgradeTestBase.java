@@ -19,6 +19,7 @@
 package org.apache.cassandra.distributed.upgrade;
 
 import java.util.List;
+import java.util.Map;
 import java.util.function.BiConsumer;
 import java.util.stream.Stream;
 
@@ -35,10 +36,8 @@ import static org.apache.cassandra.distributed.api.ConsistencyLevel.LOCAL_ONE;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * Tests TTL the overflow policy triggers at the correct limit
- * <p>
- * sstable version < BIG:oa, overflow policy triggers at year 2038. That could be <=4.1 or 5.0 with 4.x storage compatibility
- * sstable version >= BIG:oa or BTI - overflow policy triggers at year 2106. That is >=5.0 using no storage compatibility
+ * Tests that the TTL overflow policy triggers at each node's limit during a rolling upgrade from 4.x: 2038 on 4.x
+ * nodes and on 5.0 nodes in a 4.x compatibility mode or in UPGRADING, 2106 on 5.0 nodes in NONE.
  *
  * @see StorageCompatibilityMode
  *
@@ -66,7 +65,6 @@ public abstract class MixedModeTTLOverflowUpgradeTestBase extends UpgradeTestBas
     {
         NODE1_PREV_NODE2_PREV,
         NODE1_40_NODE2_PREV,
-        NODE1_UPGRADING_NODE2_PREV,
         NODE1_40_NODE2_40,
         NODE1_UPGRADING_NODE2_40,
         NODE1_UPGRADING_NODE2_UPGRADING,
@@ -82,22 +80,32 @@ public abstract class MixedModeTTLOverflowUpgradeTestBase extends UpgradeTestBas
                 .nodes(2)
                 .nodesToUpgradeOrdered(1, 2)
                 .upgradesToCurrentFrom(v40)
+                .runBeforeNodeRestart((cluster, node) -> {
+                    cluster.get(node).config().set("storage_compatibility_mode", StorageCompatibilityMode.CASSANDRA_4.toString());
+                    // CASSANDRA_4 refuses bti
+                    cluster.get(node).config().set("sstable", Map.of("selected_format", "big"));
+                })
                 .setup(cluster -> {
-                    cluster.schemaChange(String.format("CREATE TABLE %s.%s (k int PRIMARY KEY, v1 int, v2 int)", KEYSPACE, T_REGULAR));
-                    cluster.schemaChange(String.format("CREATE TABLE %s.%s (k int, c int, v1 int, v2 int, PRIMARY KEY (k, c))", KEYSPACE, T_CLUST));
-                    cluster.schemaChange(String.format("CREATE TABLE %s.%s (k int, c int, v1 int static, v2 int, PRIMARY KEY (k, c))", KEYSPACE, T_STATIC));
-                    cluster.schemaChange(String.format("CREATE TYPE %s.%s (a int, b int)", KEYSPACE, TYPE));
-                    cluster.schemaChange(String.format("CREATE TABLE %s.%s (k int PRIMARY KEY, v1 %s, v2 int)", KEYSPACE, T_COMPLEX, TYPE));
-                    cluster.schemaChange(String.format("CREATE TABLE %s.%s (k int PRIMARY KEY, v1 frozen<%s>, v2 int)", KEYSPACE, T_FROZEN, TYPE));
-                    cluster.schemaChange(String.format("CREATE TABLE %s.%s (k int PRIMARY KEY, v1 int, v2 int)", KEYSPACE, T_INDEX));
-                    cluster.schemaChange(String.format("CREATE INDEX %s ON %s.%s (v1)", INDEX, KEYSPACE, T_INDEX));
-
-                    cluster.disableAutoCompaction(KEYSPACE);
-                    clusterStatupTime = Clock.Global.currentTimeMillis();
+                    createTables(cluster);
                     verify(Step.NODE1_PREV_NODE2_PREV, cluster, true);
                 })
                 .runAfterNodeUpgrade(runAfterNodeUpgrade)
                 .run();
+    }
+
+    static void createTables(UpgradeableCluster cluster)
+    {
+        cluster.schemaChange(String.format("CREATE TABLE %s.%s (k int PRIMARY KEY, v1 int, v2 int)", KEYSPACE, T_REGULAR));
+        cluster.schemaChange(String.format("CREATE TABLE %s.%s (k int, c int, v1 int, v2 int, PRIMARY KEY (k, c))", KEYSPACE, T_CLUST));
+        cluster.schemaChange(String.format("CREATE TABLE %s.%s (k int, c int, v1 int static, v2 int, PRIMARY KEY (k, c))", KEYSPACE, T_STATIC));
+        cluster.schemaChange(String.format("CREATE TYPE %s.%s (a int, b int)", KEYSPACE, TYPE));
+        cluster.schemaChange(String.format("CREATE TABLE %s.%s (k int PRIMARY KEY, v1 %s, v2 int)", KEYSPACE, T_COMPLEX, TYPE));
+        cluster.schemaChange(String.format("CREATE TABLE %s.%s (k int PRIMARY KEY, v1 frozen<%s>, v2 int)", KEYSPACE, T_FROZEN, TYPE));
+        cluster.schemaChange(String.format("CREATE TABLE %s.%s (k int PRIMARY KEY, v1 int, v2 int)", KEYSPACE, T_INDEX));
+        cluster.schemaChange(String.format("CREATE INDEX %s ON %s.%s (v1)", INDEX, KEYSPACE, T_INDEX));
+
+        cluster.disableAutoCompaction(KEYSPACE);
+        clusterStatupTime = Clock.Global.currentTimeMillis();
     }
 
     /**
@@ -111,29 +119,37 @@ public abstract class MixedModeTTLOverflowUpgradeTestBase extends UpgradeTestBas
      */
     static void verify(Step step, UpgradeableCluster cluster, boolean expectPolicyTriggerAt2038)
     {
-        insert(cluster, step.ordinal(), expectPolicyTriggerAt2038);
-        query(cluster, step.ordinal(), expectPolicyTriggerAt2038);
-        cluster.coordinator(1).instance().flush(KEYSPACE);
-        query(cluster, step.ordinal(), expectPolicyTriggerAt2038);
-        cluster.coordinator(2).instance().flush(KEYSPACE);
-        query(cluster, step.ordinal(), expectPolicyTriggerAt2038);
+        verify(step, cluster, expectPolicyTriggerAt2038, expectPolicyTriggerAt2038);
     }
 
-    private static void insert(UpgradeableCluster cluster, int step, boolean expectPolicyTriggerAt2038)
+    /**
+     * Same as {@link #verify(Step, UpgradeableCluster, boolean)}, with the expected limit of each coordinator.
+     */
+    static void verify(Step step, UpgradeableCluster cluster, boolean node1TriggersAt2038, boolean node2TriggersAt2038)
     {
-        BiConsumer<ICoordinator, String> execute = (c, q) -> {
-            if (expectPolicyTriggerAt2038)
-                assertPolicyTriggersAt2038(c, q);
+        insert(cluster, step.ordinal(), node1TriggersAt2038, node2TriggersAt2038);
+        query(cluster, step.ordinal(), node1TriggersAt2038, node2TriggersAt2038);
+        cluster.coordinator(1).instance().flush(KEYSPACE);
+        query(cluster, step.ordinal(), node1TriggersAt2038, node2TriggersAt2038);
+        cluster.coordinator(2).instance().flush(KEYSPACE);
+        query(cluster, step.ordinal(), node1TriggersAt2038, node2TriggersAt2038);
+    }
+
+    private static void insert(UpgradeableCluster cluster, int step, boolean node1TriggersAt2038, boolean node2TriggersAt2038)
+    {
+        BiConsumer<Integer, String> execute = (node, q) -> {
+            if (node == 1 ? node1TriggersAt2038 : node2TriggersAt2038)
+                assertPolicyTriggersAt2038(cluster.coordinator(node), q);
             else
-                c.execute(q, ALL);
+                cluster.coordinator(node).execute(q, ALL);
         };
 
-        inserts(step + NODE_1_MAX_TTL_KEY_OFFSET, Attributes.MAX_TTL).forEach(q -> execute.accept(cluster.coordinator(1), q));
-        inserts(step + NODE_2_MAX_TTL_KEY_OFFSET, Attributes.MAX_TTL).forEach(q -> execute.accept(cluster.coordinator(1), q));
+        inserts(step + NODE_1_MAX_TTL_KEY_OFFSET, Attributes.MAX_TTL).forEach(q -> execute.accept(1, q));
+        inserts(step + NODE_2_MAX_TTL_KEY_OFFSET, Attributes.MAX_TTL).forEach(q -> execute.accept(1, q));
         inserts(step + NODE_1_MIXED_TTL_KEY_OFFSET, SMALL_TTL).forEach(q -> cluster.coordinator(1).execute(q, ALL));
         inserts(step + NODE_2_MIXED_TTL_KEY_OFFSET, SMALL_TTL).forEach(q -> cluster.coordinator(2).execute(q, ALL));
-        v1Updates(step + NODE_1_MIXED_TTL_KEY_OFFSET, Attributes.MAX_TTL).forEach(q -> execute.accept(cluster.coordinator(1), q));
-        v1Updates(step + NODE_2_MIXED_TTL_KEY_OFFSET, Attributes.MAX_TTL).forEach(q -> execute.accept(cluster.coordinator(2), q));
+        v1Updates(step + NODE_1_MIXED_TTL_KEY_OFFSET, Attributes.MAX_TTL).forEach(q -> execute.accept(1, q));
+        v1Updates(step + NODE_2_MIXED_TTL_KEY_OFFSET, Attributes.MAX_TTL).forEach(q -> execute.accept(2, q));
     }
 
     private static int getTTL(Object[][] result)
@@ -145,7 +161,7 @@ public abstract class MixedModeTTLOverflowUpgradeTestBase extends UpgradeTestBas
             return ((List<? extends Number>) r).get(0).intValue();
     }
 
-    private static void query(UpgradeableCluster cluster, int step, boolean expectPolicyTriggerAt2038)
+    private static void query(UpgradeableCluster cluster, int step, boolean node1TriggersAt2038, boolean node2TriggersAt2038)
     {
         BiConsumer<String, Integer> verifyQuery = (q, expectedTTL) -> {
             int ttlLocal1 = getTTL(cluster.coordinator(1).execute(q, LOCAL_ONE));
@@ -160,15 +176,16 @@ public abstract class MixedModeTTLOverflowUpgradeTestBase extends UpgradeTestBas
             assertThat(ttlAll2).describedAs("TTL from query %s", q).isCloseTo(expectedTTL, Offset.offset(delta));
         };
 
-        if (!expectPolicyTriggerAt2038)
+        if (!node1TriggersAt2038)
         {
             queries(step + NODE_1_MAX_TTL_KEY_OFFSET, "v1").forEach(q -> verifyQuery.accept(q, Attributes.MAX_TTL));
             queries(step + NODE_2_MAX_TTL_KEY_OFFSET, "v1").forEach(q -> verifyQuery.accept(q, Attributes.MAX_TTL));
             queries(step + NODE_1_MAX_TTL_KEY_OFFSET, "v2").forEach(q -> verifyQuery.accept(q, Attributes.MAX_TTL));
             queries(step + NODE_2_MAX_TTL_KEY_OFFSET, "v2").forEach(q -> verifyQuery.accept(q, Attributes.MAX_TTL));
             queries(step + NODE_1_MIXED_TTL_KEY_OFFSET, "v1").forEach(q -> verifyQuery.accept(q, Attributes.MAX_TTL));
-            queries(step + NODE_2_MIXED_TTL_KEY_OFFSET, "v1").forEach(q -> verifyQuery.accept(q, Attributes.MAX_TTL));
         }
+        if (!node2TriggersAt2038)
+            queries(step + NODE_2_MIXED_TTL_KEY_OFFSET, "v1").forEach(q -> verifyQuery.accept(q, Attributes.MAX_TTL));
         queries(step + NODE_1_MIXED_TTL_KEY_OFFSET, "v2").forEach(q -> verifyQuery.accept(q, SMALL_TTL));
         queries(step + NODE_2_MIXED_TTL_KEY_OFFSET, "v2").forEach(q -> verifyQuery.accept(q, SMALL_TTL));
     }
