@@ -20,6 +20,7 @@ package org.apache.cassandra.gms;
 import java.io.ByteArrayInputStream;
 import java.io.DataInputStream;
 import java.io.IOException;
+import java.net.InetAddress;
 import java.net.UnknownHostException;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -815,9 +816,10 @@ public class Gossiper implements IFailureDetectionEventListener, GossiperMBean, 
         liveEndpoints.remove(endpoint);
         unreachableEndpoints.remove(endpoint);
         MessagingService.instance().versions.reset(endpoint);
+        quarantineEndpoint(endpoint);
+        // after the quarantine: AnnouncedDsePeers records no announcement of a quarantined peer
         if (DseCompat.enabled())
             DseDialectVersions.forgetRemovedEndpoint(endpoint);
-        quarantineEndpoint(endpoint);
         MessagingService.instance().closeOutbound(endpoint);
         MessagingService.instance().removeInbound(endpoint);
         logger.debug("removing endpoint {}", endpoint);
@@ -1439,6 +1441,17 @@ public class Gossiper implements IFailureDetectionEventListener, GossiperMBean, 
     public boolean inJustRemovedEndpoints(InetAddressAndPort ep)
     {
         return justRemovedEndpoints.containsKey(ep);
+    }
+
+    /** Whether an endpoint at {@code address}, at any port, is quarantined after its removal. */
+    public boolean inJustRemovedAddresses(InetAddress address)
+    {
+        for (InetAddressAndPort ep : justRemovedEndpoints.keySet())
+        {
+            if (ep.getAddress().equals(address))
+                return true;
+        }
+        return false;
     }
 
     public EndpointState copyEndpointStateForEndpoint(InetAddressAndPort ep)

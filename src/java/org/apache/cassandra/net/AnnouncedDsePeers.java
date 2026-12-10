@@ -24,6 +24,7 @@ import com.google.common.annotations.VisibleForTesting;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import org.apache.cassandra.gms.Gossiper;
 import org.apache.cassandra.locator.InetAddressAndPort;
 
 /**
@@ -47,12 +48,12 @@ final class AnnouncedDsePeers
 
     /**
      * Records that {@code source} announced DSE messaging version {@code dseVersion}; done before the peer is answered,
-     * as it reconnects at once. Logged at DEBUG when the recorded version changes.
+     * as it reconnects at once. Ignored while the gossiper quarantines a removed endpoint at that address. Logged at
+     * DEBUG when the recorded version changes.
      */
     static void record(InetAddress source, int dseVersion)
     {
-        Integer previous = ANNOUNCED.put(source, dseVersion);
-        if (previous == null || previous != dseVersion)
+        if (recordUnlessRemoved(source, dseVersion))
             logger.debug("DSE 6 compatibility mode: {} sent a DSE-flagged first message at DSE messaging version {}; " +
                          "used for the TLS port of that address and to record it at the dialect while its gossip " +
                          "names no DSE version",
@@ -70,7 +71,25 @@ final class AnnouncedDsePeers
             return;
         Integer version = ANNOUNCED.remove(source);
         if (version != null)
-            ANNOUNCED.put(peer.getAddress(), version);
+            recordUnlessRemoved(peer.getAddress(), version);
+    }
+
+    /**
+     * Records {@code version} at {@code address} unless the gossiper has just removed an endpoint at that address, at
+     * any port, as {@link #forget} forgets every port; returns whether that changed the recorded version. The gossiper
+     * quarantines a removed peer before it forgets its announcement, and the check runs in the same {@code compute} as
+     * the record, so a handshake in flight during the removal brings nothing back.
+     */
+    private static boolean recordUnlessRemoved(InetAddress address, int version)
+    {
+        boolean[] changed = { false };
+        ANNOUNCED.compute(address, (key, current) -> {
+            if (Gossiper.instance.inJustRemovedAddresses(address))
+                return current;
+            changed[0] = current == null || current != version;
+            return version;
+        });
+        return changed[0];
     }
 
     /** Whether {@code peer}'s address announced DSE. */
