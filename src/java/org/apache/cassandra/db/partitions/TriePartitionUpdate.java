@@ -201,7 +201,14 @@ public class TriePartitionUpdate extends TrieBackedPartition implements Partitio
      */
     public static DeletionAwareTrie<Object, TrieTombstoneMarker> asMergableTrie(PartitionUpdate update)
     {
-        return asTrieUpdate(update).trie.prefixedBy(update.partitionKey());
+        if (update instanceof TriePartitionUpdate)
+            return ((TriePartitionUpdate) update).trie.prefixedBy(update.partitionKey());
+
+        try (UnfilteredRowIterator iterator = update.unfilteredIterator())
+        {
+            assert iterator.stats() != null;
+            return build(iterator, false).trie().prefixedBy(update.partitionKey());
+        }
     }
 
     /**

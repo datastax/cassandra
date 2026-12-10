@@ -499,6 +499,10 @@ public class TrieBackedPartitionStage2 implements Partition
 
     private Iterator<Row> slice(ClusteringBound start, ClusteringBound end, boolean reversed)
     {
+        // Without a static row to skip, the whole partition needs no intersection.
+        if ((start == null || start.isBottom()) && end == null && !hasStaticRow())
+            return rowIterator(trie, Direction.fromBoolean(reversed));
+
         ByteComparable endPath = end != null ? path(end) : null;
         // use BOTTOM as bound to skip over static rows
         ByteComparable startPath = start != null ? path(start) : BOTTOM_PATH;
