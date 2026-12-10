@@ -42,7 +42,6 @@ import static org.apache.cassandra.net.MessagingService.VERSION_40;
  * {@code ssl_storage_port} only, DSE 6.9.7 and later on {@code storage_port}: each DSE peer is dialled on the port its
  * release listens on. A connection the configuration encrypts is never retried in plain text towards a peer not known
  * at messaging version 4.0 or later. Outside the mode every method answers what upstream does.
- * See docs/dse-to-cc5/SECURITY.md, "4. Internode encryption: no plain-text retry towards DSE nodes".
  */
 public final class DseTlsPorts
 {
