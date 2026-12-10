@@ -17,13 +17,17 @@
 package org.apache.cassandra.utils.redaction;
 
 import java.nio.ByteBuffer;
+import java.util.Arrays;
 
 import com.google.common.collect.ImmutableMap;
 import org.junit.BeforeClass;
 import org.junit.Test;
 
 import org.apache.cassandra.ServerTestUtils;
+import org.apache.cassandra.cql3.ColumnIdentifier;
+import org.apache.cassandra.cql3.ColumnSpecification;
 import org.apache.cassandra.cql3.Operator;
+import org.apache.cassandra.cql3.ResultSet;
 import org.apache.cassandra.db.Clustering;
 import org.apache.cassandra.db.ClusteringBound;
 import org.apache.cassandra.db.DataRange;
@@ -68,6 +72,7 @@ import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.service.paxos.Ballot;
 import org.apache.cassandra.service.paxos.Commit;
+import org.apache.cassandra.transport.messages.ResultMessage;
 import org.apache.cassandra.utils.ByteBufferUtil;
 import org.assertj.core.api.Assertions;
 
@@ -506,5 +511,43 @@ public class RedactionTest
         PartitionRangeReadCommand range = PartitionRangeReadCommand.allDataRead(metadata, 0);
         assertRedacted(range.toString());
         Assertions.assertThat(range.toString()).isEqualTo(range.toString(Redaction.REDACT));
+    }
+
+    @Test
+    public void testResultSet()
+    {
+        ColumnSpecification cs1 = new ColumnSpecification("ks", "t", new ColumnIdentifier("pk", true), UTF8Type.instance);
+        ColumnSpecification cs2 = new ColumnSpecification("ks", "t", new ColumnIdentifier("v", true), UTF8Type.instance);
+        ResultSet.ResultMetadata resultMetadata = new ResultSet.ResultMetadata(Arrays.asList(cs1, cs2));
+        ResultSet rs = new ResultSet(resultMetadata);
+        rs.addRow(Arrays.asList(secret("pk"), secret("v")));
+        rs.addRow(Arrays.asList(secret("pk2"), null));
+
+        // default is redacted
+        assertRedacted(rs.toString());
+        Assertions.assertThat(rs.toString()).isEqualTo(rs.toString(Redaction.REDACT));
+        Assertions.assertThat(rs.toString(Redaction.REDACT)).contains(" | ? | ?\n", " | ? | null\n");
+
+        // not redacted
+        assertNotRedacted(rs.toString(Redaction.NONE), "secret_pk", "secret_v", "secret_pk2");
+        Assertions.assertThat(rs.toString(Redaction.NONE)).contains(" | secret_pk | secret_v\n", " | secret_pk2 | null\n");
+
+        // without metadata
+        ResultSet.ResultMetadata noMetadata = new ResultSet.ResultMetadata(Arrays.asList(cs1, cs2));
+        noMetadata.setSkipMetadata();
+        ResultSet rsNoMetadata = new ResultSet(noMetadata);
+        rsNoMetadata.addRow(Arrays.asList(secret("pk"), secret("v")));
+        assertRedacted(rsNoMetadata.toString());
+        Assertions.assertThat(rsNoMetadata.toString()).isEqualTo(rsNoMetadata.toString(Redaction.REDACT));
+        Assertions.assertThat(rsNoMetadata.toString(Redaction.REDACT)).contains(" | ? | ?\n");
+        assertNotRedacted(rsNoMetadata.toString(Redaction.NONE), ByteBufferUtil.bytesToHex(secret("pk")), ByteBufferUtil.bytesToHex(secret("v")));
+
+        // ResultMessage.Rows
+        ResultMessage.Rows rows = new ResultMessage.Rows(rs);
+        assertRedacted(rows.toString());
+        Assertions.assertThat(rows.toString()).isEqualTo(rows.toString(Redaction.REDACT));
+        Assertions.assertThat(rows.toString(Redaction.REDACT)).isEqualTo("ROWS " + rs.toString(Redaction.REDACT));
+        assertNotRedacted(rows.toString(Redaction.NONE), "secret_pk", "secret_v", "secret_pk2");
+        Assertions.assertThat(rows.toString(Redaction.NONE)).isEqualTo("ROWS " + rs.toString(Redaction.NONE));
     }
 }

@@ -234,8 +234,7 @@ public abstract class ResultMessage<T extends ResultMessage<T>> extends Message.
         @Override
         public String toString(Redaction redaction)
         {
-            // the values are not included because the string representation of messages is written to logs
-            return "ROWS " + result.metadata + " (" + result.size() + " rows)";
+            return "ROWS " + result.toString(redaction);
         }
 
         @Override
@@ -361,7 +360,7 @@ public abstract class ResultMessage<T extends ResultMessage<T>> extends Message.
         @Override
         public String toString(Redaction redaction)
         {
-            return "RESULT PREPARED " + statementId + " " + metadata + " (resultMetadata=" + resultMetadata + ")";
+            return "RESULT PREPARED " + statementId + ' ' + metadata + " (resultMetadata=" + resultMetadata + ')';
         }
     }
 
