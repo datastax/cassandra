@@ -186,8 +186,8 @@ public class CassandraEntireSSTableStreamReader implements IStreamReader
             || !DseStartupChecks.isSSTableVersionUnreadableByDse6(version.format.name(), version.version))
             return;
         String what = "entire-sstable streams of sstables DSE 6 does not read";
-        throw new IOException(DseCompatRefusals.refuse(what, DseCompatRefusals.Reason.ROLLBACK_UNREADABLE) +
-                              "; found: " + version.toFormatAndVersionString() + " from " + session.peer +
+        String found = version.toFormatAndVersionString() + " from " + session.peer;
+        throw new IOException(DseCompatRefusals.refuse(what, DseCompatRefusals.Reason.ROLLBACK_UNREADABLE, found) +
                               "; set stream_entire_sstables: false on the nodes outside the mode");
     }
 

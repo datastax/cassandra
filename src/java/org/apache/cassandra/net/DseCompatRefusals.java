@@ -25,9 +25,10 @@ import java.util.concurrent.atomic.LongAdder;
 import org.apache.cassandra.config.DatabaseDescriptor;
 
 /**
- * Counts the requests this node refused because of the DSE 6 compatibility mode, by what was refused: the
- * message features that cannot be sent to a DSE 6 peer and the statements DSE 6 cannot follow. The counters are
- * shown by {@code nodetool compatstatus}, so that an operator sees what the upgrade window is holding back.
+ * Counts what this node refused because of the DSE 6 compatibility mode, by what was refused: the message
+ * features that cannot be sent to a DSE 6 peer, the statements DSE 6 cannot follow and a refused start. The
+ * counters are shown by {@code nodetool compatstatus}, so that an operator sees what the upgrade window is holding
+ * back.
  * <p>
  * The counters are keyed by free-form names chosen by the callers; a counter is created on first use. New refusals
  * take their text from {@link #refuse}.
@@ -41,7 +42,8 @@ public final class DseCompatRefusals
     {
         DSE_PEERS_CANNOT_PARSE("DSE peers cannot parse it"),
         UPGRADE_IN_PROGRESS("it is not available while the upgrade from DSE is in progress"),
-        ROLLBACK_UNREADABLE("DSE could not read what it writes after a rollback");
+        ROLLBACK_UNREADABLE("DSE could not read what it writes after a rollback"),
+        NOT_ENFORCED("this software does not enforce them");
 
         public final String text;
 
@@ -64,6 +66,12 @@ public final class DseCompatRefusals
         refused(what);
         return "storage_compatibility_mode " + DatabaseDescriptor.getStorageCompatibilityMode() + " refuses " + what +
                ": " + reason.text;
+    }
+
+    /** {@link #refuse(String, Reason)} followed by {@code ; found: <found>}. */
+    public static String refuse(String what, Reason reason, Object found)
+    {
+        return refuse(what, reason) + "; found: " + found;
     }
 
     /** Counts one refusal of {@code what}. */
