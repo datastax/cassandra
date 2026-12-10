@@ -187,6 +187,7 @@ import org.apache.cassandra.repair.SharedContext;
 import org.apache.cassandra.nodes.Nodes;
 import org.apache.cassandra.repair.messages.RepairOption;
 import org.apache.cassandra.schema.CompactionParams.TombstoneOption;
+import org.apache.cassandra.schema.DseSystemKeyspaces;
 import org.apache.cassandra.schema.KeyspaceMetadata;
 import org.apache.cassandra.schema.Keyspaces;
 import org.apache.cassandra.schema.ReplicationParams;
@@ -1489,7 +1490,7 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
         {
             if (setUpSchema)
             {
-                Schema.instance.transform(SchemaTransformations.updateSystemKeyspace(AuthKeyspace.metadata(), AuthKeyspace.GENERATION));
+                setUpSystemKeyspace(AuthKeyspace.metadata(), AuthKeyspace.GENERATION);
             }
 
             DatabaseDescriptor.getRoleManager().setup();
@@ -1519,9 +1520,17 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
     @VisibleForTesting
     public void setUpDistributedSystemKeyspaces()
     {
-        Schema.instance.transform(SchemaTransformations.updateSystemKeyspace(TraceKeyspace.metadata(), TraceKeyspace.GENERATION));
-        Schema.instance.transform(SchemaTransformations.updateSystemKeyspace(SystemDistributedKeyspace.metadata(), SystemDistributedKeyspace.GENERATION));
-        Schema.instance.transform(SchemaTransformations.updateSystemKeyspace(AuthKeyspace.metadata(), AuthKeyspace.GENERATION));
+        setUpSystemKeyspace(TraceKeyspace.metadata(), TraceKeyspace.GENERATION);
+        setUpSystemKeyspace(SystemDistributedKeyspace.metadata(), SystemDistributedKeyspace.GENERATION);
+        setUpSystemKeyspace(AuthKeyspace.metadata(), AuthKeyspace.GENERATION);
+    }
+
+    /** Brings a replicated system keyspace to this software's definition, unless the DSE 6 mode keeps it as loaded. */
+    @VisibleForTesting
+    static void setUpSystemKeyspace(KeyspaceMetadata keyspace, long generation)
+    {
+        if (!DseSystemKeyspaces.keepsLoadedDefinition(keyspace))
+            Schema.instance.transform(SchemaTransformations.updateSystemKeyspace(keyspace, generation));
     }
 
     public boolean isJoined()
