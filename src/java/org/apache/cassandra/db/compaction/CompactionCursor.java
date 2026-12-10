@@ -97,24 +97,26 @@ public class CompactionCursor implements SSTableCursorMerger.MergeListener, Auto
             return SSTableCursor.empty();
 
         List<SSTableCursor> cursors = new ArrayList<>(readers.size());
+        SSTableCursor merged = null;
         try
         {
             for (SSTableReader reader : readers)
                 cursors.add(new SortedStringTableCursor(reader, tokenRange, limiter));
+            merged = new SSTableCursorMerger(cursors, metadata(), this);
+
+            if (Iterables.any(readers, SSTableReader::mayHaveTombstones))
+            {
+                merged = new PurgeCursor(merged, controller, nowInSec);
+                merged = new SkipEmptyDataCursor(merged);
+            }
+            return merged;
         }
         catch (Throwable t)
         {
-            Throwables.close(t, cursors);
+            // the merged cursor closes the cursors it merges, and the purging wrappers close what they wrap
+            Throwables.close(t, merged != null ? List.of(merged) : cursors);
             throw t;
         }
-        SSTableCursor merged = new SSTableCursorMerger(cursors, metadata(), this);
-
-        if (Iterables.any(readers, SSTableReader::mayHaveTombstones))
-        {
-            merged = new PurgeCursor(merged, controller, nowInSec);
-            merged = new SkipEmptyDataCursor(merged);
-        }
-        return merged;
     }
 
     public SSTableCursor.Type copyOne(SSTableDataSink writer) throws IOException
