@@ -54,8 +54,9 @@ public class ScanReaderChunkCacheTest extends CQLTester
                     "WITH compression = {'class': 'LZ4Compressor', 'chunk_length_in_kb': 16}");
         cfs = getCurrentColumnFamilyStore();
         cfs.disableAutoCompaction();
-        for (int pk = 0; pk < 100; pk++)
-            for (int ck = 0; ck < 50; ck++)
+        // partitions smaller than column_index_size, so they have no row index and key reads read the data file
+        for (int pk = 0; pk < 1000; pk++)
+            for (int ck = 0; ck < 5; ck++)
                 execute("INSERT INTO %s (pk, ck, v) VALUES (?, ?, ?)", pk, ck, ByteBuffer.wrap(new byte[200]));
         flush();
         sstable = cfs.getLiveSSTables().iterator().next();
@@ -117,10 +118,15 @@ public class ScanReaderChunkCacheTest extends CQLTester
     @Test
     public void testRangeReadUsesChunkCache()
     {
-        readAll(sstable.partitionIterator(ColumnFilter.all(sstable.metadata()),
-                                          DataRange.allData(sstable.getPartitioner()),
-                                          SSTableReadsListener.NOOP_LISTENER));
-        assertTrue(ChunkCache.instance.sizeOfFile(sstable.getDataFile()) > 0);
+        try (UnfilteredPartitionIterator partitions = sstable.partitionIterator(ColumnFilter.all(sstable.metadata()),
+                                                                                DataRange.allData(sstable.getPartitioner()),
+                                                                                SSTableReadsListener.NOOP_LISTENER))
+        {
+            // the first partition's key is read before any of its rows
+            assertTrue(partitions.hasNext());
+            assertTrue(ChunkCache.instance.sizeOfFile(sstable.getDataFile()) > 0);
+            Util.consume(partitions);
+        }
     }
 
     private static void readAll(UnfilteredPartitionIterator partitions)

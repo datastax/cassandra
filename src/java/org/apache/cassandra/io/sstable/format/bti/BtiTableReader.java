@@ -394,7 +394,8 @@ public class BtiTableReader extends SSTableReaderWithFilter
                                         dfile,
                                         bounds.left, bounds.inclusiveLeft() ? -1 : 0,
                                         bounds.right, bounds.inclusiveRight() ? 0 : -1,
-                                        descriptor.version);
+                                        descriptor.version,
+                                        false);
     }
 
     public ScrubPartitionIterator scrubPartitionsIterator() throws IOException
