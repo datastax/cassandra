@@ -653,6 +653,14 @@ public class PlanTest
 
         assertEquals(String.format(expectedPlan, 'X'), limit.toStringRecursive(Redaction.NONE));
         assertEquals(String.format(expectedPlan, '?'), limit.toStringRecursive(Redaction.REDACT));
+
+        // the default string representation of a node is redacted
+        assertEquals(filter.toString(Redaction.REDACT), filter.toString());
+        assertEquals(sort.toString(Redaction.REDACT), sort.toString());
+        assertTrue(filter.toString(), filter.toString().contains("pred1 < ?"));
+        assertTrue(sort.toString(), sort.toString().contains("ORDER BY v ANN OF ?"));
+        assertFalse(filter.toString(), filter.toString().contains("X"));
+        assertFalse(sort.toString(), sort.toString().contains("ANN OF X"));
     }
 
     @Test

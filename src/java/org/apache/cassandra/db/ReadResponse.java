@@ -33,6 +33,7 @@ import org.apache.cassandra.io.util.DataOutputPlus;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.utils.ByteBufferUtil;
+import org.apache.cassandra.utils.redaction.Redaction;
 
 public abstract class ReadResponse
 {
@@ -121,7 +122,7 @@ public abstract class ReadResponse
 
         sb.append(String.format("[%s] key=%s partition_deletion=%s columns=%s repaired_digest=%s repaired_digest_conclusive==%s",
                                 metadata,
-                                metadata.partitionKeyType.getString(partition.partitionKey().getKey()),
+                                metadata.partitionKeyType.getString(partition.partitionKey().getKey(), Redaction.REDACT),
                                 partition.partitionLevelDeletion(),
                                 partition.columns(),
                                 ByteBufferUtil.bytesToHex(repairedDataDigest()),

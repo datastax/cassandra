@@ -36,6 +36,8 @@ import org.apache.cassandra.io.IVersionedSerializer;
 import org.apache.cassandra.io.util.DataInputPlus;
 import org.apache.cassandra.io.util.DataOutputPlus;
 import org.apache.cassandra.schema.TableMetadata;
+import org.apache.cassandra.utils.redaction.Redactable;
+import org.apache.cassandra.utils.redaction.Redaction;
 
 import static org.apache.cassandra.db.SystemKeyspace.*;
 import static org.apache.cassandra.service.paxos.Commit.CompareResult.AFTER;
@@ -45,7 +47,7 @@ import static org.apache.cassandra.service.paxos.Commit.CompareResult.WAS_REPROP
 import static org.apache.cassandra.service.paxos.Commit.CompareResult.SAME;
 import static org.apache.cassandra.utils.FBUtilities.nowInSeconds;
 
-public class Commit
+public class Commit implements Redactable
 {
     enum CompareResult { SAME, BEFORE, AFTER, IS_REPROPOSAL, WAS_REPROPOSED_BY}
 
@@ -60,9 +62,10 @@ public class Commit
             super(ballot, update);
         }
 
-        public String toString()
+        @Override
+        public String toString(Redaction redaction)
         {
-            return toString("Proposal");
+            return toString("Proposal", redaction);
         }
 
         public static Proposal of(Ballot ballot, PartitionUpdate update)
@@ -116,9 +119,10 @@ public class Commit
             return false;
         }
 
-        public String toString()
+        @Override
+        public String toString(Redaction redaction)
         {
-            return toString("Accepted");
+            return toString("Accepted", redaction);
         }
 
         /**
@@ -201,9 +205,10 @@ public class Commit
             super(copy);
         }
 
-        public String toString()
+        @Override
+        public String toString(Redaction redaction)
         {
-            return toString("Committed");
+            return toString("Committed", redaction);
         }
 
         public static Committed latestCommitted(Committed a, Committed b)
@@ -335,15 +340,24 @@ public class Commit
         return Objects.hashCode(ballot, update);
     }
 
+    /**
+     * @return a representation of this commit that doesn't contain any user data, so it is safe to be logged
+     */
     @Override
-    public String toString()
+    public final String toString()
     {
-        return toString("Commit");
+        return toString(Redaction.REDACT);
     }
 
-    public String toString(String kind)
+    @Override
+    public String toString(Redaction redaction)
     {
-        return String.format("%s(%d:%s, %d:%s)", kind, ballot.uuidTimestamp(), ballot, update.stats().minTimestamp, Partition.toString(update, false));
+        return toString("Commit", redaction);
+    }
+
+    protected String toString(String kind, Redaction redaction)
+    {
+        return String.format("%s(%d:%s, %d:%s)", kind, ballot.uuidTimestamp(), ballot, update.stats().minTimestamp, Partition.toString(update, false, redaction));
     }
 
     /**

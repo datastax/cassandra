@@ -39,6 +39,8 @@ import org.apache.cassandra.sensors.SensorsFactory;
 import org.apache.cassandra.sensors.Type;
 import org.apache.cassandra.service.paxos.Commit.Agreed;
 import org.apache.cassandra.tracing.Tracing;
+import org.apache.cassandra.utils.TimeUUID;
+import org.apache.cassandra.utils.redaction.Redaction;
 
 import static org.apache.cassandra.exceptions.RequestFailureReason.UNKNOWN;
 import static org.apache.cassandra.net.Verb.PAXOS2_COMMIT_AND_PREPARE_REQ;
@@ -86,7 +88,7 @@ public class PaxosCommitAndPrepare
 
         public String toString()
         {
-            return commit.toString("CommitAndPrepare(") + ", " + Ballot.toString(ballot) + ')';
+            return commit.toString("CommitAndPrepare(", Redaction.REDACT) + ", " + TimeUUID.toString(ballot) + ')';
         }
     }
 

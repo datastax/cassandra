@@ -381,6 +381,17 @@ public class MultiRangeReadCommand extends ReadCommand implements MultiPartition
     }
 
     @Override
+    public String toString(Redaction redaction)
+    {
+        return String.format("Read(%s columns=%s rowfilter=%s limits=%s %s)",
+                             metadata().toString(),
+                             columnFilter(),
+                             rowFilter().toCQLString(redaction),
+                             limits(),
+                             dataRanges.stream().map(r -> r.toString(metadata(), redaction)).collect(Collectors.toList()));
+    }
+
+    @Override
     public PartitionIterator execute(ConsistencyLevel consistency, ClientState clientState, final Dispatcher.RequestTime requestTime) throws RequestExecutionException
     {
         // MultiRangeReadCommand should only be executed on the replica side

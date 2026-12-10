@@ -49,6 +49,7 @@ import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.serializers.MarshalException;
 import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.FBUtilities;
+import org.apache.cassandra.utils.redaction.Redaction;
 import org.assertj.core.api.Assertions;
 import org.assertj.core.api.ThrowableAssert;
 
@@ -128,7 +129,9 @@ public class CellTest
             BufferCell cell = BufferCell.tombstone(c, 0, 4, CellPath.create(ByteBufferUtil.bytes(4)));
             try
             {
-                Assert.assertEquals("expected #toString failed for type " + nativeType, "[c[4]=<tombstone> ts=0 ldt=4]", cell.toString());
+                Assert.assertEquals("expected #toString failed for type " + nativeType,
+                                    "[c[4]=<tombstone> ts=0 ldt=4]",
+                                    cell.toString(Redaction.NONE));
             }
             catch (MarshalException m)
             {

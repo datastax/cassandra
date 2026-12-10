@@ -33,6 +33,7 @@ import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.db.marshal.AbstractType;
 import org.apache.cassandra.io.util.DataInputPlus;
 import org.apache.cassandra.io.util.DataOutputPlus;
+import org.apache.cassandra.utils.redaction.Redactable;
 import org.apache.cassandra.utils.redaction.Redaction;
 
 /**
@@ -41,7 +42,7 @@ import org.apache.cassandra.utils.redaction.Redaction;
  * A {@code Slices} is basically a list of {@code Slice}, though those are guaranteed to be non-overlapping
  * and always in clustering order.
  */
-public abstract class Slices implements Iterable<Slice>
+public abstract class Slices implements Iterable<Slice>, Redactable
 {
     public static final Serializer serializer = new Serializer();
 
@@ -179,6 +180,12 @@ public abstract class Slices implements Iterable<Slice>
     {
         boolean includes(Clustering<?> value);
         boolean isDone();
+    }
+
+    @Override
+    public final String toString()
+    {
+        return toString(Redaction.REDACT);
     }
 
     /**
@@ -545,9 +552,11 @@ public abstract class Slices implements Iterable<Slice>
         }
 
         @Override
-        public String toString()
+        public String toString(Redaction redaction)
         {
-            return Arrays.stream(slices).map(s -> s.toString(comparator)).collect(Collectors.joining(", ", "{", "}"));
+            return Arrays.stream(slices)
+                         .map(s -> s.toString(comparator, redaction))
+                         .collect(Collectors.joining(", ", "{", "}"));
         }
 
         @Override
@@ -782,7 +791,7 @@ public abstract class Slices implements Iterable<Slice>
         }
 
         @Override
-        public String toString()
+        public String toString(Redaction redaction)
         {
             return "ALL";
         }
@@ -859,7 +868,7 @@ public abstract class Slices implements Iterable<Slice>
         }
 
         @Override
-        public String toString()
+        public String toString(Redaction redaction)
         {
             return "NONE";
         }

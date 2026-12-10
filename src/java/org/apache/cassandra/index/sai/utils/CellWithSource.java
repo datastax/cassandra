@@ -31,6 +31,7 @@ import org.apache.cassandra.io.sstable.SSTableId;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.utils.ObjectSizes;
 import org.apache.cassandra.utils.memory.ByteBufferCloner;
+import org.apache.cassandra.utils.redaction.Redaction;
 
 /**
  * A wrapped {@link Cell} that includes a reference to the cell's source table via {@link CellSourceIdentifier}
@@ -59,6 +60,12 @@ public class CellWithSource<T> extends Cell<T>
     public CellSourceIdentifier sourceTable()
     {
         return source;
+    }
+
+    @Override
+    public String toString(Redaction redaction)
+    {
+        return cell.toString(redaction);
     }
 
     @Override

@@ -425,7 +425,7 @@ public class QueryController implements Plan.Executor, Plan.CostEstimator
         updateIndexMetricsQueriesCount(plan);
 
         if (logger.isTraceEnabled())
-            logger.trace("Query execution plan:\n" + plan.toStringRecursive(Redaction.REDACT));
+            logger.trace("Query execution plan:\n{}", plan.toStringRecursive(Redaction.REDACT));
 
         if (Tracing.isTracing())
         {
@@ -436,8 +436,7 @@ public class QueryController implements Plan.Executor, Plan.CostEstimator
                               optimizerOptions.useTermStatistics(),
                               optimizerOptions.hybridSortOrder());
 
-            Plan.RowsIteration tracedPlan = plan;
-            Tracing.trace(redaction -> "Query execution plan:\n" + tracedPlan.toStringRecursive(redaction));
+            Tracing.trace("Query execution plan:\n{}", plan.recursiveRedactable());
 
             List<Plan.IndexScan> origIndexScans = keysIterationPlan.nodesOfType(Plan.IndexScan.class);
             List<Plan.IndexScan> selectedIndexScans = plan.nodesOfType(Plan.IndexScan.class);

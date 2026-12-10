@@ -48,6 +48,7 @@ import org.apache.cassandra.sensors.SensorsFactory;
 import org.apache.cassandra.sensors.Type;
 import org.apache.cassandra.service.paxos.Commit.Proposal;
 import org.apache.cassandra.utils.concurrent.ConditionAsConsumer;
+import org.apache.cassandra.utils.redaction.Redaction;
 
 import static java.util.Collections.emptyMap;
 import static org.apache.cassandra.exceptions.RequestFailureReason.UNKNOWN;
@@ -416,7 +417,7 @@ public class PaxosPropose<OnDone extends Consumer<? super PaxosPropose.Status>> 
 
         public String toString()
         {
-            return proposal.toString("Propose");
+            return proposal.toString("Propose", Redaction.REDACT);
         }
     }
 

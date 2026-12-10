@@ -155,11 +155,6 @@ public class ExternalRestrictionTest extends CQLTester
         }
 
         @Override
-        public String toString() {
-            return String.format("%s %s %s", column.name.toString(), operator, ByteBufferUtil.bytesToHex(value));
-        }
-
-        @Override
         protected void serialize(DataOutputPlus out, int version) throws IOException
         {
             throw new UnsupportedOperationException();

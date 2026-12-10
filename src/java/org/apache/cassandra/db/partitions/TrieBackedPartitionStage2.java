@@ -66,6 +66,7 @@ import org.apache.cassandra.utils.bytecomparable.ByteComparable;
 import org.apache.cassandra.utils.bytecomparable.ByteSource;
 import org.apache.cassandra.utils.memory.Cloner;
 import org.apache.cassandra.utils.memory.EnsureOnHeap;
+import org.apache.cassandra.utils.redaction.Redaction;
 
 /**
  * In-memory partition backed by a trie. The rows of the partition are values in the leaves of the trie, where the key
@@ -523,9 +524,9 @@ public class TrieBackedPartitionStage2 implements Partition
 
 
     @Override
-    public String toString()
+    public final String toString()
     {
-        return Partition.toString(this);
+        return Partition.toString(this, Redaction.REDACT);
     }
 
     class SlicesIterator extends AbstractUnfilteredRowIterator

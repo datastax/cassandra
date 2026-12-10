@@ -153,7 +153,7 @@ public interface ClusteringIndexFilter
 
     public Kind kind();
 
-    public String toString(TableMetadata metadata);
+    String toString(TableMetadata metadata, Redaction redaction);
 
     /**
      * Returns a CQL string representing this clustering index filter and the specified {@link RowFilter}.

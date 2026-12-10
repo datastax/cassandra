@@ -31,6 +31,7 @@ import org.apache.cassandra.db.marshal.AbstractType;
 import org.apache.cassandra.io.util.DataInputPlus;
 import org.apache.cassandra.io.util.DataOutputPlus;
 import org.apache.cassandra.utils.memory.ByteBufferCloner;
+import org.apache.cassandra.utils.redaction.Redaction;
 
 /**
  * This class defines a threshold between ranges of clusterings. It can either be a start or end bound of a range, or
@@ -70,12 +71,13 @@ public interface ClusteringBoundOrBoundary<V> extends ClusteringPrefix<V>
         return ByteBufferAccessor.instance.factory().boundOrBoundary(kind(), newValues);
     }
 
-    default String toString(TableMetadata metadata)
+    @Override
+    default String toString(TableMetadata metadata, Redaction redaction)
     {
-        return toString(metadata.comparator);
+        return toString(metadata.comparator, redaction);
     }
 
-    default String toString(ClusteringComparator comparator)
+    default String toString(ClusteringComparator comparator, Redaction redaction)
     {
         StringBuilder sb = new StringBuilder();
         sb.append(kind()).append('(');
@@ -83,7 +85,7 @@ public interface ClusteringBoundOrBoundary<V> extends ClusteringPrefix<V>
         {
             if (i > 0)
                 sb.append(", ");
-            sb.append(comparator.subtype(i).getString(get(i), accessor()));
+            sb.append(comparator.subtype(i).getString(get(i), accessor(), redaction));
         }
         return sb.append(')').toString();
     }

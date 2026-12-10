@@ -44,6 +44,9 @@ import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.service.ClientState;
 import org.apache.cassandra.transport.Dispatcher;
 import org.apache.cassandra.utils.Clock;
+import org.apache.cassandra.utils.redaction.Redactable;
+import org.apache.cassandra.utils.redaction.Redaction;
+import org.apache.cassandra.utils.redaction.RedactionUtil;
 
 /**
  * {@code QueryPager} that takes care of fetching the pages for aggregation queries.
@@ -167,7 +170,7 @@ public final class AggregationQueryPager implements QueryPager
      * <code>PartitionIterator</code> that automatically fetch a new sub-page of data if needed when the current iterator is
      * exhausted.
      */
-    public class GroupByPartitionIterator implements PartitionIterator
+    public class GroupByPartitionIterator implements PartitionIterator, Redactable
     {
         /**
          * The top-level page size in number of groups.
@@ -482,30 +485,50 @@ public final class AggregationQueryPager implements QueryPager
             }
         }
 
+        private String lastClusteringToString(Redaction redaction)
+        {
+            if (lastClustering == null || subPager.executionController() == null)
+                return String.valueOf(lastClustering);
+
+            return lastClustering.toString(subPager.executionController().metadata(), redaction);
+        }
+
         @Override
-        public String toString()
+        public final String toString()
+        {
+            return toString(Redaction.REDACT);
+        }
+
+        @Override
+        public String toString(Redaction redaction)
         {
             return new StringJoiner(", ", GroupByPartitionIterator.class.getSimpleName() + "[", "]")
                    .add("groupsPageSize=" + groupsPageSize)
                    .add("subPageSize=" + subPageSize)
                    .add("endOfData=" + endOfData)
                    .add("closed=" + closed)
-                   .add("limits=" + limits)
-                   .add("lastPartitionKey=" + lastPartitionKey)
-                   .add("lastClustering=" + ((lastClustering != null && subPager.executionController() != null) ? lastClustering.toString(subPager.executionController().metadata()): String.valueOf(lastClustering)))
+                   .add("limits=" + limits.toString(redaction))
+                   .add("lastPartitionKey=" + RedactionUtil.bytesToHex(lastPartitionKey, redaction))
+                   .add("lastClustering=" + lastClusteringToString(redaction))
                    .add("initialMaxRemaining=" + initialMaxRemaining)
-                   .add("sub-pager=" + subPager.toString())
+                   .add("sub-pager=" + subPager.toString(redaction))
                    .toString();
         }
     }
 
     @Override
-    public String toString()
+    public final String toString()
+    {
+        return toString(Redaction.REDACT);
+    }
+
+    @Override
+    public String toString(Redaction redaction)
     {
         return new StringJoiner(", ", AggregationQueryPager.class.getSimpleName() + "[", "]")
-               .add("limits=" + limits)
+               .add("limits=" + limits.toString(redaction))
                .add("subPageSize=" + subPageSize)
-               .add("subPager=" + subPager)
+               .add("subPager=" + subPager.toString(redaction))
                .toString();
     }
 

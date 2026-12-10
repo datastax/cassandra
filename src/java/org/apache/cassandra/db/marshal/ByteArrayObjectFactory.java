@@ -31,12 +31,14 @@ import org.apache.cassandra.db.rows.Cell;
 import org.apache.cassandra.db.rows.CellPath;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.TableMetadata;
+import org.apache.cassandra.utils.redaction.Redaction;
 
 class ByteArrayObjectFactory implements ValueAccessor.ObjectFactory<byte[]>
 {
     private static final Clustering<byte[]> EMPTY_CLUSTERING = new ArrayClustering(AbstractArrayClusteringPrefix.EMPTY_VALUES_ARRAY)
     {
-        public String toString(TableMetadata metadata)
+        @Override
+        public String toString(TableMetadata metadata, Redaction redaction)
         {
             return "EMPTY";
         }

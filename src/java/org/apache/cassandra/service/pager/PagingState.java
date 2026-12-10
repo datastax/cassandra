@@ -41,11 +41,13 @@ import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.transport.ProtocolException;
 import org.apache.cassandra.transport.ProtocolVersion;
+import org.apache.cassandra.utils.redaction.Redactable;
+import org.apache.cassandra.utils.redaction.Redaction;
+import org.apache.cassandra.utils.redaction.RedactionUtil;
 
 import static org.apache.cassandra.db.TypeSizes.sizeof;
 import static org.apache.cassandra.db.TypeSizes.sizeofUnsignedVInt;
 import static org.apache.cassandra.utils.ByteBufferUtil.EMPTY_BYTE_BUFFER;
-import static org.apache.cassandra.utils.ByteBufferUtil.bytesToHex;
 import static org.apache.cassandra.utils.ByteBufferUtil.readWithShortLength;
 import static org.apache.cassandra.utils.ByteBufferUtil.readWithVIntLength;
 import static org.apache.cassandra.utils.ByteBufferUtil.serializedSizeWithShortLength;
@@ -56,7 +58,7 @@ import static org.apache.cassandra.utils.vint.VIntCoding.computeUnsignedVIntSize
 import static org.apache.cassandra.utils.vint.VIntCoding.getUnsignedVInt;
 
 @SuppressWarnings("WeakerAccess")
-public class PagingState
+public class PagingState implements Redactable
 {
     private static final Logger logger = LoggerFactory.getLogger(PagingState.class);
 
@@ -346,11 +348,17 @@ public class PagingState
     }
 
     @Override
-    public String toString()
+    public final String toString()
+    {
+        return toString(Redaction.REDACT);
+    }
+
+    @Override
+    public String toString(Redaction redaction)
     {
         return String.format("PagingState(key=%s, cellname=%s, remaining=%d, remainingInPartition=%d",
-                             partitionKey != null ? bytesToHex(partitionKey) : null,
-                             rowMark,
+                             RedactionUtil.bytesToHex(partitionKey, redaction),
+                             rowMark == null ? null : rowMark.toString(redaction),
                              remaining,
                              remainingInPartition);
     }
@@ -363,7 +371,7 @@ public class PagingState
      *
      * See CASSANDRA-10254 for more details.
      */
-    public static class RowMark
+    public static class RowMark implements Redactable
     {
         // This can be null for convenience if no row is marked.
         private final ByteBuffer mark;
@@ -489,9 +497,15 @@ public class PagingState
         }
 
         @Override
-        public String toString()
+        public final String toString()
         {
-            return mark == null ? "null" : bytesToHex(mark);
+            return toString(Redaction.REDACT);
+        }
+
+        @Override
+        public String toString(Redaction redaction)
+        {
+            return RedactionUtil.bytesToHex(mark, redaction);
         }
     }
 }

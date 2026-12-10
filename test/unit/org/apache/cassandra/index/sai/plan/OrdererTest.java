@@ -54,6 +54,9 @@ public class OrdererTest extends VectorTester
 
     private static void assertToString(Orderer orderer, String expectedRedacted, String expectedUnredacted)
     {
+        // the default string representation is redacted
+        Assertions.assertThat(orderer.toString())
+                  .isEqualTo(expectedRedacted);
         Assertions.assertThat(orderer.toString(Redaction.REDACT))
                   .isEqualTo(expectedRedacted);
         Assertions.assertThat(orderer.toString(Redaction.NONE))

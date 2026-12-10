@@ -47,6 +47,7 @@ import org.apache.cassandra.cql3.statements.schema.CreateTableStatement;
 import org.apache.cassandra.db.AbstractReadCommandBuilder;
 import org.apache.cassandra.db.Clustering;
 import org.apache.cassandra.db.ColumnFamilyStore;
+import org.apache.cassandra.db.aggregation.AggregationSpecification;
 import org.apache.cassandra.db.DecoratedKey;
 import org.apache.cassandra.db.Keyspace;
 import org.apache.cassandra.db.PartitionRangeReadQuery;
@@ -83,9 +84,12 @@ import org.apache.cassandra.service.pager.SinglePartitionPager;
 import org.apache.cassandra.transport.ProtocolVersion;
 import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.FBUtilities;
+import org.apache.cassandra.utils.redaction.Redactable;
+import org.apache.cassandra.utils.redaction.Redaction;
 import org.assertj.core.api.Assertions;
 
 import static org.apache.cassandra.cql3.QueryProcessor.executeInternal;
+import static org.apache.cassandra.db.filter.DataLimits.NO_LIMIT;
 import static org.apache.cassandra.utils.ByteBufferUtil.bytes;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -1070,6 +1074,61 @@ public class QueryPagerTest
     }
 
     @Test
+    public void groupByPartitionIteratorToStringTest() throws Exception
+    {
+        executeInternal(String.format("TRUNCATE TABLE %s.%s", KEYSPACE_CQL, CF_CQL));
+        for (int i = 0; i < 5; i++)
+            executeInternal(String.format("INSERT INTO %s.%s(k, c, v) VALUES('secret_key', 'secret_c%s', 'v')", KEYSPACE_CQL, CF_CQL, i));
+
+        ColumnFamilyStore cfs = cfs(KEYSPACE_CQL, CF_CQL);
+        TableMetadata metadata = cfs.metadata();
+        AggregationSpecification groupBySpec = AggregationSpecification.aggregatePkPrefixFactory(metadata.comparator, 1).newInstance(null);
+        DataLimits limits = DataLimits.groupByLimits(10, NO_LIMIT, NO_LIMIT, NO_LIMIT, groupBySpec);
+        ReadCommand command = SinglePartitionReadCommand.create(metadata,
+                                                                nowInSec,
+                                                                ColumnFilter.all(metadata),
+                                                                RowFilter.none(),
+                                                                limits,
+                                                                Util.dk("secret_key"),
+                                                                new ClusteringIndexSliceFilter(Slices.ALL, false));
+        QueryPager pager = new AggregationQueryPager(command.getPager(null, ProtocolVersion.CURRENT), PageSize.inRows(2), limits);
+
+        String keyHex = ByteBufferUtil.bytesToHex(bytes("secret_key"));
+        try (ReadExecutionController controller = pager.executionController();
+             PartitionIterator partitions = pager.fetchPageInternal(PageSize.inRows(2), controller))
+        {
+            // consume the page, so the iterator keeps track of the last returned key and clustering
+            while (partitions.hasNext())
+            {
+                try (RowIterator partition = partitions.next())
+                {
+                    while (partition.hasNext())
+                        partition.next();
+                }
+            }
+
+            Redactable iterator = (Redactable) partitions;
+
+            Assertions.assertThat(iterator.toString())
+                      .isEqualTo(iterator.toString(Redaction.REDACT))
+                      .contains("lastPartitionKey=?")
+                      .contains("lastClustering=c=?")
+                      .doesNotContain(keyHex)
+                      .doesNotContain("secret");
+
+            Assertions.assertThat(iterator.toString(Redaction.NONE))
+                      .contains("lastPartitionKey=" + keyHex)
+                      .contains("lastClustering=c=secret_c1")
+                      .doesNotContain("lastPartitionKey=?")
+                      .doesNotContain("lastClustering=c=?");
+
+            // the sub-pager should follow the same redaction as the iterator
+            Assertions.assertThat(iterator.toString(Redaction.REDACT)).contains("DecoratedKey(?, ?)");
+            Assertions.assertThat(iterator.toString(Redaction.NONE)).contains("DecoratedKey(").doesNotContain("DecoratedKey(?, ?)");
+        }
+    }
+
+    @Test
     public void toStringTest()
     {
         TableMetadata metadata = TableMetadata.builder("ks", "tab")
@@ -1093,6 +1152,17 @@ public class QueryPagerTest
         when(singlePartitionReadQuery.partitionKey()).thenReturn(metadata.partitioner.decorateKey(ByteBufferUtil.bytes(1)));
         QueryPager singlePartitionPager = new SinglePartitionPager(singlePartitionReadQuery, state, ProtocolVersion.CURRENT);
         Assertions.assertThat(singlePartitionPager.toString())
+                  .isEqualTo(singlePartitionPager.toString(Redaction.REDACT))
+                  .contains(limits.toString())
+                  .contains("remaining=19")
+                  .contains("remainingInPartition=17")
+                  .contains("lastReturned=c=?")
+                  .contains("lastCounter=null")
+                  .contains("lastKey=DecoratedKey(?, ?)")
+                  .contains("exhausted=false")
+                  .doesNotContain("c=11")
+                  .doesNotContain("00000001");
+        Assertions.assertThat(singlePartitionPager.toString(Redaction.NONE))
                   .contains(limits.toString())
                   .contains("remaining=19")
                   .contains("remainingInPartition=17")
@@ -1106,6 +1176,18 @@ public class QueryPagerTest
         when(partitionRangeReadQuery.limits()).thenReturn(limits);
         QueryPager partitionRangeQueryPager = new PartitionRangeQueryPager(partitionRangeReadQuery, state, ProtocolVersion.CURRENT);
         Assertions.assertThat(partitionRangeQueryPager.toString())
+                  .isEqualTo(partitionRangeQueryPager.toString(Redaction.REDACT))
+                  .contains(limits.toString())
+                  .contains("remaining=19")
+                  .contains("remainingInPartition=17")
+                  .contains("lastReturnedRow=c=?")
+                  .contains("lastCounter=null")
+                  .contains("lastKey=DecoratedKey(?, ?)")
+                  .contains("lastReturnedKey=DecoratedKey(?, ?)")
+                  .contains("exhausted=false")
+                  .doesNotContain("c=11")
+                  .doesNotContain("00000001");
+        Assertions.assertThat(partitionRangeQueryPager.toString(Redaction.NONE))
                   .contains(limits.toString())
                   .contains("remaining=19")
                   .contains("remainingInPartition=17")
@@ -1122,17 +1204,31 @@ public class QueryPagerTest
                                                            Arrays.asList(metadata.partitioner.decorateKey(bytes(1)), metadata.partitioner.decorateKey(bytes(2))),
                                                            new ClusteringIndexSliceFilter(Slices.ALL, false));
         QueryPager multiPartitionPager = new MultiPartitionPager<>(singlePartitionReadQueryGroup, state, ProtocolVersion.CURRENT);
-        Assertions.assertThat(multiPartitionPager.toString())
-                  .contains("pagers.length=2")
-                  .contains("limit=" + limits)
-                  .contains("remaining=19")
-                  .contains("current=0");
+        for (String string : Arrays.asList(multiPartitionPager.toString(),
+                                           multiPartitionPager.toString(Redaction.REDACT),
+                                           multiPartitionPager.toString(Redaction.NONE)))
+        {
+            Assertions.assertThat(string)
+                      .contains("pagers.length=2")
+                      .contains("limit=" + limits)
+                      .contains("remaining=19")
+                      .contains("current=0");
+        }
 
         AggregationQueryPager aggregationQueryPager = new AggregationQueryPager(singlePartitionPager, PageSize.inBytes(512), limits);
         Assertions.assertThat(aggregationQueryPager.toString())
+                  .isEqualTo(aggregationQueryPager.toString(Redaction.REDACT))
                   .contains("limits=" + limits)
                   .contains("subPageSize=512 bytes")
-                  .contains("subPager=" + singlePartitionPager)
-                  .contains("lastReturned=c=11");
+                  .contains("subPager=" + singlePartitionPager.toString(Redaction.REDACT))
+                  .contains("lastReturned=c=?")
+                  .doesNotContain("c=11")
+                  .doesNotContain("00000001");
+        Assertions.assertThat(aggregationQueryPager.toString(Redaction.NONE))
+                  .contains("limits=" + limits)
+                  .contains("subPageSize=512 bytes")
+                  .contains("subPager=" + singlePartitionPager.toString(Redaction.NONE))
+                  .contains("lastReturned=c=11")
+                  .contains("lastKey=DecoratedKey(00000001, 00000001)");
     }
 }

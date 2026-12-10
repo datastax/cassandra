@@ -36,7 +36,9 @@ import org.apache.cassandra.utils.bytecomparable.ByteComparable;
 import org.apache.cassandra.utils.bytecomparable.ByteSource;
 import org.apache.cassandra.utils.bytecomparable.ByteSourceInverse;
 import org.apache.cassandra.utils.memory.HeapCloner;
+import org.apache.cassandra.utils.redaction.Redactable;
 import org.apache.cassandra.utils.redaction.Redaction;
+import org.apache.cassandra.utils.redaction.RedactionUtil;
 
 /**
  * Represents a decorated key, handy for certain operations
@@ -47,13 +49,13 @@ import org.apache.cassandra.utils.redaction.Redaction;
  * if this matters, you can subclass RP to use a stronger hash, or use a non-lossy tokenization scheme (as in the
  * OrderPreservingPartitioner classes).
  */
-public abstract class DecoratedKey implements PartitionPosition, FilterKey
+public abstract class DecoratedKey implements PartitionPosition, FilterKey, Redactable
 {
     public static final Comparator<DecoratedKey> comparator = DecoratedKey::compareTo;
 
     private final Token token;
 
-    public DecoratedKey(Token token)
+    protected DecoratedKey(Token token)
     {
         assert token != null;
         this.token = token;
@@ -156,10 +158,24 @@ public abstract class DecoratedKey implements PartitionPosition, FilterKey
     }
 
     @Override
-    public String toString()
+    public final String toString()
     {
-        String keystring = getKey() == null ? "null" : ByteBufferUtil.bytesToHex(getKey());
-        return "DecoratedKey(" + getToken() + ", " + keystring + ")";
+        return toString(Redaction.REDACT);
+    }
+
+    @Override
+    public String toString(Redaction redaction)
+    {
+        ByteBuffer key = getKey();
+        String format = "DecoratedKey(%s, %s)";
+
+        return redaction.shouldRedact()
+               ? String.format(format,
+                               RedactionUtil.redact(token),
+                               RedactionUtil.redact(key, false))
+               : String.format(format,
+                               token,
+                               key == null ? "null" : ByteBufferUtil.bytesToHex(key));
     }
 
     /**

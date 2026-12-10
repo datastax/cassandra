@@ -18,6 +18,8 @@
 package org.apache.cassandra.service.paxos;
 
 import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.function.Function;
 
 import com.google.common.collect.Iterables;
@@ -36,17 +38,24 @@ import org.apache.cassandra.db.*;
 import org.apache.cassandra.db.rows.Row;
 import org.apache.cassandra.db.partitions.PartitionUpdate;
 import org.apache.cassandra.gms.Gossiper;
+import org.apache.cassandra.locator.InetAddressAndPort;
+import org.apache.cassandra.service.ClientState;
 import org.apache.cassandra.service.paxos.PaxosState.Snapshot;
+import org.apache.cassandra.tracing.TraceState;
+import org.apache.cassandra.tracing.Tracing;
 import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.FBUtilities;
+import org.apache.cassandra.utils.redaction.Redaction;
 
 import static java.util.concurrent.TimeUnit.MICROSECONDS;
+import static org.apache.cassandra.utils.TimeUUID.Generator.nextTimeUUID;
 import static org.apache.cassandra.config.Config.PaxosStatePurging.gc_grace;
 import static org.apache.cassandra.config.Config.PaxosStatePurging.legacy;
 import static org.apache.cassandra.config.Config.PaxosStatePurging.repaired;
 import static org.apache.cassandra.service.paxos.Ballot.Flag.NONE;
 import static org.apache.cassandra.service.paxos.BallotGenerator.Global.atUnixMicros;
 import static org.apache.cassandra.service.paxos.Commit.*;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.Assert.*;
 
 public class PaxosStateTest
@@ -237,6 +246,72 @@ public class PaxosStateTest
         assertPaxosState(key, committed, state -> state.current(0).committed);
         // expired if read with paxos state purging disabled
         assertPaxosState(key, empty, state -> state.current(Integer.MAX_VALUE).committed);
+    }
+
+    private static final String SECRET_VALUE = "secret-value";
+
+    private static PartitionUpdate secretUpdate(String key)
+    {
+        RowUpdateBuilder builder = new RowUpdateBuilder(metadata, FBUtilities.timestampMicros(), key);
+        builder.clustering("a").add("val", ByteBufferUtil.bytes(SECRET_VALUE));
+        return Iterables.getOnlyElement(builder.build().getPartitionUpdates());
+    }
+
+    @Test
+    public void testCommitRedaction()
+    {
+        String key = "key" + System.nanoTime();
+        Commit commit = newProposal(1, secretUpdate(key));
+
+        // the default representation is meant for logs, so it shouldn't contain any user data
+        assertThat(commit.toString()).doesNotContain(key).doesNotContain(SECRET_VALUE);
+        assertEquals(commit.toString(), commit.toString(Redaction.REDACT));
+        assertThat(commit.toString(Redaction.NONE)).contains(key).contains(SECRET_VALUE);
+    }
+
+    /**
+     * Traces should contain user data for the client that requested them, but not for the logs.
+     */
+    @Test
+    public void testTraceRedaction()
+    {
+        String key = "key" + System.nanoTime();
+        PaxosState.legacyPropose(newProposal(2, secretUpdate(key)));
+        Commit rejected = newProposal(1, secretUpdate(key));
+
+        List<String> clientTraces = new ArrayList<>();
+        List<String> logTraces = new ArrayList<>();
+        TraceState state = new TraceState(ClientState.forInternalCalls(),
+                                          InetAddressAndPort.getLoopbackAddress(),
+                                          nextTimeUUID(),
+                                          Tracing.TraceType.QUERY)
+        {
+            @Override
+            protected void traceImpl(String message)
+            {
+                clientTraces.add(message);
+            }
+
+            @Override
+            protected void traceImpl(String sensitiveMessage, String redactedMessage)
+            {
+                logTraces.add(redactedMessage);
+                super.traceImpl(sensitiveMessage, redactedMessage);
+            }
+        };
+
+        Tracing.instance.set(state);
+        try
+        {
+            assertEquals(Boolean.FALSE, PaxosState.legacyPropose(rejected));
+        }
+        finally
+        {
+            Tracing.instance.set(null);
+        }
+
+        assertThat(clientTraces).anySatisfy(t -> assertThat(t).contains("Rejecting proposal").contains(key).contains(SECRET_VALUE));
+        assertThat(logTraces).isNotEmpty().allSatisfy(t -> assertThat(t).doesNotContain(key).doesNotContain(SECRET_VALUE));
     }
 
     private static void assertPaxosState(String key, Commit expect, Function<PaxosState, Object> test)

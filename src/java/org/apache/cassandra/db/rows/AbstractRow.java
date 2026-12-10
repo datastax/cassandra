@@ -27,6 +27,7 @@ import org.apache.cassandra.db.marshal.ValueAccessor;
 import org.apache.cassandra.db.Clustering;
 import org.apache.cassandra.db.Digest;
 import org.apache.cassandra.db.marshal.CollectionType;
+import org.apache.cassandra.db.marshal.ByteBufferAccessor;
 import org.apache.cassandra.db.marshal.UserType;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.serializers.MarshalException;
@@ -119,17 +120,8 @@ public abstract class AbstractRow implements Row
         return Iterables.toString(this);
     }
 
-    public String toString(TableMetadata metadata)
-    {
-        return toString(metadata, false);
-    }
-
-    public String toString(TableMetadata metadata, boolean fullDetails)
-    {
-        return toString(metadata, true, fullDetails);
-    }
-
-    public String toString(TableMetadata metadata, boolean includeClusterKeys, boolean fullDetails)
+    @Override
+    public String toString(TableMetadata metadata, boolean includeClusterKeys, boolean fullDetails, Redaction redaction)
     {
         StringBuilder sb = new StringBuilder();
         sb.append("Row");
@@ -142,9 +134,9 @@ public abstract class AbstractRow implements Row
         }
         sb.append(": ");
         if (includeClusterKeys)
-            sb.append(clustering().toString(metadata));
+            sb.append(clustering().toString(metadata, redaction));
         else
-            sb.append(clustering().toCQLString(metadata, Redaction.NONE));
+            sb.append(clustering().toCQLString(metadata, redaction));
         sb.append(" | ");
         boolean isFirst = true;
         for (ColumnData cd : this)
@@ -154,7 +146,7 @@ public abstract class AbstractRow implements Row
             {
                 if (cd.column().isSimple())
                 {
-                    sb.append(cd);
+                    sb.append(((Cell<?>) cd).toString(redaction));
                 }
                 else
                 {
@@ -162,7 +154,7 @@ public abstract class AbstractRow implements Row
                     if (!complexData.complexDeletion().isLive())
                         sb.append("del(").append(cd.column().name).append(")=").append(complexData.complexDeletion());
                     for (Cell<?> cell : complexData)
-                        sb.append(", ").append(cell);
+                        sb.append(", ").append(cell.toString(redaction));
                 }
             }
             else
@@ -174,7 +166,7 @@ public abstract class AbstractRow implements Row
                     if (cell.isTombstone())
                         sb.append("<tombstone>");
                     else
-                        sb.append(Cells.valueString(cell));
+                        sb.append(Cells.valueString(cell, redaction));
                 }
                 else
                 {
@@ -185,8 +177,8 @@ public abstract class AbstractRow implements Row
                     {
                         CollectionType ct = (CollectionType) cd.column().type;
                         transform = cell -> String.format("%s -> %s",
-                                                  ct.nameComparator().getString(cell.path().get(0)),
-                                                  Cells.valueString(cell, ct.valueComparator()));
+                                                  ct.nameComparator().getString(cell.path().get(0), ByteBufferAccessor.instance, redaction),
+                                                  Cells.valueString(cell, ct.valueComparator(), redaction));
 
                     }
                     else if (cd.column().type.isUDT())
@@ -196,7 +188,7 @@ public abstract class AbstractRow implements Row
                             Short fId = ut.nameComparator().getSerializer().deserialize(cell.path().get(0));
                             return String.format("%s -> %s",
                                                  ut.fieldNameAsString(fId),
-                                                 Cells.valueString(cell, ut.fieldType(fId)));
+                                                 Cells.valueString(cell, ut.fieldType(fId), redaction));
                         };
                     }
                     else

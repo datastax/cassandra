@@ -25,6 +25,7 @@ import org.apache.cassandra.db.filter.DataLimits;
 import org.apache.cassandra.db.rows.Row;
 import org.apache.cassandra.dht.*;
 import org.apache.cassandra.transport.ProtocolVersion;
+import org.apache.cassandra.utils.redaction.Redaction;
 
 /**
  * Pages a PartitionRangeReadQuery.
@@ -149,12 +150,12 @@ public class PartitionRangeQueryPager extends AbstractQueryPager<PartitionRangeR
     }
 
     @Override
-    public String toString()
+    public String toString(Redaction redaction)
     {
         return new StringJoiner(", ", PartitionRangeQueryPager.class.getSimpleName() + "[", "]")
-               .add("super=" + super.toString())
-               .add("lastReturnedKey=" + lastReturnedKey)
-               .add("lastReturnedRow=" + (lastReturnedRow != null ? lastReturnedRow.clustering(query.metadata()).toString(query.metadata()) : null))
+               .add("super=" + super.toString(redaction))
+               .add("lastReturnedKey=" + (lastReturnedKey != null ? lastReturnedKey.toString(redaction) : null))
+               .add("lastReturnedRow=" + (lastReturnedRow != null ? lastReturnedRow.clustering(query.metadata()).toString(query.metadata(), redaction) : null))
                .toString();
     }
 }

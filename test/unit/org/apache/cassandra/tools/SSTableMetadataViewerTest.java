@@ -28,6 +28,7 @@ import org.apache.commons.lang3.tuple.Pair;
 import org.junit.BeforeClass;
 import org.junit.Test;
 
+import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.tools.ToolRunner.ToolResult;
 import org.assertj.core.api.Assertions;
 import org.hamcrest.CoreMatchers;
@@ -109,6 +110,19 @@ public class SSTableMetadataViewerTest extends OfflineToolUtils
         assertTrue(tool.getStdout(), CharMatcher.ascii().matchesAllOf(tool.getStdout()));
         Assertions.assertThat(tool.getStdout()).doesNotContain("Widest Partitions");
         Assertions.assertThat(tool.getStdout()).contains(sstable.replaceAll("-Data\\.db$", ""));
+        assertTrue(tool.getCleanedStderr(), tool.getCleanedStderr().isEmpty());
+        assertEquals(0, tool.getExitCode());
+        assertGoodEnvPostTest();
+    }
+
+    @Test
+    public void testCoveredClusteringsAreNotRedacted()
+    {
+        // the offline tool is meant to show the actual data, so it should not use the redacted representation
+        String clusteringSSTable = new File("test/data/legacy-sstables/oa/legacy_tables/legacy_oa_clust/oa-500-big-Data.db").absolutePath();
+        ToolResult tool = ToolRunner.invokeClass(SSTableMetadataViewer.class, clusteringSSTable);
+        Assertions.assertThat(tool.getStdout()).containsPattern("Covered clusterings: \\[\\d+0123456789");
+        Assertions.assertThat(tool.getStdout()).doesNotContain("[?, ?]");
         assertTrue(tool.getCleanedStderr(), tool.getCleanedStderr().isEmpty());
         assertEquals(0, tool.getExitCode());
         assertGoodEnvPostTest();
