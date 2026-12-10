@@ -56,6 +56,7 @@ import org.apache.cassandra.db.compaction.TimeWindowCompactionStrategy;
 import org.apache.cassandra.db.marshal.UTF8Type;
 import org.apache.cassandra.db.marshal.UserType;
 import org.apache.cassandra.db.partitions.PartitionUpdate;
+import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.dsecompat.DseFixtures;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.io.compress.LZ4Compressor;
@@ -77,6 +78,7 @@ import org.apache.cassandra.tracing.TraceKeyspace;
 import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 
+import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_ALLOW_DDL;
 import static org.apache.cassandra.cql3.QueryProcessor.executeOnceInternal;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -145,7 +147,11 @@ public class DseSchemaLoadTest extends CQLTester
 
     private StorageCompatibilityMode storageModeBefore;
 
-    /** The native network (and so {@code StorageService.initServer}) is started once, in NONE mode. */
+    /**
+     * The native network (and so {@code StorageService.initServer}) is started once, in NONE mode: in the DSE 6
+     * mode a fresh node that has not bootstrapped is refused (the guards of the upgrade), and an upgraded node always
+     * starts bootstrapped.
+     */
     @BeforeClass
     public static void startNetworkBeforeTheModeIsSet()
     {
@@ -194,7 +200,12 @@ public class DseSchemaLoadTest extends CQLTester
     {
         // the fixture is a DSE 6.9 schema
         DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_9);
-        loadAndCheckDseSchema(true);
+        // the DDL of the checks (ALTER TABLE, and ALTER KEYSPACE refused for its strategy) would meet the schema
+        // freeze of the mode
+        try (WithProperties allowDdl = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true))
+        {
+            loadAndCheckDseSchema(true);
+        }
     }
 
     @Test

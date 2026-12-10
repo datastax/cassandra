@@ -49,6 +49,7 @@ import org.apache.cassandra.db.marshal.ReversedType;
 import org.apache.cassandra.db.view.View;
 import org.apache.cassandra.exceptions.AlreadyExistsException;
 import org.apache.cassandra.exceptions.InvalidRequestException;
+import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.KeyspaceMetadata;
 import org.apache.cassandra.schema.Keyspaces;
@@ -57,6 +58,7 @@ import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.schema.TableParams;
 import org.apache.cassandra.schema.ViewMetadata;
 import org.apache.cassandra.service.ClientState;
+import org.apache.cassandra.service.DseUpgradeGuards;
 import org.apache.cassandra.transport.Event.SchemaChange;
 import org.apache.cassandra.transport.Event.SchemaChange.Change;
 import org.apache.cassandra.transport.Event.SchemaChange.Target;
@@ -156,6 +158,10 @@ public final class CreateViewStatement extends AlterSchemaStatement
 
             throw new AlreadyExistsException(keyspaceName, viewName);
         }
+
+        // the in-place upgrade from DSE does not support materialized views: refused in a DSE mode, allow_ddl or not
+        if (DseCompat.enabled())
+            DseUpgradeGuards.refuseMaterializedView();
 
         /*
          * Base table validation

@@ -66,13 +66,11 @@ import org.apache.cassandra.db.ConsistencyLevel;
 import org.apache.cassandra.db.SystemKeyspace;
 import org.apache.cassandra.db.marshal.UTF8Type;
 import org.apache.cassandra.exceptions.ConfigurationException;
-import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.exceptions.RequestExecutionException;
 import org.apache.cassandra.exceptions.RequestValidationException;
 import org.apache.cassandra.exceptions.UnauthorizedException;
 import org.apache.cassandra.gms.Gossiper;
 import org.apache.cassandra.net.DseCompat;
-import org.apache.cassandra.net.DseCompatRefusals;
 import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.SchemaConstants;
 import org.apache.cassandra.schema.TableMetadata;
@@ -91,7 +89,6 @@ import org.apache.cassandra.utils.NoSpamLogger;
 import org.apache.cassandra.utils.Pair;
 
 import static org.apache.cassandra.concurrent.ExecutorFactory.Global.executorFactory;
-import static org.apache.cassandra.net.DseCompatRefusals.Reason.UPGRADE_IN_PROGRESS;
 
 /**
  * CassandraAuthorizer is an IAuthorizer implementation that keeps
@@ -279,22 +276,14 @@ public class CassandraAuthorizer implements IAuthorizer
 
     /**
      * Grants the permissions the role does not have yet; DSE's {@code UPDATE} + {@code TRUNCATE} count as
-     * {@code MODIFY}. In the DSE 6 mode, on a data resource, {@code GRANT MODIFY} always writes {@code MODIFY} (a DSE
-     * node may have broken the pair), and {@code GRANT ALL} and a creator's permissions leave out, with a client
-     * warning, the permissions DSE 6 does not have, returned as granted.
-     * @throws InvalidRequestException in the DSE 6 mode, for another grant of a permission DSE 6 does not have
+     * {@code MODIFY}. In the DSE 6 mode (GRANT needs allow_ddl there) the permissions DSE 6 does not have are left out
+     * of data resources with a client warning, and returned as granted.
      */
     public Set<Permission> grant(AuthenticatedUser performer, Set<Permission> permissions, IResource resource, RoleResource grantee)
     throws RequestValidationException, RequestExecutionException
     {
         Set<Permission> unknownToDse = readByDse(resource) ? Sets.intersection(permissions, UNKNOWN_TO_DSE)
                                                            : Collections.emptySet();
-        if (!unknownToDse.isEmpty() && !permissions.equals(resource.applicablePermissions()))
-        {
-            String what = "GRANT " + joined(unknownToDse) + " on data resources";
-            throw new InvalidRequestException(DseCompatRefusals.refuse(what, UPGRADE_IN_PROGRESS));
-        }
-
         Set<String> storedNames = storedPermissionNames(grantee, resource);
         Set<Permission> existingPermissions = existingPermissions(grantee, resource, storedNames, permissions);
         Set<Permission> nonExistingPermissions = Sets.difference(permissions, existingPermissions);
@@ -308,9 +297,6 @@ public class CassandraAuthorizer implements IAuthorizer
             else
                 names.add(permission.name());
         }
-        if (readByDse(resource) && permissions.contains(Permission.MODIFY)
-            && !permissions.equals(resource.applicablePermissions()) && !names.contains(Permission.MODIFY.name()))
-            names.add(Permission.MODIFY.name());
         if (!notGranted.isEmpty())
         {
             String message = String.format("%s not granted to role '%s' on %s: storage_compatibility_mode %s writes " +

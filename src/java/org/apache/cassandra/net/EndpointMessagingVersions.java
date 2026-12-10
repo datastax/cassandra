@@ -19,6 +19,7 @@ package org.apache.cassandra.net;
 
 import java.net.UnknownHostException;
 import java.util.Collections;
+import java.util.Set;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.TimeUnit;
 
@@ -134,6 +135,12 @@ public class EndpointMessagingVersions
     Integer getRawIfKnown(InetAddressAndPort endpoint)
     {
         return versions.get(endpoint);
+    }
+
+    /** The endpoints whose version is known (a live view). */
+    Set<InetAddressAndPort> endpoints()
+    {
+        return versions.keySet();
     }
 
     public boolean knows(InetAddressAndPort endpoint)
