@@ -56,6 +56,11 @@ import org.assertj.core.api.Assertions;
  * per-replica reference in assertions — all remote replicas process the same data so their
  * sensor values are identical.
  *
+ * <p>The serial-read tests execute their read at {@code SERIAL} / {@code LOCAL_SERIAL} (routing through
+ * {@code StorageProxy.readWithPaxos}) rather than at {@link ConsistencyLevel#ALL}; only their seeding
+ * INSERT uses {@code ALL}. They assert on the request-level cost sensors ({@code READ_COST},
+ * {@code WRITE_COST}, {@code TOTAL_COST}) via deltas.
+ *
  * <p>Each test uses a dedicated table so registry values do not bleed across tests (the cluster
  * and its registries are shared for the lifetime of the test class).
  *
