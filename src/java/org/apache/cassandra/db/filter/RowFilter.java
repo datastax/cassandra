@@ -1583,11 +1583,6 @@ public class RowFilter
             return "";
         }
 
-        public String toCQLString(boolean redact)
-        {
-            return toCQLString(redact ? Redaction.REDACT : Redaction.NONE);
-        }
-
         public static class Serializer
         {
             public void serialize(Expression expression, DataOutputPlus out, int version) throws IOException
@@ -1936,7 +1931,7 @@ public class RowFilter
 
         private String likeToCQLString(String pattern, AbstractType<?> type, Redaction redaction, boolean literal)
         {
-            if (redaction == Redaction.REDACT)
+            if (redaction.shouldRedact())
                 return String.format("%s LIKE ?", column.name.toCQLString());
 
             String term = type.getString(value);
@@ -2361,11 +2356,6 @@ public class RowFilter
     {
         private static final DeserializerRegistry deserializers = new DeserializerRegistry();
 
-        @Override
-        public String toCQLString(Redaction redaction)
-        {
-            return toCQLString(redaction == Redaction.REDACT);
-        }
         private static final class DeserializerRegistry
         {
             private final AtomicInteger counter = new AtomicInteger(0);

@@ -19,6 +19,7 @@ package org.apache.cassandra.transport.messages;
 
 import io.netty.buffer.ByteBuf;
 
+import org.apache.cassandra.db.marshal.Redaction;
 import org.apache.cassandra.transport.Message;
 import org.apache.cassandra.transport.ProtocolVersion;
 
@@ -50,7 +51,7 @@ public class ReadyMessage extends Message.Response
     }
 
     @Override
-    public String toString()
+    public String toString(Redaction redaction)
     {
         return "READY";
     }

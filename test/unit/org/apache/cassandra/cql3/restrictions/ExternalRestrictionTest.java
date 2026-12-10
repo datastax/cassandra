@@ -40,6 +40,7 @@ import org.apache.cassandra.cql3.statements.SelectStatement;
 import org.apache.cassandra.db.DecoratedKey;
 import org.apache.cassandra.db.filter.RowFilter;
 import org.apache.cassandra.db.marshal.Int32Type;
+import org.apache.cassandra.db.marshal.Redaction;
 import org.apache.cassandra.db.rows.Row;
 import org.apache.cassandra.index.Index;
 import org.apache.cassandra.io.util.DataOutputPlus;
@@ -144,7 +145,8 @@ public class ExternalRestrictionTest extends CQLTester
         }
 
         @Override
-        public String toCQLString(boolean redact) {
+        public String toCQLString(Redaction redaction)
+        {
             return String.format("%s %s %s",
                     column.name.toCQLString(),
                     operator,

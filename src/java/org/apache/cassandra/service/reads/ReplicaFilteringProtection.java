@@ -86,11 +86,11 @@ import org.apache.cassandra.utils.btree.BTreeSet;
  * Helper in charge of collecting additional queries to be done on the coordinator to protect against invalid results
  * being included due to replica-side filtering (secondary indexes or {@code ALLOW * FILTERING}).
  * <p>
- * When using replica-side filtering with CL > ONE, a replica can send a stale result satisfying the filter, while 
- * updated replicas won't send a corresponding tombstone to discard that result during reconciliation. This helper 
+ * When using replica-side filtering with CL > ONE, a replica can send a stale result satisfying the filter, while
+ * updated replicas won't send a corresponding tombstone to discard that result during reconciliation. This helper
  * identifies the rows in a replica response that don't have a corresponding row in other replica responses (or don't
  * have corresponding cell values), and requests them by primary key on the "silent" replicas in a second fetch round.
- * 
+ *
  * @see <a href="https://issues.apache.org/jira/browse/CASSANDRA-8272">CASSANDRA-8272</a>
  * @see <a href="https://issues.apache.org/jira/browse/CASSANDRA-8273">CASSANDRA-8273</a>
  * @see <a href="https://issues.apache.org/jira/browse/CASSANDRA-15907">CASSANDRA-15907</a>
@@ -220,7 +220,7 @@ public class ReplicaFilteringProtection<E extends Endpoints<E>>
         final EncodingStats stats;
         final boolean[] silentRowAt;
         final boolean[] silentColumnAt;
-        
+
         PartitionMergeListerner(DecoratedKey partitionKey, List<UnfilteredRowIterator> versions)
         {
             key = partitionKey;
@@ -305,8 +305,8 @@ public class ReplicaFilteringProtection<E extends Endpoints<E>>
                 }
 
                 for (int i = 0; i < versions.length; i++)
-                    // Mark the replica silent if it is silent about this column and there is actually 
-                    // divergence between the replicas. (i.e. If all replicas are silent for this 
+                    // Mark the replica silent if it is silent about this column and there is actually
+                    // divergence between the replicas. (i.e. If all replicas are silent for this
                     // column, there is nothing to fetch to complete the row anyway.)
                     silentRowAt[i] |= silentColumnAt[i] && !allSilent;
             }
@@ -345,11 +345,11 @@ public class ReplicaFilteringProtection<E extends Endpoints<E>>
             // of cached rows we have had during the query.
             if (!hitFailureThreshold && maxRowsCached > cachedRowsWarnThreshold)
             {
-                String unredactedMessage = cachedRowsWarnMessage(Redaction.NONE);
+                String sensitiveMessage = cachedRowsWarnMessage(Redaction.NONE);
                 String redactedMessage = cachedRowsWarnMessage(Redaction.REDACT);
-                ClientWarn.instance.warn(unredactedMessage);
+                ClientWarn.instance.warn(sensitiveMessage);
                 oneMinuteLogger.warn(redactedMessage);
-                Tracing.trace(unredactedMessage);
+                Tracing.traceSensitive(sensitiveMessage, redactedMessage);
             }
         }
 
@@ -401,11 +401,11 @@ public class ReplicaFilteringProtection<E extends Endpoints<E>>
         if (currentRowsCached == cachedRowsFailThreshold + 1)
         {
             hitFailureThreshold = true;
-            String unredactedMessage = cachedRowsFailMessage(Redaction.NONE);
+            String sensitiveMessage = cachedRowsFailMessage(Redaction.NONE);
             String redactedMessage = cachedRowsFailMessage(Redaction.REDACT);
 
             logger.error(redactedMessage);
-            Tracing.trace(unredactedMessage);
+            Tracing.traceSensitive(sensitiveMessage, redactedMessage);
             throw new OverloadedException(redactedMessage);
         }
     }
@@ -690,9 +690,9 @@ public class ReplicaFilteringProtection<E extends Endpoints<E>>
                 toFetch = BTreeSet.builder(command.metadata().comparator);
 
             if (row.isStatic())
-                // If there is an expression on a static column, the static row must be marked unresolved and the 
+                // If there is an expression on a static column, the static row must be marked unresolved and the
                 // partition fetched, as completing the static row could produce matches across the entire partition.
-                // The static row itself will still be retrieved and completed if there is any unresolved non-static 
+                // The static row itself will still be retrieved and completed if there is any unresolved non-static
                 // row, however, ensuring the latest static values are returned from the query.
                 unresolvedStatic = command.rowFilter().hasStaticExpression();
             else

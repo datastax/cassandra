@@ -17,7 +17,15 @@
 package org.apache.cassandra.db.marshal;
 
 import java.nio.ByteBuffer;
+import java.util.Locale;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import javax.annotation.Nullable;
+
+import org.apache.commons.lang3.StringUtils;
+
+import org.apache.cassandra.cql3.ReservedKeywords;
+import org.apache.cassandra.exceptions.CassandraException;
 
 /**
  * Utility class for redacting sensitive data values while preserving some orientative size information.
@@ -62,6 +70,8 @@ public final class RedactionUtil
     private static final int MIB_10 = 10 * MIB;
     private static final int MIB_100 = 100 * MIB;
     private static final int GIB = 1024 * MIB;
+
+    private static final Pattern WORD = Pattern.compile("[^\\p{javaWhitespace}]+");
 
     private RedactionUtil()
     {
@@ -135,5 +145,57 @@ public final class RedactionUtil
 
         // above 1 GiB
         return REDACTED_1GIB;
+    }
+
+    /**
+     * Redacts a CQL string that has not been parsed, so we can't know where its sensitive data is.
+     * Only the leading consecutive CQL reserved keywords are kept, followed by an ellipsis.
+     * For example, {@code INSERT  INTO k.t (k) VALUES (1)} is redacted as {@code INSERT INTO ...}.
+     *
+     * @param cql a CQL query
+     * @return the redacted CQL query
+     */
+    public static String redactUnparsedCQL(String cql)
+    {
+        if (cql == null || cql.isEmpty())
+            return StringUtils.EMPTY;
+
+        StringBuilder redacted = new StringBuilder();
+        Matcher words = WORD.matcher(cql);
+        boolean reserved = true;
+        while (reserved && words.find())
+        {
+            String word = words.group().toUpperCase(Locale.ROOT);
+            reserved = ReservedKeywords.isReserved(word);
+            if (reserved)
+                redacted.append(word).append(' ');
+        }
+
+        return redacted.append("...").toString();
+    }
+
+    /**
+     * Describes an exception in a way that is safe to be written to logs. Messages of exceptions can contain sensitive
+     * data, so only the class of the exception is included, plus the redacted message if the exception provides one.
+     *
+     * @param t an exception
+     * @return a description of the exception without sensitive data
+     * @see CassandraException#getRedactedMessage()
+     */
+    public static String redact(Throwable t)
+    {
+        String redactedMessage = t instanceof WithRedactedMessage ? ((WithRedactedMessage) t).getRedactedMessage() : null;
+        return redactedMessage == null
+               ? t.getClass().getSimpleName()
+               : t.getClass().getSimpleName() + ": " + redactedMessage;
+    }
+
+    /**
+     * Something providing a redacted message suitable to be printed in logs or any other unsafe place.
+     */
+    public interface WithRedactedMessage
+    {
+        @Nullable
+        String getRedactedMessage();
     }
 }

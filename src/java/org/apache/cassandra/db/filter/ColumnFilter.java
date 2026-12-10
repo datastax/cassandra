@@ -850,7 +850,7 @@ public abstract class ColumnFilter
 
         private String toString(Iterator<ColumnMetadata> columns, boolean cql, Redaction redaction)
         {
-            assert cql || redaction == Redaction.NONE : "Cannot redact non-CQL representation";
+            assert cql || !redaction.shouldRedact() : "Cannot redact non-CQL representation";
 
             StringJoiner joiner = cql ? new StringJoiner(", ") : new StringJoiner(", ", "[", "]");
 
