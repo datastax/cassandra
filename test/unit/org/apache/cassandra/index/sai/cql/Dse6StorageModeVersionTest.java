@@ -19,7 +19,9 @@ package org.apache.cassandra.index.sai.cql;
 import java.util.Set;
 
 import org.junit.After;
+import org.junit.AfterClass;
 import org.junit.Before;
+import org.junit.BeforeClass;
 import org.junit.Test;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
@@ -30,6 +32,7 @@ import org.apache.cassandra.index.sai.disk.format.Version;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.SAI_VERSION_SELECTOR_CLASS;
+import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_ALLOW_DDL;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
@@ -37,7 +40,22 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 public class Dse6StorageModeVersionTest extends SAITester
 {
+    // the DSE 6 mode freezes the schema: the tests create theirs in it
+    private static WithProperties allowDdl;
+
     private StorageCompatibilityMode storageModeBefore;
+
+    @BeforeClass
+    public static void allowDdl()
+    {
+        allowDdl = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true);
+    }
+
+    @AfterClass
+    public static void restoreDdlFreeze()
+    {
+        allowDdl.close();
+    }
 
     @Before
     public void save()

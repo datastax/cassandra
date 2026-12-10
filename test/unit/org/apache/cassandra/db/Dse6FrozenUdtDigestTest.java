@@ -41,6 +41,8 @@ import org.apache.cassandra.db.rows.BufferCell;
 import org.apache.cassandra.db.rows.Cell;
 import org.apache.cassandra.db.rows.Row;
 import org.apache.cassandra.db.rows.UnfilteredRowIterator;
+import org.apache.cassandra.distributed.shared.WithProperties;
+import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.io.util.DataInputBuffer;
 import org.apache.cassandra.io.util.DataOutputBuffer;
 import org.apache.cassandra.net.MessagingService;
@@ -51,6 +53,7 @@ import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.Hex;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 
+import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_ALLOW_DDL;
 import static org.apache.cassandra.utils.StorageCompatibilityMode.DSE_6_8;
 import static org.apache.cassandra.utils.StorageCompatibilityMode.DSE_6_9;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -132,7 +135,11 @@ public class Dse6FrozenUdtDigestTest extends CQLTester
         DatabaseDescriptor.setStorageCompatibilityMode(DSE_6_8);
         reopenSSTables();
         assertThat(keepsDigestAsRead()).isFalse();
-        execute("ALTER TYPE " + KEYSPACE + '.' + type + " ADD c int");
+        // as done on DSE before the upgrade: the schema freeze of the mode refuses it
+        try (WithProperties allowDdl = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true))
+        {
+            execute("ALTER TYPE " + KEYSPACE + '.' + type + " ADD c int");
+        }
         reopenSSTables();
 
         // the sstable's header has the type without c
@@ -325,12 +332,18 @@ public class Dse6FrozenUdtDigestTest extends CQLTester
         }
     }
 
+    /**
+     * Opens the table's sstables again from disk, as a restart does; {@code nodetool refresh} would, but the DSE 6
+     * modes refuse it.
+     */
     private void reopenSSTables()
     {
         LifecycleTransaction.waitForDeletions();
         ColumnFamilyStore cfs = getCurrentColumnFamilyStore();
         cfs.clearUnsafe();
-        cfs.loadNewSSTables();
+        Directories.SSTableLister lister = cfs.getDirectories().sstableLister(Directories.OnTxnErr.IGNORE);
+        cfs.getTracker()
+           .addInitialSSTables(SSTableReader.openAll(cfs, lister.skipTemporary(true).list().entrySet(), cfs.metadata));
     }
 
     private static ColumnMetadata udtColumn()
