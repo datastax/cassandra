@@ -551,6 +551,10 @@ public enum CassandraRelevantProperties
      * files untouched, and create new files (with a different file name) instead.
      */
     IMMUTABLE_SAI_COMPONENTS("cassandra.sai.immutable_components", "false"),
+    /** The class to use for deciding whether to use immutable SAI components on a per-keyspace basis. If unset,
+     * {@link #IMMUTABLE_SAI_COMPONENTS} is used for all keyspaces.
+     */
+    IMMUTABLE_SAI_COMPONENTS_CONFIG_PROVIDER_CLASS("cassandra.sai.immutable_components.config_provider.class", ""),
     /** Minimum SAI index version to which immutable components can apply. If the SAI version used is strictly lower
      * that the version configured here, then immutable components will _not_ be used even if the previous flag is set
      * to `true`. You can set this to `aa` to enable immutable components on every version.
@@ -847,6 +851,14 @@ public enum CassandraRelevantProperties
 
     /** Controls the hnsw vector cache size, in bytes, per index segment. 0 to disable */
     SAI_HNSW_VECTOR_CACHE_BYTES("cassandra.sai.vector_search.vector_cache_bytes", String.valueOf(4 * 1024 * 1024)),
+
+    /**
+     * If true, a non-initial SAI index build that is stopped always fails by throwing
+     * {@link org.apache.cassandra.db.compaction.CompactionInterruptedException}, instead of possibly returning
+     * normally as if it had completed. Set by processes that rely on a stopped index build failing in order to retry it,
+     * such as CNDB compactors.
+     */
+    SAI_INDEX_BUILD_FAIL_ON_STOP("cassandra.sai.index_build.fail_on_stop", "false"),
 
     /**
      * Whether to enable SAI index metrics such as memtable flush metrics, compaction metrics, and disk usage metrics.
