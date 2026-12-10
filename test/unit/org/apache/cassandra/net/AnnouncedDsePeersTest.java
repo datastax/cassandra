@@ -17,6 +17,7 @@
 package org.apache.cassandra.net;
 
 import org.junit.After;
+import org.junit.BeforeClass;
 import org.junit.Test;
 import org.slf4j.LoggerFactory;
 
@@ -24,6 +25,8 @@ import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
+import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.gms.Gossiper;
 import org.apache.cassandra.locator.InetAddressAndPort;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -35,10 +38,17 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 public class AnnouncedDsePeersTest
 {
+    @BeforeClass
+    public static void setUp()
+    {
+        DatabaseDescriptor.daemonInitialization();
+    }
+
     @After
     public void forgetAll()
     {
         AnnouncedDsePeers.forgetAll();
+        Gossiper.instance.clearUnsafe();
     }
 
     /** An announcement is kept for every port of its address until forgotten. */
@@ -83,6 +93,50 @@ public class AnnouncedDsePeersTest
 
         AnnouncedDsePeers.rekey(silent.getAddress(), broadcast);
         assertThat(AnnouncedDsePeers.version(broadcast)).isEqualTo(DseCompat.DSE_681_VERSION);
+    }
+
+    /**
+     * A third message naming a peer the gossiper has just removed, or a first message from that peer's address, records
+     * no announcement for it.
+     */
+    @Test
+    public void nothingIsRecordedForARemovedPeer() throws Exception
+    {
+        InetAddressAndPort source = InetAddressAndPort.getByName("127.0.0.235:7000");
+        InetAddressAndPort removed = InetAddressAndPort.getByName("127.0.0.236"); // at the storage port
+        AnnouncedDsePeers.record(source.getAddress(), DseCompat.DSE_681_VERSION);
+        Gossiper.instance.replacementQuarantine(removed);
+
+        AnnouncedDsePeers.rekey(source.getAddress(), removed);
+        assertThat(AnnouncedDsePeers.announced(source)).isFalse();
+        assertThat(AnnouncedDsePeers.announced(removed)).isFalse();
+
+        AnnouncedDsePeers.record(removed.getAddress(), DseCompat.DSE_681_VERSION);
+        assertThat(AnnouncedDsePeers.announced(removed)).isFalse();
+    }
+
+    /** An endpoint removed at a port other than the storage port quarantines its whole address, as forgetting does. */
+    @Test
+    public void nothingIsRecordedForAnAddressRemovedAtAnotherPort() throws Exception
+    {
+        InetAddressAndPort removed = InetAddressAndPort.getByName("127.0.0.237:7001");
+        assertThat(removed.getPort()).isNotEqualTo(DatabaseDescriptor.getStoragePort());
+        Gossiper.instance.replacementQuarantine(removed);
+
+        AnnouncedDsePeers.record(removed.getAddress(), DseCompat.DSE_681_VERSION);
+        assertThat(AnnouncedDsePeers.announced(removed)).isFalse();
+
+        InetAddressAndPort source = InetAddressAndPort.getByName("127.0.0.238");
+        AnnouncedDsePeers.record(source.getAddress(), DseCompat.DSE_681_VERSION);
+        assertThat(AnnouncedDsePeers.announced(source)).isTrue();
+        AnnouncedDsePeers.rekey(source.getAddress(), InetAddressAndPort.getByAddress(removed.getAddress()));
+        assertThat(AnnouncedDsePeers.announced(source)).isFalse();
+        assertThat(AnnouncedDsePeers.announced(removed)).isFalse();
+
+        // recorded again once the quarantine is over
+        Gossiper.instance.clearUnsafe();
+        AnnouncedDsePeers.record(removed.getAddress(), DseCompat.DSE_681_VERSION);
+        assertThat(AnnouncedDsePeers.version(removed)).isEqualTo(DseCompat.DSE_681_VERSION);
     }
 
     /** An announcement is logged at DEBUG when the DSE version recorded for its address changes. */
