@@ -47,9 +47,11 @@ import org.apache.cassandra.exceptions.StartupException;
 import org.apache.cassandra.gms.Gossiper;
 import org.apache.cassandra.io.sstable.SequenceBasedSSTableId;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
+import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.locator.RangesAtEndpoint;
 import org.apache.cassandra.service.DseAccessControlCheck;
+import org.apache.cassandra.service.DseNonCoreTraces;
 import org.apache.cassandra.service.StorageProxy;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.streaming.StreamOperation;
@@ -84,6 +86,11 @@ public class Dse6GuardsTest extends TestBaseImpl
                                                           "with DSE access controls: this software does not " +
                                                           "enforce them; found: ";
     private static final String ROW_GRANT = "VALUES ('analyst', 'rows/top_secret/data/ks1/table1', {'SELECT'})";
+    private static final String NON_CORE_REFUSED = "storage_compatibility_mode DSE_6_8 refuses starting with " +
+                                                   "DSE features: this software does not support them; remove " +
+                                                   "them on DSE as the preflight report says; found: ";
+    private static final String CREATE_ADVREP = "CREATE KEYSPACE dse_advrep WITH replication = " +
+                                                "{'class': 'SimpleStrategy', 'replication_factor': 1}";
     /** A DSE node that exists only in the gossip state injected on node 1. */
     static final String DSE_NODE = "127.0.10.99:7012";
     /** A subnet of its own: in-JVM clusters of other suites on 127.0.0.x must not reach these nodes. */
@@ -91,7 +98,8 @@ public class Dse6GuardsTest extends TestBaseImpl
 
     /**
      * The {@code DSE_6} mode sets {@code cassandra.trie_index_format_version} as a system property, which the in-JVM
-     * instances share: every test starts without it and restores it, so that the order of the tests does not matter.
+     * instances share: every test starts without it and restores it, so that the order of the tests does not matter
+     * (the {@code NONE} test must not run with the trie version of the mode).
      */
     private WithProperties trieIndexFormatVersion;
 
@@ -459,6 +467,112 @@ public class Dse6GuardsTest extends TestBaseImpl
         }
     }
 
+    @Test
+    public void aKeyspaceOfAnUnsupportedDseFeatureRefusesTheStart() throws Throwable
+    {
+        try (Cluster cluster = formerDseNodes(1, builder -> {}))
+        {
+            IInvokableInstance node = cluster.get(1);
+            // the keyspace of DSE Advanced Replication, empty, as DSE creates it; the schema is frozen in DSE_6 mode,
+            // the property lets the test create it
+            try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true))
+            {
+                cluster.schemaChange(CREATE_ADVREP);
+            }
+            String refusal = NON_CORE_REFUSED + "[keyspace dse_advrep]";
+            Throwable check = catchThrowable(() -> node.runOnInstance(Dse6GuardsTest::nonCoreTracesCheck));
+            assertThat(check).isNotNull();
+            assertThat(messages(check)).contains(refusal);
+
+            // the node does not start again in DSE_6 mode while the keyspace exists
+            node.shutdown().get();
+            Throwable failure = catchThrowable(node::startup);
+            assertThat(failure).isNotNull();
+            assertThat(messages(failure)).contains(refusal);
+            shutdownIfRunning(node);
+        }
+    }
+
+    @Test
+    public void aSearchIndexAndASolrDataDirectoryRefuseTheStart() throws Throwable
+    {
+        try (Cluster cluster = formerDseNodes(1, builder -> {}))
+        {
+            IInvokableInstance node = cluster.get(1);
+            try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true))
+            {
+                cluster.schemaChange(withKeyspace("CREATE TABLE %s.searched (k int PRIMARY KEY, v text)"));
+            }
+            // the row of system_schema.indexes DSE writes for CREATE SEARCH INDEX ON the table (its class and
+            // target), and
+            // the empty solr.data directory of a Search node, in the first data directory
+            node.executeInternal("INSERT INTO system_schema.indexes " +
+                                 "(keyspace_name, table_name, index_name, kind, options) " +
+                                 "VALUES (?, 'searched', 'searched_solr_query_index', 'CUSTOM', " +
+                                 "{'class_name': 'com.datastax.bdp.search.solr.Cql3SolrSecondaryIndex', " +
+                                 "'target': 'solr_query'})", KEYSPACE);
+            node.flush("system_schema");
+            String solrData = node.callOnInstance(() -> {
+                File directory = new File(DatabaseDescriptor.getAllDataFileLocations()[0], DseNonCoreTraces.SOLR_DATA);
+                directory.createDirectoriesIfNotExists();
+                return directory.toString();
+            });
+
+            // one refusal from the startup check, before the index is instantiated
+            node.shutdown().get();
+            Throwable failure = catchThrowable(node::startup);
+            assertThat(failure).isNotNull();
+            assertThat(messages(failure)).contains(NON_CORE_REFUSED + "[search index " + KEYSPACE + ".searched." +
+                                                   "searched_solr_query_index, directory " + solrData + ']');
+            shutdownIfRunning(node);
+        }
+    }
+
+    /** The startup check of the traces of the DSE features this software does not support, run inside an instance. */
+    private static void nonCoreTracesCheck()
+    {
+        try
+        {
+            DseNonCoreTraces.verifyAtStartup();
+        }
+        catch (StartupException e)
+        {
+            throw new RuntimeException(e.getMessage(), e);
+        }
+    }
+
+    @Test
+    public void noneModeIsUnchanged() throws Throwable
+    {
+        try (Cluster cluster = init(Cluster.build(1)
+                                           .withSubnet(SUBNET)
+                                           .withDynamicPortAllocation(true)
+                                           .withConfig(c -> c.with(Feature.NETWORK, Feature.GOSSIP))
+                                           .start()))
+        {
+            cluster.schemaChange(withKeyspace("CREATE TABLE %s.t (id int PRIMARY KEY, v text)"));
+            cluster.coordinator(1).execute(withKeyspace("ALTER TABLE %s.t ADD w int"), ConsistencyLevel.ALL);
+            cluster.coordinator(1).execute("INSERT INTO system_auth.role_permissions (role, resource, permissions) " +
+                                           ROW_GRANT, ConsistencyLevel.ALL);
+            cluster.get(1).nodetoolResult("upgradesstables", KEYSPACE, "t").asserts().success();
+            cluster.get(1).nodetoolResult("refresh", KEYSPACE, "t").asserts().success();
+            cluster.get(1).runOnInstance(Dse6GuardsTest::startupCheck);
+            String out = cluster.get(1).nodetoolResult("compatstatus").getStdout();
+            assertThat(out).contains("Storage compatibility mode   : HCD_1");
+            assertThat(out).contains("Requests refused (upgrade)   : 0\n");
+            assertThat(cluster.get(1).logs().grep("DSE 6 upgrade status").getResult()).isEmpty();
+            assertThat(cluster.get(1).logs().grep("DSE access controls").getResult()).isEmpty();
+
+            // the traces of the DSE features this software does not support are not looked for: a node with the
+            // keyspace of DSE Advanced Replication and a solr.data directory restarts
+            cluster.schemaChange(CREATE_ADVREP);
+            cluster.get(1).runOnInstance(() -> new File(DatabaseDescriptor.getAllDataFileLocations()[0],
+                                                        DseNonCoreTraces.SOLR_DATA).createDirectoriesIfNotExists());
+            cluster.get(1).shutdown().get();
+            cluster.get(1).startup();
+        }
+    }
+
     private static WithProperties ignoreRestrictions()
     {
         CassandraRelevantProperties override =
@@ -467,7 +581,7 @@ public class Dse6GuardsTest extends TestBaseImpl
     }
 
     /** A node whose start was refused is usually not running any more; one whose start got further is stopped. */
-    private static void shutdownIfRunning(IInvokableInstance node) throws Exception
+    static void shutdownIfRunning(IInvokableInstance node) throws Exception
     {
         if (!node.isShutdown())
             node.shutdown().get();
@@ -516,7 +630,7 @@ public class Dse6GuardsTest extends TestBaseImpl
     }
 
     /** The messages of a throwable and its causes, one per line. */
-    private static String messages(Throwable t)
+    static String messages(Throwable t)
     {
         StringBuilder messages = new StringBuilder();
         for (Throwable cause = t; cause != null; cause = cause.getCause())
