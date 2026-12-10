@@ -48,7 +48,8 @@ final class AnnouncedDsePeers
 
     /**
      * Records that {@code source} announced DSE messaging version {@code dseVersion}; done before the peer is answered,
-     * as it reconnects at once. Logged at DEBUG when the recorded version changes.
+     * as it reconnects at once. Ignored while the gossiper quarantines a removed endpoint at that address. Logged at
+     * DEBUG when the recorded version changes.
      */
     static void record(InetAddress source, int dseVersion)
     {

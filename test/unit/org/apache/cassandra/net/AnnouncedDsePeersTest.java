@@ -128,8 +128,15 @@ public class AnnouncedDsePeersTest
 
         InetAddressAndPort source = InetAddressAndPort.getByName("127.0.0.238");
         AnnouncedDsePeers.record(source.getAddress(), DseCompat.DSE_681_VERSION);
+        assertThat(AnnouncedDsePeers.announced(source)).isTrue();
         AnnouncedDsePeers.rekey(source.getAddress(), InetAddressAndPort.getByAddress(removed.getAddress()));
+        assertThat(AnnouncedDsePeers.announced(source)).isFalse();
         assertThat(AnnouncedDsePeers.announced(removed)).isFalse();
+
+        // recorded again once the quarantine is over
+        Gossiper.instance.clearUnsafe();
+        AnnouncedDsePeers.record(removed.getAddress(), DseCompat.DSE_681_VERSION);
+        assertThat(AnnouncedDsePeers.version(removed)).isEqualTo(DseCompat.DSE_681_VERSION);
     }
 
     /** An announcement is logged at DEBUG when the DSE version recorded for its address changes. */

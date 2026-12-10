@@ -27,6 +27,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
 
 import org.junit.After;
@@ -594,6 +595,9 @@ public class DseDialectVersionsTest
         }
     }
 
+    public static volatile Thread ANNOUNCE_ON;
+    public static final AtomicInteger ANNOUNCED_DURING_REMOVAL = new AtomicInteger();
+
     /**
      * A DSE-flagged first message handled right after the gossiper's removal forgets the announcement records nothing:
      * the removed endpoint is quarantined first.
@@ -603,13 +607,21 @@ public class DseDialectVersionsTest
     {
         dse6();
         InetAddressAndPort removed = InetAddressAndPort.getByName("127.0.0.226:7000");
+        // only on this thread: other threads may forget announcements meanwhile
+        ANNOUNCE_ON = Thread.currentThread();
+        ANNOUNCED_DURING_REMOVAL.set(0);
         Injection announce = Injections.newCustom("announce_after_the_removal_forgets")
                                        .add(InvokePointBuilder.newInvokePoint()
                                                               .onClass(AnnouncedDsePeers.class)
                                                               .onMethod("forget")
                                                               .atExit())
-                                       .add(ActionBuilder.newActionBuilder().actions()
-                                                         .doAction(Expression.expr(DseDialectVersionsTest.class.getName())
+                                       .add(ActionBuilder.newActionBuilder()
+                                                         .conditions()
+                                                         .when(DseDialectVersionsTest.class.getName() +
+                                                               ".ANNOUNCE_ON == Thread.currentThread()")
+                                                         .actions()
+                                                         .doAction(Expression.expr(DseDialectVersionsTest.class
+                                                                                   .getName())
                                                                              .method("announce")
                                                                              .args(Expression.arg(1))))
                                        .build();
@@ -618,11 +630,13 @@ public class DseDialectVersionsTest
             Gossiper.instance.initializeNodeUnsafe(removed, UUID.randomUUID(), VERSION_40, 1);
             Injections.inject(announce);
             Gossiper.instance.removeEndpoint(removed);
+            assertThat(ANNOUNCED_DURING_REMOVAL.get()).as("announced during the removal").isEqualTo(1);
             assertThat(AnnouncedDsePeers.announced(removed)).isFalse();
         }
         finally
         {
             Injections.deleteAll();
+            ANNOUNCE_ON = null;
             Gossiper.instance.unsafeAnnulEndpoint(removed);
             MessagingService.instance().versions.reset(removed);
             AnnouncedDsePeers.forgetAll();
@@ -632,6 +646,7 @@ public class DseDialectVersionsTest
     /** Called by the injection of {@link #announcementDuringTheRemovalIsNotRecorded}. */
     public static void announce(InetAddressAndPort peer)
     {
+        ANNOUNCED_DURING_REMOVAL.incrementAndGet();
         AnnouncedDsePeers.record(peer.getAddress(), DseCompat.DSE_681_VERSION);
     }
 

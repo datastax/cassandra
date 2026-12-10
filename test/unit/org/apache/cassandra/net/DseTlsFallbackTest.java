@@ -390,10 +390,12 @@ public class DseTlsFallbackTest
             }
             else
             {
-                // the encrypted strategies fail first, and the refusal keeps their failure as the cause
-                assertThatThrownBy(() -> NettyStreamingConnectionFactory.connect(template, current_version, StreamingChannel.Kind.CONTROL))
-                .as(as).isInstanceOf(IOException.class).hasMessage("failed to connect to " + peer + " for streaming data")
-                .hasCauseInstanceOf(Throwable.class);
+                // the encrypted strategies fail first with an SSL error, else NO_SSL is not reached: kept as the cause
+                assertThatThrownBy(() -> NettyStreamingConnectionFactory.connect(template, current_version,
+                                                                                 StreamingChannel.Kind.CONTROL))
+                .as(as).isInstanceOf(IOException.class)
+                .hasMessage("failed to connect to " + peer + " for streaming data")
+                .satisfies(e -> assertThat(InternodeConnectionUtils.isSSLError(e.getCause())).as(as).isTrue());
                 assertThat(warnings(appender)).as(as).hasSize(1);
                 assertThat(warnings(appender).get(0).getFormattedMessage()).as(as).startsWith(WARN_PREFIX + peer + " ");
             }
