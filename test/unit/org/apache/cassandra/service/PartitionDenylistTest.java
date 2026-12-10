@@ -30,10 +30,13 @@ import org.apache.cassandra.cql3.UntypedResultSet;
 import org.apache.cassandra.cql3.statements.schema.CreateTableStatement;
 import org.apache.cassandra.db.ConsistencyLevel;
 import org.apache.cassandra.exceptions.InvalidRequestException;
+import org.apache.cassandra.net.DseCompatRefusals;
 import org.apache.cassandra.schema.KeyspaceMetadata;
 import org.apache.cassandra.schema.KeyspaceParams;
+import org.apache.cassandra.schema.PartitionDenylist;
 import org.apache.cassandra.schema.SchemaTestUtil;
 import org.apache.cassandra.schema.Tables;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.apache.cassandra.cql3.QueryProcessor.process;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -140,6 +143,42 @@ public class PartitionDenylistTest
         assertThatThrownBy(() -> process("SELECT * FROM " + ks_cql + ".table1 WHERE keyone='bbb' and keytwo='ccc'", ConsistencyLevel.ONE))
                            .isInstanceOf(InvalidRequestException.class)
                            .hasMessageContaining("Unable to read denylisted partition");
+    }
+
+    /**
+     * In the DSE 6 compatibility mode the denylist is off, whatever partition_denylist_enabled says (its table is created
+     * once the mode is dropped): nothing is denied, and loading it or changing it is refused with the reason.
+     */
+    @Test
+    public void testDenylistOffInDse6Mode()
+    {
+        String unavailable = "storage_compatibility_mode DSE_6_8 refuses partition denylist: it is not available " +
+                             "while the upgrade from DSE is in progress";
+        StorageCompatibilityMode modeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
+        long refusedBefore = DseCompatRefusals.count(PartitionDenylist.REFUSED_IN_DSE6);
+        int attemptsBefore = StorageProxy.instance.getPartitionDenylistLoadAttempts();
+        try
+        {
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
+            // the key denylisted by setup() is not denied in the mode
+            process("SELECT * FROM " + ks_cql + ".table1 WHERE keyone='bbb' and keytwo='ccc'", ConsistencyLevel.ONE);
+            Assert.assertFalse(StorageProxy.instance.isKeyDenylisted(ks_cql, "table1", "bbb:ccc"));
+
+            assertThatThrownBy(() -> denylist("table1", "aaa:bbb")).isInstanceOf(IllegalStateException.class).hasMessage(unavailable);
+            assertThatThrownBy(() -> removeDenylist(ks_cql, "table1", "bbb:ccc")).isInstanceOf(IllegalStateException.class).hasMessage(unavailable);
+            assertThatThrownBy(PartitionDenylistTest::refreshList).isInstanceOf(IllegalStateException.class).hasMessage(unavailable);
+            Assert.assertEquals(refusedBefore + 3, DseCompatRefusals.count(PartitionDenylist.REFUSED_IN_DSE6));
+
+            // the start-up load is skipped, not retried
+            StorageProxy.instance.initialLoadPartitionDenylist();
+            Assert.assertEquals(attemptsBefore, StorageProxy.instance.getPartitionDenylistLoadAttempts());
+        }
+        finally
+        {
+            DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
+        }
+        // without the mode the key is denied again
+        testReadDenylisted();
     }
 
     @Test
