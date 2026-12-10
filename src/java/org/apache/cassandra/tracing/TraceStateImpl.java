@@ -22,6 +22,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.function.Supplier;
 
 import com.google.common.annotations.VisibleForTesting;
 import org.slf4j.Logger;
@@ -71,12 +72,25 @@ public class TraceStateImpl extends TraceState
     @Override
     protected void traceImpl(String sensitiveMessage, String redactedMessage)
     {
+        addEvent(sensitiveMessage);
+        if (logger.isTraceEnabled())
+            logger.trace("Adding <{}> to trace events", redactedMessage);
+    }
+
+    @Override
+    protected void traceImpl(String sensitiveMessage, Supplier<String> redactedMessage)
+    {
+        addEvent(sensitiveMessage);
+        if (logger.isTraceEnabled())
+            logger.trace("Adding <{}> to trace events", redactedMessage.get());
+    }
+
+    private void addEvent(String sensitiveMessage)
+    {
         final String threadName = Thread.currentThread().getName();
         final int elapsed = elapsed();
 
         executeMutation(TraceKeyspace.makeEventMutation(sessionIdBytes, sensitiveMessage, elapsed, threadName, ttl));
-        if (logger.isTraceEnabled())
-            logger.trace("Adding <{}> to trace events", redactedMessage);
     }
 
     /**

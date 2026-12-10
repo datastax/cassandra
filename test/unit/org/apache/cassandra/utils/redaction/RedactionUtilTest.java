@@ -44,6 +44,24 @@ public class RedactionUtilTest
         // we don't want to keep testing allocating giant buffers, the test for the size alone should get us covered
     }
 
+    @Test
+    public void testBytesToHex()
+    {
+        for (Redaction redaction : Redaction.values())
+            Assertions.assertThat(RedactionUtil.bytesToHex(null, redaction)).isEqualTo("null");
+
+        ByteBuffer small = ByteBuffer.wrap(new byte[]{ 0x0a, 0x1b });
+        Assertions.assertThat(RedactionUtil.bytesToHex(small, Redaction.NONE)).isEqualTo("0a1b");
+        Assertions.assertThat(RedactionUtil.bytesToHex(small, Redaction.REDACT)).isEqualTo("?");
+
+        ByteBuffer large = ByteBuffer.allocate(1025);
+        Assertions.assertThat(RedactionUtil.bytesToHex(large, Redaction.NONE)).hasSize(2 * 1025).matches("0+");
+        Assertions.assertThat(RedactionUtil.bytesToHex(large, Redaction.REDACT)).isEqualTo("?[>1KiB]");
+
+        // the buffer position should not be altered
+        Assertions.assertThat(small.position()).isEqualTo(0);
+    }
+
     private static void assertRedactByteBuffer(ByteBuffer bytes, String expectedForVariableLength)
     {
         Assertions.assertThat(RedactionUtil.redact(bytes, true)).isEqualTo("?");

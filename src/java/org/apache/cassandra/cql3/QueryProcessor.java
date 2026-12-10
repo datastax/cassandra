@@ -989,7 +989,7 @@ public class QueryProcessor implements QueryHandler
     throws RequestValidationException
     {
         if (Tracing.isTracing())
-            Tracing.traceSensitive("Parsing {}", queryStr, RedactionUtil.redactUnparsedCQL(queryStr));
+            Tracing.trace("Parsing {}", redaction -> redaction.shouldRedact() ? RedactionUtil.redactUnparsedCQL(queryStr) : queryStr);
 
         CQLStatement.Raw statement = parseStatement(queryStr);
 

@@ -22,6 +22,8 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Supplier;
+
 import javax.annotation.Nullable;
 
 import com.google.common.base.Stopwatch;
@@ -35,6 +37,8 @@ import org.apache.cassandra.service.TracingClientState;
 import org.apache.cassandra.utils.progress.ProgressEvent;
 import org.apache.cassandra.utils.progress.ProgressEventNotifier;
 import org.apache.cassandra.utils.progress.ProgressListener;
+import org.apache.cassandra.utils.redaction.Redactable;
+import org.apache.cassandra.utils.redaction.Redaction;
 
 /**
  * ThreadLocal state for a tracing session. The presence of an instance of this class as a ThreadLocal denotes that an
@@ -187,18 +191,96 @@ public abstract class TraceState implements ProgressEventNotifier
         notifyAll();
     }
 
+    /**
+     * Traces a message. If any of the arguments is {@link Redactable}, the message sent to the client is formatted
+     * with the arguments in clear, and the message that can be written to the server logs is formatted with the
+     * redacted arguments. The redacted message is only built if the implementation of this state asks for it.
+     */
     public void trace(String format, Object arg)
     {
-        trace(MessageFormatter.format(format, arg).getMessage());
+        if (arg instanceof Redactable)
+            trace(format, (Redactable) arg);
+        else
+            trace(MessageFormatter.format(format, arg).getMessage());
     }
 
+    /**
+     * Traces a message that can present itself either in clear or redacted. The message sent to the client is the one
+     * in clear, and the message that can be written to the server logs is the redacted one.
+     */
+    public void trace(Redactable message)
+    {
+        // the static type of the argument can select this overload even if its value is null
+        if (message == null)
+        {
+            trace("null");
+            return;
+        }
+
+        traceSensitive(message.toString(Redaction.NONE), () -> message.toString(Redaction.REDACT));
+    }
+
+    /**
+     * Traces a message with a {@link Redactable} argument. The message sent to the client is formatted with the
+     * argument in clear, and the message that can be written to the server logs is formatted with the redacted
+     * argument. This overload skips the type checks of {@link #trace(String, Object)}.
+     */
+    public void trace(String format, Redactable arg)
+    {
+        // the static type of the argument can select this overload even if its value is null
+        if (arg == null)
+        {
+            trace(MessageFormatter.format(format, null).getMessage());
+            return;
+        }
+
+        traceSensitive(MessageFormatter.format(format, arg.toString(Redaction.NONE)).getMessage(),
+                       () -> MessageFormatter.format(format, arg.toString(Redaction.REDACT)).getMessage());
+    }
+
+    /**
+     * @see #trace(String, Redactable)
+     */
     public void trace(String format, Object arg1, Object arg2)
     {
-        trace(MessageFormatter.format(format, arg1, arg2).getMessage());
+        if (arg1 instanceof Redactable || arg2 instanceof Redactable)
+            traceSensitive(MessageFormatter.format(format, unwrap(arg1, Redaction.NONE), unwrap(arg2, Redaction.NONE)).getMessage(),
+                           () -> MessageFormatter.format(format, unwrap(arg1, Redaction.REDACT), unwrap(arg2, Redaction.REDACT)).getMessage());
+        else
+            trace(MessageFormatter.format(format, arg1, arg2).getMessage());
     }
 
+    /**
+     * @see #trace(String, Redactable)
+     */
+    public void trace(String format, Object arg1, Object arg2, Object arg3)
+    {
+        if (arg1 instanceof Redactable || arg2 instanceof Redactable || arg3 instanceof Redactable)
+            traceSensitive(MessageFormatter.arrayFormat(format, new Object[]{ unwrap(arg1, Redaction.NONE),
+                                                                              unwrap(arg2, Redaction.NONE),
+                                                                              unwrap(arg3, Redaction.NONE) }).getMessage(),
+                           () -> MessageFormatter.arrayFormat(format, new Object[]{ unwrap(arg1, Redaction.REDACT),
+                                                                                    unwrap(arg2, Redaction.REDACT),
+                                                                                    unwrap(arg3, Redaction.REDACT) }).getMessage());
+        else
+            trace(MessageFormatter.arrayFormat(format, new Object[]{ arg1, arg2, arg3 }).getMessage());
+    }
+
+    /**
+     * @see #trace(String, Redactable)
+     */
     public void trace(String format, Object... args)
     {
+        for (Object arg : args)
+        {
+            if (arg instanceof Redactable)
+            {
+                traceSensitive(MessageFormatter.arrayFormat(format, unwrap(args, Redaction.NONE)).getMessage(),
+                               () -> MessageFormatter.arrayFormat(format, unwrap(args, Redaction.REDACT)).getMessage());
+                return;
+            }
+        }
+
         trace(MessageFormatter.arrayFormat(format, args).getMessage());
     }
 
@@ -207,18 +289,20 @@ public abstract class TraceState implements ProgressEventNotifier
         traceSensitive(message, message);
     }
 
-    /**
-     * Traces a message with an argument that contains sensitive data.
-     *
-     * @param format the message format, with a single {@code {}} placeholder for the argument
-     * @param sensitiveArg the argument for the message sent to the client, possibly containing sensitive data
-     * @param redactedArg the same argument without any sensitive data
-     * @see #traceSensitive(String, String)
-     */
-    public void traceSensitive(String format, String sensitiveArg, String redactedArg)
+    private static Object unwrap(Object arg, Redaction redaction)
     {
-        traceSensitive(MessageFormatter.format(format, sensitiveArg).getMessage(),
-                       MessageFormatter.format(format, redactedArg).getMessage());
+        return arg instanceof Redactable ? ((Redactable) arg).toString(redaction) : arg;
+    }
+
+    private static Object[] unwrap(Object[] args, Redaction redaction)
+    {
+        Object[] unwrapped = new Object[args.length];
+        for (int i = 0; i < args.length; i++)
+        {
+            Object arg = args[i];
+            unwrapped[i] = arg instanceof Redactable ? ((Redactable) arg).toString(redaction) : arg;
+        }
+        return unwrapped;
     }
 
     /**
@@ -235,10 +319,33 @@ public abstract class TraceState implements ProgressEventNotifier
             notifyActivity();
 
         traceImpl(sensitiveMessage, redactedMessage);
+        notifyListeners(sensitiveMessage);
+    }
 
+    /**
+     * Same as {@link #traceSensitive(String, String)}, but the redacted message is only built if it is needed, which
+     * is usually not the case, since it is only written to the logs when the trace level is enabled.
+     * <p>
+     * Prefer {@link #traceSensitive(String, String)} when the redacted message is already available, since it avoids
+     * allocating the supplier.
+     *
+     * @param sensitiveMessage the message for the client, possibly containing sensitive data
+     * @param redactedMessage supplier of the same message without any sensitive data, so it can be written to logs
+     */
+    public void traceSensitive(String sensitiveMessage, Supplier<String> redactedMessage)
+    {
+        if (notify)
+            notifyActivity();
+
+        traceImpl(sensitiveMessage, redactedMessage);
+        notifyListeners(sensitiveMessage);
+    }
+
+    private void notifyListeners(String message)
+    {
         for (ProgressListener listener : listeners)
         {
-            listener.progress(tag, ProgressEvent.createNotification(sensitiveMessage));
+            listener.progress(tag, ProgressEvent.createNotification(message));
         }
     }
 
@@ -252,6 +359,18 @@ public abstract class TraceState implements ProgressEventNotifier
     protected void traceImpl(String sensitiveMessage, String redactedMessage)
     {
         traceImpl(sensitiveMessage);
+    }
+
+    /**
+     * Same as {@link #traceImpl(String, String)}, but the redacted message is provided lazily. Implementations that
+     * write the redacted message to the server logs should override this method too, and call {@link Supplier#get()}
+     * only if the message is actually going to be written, to avoid the cost of building it otherwise.
+     * By default, it eagerly builds the redacted message and delegates to {@link #traceImpl(String, String)}, so
+     * implementations that only override that method keep working.
+     */
+    protected void traceImpl(String sensitiveMessage, Supplier<String> redactedMessage)
+    {
+        traceImpl(sensitiveMessage, redactedMessage.get());
     }
 
     protected void waitForPendingEvents()

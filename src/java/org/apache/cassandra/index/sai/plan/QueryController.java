@@ -436,9 +436,8 @@ public class QueryController implements Plan.Executor, Plan.CostEstimator
                               optimizerOptions.useTermStatistics(),
                               optimizerOptions.hybridSortOrder());
 
-            Tracing.traceSensitive("Query execution plan:\n{}",
-                                   plan.toStringRecursive(Redaction.NONE),
-                                   plan.toStringRecursive(Redaction.REDACT));
+            Plan.RowsIteration tracedPlan = plan;
+            Tracing.trace(redaction -> "Query execution plan:\n" + tracedPlan.toStringRecursive(redaction));
 
             List<Plan.IndexScan> origIndexScans = keysIterationPlan.nodesOfType(Plan.IndexScan.class);
             List<Plan.IndexScan> selectedIndexScans = plan.nodesOfType(Plan.IndexScan.class);

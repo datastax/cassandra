@@ -47,6 +47,7 @@ import org.apache.cassandra.service.TracingClientState;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.JVMStabilityInspector;
 import org.apache.cassandra.utils.TimeUUID;
+import org.apache.cassandra.utils.redaction.Redactable;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.CUSTOM_TRACING_CLASS;
 import static org.apache.cassandra.utils.TimeUUID.Generator.nextTimeUUID;
@@ -384,7 +385,7 @@ public abstract class Tracing extends ExecutorLocals.Impl
         state.trace(format, args);
     }
 
-    // normal traces get zero-, one-, and two-argument overloads so common case doesn't need to create varargs array
+    // normal traces get zero-, one-, two-, and three-argument overloads so common case doesn't need to create varargs array
     public static void trace(String message)
     {
         final TraceState state = instance.get();
@@ -394,6 +395,11 @@ public abstract class Tracing extends ExecutorLocals.Impl
         state.trace(message);
     }
 
+    /**
+     * Traces a message with one argument. If the argument is {@link Redactable}, the client gets it in clear and the
+     * server logs get it redacted, exactly as with {@link #trace(String, Redactable)}. That overload behaves the same,
+     * but it additionally allows to pass a lambda or a method reference without a cast, so prefer it for that case.
+     */
     public static void trace(String format, Object arg)
     {
         final TraceState state = instance.get();
@@ -403,6 +409,10 @@ public abstract class Tracing extends ExecutorLocals.Impl
         state.trace(format, arg);
     }
 
+    /**
+     * Traces a message with two arguments.
+     * If the argument is {@link Redactable}, the client gets them in clear and the server logs get them redacted.
+     */
     public static void trace(String format, Object arg1, Object arg2)
     {
         final TraceState state = instance.get();
@@ -412,6 +422,23 @@ public abstract class Tracing extends ExecutorLocals.Impl
         state.trace(format, arg1, arg2);
     }
 
+    /**
+     * Traces a message with three arguments.
+     * If the argument is {@link Redactable}, the client gets them in clear and the server logs get them redacted.
+     */
+    public static void trace(String format, Object arg1, Object arg2, Object arg3)
+    {
+        final TraceState state = instance.get();
+        if (state == null) // inline isTracing to avoid implicit two calls to state.get()
+            return;
+
+        state.trace(format, arg1, arg2, arg3);
+    }
+
+    /**
+     * Traces a message with multiple arguments.
+     * If the argument is {@link Redactable}, the client gets them in clear and the server logs get them redacted.
+     */
     public static void trace(String format, Object... args)
     {
         final TraceState state = instance.get();
@@ -422,45 +449,44 @@ public abstract class Tracing extends ExecutorLocals.Impl
     }
 
     /**
-     * Traces a message with an argument that contains sensitive data, such as user-provided values.
+     * Traces a message that can present itself either in clear or redacted, because it contains user data.
      * <p>
-     * The message formatted with {@code sensitiveArg} is the one recorded in the trace events sent to the client.
-     * The message formatted with {@code redactedArg} is the one that can be written to the server logs, so it
-     * shouldn't contain sensitive data.
+     * The client that requested the trace gets the message in clear, and the server logs get the redacted message.
+     * The message is only converted to strings if there is an active tracing session.
      * <p>
-     * Since both arguments are built by the caller, callers where building them is expensive should check
-     * {@link #isTracing()} first.
+     * Since {@link Redactable} is a functional interface, this overload allows to pass a lambda or a method reference.
      *
-     * @param message the message format, with a single {@code {}} placeholder for the argument
-     * @param sensitiveArg the argument for the message sent to the client, possibly containing sensitive data
-     * @param redactedArg the same argument without any sensitive data
+     * @param message the message
      */
-    public static void traceSensitive(String message, String sensitiveArg, String redactedArg)
+    public static void trace(Redactable message)
     {
         final TraceState state = instance.get();
         if (state == null) // inline isTracing to avoid implicit two calls to state.get()
             return;
 
-        state.traceSensitive(message, sensitiveArg, redactedArg);
+        state.trace(message);
     }
 
     /**
-     * Traces a message that contains sensitive data, such as user-provided values.
+     * Traces a message with an argument that can present itself either in clear or redacted, such as user data.
      * <p>
-     * The {@code sensitiveMessage} is the one recorded in the trace events sent to the client.
-     * The {@code redactedMessage} is the one that can be written to the server logs, so it shouldn't contain sensitive
-     * data.
+     * The client that requested the trace gets the message with the argument in clear, and the server logs get the
+     * message with the redacted argument. The argument is only converted to strings if there is an active tracing
+     * session.
+     * <p>
+     * Since {@link Redactable} is a functional interface, this overload allows to pass a lambda or a method reference
+     * without a cast, which is not possible with {@link #trace(String, Object)}.
      *
-     * @param sensitiveMessage the message sent to the client, containing sensitive data
-     * @param redactedMessage the message sent to the client, without any sensitive data
+     * @param format the message format, with a single {@code {}} placeholder for the argument
+     * @param redactable the argument
      */
-    public static void traceSensitive(String sensitiveMessage, String redactedMessage)
+    public static void trace(String format, Redactable redactable)
     {
         final TraceState state = instance.get();
         if (state == null) // inline isTracing to avoid implicit two calls to state.get()
             return;
 
-        state.traceSensitive(sensitiveMessage, redactedMessage);
+        state.trace(format, redactable);
     }
 
     /**
