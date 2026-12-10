@@ -19,6 +19,7 @@ package org.apache.cassandra.io.util;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.BeforeClass;
 import org.junit.Test;
@@ -106,22 +107,29 @@ public class ChannelProxyTest
     }
 
     @Test
-    public void readReturnsWhatItHasWhenTheChannelMakesNoProgress() throws IOException
+    public void readKeepsReadingWhenTheChannelReturnsZeroBytes() throws IOException
     {
+        // FileChannel can report zero bytes without being at the end of the file (a non-blocking channel with nothing
+        // available yet), so zero must not end the read.
+        byte[] content = content();
         FileChannel channel = mock(FileChannel.class);
+        AtomicInteger calls = new AtomicInteger();
         when(channel.read(any(ByteBuffer.class), anyLong())).thenAnswer(invocation -> {
             ByteBuffer dst = invocation.getArgument(0);
             long position = invocation.getArgument(1);
-            if (position == 0)
-            {
-                dst.put((byte) 1).put((byte) 2);
-                return 2;
-            }
-            return 0;
+            // every other call makes no progress
+            if (calls.getAndIncrement() % 2 == 0)
+                return 0;
+            int count = (int) Math.min(Math.min(dst.remaining(), MAX_BYTES_PER_READ), content.length - position);
+            dst.put(content, (int) position, count);
+            return count;
         });
-        try (ChannelProxy proxy = new ChannelProxy(new File("no-progress.db"), channel))
+        try (ChannelProxy proxy = new ChannelProxy(new File("zero-reads.db"), channel))
         {
-            assertEquals(2, proxy.read(ByteBuffer.allocate(10), 0));
+            ByteBuffer buffer = ByteBuffer.allocate(10);
+            assertEquals(10, proxy.read(buffer, 5));
+            buffer.flip();
+            assertEquals(ByteBuffer.wrap(content, 5, 10), buffer);
         }
     }
 
