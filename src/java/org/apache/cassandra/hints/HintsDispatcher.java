@@ -185,8 +185,10 @@ final class HintsDispatcher implements AutoCloseable
     private void warnUnacknowledgedByDse6(long unacknowledged)
     {
         warnEvery(10, "dse6-unacknowledged-hints-" + address,
-                  "Hints not acknowledged by DSE 6 node {}: {} in file {}; " +
-                  "see RUNBOOK-REFERENCE.md \"Hints to DSE nodes\"",
+                  "Hints not acknowledged by DSE 6 node {}: {} in file {}; the file is sent again from the first " +
+                  "page not acknowledged. If this repeats with the node up, not overloaded and NodeSync off on the " +
+                  "DSE nodes, a hint it dropped (such as one of a table it does not know) holds back the file until " +
+                  "that hint expires",
                   address, unacknowledged, reader.descriptor().fileName());
     }
 

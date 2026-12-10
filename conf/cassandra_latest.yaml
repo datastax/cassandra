@@ -2267,6 +2267,5 @@ storage_compatibility_mode: NONE
 # readable by DSE, for a rollback, and speaks the pre-4.0 internode dialect with DSE peers. It requires sstable format
 # bti, paxos_variant v1 and compressors DSE reads; offline tools that read this file inherit the on-disk half. Once
 # every node runs this software, delete <metadata_directory>/dse-upgrade-in-progress on every node, set UPGRADING
-# with a rolling restart, then NONE with another one.
-# See docs/dse-to-cc5/OVERVIEW.md, "How the compatibility mode works", and
-# docs/dse-to-cc5/RUNBOOK-REFERENCE.md, "A.1 Configuration of the mode, refused at startup".
+# with a rolling restart, then NONE with another one. A node refuses to start in this mode with a setting it cannot
+# honor, and the error names the setting to change.
