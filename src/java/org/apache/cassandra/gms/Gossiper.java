@@ -815,9 +815,10 @@ public class Gossiper implements IFailureDetectionEventListener, GossiperMBean, 
         liveEndpoints.remove(endpoint);
         unreachableEndpoints.remove(endpoint);
         MessagingService.instance().versions.reset(endpoint);
+        quarantineEndpoint(endpoint);
+        // after the quarantine: AnnouncedDsePeers records no announcement of a quarantined peer
         if (DseCompat.enabled())
             DseDialectVersions.forgetRemovedEndpoint(endpoint);
-        quarantineEndpoint(endpoint);
         MessagingService.instance().closeOutbound(endpoint);
         MessagingService.instance().removeInbound(endpoint);
         logger.debug("removing endpoint {}", endpoint);
@@ -1435,7 +1436,6 @@ public class Gossiper implements IFailureDetectionEventListener, GossiperMBean, 
         return endpointStateMap.get(ep);
     }
 
-    @VisibleForTesting
     public boolean inJustRemovedEndpoints(InetAddressAndPort ep)
     {
         return justRemovedEndpoints.containsKey(ep);
