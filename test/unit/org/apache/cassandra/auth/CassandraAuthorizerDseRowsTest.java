@@ -80,7 +80,10 @@ public class CassandraAuthorizerDseRowsTest extends CQLTester
     @BeforeClass
     public static void setupClass()
     {
-        properties = new WithProperties().set(CassandraRelevantProperties.ORG_APACHE_CASSANDRA_DISABLE_MBEAN_REGISTRATION, true);
+        // GRANT and REVOKE run in the DSE 6 mode with allow_ddl only
+        properties = new WithProperties()
+                     .set(CassandraRelevantProperties.ORG_APACHE_CASSANDRA_DISABLE_MBEAN_REGISTRATION, true)
+                     .set(CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true);
         CQLTester.setUpClass();
         requireAuthentication();
         requireNetwork();
@@ -417,7 +420,7 @@ public class CassandraAuthorizerDseRowsTest extends CQLTester
     }
 
     /**
-     * In the mode, GRANT MODIFY and GRANT ALL on a data resource write the name MODIFY, as DSE's GRANT MODIFY does.
+     * In the mode, GRANT MODIFY and GRANT ALL on a data resource write the name MODIFY unless the pair holds it.
      * REVOKE MODIFY removes a lone TRUNCATE and REVOKE ALL what GRANT ALL wrote (that REVOKE MODIFY always removes DSE's
      * names is tested by {@link #grantAndRevokeModifyStatementsInTheMode}).
      */
@@ -444,10 +447,10 @@ public class CassandraAuthorizerDseRowsTest extends CQLTester
             executeNet(format("GRANT MODIFY ON %s.%s TO %s", KEYSPACE, updateTable, role));
             assertThat(storedNames(role, updateTable)).containsExactlyInAnyOrder("UPDATE", "MODIFY");
 
-            // the pair is MODIFY already: the client is told so, and the name MODIFY is written all the same
+            // the pair is MODIFY already: the client is told so, and nothing is written
             ResultSet granted = executeNet(format("GRANT MODIFY ON %s.%s TO %s", KEYSPACE, pairTable, role));
             assertThat(granted.getExecutionInfo().getWarnings()).containsExactly("Role '" + role + "' was already granted MODIFY on <table " + KEYSPACE + '.' + pairTable + '>');
-            assertThat(storedNames(role, pairTable)).containsExactlyInAnyOrder("UPDATE", "TRUNCATE", "MODIFY");
+            assertThat(storedNames(role, pairTable)).containsExactlyInAnyOrder("UPDATE", "TRUNCATE");
 
             // GRANT ALL over the pair (MODIFY already held) leaves the pair as it is, as DSE's GRANT ALL does
             executeNet(format("GRANT ALL ON %s.%s TO %s", KEYSPACE, allTable, role));
@@ -482,8 +485,7 @@ public class CassandraAuthorizerDseRowsTest extends CQLTester
     /**
      * In the mode, REVOKE MODIFY on a data resource removes DSE's two names, and the name MODIFY (what DSE's GRANT
      * MODIFY writes), even when the LOCAL_ONE read of the row saw none (a DSE node may just have granted them); GRANT
-     * MODIFY writes the name MODIFY whatever the read saw (a DSE node may just have revoked it, or break the pair
-     * later). Neither logs what the read found.
+     * MODIFY writes the name MODIFY when the read does not see it held. Neither logs what the read found.
      */
     @Test
     public void grantAndRevokeModifyStatementsInTheMode() throws Throwable
@@ -519,15 +521,10 @@ public class CassandraAuthorizerDseRowsTest extends CQLTester
             Set<Permission> modify = EnumSet.of(Permission.MODIFY);
             Set<Permission> select = EnumSet.of(Permission.SELECT);
 
-            // the row read holds the pair: MODIFY is held, and the name MODIFY is written all the same
+            // the row read holds the pair: MODIFY is held, and nothing is written
             assertThat(recording.grant(system, modify, data, grantee)).isEmpty();
-            assertThat(queries).containsExactly(read, grantModify, indexEntry);
-            assertThat(storedNamesOf(role, resource)).containsExactlyInAnyOrder("UPDATE", "TRUNCATE", "MODIFY");
-
-            // the row read holds the name MODIFY: written again
-            queries.clear();
-            assertThat(recording.grant(system, modify, data, grantee)).isEmpty();
-            assertThat(queries).containsExactly(read, grantModify, indexEntry);
+            assertThat(queries).containsExactly(read);
+            assertThat(storedNamesOf(role, resource)).containsExactlyInAnyOrder("UPDATE", "TRUNCATE");
 
             // the row read holds a DSE name alone: MODIFY is not held, and is written
             insertGrant(role, resource, "'UPDATE'");
