@@ -595,6 +595,47 @@ public class DseDialectVersionsTest
     }
 
     /**
+     * A DSE-flagged first message handled right after the gossiper's removal forgets the announcement records nothing:
+     * the removed endpoint is quarantined first.
+     */
+    @Test
+    public void announcementDuringTheRemovalIsNotRecorded() throws Throwable
+    {
+        dse6();
+        InetAddressAndPort removed = InetAddressAndPort.getByName("127.0.0.226:7000");
+        Injection announce = Injections.newCustom("announce_after_the_removal_forgets")
+                                       .add(InvokePointBuilder.newInvokePoint()
+                                                              .onClass(AnnouncedDsePeers.class)
+                                                              .onMethod("forget")
+                                                              .atExit())
+                                       .add(ActionBuilder.newActionBuilder().actions()
+                                                         .doAction(Expression.expr(DseDialectVersionsTest.class.getName())
+                                                                             .method("announce")
+                                                                             .args(Expression.arg(1))))
+                                       .build();
+        try
+        {
+            Gossiper.instance.initializeNodeUnsafe(removed, UUID.randomUUID(), VERSION_40, 1);
+            Injections.inject(announce);
+            Gossiper.instance.removeEndpoint(removed);
+            assertThat(AnnouncedDsePeers.announced(removed)).isFalse();
+        }
+        finally
+        {
+            Injections.deleteAll();
+            Gossiper.instance.unsafeAnnulEndpoint(removed);
+            MessagingService.instance().versions.reset(removed);
+            AnnouncedDsePeers.forgetAll();
+        }
+    }
+
+    /** Called by the injection of {@link #announcementDuringTheRemovalIsNotRecorded}. */
+    public static void announce(InetAddressAndPort peer)
+    {
+        AnnouncedDsePeers.record(peer.getAddress(), DseCompat.DSE_681_VERSION);
+    }
+
+    /**
      * A node of this software taken for a DSE node (a stale stored release) is connected to at the dialect, which this
      * software accepts; its version of 4.0 or later, learnt from its gossiped NET_VERSION 12 or from a 4.0-style
      * handshake it makes, closes that connection, and the next one is made with the 4.0-style handshake, at the current
