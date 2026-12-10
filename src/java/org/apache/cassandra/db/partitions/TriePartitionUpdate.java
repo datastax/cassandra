@@ -47,6 +47,7 @@ import org.apache.cassandra.db.rows.Cell;
 import org.apache.cassandra.db.rows.CellPath;
 import org.apache.cassandra.db.rows.Cells;
 import org.apache.cassandra.db.rows.ColumnData;
+import org.apache.cassandra.db.rows.ComplexColumnData;
 import org.apache.cassandra.db.rows.EncodingStats;
 import org.apache.cassandra.db.rows.RangeTombstoneMarker;
 import org.apache.cassandra.db.rows.Row;
@@ -195,19 +196,73 @@ public class TriePartitionUpdate extends TrieBackedPartition implements Partitio
         }
     }
 
-    /**
-     * Convert the given update (with unknown implementation type) to its trie representation, including the partition
-     * key prefix.
-     */
-    public static DeletionAwareTrie<Object, TrieTombstoneMarker> asMergableTrie(PartitionUpdate update)
+    /// Convert the given update (with unknown implementation type) to its trie representation, including the partition
+    /// key prefix, and find a lower bound of the timestamps of its data and deletions. The bound is `Long.MIN_VALUE` for
+    /// an update that is already a [TriePartitionUpdate].
+    public static Mergable asMergable(PartitionUpdate update)
     {
         if (update instanceof TriePartitionUpdate)
-            return ((TriePartitionUpdate) update).trie.prefixedBy(update.partitionKey());
+            return new Mergable(((TriePartitionUpdate) update).trie.prefixedBy(update.partitionKey()), Long.MIN_VALUE);
 
         try (UnfilteredRowIterator iterator = update.unfilteredIterator())
         {
-            assert iterator.stats() != null;
-            return build(iterator, false).trie().prefixedBy(update.partitionKey());
+            MinTimestampBuilder builder = build(iterator, new MinTimestampBuilder(iterator));
+            return new Mergable(builder.trie().prefixedBy(update.partitionKey()), builder.minTimestamp);
+        }
+    }
+
+    public static class Mergable
+    {
+        public final DeletionAwareTrie<Object, TrieTombstoneMarker> trie;
+        public final long minTimestamp;
+
+        Mergable(DeletionAwareTrie<Object, TrieTombstoneMarker> trie, long minTimestamp)
+        {
+            this.trie = trie;
+            this.minTimestamp = minTimestamp;
+        }
+    }
+
+    /// Builds an update's trie and finds the lowest timestamp of its data and deletions.
+    private static class MinTimestampBuilder extends ContentBuilder
+    {
+        long minTimestamp;
+
+        MinTimestampBuilder(UnfilteredRowIterator iterator)
+        {
+            super(iterator.metadata(), iterator.partitionLevelDeletion(), iterator.isReverseOrder(), false);
+            DeletionTime partitionDeletion = iterator.partitionLevelDeletion();
+            minTimestamp = partitionDeletion.isLive() ? Long.MAX_VALUE : partitionDeletion.markedForDeleteAt();
+        }
+
+        @Override
+        public ContentBuilder addRow(Row row)
+        {
+            long min = minTimestamp;
+            if (!row.primaryKeyLivenessInfo().isEmpty())
+                min = Math.min(min, row.primaryKeyLivenessInfo().timestamp());
+            if (!row.deletion().isLive())
+                min = Math.min(min, row.deletion().time().markedForDeleteAt());
+            minTimestamp = row.accumulate(MinTimestampBuilder::minColumnTimestamp, min);
+            return super.addRow(row);
+        }
+
+        private static long minColumnTimestamp(ColumnData data, long min)
+        {
+            if (data.column().isSimple())
+                return Math.min(min, ((Cell<?>) data).timestamp());
+
+            ComplexColumnData complexData = (ComplexColumnData) data;
+            if (!complexData.complexDeletion().isLive())
+                min = Math.min(min, complexData.complexDeletion().markedForDeleteAt());
+            return complexData.accumulate((cell, cellsMin) -> Math.min(cellsMin, cell.timestamp()), min);
+        }
+
+        @Override
+        public ContentBuilder addRangeTombstoneMarker(RangeTombstoneMarker marker)
+        {
+            minTimestamp = Math.min(minTimestamp, marker.minTimestamp());
+            return super.addRangeTombstoneMarker(marker);
         }
     }
 

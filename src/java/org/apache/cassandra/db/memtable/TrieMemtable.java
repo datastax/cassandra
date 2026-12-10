@@ -28,6 +28,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Predicate;
+import javax.annotation.Nullable;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Predicates;
@@ -43,6 +44,7 @@ import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.Columns;
 import org.apache.cassandra.db.DataRange;
 import org.apache.cassandra.db.DecoratedKey;
+import org.apache.cassandra.db.DeletionTime;
 import org.apache.cassandra.db.LivenessInfo;
 import org.apache.cassandra.db.PartitionPosition;
 import org.apache.cassandra.db.RegularAndStaticColumns;
@@ -509,9 +511,11 @@ public class TrieMemtable extends AbstractShardedMemtable
 
     static final int PARTITIONDATA_OFFSET_ROW_COUNT = 0;
     static final int PARTITIONDATA_OFFSET_TOMBSTONE_COUNT = 4;
+    static final int PARTITIONDATA_OFFSET_MAX_DELETION_TIMESTAMP = 8;
 
-    /// Metadata object signifying the root node of a partition. Stores row and tombstone counts in a trie cell,
-    /// as well as a link to the owning subrange, which is used for compiling encoding statistics and column sets.
+    /// Metadata object signifying the root node of a partition. Stores row and tombstone counts and a bound of the
+    /// deletion timestamps in a trie cell, as well as a link to the owning subrange, which is used for compiling
+    /// encoding statistics and column sets.
     ///
     /// Descends from [TrieBackedPartition.PartitionMarker] to permit tail tries to be passed directly to
     /// [TrieBackedPartition].
@@ -562,6 +566,18 @@ public class TrieMemtable extends AbstractShardedMemtable
         public void markAddedTombstones(int howMany)
         {
             buffer.addIntOrdered(inBufferPos + PARTITIONDATA_OFFSET_TOMBSTONE_COUNT, howMany);
+        }
+
+        /// An upper bound of the timestamps of the deletions merged into the partition, 0 if there are none.
+        public long maxDeletionTimestamp()
+        {
+            return buffer.getLong(inBufferPos + PARTITIONDATA_OFFSET_MAX_DELETION_TIMESTAMP);
+        }
+
+        public void raiseMaxDeletionTimestamp(@Nullable DeletionTime deletion)
+        {
+            if (deletion != null && deletion.markedForDeleteAt() > maxDeletionTimestamp())
+                buffer.putLongOrdered(inBufferPos + PARTITIONDATA_OFFSET_MAX_DELETION_TIMESTAMP, deletion.markedForDeleteAt());
         }
 
         @Override
@@ -739,7 +755,7 @@ public class TrieMemtable extends AbstractShardedMemtable
         public long put(PartitionUpdate update, UpdateTransaction indexer, OpOrder.Group opGroup)
         {
             // If the update is not TriePartitionUpdate, convert it to one before taking the lock.
-            DeletionAwareTrie<Object, TrieTombstoneMarker> mergableTrie = TriePartitionUpdate.asMergableTrie(update);
+            TriePartitionUpdate.Mergable mergable = TriePartitionUpdate.asMergable(update);
 
             boolean locked = writeLock.tryLock();
             if (locked)
@@ -765,7 +781,8 @@ public class TrieMemtable extends AbstractShardedMemtable
                     this.cellDataBufferManager.opOrderGroup = opGroup;
                     int partitionsAdded = mergeUpdate(data,
                                                       allocator,
-                                                      mergableTrie,
+                                                      mergable.trie,
+                                                      mergable.minTimestamp,
                                                       indexer,
                                                       opGroup,
                                                       updater);
@@ -851,6 +868,7 @@ public class TrieMemtable extends AbstractShardedMemtable
     static int mergeUpdate(InMemoryDeletionAwareTrie<Object, TrieTombstoneMarker> dataTrie,
                            MemtableAllocator allocator,
                            DeletionAwareTrie<Object, TrieTombstoneMarker> updateTrie,
+                           long minTimestamp,
                            UpdateTransaction indexer,
                            OpOrder.Group opGroup,
                            TriePartitionUpdater updater)
@@ -863,7 +881,7 @@ public class TrieMemtable extends AbstractShardedMemtable
         long offHeap = dataTrie.isEmpty() ? 0 : dataTrie.usedSizeOffHeap();
         try
         {
-            updater.mergeUpdate(updateTrie);
+            updater.mergeUpdate(updateTrie, minTimestamp);
         }
         catch (TrieSpaceExhaustedException e)
         {
@@ -1237,6 +1255,7 @@ public class TrieMemtable extends AbstractShardedMemtable
                 // We are making a copy of another PartitionData object.
                 buffer.putIntOrdered(inBufferPos + PARTITIONDATA_OFFSET_ROW_COUNT, partitionData.rowCountIncludingStatic());
                 buffer.putIntOrdered(inBufferPos + PARTITIONDATA_OFFSET_TOMBSTONE_COUNT, partitionData.tombstoneCount());
+                buffer.putLongOrdered(inBufferPos + PARTITIONDATA_OFFSET_MAX_DELETION_TIMESTAMP, partitionData.maxDeletionTimestamp());
             }
             return TYPE_PARTITION_DATA;
         }

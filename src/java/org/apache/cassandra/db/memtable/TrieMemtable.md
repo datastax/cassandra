@@ -564,14 +564,17 @@ tombstone boundary that starts a column deletion with timestamp 345.
 
 For partition data we use `offsetBits = 0x1E`.
 
-| bytes | content             | example  | example decoding                    |
-|-------|---------------------|----------|-------------------------------------|
-| 0-3   | row count           | 00000001 | 1 row (including static)            |
-| 4-7   | tombstone count     | 00000008 | 8 tombstones                        |
-| 8-31  | _unused_            |          |                                     |
+| bytes | content                 | example           | example decoding                    |
+|-------|-------------------------|-------------------|-------------------------------------|
+| 0-3   | row count               | 00000001          | 1 row (including static)            |
+| 4-7   | tombstone count         | 00000008          | 8 tombstones                        |
+| 8-15  | max deletion timestamp  | 00000000 0000019C | 412                                 |
+| 16-31 | _unused_                |                   |                                     |
 
 The example encodes partition metadata for a partition with 1 row and 8 tombstones, as seen in the
-"Apple" partition example above.
+"Apple" partition example above. The max deletion timestamp is an upper bound of the timestamps of all deletions
+merged into the partition. An update whose timestamps are all greater than it can't be deleted by them, and is merged
+without applying the partition's deletions to it.
 
 The `PartitionData` object encapsulates this and stores the buffer and pointer. The mutation code uses this
 to modify the values in the buffer directly when a row/tombstone is added to the partition or removed.

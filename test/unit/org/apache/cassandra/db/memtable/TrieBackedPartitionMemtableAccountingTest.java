@@ -366,7 +366,7 @@ public class TrieBackedPartitionMemtableAccountingTest
                 updateUnreleasable += getUnreleasableSize(update.staticRow(), partition.staticRow(), exsDeletion, updDeletion);
 
                 OpOrder.Group writeOp = opOrder.getCurrent();
-                TrieMemtable.mergeUpdate(trie, allocator, TriePartitionUpdate.asMergableTrieWithoutPartitionPrefix(update), indexer, writeOp, updater);
+                TrieMemtable.mergeUpdate(trie, allocator, TriePartitionUpdate.asMergableTrieWithoutPartitionPrefix(update), Long.MIN_VALUE, indexer, writeOp, updater);
                 opOrder.newBarrier().issue();
 
                 assertThat(allocator.onHeap().owns()).isGreaterThanOrEqualTo(0L);
@@ -400,7 +400,7 @@ public class TrieBackedPartitionMemtableAccountingTest
                 TriePartitionUpdate update = TriePartitionUpdate.fromIterator(iter);
                 opOrder.newBarrier().issue();
                 OpOrder.Group writeOp = opOrder.getCurrent();
-                TrieMemtable.mergeUpdate(recreatedTrie, recreatedAllocator, TriePartitionUpdate.asMergableTrieWithoutPartitionPrefix(update), indexer, writeOp, recreatedUpdater);
+                TrieMemtable.mergeUpdate(recreatedTrie, recreatedAllocator, TriePartitionUpdate.asMergableTrieWithoutPartitionPrefix(update), Long.MIN_VALUE, indexer, writeOp, recreatedUpdater);
             }
             CellReuseTest.verifyFreeCellsMatchUnreachable(recreatedTrie);
 

@@ -19,6 +19,7 @@
 package org.apache.cassandra.db.tries;
 
 import java.util.function.BiFunction;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
@@ -285,6 +286,7 @@ extends InMemoryBaseTrie<T> implements DeletionAwareTrie<T, D>
         final boolean deletionsAtFixedPoints;
         final InMemoryRangeTrie.MutatorStatic<D, E> deletionMutator;
         final InMemoryTrie.RangeMutator<T, E> deleter;
+        BooleanSupplier existingDeletionsMayDeleteIncoming;
 
         /// See [InMemoryDeletionAwareTrie#mutator(UpsertTransformer, UpsertTransformer, UpsertTransformer, BiFunction, boolean, Predicate, Predicate)]
         /// for the meaning of the parameters.
@@ -307,6 +309,13 @@ extends InMemoryBaseTrie<T> implements DeletionAwareTrie<T, D>
                            : null;
             this.insertedDeleter = insertedDeleter;
             this.deletionsAtFixedPoints = deletionsAtFixedPoints;
+        }
+
+        /// Sets a check made where incoming data meets an existing deletion branch. When it returns false, the
+        /// existing deletions cannot delete any of the incoming data, and the mutator does not apply them to it.
+        public void setExistingDeletionsCheck(BooleanSupplier existingDeletionsMayDeleteIncoming)
+        {
+            this.existingDeletionsMayDeleteIncoming = existingDeletionsMayDeleteIncoming;
         }
 
         Mutator<V, E> start(DeletionAwareCursor<V, E> mutationCursor)
@@ -364,7 +373,10 @@ extends InMemoryBaseTrie<T> implements DeletionAwareTrie<T, D>
                 // incoming deletions.
                 updatedAlternateBranch = hoistOurDeletionBranches();
             }
-            ourDeletionBranch = insertedDeleter != null
+            boolean applyOurDeletions = insertedDeleter != null
+                                        && updatedAlternateBranch != NONE
+                                        && (existingDeletionsMayDeleteIncoming == null || existingDeletionsMayDeleteIncoming.getAsBoolean());
+            ourDeletionBranch = applyOurDeletions
                                 ? ((InMemoryDeletionAwareTrie<T, D>) state.trie()).makeRangeCursor(Direction.FORWARD, updatedAlternateBranch)
                                 : null;
 
