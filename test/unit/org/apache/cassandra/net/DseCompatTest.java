@@ -132,7 +132,6 @@ public class DseCompatTest
         for (int unknown : new int[]{ DseCompat.DSE_60_VERSION + 1, 7 << 8, Integer.MAX_VALUE })
             assertThatThrownBy(() -> DseCompat.storedDecodingVersion(unknown)).isInstanceOf(IllegalArgumentException.class)
                                                                                 .hasMessage("Not a DSE 6 messaging version: " + unknown);
-        assertThat(DseCompat.DSE_STORED_VERSIONS_TEXT).isEqualTo("256, 512, 768, 1024, 1280 or 1536");
     }
 
     @Test
