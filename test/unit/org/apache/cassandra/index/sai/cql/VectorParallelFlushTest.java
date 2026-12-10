@@ -44,8 +44,8 @@ import org.apache.cassandra.index.sai.disk.vector.JVectorVersionUtil;
 import org.apache.cassandra.index.sai.disk.vector.VectorCompression;
 import org.apache.cassandra.io.sstable.SSTableReadsListener;
 
-import static org.apache.cassandra.config.CassandraRelevantProperties.SAI_ENCODE_AND_WRITE_VECTOR_GRAPH_IN_PARALLEL_FLUSH_NUM_THREADS;
-import static org.apache.cassandra.config.CassandraRelevantProperties.SAI_ENCODE_AND_WRITE_VECTOR_GRAPH_IN_PARALLEL_FLUSH_USE_DIRECT_BUFFERS;
+import static org.apache.cassandra.config.CassandraRelevantProperties.SAI_VECTOR_FLUSH_ENCODE_AND_WRITE_GRAPH_IN_PARALLEL_NUM_THREADS;
+import static org.apache.cassandra.config.CassandraRelevantProperties.SAI_VECTOR_FLUSH_ENCODE_AND_WRITE_GRAPH_IN_PARALLEL_USE_DIRECT_BUFFERS;
 import static org.apache.cassandra.index.sai.disk.vector.CassandraOnHeapGraph.MIN_PQ_ROWS;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
@@ -53,9 +53,9 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 /**
- * Writes vector indexes at memtable flush ({@code cassandra.sai.vector.encode_and_write_graph_in_parallel.flush.enabled})
- * and at index build from sstables ({@code cassandra.sai.vector.encode_and_write_graph_in_parallel.enabled}) with both the
- * sequential and the parallel graph writer, the other setting set the opposite way, and checks that each writer's
+ * Writes vector indexes at memtable flush ({@code cassandra.sai.vector.flush.encode_and_write_graph_in_parallel.enabled})
+ * and at index build from sstables ({@code cassandra.sai.vector.compaction.encode_and_write_graph_in_parallel.enabled})
+ * with both the sequential and the parallel graph writer, the other setting set the opposite way, and checks that each writer's
  * segment holds every row's vector at its ordinal, has the expected features and reaches a reasonable recall. The
  * "with holes" tests add rows without a vector, rows sharing a vector, overwrites and deletes, which leave new ordinals
  * with no vector (holes) that both writers must write as placeholders.
@@ -116,10 +116,10 @@ public class VectorParallelFlushTest extends VectorTester.Versioned
     {
         WithProperties properties = new WithProperties();
         return flushSpecific
-               ? properties.set(SAI_ENCODE_AND_WRITE_VECTOR_GRAPH_IN_PARALLEL_FLUSH_NUM_THREADS, 2)
-                           .set(SAI_ENCODE_AND_WRITE_VECTOR_GRAPH_IN_PARALLEL_FLUSH_USE_DIRECT_BUFFERS, true)
-               : properties.clear(SAI_ENCODE_AND_WRITE_VECTOR_GRAPH_IN_PARALLEL_FLUSH_NUM_THREADS)
-                           .clear(SAI_ENCODE_AND_WRITE_VECTOR_GRAPH_IN_PARALLEL_FLUSH_USE_DIRECT_BUFFERS);
+               ? properties.set(SAI_VECTOR_FLUSH_ENCODE_AND_WRITE_GRAPH_IN_PARALLEL_NUM_THREADS, 2)
+                           .set(SAI_VECTOR_FLUSH_ENCODE_AND_WRITE_GRAPH_IN_PARALLEL_USE_DIRECT_BUFFERS, true)
+               : properties.clear(SAI_VECTOR_FLUSH_ENCODE_AND_WRITE_GRAPH_IN_PARALLEL_NUM_THREADS)
+                           .clear(SAI_VECTOR_FLUSH_ENCODE_AND_WRITE_GRAPH_IN_PARALLEL_USE_DIRECT_BUFFERS);
     }
 
     private void testFlush(boolean withHoles)
