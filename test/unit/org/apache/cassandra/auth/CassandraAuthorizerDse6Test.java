@@ -58,12 +58,11 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * {@link CassandraAuthorizer} and the reverse index {@code system_auth.resource_role_permissons_index} in the DSE 6
- * compatibility mode: the index is maintained when {@code system_auth} has it (as without the mode); when it has none
- * (DSE 6.9.26's definition lacks it), GRANT and REVOKE update the permissions only and the roles holding permissions
- * on a dropped resource are found in the permissions themselves.
+ * compatibility mode, where {@code system_auth} keeps DSE 6's definition: the index is maintained when that definition
+ * has it (as without the mode); when it has none (as in DSE 6.9.26), GRANT and REVOKE update the permissions only
+ * and the roles holding permissions on a dropped resource are found in the permissions themselves.
  * <p>
- * The test without the index removes the table from this JVM's schema, as DSE 6.9.26's definition lacks it, and adds it
- * back.
+ * The test without the index removes the table from this JVM's schema, as DSE's definition lacks it, and adds it back.
  * <p>
  * The index of a {@code system_auth} that came from DSE is filled without the mode, and until then the roles holding
  * permissions on a dropped resource are found in the permissions.
@@ -189,14 +188,15 @@ public class CassandraAuthorizerDse6Test extends CQLTester
             DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
             executeNet(format("GRANT MODIFY ON %s.%s TO %s", KEYSPACE, table, role));
 
-            // the table added in the mode is not filled there: a dropped resource finds the role in the permissions
+            // nothing is filled in the mode, where system_auth keeps DSE's definition; the first start without it adds
+            // the table, and until it is filled a dropped resource finds the role in the permissions
+            assertThat(CassandraAuthorizer.fillsResourceIndex()).isFalse();
+            DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
             StorageService.instance.setUpDistributedSystemKeyspaces();
             assertThat(CassandraAuthorizer.resourceIndexFillPending()).isTrue();
-            assertThat(CassandraAuthorizer.fillsResourceIndex()).isFalse();
             assertThat(DatabaseDescriptor.getAuthorizer().revokeAllOn(DataResource.table(KEYSPACE, dropped))).containsExactly(RoleResource.role(role));
 
-            // without the mode it is filled, and a failed fill is tried again
-            DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
+            // it is filled, and a failed fill is tried again
             assertThat(CassandraAuthorizer.fillsResourceIndex()).isTrue();
             DatabaseDescriptor.setAuthWriteConsistencyLevel(ConsistencyLevel.THREE);
             assertThatThrownBy(CassandraAuthorizer::fillResourceIndex).isInstanceOf(UnavailableException.class);
