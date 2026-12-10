@@ -123,7 +123,7 @@ public class CassandraOnHeapGraph<T> implements Accountable
     private static final VectorTypeSupport vts = VectorizationProvider.getInstance().getVectorTypeSupport();
 
     @VisibleForTesting
-    public static boolean PARALLEL_FLUSH_WRITING = CassandraRelevantProperties.SAI_ENCODE_AND_WRITE_VECTOR_GRAPH_IN_PARALLEL_FLUSH_ENABLED.getBoolean();
+    public static boolean PARALLEL_FLUSH_WRITING = CassandraRelevantProperties.SAI_VECTOR_FLUSH_ENCODE_AND_WRITE_GRAPH_IN_PARALLEL_ENABLED.getBoolean();
 
     // We use the metable reference for easier tracing.
     private final String source;
@@ -534,12 +534,15 @@ public class CassandraOnHeapGraph<T> implements Accountable
     {
         // A graph built for searching is a memtable's, written at memtable flush with the flush settings. The others are
         // built from sstables (compaction, index build, streaming) and use compaction's settings, as CompactionGraph does.
+        // As in CompactionGraph, JVector gets the local file: the parallel writer opens an AsynchronousFileChannel on
+        // this path, which a non-local file system provider may not support for writes.
+        var path = indexFile.toJavaIOFile().toPath();
         var indexWriterBuilder = (useParallelWriter(forSearching)
-                                  ? new OnDiskParallelGraphIndexWriter.Builder(builder.getGraph(), indexFile.toPath())
+                                  ? new OnDiskParallelGraphIndexWriter.Builder(builder.getGraph(), path)
                                     .withStartOffset(termsOffset)
                                     .withParallelWorkerThreads(forSearching ? parallelFlushWorkerThreads() : CompactionGraph.PARALLEL_ENCODING_WRITING_NUM_THREADS)
                                     .withParallelDirectBuffers(forSearching ? parallelFlushDirectBuffers() : CompactionGraph.PARALLEL_ENCODING_WRITING_USE_DIRECT_BUFFERS)
-                                  : new OnDiskGraphIndexWriter.Builder(builder.getGraph(), indexFile.toPath()).withStartOffset(termsOffset))
+                                  : new OnDiskGraphIndexWriter.Builder(builder.getGraph(), path).withStartOffset(termsOffset))
             .withVersion(context.version().onDiskFormat().jvectorFileFormatVersion())
             .withMapper(ordinalMapper)
             .with(nvq != null ? new NVQ(nvq) : new InlineVectors(vectorValues.dimension()));
@@ -564,7 +567,7 @@ public class CassandraOnHeapGraph<T> implements Accountable
     @VisibleForTesting
     static int parallelFlushWorkerThreads()
     {
-        int total = CassandraRelevantProperties.SAI_ENCODE_AND_WRITE_VECTOR_GRAPH_IN_PARALLEL_FLUSH_NUM_THREADS
+        int total = CassandraRelevantProperties.SAI_VECTOR_FLUSH_ENCODE_AND_WRITE_GRAPH_IN_PARALLEL_NUM_THREADS
                     .getInt(FBUtilities.getAvailableProcessors() / 2);
         int concurrentFlushes = DatabaseDescriptor.getFlushWriters() * DatabaseDescriptor.getNonLocalSystemKeyspacesDataFileLocations().length;
         return Math.max(1, total / Math.max(1, concurrentFlushes));
@@ -574,8 +577,9 @@ public class CassandraOnHeapGraph<T> implements Accountable
     @VisibleForTesting
     static boolean parallelFlushDirectBuffers()
     {
-        return CassandraRelevantProperties.SAI_ENCODE_AND_WRITE_VECTOR_GRAPH_IN_PARALLEL_FLUSH_USE_DIRECT_BUFFERS
-               .getBoolean(CassandraRelevantProperties.SAI_ENCODE_AND_WRITE_VECTOR_GRAPH_IN_PARALLEL_USE_DIRECT_BUFFERS.getBoolean());
+        return CassandraRelevantProperties.SAI_VECTOR_FLUSH_ENCODE_AND_WRITE_GRAPH_IN_PARALLEL_USE_DIRECT_BUFFERS
+               .getBoolean(CassandraRelevantProperties.SAI_VECTOR_COMPACTION_ENCODE_AND_WRITE_GRAPH_IN_PARALLEL_USE_DIRECT_BUFFERS
+                           .getBoolean(CassandraRelevantProperties.SAI_ENCODE_AND_WRITE_VECTOR_GRAPH_IN_PARALLEL_USE_DIRECT_BUFFERS.getBoolean()));
     }
 
     static SegmentMetadata.ComponentMetadataMap createMetadataMap(long termsOffset, long termsLength, long postingsOffset, long postingsLength, long pqOffset, long pqLength)
