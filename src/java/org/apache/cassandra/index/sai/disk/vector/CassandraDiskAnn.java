@@ -77,9 +77,6 @@ public class CassandraDiskAnn
     private final Set<FeatureId> features;
     private final ImmutableGraphIndex graph;
     private final boolean usesNVQ;
-    // the mean the graph's NVQ vectors are centered on; null without NVQ
-    @Nullable
-    private final VectorFloat<?> nvqMean;
     private final VectorSimilarityFunction similarityFunction;
     @Nullable
     private final CompressedVectors compressedVectors;
@@ -112,7 +109,6 @@ public class CassandraDiskAnn
         features = rawGraph.getFeatureSet();
         graph = rawGraph;
         usesNVQ = features.contains(FeatureId.NVQ_VECTORS);
-        nvqMean = usesNVQ ? ((NVQ) rawGraph.getFeatures().get(FeatureId.NVQ_VECTORS)).getNVQuantization().globalMean : null;
 
         // This is helpful for understanding what features are enabled for a given index. Features is an EnumSet
         // so the toString() method will print all the enabled features.
@@ -349,7 +345,7 @@ public class CassandraDiskAnn
     @VisibleForTesting
     public VectorFloat<?> nvqMean()
     {
-        return nvqMean;
+        return usesNVQ ? ((NVQ) ((OnDiskGraphIndex) graph).getFeatures().get(FeatureId.NVQ_VECTORS)).getNVQuantization().globalMean : null;
     }
 
     public int maxDegree()

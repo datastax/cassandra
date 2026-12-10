@@ -20,6 +20,8 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.concurrent.atomic.AtomicLong;
 
+import com.google.common.annotations.VisibleForTesting;
+
 import io.github.jbellis.jvector.graph.InPlaceVectorValues;
 import io.github.jbellis.jvector.graph.RandomAccessVectorValues;
 import io.github.jbellis.jvector.util.DenseIntMap;
@@ -162,6 +164,7 @@ public class MemtableVectorValues implements RamAwareVectorValues, InPlaceVector
     }
 
     /** The number of vectors that hold their own copy rather than reading the memtable's stored cell. */
+    @VisibleForTesting
     public int vectorsHoldingCopies()
     {
         int count = 0;
