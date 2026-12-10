@@ -281,10 +281,13 @@ public class TrieBackedPartitionStage2 implements Partition
      * @param useRecursive whether the key length is guaranteed short and recursive put can be used
      * @param trie destination
      * @param row content to put
+     * @return the row data put in the trie
      */
-    protected static void putInTrie(ClusteringComparator comparator, boolean useRecursive, InMemoryTrie<Object> trie, Row row) throws TrieSpaceExhaustedException
+    protected static RowData putInTrie(ClusteringComparator comparator, boolean useRecursive, InMemoryTrie<Object> trie, Row row) throws TrieSpaceExhaustedException
     {
-        trie.putSingleton(comparator.asByteComparable(row.clustering()), rowToData(row), NO_CONFLICT_RESOLVER, useRecursive);
+        RowData data = rowToData(row);
+        trie.putSingleton(comparator.asByteComparable(row.clustering()), data, NO_CONFLICT_RESOLVER, useRecursive);
+        return data;
     }
 
     /**
@@ -635,6 +638,7 @@ public class TrieBackedPartitionStage2 implements Partition
 
         private int rowCountIncludingStatic;
         private long dataSize;
+        private int rowsAffectedColumnCount;
 
         public ContentBuilder(TableMetadata metadata, DeletionTime partitionLevelDeletion, boolean isReverseOrder, boolean collectDataSize)
         {
@@ -663,10 +667,11 @@ public class TrieBackedPartitionStage2 implements Partition
 
         public ContentBuilder addRow(Row row) throws TrieSpaceExhaustedException
         {
-            putInTrie(comparator, useRecursive, trie, row);
+            RowData data = putInTrie(comparator, useRecursive, trie, row);
             ++rowCountIncludingStatic;
             if (collectDataSize)
                 dataSize += row.dataSize();
+            rowsAffectedColumnCount += affectedColumnCount(data, metadata);
             return this;
         }
 
@@ -707,5 +712,19 @@ public class TrieBackedPartitionStage2 implements Partition
             assert collectDataSize;
             return Ints.saturatedCast(dataSize);
         }
+
+        public int rowsAffectedColumnCount()
+        {
+            return rowsAffectedColumnCount;
+        }
+    }
+
+    /**
+     * The number of columns a row of an update affects, see {@link PartitionUpdate#affectedColumnCount()}. A deleted
+     * row affects all regular columns.
+     */
+    static int affectedColumnCount(RowData row, TableMetadata metadata)
+    {
+        return row.deletion.isLive() ? BTree.size(row.columnsBTree) : metadata.regularColumns().size();
     }
 }
