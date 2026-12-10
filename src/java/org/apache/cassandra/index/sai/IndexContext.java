@@ -38,7 +38,6 @@ import com.google.common.base.MoreObjects;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import io.github.jbellis.jvector.graph.StreamingAffineInt8Index;
 import io.github.jbellis.jvector.vector.VectorSimilarityFunction;
 import org.apache.cassandra.cql3.Operator;
 import org.apache.cassandra.cql3.statements.schema.IndexTarget;
@@ -143,9 +142,9 @@ public class IndexContext
     private final VectorSimilarityFunction vectorSimilarityFunction;
 
     private final ConcurrentMap<Memtable, MemtableIndex> liveMemtables = new ConcurrentHashMap<>();
-    // the Affine INT8 model of the last flushed memtable index, which the next memtable index starts from; null until
-    // a memtable index has one (so after a restart, until the first flush)
-    private final AtomicReference<StreamingAffineInt8Index.Model> liveIndexModel = new AtomicReference<>();
+    // the model of the last flushed memtable index (StreamingAffineInt8Index.Model or StreamingPQIndex.Model), which the
+    // next memtable index of the same kind starts from; null until a memtable index has one (so after a restart)
+    private final AtomicReference<Object> liveIndexModel = new AtomicReference<>();
 
     private final IndexViewManager viewManager;
     @SuppressWarnings("OptionalUsedAsFieldOrParameterType")
@@ -664,15 +663,18 @@ public class IndexContext
         return viewManager.getView();
     }
 
-    /** The Affine INT8 model the next memtable index starts from, or null to start cold. */
+    /**
+     * The model the next memtable index starts from (a {@code StreamingAffineInt8Index.Model} or a
+     * {@code StreamingPQIndex.Model}), or null to start cold.
+     */
     @Nullable
-    public StreamingAffineInt8Index.Model getLiveIndexModel()
+    public Object getLiveIndexModel()
     {
         return liveIndexModel.get();
     }
 
     /** Records the model of a flushed memtable index, for the next memtable index to start from. */
-    public void setLiveIndexModel(StreamingAffineInt8Index.Model model)
+    public void setLiveIndexModel(Object model)
     {
         liveIndexModel.set(model);
     }
