@@ -18,8 +18,10 @@
 
 package org.apache.cassandra.auth;
 
+import java.util.ArrayList;
 import java.util.List;
 
+import com.google.common.annotations.VisibleForTesting;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -27,6 +29,10 @@ import org.apache.cassandra.config.Config;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.ParameterizedClass;
 import org.apache.cassandra.exceptions.ConfigurationException;
+import org.apache.cassandra.net.DseCompat;
+import org.apache.cassandra.net.DseCompatRefusals;
+
+import static org.apache.cassandra.net.DseCompatRefusals.Reason.UPGRADE_IN_PROGRESS;
 
 /**
  * Only purpose is to Initialize authentication/authorization via {@link #applyAuth()}.
@@ -117,6 +123,9 @@ public final class AuthConfig
 
         DatabaseDescriptor.setCIDRAuthorizer(cidrAuthorizer);
 
+        if (DseCompat.enabled())
+            validateAgainstDseSystemAuth(authenticator, networkAuthorizer, cidrAuthorizer);
+
         // Validate at last to have authenticator, authorizer, role-manager and internode-auth setup
         // in case these rely on each other.
 
@@ -126,6 +135,27 @@ public final class AuthConfig
         networkAuthorizer.validateConfiguration();
         cidrAuthorizer.validateConfiguration();
         DatabaseDescriptor.getInternodeAuthenticator().validateConfiguration();
+    }
+
+    /**
+     * Refuses the settings whose implementation reads tables of {@code system_auth} DSE 6 does not have, created at
+     * the first start with storage_compatibility_mode UPGRADING: not enforcing a restriction would open access.
+     */
+    @VisibleForTesting
+    static void validateAgainstDseSystemAuth(IAuthenticator authenticator, INetworkAuthorizer networkAuthorizer,
+                                             ICIDRAuthorizer cidrAuthorizer)
+    {
+        List<String> refused = new ArrayList<>();
+        if (networkAuthorizer instanceof CassandraNetworkAuthorizer)
+            refused.add("network_authorizer");
+        if (cidrAuthorizer instanceof CassandraCIDRAuthorizer)
+            refused.add("cidr_authorizer");
+        if (authenticator instanceof MutualTlsAuthenticator
+            || authenticator instanceof MutualTlsWithPasswordFallbackAuthenticator)
+            refused.add("authenticator");
+        if (!refused.isEmpty())
+            throw new ConfigurationException(DseCompatRefusals.refuse(String.join(", ", refused), UPGRADE_IN_PROGRESS),
+                                             false);
     }
 
     private static <T> T authInstantiate(ParameterizedClass authCls, Class<T> defaultCls) {
