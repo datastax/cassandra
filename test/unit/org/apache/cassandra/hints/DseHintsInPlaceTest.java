@@ -33,15 +33,18 @@ import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import org.junit.After;
+import org.junit.AfterClass;
 import org.junit.Before;
 import org.junit.BeforeClass;
 import org.junit.Test;
 import org.slf4j.LoggerFactory;
 
 import org.apache.cassandra.auth.AuthKeyspace;
+import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.DurationSpec;
 import org.apache.cassandra.cql3.CQLTester;
+import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.dsecompat.DseFixtures;
 import org.apache.cassandra.dsecompat.DseFixtures.DseVersion;
 import org.apache.cassandra.exceptions.UnknownTableException;
@@ -87,6 +90,9 @@ public class DseHintsInPlaceTest extends CQLTester
      */
     private static final AtomicLong noSpamClockShift = new AtomicLong();
 
+    // the DSE 6 mode freezes the schema: the tests create theirs in it
+    private static WithProperties allowDdl;
+
     private StorageCompatibilityMode modeBefore;
     private DurationSpec.LongMillisecondsBound timeoutBefore;
     private InetAddressAndPort peer;
@@ -97,7 +103,14 @@ public class DseHintsInPlaceTest extends CQLTester
     @BeforeClass
     public static void createAuthKeyspace()
     {
+        allowDdl = new WithProperties().set(CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true);
         SchemaTestUtil.addOrUpdateKeyspace(AuthKeyspace.metadata(), true);
+    }
+
+    @AfterClass
+    public static void restoreDdlFreeze()
+    {
+        allowDdl.close();
     }
 
     @Before

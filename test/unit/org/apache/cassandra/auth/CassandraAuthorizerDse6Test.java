@@ -33,6 +33,7 @@ import org.apache.cassandra.concurrent.ScheduledExecutorPlus;
 import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.CQLTester;
+import org.apache.cassandra.cql3.ColumnIdentifier;
 import org.apache.cassandra.cql3.PageSize;
 import org.apache.cassandra.cql3.UntypedResultSet;
 import org.apache.cassandra.db.ConsistencyLevel;
@@ -48,6 +49,7 @@ import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.SchemaConstants;
 import org.apache.cassandra.schema.SchemaTestUtil;
 import org.apache.cassandra.schema.TableMetadata;
+import org.apache.cassandra.service.DseUpgradeGuards;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 
@@ -67,14 +69,11 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * The index of a {@code system_auth} that came from DSE is filled without the mode, and until then the roles holding
  * permissions on a dropped resource are found in the permissions.
  * <p>
- * In the mode, the permissions DSE 6 does not have ({@code UNMASK}, {@code SELECT_MASKED}) are not written on data
- * resources: {@code GRANT ALL} and the grant to the creator of a table grant the others with a warning, a
- * {@code GRANT} naming them is refused.
+ * In the mode, which freezes roles and permissions unless allow_ddl is set (as here), the permissions DSE 6 does not
+ * have ({@code UNMASK}, {@code SELECT_MASKED}) are left out of data resources with a warning.
  */
 public class CassandraAuthorizerDse6Test extends CQLTester
 {
-    private static final String REFUSED_UNMASK = "GRANT UNMASK on data resources";
-
     private static WithProperties properties;
 
     private StorageCompatibilityMode modeBefore;
@@ -82,7 +81,9 @@ public class CassandraAuthorizerDse6Test extends CQLTester
     @BeforeClass
     public static void setupClass()
     {
-        properties = new WithProperties().set(CassandraRelevantProperties.ORG_APACHE_CASSANDRA_DISABLE_MBEAN_REGISTRATION, true);
+        properties = new WithProperties()
+                     .set(CassandraRelevantProperties.ORG_APACHE_CASSANDRA_DISABLE_MBEAN_REGISTRATION, true)
+                     .set(CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true);
         CQLTester.setUpClass();
         requireAuthentication();
         requireNetwork();
@@ -190,9 +191,18 @@ public class CassandraAuthorizerDse6Test extends CQLTester
 
             // nothing is filled in the mode, where system_auth keeps DSE's definition; the first start without it adds
             // the table, and until it is filled a dropped resource finds the role in the permissions
+            StorageService.instance.setUpDistributedSystemKeyspaces();
+            assertThat(Schema.instance.getTableMetadata(SchemaConstants.AUTH_KEYSPACE_NAME,
+                                                        AuthKeyspace.RESOURCE_ROLE_INDEX)).isNull();
             assertThat(CassandraAuthorizer.fillsResourceIndex()).isFalse();
             DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
             StorageService.instance.setUpDistributedSystemKeyspaces();
+            // the trigger of the fill, DSE's grantables column, is kept by the update of system_auth
+            assertThat(Schema.instance.getTableMetadata(SchemaConstants.AUTH_KEYSPACE_NAME,
+                                                        AuthKeyspace.RESOURCE_ROLE_INDEX)).isNotNull();
+            assertThat(Schema.instance.getTableMetadata(SchemaConstants.AUTH_KEYSPACE_NAME,
+                                                        AuthKeyspace.ROLE_PERMISSIONS)
+                                      .getColumn(ColumnIdentifier.getInterned("grantables", true))).isNotNull();
             assertThat(CassandraAuthorizer.resourceIndexFillPending()).isTrue();
             assertThat(DatabaseDescriptor.getAuthorizer().revokeAllOn(DataResource.table(KEYSPACE, dropped))).containsExactly(RoleResource.role(role));
 
@@ -307,9 +317,7 @@ public class CassandraAuthorizerDse6Test extends CQLTester
             executeNet(format("REVOKE ALL ON %s.%s FROM %s", KEYSPACE, table, role));
             assertThat(permissions(role, resource)).isEmpty();
             // and naming them is accepted
-            long refusedBefore = DseCompatRefusals.count(REFUSED_UNMASK);
             assertThat(executeNet(format("GRANT UNMASK, SELECT_MASKED ON %s.%s TO %s", KEYSPACE, table, role)).getExecutionInfo().getWarnings()).isEmpty();
-            assertThat(DseCompatRefusals.count(REFUSED_UNMASK)).isEqualTo(refusedBefore);
             assertThat(permissions(role, resource)).containsExactlyInAnyOrder("UNMASK", "SELECT_MASKED");
             executeNet(format("REVOKE ALL ON %s.%s FROM %s", KEYSPACE, table, role));
 
@@ -326,23 +334,13 @@ public class CassandraAuthorizerDse6Test extends CQLTester
             .containsExactly(notGranted);
             assertThat(permissions(role, resource)).containsExactlyInAnyOrder("ALTER", "DROP", "SELECT", "MODIFY", "AUTHORIZE");
 
-            // naming them is refused and counted, on a table, a keyspace or all keyspaces, and nothing is written
-            for (String on : new String[]{ format("%s.%s", KEYSPACE, table), "KEYSPACE " + KEYSPACE, "ALL KEYSPACES" })
-            {
-                assertThatThrownBy(() -> executeNet(format("GRANT UNMASK ON %s TO %s", on, role)))
-                .isInstanceOf(InvalidQueryException.class)
-                .hasMessage("storage_compatibility_mode DSE_6_8 refuses " + REFUSED_UNMASK + ": it is not available " +
-                            "while the upgrade from DSE is in progress");
-            }
-            assertThat(DseCompatRefusals.count(REFUSED_UNMASK)).isEqualTo(refusedBefore + 3);
-            assertThat(permissions(role, "data/" + KEYSPACE)).isEmpty();
-            assertThat(permissions(role, "data")).isEmpty();
+            // naming some of them grants the others
             executeNet(format("REVOKE ALL ON %s.%s FROM %s", KEYSPACE, table, role));
-            assertThatThrownBy(() -> executeNet(format("GRANT SELECT, SELECT_MASKED, UNMASK ON %s.%s TO %s", KEYSPACE, table, role)))
-            .isInstanceOf(InvalidQueryException.class)
-            .hasMessageStartingWith("storage_compatibility_mode DSE_6_8 refuses GRANT UNMASK and SELECT_MASKED on " +
-                                    "data resources:");
-            assertThat(permissions(role, resource)).isEmpty();
+            assertThat(executeNet(format("GRANT SELECT, SELECT_MASKED, UNMASK ON %s.%s TO %s", KEYSPACE, table, role))
+                       .getExecutionInfo().getWarnings())
+            .containsExactly(notGranted);
+            assertThat(permissions(role, resource)).containsExactly("SELECT");
+            executeNet(format("REVOKE ALL ON %s.%s FROM %s", KEYSPACE, table, role));
 
             // a role that holds them already, granted before the mode, is told so as without the mode; REVOKE ALL removes them
             execute(format("INSERT INTO system_auth.role_permissions (role, resource, permissions) VALUES ('%s', '%s', {'UNMASK', 'SELECT_MASKED'})", role, resource));
@@ -365,23 +363,23 @@ public class CassandraAuthorizerDse6Test extends CQLTester
             assertThat(permissions(role, "data/" + KEYSPACE)).isEmpty();
             assertThat(permissions(role, "data")).isEmpty();
 
-            // the permissions granted to the creator of a keyspace and of a table (with the property reserved for schema
-            // changes in the mode set, as the tests of the mode do)
-            try (WithProperties allowDdl = new WithProperties().set(CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true))
-            {
-                String createdKeyspace = "data/created_ks_in_dse6";
-                assertThat(executeNet("CREATE KEYSPACE created_ks_in_dse6 WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 1}")
-                           .getExecutionInfo().getWarnings())
-                .containsExactly(notGranted("cassandra", createdKeyspace));
-                assertThat(permissions("cassandra", createdKeyspace)).containsExactlyInAnyOrder("CREATE", "ALTER", "DROP", "SELECT", "MODIFY", "AUTHORIZE");
-                String createdTable = "data/created_ks_in_dse6/created_in_dse6";
-                assertThat(executeNet("CREATE TABLE created_ks_in_dse6.created_in_dse6 (k int PRIMARY KEY)").getExecutionInfo().getWarnings())
-                .containsExactly(notGranted("cassandra", createdTable));
-                assertThat(permissions("cassandra", createdTable)).containsExactlyInAnyOrder("ALTER", "DROP", "SELECT", "MODIFY", "AUTHORIZE");
-                executeNet("DROP KEYSPACE created_ks_in_dse6");
-                assertThat(permissions("cassandra", createdTable)).isEmpty();
-                assertThat(permissions("cassandra", createdKeyspace)).isEmpty();
-            }
+            // the permissions granted to the creator of a keyspace and of a table
+            String createdKeyspace = "data/created_ks_in_dse6";
+            assertThat(executeNet("CREATE KEYSPACE created_ks_in_dse6 WITH replication = " +
+                                  "{'class': 'SimpleStrategy', 'replication_factor': 1}")
+                       .getExecutionInfo().getWarnings())
+            .containsExactly(notGranted("cassandra", createdKeyspace));
+            assertThat(permissions("cassandra", createdKeyspace))
+            .containsExactlyInAnyOrder("CREATE", "ALTER", "DROP", "SELECT", "MODIFY", "AUTHORIZE");
+            String createdTable = "data/created_ks_in_dse6/created_in_dse6";
+            assertThat(executeNet("CREATE TABLE created_ks_in_dse6.created_in_dse6 (k int PRIMARY KEY)")
+                       .getExecutionInfo().getWarnings())
+            .containsExactly(notGranted("cassandra", createdTable));
+            assertThat(permissions("cassandra", createdTable))
+            .containsExactlyInAnyOrder("ALTER", "DROP", "SELECT", "MODIFY", "AUTHORIZE");
+            executeNet("DROP KEYSPACE created_ks_in_dse6");
+            assertThat(permissions("cassandra", createdTable)).isEmpty();
+            assertThat(permissions("cassandra", createdKeyspace)).isEmpty();
 
             // on other resources nothing changes: none of their permissions is missing on DSE
             executeNet(format("GRANT ALL ON ROLE %s TO %s", role, role));
@@ -390,6 +388,52 @@ public class CassandraAuthorizerDse6Test extends CQLTester
         finally
         {
             DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
+            executeNet(format("DROP ROLE %s", role));
+        }
+    }
+
+    /** Without allow_ddl the mode refuses every statement that changes roles or permissions; LIST runs. */
+    @Test
+    public void rolesAndPermissionsAreFrozenInDse6Mode() throws Throwable
+    {
+        useSuperUser();
+        String table = createTable("CREATE TABLE %s (k int PRIMARY KEY, v int)");
+        String role = "dse6_frozen";
+        executeNet(format("CREATE ROLE %s", role));
+        long before = DseCompatRefusals.count(DseUpgradeGuards.ROLE_CHANGE);
+        String[] statements = { format("GRANT SELECT ON %s.%s TO %s", KEYSPACE, table, role),
+                                format("REVOKE SELECT ON %s.%s FROM %s", KEYSPACE, table, role),
+                                "CREATE ROLE dse6_frozen_new",
+                                format("ALTER ROLE %s WITH login = true", role),
+                                format("GRANT %s TO cassandra", role),
+                                format("REVOKE %s FROM cassandra", role),
+                                format("DROP ROLE %s", role),
+                                "CREATE USER dse6_frozen_user WITH PASSWORD 'secret'",
+                                "DROP ROLE IF EXISTS dse6_frozen_missing" };
+        try (WithProperties frozen = new WithProperties()
+                                     .set(CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, false))
+        {
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
+            for (String statement : statements)
+                assertThatThrownBy(() -> executeNet(statement)).as(statement)
+                .isInstanceOf(InvalidQueryException.class)
+                .hasMessage("storage_compatibility_mode DSE_6_8 refuses role or permission change: it is not " +
+                            "available while the upgrade from DSE is in progress");
+            assertThat(DseCompatRefusals.count(DseUpgradeGuards.ROLE_CHANGE)).isEqualTo(before + statements.length);
+            executeNet(format("LIST ALL PERMISSIONS OF %s", role));
+            executeNet("LIST ROLES");
+            executeNet("LIST USERS");
+            // refused when executed, not when prepared
+            sessionNet().prepare(statements[0]);
+            assertThat(DseCompatRefusals.count(DseUpgradeGuards.ROLE_CHANGE)).isEqualTo(before + statements.length);
+
+            DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
+            executeNet(format("GRANT SELECT ON %s.%s TO %s", KEYSPACE, table, role));
+            executeNet("DROP ROLE IF EXISTS dse6_frozen_missing");
+            assertThat(DseCompatRefusals.count(DseUpgradeGuards.ROLE_CHANGE)).isEqualTo(before + statements.length);
+        }
+        finally
+        {
             executeNet(format("DROP ROLE %s", role));
         }
     }

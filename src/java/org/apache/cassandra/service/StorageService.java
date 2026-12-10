@@ -765,6 +765,7 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
         InetAddressAndPort replaceAddress = DatabaseDescriptor.getReplaceAddress();
         logger.info("Gathering node replacement information for {}", replaceAddress);
         Map<InetAddressAndPort, EndpointState> epStates = Gossiper.instance.doShadowRound();
+        DseUpgradeGuards.refuseJoinWithDsePeersInGossip(epStates, "replacing a node");
         // as we've completed the shadow round of gossip, we should be able to find the node we're replacing
         EndpointState state = epStates.get(replaceAddress);
         if (state == null)
@@ -871,6 +872,11 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
         return bootstrapTokens;
     }
 
+    /**
+     * Also refuses a new node whose shadow round shows a node gossiping the {@code NET_VERSION} of a DSE peer (see
+     * {@code DsePeers#isDseVersion}); like the collision check, skipped with
+     * {@code -Dcassandra.allow_unsafe_join=true}.
+     */
     public synchronized void checkForEndpointCollision(UUID localHostId, Set<InetAddressAndPort> peers) throws ConfigurationException
     {
         if (ALLOW_UNSAFE_JOIN.getBoolean())
@@ -881,6 +887,8 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
 
         logger.debug("Starting shadow gossip round to check for endpoint collision");
         Map<InetAddressAndPort, EndpointState> epStates = Gossiper.instance.doShadowRound(peers);
+        if (!SystemKeyspace.bootstrapComplete())
+            DseUpgradeGuards.refuseJoinWithDsePeersInGossip(epStates, "bootstrapping a new node");
 
         if (epStates.isEmpty() && DatabaseDescriptor.getSeeds().contains(FBUtilities.getBroadcastAddressAndPort()))
             logger.info("Unable to gossip with any peers but continuing anyway since node is in its own seed list. Broadcast address: {}, seeds: {}", FBUtilities.getBroadcastAddressAndPort(), DatabaseDescriptor.getSeeds());
@@ -1214,6 +1222,11 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
             if (DatabaseDescriptor.getReplaceTokens().size() > 0 || DatabaseDescriptor.getReplaceNode() != null)
                 throw new RuntimeException("Replace method removed; use " + REPLACE_ADDRESS.getKey() + " system property instead.");
 
+            // a former DSE node restarts on its own data, imported with its bootstrap state COMPLETED
+            if (!SystemKeyspace.bootstrapComplete())
+                DseUpgradeGuards.refuseAtStartupWhileUpgrading(replacing ? "replacing a node"
+                                                                         : "bootstrapping a new node");
+
             DatabaseDescriptor.getInternodeAuthenticator().setupInternode();
             MessagingService.instance().listen();
 
@@ -1429,6 +1442,10 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
     {
         if (!joined)
         {
+            // a node started without gossip skipped the startup refusal, and one without the mode may have seen no
+            // DSE peer then
+            if (!SystemKeyspace.bootstrapComplete())
+                DseUpgradeGuards.refuseWhileUpgrading("join");
             logger.info("Joining ring by operator request");
             try
             {
@@ -1550,6 +1567,8 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
 
     public void rebuild(String sourceDc, String keyspace, String tokens, String specificSources, boolean excludeLocalDatacenterNodes)
     {
+        DseUpgradeGuards.refuseWhileUpgrading("rebuild");
+
         // fail if source DC is local and --exclude-local-dc is set
         if (sourceDc != null && sourceDc.equals(DatabaseDescriptor.getLocalDataCenter()) && excludeLocalDatacenterNodes)
         {
@@ -2374,6 +2393,8 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
 
     public boolean resumeBootstrap()
     {
+        DseUpgradeGuards.refuseWhileUpgrading("bootstrap resume");
+
         if (isBootstrapMode && SystemKeyspace.bootstrapInProgress())
         {
             logger.info("Resuming bootstrap...");
@@ -4810,6 +4831,8 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
 
     public Pair<Integer, Future<?>> repair(String keyspace, RepairOption option, List<ProgressListener> listeners)
     {
+        DseUpgradeGuards.refuseWhileUpgrading("repair");
+
         // if ranges are not specified
         if (option.getRanges().isEmpty())
         {
@@ -5334,6 +5357,8 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
 
     public void decommission(boolean force) throws InterruptedException
     {
+        DseUpgradeGuards.refuseWhileUpgrading("decommission");
+
         if (operationMode == DECOMMISSIONED)
         {
             logger.info("This node was already decommissioned. There is no point in decommissioning it again.");
@@ -5780,6 +5805,8 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
 
     public void move(String newToken) throws IOException
     {
+        DseUpgradeGuards.refuseWhileUpgrading("move");
+
         try
         {
             getTokenFactory().validate(newToken);
@@ -5909,6 +5936,7 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
     {
         if (!replicatingNodes.isEmpty()  || getTokenMetadata().getSizeOfLeavingEndpoints() > 0)
         {
+            DseUpgradeGuards.warnIfUpgrading("removenode force", getTokenMetadata().getLeavingEndpoints());
             logger.warn("Removal not confirmed for for {}", StringUtils.join(this.replicatingNodes, ","));
             for (InetAddressAndPort endpoint : getTokenMetadata().getLeavingEndpoints())
             {
@@ -5940,6 +5968,7 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
         UUID localHostId = getTokenMetadata().getHostId(myAddress);
         UUID hostId = UUID.fromString(hostIdString);
         InetAddressAndPort endpoint = getTokenMetadata().getEndpointForHostId(hostId);
+        DseUpgradeGuards.refuseWhileUpgrading("removenode");
 
         if (endpoint == null)
             throw new UnsupportedOperationException("Host ID not found.");
@@ -6892,6 +6921,8 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
 
     public void resetLocalSchema() throws IOException
     {
+        // the reset waits for schema pushed by peers, which DSE 6 peers never send to this software
+        DseUpgradeGuards.refuseWhileUpgrading("resetlocalschema");
         Schema.instance.resetLocalSchema();
     }
 

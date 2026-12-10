@@ -18,7 +18,6 @@
 package org.apache.cassandra.net;
 
 import java.net.UnknownHostException;
-import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -311,9 +310,6 @@ public class MessagingServiceMBeanImpl implements MessagingServiceMBean
     @Override
     public Map<String, String> getDsePeers()
     {
-        // outside DSE 6 compatibility mode no peer is a DSE node this node talks to
-        if (!DseCompat.enabled())
-            return Collections.emptyMap();
         Map<String, String> result = new HashMap<>();
         InetAddressAndPort self = FBUtilities.getBroadcastAddressAndPort();
         for (Map.Entry<InetAddressAndPort, EndpointState> e : Gossiper.instance.endpointStateMap.entrySet())
@@ -324,9 +320,10 @@ public class MessagingServiceMBeanImpl implements MessagingServiceMBean
             if (peer.equals(self) || DsePeers.hasLeftTheRing(state))
                 continue;
             int version = DsePeers.gossipedDseVersion(state);
-            // a peer at the dialect whose NET_VERSION is not known yet (after a restart) is listed too
+            // a peer at a DSE peer's version whose NET_VERSION is not known yet (after a restart) is listed too
+            Integer recorded = versions.getRawIfKnown(peer);
             if (version < 0 && (state.getApplicationState(ApplicationState.NET_VERSION) != null
-                                || !DseDialectVersions.isPre40(versions, peer)))
+                                || recorded == null || !DsePeers.isDseVersion(recorded)))
                 continue;
             VersionedValue release = state.getApplicationState(ApplicationState.RELEASE_VERSION);
             StringBuilder description = new StringBuilder("release ").append(release == null ? "unknown" : release.value)
