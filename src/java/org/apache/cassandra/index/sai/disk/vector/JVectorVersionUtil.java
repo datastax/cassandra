@@ -42,7 +42,7 @@ public class JVectorVersionUtil
     private static final AtomicBoolean graphBuilderSettingsApplied = new AtomicBoolean();
 
     /** The memtable vector index kinds {@code cassandra.sai.vector.live_index} accepts. */
-    private static final List<String> LIVE_INDEX_KINDS = List.of("fp", "aint8", "pq");
+    private static final List<String> LIVE_INDEX_KINDS = List.of("fp", "aint8", "pq", "ash");
 
     /** Clusters per subspace that a PQ memtable index trains, as flushes do. */
     public static final int LIVE_PQ_CLUSTERS = 256;
