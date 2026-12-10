@@ -274,6 +274,8 @@ public class CompactionGraph implements Closeable, Accountable
         writerBuilder.with(nvq != null ? new NVQ(nvq) : new InlineVectors(dimension))
                      .withVersion(version.onDiskFormat().jvectorFileFormatVersion())
                      .withMapper(ordinalMapper);
+        if (version.onDiskFormat().jvectorFileFormatVersion() >= 7)
+            writerBuilder.withPageAlignment(CassandraOnHeapGraph.GRAPH_PAGE_BYTES);
         if (JVectorVersionUtil.shouldWriteFused(version))
             writerBuilder.with(new FusedPQ(context.getIndexWriterConfig().getAnnMaxDegree(), compressor));
         var writer = writerBuilder.build();
