@@ -49,6 +49,7 @@ import io.github.jbellis.jvector.graph.GraphSearcher;
 import io.github.jbellis.jvector.graph.ImmutableGraphIndex;
 import io.github.jbellis.jvector.graph.RandomAccessVectorValues;
 import io.github.jbellis.jvector.graph.SearchResult;
+import io.github.jbellis.jvector.graph.StreamingASHIndex;
 import io.github.jbellis.jvector.graph.StreamingAffineInt8Index;
 import io.github.jbellis.jvector.graph.StreamingIndex;
 import io.github.jbellis.jvector.graph.StreamingPQIndex;
@@ -63,6 +64,7 @@ import io.github.jbellis.jvector.graph.disk.feature.InlineVectors;
 import io.github.jbellis.jvector.graph.disk.feature.NVQ;
 import io.github.jbellis.jvector.graph.similarity.BuildScoreProvider;
 import io.github.jbellis.jvector.graph.similarity.DefaultSearchScoreProvider;
+import io.github.jbellis.jvector.quantization.AsymmetricHashing;
 import io.github.jbellis.jvector.quantization.CompressedVectors;
 import io.github.jbellis.jvector.quantization.PQVectors;
 import io.github.jbellis.jvector.quantization.NVQuantization;
@@ -142,10 +144,10 @@ public class CassandraOnHeapGraph<T> implements Accountable
     private final RamAwareVectorValues vectorValues;
     // the memtable's vectors read in place, when a compressed memtable index's memtable keeps values in place; null otherwise
     private final MemtableVectorValues memtableVectors;
-    // the compressed live index (Affine INT8 or PQ) a memtable index builds and searches its graph with; null for
-    // full-precision memtable indexes and indexes built for writing
+    // the compressed live index (Affine INT8, PQ, or experimental ASH) a memtable index builds and searches its graph
+    // with; null for full-precision memtable indexes and indexes built for writing
     private final StreamingIndex<VectorFloat<?>> liveIndex;
-    // the model liveIndex started from (StreamingAffineInt8Index.Model or StreamingPQIndex.Model);
+    // the model liveIndex started from (StreamingAffineInt8Index.Model, AsymmetricHashing or StreamingPQIndex.Model);
     // null when it started cold, and for full-precision indexes
     private final Object liveModel;
     // null when the graph is built by liveIndex; see builder()
@@ -265,6 +267,27 @@ public class CassandraOnHeapGraph<T> implements Accountable
                             : StreamingPQIndex.coldStart(vectorValues, similarityFunction, preferredCompression.getCompressedSize(),
                                                          256, builders, options);
             }
+            else if ("ash".equalsIgnoreCase(liveKind))
+            {
+                // Experimental: a random projection fixed after the cold start, so the graph is built as rows arrive
+                var options = new StreamingASHIndex.Options();
+                options.trainingCount = Math.max(trainingVectors, 0);
+                options.finishModelAtFlush = finishModelAtFlush;
+                options.optimizer = AsymmetricHashing.RANDOM;
+                int bits = CassandraRelevantProperties.SAI_VECTOR_LIVE_INDEX_ASH_BITS.getInt();
+                if (bits <= 0)
+                    bits = AsymmetricHashing.HEADER_BITS + 2 * (dimension / 2);
+                // start from the previous memtable index's model when it has the same settings
+                Object previous = context.getLiveIndexModel();
+                AsymmetricHashing model = previous instanceof AsymmetricHashing
+                                          && ((AsymmetricHashing) previous).encodedBits == bits
+                                          && ((AsymmetricHashing) previous).similarityFunction() == similarityFunction
+                                          ? (AsymmetricHashing) previous : null;
+                liveModel = model;
+                liveIndex = model != null
+                            ? StreamingASHIndex.withModel(vectorValues, model, builders, options)
+                            : StreamingASHIndex.coldStart(vectorValues, similarityFunction, bits, 2, builders, options);
+            }
             else
             {
                 // Affine INT8 starts from the model of the column's previous memtable index, when there is one
@@ -317,6 +340,8 @@ public class CassandraOnHeapGraph<T> implements Accountable
     {
         if (liveIndex instanceof StreamingAffineInt8Index)
             return ((StreamingAffineInt8Index) liveIndex).mean();
+        if (liveIndex instanceof StreamingASHIndex)
+            return ((StreamingASHIndex) liveIndex).mean();
         if (liveIndex instanceof StreamingPQIndex)
             return ((StreamingPQIndex) liveIndex).mean();
         return null;
@@ -498,6 +523,8 @@ public class CassandraOnHeapGraph<T> implements Accountable
                 var success = postingsByOrdinal.compareAndPut(ordinal, null, postings);
                 assert success : "postingsByOrdinal already contains an entry for ordinal " + ordinal;
                 bytesUsed += liveIndex != null ? liveIndex.add(ordinal) : builder.addGraphNode(ordinal, vector);
+                if (liveIndex instanceof StreamingASHIndex)
+                    bytesUsed += ((StreamingASHIndex) liveIndex).takeNativeBytes();
 
                 // If necessary, check if the vector is unit length.
                 if (!sourceModel.hasKnownUnitLengthVectors() && allVectorsAreUnitLength)
@@ -716,6 +743,7 @@ public class CassandraOnHeapGraph<T> implements Accountable
         // no vectors are added from here on, so the model is final: the next memtable index starts from it (for
         // Affine INT8, the mean this one started from combined with the mean of its own vectors)
         Object model = liveIndex instanceof StreamingAffineInt8Index ? ((StreamingAffineInt8Index) liveIndex).model()
+                       : liveIndex instanceof StreamingASHIndex ? ((StreamingASHIndex) liveIndex).model()
                        : liveIndex instanceof StreamingPQIndex ? ((StreamingPQIndex) liveIndex).model()
                        : null;
         if (model != null)
