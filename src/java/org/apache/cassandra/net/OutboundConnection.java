@@ -1282,6 +1282,8 @@ public class OutboundConnection
                 if (messagingVersion > settings.acceptVersions.max)
                     messagingVersion = settings.acceptVersions.max;
 
+                settings = DseTlsPorts.withDsePort(settings, messagingVersion);
+
                 // In mixed mode operation, some nodes might be configured to use SSL for internode connections and
                 // others might be configured to not use SSL. When a node is configured in optional SSL mode, It should
                 // be able to handle SSL and Non-SSL internode connections. We take care of this when accepting NON-SSL
@@ -1291,11 +1293,17 @@ public class OutboundConnection
                 SslFallbackConnectionType[] fallBackSslFallbackConnectionTypes = SslFallbackConnectionType.values();
                 int index = sslFallbackEnabled && settings.withEncryption() && settings.encryption.getOptional() ?
                             (int) (connectionAttempts - 1) % fallBackSslFallbackConnectionTypes.length : 0;
-                if (fallBackSslFallbackConnectionTypes[index] != SslFallbackConnectionType.SERVER_CONFIG)
+                SslFallbackConnectionType sslConnectionType = fallBackSslFallbackConnectionTypes[index];
+                // DSE 6 mode: no plain-text retry of an encrypted connection to a peer that may be DSE
+                if (sslConnectionType == SslFallbackConnectionType.NO_SSL
+                    && DseTlsPorts.refusesPlainTextRetry(settings, messagingVersion))
+                    sslConnectionType = SslFallbackConnectionType.SERVER_CONFIG;
+                if (sslConnectionType != SslFallbackConnectionType.SERVER_CONFIG)
                 {
-                    logger.info("ConnectionId {} is falling back to {} reconnect strategy for retry", id(), fallBackSslFallbackConnectionTypes[index]);
+                    logger.info("ConnectionId {} is falling back to {} reconnect strategy for retry",
+                                id(), sslConnectionType);
                 }
-                initiateMessaging(eventLoop, type, fallBackSslFallbackConnectionTypes[index], settings, messagingVersion, result)
+                initiateMessaging(eventLoop, type, sslConnectionType, settings, messagingVersion, result)
                 .addListener(future -> {
                     if (future.isCancelled())
                         return;
