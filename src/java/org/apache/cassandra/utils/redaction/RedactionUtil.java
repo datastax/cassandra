@@ -23,9 +23,11 @@ import java.util.regex.Pattern;
 import javax.annotation.Nullable;
 
 import org.apache.commons.lang3.StringUtils;
+import org.slf4j.helpers.MessageFormatter;
 
 import org.apache.cassandra.cql3.ReservedKeywords;
 import org.apache.cassandra.exceptions.CassandraException;
+import org.apache.cassandra.utils.ByteBufferUtil;
 
 /**
  * Utility class for redacting sensitive data values while preserving some orientative size information.
@@ -75,6 +77,12 @@ public final class RedactionUtil
 
     private RedactionUtil()
     {
+    }
+
+    @SuppressWarnings("unused")
+    public static String redact(Object o)
+    {
+        return REDACTED;
     }
 
     /**
@@ -145,6 +153,88 @@ public final class RedactionUtil
 
         // above 1 GiB
         return REDACTED_1GIB;
+    }
+
+    /**
+     * Returns the string representation of the specified bytes, in hexadecimal unless they should be redacted.
+     *
+     * @param redaction whether the bytes should be redacted
+     * @param bytes the bytes to be represented, possibly {@code null}
+     * @return {@code "null"} for null bytes, the redacted representation if {@code redaction} requires it, or the
+     * hexadecimal representation otherwise
+     */
+    public static String bytesToHex(Redaction redaction, @Nullable ByteBuffer bytes)
+    {
+        if (bytes == null)
+            return "null";
+
+        return redaction.shouldRedact() ? redact(bytes, false) : ByteBufferUtil.bytesToHex(bytes);
+    }
+
+    /**
+     * Formats a message with a single argument, using the {@code {}} placeholder syntax of SLF4J.
+     * If the argument is {@link Redactable}, it is represented as indicated by {@code redaction}.
+     *
+     * @param redaction whether the {@link Redactable} arguments should be redacted
+     * @param format the message format
+     * @param arg the argument, possibly {@link Redactable}
+     * @return the formatted message
+     */
+    public static String format(Redaction redaction, String format, @Nullable Object arg)
+    {
+        return MessageFormatter.format(format, unwrap(arg, redaction)).getMessage();
+    }
+
+    /**
+     * Same as {@link #format(Redaction, String, Object)}, for an argument statically known to be {@link Redactable}.
+     * This overload skips the type check of the generic one.
+     */
+    public static String format(Redaction redaction, String format, @Nullable Redactable arg)
+    {
+        return MessageFormatter.format(format, arg == null ? null : arg.toString(redaction)).getMessage();
+    }
+
+    /**
+     * Formats a message with two arguments.
+     *
+     * @see #format(Redaction, String, Object)
+     */
+    public static String format(Redaction redaction, String format, @Nullable Object arg1, @Nullable Object arg2)
+    {
+        return MessageFormatter.format(format, unwrap(arg1, redaction), unwrap(arg2, redaction)).getMessage();
+    }
+
+    /**
+     * Formats a message with three arguments.
+     *
+     * @see #format(Redaction, String, Object)
+     */
+    public static String format(Redaction redaction, String format, @Nullable Object arg1, @Nullable Object arg2, @Nullable Object arg3)
+    {
+        return MessageFormatter.arrayFormat(format, new Object[]{ unwrap(arg1, redaction),
+                                                                  unwrap(arg2, redaction),
+                                                                  unwrap(arg3, redaction) }).getMessage();
+    }
+
+    /**
+     * Formats a message with any number of arguments.
+     *
+     * @see #format(Redaction, String, Object)
+     */
+    public static String format(Redaction redaction, String format, Object... args)
+    {
+        if (args == null)
+            return MessageFormatter.arrayFormat(format, null).getMessage();
+
+        Object[] unwrapped = new Object[args.length];
+        for (int i = 0; i < args.length; i++)
+            unwrapped[i] = unwrap(args[i], redaction);
+        return MessageFormatter.arrayFormat(format, unwrapped).getMessage();
+    }
+
+    private static Object unwrap(@Nullable Object arg, Redaction redaction)
+    {
+        return arg instanceof Redactable ? ((Redactable) arg).toString(redaction) : arg;
     }
 
     /**

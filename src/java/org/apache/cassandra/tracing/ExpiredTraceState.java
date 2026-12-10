@@ -21,6 +21,8 @@
 
 package org.apache.cassandra.tracing;
 
+import java.util.function.Supplier;
+
 import org.apache.cassandra.utils.FBUtilities;
 
 class ExpiredTraceState extends TraceState
@@ -45,6 +47,12 @@ class ExpiredTraceState extends TraceState
 
     @Override
     protected void traceImpl(String sensitiveMessage, String redactedMessage)
+    {
+        delegate.traceImpl(sensitiveMessage, redactedMessage);
+    }
+
+    @Override
+    protected void traceImpl(String sensitiveMessage, Supplier<String> redactedMessage)
     {
         delegate.traceImpl(sensitiveMessage, redactedMessage);
     }

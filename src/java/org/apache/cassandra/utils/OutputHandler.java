@@ -23,8 +23,20 @@ import java.io.PrintStream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import org.apache.cassandra.utils.redaction.Redaction;
+
 public interface OutputHandler
 {
+    /**
+     * @return whether the user data included in the messages sent to this handler should be redacted. Handlers that
+     * write to the server logs should redact it, and handlers that write to the output of a tool, which is only seen
+     * by its user, shouldn't. It is redacted by default, so custom handlers don't leak data unless they say otherwise.
+     */
+    default Redaction redaction()
+    {
+        return Redaction.REDACT;
+    }
+
     // called when an important info need to be displayed
     void output(String msg);
     default void output(String msg, Object ... args)
@@ -106,6 +118,13 @@ public interface OutputHandler
         public final boolean debug;
         public final boolean printStack;
         public final PrintStream warnOut;
+
+        /** The output of tools is only seen by the user running them, so there is no need to redact anything. */
+        @Override
+        public Redaction redaction()
+        {
+            return Redaction.NONE;
+        }
 
         public SystemOutput(boolean debug, boolean printStack)
         {
