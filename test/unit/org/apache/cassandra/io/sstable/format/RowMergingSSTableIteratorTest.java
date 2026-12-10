@@ -52,6 +52,7 @@ import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.OutputHandler;
+import org.apache.cassandra.utils.redaction.Redaction;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -119,7 +120,7 @@ public class RowMergingSSTableIteratorTest
     @Test
     public void testDuplicateRowsAreMerged()
     {
-        CapturingOutput output = new CapturingOutput();
+        CapturingOutput output = new CapturingOutput(Redaction.NONE);
         Row older = row(1, 1, 10);
         Row newer = row(1, 2, 20);
         Unfiltered open = open(2, 30);
@@ -134,6 +135,23 @@ public class RowMergingSSTableIteratorTest
         assertThat(((Row) result.get(0)).getCell(column).buffer()).isEqualTo(ByteBufferUtil.bytes(2));
         assertThat(((Row) result.get(3)).getCell(column).buffer()).isEqualTo(ByteBufferUtil.bytes(5));
         assertThat(output.warnings).hasSize(2).allMatch(w -> w.startsWith("Duplicate row detected in ks.tbl"));
+
+        // the output of tools should not be redacted
+        assertThat(output.warnings.get(0)).endsWith(": 1 ck=1");
+        assertThat(output.warnings.get(1)).endsWith(": 1 ck=4");
+    }
+
+    @Test
+    public void testDuplicateRowsWarningsAreRedacted()
+    {
+        // the output that goes to the server logs should be redacted
+        CapturingOutput output = new CapturingOutput(Redaction.REDACT);
+
+        drain(iterator(Arrays.asList(row(1, 1, 10), row(1, 2, 20)), currentVersion, false, output));
+
+        assertThat(output.warnings).hasSize(1);
+        assertThat(output.warnings.get(0)).startsWith("Duplicate row detected in ks.tbl")
+                                          .endsWith(": ? ck=?");
     }
 
     @Test
@@ -143,7 +161,7 @@ public class RowMergingSSTableIteratorTest
         Unfiltered open = open(3, 20);
         Unfiltered close = close(4, 20);
         List<Unfiltered> input = Arrays.asList(overflowedRow(0), live, overflowedRow(2), open, close, overflowedRow(5));
-        CapturingOutput output = new CapturingOutput();
+        CapturingOutput output = new CapturingOutput(Redaction.NONE);
 
         SortedTableScrubber.RowMergingSSTableIterator iterator = iterator(input, legacyVersion, false, output);
         assertThat(drain(iterator)).containsExactly(live, open, close);
@@ -260,7 +278,7 @@ public class RowMergingSSTableIteratorTest
 
     private static SortedTableScrubber.RowMergingSSTableIterator iterator(List<Unfiltered> content, Version version, boolean reinsertOverflowedTTLRows)
     {
-        return iterator(content, version, reinsertOverflowedTTLRows, new CapturingOutput());
+        return iterator(content, version, reinsertOverflowedTTLRows, new CapturingOutput(Redaction.NONE));
     }
 
     private static SortedTableScrubber.RowMergingSSTableIterator iterator(List<Unfiltered> content, Version version, boolean reinsertOverflowedTTLRows, OutputHandler output)
@@ -342,6 +360,18 @@ public class RowMergingSSTableIteratorTest
     private static class CapturingOutput extends OutputHandler.LogOutput
     {
         final List<String> warnings = new ArrayList<>();
+        private final Redaction redaction;
+
+        CapturingOutput(Redaction redaction)
+        {
+            this.redaction = redaction;
+        }
+
+        @Override
+        public Redaction redaction()
+        {
+            return redaction;
+        }
 
         @Override
         public void warn(String msg)

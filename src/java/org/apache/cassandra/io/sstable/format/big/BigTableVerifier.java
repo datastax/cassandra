@@ -34,6 +34,7 @@ import org.apache.cassandra.io.sstable.format.SortedTableVerifier;
 import org.apache.cassandra.io.sstable.format.big.BigFormat.Components;
 import org.apache.cassandra.io.util.FileUtils;
 import org.apache.cassandra.utils.OutputHandler;
+import org.apache.cassandra.utils.redaction.Redaction;
 
 public class BigTableVerifier extends SortedTableVerifier<BigTableReader> implements IVerifier
 {
@@ -101,7 +102,8 @@ public class BigTableVerifier extends SortedTableVerifier<BigTableReader> implem
 
     private void logDuplicates(DecoratedKey key, Row first, int duplicateRows, long minTimestamp, long maxTimestamp)
     {
-        String keyString = sstable.metadata().partitionKeyType.getString(key.getKey());
+        Redaction redaction = outputHandler.redaction();
+        String keyString = sstable.metadata().partitionKeyType.getString(key.getKey(), redaction);
         long firstMaxTs = Long.MIN_VALUE;
         long firstMinTs = Long.MAX_VALUE;
         for (Cell cell : first.cells())
@@ -111,7 +113,7 @@ public class BigTableVerifier extends SortedTableVerifier<BigTableReader> implem
         }
         outputHandler.output("%d duplicate rows found for [%s %s] in %s.%s (%s), timestamps: [first row (%s, %s)], [duplicates (%s, %s, eq:%b)]",
                              duplicateRows,
-                             keyString, first.clustering().toString(sstable.metadata()),
+                             keyString, first.clustering().toString(sstable.metadata(), redaction),
                              sstable.metadata().keyspace,
                              sstable.metadata().name,
                              sstable,
