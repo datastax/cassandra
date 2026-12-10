@@ -40,8 +40,9 @@ import static org.apache.cassandra.net.MessagingService.VERSION_40;
  * <p>
  * A stale release (a peer upgraded meanwhile) only lasts until the peer gossips or handshakes at 4.0 or later
  * ({@link #versionRaised}, {@link #connectionVersion}, {@link #supersededDialect}); a node rolled back to DSE is
- * recorded at the dialect when it answers in it ({@link #answeredInTheDialect}). Outside the mode, the 12 a peer
- * still in it gossips does not lower a negotiated version ({@link #isPublishedVersionOfDseModePeer}).
+ * recorded at the dialect when it answers in it ({@link #answeredInTheDialect}), or when it announced DSE
+ * ({@link AnnouncedDsePeers}). Outside the mode, the 12 a peer still in it gossips does not lower a negotiated version
+ * ({@link #isPublishedVersionOfDseModePeer}).
  */
 public final class DseDialectVersions
 {
@@ -102,10 +103,14 @@ public final class DseDialectVersions
         return Math.min(raw, MessagingService.current_version);
     }
 
-    /** Forgets what is kept about {@code endpoint} when the gossiper removes it: the pre-4.0 warning of DsePeers. */
+    /**
+     * Forgets what is kept about {@code endpoint} when the gossiper removes it: the pre-4.0 warning of DsePeers, and
+     * whether its address announced DSE ({@link AnnouncedDsePeers#forget}).
+     */
     public static void forgetRemovedEndpoint(InetAddressAndPort endpoint)
     {
         DsePeers.forgetPre40Warning(endpoint);
+        AnnouncedDsePeers.forget(endpoint);
     }
 
     /**
@@ -154,26 +159,32 @@ public final class DseDialectVersions
     /**
      * Records the version an inbound handshake settled on, then calls {@link #versionRaised}, except for a pre-4.0
      * handshake from a peer gossiping that it runs this software: it had a stale version of this node. A first message
-     * only DSE sends is recorded whatever gossip says: the peer was rolled back to DSE.
+     * only DSE sends is recorded whatever gossip says: the peer was rolled back to DSE. So is a plain one at 11 from a
+     * peer that announced DSE ({@link AnnouncedDsePeers}), as DSE 6.8.65 reconnects; a 4.0-style handshake forgets the
+     * announcement.
      *
      * @param requestedVersion the version the peer's first message requested
      */
     static void recordHandshakeVersion(InetAddressAndPort peer, int version, int requestedVersion)
     {
         EndpointMessagingVersions versions = MessagingService.instance().versions;
+        if (version >= VERSION_40)
+            AnnouncedDsePeers.forget(peer); // it handshook as a node of this software
+        // the peer is DSE whatever gossip says: its first message is one only DSE sends, or DSE 6.8.65's plain
+        // reconnect after announcing DSE. A 4.0-style first message also carries 12 in its legacy byte
+        // (acceptVersions.min of a node without the mode), so only a pre-4.0 handshake can show a DSE peer.
+        boolean peerIsDse = version < VERSION_40
+                            && (requestedVersion == DseCompat.DSE_VERSION_BYTE
+                                || requestedVersion == DseCompat.NET_VERSION_PUBLISHED
+                                || (requestedVersion == DseCompat.DSE_DIALECT && AnnouncedDsePeers.announced(peer)));
         boolean keep;
         boolean wasPre40 = false;
         Integer kept = null;
         synchronized (versions)
         {
-            // a 4.0-style first message also carries 12 in its legacy byte (acceptVersions.min of a node without the
-            // mode): only a pre-4.0 handshake, at the dialect, can be one only DSE sends
-            boolean onlyDseSendsIt = version < VERSION_40
-                                     && (requestedVersion == DseCompat.DSE_VERSION_BYTE
-                                         || requestedVersion == DseCompat.NET_VERSION_PUBLISHED);
             // a NET_VERSION of 12 or more but not a DSE one (256 or more) shows a node of this software
             int gossiped = DsePeers.gossipedNetVersion(Gossiper.instance.getEndpointStateForEndpoint(peer));
-            keep = version < VERSION_40 && !onlyDseSendsIt
+            keep = version < VERSION_40 && !peerIsDse
                    && gossiped >= VERSION_40 && gossiped < DseCompat.DSE_HANDSHAKE_MIN;
             if (keep)
             {
