@@ -177,6 +177,35 @@ public class ReadAheadBufferTest implements WithQuickTheories
         }
     }
 
+    @Test
+    public void fillAfterCloseFails()
+    {
+        try (ChannelProxy channel = new ChannelProxy(files[0]))
+        {
+            ReadAheadBuffer buffer = new ReadAheadBuffer(channel, BUFFER_SIZE, BufferType.OFF_HEAP);
+            buffer.close();
+
+            assertThatThrownBy(() -> buffer.fill(0)).isInstanceOf(IllegalStateException.class)
+                                                    .hasMessageContaining("has been released");
+            assertThatThrownBy(buffer::allocateBuffer).isInstanceOf(IllegalStateException.class)
+                                                      .hasMessageContaining("has been released");
+            assertFalse(buffer.hasBuffer());
+        }
+    }
+
+    @Test
+    public void accessBeforeAllocationFails()
+    {
+        try (ChannelProxy channel = new ChannelProxy(files[0]);
+             ReadAheadBuffer buffer = new ReadAheadBuffer(channel, BUFFER_SIZE, BufferType.OFF_HEAP))
+        {
+            assertThatThrownBy(buffer::remaining).isInstanceOf(IllegalStateException.class)
+                                                 .hasMessageContaining("is not allocated");
+            assertThatThrownBy(() -> buffer.read(ByteBuffer.allocate(1), 1)).isInstanceOf(IllegalStateException.class)
+                                                                            .hasMessageContaining("is not allocated");
+        }
+    }
+
     protected void testReads(InputData propertyInputs)
     {
         try (ChannelProxy channel = new ChannelProxy(propertyInputs.file);
@@ -222,7 +251,7 @@ public class ReadAheadBufferTest implements WithQuickTheories
     protected Gen<InputData> reads()
     {
         return arbitrary().pick(List.of(files))
-                          .flatMap((file) ->
+                          .flatMap(file ->
                                    lists().of(longs().between(0, fileSize(file)).zip(integers().between(1, 100), Read::new))
                                           .ofSizeBetween(5, 10)
                                           .map(reads -> new InputData(file, reads)));
@@ -231,7 +260,7 @@ public class ReadAheadBufferTest implements WithQuickTheories
     protected Gen<InputData> lastBlockReads()
     {
         return arbitrary().pick(List.of(files))
-                          .flatMap((file) ->
+                          .flatMap(file ->
                                    lists().of(longs().between(max(0, fileSize(file) - BUFFER_SIZE), fileSize(file)).zip(integers().between(1, 100), Read::new))
                                           .ofSizeBetween(5, 10)
                                           .map(reads -> new InputData(file, reads)));

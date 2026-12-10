@@ -17,6 +17,7 @@ package org.apache.cassandra.io.sstable;
 
 import java.nio.ByteBuffer;
 
+import com.google.common.util.concurrent.RateLimiter;
 import org.junit.Before;
 import org.junit.Test;
 
@@ -29,7 +30,9 @@ import org.apache.cassandra.db.filter.ColumnFilter;
 import org.apache.cassandra.db.partitions.UnfilteredPartitionIterator;
 import org.apache.cassandra.io.sstable.compaction.IteratorFromCursor;
 import org.apache.cassandra.io.sstable.compaction.SortedStringTableCursor;
+import org.apache.cassandra.io.sstable.format.ForwardingSSTableReader;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
+import org.apache.cassandra.io.util.RandomAccessReader;
 import org.apache.cassandra.utils.OutputHandler;
 
 import static org.junit.Assert.assertEquals;
@@ -91,6 +94,22 @@ public class ScanReaderChunkCacheTest extends CQLTester
         {
             //noinspection StatementWithEmptyBody
             while (keys.advance());
+        }
+        assertEquals(0, ChunkCache.instance.sizeOfFile(sstable.getDataFile()));
+    }
+
+    @Test
+    public void testForwardingReaderDelegatesScanReaders() throws Exception
+    {
+        ForwardingSSTableReader forwarding = new ForwardingSSTableReader(sstable) {};
+
+        try (RandomAccessReader reader = forwarding.openDataReaderForScan())
+        {
+            reader.readByte();
+        }
+        try (RandomAccessReader reader = forwarding.openDataReaderForScan(RateLimiter.create(Double.MAX_VALUE)))
+        {
+            reader.readByte();
         }
         assertEquals(0, ChunkCache.instance.sizeOfFile(sstable.getDataFile()));
     }

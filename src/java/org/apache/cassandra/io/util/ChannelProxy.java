@@ -151,9 +151,7 @@ public final class ChannelProxy extends SharedCloseableImpl
      *
      * @return the number of bytes read, which is {@code 0} if the buffer has no space left, or -1 if the position is
      * at or past the end of the file and no byte was read. A result lower than the space available in the buffer means
-     * that the end of the file was reached, with one exception: if the channel reports that it read no bytes
-     * ({@code 0}) while the buffer still has space, which the {@link FileChannel} contract permits, the bytes read so
-     * far are returned rather than retrying, so the caller can decide whether to retry.
+     * that the end of the file was reached.
      * @throws FSReadError if the underlying channel fails, including with an {@link IllegalArgumentException} for a
      * negative position
      */
@@ -167,8 +165,6 @@ public final class ChannelProxy extends SharedCloseableImpl
                 int read = channel.read(buffer, position + total);
                 if (read < 0)
                     return total == 0 ? -1 : total;
-                if (read == 0)
-                    return total;
                 total += read;
             }
             return total;
