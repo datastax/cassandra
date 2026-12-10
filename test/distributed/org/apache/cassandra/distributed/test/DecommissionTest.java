@@ -346,9 +346,7 @@ public class DecommissionTest extends TestBaseImpl
                 DecoratedKey key = withAdded.partitioner.decorateKey(ByteBufferUtil.bytes(0));
                 Mutation.SimpleBuilder mutation = Mutation.simpleBuilder(KEYSPACE, key);
                 mutation.update(withAdded).row().add("added", 1);
-                // old enough to be replayed without relying on the decommission sleeping past the batchlog timeout
-                long millis = currentTimeMillis() - BatchlogManager.getBatchlogTimeout();
-                TimeUUID id = TimeUUID.Generator.atUnixMillis(millis, 0);
+                TimeUUID id = TimeUUID.Generator.nextTimeUUID();
                 BatchlogManager.store(Batch.createLocal(id, FBUtilities.timestampMicros(), List.of(mutation.build())));
 
                 // the decommission fails at the batchlog replay, with the decoding error of the batch
