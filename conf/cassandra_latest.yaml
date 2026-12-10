@@ -2265,8 +2265,8 @@ storage_compatibility_mode: NONE
 # DSE 6 compatibility mode: set storage_compatibility_mode to DSE_6_8 or DSE_6_9, the DSE release the cluster runs, on
 # every node of a cluster upgraded in place from DataStax Enterprise 6. The node keeps its on-disk output readable by
 # DSE, for a rollback, and speaks the pre-4.0 internode dialect with DSE peers. It requires sstable format bti,
-# paxos_variant v1, compressors DSE reads for flushes and compactions (a table's own compressor is not checked), and
-# no CassandraNetworkAuthorizer, CassandraCIDRAuthorizer or client mTLS authenticator, which read system_auth tables
+# paxos_variant v1 and compressors DSE reads for flushes and compactions (a table's own is not checked), and refuses
+# CassandraNetworkAuthorizer, CassandraCIDRAuthorizer and client mTLS authenticators, which read system_auth tables
 # DSE does not have; offline tools that read this file inherit the on-disk half. Once every node runs this software,
 # delete <metadata_directory>/dse-upgrade-in-progress on every node, set UPGRADING with a rolling restart, then NONE
 # with another one. A node refuses to start in this mode when sstable format, paxos_variant, flush_compression,

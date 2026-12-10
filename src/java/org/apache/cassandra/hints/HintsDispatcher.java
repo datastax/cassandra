@@ -182,8 +182,8 @@ final class HintsDispatcher implements AutoCloseable
     }
 
     /**
-     * DSE 6 does not acknowledge a hint it fails to apply, which holds back every hint to the node until that hint
-     * is applied or expires.
+     * A DSE 6 node answers a hint it fails to apply with a failure, or not at all if the write hangs, which holds back
+     * every hint to the node until that hint is applied or expires.
      */
     private void warnUnacknowledgedByDse6(long unacknowledged)
     {

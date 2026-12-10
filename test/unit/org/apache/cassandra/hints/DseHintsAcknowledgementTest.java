@@ -78,9 +78,9 @@ import static org.junit.Assert.assertTrue;
 /**
  * DSE 6 compatibility mode: hints this node sends to a DSE 6 node (a peer at the pre-4.0 messaging version 11) wait for
  * DSE's acknowledgement, as between two nodes of this software. DSE 6.8.66 and 6.9.26 declare {@code HINTS.HINT} as an
- * acked request at every dialect: a hint it applies is answered with a {@code REQUEST_RESPONSE} (verb id 4) with an
- * empty payload, matched to the hint by its message id, and so is one it drops (unknown table, marshal error, range no
- * longer owned when configured to reject such hints); a hint it fails to apply gets a failure response. A hint file is
+ * acked request at every dialect: a hint they apply is answered with a {@code REQUEST_RESPONSE} (verb id 4) with an
+ * empty payload, matched to the hint by its message id, and so is one they drop (unknown table, marshal error, range no
+ * longer owned when configured to reject such hints); a hint they fail to apply gets a failure response. A hint file is
  * therefore removed only once every hint in it was acknowledged; without an acknowledgement, or with a failure
  * response, the file stays and is sent again, and a WARN names the node, the count and the file.
  * <p>
@@ -216,9 +216,9 @@ public class DseHintsAcknowledgementTest
     }
 
     /**
-     * DSE does not answer the hints (they expired before it handled them, or the answer was lost): they time out,
-     * count as not delivered and the file stays; the next dispatch sends them again and removes the file only once DSE
-     * acknowledges them.
+     * DSE does not answer the hints (it was overloaded, they timed out before it handled them or while it wrote them,
+     * or the answer was lost): they time out, count as not delivered and the file stays; the next dispatch sends them
+     * again and removes the file only once DSE acknowledges them.
      */
     @Test
     public void unacknowledgedHintsStayInTheFileAndAreSentAgain() throws Throwable

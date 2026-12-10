@@ -52,7 +52,7 @@ public class MixedModeHintsTest extends DseDialectTestBase
      * version, so every hint is decoded and sent again as a HINT_REQ at 11, and counts as delivered only once the peer
      * acknowledges it, as DSE 6.8 and 6.9 do for a hint they apply or drop: HCD 1.2 answers a hint with an empty
      * response at 11, verb REQUEST_RSP, matched to the hint's callback by its message id. The file is then removed.
-     * Only DseHintsAcknowledgementTest covers a hint the peer answers with a failure or leaves without an answer.
+     * Only DseHintsAcknowledgementTest covers a hint the peer itself answers with a failure or leaves unanswered.
      */
     @Test
     public void hintsFromUpgradedNodeToHcd() throws Throwable
