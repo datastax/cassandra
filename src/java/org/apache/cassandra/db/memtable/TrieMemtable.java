@@ -757,7 +757,7 @@ public class TrieMemtable extends AbstractShardedMemtable
 
         public long put(PartitionUpdate update, UpdateTransaction indexer, OpOrder.Group opGroup)
         {
-            // If the update is not TriePartitionUpdate, convert it to one before taking the lock.
+            // Convert the update, or prepare it to be walked by the merge, before taking the lock.
             TriePartitionUpdate.Mergable mergable = TriePartitionUpdate.asMergable(update);
 
             boolean locked = writeLock.tryLock();

@@ -222,6 +222,47 @@ public class TrieBackedRow extends AbstractRow
         return hasLiveness || hasCells;
     }
 
+    /// Put the row and complex column deletions of the given row into a partition trie under the given clustering path,
+    /// as [#putInPartitionTrie] does.
+    public static void putDeletionsInPartitionTrie(InMemoryDeletionAwareTrie<Object, TrieTombstoneMarker>.Mutator<Object, TrieTombstoneMarker> mutator,
+                                                   Object2IntHashMap<ColumnIdentifier> columnIds,
+                                                   ByteComparable rowPath,
+                                                   Row row)
+    throws TrieSpaceExhaustedException
+    {
+        DeletionTime rowDeletion = row.deletion().time();
+        if (!rowDeletion.isLive())
+            mutator.delete(rowDeletionTrie(rowDeletion).prefixedBy(rowPath));
+
+        for (ColumnData cd : row)
+        {
+            if (cd.column().isSimple())
+                continue;
+            DeletionTime complexDeletion = ((ComplexColumnData) cd).complexDeletion();
+            if (!complexDeletion.isLive())
+            {
+                ByteComparable columnKey = columnKey(columnIds, cd.column());
+                Preconditions.checkArgument(columnKey != MISSING_COLUMN_KEY, "Column %s not present in row columns set.", cd.column());
+                mutator.delete(deletionTrie(columnKey, complexDeletion, TrieTombstoneMarker.Kind.COLUMN).prefixedBy(rowPath));
+            }
+        }
+    }
+
+    /// Returns the map of column ids to trie indexes for rows with the given clustering.
+    public static Object2IntHashMap<ColumnIdentifier> columnIds(TableMetadata metadata, Clustering<?> clustering)
+    {
+        Columns columns = clustering == Clustering.STATIC_CLUSTERING ? metadata.staticColumns() : metadata.regularColumns();
+        return columnsMapCache.computeIfAbsent(columns, TrieBackedRow::makeColumnIdsMap);
+    }
+
+    /// Returns the trie path of the given column within a row, as [#putInPartitionTrie] writes it.
+    public static ByteSource columnPath(Object2IntHashMap<ColumnIdentifier> columnIds, ColumnMetadata column)
+    {
+        int id = columnId(columnIds, column);
+        Preconditions.checkArgument(id != COLUMN_NOT_PRESENT, "Column %s not present in row columns set.", column);
+        return columnIdPrefix(id);
+    }
+
     /// Put a cell of a row in a partition trie, unless the row or complex column deletion of the row deletes it.
     /// Returns true if the cell was added.
     private static boolean putCellInPartitionTrie(InMemoryDeletionAwareTrie<Object, TrieTombstoneMarker> trie,
