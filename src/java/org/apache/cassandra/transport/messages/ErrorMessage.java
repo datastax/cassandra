@@ -362,7 +362,8 @@ public class ErrorMessage extends Message.Response
                     return new WriteTimeoutException(wfe.writeType, wfe.consistency, wfe.received, wfe.blockFor);
                 case FUNCTION_FAILURE:
                 case CDC_WRITE_FAILURE:
-                    return new InvalidRequestException(msg.toString());
+                    // this exception is only sent to the client and never logged, so the message is not redacted
+                    return new InvalidRequestException(msg.toString(Redaction.NONE));
             }
         }
 

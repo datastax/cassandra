@@ -328,7 +328,8 @@ public class Dispatcher implements CQLMessageHandler.MessageConsumer<Message.Req
         @Override
         public String description()
         {
-            return request.toString();
+            // this is exposed to authorized users through the queries virtual table, not written to logs
+            return request.toString(Redaction.NONE);
         }
 
         @Override

@@ -49,6 +49,7 @@ import org.apache.cassandra.utils.MonotonicClock;
 import org.apache.cassandra.utils.ReflectionUtils;
 import org.apache.cassandra.utils.TimeUUID;
 import org.apache.cassandra.utils.concurrent.Future;
+import org.apache.cassandra.utils.redaction.Redactable;
 import org.apache.cassandra.utils.redaction.Redaction;
 
 import static org.apache.cassandra.utils.TimeUUID.Generator.nextTimeUUID;
@@ -212,7 +213,7 @@ public abstract class Message
         return String.format("(%s:%s:%s)", type, streamId, connection == null ? "null" :  connection.getVersion().asInt());
     }
 
-    public static abstract class Request extends Message
+    public abstract static class Request extends Message implements Redactable
     {
         private boolean tracingRequested;
         public final long createdAtNanos;
@@ -227,12 +228,12 @@ public abstract class Message
         }
 
         /**
-         * @return the string representation of this request, without redacting any sensitive data
+         * @return the string representation of this request, redacting any sensitive data so it is safe to log
          */
         @Override
         public final String toString()
         {
-            return toString(Redaction.NONE);
+            return toString(Redaction.REDACT);
         }
 
         /**
@@ -244,6 +245,7 @@ public abstract class Message
          * @param redaction whether the sensitive data in the request should be redacted
          * @return the string representation of this request
          */
+        @Override
         public String toString(Redaction redaction)
         {
             return "Request{" +
@@ -348,7 +350,7 @@ public abstract class Message
         }
     }
 
-    public static abstract class Response extends Message
+    public static abstract class Response extends Message implements Redactable
     {
         protected TimeUUID tracingId;
         protected List<String> warnings;
@@ -375,6 +377,7 @@ public abstract class Message
          * @param redaction whether the sensitive data in the response should be redacted
          * @return the string representation of this response
          */
+        @Override
         public String toString(Redaction redaction)
         {
             return super.toString();
