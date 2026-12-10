@@ -602,7 +602,12 @@ public class TrieBackedPartition implements Partition
     private UnfilteredRowIterator unfilteredIterator(ColumnFilter selection, ByteComparable[] bounds, boolean reversed)
     {
         if (bounds.length == 0)
-            return UnfilteredRowIterators.noRowsIterator(metadata, partitionKey, staticRow(), partitionLevelDeletion(), reversed);
+        {
+            Row staticRow = staticRow().filter(selection, droppedColumnsSource());
+            if (staticRow == null)
+                staticRow = Rows.EMPTY_STATIC_ROW;
+            return UnfilteredRowIterators.noRowsIterator(metadata, partitionKey, staticRow, partitionLevelDeletion(), reversed);
+        }
 
         DeletionAwareTrie<Object, TrieTombstoneMarker> slicedTrie =
             trie.intersect(TrieSet.ranges(BYTE_COMPARABLE_VERSION, bounds));

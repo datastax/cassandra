@@ -103,6 +103,31 @@ public class TrieMemtablePartitionReadTest extends CQLTester
         assertMatchesReferences(0);
     }
 
+    /// A page can start past the only clustering that the query selects in a partition. The static row that is read then
+    /// must only have the static columns selected, or the response can't be serialized.
+    @Test
+    public void testStaticColumnsSelectionWithoutRows() throws Throwable
+    {
+        for (String memtable : List.of("trie", "trie_stage3"))
+        {
+            createTable("CREATE TABLE %s (pk int, ck int, s1 int static, s2 int static, v int, PRIMARY KEY (pk, ck)) " +
+                        "WITH memtable = '" + memtable + '\'');
+            for (int pk = 0; pk < 5; pk++)
+                execute("INSERT INTO %s (pk, ck, s1, s2, v) VALUES (?, 0, 1, 2, 3)", pk);
+
+            beforeAndAfterFlush(() -> {
+                for (String query : List.of("SELECT pk, s1 FROM %s WHERE ck = 0 ALLOW FILTERING",
+                                            "SELECT pk, s1 FROM %s WHERE s1 = 1 AND ck = 0 ALLOW FILTERING"))
+                {
+                    List<com.datastax.driver.core.Row> rows = executeNetWithPaging(query, 1).all();
+                    assertEquals(query, 5, rows.size());
+                    for (com.datastax.driver.core.Row row : rows)
+                        assertEquals(query, 1, row.getInt("s1"));
+                }
+            });
+        }
+    }
+
     @Test
     public void testRowsWithDeletions() throws Throwable
     {
