@@ -134,7 +134,8 @@ public final class DseFixtures
      * {@code DELETE v FROM t WHERE id = 2 AND ck = 'ck1'} and
      * {@code DELETE FROM t WHERE id = 3 AND ck >= 'ck1' AND ck <= 'ck2'}: 196 live regular rows, plus the
      * static row of partition 3 that survives the range deletion, so {@code SELECT count(*)} answers 197;
-     * {@code v = 'val50'} is row (25, ck2).
+     * {@code v = 'val50'} is row (25, ck2) in the 6.8.65 set, (24, ck2) in the 6.9.26 set, whose values differ
+     * ({@code test/data/dse-compat/README.md}).
      */
     public static Path sstableDirectory(DseVersion version)
     {
@@ -152,6 +153,27 @@ public final class DseFixtures
         assertTrue("expected the 8 sstable components and the SAI ones under " + sstableDirectory(version) + ", found " + files,
                    files.size() > 8);
         return files;
+    }
+
+    /**
+     * Directory holding one complete trie ({@code bb}) sstable that DSE 6.8.66 flushed for
+     * {@code ks.t100 (k int PRIMARY KEY, v text)} with the SAI index {@code t100_v_idx} on {@code v}, in the {@code aa}
+     * naming: 100 rows of 200-character values ({@code test/data/dse-compat/README.md}). The footer checksum of the
+     * index's {@code TermsData} isn't the CRC32 of the bytes before it.
+     */
+    public static Path dse68LongTermsSSTableDirectory()
+    {
+        return existing(ROOT.resolve("sstables").resolve("dse-6.8.66-t100"));
+    }
+
+    /**
+     * Directory holding the sstable of the same table and rows as {@link #dse68LongTermsSSTableDirectory}, flushed by
+     * DSE 6.9.26, with the index in the {@code ca} naming ({@code test/data/dse-compat/README.md}). The footer checksum
+     * of every SAI component is the CRC32 of the bytes before it.
+     */
+    public static Path dse69LongTermsSSTableDirectory()
+    {
+        return existing(ROOT.resolve("sstables").resolve("dse-6.9.26-t100"));
     }
 
     /**
