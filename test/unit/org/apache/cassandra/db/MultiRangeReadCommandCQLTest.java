@@ -48,7 +48,7 @@ public class MultiRangeReadCommandCQLTest extends ReadCommandCQLTester<MultiRang
 
         // error message for multi-range queries, which are sent to the replicas after splitting a command but are not
         // directly supported by CQL on the coordinators
-        String multiRangeError = "Restriction on partition key column k must not be nested under OR operator";
+        String multiRangeError = "Restriction on the token of the partition key must not be nested under OR operator";
 
         // test with a secondary index
         createIndex("CREATE INDEX ON %s(v)");
