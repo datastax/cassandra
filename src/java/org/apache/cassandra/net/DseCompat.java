@@ -119,6 +119,12 @@ public final class DseCompat
         return DatabaseDescriptor.getStorageCompatibilityMode().isDse6();
     }
 
+    /** True while the node runs in {@code storage_compatibility_mode} {@code DSE_5_1}; never for tools and clients. */
+    public static boolean isDse51()
+    {
+        return DatabaseDescriptor.getStorageCompatibilityMode().isDse51();
+    }
+
     /**
      * True when the files written must stay readable by DSE 6 after a rollback: {@code storage_compatibility_mode}
      * {@code DSE_6_8} or {@code DSE_6_9}, for the node and for tools and clients, which run with the storage mode

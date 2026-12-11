@@ -279,6 +279,22 @@ public class DseNonCoreTracesTest extends CQLTester
     }
 
     @Test
+    public void theDse51ModeRefusesTheStartToo() throws Throwable
+    {
+        schemaChange("CREATE KEYSPACE dse_advrep" + SIMPLE);
+        try
+        {
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
+            assertThat(refusal()).isEqualTo(REFUSAL.replace("DSE_6_8", "DSE_5_1") + "[keyspace dse_advrep]");
+        }
+        finally
+        {
+            DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
+            schemaChange("DROP KEYSPACE dse_advrep");
+        }
+    }
+
+    @Test
     public void nothingIsReadOutsideTheMode() throws Throwable
     {
         schemaChange("CREATE KEYSPACE dse_advrep" + SIMPLE);

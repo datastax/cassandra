@@ -25,8 +25,8 @@ import java.util.concurrent.atomic.LongAdder;
 import org.apache.cassandra.config.DatabaseDescriptor;
 
 /**
- * Counts what this node refused because of the DSE 6 compatibility mode, by what was refused: the message
- * features that cannot be sent to a DSE 6 peer, the statements DSE 6 cannot follow and a refused start. The
+ * Counts what this node refused because of the DSE compatibility modes, by what was refused: the message
+ * features that cannot be sent to a DSE peer, the statements DSE cannot follow and a refused start. The
  * counters are shown by {@code nodetool compatstatus}, so that an operator sees what the upgrade window is holding
  * back.
  * <p>
