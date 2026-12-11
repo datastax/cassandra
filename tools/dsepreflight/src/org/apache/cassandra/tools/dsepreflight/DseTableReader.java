@@ -23,8 +23,9 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.function.Consumer;
+import java.util.function.BiConsumer;
 import java.util.regex.Pattern;
+import javax.annotation.Nullable;
 
 import com.google.common.annotations.VisibleForTesting;
 
@@ -57,13 +58,13 @@ import org.apache.cassandra.schema.TableMetadataRef;
 import org.apache.cassandra.utils.FBUtilities;
 
 /**
- * Reads the rows of one table from the sstables DSE left in a node's data directories, offline and read-only: the
- * sstables of committed transactions only ({@link LifecycleTransaction#getFiles}), opened without validation, which
- * neither rebuilds nor saves any component. The table is described by the serialization headers of its sstables (the
- * union of their columns, with the types DSE wrote), so that a column DSE has and this software does not, such as the
- * {@code restricted} set of DSE's {@code system_auth.role_permissions}, is read too; the primary key columns are named
- * by the caller. The sstables are merged as a node merges them, so rows deleted later (a keyspace DSE dropped, for
- * instance) are not returned.
+ * Reads the rows of one table from a node's sstables, offline and read-only: those of the data directories or of a
+ * snapshot, or one sstable on its own ({@link #readSSTable}). Only trie sstables of committed transactions
+ * ({@link LifecycleTransaction#getFiles}) are opened, without validation, which neither rebuilds nor saves any
+ * component. The table is described by the serialization headers of its sstables (the union of their columns, with the
+ * types they were written with), so that a column DSE has and this software does not, such as the {@code restricted}
+ * set of DSE's {@code system_auth.role_permissions}, is read too; the primary key columns are named by the caller.
+ * Sstables read together are merged as a node merges them, so rows deleted later are not returned.
  */
 final class DseTableReader
 {
@@ -79,7 +80,7 @@ final class DseTableReader
     {
         final List<UntypedResultSet.Row> rows;
         final List<String> sstables;
-        /** whether a directory of the table exists in any data directory */
+        /** whether a directory of the table, or its snapshot directory when one is given, exists */
         final boolean found;
 
         TableRows(List<UntypedResultSet.Row> rows, List<String> sstables, boolean found)
@@ -99,27 +100,57 @@ final class DseTableReader
     static TableRows read(List<File> dataDirectories, String keyspace, String table, List<String> partitionKey,
                           List<String> clustering) throws IOException
     {
+        return read(dataDirectories, null, keyspace, table, partitionKey, clustering);
+    }
+
+    /**
+     * As {@link #read(List, String, String, List, List)}, from the snapshot {@code snapshot} of the table instead when
+     * it is not null; the table is {@link TableRows#found} when its snapshot directory exists.
+     */
+    static TableRows read(List<File> dataDirectories, @Nullable String snapshot, String keyspace, String table,
+                          List<String> partitionKey, List<String> clustering) throws IOException
+    {
         List<Descriptor> descriptors = new ArrayList<>();
-        boolean found = descriptors(dataDirectories, keyspace, table, descriptors);
+        boolean found = descriptors(dataDirectories, snapshot, keyspace, table, descriptors);
         List<String> names = new ArrayList<>(descriptors.size());
         for (Descriptor descriptor : descriptors)
             names.add(descriptor.baseFile().toString());
         if (descriptors.isEmpty())
             return new TableRows(List.of(), names, found);
-        // only trie sstables are opened: opening a big one may delete its Summary.db or rewrite its TOC.txt
         for (Descriptor descriptor : descriptors)
-            if (!(descriptor.version.format instanceof BtiFormat))
-                throw new IOException(descriptor.baseFile() + " is in the " + descriptor.version.format.name() +
-                                      " format, which this tool does not read");
+            checkTrieFormat(descriptor);
 
         TableMetadata metadata = metadataFromHeaders(keyspace, table, descriptors, partitionKey, clustering);
         List<UntypedResultSet.Row> rows = new ArrayList<>();
-        rows(descriptors, metadata, rows::add);
+        rows(descriptors, metadata, (row, cells) -> rows.add(row));
         return new TableRows(rows, names, found);
     }
 
-    /** The descriptors of the sstables of committed transactions in one table directory. */
-    private static List<Descriptor> sstablesIn(File directory)
+    /**
+     * Passes every live row of one sstable, described by its own serialization header, to {@code consumer} with its
+     * live cells, one at a time.
+     *
+     * @throws IOException when the sstable cannot be read or is not in a trie format; RuntimeException, not decoded
+     */
+    static void readSSTable(Descriptor descriptor, List<String> partitionKey, List<String> clustering,
+                            BiConsumer<UntypedResultSet.Row, Row> consumer) throws IOException
+    {
+        checkTrieFormat(descriptor);
+        TableMetadata metadata = metadataFromHeaders(descriptor.ksname, descriptor.cfname, List.of(descriptor),
+                                                     partitionKey, clustering);
+        rows(List.of(descriptor), metadata, consumer);
+    }
+
+    /** Only trie sstables are opened: opening a big one may delete its Summary.db or rewrite its TOC.txt. */
+    private static void checkTrieFormat(Descriptor descriptor) throws IOException
+    {
+        if (!(descriptor.version.format instanceof BtiFormat))
+            throw new IOException(descriptor.baseFile() + " is in the " + descriptor.version.format.name() +
+                                  " format, which this tool does not read");
+    }
+
+    /** The descriptors of the sstables of committed transactions in one directory: of a table, or a snapshot. */
+    static List<Descriptor> sstablesIn(File directory)
     {
         List<Descriptor> descriptors = new ArrayList<>();
         // an unreadable transaction log fails the read: the schema must be exact, and HCD 2.0 would fail on it too
@@ -138,7 +169,7 @@ final class DseTableReader
 
     /** Passes the live rows of the sstables given, merged as a node merges them, to {@code consumer}. */
     private static void rows(List<Descriptor> descriptors, TableMetadata metadata,
-                             Consumer<UntypedResultSet.Row> consumer) throws IOException
+                             BiConsumer<UntypedResultSet.Row, Row> consumer) throws IOException
     {
         List<SSTableReader> readers = new ArrayList<>(descriptors.size());
         List<UnfilteredPartitionIterator> scanners = new ArrayList<>(descriptors.size());
@@ -170,7 +201,7 @@ final class DseTableReader
                         {
                             Row row = partition.next();
                             consumer.accept(UntypedResultSet.Row.fromInternalRow(metadata, partition.partitionKey(),
-                                                                                 row));
+                                                                                 row), row);
                         }
                     }
                 }
@@ -195,15 +226,15 @@ final class DseTableReader
                                               List<String> partitionKey, List<String> clustering) throws IOException
     {
         List<Descriptor> descriptors = new ArrayList<>();
-        descriptors(dataDirectories, keyspace, table, descriptors);
+        descriptors(dataDirectories, null, keyspace, table, descriptors);
         if (descriptors.isEmpty())
             throw new IllegalStateException("no sstable of " + keyspace + '.' + table + " in " + dataDirectories);
         return metadataFromHeaders(keyspace, table, descriptors, partitionKey, clustering);
     }
 
-    /** Adds the descriptors of the committed sstables of {@code keyspace.table}; whether a table directory exists. */
-    private static boolean descriptors(List<File> dataDirectories, String keyspace, String table,
-                                       List<Descriptor> descriptors)
+    /** Adds the committed sstables of {@code keyspace.table} (of its snapshot); whether such a directory exists. */
+    private static boolean descriptors(List<File> dataDirectories, @Nullable String snapshot, String keyspace,
+                                       String table, List<Descriptor> descriptors)
     {
         boolean found = false;
         for (File dataDirectory : dataDirectories)
@@ -215,8 +246,13 @@ final class DseTableReader
                                                                              (isDirectoryOf(f.name(), table) ||
                                                                               f.name().equals(table))))
             {
+                File directory = snapshot == null ? tableDirectory
+                                                  : new File(new File(tableDirectory, Directories.SNAPSHOT_SUBDIR),
+                                                             snapshot);
+                if (!directory.isDirectory())
+                    continue;
                 found = true;
-                descriptors.addAll(sstablesIn(tableDirectory));
+                descriptors.addAll(sstablesIn(directory));
             }
         }
         return found;
