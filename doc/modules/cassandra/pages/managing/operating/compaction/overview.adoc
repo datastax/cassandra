@@ -184,6 +184,8 @@ The single SSTable compaction has quite strict checks for whether it should be s
 Note that this does not change anything for the actual compaction, tombstones are only dropped if it is safe to do so - it might just rewrite an SSTable without being able to drop any tombstones.
 `only_purge_repaired_tombstone` (default: false)::
 Option to enable the extra safety of making sure that tombstones are only dropped if the data has been repaired.
+`only_purge_repair_covered_tombstones` (default: false)::
+Option to drop a tombstone only once a successful full repair has covered its deletion time, see xref:cassandra:managing/operating/compaction/tombstones.adoc#repair-covered-purge[Purging only tombstones a repair has covered].
 `min_threshold` (default: 4)::
 Lower limit of number of SSTables before a compaction is triggered.
 Not used for `LeveledCompactionStrategy`.
