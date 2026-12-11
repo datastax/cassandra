@@ -28,6 +28,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -62,6 +63,7 @@ import org.apache.cassandra.index.sai.analyzer.AbstractAnalyzer;
 import org.apache.cassandra.index.sai.disk.format.IndexFeatureSet;
 import org.apache.cassandra.index.sai.disk.format.Version;
 import org.apache.cassandra.index.sai.disk.v1.IndexWriterConfig;
+import org.apache.cassandra.index.sai.disk.vector.VectorMemtableIndex;
 import org.apache.cassandra.index.sai.disk.vector.VectorValidation;
 import org.apache.cassandra.index.sai.iterators.KeyRangeAntiJoinIterator;
 import org.apache.cassandra.index.sai.iterators.KeyRangeIterator;
@@ -140,6 +142,9 @@ public class IndexContext
     private final VectorSimilarityFunction vectorSimilarityFunction;
 
     private final ConcurrentMap<Memtable, MemtableIndex> liveMemtables = new ConcurrentHashMap<>();
+    // the model of the last flushed memtable index (StreamingAffineInt8Index.Model or StreamingPQIndex.Model), which the
+    // next memtable index of the same kind starts from; null until a memtable index has one (so after a restart)
+    private final AtomicReference<Object> liveIndexModel = new AtomicReference<>();
 
     private final IndexViewManager viewManager;
     @SuppressWarnings("OptionalUsedAsFieldOrParameterType")
@@ -448,12 +453,24 @@ public class IndexContext
     public void renewMemtable(Memtable renewed)
     {
         // remove every index but the one that corresponds to the post-truncate Memtable
-        liveMemtables.keySet().removeIf(m -> m != renewed);
+        liveMemtables.entrySet().removeIf(e -> {
+            if (e.getKey() == renewed)
+                return false;
+            closeLiveIndex(e.getValue());
+            return true;
+        });
     }
 
     public void discardMemtable(Memtable discarded)
     {
-        liveMemtables.remove(discarded);
+        closeLiveIndex(liveMemtables.remove(discarded));
+    }
+
+    /** Stops a memtable vector index's background work, which reads the memtable's vectors, before they are freed. */
+    private static void closeLiveIndex(MemtableIndex index)
+    {
+        if (index instanceof VectorMemtableIndex)
+            ((VectorMemtableIndex) index).closeLiveIndex();
     }
 
     public MemtableIndex getPendingMemtableIndex(LifecycleNewTracker tracker)
@@ -644,6 +661,22 @@ public class IndexContext
     public View getView()
     {
         return viewManager.getView();
+    }
+
+    /**
+     * The model the next memtable index starts from (a {@code StreamingAffineInt8Index.Model} or a
+     * {@code StreamingPQIndex.Model}), or null to start cold.
+     */
+    @Nullable
+    public Object getLiveIndexModel()
+    {
+        return liveIndexModel.get();
+    }
+
+    /** Records the model of a flushed memtable index, for the next memtable index to start from. */
+    public void setLiveIndexModel(Object model)
+    {
+        liveIndexModel.set(model);
     }
 
     public View getReferencedView(long timeoutNanos)

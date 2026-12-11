@@ -24,12 +24,14 @@ import java.util.Set;
 import java.util.function.IntConsumer;
 import javax.annotation.Nullable;
 
+import com.google.common.annotations.VisibleForTesting;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import io.github.jbellis.jvector.graph.ImmutableGraphIndex;
 import io.github.jbellis.jvector.graph.GraphSearcher;
 import io.github.jbellis.jvector.graph.disk.feature.FeatureId;
+import io.github.jbellis.jvector.graph.disk.feature.NVQ;
 import io.github.jbellis.jvector.graph.disk.OnDiskGraphIndex;
 import io.github.jbellis.jvector.graph.similarity.DefaultSearchScoreProvider;
 import io.github.jbellis.jvector.graph.similarity.SearchScoreProvider;
@@ -336,6 +338,14 @@ public class CassandraDiskAnn
     public boolean containsUnitVectors()
     {
         return pqUnitVectors;
+    }
+
+    /** The mean the segment's NVQ vectors are centered on; null without NVQ. */
+    @Nullable
+    @VisibleForTesting
+    public VectorFloat<?> nvqMean()
+    {
+        return usesNVQ ? ((NVQ) ((OnDiskGraphIndex) graph).getFeatures().get(FeatureId.NVQ_VECTORS)).getNVQuantization().globalMean : null;
     }
 
     public int maxDegree()

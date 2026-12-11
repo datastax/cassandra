@@ -33,6 +33,7 @@ import java.util.concurrent.atomic.LongAdder;
 import java.util.function.ToIntFunction;
 import javax.annotation.Nullable;
 
+import com.google.common.annotations.VisibleForTesting;
 import com.google.common.util.concurrent.Runnables;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -99,6 +100,39 @@ public class VectorMemtableIndex extends AbstractMemtableIndex
         super(indexContext, mt);
         this.columnQueryMetrics = (ColumnQueryMetrics.VectorIndexMetrics) indexContext.getColumnQueryMetrics();
         this.graph = new CassandraOnHeapGraph<>(indexContext, true, mt);
+    }
+
+    /** Whether this index builds its graph with compressed codes and reranks with full-precision vectors. */
+    @VisibleForTesting
+    public boolean hasCompressedLiveIndex()
+    {
+        return graph.hasCompressedLiveIndex();
+    }
+
+    /** The number of distinct vectors that keep their own full-precision copy rather than reading the memtable's. */
+    @VisibleForTesting
+    public int vectorsHoldingCopies()
+    {
+        return graph.vectorsHoldingCopies();
+    }
+
+    @VisibleForTesting
+    public boolean isReachable(VectorFloat<?> vector) throws IOException
+    {
+        return graph.isReachable(vector);
+    }
+
+    /** The model this index's live index started from; null when it started cold, and for full-precision indexes. */
+    @VisibleForTesting
+    public Object liveIndexStartModel()
+    {
+        return graph.liveIndexStartModel();
+    }
+
+    /** Stops the live index's background work before the memtable frees its vectors; see {@link IndexContext}. */
+    public void closeLiveIndex()
+    {
+        graph.closeLiveIndex();
     }
 
     @Override
