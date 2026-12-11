@@ -199,7 +199,7 @@ public class TypeUtil
 
     public static ByteBuffer fromComparableBytes(ByteComparable value, AbstractType<?> type, ByteComparable.Version version)
     {
-        if (type instanceof InetAddressType || type instanceof IntegerType || type instanceof DecimalType)
+        if (isInetAddress(type) || isBigInteger(type) || isBigDecimal(type))
             return ByteBuffer.wrap(ByteSourceInverse.readBytes(value.asComparableBytes(version)));
 
         return type.fromComparableBytes(ByteSource.peekable(value.asComparableBytes(version)), version);
@@ -212,7 +212,7 @@ public class TypeUtil
 
     public static ByteSource asComparableBytes(ByteBuffer value, AbstractType<?> type, ByteComparable.Version version)
     {
-        if (type instanceof InetAddressType || type instanceof IntegerType || type instanceof DecimalType)
+        if (isInetAddress(type) || isBigInteger(type) || isBigDecimal(type))
             return ByteSource.optionalFixedLength(ByteBufferAccessor.instance, value);
         // The LongType.asComparableBytes uses variableLengthInteger which doesn't play well with
         // the balanced tree because it is expecting fixed length data. So for SAI we use a optionalSignedFixedLengthNumber
@@ -268,7 +268,7 @@ public class TypeUtil
             return encodeInetAddress(value);
         else if (isBigInteger(type))
             return encodeBigInteger(value);
-        else if (type instanceof DecimalType)
+        else if (isBigDecimal(type))
             return encodeDecimal(value);
         return value;
     }
@@ -287,7 +287,7 @@ public class TypeUtil
             return decodeInetAddress(value);
         else if (isBigInteger(type))
             return decodeBigInteger(value);
-        else if (type instanceof DecimalType)
+        else if (isBigDecimal(type))
             return decodeDecimal(value);
         return value;
     }
@@ -322,6 +322,11 @@ public class TypeUtil
         // Override comparisons for frozen collections
         else if (isFrozen(type))
             return FastByteOperations.compareUnsigned(requestedValue.raw, columnValue.raw);
+
+        // The terms of varint and decimal are in natural order at any clustering order (see hasNaturalOrderTerms),
+        // and so are the bounds of the expressions on them, so they must not be compared in the reversed order.
+        if (hasNaturalOrderTerms(type))
+            return baseType(type).compare(requestedValue.raw, columnValue.raw);
 
         return type.compare(requestedValue.raw, columnValue.raw);
     }
@@ -592,6 +597,16 @@ public class TypeUtil
     {
         type = baseType(type);
         return types.contains(type);
+    }
+
+    /**
+     * Returns <code>true</code> if the terms of an index on the given type are the fixed-length encodings of the values
+     * of the base type (see {@link #asComparableBytes(ByteBuffer, AbstractType, ByteComparable.Version)}), which are
+     * in natural order even when the type is a {@code ReversedType}. That is the case for inet, varint and decimal.
+     */
+    public static boolean hasNaturalOrderTerms(AbstractType<?> type)
+    {
+        return isInetAddress(type) || isBigInteger(type) || isBigDecimal(type);
     }
 
     /**
