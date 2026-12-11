@@ -27,17 +27,22 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
 import org.apache.cassandra.repair.messages.RepairOption;
 
 import com.google.common.collect.ImmutableMap;
+import com.google.common.collect.ImmutableSet;
 import com.google.common.util.concurrent.ListenableFuture;
 
 import org.apache.cassandra.repair.messages.SyncResponse;
@@ -50,9 +55,13 @@ import org.junit.BeforeClass;
 import org.junit.Test;
 
 import org.apache.cassandra.SchemaLoader;
+import org.apache.cassandra.Util;
 import org.apache.cassandra.concurrent.ExecutorPlus;
+import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.db.ConsistencyLevel;
 import org.apache.cassandra.db.Keyspace;
+import org.apache.cassandra.db.SystemKeyspace;
+import org.apache.cassandra.db.compaction.CompactionStrategyOptions;
 import org.apache.cassandra.dht.ByteOrderedPartitioner;
 import org.apache.cassandra.dht.IPartitioner;
 import org.apache.cassandra.dht.Murmur3Partitioner;
@@ -60,13 +69,18 @@ import org.apache.cassandra.dht.Range;
 import org.apache.cassandra.dht.Token;
 import org.apache.cassandra.exceptions.RepairException;
 import org.apache.cassandra.locator.InetAddressAndPort;
+import org.apache.cassandra.locator.TokenMetadata;
 import org.apache.cassandra.net.Message;
 import org.apache.cassandra.net.MessagingService;
+import org.apache.cassandra.net.NoPayload;
 import org.apache.cassandra.net.Verb;
+import org.apache.cassandra.repair.messages.PurgeCoverageResponse;
 import org.apache.cassandra.repair.messages.RepairMessage;
 import org.apache.cassandra.repair.messages.SyncRequest;
+import org.apache.cassandra.schema.CompactionParams;
 import org.apache.cassandra.schema.KeyspaceParams;
 import org.apache.cassandra.service.ActiveRepairService;
+import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.service.paxos.Paxos;
 import org.apache.cassandra.service.paxos.cleanup.PaxosCleanupRequest;
 import org.apache.cassandra.service.paxos.cleanup.PaxosCleanupResponse;
@@ -76,14 +90,20 @@ import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.MerkleTree;
 import org.apache.cassandra.utils.MerkleTrees;
 import org.apache.cassandra.utils.ObjectSizes;
+import org.apache.cassandra.utils.Pair;
 import org.apache.cassandra.utils.Throwables;
 import org.apache.cassandra.utils.TimeUUID;
 import org.apache.cassandra.utils.asserts.SyncTaskListAssert;
 
 import static java.util.Collections.emptySet;
+import static org.apache.cassandra.repair.RepairParallelism.PARALLEL;
 import static org.apache.cassandra.repair.RepairParallelism.SEQUENTIAL;
 import static org.apache.cassandra.streaming.PreviewKind.NONE;
 import static org.apache.cassandra.utils.TimeUUID.Generator.nextTimeUUID;
+import static org.apache.cassandra.net.Verb.PURGE_COVERAGE_RECORD_REQ;
+import static org.apache.cassandra.net.Verb.PURGE_COVERAGE_REQ;
+import static org.apache.cassandra.net.Verb.PURGE_COVERAGE_RSP;
+import static org.apache.cassandra.net.Verb.REPAIR_RSP;
 import static org.apache.cassandra.net.Verb.SNAPSHOT_MSG;
 import static org.apache.cassandra.net.Verb.SYNC_REQ;
 import static org.apache.cassandra.net.Verb.VALIDATION_REQ;
@@ -104,6 +124,8 @@ public class RepairJobTest
     private static final IPartitioner MURMUR3_PARTITIONER = Murmur3Partitioner.instance;
     private static final String KEYSPACE = "RepairJobTest";
     private static final String CF = "Standard1";
+    // its tables have only_purge_repair_covered_tombstones
+    private static final String PURGE_KEYSPACE = "RepairJobTestPurge";
     private static final Object MESSAGE_LOCK = new Object();
 
     private static final Range<Token> RANGE_1 = range(0, 1);
@@ -197,6 +219,10 @@ public class RepairJobTest
         SchemaLoader.createKeyspace(KEYSPACE,
                                     KeyspaceParams.simple(1),
                                     SchemaLoader.standardCFMD(KEYSPACE, CF));
+        SchemaLoader.createKeyspace(PURGE_KEYSPACE,
+                                    KeyspaceParams.simple(3),
+                                    SchemaLoader.standardCFMD(PURGE_KEYSPACE, CF)
+                                                .compaction(CompactionParams.stcs(ImmutableMap.of(CompactionStrategyOptions.ONLY_PURGE_REPAIR_COVERED_TOMBSTONES, "true"))));
         addr1 = InetAddressAndPort.getByName("127.0.0.1");
         addr2 = InetAddressAndPort.getByName("127.0.0.2");
         addr3 = InetAddressAndPort.getByName("127.0.0.3");
@@ -266,6 +292,138 @@ public class RepairJobTest
             expectedTypes.add(VALIDATION_REQ);
 
         assertThat(observedMessages).extracting(Message::verb).containsExactlyElementsOf(expectedTypes);
+    }
+
+    /**
+     * A job of a table with only_purge_repair_covered_tombstones completes only once every participant has acknowledged
+     * the job's purge coverage record: a participant applies a record only while it still has the parent session, which
+     * the coordinator cleans up once all its jobs have completed.
+     */
+    @Test
+    public void testJobCompletesOnlyOncePurgeCoverageIsRecorded() throws Exception
+    {
+        boolean flagBefore = DatabaseDescriptor.getRepairCoveredTombstonePurgeEnabled();
+        TokenMetadata ring = StorageService.instance.getTokenMetadata();
+        // so that clearing it afterwards restores it
+        assertTrue(ring.sortedTokens().isEmpty());
+        try
+        {
+            List<Pair<Message<?>, InetAddressAndPort>> records = new CopyOnWriteArrayList<>();
+            runPurgeCoverageJob(ring, new AtomicInteger(), records, () -> {});
+
+            Util.spinAssertEquals(3, records::size, 10);
+            acknowledge(records.get(0));
+            acknowledge(records.get(1));
+            assertFalse(job.isDone());
+            acknowledge(records.get(2));
+            assertThat(job.get(TEST_TIMEOUT_S, TimeUnit.SECONDS).stats).isEmpty();
+        }
+        finally
+        {
+            ring.clearUnsafe();
+            DatabaseDescriptor.setRepairCoveredTombstonePurgeEnabled(flagBefore);
+        }
+    }
+
+    /**
+     * A node joins the ring and leaves it again while the job validates, as in a bootstrap followed by a decommission:
+     * the participants are the natural replicas at the job's start and at its end, but were not in between.
+     */
+    @Test
+    public void testRingChangeDuringJobRecordsNoPurgeCoverage() throws Exception
+    {
+        boolean flagBefore = DatabaseDescriptor.getRepairCoveredTombstonePurgeEnabled();
+        TokenMetadata ring = StorageService.instance.getTokenMetadata();
+        // so that clearing it afterwards restores it
+        assertTrue(ring.sortedTokens().isEmpty());
+        try
+        {
+            InetAddressAndPort addr4 = InetAddressAndPort.getByName("127.0.0.4");
+            AtomicBoolean ringChanged = new AtomicBoolean();
+            AtomicInteger asks = new AtomicInteger();
+            List<Pair<Message<?>, InetAddressAndPort>> records = new CopyOnWriteArrayList<>();
+            runPurgeCoverageJob(ring, asks, records, () -> {
+                if (ringChanged.compareAndSet(false, true))
+                {
+                    ring.updateHostId(UUID.randomUUID(), addr4);
+                    ring.updateNormalToken(new Murmur3Partitioner.LongToken(50), addr4);
+                    ring.removeEndpoint(addr4);
+                }
+            });
+
+            assertThat(job.get(TEST_TIMEOUT_S, TimeUnit.SECONDS).stats).isEmpty();
+            assertTrue(ringChanged.get());
+            assertEquals(0, asks.get());
+            assertTrue(records.isEmpty());
+        }
+        finally
+        {
+            ring.clearUnsafe();
+            DatabaseDescriptor.setRepairCoveredTombstonePurgeEnabled(flagBefore);
+        }
+    }
+
+    /**
+     * Runs a parallel job of the table with only_purge_repair_covered_tombstones, with the flag on, on a ring of three
+     * whose nodes are the job's participants and the natural replicas of every token, as the repair covers deletions
+     * only then. Every participant answers the ask that it applied the rule; the asks are counted and the records kept
+     * for the test to acknowledge.
+     *
+     * @param onValidationRequest run as each validation request is sent, before it is answered
+     */
+    private void runPurgeCoverageJob(TokenMetadata ring, AtomicInteger asks, List<Pair<Message<?>, InetAddressAndPort>> records,
+                                     Runnable onValidationRequest) throws Exception
+    {
+        DatabaseDescriptor.setRepairCoveredTombstonePurgeEnabled(true);
+        ring.updateHostId(SystemKeyspace.getLocalHostId(), addr1);
+        ring.updateNormalToken(new Murmur3Partitioner.LongToken(0), addr1);
+        ring.updateHostId(UUID.randomUUID(), addr2);
+        ring.updateNormalToken(new Murmur3Partitioner.LongToken(100), addr2);
+        ring.updateHostId(UUID.randomUUID(), addr3);
+        ring.updateNormalToken(new Murmur3Partitioner.LongToken(200), addr3);
+
+        TimeUUID parentRepairSession = nextTimeUUID();
+        ActiveRepairService.instance().registerParentRepairSession(parentRepairSession, FBUtilities.getBroadcastAddressAndPort(),
+                                                                   Collections.singletonList(Keyspace.open(PURGE_KEYSPACE).getColumnFamilyStore(CF)),
+                                                                   FULL_RANGE, false, ActiveRepairService.UNREPAIRED_SSTABLE, true, PreviewKind.NONE);
+        session = new MeasureableRepairSession(parentRepairSession, new CommonRange(ImmutableSet.of(addr2, addr3), emptySet(), FULL_RANGE),
+                                               PURGE_KEYSPACE, PARALLEL, false, false, NONE, false, false, false, CF);
+        job = new RepairJob(session, CF);
+        sessionJobDesc = new RepairJobDesc(session.state.parentRepairSession, session.getId(), PURGE_KEYSPACE, CF, session.ranges());
+
+        Map<InetAddressAndPort, MerkleTrees> mockTrees = new HashMap<>();
+        mockTrees.put(addr1, createInitialTree(false));
+        mockTrees.put(addr2, createInitialTree(false));
+        mockTrees.put(addr3, createInitialTree(false));
+        interceptRepairMessages(mockTrees, new ArrayList<>());
+        // added last, so it sees the messages first
+        MessagingService.instance().outboundSink.add((message, to) -> {
+            if (message.verb() == VALIDATION_REQ)
+                onValidationRequest.run();
+            if (message.verb() == PURGE_COVERAGE_REQ)
+            {
+                asks.incrementAndGet();
+                MessagingService.instance().callbacks.removeAndRespond(message.id(), to, Message.builder(PURGE_COVERAGE_RSP, new PurgeCoverageResponse(true, 2000))
+                                                                                                .from(to)
+                                                                                                .withId(message.id())
+                                                                                                .build());
+                return false;
+            }
+            if (message.verb() == PURGE_COVERAGE_RECORD_REQ)
+            {
+                records.add(Pair.create(message, to));
+                return false;
+            }
+            return true;
+        });
+
+        job.run();
+    }
+
+    private static void acknowledge(Pair<Message<?>, InetAddressAndPort> request)
+    {
+        Message<NoPayload> ack = Message.builder(REPAIR_RSP, NoPayload.noPayload).from(request.right).withId(request.left.id()).build();
+        MessagingService.instance().callbacks.removeAndRespond(request.left.id(), request.right, ack);
     }
 
     /**

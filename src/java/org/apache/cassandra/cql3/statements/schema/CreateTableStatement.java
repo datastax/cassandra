@@ -167,6 +167,8 @@ public final class CreateTableStatement extends AlterSchemaStatement
         if (!table.params.compression.isEnabled())
             Guardrails.uncompressedTablesEnabled.ensureEnabled(state);
 
+        validateRepairCoveredPurge(table.params.compaction);
+
         return schema.withAddedOrUpdated(keyspace.withSwapped(keyspace.tables.with(table)));
     }
 

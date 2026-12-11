@@ -360,6 +360,8 @@ public final class CreateViewStatement extends AlterSchemaStatement
         ViewMetadata view = new ViewMetadata(table.id, table.name, rawColumns.isEmpty(), whereClause, builder.build());
         view.metadata.validate();
 
+        rejectRepairCoveredPurgeOnView(view.metadata.params.compaction);
+
         return schema.withAddedOrUpdated(keyspace.withSwapped(keyspace.views.with(view)));
     }
 

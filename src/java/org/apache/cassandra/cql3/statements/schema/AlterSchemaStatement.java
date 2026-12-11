@@ -28,8 +28,10 @@ import org.apache.cassandra.auth.IResource;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.CQLStatement;
 import org.apache.cassandra.cql3.QueryOptions;
+import org.apache.cassandra.db.compaction.CompactionStrategyOptions;
 import org.apache.cassandra.db.compaction.TimeWindowCompactionStrategy;
 import org.apache.cassandra.db.guardrails.Guardrails;
+import org.apache.cassandra.exceptions.ConfigurationException;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.schema.*;
 import org.apache.cassandra.schema.Keyspaces.KeyspacesDiff;
@@ -157,6 +159,41 @@ public abstract class AlterSchemaStatement implements CQLStatement.SingleKeyspac
             && !SchemaConstants.isSystemKeyspace(keyspaceName)
             && TimeWindowCompactionStrategy.class.isAssignableFrom(params.compaction.klass()))
             Guardrails.zeroTTLOnTWCSEnabled.ensureEnabled(state);
+    }
+
+    /**
+     * Rejects compaction params that set {@link CompactionStrategyOptions#ONLY_PURGE_REPAIR_COVERED_TOMBSTONES}, to any
+     * value, unless this node allows it: the key is stored and sent to other nodes as given, and a node without the
+     * option cannot load a schema that has it. Checked only here, on the node executing the statement: every node
+     * applies a schema that carries the option whatever its own setting, so nothing about it may reject a schema on load.
+     */
+    protected static void validateRepairCoveredPurge(CompactionParams compaction)
+    {
+        String value = compaction.options().get(CompactionStrategyOptions.ONLY_PURGE_REPAIR_COVERED_TOMBSTONES);
+        if (value == null)
+            return;
+
+        if (!DatabaseDescriptor.getRepairCoveredTombstonePurgeEnabled())
+        {
+            throw new ConfigurationException(String.format("Compaction option '%s' is disabled. Enable repair_covered_tombstone_purge_enabled in cassandra.yaml to use.",
+                                                           CompactionStrategyOptions.ONLY_PURGE_REPAIR_COVERED_TOMBSTONES));
+        }
+
+        if (!value.equalsIgnoreCase("true") && !value.equalsIgnoreCase("false"))
+        {
+            throw new ConfigurationException(String.format("'%s' should be either 'true' or 'false', not '%s'",
+                                                           CompactionStrategyOptions.ONLY_PURGE_REPAIR_COVERED_TOMBSTONES, value));
+        }
+    }
+
+    /**
+     * Rejects {@link CompactionStrategyOptions#ONLY_PURGE_REPAIR_COVERED_TOMBSTONES} on a materialized view, whatever its
+     * value: neither {@link #validateRepairCoveredPurge} nor the removal of stale repair purge history covers views.
+     */
+    protected static void rejectRepairCoveredPurgeOnView(CompactionParams compaction)
+    {
+        if (compaction.options().containsKey(CompactionStrategyOptions.ONLY_PURGE_REPAIR_COVERED_TOMBSTONES))
+            throw ire("Compaction option '%s' is not supported on materialized views", CompactionStrategyOptions.ONLY_PURGE_REPAIR_COVERED_TOMBSTONES);
     }
 
     private void grantPermissionsOnResource(IResource resource, AuthenticatedUser user)

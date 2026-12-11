@@ -780,6 +780,11 @@ public enum CassandraRelevantProperties
      * Repair progress reporter, default using system distributed keyspace
      */
     REPAIR_PROGRESS_REPORTER("cassandra.custom_repair_progress_reporter_class"),
+    /**
+     * Subtracted from the time a covering repair records for purging deletions, to allow for clock skew between the
+     * participants.
+     */
+    REPAIR_PURGE_COVERAGE_MARGIN_SECONDS("cassandra.repair_purge_coverage_margin_seconds", "60"),
     REPAIR_STATUS_CHECK_TIMEOUT_SECONDS("cassandra.repair_status_check_timeout_seconds", convertToString(Ints.checkedCast(TimeUnit.HOURS.toSeconds(1)))),
     /**
      * When doing a host replacement its possible that the gossip state is "empty" meaning that the endpoint is known

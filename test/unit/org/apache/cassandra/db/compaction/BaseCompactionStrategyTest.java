@@ -148,6 +148,7 @@ public class BaseCompactionStrategyTest
         when(realm.getTableName()).thenReturn(table);
         when(realm.getDiskBoundaries()).thenReturn(diskBoundaries);
         when(realm.buildShardManager()).thenCallRealMethod();
+        when(realm.repairPurgeBound()).thenCallRealMethod();
         when(diskBoundaries.getLocalRanges()).thenReturn(localRanges);
         when(diskBoundaries.isOutOfDate()).thenReturn(false);
         when(realm.getLiveSSTables()).thenAnswer(request -> dataTracker.getLiveSSTables());

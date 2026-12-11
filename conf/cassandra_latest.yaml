@@ -882,6 +882,36 @@ memtable_allocation_type: offheap_objects
 #       base_sleep_time: 30s
 #       max_sleep_time: 1m
 
+# Allows CREATE TABLE and ALTER TABLE statements run on this node to set the
+# compaction option only_purge_repair_covered_tombstones, to any value. With
+# the option true, a tombstone is purged only once a successful full repair
+# has covered it. Tables that already have the option keep it whatever this
+# setting is. Enable only once every node runs a build that has this setting:
+# repairs of such tables send repair messages that older builds do not know,
+# and a node that receives one closes the connection, dropping the other
+# messages in flight on it.
+# A repair of a keyspace with transient replication never covers a
+# tombstone, so its tables that have the option stop purging tombstones.
+# Unless a keyspace has a replication factor of 1 under SimpleStrategy or
+# NetworkTopologyStrategy, a range that only one node holds (as on a
+# one-node cluster) is never covered, so the tables that have the option
+# never purge its tombstones.
+# Only a full repair that includes every replica of a range covers its
+# tombstones. A -dc, -local or -hosts repair does only if it leaves no
+# replica of the range out and runs in parallel, nodetool's default: with
+# -seq or -dcpar it does not. --push, --pull, preview and incremental
+# repairs never do.
+# While this setting is false, this node neither records a covering repair
+# nor confirms one to the repair's coordinator, so the repairs it takes part
+# in stop advancing what tables with the option may purge.
+# A node downgraded to a build without the option cannot load a schema that
+# carries it, so remove the option from every table first. Then run nodetool
+# drain on the node: the writes to system.repair_purge_history are on disk
+# only in the commit log until that table is flushed, and such a build does
+# not delete a replayed commit log segment that holds a mutation for a table
+# it does not know.
+repair_covered_tombstone_purge_enabled: false
+
 # Total space to use for commit logs on disk.
 #
 # If space gets above this value, Cassandra will flush every dirty CF

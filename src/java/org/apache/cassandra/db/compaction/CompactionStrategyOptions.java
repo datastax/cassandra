@@ -52,6 +52,7 @@ public class CompactionStrategyOptions
                     CompactionParams.Option.MAX_THRESHOLD.toString(), Integer.toString(DEFAULT_MAX_THRESHOLD));
 
     public static final String ONLY_PURGE_REPAIRED_TOMBSTONES = "only_purge_repaired_tombstones";
+    public static final String ONLY_PURGE_REPAIR_COVERED_TOMBSTONES = "only_purge_repair_covered_tombstones";
 
     public static final String DEFAULT_TOMBSTONE_THRESHOLD = "0.2";
     // minimum interval needed to perform tombstone removal compaction in seconds, default 86400 or 1 day.
@@ -417,6 +418,9 @@ public class CompactionStrategyOptions
         uncheckedOptions.remove(WRITE_MULTIPLIER_OPTION);
         uncheckedOptions.remove(COMPACTION_ENABLED);
         uncheckedOptions.remove(ONLY_PURGE_REPAIRED_TOMBSTONES);
+        // checked only by CREATE and ALTER TABLE: this also validates the schema loaded at startup or received from
+        // other nodes, which nothing about this option may reject
+        uncheckedOptions.remove(ONLY_PURGE_REPAIR_COVERED_TOMBSTONES);
         uncheckedOptions.remove(CompactionParams.Option.PROVIDE_OVERLAPPING_TOMBSTONES.toString());
         return uncheckedOptions;
     }

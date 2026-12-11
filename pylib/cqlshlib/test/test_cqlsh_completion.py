@@ -725,6 +725,7 @@ class TestCqlshCompletion(CqlshCompletionCase):
                                      'tombstone_threshold',
                                      'unchecked_tombstone_compaction',
                                      'only_purge_repaired_tombstones',
+                                     'only_purge_repair_covered_tombstones',
                                      'provide_overlapping_tombstones'])
         self.trycompletions(prefix + " new_table (col_a int PRIMARY KEY) WITH compaction = "
                             + "{'class': 'SizeTieredCompactionStrategy'}",
@@ -747,7 +748,8 @@ class TestCqlshCompletion(CqlshCompletionCase):
                                      'timestamp_resolution', 'min_threshold', 'class', 'max_threshold',
                                      'tombstone_compaction_interval', 'tombstone_threshold',
                                      'enabled', 'unchecked_tombstone_compaction',
-                                     'only_purge_repaired_tombstones', 'provide_overlapping_tombstones'])
+                                     'only_purge_repaired_tombstones', 'only_purge_repair_covered_tombstones',
+                                     'provide_overlapping_tombstones'])
         self.trycompletions(prefix + " new_table (col_a int PRIMARY KEY) WITH compaction = "
                             + "{'class': 'UnifiedCompactionStrategy', '",
                             choices=['scaling_parameters', 'min_sstable_size',
@@ -757,7 +759,8 @@ class TestCqlshCompletion(CqlshCompletionCase):
                                      'unsafe_aggressive_sstable_expiration', 'overlap_inclusion_method',
                                      'tombstone_threshold', 'tombstone_compaction_interval',
                                      'unchecked_tombstone_compaction', 'provide_overlapping_tombstones',
-                                     'max_threshold', 'only_purge_repaired_tombstones'])
+                                     'max_threshold', 'only_purge_repaired_tombstones',
+                                     'only_purge_repair_covered_tombstones'])
 
     def test_complete_in_create_columnfamily(self):
         self.trycompletions('CREATE C', choices=['COLUMNFAMILY', 'CUSTOM'])

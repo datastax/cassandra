@@ -19,6 +19,7 @@
 package org.apache.cassandra.repair;
 
 import java.util.Map;
+import javax.annotation.Nullable;
 
 import org.apache.cassandra.db.compaction.CompactionIterator;
 import org.apache.cassandra.db.partitions.AbstractUnfilteredPartitionIterator;
@@ -32,4 +33,17 @@ public abstract class ValidationPartitionIterator extends AbstractUnfilteredPart
     public abstract long getBytesRead();
     public abstract Map<Range<Token>, Long> getRangePartitionCounts();
     public abstract CompactionIterator getCompactionIterator();
+
+    /**
+     * Told only by a validation for a full repair that applied the repair purge rule, so that the repair can cover the
+     * deletions it validated.
+     *
+     * @return a time, in seconds, such that everything this node had accepted before it is in the data validated, or
+     * null if the validation shows nothing about which deletions a repair covers
+     */
+    @Nullable
+    public Long getPurgeCoverageDataFixedAtSec()
+    {
+        return null;
+    }
 }

@@ -132,6 +132,9 @@ public final class ServerTestUtils
         ThreadAwareSecurityManager.install();
 
         Keyspace.setInitialized();
+        // the commit log was emptied above, so there is nothing to replay; and nothing here replays it as a node's startup
+        // does, which marks it
+        CommitLog.instance.markReplayed();
         SystemKeyspace.persistLocalMetadata();
         AuditLogManager.instance.initialize();
         isServerPrepared = true;

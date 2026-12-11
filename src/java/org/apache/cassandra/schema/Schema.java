@@ -62,6 +62,7 @@ import org.apache.cassandra.schema.SchemaTransformation.SchemaTransformationResu
 import org.apache.cassandra.service.PendingRangeCalculatorService;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.utils.FBUtilities;
+import org.apache.cassandra.utils.JVMStabilityInspector;
 import org.apache.cassandra.utils.concurrent.Awaitable;
 import org.apache.cassandra.utils.concurrent.LoadingMap;
 
@@ -702,6 +703,10 @@ public class Schema implements SchemaProvider
         Keyspace instance = null;
         if (Keyspace.isInitialized())
         {
+            // Opening a keyspace that has no instance yet creates the stores of its tables. The keyspaces loaded at
+            // startup do not come here, as Keyspace is not initialized yet, so their history is kept.
+            if (online && getKeyspaceInstance(keyspace.name) == null)
+                keyspace.tables.forEach(Schema::removeStaleRepairPurgeHistory);
             instance = Keyspace.open(keyspace.name, this, true);
         }
 
@@ -767,8 +772,29 @@ public class Schema implements SchemaProvider
     private void createTable(Keyspace keyspace, TableMetadata table)
     {
         SchemaDiagnostics.tableCreating(this, table);
+        // Tables opened at startup do not come here, so their history is kept.
+        if (online)
+            removeStaleRepairPurgeHistory(table);
         keyspace.initCf(tableMetadataRefCache.getTableMetadataRef(table.id), true);
         SchemaDiagnostics.tableCreated(this, table);
+    }
+
+    /**
+     * Removes any repair purge history stored under the ID of a table created through a schema change: the ID can be
+     * that of a dropped table (CREATE TABLE ... WITH ID), whose history may have been left behind. A failure does not
+     * stop the schema change: it is already persisted, and stopping would only leave it half applied.
+     */
+    private static void removeStaleRepairPurgeHistory(TableMetadata table)
+    {
+        try
+        {
+            SystemKeyspace.removeRepairPurgeHistoryIfPresent(table.id);
+        }
+        catch (Exception e)
+        {
+            JVMStabilityInspector.inspectThrowable(e);
+            logger.error("Failed to remove the repair purge history stored under the ID {} of new table {}", table.id, table, e);
+        }
     }
 
     private void createView(Keyspace keyspace, ViewMetadata view)

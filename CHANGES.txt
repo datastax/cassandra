@@ -1,4 +1,5 @@
 5.0.9
+ * Add the opt-in compaction option only_purge_repair_covered_tombstones to purge tombstones only after a full repair has covered them (DSP-25252)
  * Remove inFlightEcho entry on ECHO_REQ failure (CASSANDRA-21428)
  * Short read protection now covers GROUP BY queries, and replica filtering protection avoids unneeded short read protection requests (CNDB-20381)
  * Expose immediately-executed tasks in the queries virtual table (CASSANDRA-21471)

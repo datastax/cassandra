@@ -1002,6 +1002,13 @@ public class Config
     public volatile DurationSpec.LongNanosecondsBound repair_state_expires = new DurationSpec.LongNanosecondsBound("3d");
     public volatile int repair_state_size = 100_000;
 
+    /**
+     * Whether CREATE TABLE and ALTER TABLE on this node may set the compaction option
+     * only_purge_repair_covered_tombstones, to any value. Tables that already have the option keep it whatever this
+     * setting is, but while it is false this node neither records nor confirms a repair that covers their tombstones.
+     */
+    public volatile boolean repair_covered_tombstone_purge_enabled = false;
+
     /** The configuration of timestamp bounds */
     public volatile DurationSpec.LongMicrosecondsBound maximum_timestamp_warn_threshold = null;
     public volatile DurationSpec.LongMicrosecondsBound maximum_timestamp_fail_threshold = null;

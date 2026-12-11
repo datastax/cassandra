@@ -229,6 +229,20 @@ on disk.
 |BytesPendingRepair |Gauge<Long> |Size of table data isolated for an
 ongoing incremental repair
 
+|OldestRepairCoveredBefore |Gauge<Long> |With `only_purge_repair_covered_tombstones`,
+the oldest time, in seconds since the epoch, before which a successful full repair covered the
+ranges of this table that the node replicates. `-9223372036854775808` while one of them is not
+covered, so that no tombstone there is purged: never repaired since the option was turned on, its
+replicas changed since, or in the middle of a topology change involving the node; while the host id
+of one of its replicas is not known; if the keyspace has no replicas at all; until the node has
+replayed its commit log at startup; and, in a keyspace that follows the repair history, while the
+node has not joined the ring. `9223372036854775807` with the option off, for an index table, in a
+`SimpleStrategy` or `NetworkTopologyStrategy` keyspace with a replication factor of 1, where no
+other replica can have missed a deletion, or if the node replicates no range of the keyspace. Every
+other keyspace, including one under `EverywhereStrategy` whatever its replication factor, follows
+the repair history. Alert when the value falls behind the current time by more than the repair
+interval plus some slack.
+
 |SpeculativeRetries |Counter |Number of times speculative retries were
 sent for this table.
 

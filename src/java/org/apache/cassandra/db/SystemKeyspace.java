@@ -35,6 +35,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.StreamSupport;
@@ -67,9 +68,11 @@ import org.apache.cassandra.db.marshal.ByteBufferAccessor;
 import org.apache.cassandra.db.marshal.BytesType;
 import org.apache.cassandra.db.marshal.LongType;
 import org.apache.cassandra.db.marshal.RedactionUtil;
+import org.apache.cassandra.db.marshal.SetType;
 import org.apache.cassandra.db.marshal.TimeUUIDType;
 import org.apache.cassandra.db.marshal.TupleType;
 import org.apache.cassandra.db.marshal.UTF8Type;
+import org.apache.cassandra.db.marshal.UUIDType;
 import org.apache.cassandra.db.partitions.PartitionUpdate;
 import org.apache.cassandra.db.rows.Row;
 import org.apache.cassandra.db.rows.Rows;
@@ -90,6 +93,7 @@ import org.apache.cassandra.nodes.INodeInfo;
 import org.apache.cassandra.nodes.IPeerInfo;
 import org.apache.cassandra.nodes.Nodes;
 import org.apache.cassandra.nodes.TruncationRecord;
+import org.apache.cassandra.repair.purge.RepairPurgeHistory;
 import org.apache.cassandra.schema.CompactionParams;
 import org.apache.cassandra.schema.KeyspaceMetadata;
 import org.apache.cassandra.schema.KeyspaceParams;
@@ -105,6 +109,7 @@ import org.apache.cassandra.sensors.Context;
 import org.apache.cassandra.sensors.RequestSensors;
 import org.apache.cassandra.sensors.RequestTracker;
 import org.apache.cassandra.sensors.Type;
+import org.apache.cassandra.service.ClientState;
 import org.apache.cassandra.service.paxos.Ballot;
 import org.apache.cassandra.service.paxos.Commit;
 import org.apache.cassandra.service.paxos.Commit.Accepted;
@@ -175,6 +180,7 @@ public final class SystemKeyspace
     public static final String PREPARED_STATEMENTS = "prepared_statements";
     public static final String REPAIRS = "repairs";
     public static final String TOP_PARTITIONS = "top_partitions";
+    public static final String REPAIR_PURGE_HISTORY = "repair_purge_history";
 
     /**
      * By default the system keyspace tables should be stored in a single data directory to allow the server
@@ -206,13 +212,13 @@ public final class SystemKeyspace
         BATCHES, PAXOS, PAXOS_REPAIR_HISTORY, PAXOS_REPAIR_STATE, BUILT_INDEXES, LOCAL, PEERS_V2, PEER_EVENTS_V2,
         COMPACTION_HISTORY, SSTABLE_ACTIVITY_V2, TABLE_ESTIMATES, TABLE_ESTIMATES_TYPE_PRIMARY,
         TABLE_ESTIMATES_TYPE_LOCAL_PRIMARY, AVAILABLE_RANGES_V2, TRANSFERRED_RANGES_V2, VIEW_BUILDS_IN_PROGRESS,
-        BUILT_VIEWS, PREPARED_STATEMENTS, REPAIRS, TOP_PARTITIONS, LEGACY_PEERS, LEGACY_PEER_EVENTS,
+        BUILT_VIEWS, PREPARED_STATEMENTS, REPAIRS, TOP_PARTITIONS, REPAIR_PURGE_HISTORY, LEGACY_PEERS, LEGACY_PEER_EVENTS,
         LEGACY_TRANSFERRED_RANGES, LEGACY_AVAILABLE_RANGES, LEGACY_SIZE_ESTIMATES, LEGACY_SSTABLE_ACTIVITY);
 
     public static final Set<String> TABLE_NAMES = ImmutableSet.of(
         BATCHES, PAXOS, PAXOS_REPAIR_HISTORY, BUILT_INDEXES, LOCAL, PEERS_V2, PEER_EVENTS_V2, 
         COMPACTION_HISTORY, SSTABLE_ACTIVITY_V2, TABLE_ESTIMATES, AVAILABLE_RANGES_V2, TRANSFERRED_RANGES_V2, VIEW_BUILDS_IN_PROGRESS, 
-        BUILT_VIEWS, PREPARED_STATEMENTS, REPAIRS, TOP_PARTITIONS, LEGACY_PEERS, LEGACY_PEER_EVENTS, 
+        BUILT_VIEWS, PREPARED_STATEMENTS, REPAIRS, TOP_PARTITIONS, REPAIR_PURGE_HISTORY, LEGACY_PEERS, LEGACY_PEER_EVENTS,
         LEGACY_TRANSFERRED_RANGES, LEGACY_AVAILABLE_RANGES, LEGACY_SIZE_ESTIMATES, LEGACY_SSTABLE_ACTIVITY);
 
     public static final TableMetadata Batches =
@@ -267,6 +273,32 @@ public final class SystemKeyspace
                 + "PRIMARY KEY (keyspace_name, table_name))"
                 + "WITH COMMENT='Last successful paxos repairs by range'")
         .build();
+
+    // One row per covered segment of a table's RepairPurgeHistory, keyed by its end, with its start, its repairedBefore
+    // and its participants in the one cell coverage, as a safeguard: should two saves of a row ever get the same
+    // timestamp, they leave one of their segments whole, not columns of both. The minimum token stands for the start of
+    // the ring as a start and for its end as range_end.
+    // A save writes what changed from the history in memory, so it never removes a row that history does not have: a
+    // row it never saw, as one left by a save that failed to apply after its commit log write, stays until a later save
+    // writes or deletes the row of the same range_end, or the history is removed. That is safe only because coverage,
+    // once recorded, is never revoked, and because a partition only ever holds the history of one table: the history
+    // is removed when a table is dropped, and when one is created under a reused ID. An operation that clears coverage
+    // would have to remove the partition rather than save a change.
+    private static final TableMetadata RepairPurgeHistoryTable =
+        parse(REPAIR_PURGE_HISTORY,
+              "successful full repairs by range, for purging deletions",
+              "CREATE TABLE %s ("
+              + "table_id uuid,"
+              + "range_end blob,"
+              + "coverage frozen<tuple<blob, bigint, frozen<set<uuid>>>>,"
+              + "PRIMARY KEY (table_id, range_end))")
+        .build();
+    private static final SetType<UUID> REPAIR_PURGE_PARTICIPANTS_TYPE = SetType.getInstance(UUIDType.instance, false);
+    private static final TupleType REPAIR_PURGE_COVERAGE_TYPE =
+        new TupleType(ImmutableList.of(BytesType.instance, LongType.instance, REPAIR_PURGE_PARTICIPANTS_TYPE));
+    // the timestamp of the last write to system.repair_purge_history, or of the newest row of a history loaded since if
+    // that is later, see nextRepairPurgeHistoryTimestamp
+    private static final AtomicLong lastRepairPurgeHistoryTimestamp = new AtomicLong();
 
     // Used by CNDB
     public static final TableMetadata Local =
@@ -570,6 +602,7 @@ public final class SystemKeyspace
                          Batches,
                          Paxos,
                          PaxosRepairHistoryTable,
+                         RepairPurgeHistoryTable,
                          Local,
                          PeersV2,
                          LegacyPeers,
@@ -1348,6 +1381,135 @@ public final class SystemKeyspace
         List<ByteBuffer> points = row.getList("points", BytesType.instance);
 
         return PaxosRepairHistory.fromTupleBufferList(points);
+    }
+
+    /**
+     * Saves the change from {@code before} to {@code after} in the repair purge history of the table, as one mutation:
+     * the rows of the covered segments that are new or have changed, and the deletion of the rows of those that are
+     * gone. The mutation is left to the commit log: it is saved once per repair job, and is not flushed, so as not to
+     * wait for a flush each time. A save lost with the end of the commit log only leaves the history behind, so that
+     * the node purges later.
+     * <p>
+     * {@code before} must be the history the table's holder has, read under its lock: only what changed from it is
+     * written.
+     */
+    public static void saveRepairPurgeHistory(TableId id, RepairPurgeHistory before, RepairPurgeHistory after)
+    {
+        Map<Token, RepairPurgeHistory.Segment> removed = new HashMap<>();
+        for (RepairPurgeHistory.Segment segment : before.coveredSegments())
+            removed.put(segment.end, segment);
+
+        List<RepairPurgeHistory.Segment> written = new ArrayList<>();
+        for (RepairPurgeHistory.Segment segment : after.coveredSegments())
+        {
+            if (!segment.equals(removed.remove(segment.end)))
+                written.add(segment);
+        }
+        if (written.isEmpty() && removed.isEmpty())
+            return;
+
+        Token.TokenFactory tokenFactory = DatabaseDescriptor.getPartitioner().getTokenFactory();
+        // so that neither an earlier save nor an earlier removal of the history shadows this one
+        PartitionUpdate.SimpleBuilder update = PartitionUpdate.simpleBuilder(RepairPurgeHistoryTable, id.asUUID())
+                                                              .timestamp(nextRepairPurgeHistoryTimestamp());
+        for (RepairPurgeHistory.Segment segment : written)
+        {
+            ByteBuffer coverage = TupleType.buildValue(tokenFactory.toByteArray(segment.start),
+                                                       LongType.instance.decompose(segment.repairedBefore),
+                                                       REPAIR_PURGE_PARTICIPANTS_TYPE.decompose(segment.participants));
+            update.row(tokenFactory.toByteArray(segment.end)).add("coverage", coverage);
+        }
+        for (Token end : removed.keySet())
+            update.row(tokenFactory.toByteArray(end)).delete();
+        update.buildAsMutation().apply();
+    }
+
+    /**
+     * Each row is a segment that one save wrote whole, whatever the other rows are. Rows that are not exactly those
+     * the saves left, as when a save reached the commit log but failed to apply, can load as a history behind the one
+     * in memory or ahead of it, but at no token ahead of what a record recorded there.
+     * <p>
+     * The saves after the load are above its newest row, so that after a restart with the clock gone back the rows of
+     * the run before do not shadow them.
+     */
+    public static RepairPurgeHistory loadRepairPurgeHistory(TableId id)
+    {
+        String cql = "SELECT range_end, coverage, writetime(coverage) FROM system.%s WHERE table_id=?";
+        Token.TokenFactory tokenFactory = DatabaseDescriptor.getPartitioner().getTokenFactory();
+        List<RepairPurgeHistory.Segment> segments = new ArrayList<>();
+        long newest = Long.MIN_VALUE;
+        for (UntypedResultSet.Row row : executeInternal(String.format(cql, REPAIR_PURGE_HISTORY), id.asUUID()))
+        {
+            ByteBuffer[] coverage = REPAIR_PURGE_COVERAGE_TYPE.split(ByteBufferAccessor.instance,
+                                                                     row.getBytes("coverage"));
+            segments.add(new RepairPurgeHistory.Segment(tokenFactory.fromByteArray(coverage[0]),
+                                                        tokenFactory.fromByteArray(row.getBytes("range_end")),
+                                                        LongType.instance.compose(coverage[1]),
+                                                        REPAIR_PURGE_PARTICIPANTS_TYPE.compose(coverage[2])));
+            newest = Math.max(newest, row.getLong("writetime(coverage)"));
+        }
+        lastRepairPurgeHistoryTimestamp.accumulateAndGet(newest, Math::max);
+        RepairPurgeHistory history = RepairPurgeHistory.ofCoveredSegments(segments);
+
+        // the rows the saves leave rebuild into as many segments
+        int loaded = history.coveredSegments().size();
+        if (loaded != segments.size())
+        {
+            TableMetadata table = Schema.instance.getTableMetadata(id);
+            logger.warn("The {} rows of the repair purge history of {} load as {} segments: they are not the rows of " +
+                        "one history, as when a save reached the commit log but failed to apply. Adjacent rows of " +
+                        "equal coverage load as one segment, and any row that overlaps another is left out, which " +
+                        "leaves the table purging as if fewer ranges were repaired",
+                        segments.size(), table == null ? id : table, loaded);
+        }
+        return history;
+    }
+
+    /**
+     * A timestamp for a write to system.repair_purge_history: strictly above every write to that table in this
+     * process and every row of a history it has loaded, and not below executeInternal's clock, so that the writes to it
+     * apply in the order they are made, even within one millisecond, and after a restart with the clock gone back. A
+     * removal of a history is ahead of the clock too when a run whose clock was ahead of this one saved the rows it
+     * removes, or when loading another table's history lifted these timestamps to its rows; the writes after it in
+     * the same run stay above it. Across a restart they may not, as CQL does not show the timestamp of a partition
+     * deletion: a table created again under that ID after a restart can have its saves hidden under the removal until
+     * the clock passes it, and its history then loads behind. Only this table's writes move ahead of the clock:
+     * ClientState's clock, which every other write of the process takes its timestamp from, does not.
+     */
+    private static long nextRepairPurgeHistoryTimestamp()
+    {
+        return nextRepairPurgeHistoryTimestamp(Long.MIN_VALUE);
+    }
+
+    private static long nextRepairPurgeHistoryTimestamp(long atLeast)
+    {
+        long now = Math.max(ClientState.getTimestamp(), atLeast);
+        return lastRepairPurgeHistoryTimestamp.accumulateAndGet(now, (last, next) -> Math.max(last + 1, next));
+    }
+
+    private static void removeRepairPurgeHistory(TableId id, long timestamp)
+    {
+        String cql = "DELETE FROM system.%s USING TIMESTAMP ? WHERE table_id=?";
+        executeInternal(String.format(cql, REPAIR_PURGE_HISTORY), timestamp, id.asUUID());
+    }
+
+    /**
+     * Removes the repair purge history of the table if there is any, and flushes the removal so that losing the end of
+     * the commit log cannot bring the history back. Only reads if there is none. The removal is above every row it
+     * finds, whatever the clock did since they were saved.
+     */
+    public static void removeRepairPurgeHistoryIfPresent(TableId id)
+    {
+        String cql = "SELECT writetime(coverage) FROM system.%s WHERE table_id=?";
+        UntypedResultSet rows = executeInternal(String.format(cql, REPAIR_PURGE_HISTORY), id.asUUID());
+        if (rows.isEmpty())
+            return;
+
+        long newest = Long.MIN_VALUE;
+        for (UntypedResultSet.Row row : rows)
+            newest = Math.max(newest, row.getLong("writetime(coverage)"));
+        removeRepairPurgeHistory(id, nextRepairPurgeHistoryTimestamp(newest + 1));
+        forceBlockingFlush(REPAIR_PURGE_HISTORY);
     }
 
     /**

@@ -93,4 +93,28 @@ Default value: 50MB
 The purpose is to prevent data from resurrecting if repair is not run within `gc_grace_seconds`. 
 If you do not run repair for a long time, {cassandra} keeps all tombstones — this may cause problems. 
 Default value: false
+
+| only_purge_repair_covered_tombstones
+| If set to `true`, allows purging a tombstone only once a successful full repair has covered it, so that a replica that missed the deletion cannot bring the data back.
+After setting the option to `true`, run one full repair: nothing is purged until it has completed.
+A table that is not repaired stops purging tombstones.
+In a `SimpleStrategy` or `NetworkTopologyStrategy` keyspace with a replication factor of 1 in total, across datacenters, tombstones are purged as without the option: no other replica can have missed a deletion there.
+Every other keyspace follows the repair history, including one under any other replication strategy, such as `EverywhereStrategy`, whatever its replication factor: there a range that only one node holds, as on a one-node cluster, is never covered, so its tombstones are never purged.
+To alarm on that, watch the table metric `OldestRepairCoveredBefore`, the oldest time, in seconds since the epoch, before which a repair covered the ranges the node replicates, and alert when it falls behind the current time by more than the repair interval plus some slack.
+It is `-9223372036854775808` while one of those ranges is not covered, so that no tombstone there is purged: never repaired since the option was turned on, its replicas changed since, or in the middle of a topology change involving the node; while the host id of one of its replicas is not known; if the keyspace has no replicas at all; until the node has replayed its commit log at startup; and, in a keyspace that follows the repair history, while the node has not joined the ring.
+It is `9223372036854775807` with the option off, for an index table, in a `SimpleStrategy` or `NetworkTopologyStrategy` keyspace with a replication factor of 1, or if the node replicates no range of the keyspace.
+The `StorageService` JMX operation `getRepairPurgeHistory(keyspace, table)` shows the same value and the ranges repairs have recorded for the table.
+A repair of a keyspace with transient replication never counts, so its tables that have the option stop purging tombstones.
+Only a full repair that includes every replica of a range counts.
+One run with `-dc`, `-local` or `-hosts` counts only if it leaves no replica of the range out and runs in parallel, nodetool's default: with `-seq` or `-dcpar` it does not.
+A `--push` or `--pull` repair, a preview and an incremental repair never count.
+With `only_purge_repaired_tombstones` set as well, a tombstone must pass both, so the table then needs both incremental and full repairs.
+A repair covers the deletions made before the earliest time at which its participants fixed the data they validated, less a margin for clock skew between nodes, set by the system property `cassandra.repair_purge_coverage_margin_seconds` (60 by default).
+A fully expired SSTable, such as one of TTL data under TWCS or UCS, is therefore dropped only once a full repair whose data was fixed at least that margin after its last cell expired has covered the ranges of it the node replicates.
+Before raising the replication factor from 1, as by adding a datacenter back, run `nodetool cleanup` on the nodes that stopped replicating some ranges: a keyspace with a replication factor of 1 is purged by `gc_grace_seconds` alone, so a stale copy left on another node could come back once that node replicates the range again.
+While `repair_covered_tombstone_purge_enabled` is `false` on a node, that node neither records a covering repair nor confirms one to the repair's coordinator, so the repairs it takes part in stop advancing what the table may purge.
+The option, with any value, can only be set by a statement run on a node that has `repair_covered_tombstone_purge_enabled` set in `cassandra.yaml`, and cannot be set on materialized views.
+DDL that carries the option, such as a snapshot's `schema.cql` or `DESCRIBE` output, is therefore rejected on a node without the flag: replay it on a node that has the flag, or remove the option from it first.
+A node downgraded to a build without the option cannot load a schema that carries it, so remove the option from every table first.
+Default value: false
 |===

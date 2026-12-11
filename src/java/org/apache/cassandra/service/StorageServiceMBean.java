@@ -1271,6 +1271,14 @@ public interface StorageServiceMBean extends NotificationEmitter
 
     String getPaxosBallotLowBound(String keyspace, String table, String key);
 
+    /**
+     * @return for the table: whether only_purge_repair_covered_tombstones is on, its OldestRepairCoveredBefore metric, and
+     * the ranges recorded by covering repairs, each with the time in seconds before which it was covered and the host ids
+     * of the replicas that took part; a recorded range lets tombstones be purged only while those hosts are its replicas.
+     * The ranges are not loaded, and the metric covers nothing, until the node has replayed its commit log.
+     */
+    String getRepairPurgeHistory(String keyspace, String table);
+
     public Long getRepairRpcTimeout();
     public void setRepairRpcTimeout(Long timeoutInMillis);
 

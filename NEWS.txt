@@ -99,6 +99,10 @@ New features
       and uuid columns. Strings are ordered by their bytes (code points, no collation). Indexes with an analyzer
       ('case_sensitive': false, 'normalize', 'ascii', 'index_analyzer', 'query_analyzer') don't serve these
       restrictions. No index rebuild, new index version or messaging change is needed.
+    - With the table compaction option only_purge_repair_covered_tombstones, a tombstone is purged only once a
+      successful full repair that included every replica has covered it. The option is gated by
+      repair_covered_tombstone_purge_enabled in cassandra.yaml (false by default). A table that is not repaired stops
+      purging tombstones: alert on the table metric OldestRepairCoveredBefore falling behind.
 
 Upgrading
 ---------
@@ -118,6 +122,14 @@ Upgrading
       every node ran 5.0, although the nodes still in HCD_1 or CASSANDRA_4 stored such expirations in formats that read
       them back as invalid, expiring on 2106-02-07. Clients such as CQLSSTableWriter and the offline tools run as in
       NONE in every mode and accept them.
+    - Set repair_covered_tombstone_purge_enabled to true only once all nodes are upgraded: repairs of tables with
+      only_purge_repair_covered_tombstones send messages that older builds do not know, and a node that receives one
+      closes the connection.
+    - Before downgrading to a build without only_purge_repair_covered_tombstones, remove the option from every table, as
+      such a build cannot load a schema that carries it, and run nodetool drain. Until system.repair_purge_history is
+      flushed, its writes are on disk only in the commit log, and such a build does not delete a commit log segment
+      holding a mutation for a table it does not know after replaying it: it keeps the segment and may replay it again
+      at every later start.
 
 5.0.7
 ======
