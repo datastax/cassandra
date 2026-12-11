@@ -222,7 +222,7 @@ public class Dse51PreflightTest
     }
 
     /** The scratch directories of the big sstable reads in the temporary directory. */
-    private static Set<String> scratchDirectories() throws IOException
+    static Set<String> scratchDirectories() throws IOException
     {
         try (Stream<Path> entries = Files.list(Path.of(JAVA_IO_TMPDIR.getString())))
         {

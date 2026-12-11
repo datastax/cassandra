@@ -125,7 +125,8 @@ public class CassandraAuthorizer implements IAuthorizer
     // DSE-only column of role_permissions (AUTHORIZE FOR), kept by the update of system_auth
     private static final ColumnIdentifier DSE_GRANTABLES = ColumnIdentifier.getInterned("grantables", true);
     private static final PageSize RESOURCE_INDEX_FILL_PAGE_SIZE = PageSize.inRows(1000);
-    private static final String RESOURCE_INDEX_FILL_OWED = "dse51-resource-index-fill-owed";
+    /** The name of {@link #resourceIndexFillOwed()} in the metadata directory. */
+    public static final String RESOURCE_INDEX_FILL_OWED = "dse51-resource-index-fill-owed";
     private static final NoSpamLogger noSpamLogger = NoSpamLogger.getLogger(logger, 1L, TimeUnit.MINUTES);
 
     private static final String ROLE = "role";
