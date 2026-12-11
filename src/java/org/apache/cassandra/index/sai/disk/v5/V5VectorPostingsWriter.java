@@ -423,8 +423,9 @@ public class V5VectorPostingsWriter<T>
             structure = extraPostings.isEmpty()
                       ? Structure.ONE_TO_ONE
                       : Structure.ONE_TO_MANY;
-            // override one-to-many to generic if there are too many holes
-            if (structure == Structure.ONE_TO_MANY && tooManyOrdinalMappingHoles(postingsMap.size(), maxRow))
+            // override one-to-many to generic if there are too many holes, or if the JVector file format cannot
+            // store them
+            if (structure == Structure.ONE_TO_MANY && (tooManyOrdinalMappingHoles(postingsMap.size(), maxRow) || !storesOrdinalGaps(version)))
                 structure = Structure.ZERO_OR_ONE_TO_MANY;
             logger.debug("Remapped postings include {} unique vectors and {} 'extra' rows sharing them. Structure is {}",
                          ordinalMap.size(), extraPostings.size(), structure);
@@ -435,6 +436,15 @@ public class V5VectorPostingsWriter<T>
             return createGenericRenumberedMapping(ordinalMap.keySet(), maxOldOrdinal, maxRow);
         var ordinalMapper = new BiMapMapper(maxNewOrdinal, ordinalMap);
         return new RemappedPostings(structure, maxNewOrdinal, maxRow, ordinalMap, extraPostings, ordinalMapper);
+    }
+
+    /**
+     * Whether the JVector file format of {@code version} can store gaps in the ordinal space. Formats before 4 record
+     * no ordinal upper bound, so readers take it to be the node count, and their ordinals must have no gaps.
+     */
+    public static boolean storesOrdinalGaps(Version version)
+    {
+        return version.onDiskFormat().jvectorFileFormatVersion() >= 4;
     }
 
     /**

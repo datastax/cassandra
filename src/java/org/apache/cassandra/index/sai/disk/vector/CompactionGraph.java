@@ -189,8 +189,11 @@ public class CompactionGraph implements Closeable, Accountable
         // so this is just a best guess.  If the guess is wrong then the penalty is that we end up
         // with "holes" in the ordinal sequence (and pq and data files) which we would prefer to avoid
         // (hence the effort to predict `allRowsHaveVectors`) but will not cause correctness issues,
-        // and the next compaction will fill in the holes.
-        this.useSyntheticOrdinals = !V5OnDiskFormat.writeV5VectorPostings(context.version()) || !allRowsHaveVectors;
+        // and the next compaction will fill in the holes. JVector file formats before 4 cannot store holes, so
+        // they always use synthetic ordinals.
+        this.useSyntheticOrdinals = !V5OnDiskFormat.writeV5VectorPostings(context.version())
+                                    || !V5VectorPostingsWriter.storesOrdinalGaps(context.version())
+                                    || !allRowsHaveVectors;
 
         // the extension here is important to signal to CFS.scrubDataDirectories that it should be removed if present at restart
         postingsFile = perIndexComponents.tmpFileFor("postings_chonicle_map");
