@@ -35,9 +35,8 @@ import org.apache.cassandra.utils.NoSpamLogger;
  * among them, and those flushing, but not the clean ones, which hold nothing from before. Newer memtables hold only
  * what is accepted after, and are not looked at.
  * <p>
- * Waiting for their flushes does not tell whether that data is in the table's sstables: the wait ends for a flush that
- * failed too, and if the node keeps running, the memtable of a failed flush stays in the flushing list; and a memtable
- * that does not switch out for the reason of the flush stays live. {@link #allFlushed} tells.
+ * Only {@link #allFlushed} tells whether that data is in the table's sstables, as a flush waited for may have failed or
+ * left a memtable live. Without it, a repair could cover deletions its validation never read.
  */
 public final class CapturedMemtables
 {

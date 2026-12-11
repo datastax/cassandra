@@ -27,8 +27,6 @@ import java.util.SortedSet;
 import java.util.TreeSet;
 import java.util.UUID;
 import java.util.function.Function;
-import java.util.stream.Collectors;
-import java.util.stream.IntStream;
 
 import com.google.common.collect.ImmutableSet;
 
@@ -291,12 +289,20 @@ public final class RepairPurgeHistory
     @Override
     public String toString()
     {
-        return "RepairPurgeHistory{" +
-               IntStream.range(0, entries.length)
-                        .filter(i -> entries[i].repairedBefore != NEVER)
-                        .mapToObj(i -> "(" + (i == 0 ? "min" : tokenInclusiveUpperBound[i - 1]) + ", " +
-                                       (i == size() ? "min" : tokenInclusiveUpperBound[i]) + "]=" + entries[i])
-                        .collect(Collectors.joining(", ")) + '}';
+        StringBuilder sb = new StringBuilder("RepairPurgeHistory{");
+        String separator = "";
+        for (int i = 0; i < entries.length; ++i)
+        {
+            if (entries[i].repairedBefore == NEVER)
+                continue;
+
+            sb.append(separator)
+              .append('(').append(i == 0 ? "min" : tokenInclusiveUpperBound[i - 1])
+              .append(", ").append(i == size() ? "min" : tokenInclusiveUpperBound[i])
+              .append("]=").append(entries[i]);
+            separator = ", ";
+        }
+        return sb.append('}').toString();
     }
 
     /**

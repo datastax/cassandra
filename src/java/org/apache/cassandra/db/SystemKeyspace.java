@@ -275,15 +275,13 @@ public final class SystemKeyspace
         .build();
 
     // One row per covered segment of a table's RepairPurgeHistory, keyed by its end, with its start, its repairedBefore
-    // and its participants in the one cell coverage, as a safeguard: should two saves of a row ever get the same
-    // timestamp, they leave one of their segments whole, not columns of both. The minimum token stands for the start of
-    // the ring as a start and for its end as range_end.
-    // A save writes what changed from the history in memory, so it never removes a row that history does not have: a
-    // row it never saw, as one left by a save that failed to apply after its commit log write, stays until a later save
-    // writes or deletes the row of the same range_end, or the history is removed. That is safe only because coverage,
-    // once recorded, is never revoked, and because a partition only ever holds the history of one table: the history
-    // is removed when a table is dropped, and when one is created under a reused ID. An operation that clears coverage
-    // would have to remove the partition rather than save a change.
+    // and its participants in the one cell coverage, so that a row is always one whole segment, even when two saves of
+    // it have the same timestamp. The minimum token stands for the start of the ring as a start and for its end as
+    // range_end.
+    // A save writes only what changed from the history in memory, so it never removes a row that history does not
+    // have. That is safe only because coverage, once recorded, is never revoked, and a partition only ever holds the
+    // history of one table, removed when the table is dropped or created again under its ID: an operation that clears
+    // coverage must remove the partition rather than save a change.
     private static final TableMetadata RepairPurgeHistoryTable =
         parse(REPAIR_PURGE_HISTORY,
               "successful full repairs by range, for purging deletions",
@@ -1425,12 +1423,11 @@ public final class SystemKeyspace
     }
 
     /**
-     * Each row is a segment that one save wrote whole, whatever the other rows are. Rows that are not exactly those
-     * the saves left, as when a save reached the commit log but failed to apply, can load as a history behind the one
-     * in memory or ahead of it, but at no token ahead of what a record recorded there.
+     * Each row is a segment that one save wrote whole, so whichever rows are there, the history loaded is at no token
+     * ahead of what a record recorded there; one ahead would let tombstones that no repair covered be purged.
      * <p>
-     * The saves after the load are above its newest row, so that after a restart with the clock gone back the rows of
-     * the run before do not shadow them.
+     * The saves after the load are above its newest row, so that the rows of the run before, if its clock was ahead,
+     * do not shadow them.
      */
     public static RepairPurgeHistory loadRepairPurgeHistory(TableId id)
     {
@@ -1468,13 +1465,12 @@ public final class SystemKeyspace
     /**
      * A timestamp for a write to system.repair_purge_history: strictly above every write to that table in this
      * process and every row of a history it has loaded, and not below executeInternal's clock, so that the writes to it
-     * apply in the order they are made, even within one millisecond, and after a restart with the clock gone back. A
-     * removal of a history is ahead of the clock too when a run whose clock was ahead of this one saved the rows it
-     * removes, or when loading another table's history lifted these timestamps to its rows; the writes after it in
-     * the same run stay above it. Across a restart they may not, as CQL does not show the timestamp of a partition
-     * deletion: a table created again under that ID after a restart can have its saves hidden under the removal until
-     * the clock passes it, and its history then loads behind. Only this table's writes move ahead of the clock:
-     * ClientState's clock, which every other write of the process takes its timestamp from, does not.
+     * apply in the order they are made, even within one millisecond and after a restart with the clock gone back, and
+     * the history loaded at the next start is the one saved. After a restart, the timestamp of a removal ahead of the
+     * clock is not known, as CQL does not show that of a partition deletion, so the saves of a table created again
+     * under that ID may stay under it until the clock passes it: its history then only loads behind. Only this table's
+     * writes move ahead of the clock: ClientState's clock, which every other write of the process takes its timestamp
+     * from, does not.
      */
     private static long nextRepairPurgeHistoryTimestamp()
     {

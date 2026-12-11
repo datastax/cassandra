@@ -291,9 +291,9 @@ public final class PurgeCoverageRecorder extends AsyncFuture<Boolean>
      * and at its end but not in between, and a deletion written in between may reach one of them only after its
      * validation, streamed by the change that undid the first one; so the job does not cover deletions.
      * <p>
-     * A node restarting with its tokens unchanged is not counted, though it has the ring version bumped and the pending
-     * ranges calculated again. Nor is a pending range that comes and goes in between: the participants, the natural
-     * replicas throughout, received every write the pending replica did, and nothing was streamed to them.
+     * A node restarting with its tokens unchanged is not counted, so that it does not void the jobs in flight. Nor is a
+     * pending range that comes and goes in between: the participants, the natural replicas throughout, received every
+     * write the pending replica did, and nothing was streamed to them.
      */
     public static final class RingAtStart
     {
