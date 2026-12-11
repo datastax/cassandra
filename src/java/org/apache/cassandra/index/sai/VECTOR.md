@@ -30,8 +30,10 @@ The following options can be specified when creating a SAI vector index:
 | enable_hierarchy         | false                                                                | true/false                                | When true, enables hierarchical graph construction.                                                                                                                                              |
 | source_model             | `OTHER`                                                              | enum (see [below](#vector-source-models)) | Preset configurations optimized for specific vector embedding models.                                                                                                                            |
 | similarity_function      | (from `source_model`)                                                | `COSINE`, `DOT_PRODUCT`, `EUCLIDEAN`      | Defines how vector similarity is computed.                                                                                                                                                       |
-| quantization             | `pq`                                                                 | `pq`                                      | How vectors are quantized on disk: `pq` (product quantization).                                                                                                                                  |
+| quantization             | `pq`                                                                 | `pq`, `ash`                               | How vectors are quantized on disk: `pq` (product quantization) or `ash` (ASH codes). `ash` requires SAI on-disk version `ha` or later.                                                           |
 | quantized_bytes          | (from `source_model`)                                                | 1 to the vector dimension                 | With `quantization: 'pq'`, the PQ code size in bytes per vector, one byte per subspace.                                                                                                          |
+| quantized_dims           | half the vector dimension from 256 dimensions, all of them below     | 1 to the vector dimension                 | With `quantization: 'ash'`, the projected dimensions of each ASH code.                                                                                                                           |
+| bits_per_dim             | 2                                                                    | 1-9                                       | With `quantization: 'ash'`, the stored bits per projected dimension. 1, 2 and 4 bits score fastest.                                                                                              |
 
 `source_model` sets the PQ code size for each model (see [below](#vector-source-models)). To use a different code
 size, set `quantized_bytes`.
@@ -51,6 +53,9 @@ Memtable indexes do not compress vectors, so the code size does not change their
 
 Create indexes with `quantization` or `quantized_bytes` only after every node and every other writer of the table's
 SSTables is upgraded; see NEWS.txt.
+
+With `quantization: 'ash'`, each code takes `quantized_dims × bits_per_dim` bits plus a small header. With
+`cassandra.sai.vector.enable_fused`, ASH codes are fused into the graph, as PQ codes are.
 
 ### Example Usage
 
@@ -77,6 +82,18 @@ USING 'StorageAttachedIndex'
 WITH OPTIONS = {
     'source_model': 'ADA002',
     'quantized_bytes': '384'
+};
+```
+
+ASH quantization (SAI on-disk version `ha` or later):
+```cql
+CREATE CUSTOM INDEX ON mytable (vec_col)
+USING 'StorageAttachedIndex'
+WITH OPTIONS = {
+    'similarity_function': 'DOT_PRODUCT',
+    'quantization': 'ash',
+    'quantized_dims': '192',
+    'bits_per_dim': '2'
 };
 ```
 
