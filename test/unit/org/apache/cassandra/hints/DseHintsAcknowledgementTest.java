@@ -82,7 +82,10 @@ import static org.junit.Assert.assertTrue;
  * empty payload, matched to the hint by its message id, and so is one they drop (unknown table, marshal error, range no
  * longer owned when configured to reject such hints); a hint they fail to apply gets a failure response. A hint file is
  * therefore removed only once every hint in it was acknowledged; without an acknowledgement, or with a failure
- * response, the file stays and is sent again, and a WARN names the node, the count and the file.
+ * response, the file stays and is sent again, and a WARN names the node, the count and the file. The DSE_5_1 mode sends
+ * hints to a peer at version 11 the same way and logs the same WARN; DSE 5.1.51 answers as DSE 6 does (it re-hints,
+ * then acknowledges, a hint of a range it no longer owns), except that a hint whose write fails asynchronously gets no
+ * answer.
  * <p>
  * The responses are built byte by byte in DSE's layout at version 11 (the Cassandra 3.0 header), read with the pre-4.0
  * codec ({@code Message.Serializer.deserialize} at version 11; the header-first path of the inbound handler reads the
@@ -103,11 +106,11 @@ public class DseHintsAcknowledgementTest
     private static final int DSE_INTERNAL_RESPONSE = 23;
     /** The id DSE maps {@code HINTS.HINT} to at the OSS dialect (an acked request). */
     private static final int DSE_HINT_VERB = 1;
-    /** The WARN about a page a DSE 6 node did not acknowledge in full (HintsDispatcher): node, count, file. */
-    private static final String WARNING = "Hints not acknowledged by DSE 6 node %s: %d in file %s; " +
+    /** The WARN about a page a DSE node did not acknowledge in full (HintsDispatcher): node, count, file. */
+    private static final String WARNING = "Hints not acknowledged by DSE node %s: %d in file %s; " +
                                           "the file is sent again from the first page not acknowledged. If this " +
                                           "repeats with the node up, not overloaded and reachable over a stable " +
-                                          "connection, and NodeSync off on the DSE nodes, it may be failing to apply " +
+                                          "connection, and NodeSync off on DSE 6 nodes, it may be failing to apply " +
                                           "a hint, which holds back the hints to that node until that hint is " +
                                           "applied or expires";
 
@@ -212,7 +215,7 @@ public class DseHintsAcknowledgementTest
         assertEquals(notDelivered, notDelivered());
         assertFalse("the file is removed once every hint in it was acknowledged", store.hasFiles());
         assertEquals(0, hintsFilesOnDisk().size());
-        assertEquals(0, dse6Warnings().size());
+        assertEquals(0, dseWarnings().size());
     }
 
     /**
@@ -237,17 +240,17 @@ public class DseHintsAcknowledgementTest
         assertEquals(notDelivered + HINTS, notDelivered());
         assertTrue("a hint without an acknowledgement stays in its file", store.hasFiles());
         assertEquals(1, hintsFilesOnDisk().size());
-        assertEquals(Collections.singletonList(warning(HINTS, file)), dse6Warnings());
+        assertEquals(Collections.singletonList(warning(HINTS, file)), dseWarnings());
 
         // a second failed dispatch within ten minutes does not repeat the WARN; one after ten minutes does
         dispatchAndWait(store);
         assertEquals(2 * HINTS, silent.messagesIntercepted());
         assertEquals(notDelivered + 2 * HINTS, notDelivered());
-        assertEquals(1, dse6Warnings().size());
+        assertEquals(1, dseWarnings().size());
         noSpamClockShift.addAndGet(TimeUnit.MINUTES.toNanos(11));
         dispatchAndWait(store);
         assertEquals(3 * HINTS, silent.messagesIntercepted());
-        assertEquals(Arrays.asList(warning(HINTS, file), warning(HINTS, file)), dse6Warnings());
+        assertEquals(Arrays.asList(warning(HINTS, file), warning(HINTS, file)), dseWarnings());
         assertEquals(1, hintsFilesOnDisk().size());
 
         // the retry sends the same hints again, and this time DSE acknowledges them
@@ -262,7 +265,7 @@ public class DseHintsAcknowledgementTest
         assertEquals(succeeded + HINTS, HintsServiceMetrics.hintsSucceeded.getCount());
         assertFalse(store.hasFiles());
         assertEquals(0, hintsFilesOnDisk().size());
-        assertEquals("no new warning", 2, dse6Warnings().size());
+        assertEquals("no new warning", 2, dseWarnings().size());
     }
 
     /**
@@ -299,7 +302,7 @@ public class DseHintsAcknowledgementTest
         assertEquals(failed + HINTS, HintsServiceMetrics.hintsFailed.getCount());
         assertTrue("a hint answered with a failure stays in its file", store.hasFiles());
         assertEquals(1, hintsFilesOnDisk().size());
-        assertEquals(Collections.singletonList(warning(HINTS, file)), dse6Warnings());
+        assertEquals(Collections.singletonList(warning(HINTS, file)), dseWarnings());
     }
 
     /**
@@ -344,7 +347,7 @@ public class DseHintsAcknowledgementTest
         assertEquals(succeeded + HINTS / 2, HintsServiceMetrics.hintsSucceeded.getCount());
         assertEquals(notDelivered + HINTS / 2, notDelivered());
         assertEquals(1, hintsFilesOnDisk().size());
-        assertEquals(Collections.singletonList(warning(HINTS / 2, file)), dse6Warnings());
+        assertEquals(Collections.singletonList(warning(HINTS / 2, file)), dseWarnings());
 
         hintsTimeout("20s");
         MockMessagingService.cleanup();
@@ -474,9 +477,9 @@ public class DseHintsAcknowledgementTest
         assertEquals(0, hintsFilesOnDisk().size());
     }
 
-    /** No WARN with the mode off: a peer at a pre-4.0 version is not a DSE 6 node then. */
+    /** No WARN with the mode off: a peer at a pre-4.0 version is not a DSE node then. */
     @Test
-    public void noDse6WarningWithTheModeOff() throws Throwable
+    public void noDseWarningWithTheModeOff() throws Throwable
     {
         hintsTimeout("2s");
         HintsStore store = writeAndFlushHints(metadata, targetHostId, HINTS);
@@ -498,9 +501,35 @@ public class DseHintsAcknowledgementTest
         }
     }
 
+    /** The same WARN in the DSE_5_1 mode, which sends hints to a peer at version 11 as to DSE 6. */
+    @Test
+    public void warningForADse51Node() throws Throwable
+    {
+        hintsTimeout("2s");
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
+        try
+        {
+            HintsStore store = writeAndFlushHints(metadata, targetHostId, HINTS);
+            String file = onlyHintsFile();
+            long notDelivered = notDelivered();
+            MockMessagingSpy silent = MockMessagingService.when(verb(HINT_REQ)).dontReply();
+            dispatchAndWait(store);
+
+            assertEquals(HINTS, silent.messagesIntercepted());
+            assertEquals(notDelivered + HINTS, notDelivered());
+            assertTrue("a hint without an acknowledgement stays in its file", store.hasFiles());
+            assertEquals(1, hintsFilesOnDisk().size());
+            assertEquals(Collections.singletonList(warning(HINTS, file)), dseWarnings());
+        }
+        finally
+        {
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
+        }
+    }
+
     /** A failed acknowledgement at 4.0 or later keeps the file without a warning. */
     @Test
-    public void noDse6WarningForAPeerAt40OrLater() throws Throwable
+    public void noDseWarningForAPeerAt40OrLater() throws Throwable
     {
         MessagingService.instance().versions.set(target, MessagingService.current_version);
         HintsStore store = writeAndFlushHints(metadata, targetHostId, HINTS);
@@ -740,11 +769,11 @@ public class DseHintsAcknowledgementTest
         return String.format(WARNING, target, unacknowledged, file);
     }
 
-    /** The DSE 6 WARNs the dispatcher logged during the test. */
-    private List<String> dse6Warnings()
+    /** The DSE WARNs the dispatcher logged during the test. */
+    private List<String> dseWarnings()
     {
         return dispatcherWarnings().stream()
-                                   .filter(m -> m.startsWith("Hints not acknowledged by DSE 6 node "))
+                                   .filter(m -> m.startsWith("Hints not acknowledged by DSE node "))
                                    .collect(Collectors.toList());
     }
 

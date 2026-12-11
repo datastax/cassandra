@@ -164,7 +164,7 @@ public class SerializationHeader
     }
 
     /**
-     * A header for messaging at {@code version}: at a pre-4.0 version (DSE 6 compatibility mode only) one that refuses
+     * A header for messaging at {@code version}: at a pre-4.0 version (DSE modes only) one that refuses
      * a local deletion time past 2038 as it writes it ({@link #withPre40DeletionTimeCheck}).
      */
     public static SerializationHeader forMessaging(TableMetadata metadata,
@@ -328,7 +328,7 @@ public class SerializationHeader
     }
 
     /**
-     * True for a header for messaging serialized at a pre-4.0 version, which only DSE 6 compatibility mode uses, and
+     * True for a header for messaging serialized at a pre-4.0 version, which only the DSE modes use, and
      * for an sstable written for DSE 6.
      */
     private boolean isFor32BitReader(int version)

@@ -387,7 +387,7 @@ final class HintsDescriptor
     /** A DSE 6 hints file name, recognised only in the DSE 6 compatibility mode. */
     private static boolean isDse6FileName(Path path)
     {
-        return DseCompat.enabled()
+        return DseCompat.isDse6()
                && DSE_6_PATTERN.matcher(path.getFileName().toString()).matches();
     }
 
@@ -396,7 +396,7 @@ final class HintsDescriptor
         try (FileInputStreamPlus raf = new FileInputStreamPlus(path))
         {
             HintsDescriptor descriptor = deserialize(raf);
-            if (DseCompat.enabled() && !isDispatchable(descriptor, path))
+            if (DseCompat.isDse6() && !isDispatchable(descriptor, path))
                 return skipDse6File(path, "version " + descriptor.version + ", parameters " + descriptor.parameters);
             descriptor.setDataSize(FileUtils.size(path));
             descriptor.loadStatsComponent(path.getParent());

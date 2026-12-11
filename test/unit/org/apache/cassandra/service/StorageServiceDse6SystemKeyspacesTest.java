@@ -95,6 +95,26 @@ public class StorageServiceDse6SystemKeyspacesTest extends CQLTester
         assertThat(Schema.instance.getTableMetadata(keyspace, "a").getColumn(UTF8Type.instance.decompose("extra"))).isNotNull();
     }
 
+    /** In the DSE 5.1 compatibility mode too, a keyspace that exists keeps the definition it was loaded with. */
+    @Test
+    public void createdInDse51ModeThenKept() throws Throwable
+    {
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
+        StorageService.setUpSystemKeyspace(keyspaceOf(table("a").build()), 1);
+        assertThat(tableNames()).containsExactly("a");
+        KeyspaceMetadata later = keyspaceOf(table("a").addRegularColumn("extra", UTF8Type.instance).build(),
+                                            table("b").build());
+        withLogAppender(DseSystemKeyspaces.class, appender -> {
+            StorageService.setUpSystemKeyspace(later, 2);
+            assertThat(appender.list).extracting(ILoggingEvent::getFormattedMessage)
+                                     .contains("storage_compatibility_mode DSE_5_1: " + keyspace + " keeps its " +
+                                               "loaded definition until storage_compatibility_mode is UPGRADING; " +
+                                               "tables and columns added then include: [" + keyspace + ".a.extra, " +
+                                               keyspace + ".b]");
+        });
+        assertThat(tableNames()).containsExactly("a");
+    }
+
     private List<String> tableNames()
     {
         return Schema.instance.getKeyspaceMetadata(keyspace).tables.stream().map(t -> t.name).collect(Collectors.toList());

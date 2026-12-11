@@ -388,7 +388,7 @@ public class SerializationHeaderTest
             EncodingStats pastCap = new EncodingStats(stats.minTimestamp, past2038, 0);
             SerializationHeader pastCapForMessaging = new SerializationHeader(false, metadata, columns, pastCap);
             SerializationHeader pastCapForSSTable = new SerializationHeader(true, metadata, columns, pastCap);
-            String refusal = "DSE 6 compatibility mode: local deletion time " + past2038 +
+            String refusal = "DSE compatibility mode: local deletion time " + past2038 +
                              " is past 2038 and cannot be sent at messaging version %d," +
                              " whose deletion times are 32-bit";
             for (int version : pre40)

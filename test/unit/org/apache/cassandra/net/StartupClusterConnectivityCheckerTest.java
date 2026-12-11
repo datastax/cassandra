@@ -23,6 +23,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.function.BiPredicate;
 
 import org.junit.After;
@@ -37,6 +38,7 @@ import org.apache.cassandra.gms.Gossiper;
 import org.apache.cassandra.gms.HeartBeatState;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.utils.FBUtilities;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 public class StartupClusterConnectivityCheckerTest
 {
@@ -181,6 +183,55 @@ public class StartupClusterConnectivityCheckerTest
         MessagingService.instance().versions.set(dsePeer, MessagingService.VERSION_DSE_68);
         checkAvailable(localQuorumConnectivityChecker, available, false);
         MessagingService.instance().versions.reset(dsePeer);
+    }
+
+    /**
+     * In a DSE mode a pre-4.0 or DSE 6 peer, which gets no ping, counts once it is alive, so the check passes at once;
+     * outside the modes, or while it is down, it does not count.
+     */
+    @Test
+    public void execute_dseModeCountsAlivePeersWithoutPing() throws UnknownHostException
+    {
+        Assert.assertTrue(checkWithDsePeers(StorageCompatibilityMode.DSE_5_1, MessagingService.VERSION_3014, true));
+        Assert.assertTrue(checkWithDsePeers(StorageCompatibilityMode.DSE_6_8, MessagingService.VERSION_DSE_68, true));
+        Assert.assertFalse(checkWithDsePeers(StorageCompatibilityMode.DSE_5_1, MessagingService.VERSION_3014, false));
+        Assert.assertFalse(checkWithDsePeers(StorageCompatibilityMode.NONE, MessagingService.VERSION_3014, true));
+    }
+
+    /** The check of one data center of two upgraded peers answering pings and two DSE peers at {@code version}. */
+    private boolean checkWithDsePeers(StorageCompatibilityMode mode, int version, boolean dseAlive)
+    throws UnknownHostException
+    {
+        StorageCompatibilityMode modeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
+        Set<InetAddressAndPort> upgraded = Set.of(InetAddressAndPort.getByName("127.0.4.1"),
+                                                  InetAddressAndPort.getByName("127.0.4.2"));
+        Set<InetAddressAndPort> dse = Set.of(InetAddressAndPort.getByName("127.0.4.3"),
+                                             InetAddressAndPort.getByName("127.0.4.4"));
+        Set<InetAddressAndPort> all = new HashSet<>(upgraded);
+        all.addAll(dse);
+        DatabaseDescriptor.setStorageCompatibilityMode(mode);
+        try
+        {
+            for (InetAddressAndPort peer : dse)
+            {
+                MessagingService.instance().versions.set(peer, version);
+                Gossiper.instance.initializeNodeUnsafe(peer, UUID.randomUUID(), version, 1);
+                if (!dseAlive)
+                    Gossiper.instance.getEndpointStateForEndpoint(peer).markDead();
+            }
+            MessagingService.instance().outboundSink.add(new Sink(true, true, upgraded));
+            return localQuorumConnectivityChecker.execute(all, peer -> "datacenterD");
+        }
+        finally
+        {
+            DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
+            MessagingService.instance().outboundSink.clear();
+            for (InetAddressAndPort peer : all)
+            {
+                MessagingService.instance().versions.reset(peer);
+                Gossiper.runInGossipStageBlocking(() -> Gossiper.instance.unsafeAnnulEndpoint(peer));
+            }
+        }
     }
 
     @Test

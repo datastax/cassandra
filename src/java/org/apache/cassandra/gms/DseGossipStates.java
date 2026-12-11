@@ -132,7 +132,7 @@ final class DseGossipStates
 
     /**
      * Whether a digest of {@code peer} about this node is answered with all of this node's states (CASSANDRA-19983):
-     * not to a peer at a pre-4.0 version in the DSE 6 mode. DSE fires its listeners for every state it receives, so it
+     * not to a peer at a pre-4.0 version in a DSE mode. DSE fires its listeners for every state it receives, so it
      * would handle this node's STATUS as new, update its topology and pull the schema every gossip round.
      */
     static boolean sendsAllOwnStates(InetAddressAndPort peer)

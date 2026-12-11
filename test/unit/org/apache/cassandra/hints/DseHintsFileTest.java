@@ -59,7 +59,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * What the hints catalog does with a hints file left behind by DataStax Enterprise 6 on a node upgraded in place
- * ({@code <host id>-<timestamp>-v1.hints}, descriptor version -1): with {@code NONE} nothing; in the DSE 6
+ * ({@code <host id>-<timestamp>-v1.hints}, descriptor version -1): outside the DSE 6 modes nothing; in the DSE 6
  * compatibility mode it loads the file as it is, for dispatch in place ({@link DseHintsInPlaceTest}).
  */
 public class DseHintsFileTest
@@ -160,6 +160,7 @@ public class DseHintsFileTest
         assertThat(list(directory)).contains(dseFile.getFileName().toString());
     }
 
+    /** A DSE 6 hints file is loaded only in the DSE 6 mode: DSE_5_1 leaves it as it is, as NONE does. */
     @Test
     public void dseHintsFileIsNeitherLoadedNorTouchedInDse51Mode() throws IOException
     {

@@ -87,7 +87,7 @@ public class Dse6HintsDeliveryTest extends DseDialectTestBase
             try
             {
                 startHintsDispatch(node);
-                String unacknowledged = "Hints not acknowledged by DSE 6 node .*: \\d+ in file " +
+                String unacknowledged = "Hints not acknowledged by DSE node .*: \\d+ in file " +
                                         dseFile.getFileName();
                 awaitAsserted(60, () -> assertThat(cluster.get(node).logs().grep(unacknowledged).getResult())
                                         .isNotEmpty());

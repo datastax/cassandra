@@ -2367,8 +2367,9 @@ storage_compatibility_mode: HCD_1
 # -Dcassandra.sstable.compression.selector.class) break these requirements, and the error names the setting to change.
 
 # DSE 5.1 compatibility mode: set storage_compatibility_mode to DSE_5_1 on every node of a cluster upgraded in place
-# from DataStax Enterprise 5.1.51. It requires sstable format big, paxos_variant v1 and compressors DSE 5.1 reads.
-# Once every node runs this software, end the upgrade as for DSE 6 above.
+# from DataStax Enterprise 5.1.51. The node speaks the pre-4.0 internode dialect with DSE 5.1 peers. It requires
+# sstable format big, paxos_variant v1 and compressors DSE 5.1 reads. Once every node runs this software, end the
+# upgrade as for DSE 6 above.
 
 # Changes defaults considered production safest for HCD users
 # hcd_guardrail_defaults: false
