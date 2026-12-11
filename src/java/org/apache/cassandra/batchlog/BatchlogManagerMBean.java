@@ -47,7 +47,7 @@ public interface BatchlogManagerMBean
      * IllegalStateException that lists them). Fails at a batch at a version it decodes that cannot be decoded, after
      * replaying and deleting the batches before it; the batches after it wait for the next replay (an
      * IllegalStateException without a cause, whose message names the batch and carries its decoding error and the
-     * kept batches).
+     * kept batches). In DSE_5_1 a batch kept for a refused hint stays in the batchlog and does not fail it.
      */
     public void forceBatchlogReplay() throws Exception;
 }

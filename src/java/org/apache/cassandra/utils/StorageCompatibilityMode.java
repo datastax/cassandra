@@ -53,7 +53,7 @@ public enum StorageCompatibilityMode
     /** As {@link #HCD_1}, for a node upgraded in place from DSE 6.9: SAI indexes in DSE 6.9's version {@code ca}. */
     DSE_6_9(4),
 
-    /** As {@link #HCD_1}, for a node upgraded in place from DSE 5.1.51: big sstables, compressors DSE 5.1 reads. */
+    /** As {@link #HCD_1}, for a node upgraded in place from DSE 5.1.51: sstables, compressors, hints DSE 5.1 reads. */
     DSE_5_1(4),
 
     /**

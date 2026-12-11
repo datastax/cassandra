@@ -29,6 +29,7 @@ import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -50,6 +51,8 @@ import org.apache.cassandra.db.commitlog.CommitLogDescriptor;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.dsecompat.Dse51Fixtures;
 import org.apache.cassandra.dsecompat.DseFixtures;
+import org.apache.cassandra.io.compress.ICompressor;
+import org.apache.cassandra.io.compress.LZ4Compressor;
 import org.apache.cassandra.io.sstable.UUIDBasedSSTableId;
 import org.apache.cassandra.io.sstable.format.big.BigFormat;
 import org.apache.cassandra.io.util.File;
@@ -76,6 +79,10 @@ public class Dse51RollbackInspectionTest
     private static final UUID NODE_3 = Dse51Fixtures.HOST_IDS.get(2);
     private static final String SEGMENT = "CommitLog-7-1793990000000.log";
     private static final String TAG = Dse51PaxosRollbackTest.TAG;
+    private static final long TIMESTAMP = 1793990000000L;
+    /** The descriptor of DSE 5.1.51's hints file: its fields, its parameters {} and its checksums. */
+    private static final int CAPTURED_DESCRIPTOR_SIZE = 4 + 8 + 16 + 4 + 4 + 2 + 4;
+    private static final String LZ4 = "{\"compression\":{\"class_name\":\"LZ4Compressor\"}}";
     /** The address of node 3 in node 1's system.peers. */
     private static String node3Address;
 
@@ -197,14 +204,21 @@ public class Dse51RollbackInspectionTest
     /** A hints file of the version given, its descriptor only, as {@code HintsDescriptor} lays it out. */
     private static void hintsFile(Path file, int version, UUID hostId) throws IOException
     {
-        byte[] json = "{}".getBytes(StandardCharsets.UTF_8);
+        hintsFile(file, version, hostId, "{}", new byte[0]);
+    }
+
+    /** A hints file: the descriptor with these parameters (JSON), then {@code body}. */
+    private static void hintsFile(Path file, int version, UUID hostId, String parameters, byte[] body)
+    throws IOException
+    {
+        byte[] json = parameters.getBytes(StandardCharsets.UTF_8);
         CRC32 crc = new CRC32();
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         try (DataOutputStream out = new DataOutputStream(bytes))
         {
             out.writeInt(version);
             FBUtilities.updateChecksumInt(crc, version);
-            long[] values = { 1793990000000L, hostId.getMostSignificantBits(), hostId.getLeastSignificantBits() };
+            long[] values = { TIMESTAMP, hostId.getMostSignificantBits(), hostId.getLeastSignificantBits() };
             for (long value : values)
             {
                 out.writeLong(value);
@@ -217,8 +231,28 @@ public class Dse51RollbackInspectionTest
             out.write(json);
             crc.update(json, 0, json.length);
             out.writeInt((int) crc.getValue());
+            out.write(body);
         }
         Files.write(file, bytes.toByteArray());
+    }
+
+    /** The bytes of DSE 5.1.51's hints file after its descriptor: its entries. */
+    private static byte[] capturedEntries() throws IOException
+    {
+        byte[] file = Files.readAllBytes(DseFixtures.dse51().hintsFile());
+        return Arrays.copyOfRange(file, CAPTURED_DESCRIPTOR_SIZE, file.length);
+    }
+
+    /** The entries of DSE 5.1.51's hints file in one LZ4 block, as a compressed hints file holds them. */
+    private static byte[] capturedEntriesInOneLz4Block() throws IOException
+    {
+        byte[] entries = capturedEntries();
+        ICompressor lz4 = LZ4Compressor.create(Map.of());
+        ByteBuffer compressed = ByteBuffer.allocate(lz4.initialCompressedBufferLength(entries.length));
+        lz4.compress(ByteBuffer.wrap(entries), compressed);
+        compressed.flip();
+        return ByteBuffer.allocate(8 + compressed.remaining()).putInt(entries.length).putInt(compressed.remaining())
+                         .put(compressed).array();
     }
 
     private static Path tableDirectory(Dse51NodeFixture node, String keyspace, String table) throws IOException
@@ -430,11 +464,194 @@ public class Dse51RollbackInspectionTest
         assertThat(assertBlocked(node, "HINTS_DESCRIPTOR_UNREADABLE").messages("HINTS_DESCRIPTOR_UNREADABLE"))
         .startsWith("hints files whose descriptor is empty or cannot be read: " + byDescriptor.getFileName() + " (");
 
-        // a file named for node 2 whose descriptor names node 3 is node 3's
+        // named for node 2, its descriptor naming node 3: DSE 5.1.51 opens a file by its descriptor's name
         hintsFile(byDescriptor, 1, NODE_3);
+        assertThat(assertBlocked(node, "HINTS_DAMAGED").messages("HINTS_DAMAGED"))
+        .isEqualTo("hints files of version 1 DSE 5.1.51 would set aside as corrupt or never deliver: " +
+                   byDescriptor.getFileName() + " (its descriptor names it " + NODE_3 + "-" + TIMESTAMP + "-1.hints)");
+        Files.delete(byDescriptor);
+        hintsFile(node.hints.resolve(NODE_3 + "-" + TIMESTAMP + "-1.hints"), 1, NODE_3);
         assertThat(assertReady(node).messages("HINTS"))
         .isEqualTo("hints files of version 1, kept: " + NODE_3 + " (" + node3Address + ", release " +
                    Dse51Fixtures.RELEASE_VERSION + "): 2 file(s)");
+    }
+
+    /**
+     * A version-1 file DSE 5.1.51 would set aside as corrupt (its disk failure policy then stops the node) or never
+     * deliver blocks, and is not kept: an entry size whose checksum does not match, zeros after its last entry, a
+     * negative size, a compression DSE 5.1.51 cannot build or that is not a class with options (null among them), an
+     * encryption.
+     */
+    @Test
+    public void refusesHintsFilesDse51WouldSetAsideOrNeverDeliver() throws IOException
+    {
+        Dse51NodeFixture node = node();
+        Path captured = hints(node);
+        byte[] original = Files.readAllBytes(captured);
+        String name = captured.getFileName().toString();
+        String prefix = "hints files of version 1 DSE 5.1.51 would set aside as corrupt or never deliver: ";
+
+        byte[] sizeChecksum = original.clone();
+        sizeChecksum[CAPTURED_DESCRIPTOR_SIZE + 4] ^= 1;
+        Files.write(captured, sizeChecksum);
+        DsePreflightTest.Run run = assertBlocked(node, "HINTS_DAMAGED");
+        assertThat(run.messages("HINTS_DAMAGED"))
+        .isEqualTo(prefix + name + " (an entry size whose checksum does not match, at byte 0 of its entries)");
+        assertThat(listed(run, "kept")).doesNotContain(captured.toString());
+        assertThat(run.messages("HINTS")).isEmpty();
+
+        Files.write(captured, Arrays.copyOf(original, original.length + 16));
+        assertThat(assertBlocked(node, "HINTS_DAMAGED").messages("HINTS_DAMAGED"))
+        .isEqualTo(prefix + name + " (zeros after its last entry, at byte " +
+                   (original.length - CAPTURED_DESCRIPTOR_SIZE) + " of its entries)");
+        Files.delete(captured);
+
+        Path file = node.hints.resolve(NODE_3 + "-" + TIMESTAMP + "-1.hints");
+        String other = file.getFileName().toString();
+        ByteArrayOutputStream negative = new ByteArrayOutputStream();
+        try (DataOutputStream out = new DataOutputStream(negative))
+        {
+            CRC32 crc = new CRC32();
+            out.writeInt(-5);
+            FBUtilities.updateChecksumInt(crc, -5);
+            out.writeInt((int) crc.getValue());
+        }
+        hintsFile(file, 1, NODE_3, "{}", negative.toByteArray());
+        assertThat(assertBlocked(node, "HINTS_DAMAGED").messages("HINTS_DAMAGED"))
+        .isEqualTo(prefix + other + " (a negative entry size, at byte 0 of its entries)");
+
+        Map<String, String> damaged = new LinkedHashMap<>();
+        damaged.put("{\"compression\":{\"class_name\":\"LZ4Compressor\"," +
+                    "\"parameters\":{\"chunk_length_in_kb\":\"64\"}}}",
+                    "its compression {class_name=LZ4Compressor, parameters={chunk_length_in_kb=64}} is not one DSE " +
+                    "5.1.51 builds: the option chunk_length_in_kb is not one LZ4Compressor supports in DSE 5.1");
+        damaged.put("{\"compression\":{\"class_name\":\"ZstdCompressor\"}}",
+                    "its compression {class_name=ZstdCompressor} is not one DSE 5.1.51 builds: the class " +
+                    "ZstdCompressor is not one DSE 5.1 builds");
+        damaged.put("{\"compression\":{\"class_name\":\"\"}}",
+                    "its compression {class_name=} is not one DSE 5.1.51 builds: it names no class");
+        damaged.put("{\"compression\":\"LZ4Compressor\"}", "its compression LZ4Compressor is not a class with options");
+        damaged.put("{\"compression\":null}", "its compression null is not a class with options");
+        damaged.put("{\"compression\":{\"class_name\":\"LZ4Compressor\",\"parameters\":\"fast\"}}",
+                    "the options fast of its compression are not a map");
+        for (Map.Entry<String, String> parameters : damaged.entrySet())
+        {
+            hintsFile(file, 1, NODE_3, parameters.getKey(), new byte[0]);
+            assertThat(assertBlocked(node, "HINTS_DAMAGED").messages("HINTS_DAMAGED"))
+            .isEqualTo(prefix + other + " (" + parameters.getValue() + ')');
+        }
+        hintsFile(file, 1, NODE_3, "{not json", new byte[0]);
+        assertThat(assertBlocked(node, "HINTS_DESCRIPTOR_UNREADABLE").messages("HINTS_DESCRIPTOR_UNREADABLE"))
+        .contains(other + " (");
+    }
+
+    /** A version-1 file of which DSE 5.1.51 drops some hints is kept, with a warning: cut short, a hint mismatched. */
+    @Test
+    public void warnsAboutHintsFilesDse51DeliversInPart() throws IOException
+    {
+        Dse51NodeFixture node = node();
+        Path captured = hints(node);
+        byte[] original = Files.readAllBytes(captured);
+        String name = captured.getFileName().toString();
+        List<byte[]> hints = DseFixtures.hintsRecords(captured);
+        int lastEntry = 0;
+        for (byte[] hint : hints.subList(0, hints.size() - 1))
+            lastEntry += 8 + hint.length + 4;
+
+        Files.write(captured, Arrays.copyOf(original, CAPTURED_DESCRIPTOR_SIZE + lastEntry + 10));
+        DsePreflightTest.Run cut = assertReady(node);
+        assertThat(cut.codes(Finding.Severity.WARNING)).containsExactly("HINTS_TRUNCATED");
+        assertThat(cut.messages("HINTS_TRUNCATED"))
+        .isEqualTo("hints files of version 1 of which DSE 5.1.51 drops some hints: " + name + " (a partial entry " +
+                   "at byte " + lastEntry + " of its entries)");
+        assertThat(listed(cut, "kept")).contains(captured.toString());
+
+        byte[] hintChecksum = original.clone();
+        hintChecksum[CAPTURED_DESCRIPTOR_SIZE + 8 + hints.get(0).length - 1] ^= 1; // the last byte of the first hint
+        Files.write(captured, hintChecksum);
+        assertThat(assertReady(node).messages("HINTS_TRUNCATED"))
+        .endsWith(name + " (1 hint(s) whose checksum does not match)");
+    }
+
+    /**
+     * A compressed version-1 file is read through its decompressor, crc_check_chance and an option without a value
+     * as DSE 5.1.51 reads them; the hints after an empty block are dropped; a block cut short, zeros after the last
+     * block or a block that does not decompress block the rollback.
+     */
+    @Test
+    public void readsACompressedHintsFileThroughItsDecompressor() throws IOException
+    {
+        Dse51NodeFixture node = node();
+        Files.delete(hints(node));
+        byte[] block = capturedEntriesInOneLz4Block();
+        Path file = node.hints.resolve(NODE_3 + "-" + TIMESTAMP + "-1.hints");
+        String name = file.getFileName().toString();
+        String prefix = "hints files of version 1 DSE 5.1.51 would set aside as corrupt or never deliver: " + name;
+        int firstBlock = 40 + LZ4.length();
+        for (String parameters : List.of(LZ4, "{\"compression\":{\"class_name\":\"LZ4Compressor\"," +
+                                              "\"parameters\":{\"crc_check_chance\":\"0.5\"," +
+                                              "\"lz4_compressor_type\":null}}}"))
+        {
+            hintsFile(file, 1, NODE_3, parameters, block);
+            DsePreflightTest.Run run = assertReady(node);
+            assertThat(run.codes(Finding.Severity.WARNING)).isEmpty();
+            assertThat(listed(run, "kept")).contains(file.toString());
+        }
+
+        ICompressor lz4 = LZ4Compressor.create(Map.of());
+        ByteBuffer empty = ByteBuffer.allocate(lz4.initialCompressedBufferLength(0));
+        lz4.compress(ByteBuffer.allocate(0), empty);
+        empty.flip();
+        ByteBuffer twoBlocks = ByteBuffer.allocate(8 + empty.remaining() + block.length);
+        twoBlocks.putInt(0).putInt(empty.remaining()).put(empty).put(block);
+        // DSE 5.1.51's reader ends the file at an empty block: the hints after it are dropped
+        hintsFile(file, 1, NODE_3, LZ4, twoBlocks.array());
+        assertThat(assertReady(node).messages("HINTS_TRUNCATED"))
+        .isEqualTo("hints files of version 1 of which DSE 5.1.51 drops some hints: " + name + " (the hints after an " +
+                   "empty compressed block, at byte " + firstBlock + " of the file)");
+
+        hintsFile(file, 1, NODE_3, LZ4, Arrays.copyOf(block, block.length + 8));
+        assertThat(assertBlocked(node, "HINTS_DAMAGED").messages("HINTS_DAMAGED"))
+        .isEqualTo(prefix + " (zeros after its last compressed block, at byte " + (firstBlock + block.length) +
+                   " of the file)");
+        hintsFile(file, 1, NODE_3, LZ4, Arrays.copyOf(block, block.length - 1));
+        assertThat(assertBlocked(node, "HINTS_DAMAGED").messages("HINTS_DAMAGED"))
+        .isEqualTo(prefix + " (a compressed block cut short, at byte " + firstBlock + " of the file)");
+        ByteBuffer garbage = ByteBuffer.allocate(8 + 16).putInt(1000).putInt(16);
+        while (garbage.hasRemaining())
+            garbage.put((byte) 0xFF);
+        hintsFile(file, 1, NODE_3, LZ4, garbage.array());
+        assertThat(assertBlocked(node, "HINTS_DAMAGED").messages("HINTS_DAMAGED"))
+        .startsWith(prefix + " (a compressed block that cannot be decompressed, at byte " + firstBlock + " of the " +
+                    "file: ");
+    }
+
+    /** A version-1 file the check cannot read here blocks without being called damaged. */
+    @Test
+    public void refusesAHintsFileItCannotReadHere() throws IOException
+    {
+        Dse51NodeFixture node = node();
+        Files.delete(hints(node));
+        Path file = node.hints.resolve(NODE_3 + "-" + TIMESTAMP + "-1.hints");
+        String prefix = "hints files of version 1 this check cannot read to their end: " + file.getFileName() + " (";
+        for (String encrypting : List.of("EncryptingLZ4Compressor", "Encryptor",
+                                         "org.apache.cassandra.io.compress.EncryptingSnappyCompressor"))
+        {
+            hintsFile(file, 1, NODE_3, "{\"compression\":{\"class_name\":\"" + encrypting + "\"}}", new byte[0]);
+            DsePreflightTest.Run run = assertBlocked(node, "HINTS_UNVERIFIED");
+            assertThat(run.messages("HINTS_UNVERIFIED"))
+            .isEqualTo(prefix + "its compressor " + encrypting + " encrypts, and this software does not have it)");
+            assertThat(listed(run, "kept")).doesNotContain(file.toString());
+        }
+        hintsFile(file, 1, NODE_3, "{\"encryption\":{\"cipher\":\"AES/CBC/PKCS5Padding\"}}", new byte[0]);
+        assertThat(assertBlocked(node, "HINTS_UNVERIFIED").messages("HINTS_UNVERIFIED"))
+        .isEqualTo(prefix + "its descriptor has an encryption parameter, which this check does not read)");
+        // a block larger than any array, whatever the heap of the check
+        ByteBuffer large = ByteBuffer.allocate(8 + 16).putInt(Integer.MAX_VALUE).putInt(16);
+        hintsFile(file, 1, NODE_3, LZ4, large.array());
+        assertThat(assertBlocked(node, "HINTS_UNVERIFIED").messages("HINTS_UNVERIFIED"))
+        .isEqualTo(prefix + "a compressed block of 16 bytes, " + Integer.MAX_VALUE + " uncompressed, at byte " +
+                   (40 + LZ4.length()) + " of the file, above what this JVM holds)");
     }
 
     /** The companions of a hints file of version 1 are kept with it; a hints directory missing or not listed. */
