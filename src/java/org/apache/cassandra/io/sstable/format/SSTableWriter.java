@@ -61,11 +61,13 @@ import org.apache.cassandra.io.sstable.metadata.MetadataType;
 import org.apache.cassandra.io.sstable.metadata.StatsMetadata;
 import org.apache.cassandra.io.util.MmappedRegionsCache;
 import org.apache.cassandra.schema.CompressionParams;
+import org.apache.cassandra.service.ActiveRepairService;
 import org.apache.cassandra.utils.Throwables;
 import org.apache.cassandra.utils.TimeUUID;
 import org.apache.cassandra.utils.concurrent.Transactional;
 
 import static com.google.common.base.Preconditions.checkNotNull;
+import static com.google.common.base.Preconditions.checkState;
 
 /**
  * A root class for a writer implementation. A writer must be created by passing an implementation-specific
@@ -109,6 +111,9 @@ public abstract class SSTableWriter extends SSTable implements Transactional, SS
         this.isTransient = builder.isTransientSSTable();
         this.metadataCollector = builder.getMetadataCollector();
         this.header = builder.getSerializationHeader();
+        // big me (DSE 5.1) cannot hold a pending repair or the transient flag, which only such an sstable has
+        checkState(!descriptor.version.hasPre40Encoding() || pendingRepair == ActiveRepairService.NO_PENDING_REPAIR,
+                   "sstable version %s cannot hold the pending repair session %s", descriptor.version, pendingRepair);
         this.mmappedRegionsCache = builder.getMmappedRegionsCache();
         this.lifecycleNewTracker = lifecycleNewTracker;
 
@@ -555,7 +560,10 @@ public abstract class SSTableWriter extends SSTable implements Transactional, SS
 
         public B setSerializationHeader(SerializationHeader serializationHeader)
         {
-            this.serializationHeader = serializationHeader;
+            // the version decides how a LIVE deletion time is written; the writer and its row index take this header
+            this.serializationHeader = serializationHeader == null
+                                       ? null
+                                       : serializationHeader.forSSTableVersion(descriptor.version);
             return (B) this;
         }
 

@@ -602,20 +602,33 @@ public class CompressionMetadata extends WrappedSharedCloseable
         private SafeMemory offsets;
         private int count = 0;
 
+        private final boolean hasMaxCompressedLength;
+
         // provided by user when setDescriptor
         private long dataLength, chunkCount;
 
-        private Writer(CompressionParams parameters, File file)
+        private Writer(CompressionParams parameters, File file, boolean hasMaxCompressedLength)
         {
             this.parameters = parameters;
             this.file = file;
+            this.hasMaxCompressedLength = hasMaxCompressedLength;
             offsets = new SafeMemory(maxCount * 8L);
             NATIVE_MEMORY_USAGE.addAndGet(offsets.size());
         }
 
         public static Writer open(CompressionParams parameters, File file)
         {
-            return new Writer(parameters, file);
+            return open(parameters, file, true);
+        }
+
+        /** @param hasMaxCompressedLength false for big {@code m*}, whose chunks are all compressed */
+        public static Writer open(CompressionParams parameters, File file, boolean hasMaxCompressedLength)
+        {
+            // the one check that every chunk is compressed: a chunk stored uncompressed would be unreadable
+            Preconditions.checkArgument(hasMaxCompressedLength || parameters.maxCompressedLength() == Integer.MAX_VALUE,
+                                        "a compression info without a maximum compressed length requires every " +
+                                        "chunk compressed, found a maximum of %s", parameters.maxCompressedLength());
+            return new Writer(parameters, file, hasMaxCompressedLength);
         }
 
         public void addOffset(long offset)
@@ -644,7 +657,8 @@ public class CompressionMetadata extends WrappedSharedCloseable
 
                 // store the length of the chunk
                 out.writeInt(parameters.chunkLength());
-                out.writeInt(parameters.maxCompressedLength());
+                if (hasMaxCompressedLength)
+                    out.writeInt(parameters.maxCompressedLength());
                 // store position and reserve a place for uncompressed data length and chunks count
                 out.writeLong(dataLength);
                 out.writeInt(chunks);

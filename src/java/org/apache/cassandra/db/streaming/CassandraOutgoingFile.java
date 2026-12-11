@@ -29,6 +29,7 @@ import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.dht.Range;
 import org.apache.cassandra.dht.Token;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
+import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.schema.TableId;
 import org.apache.cassandra.streaming.OutgoingStream;
 import org.apache.cassandra.streaming.StreamOperation;
@@ -187,10 +188,12 @@ public class CassandraOutgoingFile implements OutgoingStream
     public boolean computeShouldStreamEntireSSTables()
     {
         // don't stream if full sstable transfers are disabled, legacy counter shards are present,
-        // or sstable uses old bloom filter format (pre-4.0) which is incompatible with zero-copy streaming
+        // or sstable uses old bloom filter format (pre-4.0) which is incompatible with zero-copy streaming;
+        // a node in the DSE 5.1 mode sends none, as a node in that mode refuses them
         if (!DatabaseDescriptor.streamEntireSSTables() ||
             ref.get().getSSTableMetadata().hasLegacyCounterShards ||
-            ref.get().descriptor.version.hasOldBfFormat())
+            ref.get().descriptor.version.hasOldBfFormat() ||
+            DseCompat.writesForDse51())
             return false;
 
         return contained(sections, ref.get());

@@ -192,9 +192,9 @@ public class CassandraStreamReader implements IStreamReader
         Preconditions.checkState(streamReceiver instanceof CassandraStreamReceiver);
         LifecycleNewTracker lifecycleNewTracker = CassandraStreamReceiver.fromReceiver(session.getAggregator(tableId)).createLifecycleNewTracker();
 
-        // in the DSE 6 mode the format the mode writes, trie at bb, whatever the sender's
-        SSTableFormat<?, ?> writeFormat = DseCompat.writesForDse6() ? DatabaseDescriptor.getSelectedSSTableFormat()
-                                                                    : format;
+        // in a DSE mode the format the mode writes (big at me in DSE_5_1, trie at bb in DSE 6), whatever the sender's
+        SSTableFormat<?, ?> writeFormat = DseCompat.writesForDse() ? DatabaseDescriptor.getSelectedSSTableFormat()
+                                                                   : format;
         RangeAwareSSTableWriter writer = new RangeAwareSSTableWriter(cfs,
                                                                      estimatedKeys,
                                                                      repairedAt,

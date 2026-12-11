@@ -60,7 +60,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 /**
  * A cluster of nodes of this software in {@code storage_compatibility_mode: DSE_5_1}, on the storage settings the
  * mode requires, started without the mode first and restarted in it, as upgraded DSE 5.1 nodes, writes, flushes and
- * restarts: each node writes big {@code nb} sstables with numeric generations, writes the upgrade marker once, at its
+ * restarts: each node writes big {@code me} sstables with numeric generations, writes the upgrade marker once, at its
  * first start in the mode, and is not refused by it when it starts again in the mode, and replays its own commit log
  * segments at the restarts, not as DSE 5.1's. The nodes talk to each other as nodes of this software, at their own
  * messaging version: GROUP BY queries with paging, logged batches and lightweight transactions run between them, while
@@ -89,8 +89,8 @@ public class Dse51ModeSmokeTest extends TestBaseImpl
                 assertThat(instance.callOnInstance(DseCompat::isDse51)).isTrue();
                 List<String> dataFiles = dataFiles(instance);
                 assertThat(dataFiles).isNotEmpty()
-                                     .allMatch(f -> f.matches("nb-[0-9]+-big-Data\\.db"),
-                                               "big nb, numeric generation: " + dataFiles);
+                                     .allMatch(f -> f.matches("me-[0-9]+-big-Data\\.db"),
+                                               "big me, numeric generation: " + dataFiles);
                 assertMarker(instance);
             }
 
