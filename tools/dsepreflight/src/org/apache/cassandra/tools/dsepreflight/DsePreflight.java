@@ -36,6 +36,7 @@ import org.apache.commons.cli.Options;
 import org.apache.commons.cli.ParseException;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.io.sstable.metadata.StatsMetadata;
 import org.apache.cassandra.utils.JsonUtils;
 import org.apache.cassandra.utils.logging.LoggingSupportFactory;
 
@@ -67,12 +68,21 @@ public final class DsePreflight
         System.exit(exitCode);
     }
 
-    /** An unreadable transaction log is a finding; its log message would print the whole directory listing. */
+    /**
+     * An unreadable transaction log is a finding; its log message would print the whole directory listing. A DSE
+     * sstable's histogram beyond this build's largest bucket is logged as a warning while it is read for the schema.
+     */
     private static void quietLibraryWarnings()
+    {
+        quiet(StatsMetadata.class.getName(), "ERROR");
+        quiet("org.apache.cassandra.db.lifecycle", "OFF");
+    }
+
+    private static void quiet(String logger, String level)
     {
         try
         {
-            LoggingSupportFactory.getLoggingSupport().setLoggingLevel("org.apache.cassandra.db.lifecycle", "OFF");
+            LoggingSupportFactory.getLoggingSupport().setLoggingLevel(logger, level);
         }
         catch (Exception e)
         {
@@ -173,10 +183,7 @@ public final class DsePreflight
         String release = node.releaseVersion == null ? "unknown"
                                                      : dse + "(release " + node.releaseVersion + installation + ')';
         out.println("DSE release: " + release);
-        boolean upgraded = false;
-        for (NodeReport.Peer peer : report.peers)
-            upgraded |= peer.upgraded;
-        out.println("Peers in nodes/peers: " + report.peers.size() + (upgraded ? " (some already upgraded)" : ""));
+        out.println("Peers in nodes/peers: " + peersSummary(report));
         out.println();
         out.println("Result: " + report.result + " (" + report.count(Finding.Severity.BLOCKING) + " blocking, " + report.count(Finding.Severity.WARNING) +
                     " warnings, " + report.count(Finding.Severity.INFO) + " notes)");
@@ -185,6 +192,23 @@ public final class DsePreflight
         out.println("storage_compatibility_mode to set: " + (report.storageCompatibilityMode == null
                                                               ? "none (release not supported)"
                                                               : report.storageCompatibilityMode));
+    }
+
+    /** The peers line of the summary: by NO_PEERS_FILE or the UNREADABLE_INPUT of nodes/peers, else the count. */
+    private static String peersSummary(NodeReport report)
+    {
+        String peersUnreadable = NodeInspector.cannotRead("nodes/peers");
+        for (Finding finding : report.findings)
+        {
+            if ("NO_PEERS_FILE".equals(finding.code))
+                return "none (no nodes/peers file, see NO_PEERS_FILE)";
+            if ("UNREADABLE_INPUT".equals(finding.code) && finding.message.startsWith(peersUnreadable))
+                return "not used (see UNREADABLE_INPUT)";
+        }
+        boolean upgraded = false;
+        for (NodeReport.Peer peer : report.peers)
+            upgraded |= peer.upgraded;
+        return report.peers.size() + (upgraded ? " (some already upgraded)" : "");
     }
 
     private static void printFindings(List<Finding> findings, PrintStream out)
