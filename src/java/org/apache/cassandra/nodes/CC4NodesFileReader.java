@@ -75,7 +75,7 @@ import org.msgpack.jackson.dataformat.MessagePackFactory;
  * DSE 6.8 and 6.9 write the same files with partly different keys (plain addresses, ports in their own keys) and,
  * without peers, an empty map; both layouts are read.
  */
-final class CC4NodesFileReader
+public final class CC4NodesFileReader
 {
     private static final Logger logger = LoggerFactory.getLogger(CC4NodesFileReader.class);
 
@@ -313,7 +313,8 @@ final class CC4NodesFileReader
         }
     }
 
-    static ObjectMapper createCC4ObjectMapper()
+    /** The msgpack mapper of the nodes files. */
+    public static ObjectMapper createCC4ObjectMapper()
     {
         MessagePackFactory messagePackFactory = new MessagePackFactory();
         messagePackFactory.disable(JsonGenerator.Feature.AUTO_CLOSE_TARGET);
@@ -451,7 +452,7 @@ final class CC4NodesFileReader
      *
      * @throws IllegalStateException if the file holds any other map: an array of peer entries is expected
      */
-    static boolean holdsNoPeer(InputStream in) throws IOException
+    public static boolean holdsNoPeer(InputStream in) throws IOException
     {
         in.mark(1);
         int first = in.read();

@@ -34,6 +34,7 @@ import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import javax.annotation.concurrent.NotThreadSafe;
 
@@ -244,6 +245,18 @@ final class LogFile implements AutoCloseable
                     "but all previous records match state on disk; continuing",
                     id, failedOn.error());
         return true;
+    }
+
+    /**
+     * The errors of the records that failed the last verification, and those of lines the replicas hold that are no
+     * record of it (a duplicate, a line that does not match the other replicas).
+     */
+    List<String> recordErrors()
+    {
+        return Stream.concat(records.stream().map(LogRecord::error), replicas.errors().stream())
+                     .filter(error -> !error.isEmpty())
+                     .distinct()
+                     .collect(Collectors.toList());
     }
 
     LogRecord setErrorInReplicas(LogRecord record)

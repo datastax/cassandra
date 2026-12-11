@@ -40,6 +40,7 @@ if [ -d $CASSANDRA_HOME/build ] ; then
     if [ "$jars_cnt" = "1" ]; then
         dse_db_bin="`ls -1 $CASSANDRA_HOME/build/dse-db*.jar | grep -v javadoc | grep -v sources`"
         dse_db_bin="$dse_db_bin:$CASSANDRA_HOME/build/classes/stress:$CASSANDRA_HOME/build/classes/fqltool"
+        dse_db_bin="$dse_db_bin:$CASSANDRA_HOME/build/classes/dsepreflight"
         CLASSPATH="$CLASSPATH:$dse_db_bin"
     fi
 fi

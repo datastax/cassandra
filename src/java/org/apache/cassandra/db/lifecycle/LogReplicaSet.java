@@ -215,6 +215,11 @@ final class LogReplicaSet implements AutoCloseable
         replicas().forEach(r -> r.setError(record.raw, record.error()));
     }
 
+    List<String> errors()
+    {
+        return replicas().stream().flatMap(r -> r.errors().stream()).collect(Collectors.toList());
+    }
+
     void printContentsWithAnyErrors(StringBuilder str)
     {
         replicas().forEach(r -> r.printContentsWithAnyErrors(str));

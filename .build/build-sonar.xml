@@ -218,6 +218,9 @@
 
         <!-- Run the analysis on the project -->
         <echo message="Running Sonar analysis on the project"/>
+        <property name="sonar.tool.sources" value="${fqltool.build.src},${stress.build.src},${dsepreflight.build.src}"/>
+        <property name="sonar.tool.binaries"
+                  value="${fqltool.build.classes},${stress.build.classes},${dsepreflight.build.classes}"/>
         <exec executable="${sonar-scanner.home}/bin/sonar-scanner" failifexecutionfails="true" failonerror="false" logerror="true" resultproperty="analysis_result">
             <env key="JAVA_HOME" value="${sonarJavaHome}"/>
             <arg value="-Dsonar.host.url=${sonar.host.url}"/>
@@ -226,9 +229,9 @@
             <arg value="-Dsonar.working.directory=${sonar.workdir}/scanner"/>
             <arg value="-Dsonar.sourceEncoding=UTF-8"/>
             <arg value="-Dsonar.scm.disabled=true"/>
-            <arg value="-Dsonar.sources=${build.src.java},${fqltool.build.src},${stress.build.src}"/>
+            <arg value="-Dsonar.sources=${build.src.java},${sonar.tool.sources}"/>
             <arg value="-Dsonar.java.libraries=${build.dir.lib}/jars/jsr305-*.jar"/>
-            <arg value="-Dsonar.java.binaries=${build.classes.main},${fqltool.build.classes},${stress.build.classes}"/>
+            <arg value="-Dsonar.java.binaries=${build.classes.main},${sonar.tool.binaries}"/>
             <arg value="-Dsonar.java.source=11"/>
             <arg value="-Dsonar.projectVersion=${timestamp}"/>
             <arg value="-Dsonar.qualitygate.wait=true"/>
