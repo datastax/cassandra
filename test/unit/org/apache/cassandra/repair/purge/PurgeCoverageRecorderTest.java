@@ -78,6 +78,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotSame;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
@@ -223,16 +224,38 @@ public class PurgeCoverageRecorderTest extends CQLTester
 
     private boolean covers(RepairSession session, PurgeCoverageRecorder.RingAtStart ringAtStart)
     {
-        return PurgeCoverageRecorder.coveringParticipants(session, desc(session), cfs, allEndpoints(session), ringAtStart) != null;
+        return coverage(session, ringAtStart).participants != null;
+    }
+
+    /**
+     * Asserts that the session does not cover deletions, with the ring as it is now since its job started.
+     *
+     * @return why not, or null if the table did not ask
+     */
+    private String whyNotCovering(RepairSession session)
+    {
+        return whyNotCovering(session, ringAtStart(session));
+    }
+
+    private String whyNotCovering(RepairSession session, PurgeCoverageRecorder.RingAtStart ringAtStart)
+    {
+        PurgeCoverageRecorder.Coverage coverage = coverage(session, ringAtStart);
+        assertNull(coverage.participants);
+        return coverage.notCoveringReason;
+    }
+
+    private PurgeCoverageRecorder.Coverage coverage(RepairSession session, PurgeCoverageRecorder.RingAtStart ringAtStart)
+    {
+        return PurgeCoverageRecorder.coverage(session, desc(session), cfs, allEndpoints(session), ringAtStart);
     }
 
     @Test
     public void allConditionsMetCovers()
     {
         RepairSession session = coveringSession();
-        assertEquals(ImmutableSet.of(hostId1, hostId2, hostId3),
-                     PurgeCoverageRecorder.coveringParticipants(session, desc(session), cfs, allEndpoints(session),
-                                                                ringAtStart(session)));
+        PurgeCoverageRecorder.Coverage coverage = coverage(session, ringAtStart(session));
+        assertEquals(ImmutableSet.of(hostId1, hostId2, hostId3), coverage.participants);
+        assertNull(coverage.notCoveringReason);
     }
 
     @Test
@@ -246,14 +269,15 @@ public class PurgeCoverageRecorderTest extends CQLTester
     public void flagOffDoesNotCover()
     {
         DatabaseDescriptor.setRepairCoveredTombstonePurgeEnabled(false);
-        assertFalse(covers(coveringSession()));
+        // the table did not ask, so there is nothing to tell
+        assertNull(whyNotCovering(coveringSession()));
     }
 
     @Test
     public void optionOffDoesNotCover()
     {
         cfs = createTable(false);
-        assertFalse(covers(coveringSession()));
+        assertNull(whyNotCovering(coveringSession()));
     }
 
     @Test
@@ -262,14 +286,17 @@ public class PurgeCoverageRecorderTest extends CQLTester
         Map<String, Map<String, String>> repairs = ImmutableMap.of(
             "incremental", ImmutableMap.of(RepairOption.INCREMENTAL_KEY, "true"),
             "preview", ImmutableMap.of(RepairOption.PREVIEW, "ALL"),
-            "paxos only", ImmutableMap.of(RepairOption.PAXOS_ONLY_KEY, "true"),
+            "paxos-only", ImmutableMap.of(RepairOption.PAXOS_ONLY_KEY, "true"),
             "push", ImmutableMap.of(RepairOption.PUSH_REPAIR_KEY, "true"),
             // must name two hosts and a range; the participants are those of the session all the same
             "pull", ImmutableMap.of(RepairOption.PULL_REPAIR_KEY, "true",
                                     RepairOption.HOSTS_KEY, local.getHostAddress(false) + ',' + node2.getHostAddress(false),
                                     RepairOption.RANGES_KEY, "0:100"),
             "offline service", ImmutableMap.of(RepairOption.OFFLINE_SERVICE, "true"));
-        repairs.forEach((repair, options) -> assertFalse(repair, covers(session(options))));
+        repairs.forEach((repair, options) -> {
+            String reason = whyNotCovering(session(options));
+            assertTrue(repair + ": " + reason, reason.contains(' ' + repair + " repair "));
+        });
     }
 
     @Test
@@ -279,7 +306,8 @@ public class PurgeCoverageRecorderTest extends CQLTester
         // not every pair syncs
         cfs = createTableWithTransientReplica();
         assertTrue(cfs.keyspace.getReplicationStrategy().getReplicationFactor().hasTransientReplicas());
-        assertFalse(covers(session(Collections.emptyMap(), ImmutableSet.of(node2, node3), ImmutableSet.of(node3), false, RANGES)));
+        assertEquals("the keyspace has transient replicas",
+                     whyNotCovering(session(Collections.emptyMap(), ImmutableSet.of(node2, node3), ImmutableSet.of(node3), false, RANGES)));
     }
 
     /**
@@ -301,20 +329,24 @@ public class PurgeCoverageRecorderTest extends CQLTester
     public void transientNeighbourOfJobDoesNotCover()
     {
         assertFalse(cfs.keyspace.getReplicationStrategy().getReplicationFactor().hasTransientReplicas());
-        assertFalse(covers(session(Collections.emptyMap(), ImmutableSet.of(node2, node3), ImmutableSet.of(node3), false, RANGES)));
+        assertEquals("the job has transient replicas",
+                     whyNotCovering(session(Collections.emptyMap(), ImmutableSet.of(node2, node3), ImmutableSet.of(node3), false, RANGES)));
     }
 
     @Test
     public void skippedReplicaDoesNotCover()
     {
-        assertFalse(covers(session(Collections.emptyMap(), ImmutableSet.of(node2, node3), true)));
+        assertEquals("the forced repair left out a replica that was down",
+                     whyNotCovering(session(Collections.emptyMap(), ImmutableSet.of(node2, node3), true)));
     }
 
     @Test
     public void missingReplicaDoesNotCover()
     {
         // as a -hosts, -dc or -local repair leaves one out, without telling
-        assertFalse(covers(session(Collections.emptyMap(), ImmutableSet.of(node2), false)));
+        RepairSession session = session(Collections.emptyMap(), ImmutableSet.of(node2), false);
+        assertEquals("the participants " + allEndpoints(session) + " are not known to be the natural replicas of token 100 in the range (0,100]",
+                     whyNotCovering(session));
     }
 
     @Test
@@ -329,7 +361,24 @@ public class PurgeCoverageRecorderTest extends CQLTester
     {
         // node4 bootstraps with a token within the range, so it is pending there but not at the range's upper bound
         ring.startBootstrap("127.0.0.4", UUID.randomUUID(), 50, cfs.keyspace);
-        assertFalse(covers(coveringSession()));
+        assertEquals("the range (0,100] has a pending replica", whyNotCovering(coveringSession()));
+    }
+
+    /**
+     * A node that started to bootstrap into the range stopped while the job ran.
+     */
+    @Test
+    public void pendingReplicaAtJobStartDoesNotCover()
+    {
+        RepairSession session = coveringSession();
+        ring.startBootstrap("127.0.0.4", UUID.randomUUID(), 50, cfs.keyspace);
+        PurgeCoverageRecorder.RingAtStart ringAtStart = ringAtStart(session);
+
+        ring.tokenMetadata.removeBootstrapTokens(Collections.singleton(t(50)));
+        ring.calculatePendingRanges(cfs.keyspace);
+
+        assertTrue(covers(session));
+        assertEquals("when the job started, the range (0,100] has a pending replica", whyNotCovering(session, ringAtStart));
     }
 
     @Test
@@ -338,7 +387,9 @@ public class PurgeCoverageRecorderTest extends CQLTester
         // node4 joined with a token within the range since the repair started: it replicates the part of the range up to
         // its token, while the replicas at the range's upper bound are still the participants
         ring.join(node4, UUID.randomUUID(), 50);
-        assertFalse(covers(coveringSession()));
+        RepairSession session = coveringSession();
+        assertEquals("the participants " + allEndpoints(session) + " are not known to be the natural replicas of token 50 in the range (0,100]",
+                     whyNotCovering(session));
     }
 
     @Test
@@ -363,7 +414,7 @@ public class PurgeCoverageRecorderTest extends CQLTester
         ring.announceLeft(node4, hostId4, 50);
 
         assertTrue(covers(session));
-        assertFalse(covers(session, ringAtStart));
+        assertEquals("a node joined, left or moved since the job started", whyNotCovering(session, ringAtStart));
     }
 
     /**
@@ -442,7 +493,7 @@ public class PurgeCoverageRecorderTest extends CQLTester
         PurgeCoverageRecorder.RingAtStart ringAtStart = ringAtStart(session);
         DatabaseDescriptor.setRepairCoveredTombstonePurgeEnabled(true);
 
-        assertFalse(covers(session, ringAtStart));
+        assertNull(whyNotCovering(session, ringAtStart));
     }
 
     @Test

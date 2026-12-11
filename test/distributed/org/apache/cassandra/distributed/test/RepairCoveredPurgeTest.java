@@ -17,6 +17,7 @@
 package org.apache.cassandra.distributed.test;
 
 import java.io.IOException;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import com.google.common.collect.ObjectArrays;
@@ -147,6 +148,26 @@ public class RepairCoveredPurgeTest extends RepairCoveredPurgeTestBase
 
         assertEquals(0, asks.get());
         assertNothingRecorded(table, 1, 2, 3);
+    }
+
+    /**
+     * With replication factor 2, the ranges of node1 have two sets of replicas, so that a repair from node1 has a job of
+     * the table for each: why the repair does not record the purge coverage of the table is logged once.
+     */
+    @Test
+    public void whyNotRecordedIsLoggedOncePerRepairAndTable()
+    {
+        cluster.schemaChange("CREATE KEYSPACE IF NOT EXISTS " + RF2_KEYSPACE +
+                             " WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 2}");
+        String table = createTable(RF2_KEYSPACE, true);
+        long mark = cluster.get(1).logs().mark();
+
+        repair(1, RF2_KEYSPACE, table);
+
+        assertEquals(2, cluster.get(1).logs().grep(mark, RF2_KEYSPACE + '.' + table + " is fully synced").getResult().size());
+        List<String> notRecorded = cluster.get(1).logs().grep(mark, "Not recording the purge coverage of " + RF2_KEYSPACE + '.' + table +
+                                                                     ": an incremental repair does not count").getResult();
+        assertEquals(notRecorded.toString(), 1, notRecorded.size());
     }
 
     @Test

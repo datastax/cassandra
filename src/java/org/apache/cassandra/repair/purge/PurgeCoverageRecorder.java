@@ -24,6 +24,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Executor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import javax.annotation.Nullable;
@@ -54,10 +55,12 @@ import org.apache.cassandra.repair.messages.PurgeCoverageRecord;
 import org.apache.cassandra.repair.messages.PurgeCoverageRequest;
 import org.apache.cassandra.repair.messages.PurgeCoverageResponse;
 import org.apache.cassandra.repair.messages.RepairMessage;
+import org.apache.cassandra.service.ActiveRepairService;
 import org.apache.cassandra.service.IEndpointLifecycleSubscriber;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.streaming.PreviewKind;
 import org.apache.cassandra.utils.JVMStabilityInspector;
+import org.apache.cassandra.utils.NoSpamLogger;
 import org.apache.cassandra.utils.concurrent.AsyncFuture;
 import org.apache.cassandra.utils.concurrent.Future;
 import org.apache.cassandra.utils.concurrent.ImmediateFuture;
@@ -68,7 +71,7 @@ import static org.apache.cassandra.net.Verb.PURGE_COVERAGE_REQ;
 
 /**
  * The coordinator's side of recording a covering repair. Once a job has synced, and the repair as this node ran it can
- * cover deletions on every replica (see {@link #coveringParticipants}), it asks every participant, this node
+ * cover deletions on every replica (see {@link #coverage}), it asks every participant, this node
  * included, whether its validation of the job applied the repair purge rule and when its validated data was fixed. If
  * every one did, it records the earliest of those times, less a margin for clock skew, with all of them, as the time
  * before which the job's ranges are covered. Nothing is sent for a table without only_purge_repair_covered_tombstones.
@@ -84,6 +87,8 @@ import static org.apache.cassandra.net.Verb.PURGE_COVERAGE_REQ;
 public final class PurgeCoverageRecorder extends AsyncFuture<Boolean>
 {
     private static final Logger logger = LoggerFactory.getLogger(PurgeCoverageRecorder.class);
+    // for what each job of a repair may log, as a repair can have hundreds of jobs of a table
+    private static final NoSpamLogger noSpamLogger = NoSpamLogger.getLogger(logger, 1, TimeUnit.MINUTES);
     private static final AtomicBoolean warnedOfNegativeMargin = new AtomicBoolean();
 
     private final SharedContext ctx;
@@ -106,8 +111,8 @@ public final class PurgeCoverageRecorder extends AsyncFuture<Boolean>
 
     /**
      * Records the purge coverage of a job that has synced, if the repair covers deletions on every replica of its
-     * ranges and every participant applied the rule. The record names the participants as {@link #coveringParticipants}
-     * checked them.
+     * ranges and every participant applied the rule. The record names the participants as {@link #coverage} checked
+     * them.
      *
      * @param desc the job as its validation requests carried it: a participant looks up what its validation showed by
      *             it, and its hash depends on the order of the ranges
@@ -122,11 +127,15 @@ public final class PurgeCoverageRecorder extends AsyncFuture<Boolean>
     {
         try
         {
-            Set<UUID> participantHostIds = coveringParticipants(session, desc, cfs, allEndpoints, ringAtStart);
-            if (participantHostIds == null)
+            Coverage coverage = coverage(session, desc, cfs, allEndpoints, ringAtStart);
+            if (coverage.participants == null)
+            {
+                if (coverage.notCoveringReason != null)
+                    logNotCovering(ctx, desc, cfs, coverage.notCoveringReason);
                 return ImmediateFuture.success(false);
+            }
 
-            PurgeCoverageRecorder recorder = new PurgeCoverageRecorder(ctx, desc, allEndpoints, participantHostIds, session.taskExecutor);
+            PurgeCoverageRecorder recorder = new PurgeCoverageRecorder(ctx, desc, allEndpoints, coverage.participants, session.taskExecutor);
             recorder.ask();
             return recorder;
         }
@@ -140,6 +149,18 @@ public final class PurgeCoverageRecorder extends AsyncFuture<Boolean>
     }
 
     /**
+     * Logs why the repair does not cover the deletions of the job's ranges for the first such job of the table in the
+     * repair only: with vnodes, a repair has a job of each table for each set of replicas.
+     */
+    private static void logNotCovering(SharedContext ctx, RepairJobDesc desc, ColumnFamilyStore cfs, String reason)
+    {
+        ActiveRepairService.ParentRepairSession parentSession = ctx.repair().registeredParentSession(desc);
+        if (parentSession == null || parentSession.firstNotCoveringPurge(cfs.metadata.id))
+            logger.info("{} Not recording the purge coverage of {}.{}: {} (logged for the first such job of the table in repair #{})",
+                        logPrefix(desc), desc.keyspace, desc.columnFamily, reason, desc.parentSessionId);
+    }
+
+    /**
      * Whether the repair, as this node coordinated it, can cover the deletions of the job's ranges on every replica: a
      * full repair, syncing data both ways between every pair of participants, which are exactly the natural replicas of
      * every token of the ranges, none of them pending, both when the job started and now, in a keyspace without transient
@@ -147,48 +168,55 @@ public final class PurgeCoverageRecorder extends AsyncFuture<Boolean>
      * Whether each participant validated with the rule applied is for it to tell.
      *
      * @param ringAtStart what {@link RingAtStart#capture} told when the job started
-     * @return the host ids of the participants, as checked against the natural replicas, or null if the repair does not
-     * cover the deletions
+     * @return the host ids of the participants, as checked against the natural replicas, if the repair covers the
+     * deletions, or else why not, unless the flag or the table's option is off
      */
     @VisibleForTesting
-    @Nullable
-    static Set<UUID> coveringParticipants(RepairSession session, RepairJobDesc desc, ColumnFamilyStore cfs,
-                                          Collection<InetAddressAndPort> allEndpoints, @Nullable RingAtStart ringAtStart)
+    static Coverage coverage(RepairSession session, RepairJobDesc desc, ColumnFamilyStore cfs,
+                             Collection<InetAddressAndPort> allEndpoints, @Nullable RingAtStart ringAtStart)
     {
         if (!DatabaseDescriptor.getRepairCoveredTombstonePurgeEnabled() || !cfs.onlyPurgeRepairCoveredTombstones()
             || ringAtStart == null)
-            return null;
+            return Coverage.NOT_ASKED;
 
         // Incremental repairs do not count. Preview and paxos-only repairs sync no data, push and pull repairs sync it
         // one way only, and the participants of an offline service repair are not taken from the ring.
-        if (session.isIncremental || session.previewKind.isPreview() || session.paxosOnly
-            || session.pushRepair || session.pullRepair || session.offlineService)
-            return null;
+        if (session.isIncremental)
+            return Coverage.notCovering("an incremental repair does not count");
+        if (session.previewKind.isPreview())
+            return Coverage.notCovering("a preview repair syncs no data");
+        if (session.paxosOnly)
+            return Coverage.notCovering("a paxos-only repair syncs no data");
+        if (session.pushRepair)
+            return Coverage.notCovering("a push repair syncs data one way only");
+        if (session.pullRepair)
+            return Coverage.notCovering("a pull repair syncs data one way only");
+        if (session.offlineService)
+            return Coverage.notCovering("the participants of an offline service repair are not taken from the ring");
 
         // A transient replica only streams to the full replicas, so a deletion it missed never reaches it. Checked for the
         // keyspace, as the job's own list of transient replicas leaves out this node, and for the job, as the keyspace's
         // replication may have changed since the job started.
-        if (cfs.keyspace.getReplicationStrategy().getReplicationFactor().hasTransientReplicas()
-            || !session.state.commonRange.transEndpoints.isEmpty())
-            return null;
+        if (cfs.keyspace.getReplicationStrategy().getReplicationFactor().hasTransientReplicas())
+            return Coverage.notCovering("the keyspace has transient replicas");
+        if (!session.state.commonRange.transEndpoints.isEmpty())
+            return Coverage.notCovering("the job has transient replicas");
 
         // a forced repair left out a replica that was down
         if (session.state.commonRange.hasSkippedReplicas)
-            return null;
+            return Coverage.notCovering("the forced repair left out a replica that was down");
 
-        Set<UUID> participants = hostIdsIfAllReplicas(cfs.keyspace, desc.ranges, allEndpoints);
-        return ringAtStart.isFor(participants) ? participants : null;
+        return ringAtStart.since(allReplicas(cfs.keyspace, desc.ranges, allEndpoints));
     }
 
     /**
      * @return the host ids of the endpoints if they are exactly the natural replicas of every token of the ranges and no
-     * token of them has a pending replica, or null. A -hosts, -dc or -local repair leaves replicas out without telling,
-     * and the ring may have changed since the repair started: the replicas are checked at the upper bound of each range
-     * and at each ring token within it, which between them tell the replicas of every token in it.
+     * token of them has a pending replica, or else why not. A -hosts, -dc or -local repair leaves replicas out without
+     * telling, and the ring may have changed since the repair started: the replicas are checked at the upper bound of
+     * each range and at each ring token within it, which between them tell the replicas of every token in it.
      */
-    @Nullable
-    private static Set<UUID> hostIdsIfAllReplicas(Keyspace keyspace, Collection<Range<Token>> ranges,
-                                                  Collection<InetAddressAndPort> endpoints)
+    private static Coverage allReplicas(Keyspace keyspace, Collection<Range<Token>> ranges,
+                                        Collection<InetAddressAndPort> endpoints)
     {
         AbstractReplicationStrategy strategy = keyspace.getReplicationStrategy();
         TokenMetadata tokenMetadata = strategy.getTokenMetadata();
@@ -198,13 +226,14 @@ public final class PurgeCoverageRecorder extends AsyncFuture<Boolean>
 
         Set<UUID> participants = hostIds(ring, endpoints);
         if (participants == null)
-            return null;
+            return Coverage.notCovering("the host id of one of the participants " + endpoints + " is not known");
 
         for (Range<Token> range : ranges)
         {
-            if (hasPendingReplica(range, pendingRanges)
-                || !participants.equals(TableRepairPurgeHistory.replicasOf(range.right, strategy, ring, pendingRanges)))
-                return null;
+            if (hasPendingReplica(range, pendingRanges))
+                return Coverage.notCovering("the range " + range + " has a pending replica");
+            if (!participants.equals(TableRepairPurgeHistory.replicasOf(range.right, strategy, ring, pendingRanges)))
+                return notReplicasOf(endpoints, range.right, range);
 
             // the ring tokens in the range, in ring order from its lower bound, which is not in it
             Iterator<Token> tokens = TokenMetadata.ringIterator(ring.sortedTokens(), range.left, false);
@@ -216,10 +245,16 @@ public final class PurgeCoverageRecorder extends AsyncFuture<Boolean>
                 if (!range.contains(token))
                     break;
                 if (!participants.equals(TableRepairPurgeHistory.replicasOf(token, strategy, ring, pendingRanges)))
-                    return null;
+                    return notReplicasOf(endpoints, token, range);
             }
         }
-        return participants;
+        return Coverage.covering(participants);
+    }
+
+    private static Coverage notReplicasOf(Collection<InetAddressAndPort> endpoints, Token token, Range<Token> range)
+    {
+        return Coverage.notCovering("the participants " + endpoints + " are not known to be the natural replicas of token " +
+                                    token + " in the range " + range);
     }
 
     private static boolean hasPendingReplica(Range<Token> range, @Nullable PendingRangeMaps pendingRanges)
@@ -263,13 +298,12 @@ public final class PurgeCoverageRecorder extends AsyncFuture<Boolean>
     public static final class RingAtStart
     {
         private final long ringChanges;
-        @Nullable
-        private final Set<UUID> participants;
+        private final Coverage replicas;
 
-        private RingAtStart(long ringChanges, @Nullable Set<UUID> participants)
+        private RingAtStart(long ringChanges, Coverage replicas)
         {
             this.ringChanges = ringChanges;
-            this.participants = participants;
+            this.replicas = replicas;
         }
 
         /**
@@ -288,7 +322,7 @@ public final class PurgeCoverageRecorder extends AsyncFuture<Boolean>
             {
                 // counted before the ring is read, so that a change the read misses is counted after this
                 long ringChanges = RingChanges.instance.count();
-                return new RingAtStart(ringChanges, hostIdsIfAllReplicas(cfs.keyspace, desc.ranges, allEndpoints));
+                return new RingAtStart(ringChanges, allReplicas(cfs.keyspace, desc.ranges, allEndpoints));
             }
             catch (Throwable t)
             {
@@ -303,13 +337,54 @@ public final class PurgeCoverageRecorder extends AsyncFuture<Boolean>
          * StorageService announces a join, a leave or a move once the ring shows it, one change after another, so once a
          * read of the ring shows a change undone, the change has been counted: the count is read after the ring.
          *
-         * @param participants what {@link #hostIdsIfAllReplicas} tells now
-         * @return whether the participants are the natural replicas they were when the job started, with no node joining,
-         * leaving or moving since
+         * @param replicas what {@link #allReplicas} tells now
+         * @return the participants if they are the natural replicas they were when the job started, with no node joining,
+         * leaving or moving since, or else why not
          */
-        private boolean isFor(@Nullable Set<UUID> participants)
+        private Coverage since(Coverage replicas)
         {
-            return participants != null && participants.equals(this.participants) && RingChanges.instance.count() == ringChanges;
+            if (replicas.participants == null)
+                return replicas;
+            if (this.replicas.participants == null)
+                return Coverage.notCovering("when the job started, " + this.replicas.notCoveringReason);
+            if (!replicas.participants.equals(this.replicas.participants))
+                return Coverage.notCovering("the host ids of the participants changed since the job started");
+            if (RingChanges.instance.count() != ringChanges)
+                return Coverage.notCovering("a node joined, left or moved since the job started");
+            return replicas;
+        }
+    }
+
+    /**
+     * Whether the repair of a job, as this node coordinated it, covers the deletions of the job's ranges.
+     */
+    @VisibleForTesting
+    static final class Coverage
+    {
+        // the flag or the table's option is off here, so the table did not ask, and nothing is said about it
+        private static final Coverage NOT_ASKED = new Coverage(null, null);
+
+        // the host ids of the participants, as checked against the natural replicas, if the repair covers the deletions
+        @Nullable
+        final Set<UUID> participants;
+        // why the repair does not cover the deletions, unless it does or the table did not ask
+        @Nullable
+        final String notCoveringReason;
+
+        private Coverage(@Nullable Set<UUID> participants, @Nullable String notCoveringReason)
+        {
+            this.participants = participants;
+            this.notCoveringReason = notCoveringReason;
+        }
+
+        private static Coverage covering(Set<UUID> participants)
+        {
+            return new Coverage(participants, null);
+        }
+
+        private static Coverage notCovering(String reason)
+        {
+            return new Coverage(null, reason);
         }
     }
 
@@ -381,8 +456,8 @@ public final class PurgeCoverageRecorder extends AsyncFuture<Boolean>
         {
             if (!response.getValue().ruleApplied)
             {
-                logger.info("{} Not recording the purge coverage of {}.{}: {} did not validate it with the repair purge rule applied",
-                            logPrefix(desc), desc.keyspace, desc.columnFamily, response.getKey());
+                noSpamLogger.info("{} Not recording the purge coverage of {}.{}: {} did not validate it with the repair purge rule applied",
+                                  logPrefix(desc), desc.keyspace, desc.columnFamily, response.getKey());
                 return ImmediateFuture.success(null);
             }
             earliestDataFixedAtSec = Math.min(earliestDataFixedAtSec, response.getValue().dataFixedAtSec);
@@ -415,8 +490,8 @@ public final class PurgeCoverageRecorder extends AsyncFuture<Boolean>
     private void finish(@Nullable Throwable failure)
     {
         if (failure != null)
-            logger.warn("{} The purge coverage round of {}.{} failed, so its repair purge history may not advance",
-                        logPrefix(desc), desc.keyspace, desc.columnFamily, failure);
+            noSpamLogger.warn("{} The purge coverage round of {}.{} failed, so its repair purge history may not advance",
+                              logPrefix(desc), desc.keyspace, desc.columnFamily, failure);
         trySuccess(recordSent);
     }
 

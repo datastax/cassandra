@@ -987,6 +987,8 @@ public class ActiveRepairService implements IEndpointStateChangeSubscriber, IFai
         // by job, as its validation request carried it, the time this node's validation of the job tells, if it applied
         // the repair purge rule
         private final Map<RepairJobDesc, Long> purgeCoverageDataFixedAtSec = new ConcurrentHashMap<>();
+        // the tables of which a job, as this node coordinates the session, has not covered the purge of its deletions
+        private final Set<TableId> notCoveringPurge = ConcurrentHashMap.newKeySet();
 
         public ParentRepairSession(InetAddressAndPort coordinator, List<ColumnFamilyStore> columnFamilyStores, Collection<Range<Token>> ranges, boolean isIncremental, long repairedAt, boolean isGlobal, PreviewKind previewKind)
         {
@@ -1092,6 +1094,16 @@ public class ActiveRepairService implements IEndpointStateChangeSubscriber, IFai
         public Long getPurgeCoverage(RepairJobDesc desc)
         {
             return purgeCoverageDataFixedAtSec.get(desc);
+        }
+
+        /**
+         * Notes that a job of the table, as this node coordinates the session, does not cover the purge of its deletions.
+         *
+         * @return whether it is the first job of the table to have been noted
+         */
+        public boolean firstNotCoveringPurge(TableId table)
+        {
+            return notCoveringPurge.add(table);
         }
     }
 
