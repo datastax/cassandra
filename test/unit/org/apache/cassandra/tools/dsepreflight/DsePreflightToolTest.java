@@ -26,6 +26,7 @@ import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
+import org.apache.cassandra.dsecompat.Dse51Fixtures;
 import org.apache.cassandra.tools.OfflineToolUtils;
 import org.apache.cassandra.tools.ToolRunner;
 import org.apache.cassandra.tools.ToolRunner.ToolResult;
@@ -63,6 +64,37 @@ public class DsePreflightToolTest extends OfflineToolUtils
         NodeReport report = JsonUtils.JSON_OBJECT_MAPPER.readValue(Files.readAllBytes(json), NodeReport.class);
         assertThat(report.result).isEqualTo(NodeReport.READY);
         assertThat(report.findings).noneMatch(f -> f.code.equals("SSTABLE_FORMAT") || f.code.equals("UNREADABLE_SCHEMA"));
+
+        assertSchemaNotLoaded();
+        assertKeyspaceNotLoaded();
+        assertSystemKSNotLoaded();
+        assertCLSMNotLoaded();
+        assertServerNotLoaded();
+        assertNoUnexpectedThreadsStarted(OPTIONAL_THREADS, false);
+    }
+
+    /**
+     * A DSE 5.1.51 node through {@code main}, in a JVM without the DSE 5.1 compatibility mode: its big me sstables are
+     * read from scratch copies, its files stay unchanged, and nothing of the server is loaded.
+     */
+    @Test
+    public void aDse51NodeIsInspectedAsAnOfflineClientThroughMain() throws IOException
+    {
+        Dse51NodeFixture node = Dse51NodeFixture.create(temporaryFolder.newFolder().toPath());
+        Map<String, String> before = node.fingerprint();
+        Path json = temporaryFolder.getRoot().toPath().resolve("report-dse51.json");
+        ToolResult tool = ToolRunner.invokeClass(DsePreflight.class, node.args("--json", json.toString()));
+        // the node ran with Thrift on, as DSE installs it
+        assertThat(tool.getExitCode()).as("%s%s", tool.getStdout(), tool.getStderr())
+                                      .isEqualTo(DsePreflight.EXIT_BLOCKED);
+        assertThat(tool.getStdout()).startsWith("DSE 5.1 preflight inspection").contains("[THRIFT]");
+        assertThat(node.fingerprint()).isEqualTo(before);
+
+        NodeReport report = JsonUtils.JSON_OBJECT_MAPPER.readValue(Files.readAllBytes(json), NodeReport.class);
+        assertThat(report.findings).filteredOn(f -> f.severity == Finding.Severity.BLOCKING)
+                                   .extracting(f -> f.code)
+                                   .containsExactly("THRIFT");
+        assertThat(report.node.hostId).isEqualTo(Dse51Fixtures.HOST_IDS.get(0).toString());
 
         assertSchemaNotLoaded();
         assertKeyspaceNotLoaded();

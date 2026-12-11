@@ -17,11 +17,13 @@
 package org.apache.cassandra.tools.dsepreflight;
 
 import java.io.BufferedInputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.net.InetAddress;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
@@ -31,14 +33,20 @@ import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 
+import org.apache.cassandra.cql3.UntypedResultSet;
+import org.apache.cassandra.db.marshal.UTF8Type;
+import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.nodes.CC4NodesFileReader;
 import org.apache.cassandra.nodes.DseNodeWorkloads;
 
 /**
- * One entry of DSE's {@code nodes/local} or {@code nodes/peers}, read in place with the msgpack mapper of
- * {@link CC4NodesFileReader}; a field is null when DSE did not write its key.
+ * One entry of DSE 6's {@code nodes/local} or {@code nodes/peers}, read in place with the msgpack mapper of
+ * {@link CC4NodesFileReader}, or one row of DSE 5.1's {@code system.local} or {@code system.peers}; a field is null
+ * when DSE did not write it.
  */
 @JsonIgnoreProperties(ignoreUnknown = true)
 final class NodesEntry
@@ -108,6 +116,56 @@ final class NodesEntry
         {
             throw new RuntimeException("cannot decode " + file + ": " + e, e);
         }
+    }
+
+    /**
+     * The rows of DSE 5.1's {@code system.local} (key {@code local} only) or {@code system.peers}.
+     *
+     * @throws IOException when an sstable cannot be read; RuntimeException, not decoded
+     */
+    static List<NodesEntry> readSystemTable(List<File> dataDirectories, boolean peers) throws IOException
+    {
+        DseTableReader.TableRows rows = DseTableReader.readBig(dataDirectories, "system", peers ? "peers" : "local",
+                                                               List.of(peers ? "peer" : "key"), List.of());
+        List<NodesEntry> entries = new ArrayList<>();
+        for (UntypedResultSet.Row row : rows.rows)
+            if (peers || "local".equals(row.getString("key")))
+                entries.add(fromRow(row));
+        return entries;
+    }
+
+    private static NodesEntry fromRow(UntypedResultSet.Row row)
+    {
+        NodesEntry entry = new NodesEntry();
+        if (row.has("peer"))
+            entry.peer = InetAddressAndPort.getByAddress(row.getInetAddress("peer"));
+        entry.broadcastAddress = row.has("broadcast_address") ? row.getInetAddress("broadcast_address") : null;
+        entry.listenAddress = row.has("listen_address") ? row.getInetAddress("listen_address") : null;
+        entry.hostId = row.has("host_id") ? row.getUUID("host_id") : null;
+        entry.clusterName = text(row, "cluster_name");
+        entry.dataCenter = text(row, "data_center");
+        entry.rack = text(row, "rack");
+        entry.releaseVersion = text(row, "release_version");
+        entry.dseVersion = text(row, "dse_version");
+        entry.schemaVersion = row.has("schema_version") ? row.getUUID("schema_version") : null;
+        if (row.has("tokens"))
+        {
+            ArrayNode tokens = JsonNodeFactory.instance.arrayNode();
+            for (String token : row.getSet("tokens", UTF8Type.instance))
+                tokens.add(token);
+            entry.tokens = tokens;
+        }
+        entry.workloadNames = row.has("workloads") ? new ArrayList<>(row.getSet("workloads", UTF8Type.instance))
+                                                   : null;
+        entry.graph = row.has("graph") ? row.getBoolean("graph") : null;
+        entry.workload = text(row, "workload");
+        return entry;
+    }
+
+    @Nullable
+    private static String text(UntypedResultSet.Row row, String column)
+    {
+        return row.has(column) ? row.getString(column) : null;
     }
 
     @Nullable
