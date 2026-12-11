@@ -1178,8 +1178,8 @@ public final class SchemaKeyspace
                             .build();
     }
 
-    @VisibleForTesting
-    static TableParams createTableParamsFromRow(UntypedResultSet.Row row, String keyspaceName, String tableName)
+    /** The table parameters of a row of {@code system_schema.tables} or {@code system_schema.views}. */
+    public static TableParams createTableParamsFromRow(UntypedResultSet.Row row, String keyspaceName, String tableName)
     {
         TableParams.Builder builder = TableParams.builder(SchemaConstants.SCHEMA_KEYSPACE_NAME)
                                                  .bloomFilterFpChance(row.getDouble("bloom_filter_fp_chance"))
