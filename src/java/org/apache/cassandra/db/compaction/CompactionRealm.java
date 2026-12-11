@@ -164,10 +164,7 @@ public interface CompactionRealm extends SSTableReader.Owner
      *
      * @return true if tombstones should be purged only once a successful full repair has covered them.
      */
-    default boolean onlyPurgeRepairCoveredTombstones()
-    {
-        return false;
-    }
+    boolean onlyPurgeRepairCoveredTombstones();
 
     /**
      * Purge decisions take the option only from this: read it once per operation and use that value throughout, so that
@@ -176,10 +173,7 @@ public interface CompactionRealm extends SSTableReader.Owner
      * @return the limit successful full repairs place on purging tombstones, {@link RepairPurgeBound#UNRESTRICTED}
      * unless {@link #onlyPurgeRepairCoveredTombstones} is true.
      */
-    default RepairPurgeBound repairPurgeBound()
-    {
-        return RepairPurgeBound.UNRESTRICTED;
-    }
+    RepairPurgeBound repairPurgeBound();
 
     /**
      * @param sstables
