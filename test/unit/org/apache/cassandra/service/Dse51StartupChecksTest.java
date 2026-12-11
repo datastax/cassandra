@@ -34,6 +34,7 @@ import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
+import org.apache.cassandra.auth.CassandraAuthorizer;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.StartupChecksOptions;
 import org.apache.cassandra.db.SystemKeyspace;
@@ -164,6 +165,7 @@ public class Dse51StartupChecksTest
         touch(commitLogDir, "CommitLog-6-1.log", "CommitLog-7-2.log");
 
         assertThat(verifyArtefacts()).containsExactly("Wrote the DSE 5.1 upgrade marker " + DseUpgradeMarker.path());
+        assertThat(CassandraAuthorizer.resourceIndexFillOwed()).exists();
         String content = Files.readString(DseUpgradeMarker.path());
         assertThat(content).startsWith("DSE 5.1 in-place upgrade in progress on this node since ")
                            .endsWith("). Delete this file only after every node of the cluster runs this software, " +
@@ -198,6 +200,16 @@ public class Dse51StartupChecksTest
         .hasMessageEndingWith(". Restore the node from its pre-upgrade snapshot")
         .satisfies(e -> assertThat(((StartupException) e).returnCode).isEqualTo(StartupException.ERR_WRONG_DISK_STATE));
         assertThat(DseUpgradeMarker.exists()).isFalse();
+        assertThat(CassandraAuthorizer.resourceIndexFillOwed()).doesNotExist();
+    }
+
+    /** Only the DSE 5.1 mode owes the reverse index of system_auth a fill: DSE 6 keeps DSE's own index or none. */
+    @Test
+    public void theDse6ModeOwesNoIndexFill() throws Exception
+    {
+        DatabaseDescriptor.setStorageCompatibilityMode(DSE_6_8);
+        DseStartupChecks.checkDseArtefacts.execute(OPTIONS);
+        assertThat(CassandraAuthorizer.resourceIndexFillOwed()).doesNotExist();
     }
 
     @Test
@@ -308,16 +320,21 @@ public class Dse51StartupChecksTest
         return logLines(Level.WARN, () -> DseStartupChecks.checkDsePeersWithoutFlag.execute(OPTIONS));
     }
 
-    /** A marker that cannot be written is logged as an ERROR naming DSE 5.1, and the start goes on. */
+    /**
+     * The metadata directory is a file: the file owing the fill of the reverse index cannot be written, which refuses
+     * the start, so that the grants of DSE 5.1 are never left out of the index; the marker is not written either.
+     */
     @Test
-    public void aMarkerThatCannotBeWrittenIsLogged() throws Exception
+    public void anUnwritableMetadataDirectoryRefusesTheStart() throws Exception
     {
-        // the metadata directory is a file: the marker's directory cannot be created
         Path notADirectory = Files.createFile(root.resolve("not-a-directory"));
         DatabaseDescriptor.setMetadataDirectory(new File(notADirectory));
-        assertThat(logLines(Level.ERROR, VERIFY_ARTEFACTS))
-        .containsExactly("Unable to write the DSE 5.1 upgrade marker " + DseUpgradeMarker.path() + ": create it by " +
-                         "hand, or a later start without the DSE 5.1 mode is not refused");
+        assertThatThrownBy(VERIFY_ARTEFACTS::run)
+        .isInstanceOf(StartupException.class)
+        .hasMessage("Unable to write " + CassandraAuthorizer.resourceIndexFillOwed() + ", which makes the node fill " +
+                    "resource_role_permissons_index with the grants of DSE 5.1")
+        .satisfies(e -> assertThat(((StartupException) e).returnCode).isEqualTo(StartupException.ERR_WRONG_DISK_STATE));
+        assertThat(Files.exists(DseUpgradeMarker.path())).isFalse();
     }
 
     @Test

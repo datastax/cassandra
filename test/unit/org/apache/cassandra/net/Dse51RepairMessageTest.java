@@ -33,14 +33,20 @@ import org.junit.Before;
 import org.junit.BeforeClass;
 import org.junit.Test;
 
+import org.apache.cassandra.SchemaLoader;
 import org.apache.cassandra.Util;
 import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.db.marshal.Int32Type;
+import org.apache.cassandra.db.marshal.UTF8Type;
 import org.apache.cassandra.dsecompat.Dse51Fixtures;
 import org.apache.cassandra.dsecompat.DseFixtures;
 import org.apache.cassandra.io.util.DataInputBuffer;
 import org.apache.cassandra.io.util.DataOutputBuffer;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.metrics.MessagingMetrics;
+import org.apache.cassandra.schema.KeyspaceParams;
+import org.apache.cassandra.schema.TableId;
+import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.utils.Pair;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 
@@ -58,7 +64,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * repair and of the full sequential one captured between DSE 5.1.51 nodes ({@link Dse51Fixtures#messages}); one split
  * over the frames of a large message is made from a captured {@code PREPARE_MESSAGE}. The same handler answers the read
  * of a Thrift client a DSE 5.1 coordinator forwards with a failure response; that read is the captured read of the
- * fixtures with Apache Cassandra 3.x's Thrift flag set, which no capture holds.
+ * fixtures with Apache Cassandra 3.x's Thrift flag set, which no capture holds, and the captured reads of a table
+ * restricted to rows, which carry DSE 5.1's row-level access control.
  */
 public class Dse51RepairMessageTest
 {
@@ -79,7 +86,14 @@ public class Dse51RepairMessageTest
     @BeforeClass
     public static void init()
     {
-        DatabaseDescriptor.daemonInitialization();
+        SchemaLoader.prepareServer();
+        // test_ks.rlac as DSE 5.1.51 defined it, so that the captured reads find their table
+        TableId id = TableId.fromUUID(Dse51Fixtures.RLAC_TABLE_ID);
+        SchemaLoader.createKeyspace("test_ks", KeyspaceParams.simple(1),
+                                    TableMetadata.builder("test_ks", "rlac", id)
+                                                 .addPartitionKeyColumn("region", UTF8Type.instance)
+                                                 .addClusteringColumn("id", Int32Type.instance)
+                                                 .addRegularColumn("v", UTF8Type.instance));
     }
 
     @Before
@@ -206,6 +220,38 @@ public class Dse51RepairMessageTest
         assertThat(sent.get(0).left.id()).isEqualTo(header.id);
         assertFailureResponse(sent.get(0).left);
         assertThat(DseCompatRefusals.count(DseCompat.REFUSED_DSE51_THRIFT_READ)).isEqualTo(1);
+    }
+
+    /**
+     * The captured reads of a table restricted to rows (RESTRICT ROWS), whose row filter holds DSE 5.1's row-level
+     * access control as a user expression: refused when read, never served without it, answered with a failure
+     * response each, as they ask for one, and counted; the connection reads the next message.
+     */
+    @Test
+    public void theReadsWithRowLevelAccessControlAreAnsweredWithFailures() throws Throwable
+    {
+        List<Dse51Fixtures.Message> reads = DSE51.messages("rlac-read");
+        InetAddressAndPort coordinator = InetAddressAndPort.getByName(reads.get(0).from);
+        List<byte[]> frame = new ArrayList<>();
+        List<Long> ids = new ArrayList<>();
+        for (Dse51Fixtures.Message read : reads)
+        {
+            frame.add(read.bytes);
+            ids.add(header(read.bytes, coordinator).id);
+        }
+        frame.add(DSE51.messages("gossip-digest-ack").get(0).bytes);
+
+        process(coordinator, frame);
+        awaitReceived(1);
+        List<Long> answered = new ArrayList<>();
+        for (Pair<Message<?>, InetAddressAndPort> response : sent)
+        {
+            assertThat(response.right).isEqualTo(coordinator);
+            assertFailureResponse(response.left);
+            answered.add(response.left.id());
+        }
+        assertThat(answered).containsExactlyElementsOf(ids);
+        assertThat(DseCompatRefusals.count(DseCompat.REFUSED_DSE51_RLAC_READ)).isEqualTo(reads.size());
     }
 
     /** Outside DSE_5_1 the verb id 32 is not one of the pre-4.0 dialect: the header fails, as before. */
