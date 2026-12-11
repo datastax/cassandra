@@ -23,12 +23,15 @@ import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
+import org.apache.cassandra.db.rows.CellData;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.exceptions.ConfigurationException;
 import org.apache.cassandra.io.sstable.format.big.BigFormat;
 import org.apache.cassandra.net.DseCompat;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.CONFIG_ALLOW_SYSTEM_PROPERTIES;
+import static org.apache.cassandra.config.CassandraRelevantProperties.SSTABLE_CHECKSUM_TYPE;
 import static org.apache.cassandra.config.CassandraRelevantProperties.SSTABLE_COMPRESSION_SELECTOR_CLASS;
 import static org.apache.cassandra.config.CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION;
 import static org.apache.cassandra.utils.StorageCompatibilityMode.DSE_5_1;
@@ -37,9 +40,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * Offline tools reading a cassandra.yaml that says {@code storage_compatibility_mode: DSE_5_1} run with the storage
- * mode {@code NONE} and inherit the checks of its on-disk settings: the big format, the compression selector (when
- * they write) and {@code flush_compression}, and numeric generations. In a class of its own:
- * {@code toolInitialization} happens once per JVM.
+ * mode {@code NONE} and inherit the checks of its on-disk settings: the big format, {@code flush_compression} and
+ * numeric generations at initialization; the compression selector and the checksum type where they write. In a class
+ * of its own: {@code toolInitialization} happens once per JVM.
  */
 public class Dse51ModeToolTest
 {
@@ -84,6 +87,12 @@ public class Dse51ModeToolTest
             assertThat(DatabaseDescriptor.getSelectedSSTableFormat().name()).isEqualTo(BigFormat.NAME);
             assertThat(DatabaseDescriptor.isUUIDSSTableIdentifiersEnabled()).isFalse();
             assertThat(DatabaseDescriptor.getPaxosVariant()).isEqualTo(Config.PaxosVariant.v2);
+            // the version a tool writes, with the storage mode NONE, and its deletion times, capped in 2038
+            assertThat(DatabaseDescriptor.getStorageCompatibilityMode()).isEqualTo(StorageCompatibilityMode.NONE);
+            assertThat(DatabaseDescriptor.getSelectedSSTableFormat().getLatestVersion().version)
+            .isEqualTo(DseCompatibilityConfig.DSE_51_BIG_VERSION);
+            assertThat(CellData.getVersionedMaxDeletiontionTime())
+            .isEqualTo((long) CellData.MAX_DELETION_TIME_2038_LEGACY_CAP);
 
             // a tool refuses the format and the flush compressors the daemon refuses
             Config bti = new Config();
@@ -99,7 +108,19 @@ public class Dse51ModeToolTest
             .isInstanceOf(ConfigurationException.class)
             .hasMessage(Dse51ModeConfigTest.flushCompressionRefusal(Config.FlushCompression.adaptive,
                                                                      "AdaptiveCompressor"));
-            // and the compression selector when it builds the writer of a data file
+            // the checksum type and the compression selector come from the tool's own JVM options: refused where it
+            // builds the writer of a data file, not at its initialization, which nodetool and the tools that only read
+            // sstables share
+            try (WithProperties checksum = new WithProperties().set(SSTABLE_CHECKSUM_TYPE, "CRC32C"))
+            {
+                Config config = new Config();
+                config.storage_compatibility_mode = DSE_5_1;
+                config.sstable.selected_format = BigFormat.NAME;
+                DseCompatibilityConfig.apply(config);
+                assertThatThrownBy(DseCompatibilityConfig::checkToolSSTableOutput)
+                .isInstanceOf(ConfigurationException.class)
+                .hasMessage(Dse51ModeConfigTest.checksumTypeRefusal("CRC32C"));
+            }
             DseCompatibilityConfig.checkToolSSTableOutput();
             String custom = "org.example.CustomSelector";
             try (WithProperties selector = new WithProperties().set(SSTABLE_COMPRESSION_SELECTOR_CLASS, custom))

@@ -62,14 +62,19 @@ public class DataComponent
         DseCompatibilityConfig.checkToolSSTableOutput();
         if (metadata.params.compression.isEnabled())
         {
-            final CompressionParams compressionParams = buildCompressionParams(metadata, operationType);
+            CompressionParams compressionParams = buildCompressionParams(metadata, operationType);
+            boolean pre40Layout = descriptor.version.hasPre40Encoding();
+            // 3.x readers decompress every chunk: a table's min_compress_ratio does not apply
+            if (pre40Layout)
+                compressionParams = compressionParams.withEveryChunkCompressed();
             return new CompressedSequentialWriter(descriptor.fileFor(Components.DATA),
                                                   descriptor.fileFor(Components.COMPRESSION_INFO),
                                                   descriptor.fileFor(digestComponent),
                                                       checksumType,
                                                   options,
                                                   compressionParams,
-                                                  metadataCollector);
+                                                  metadataCollector,
+                                                  pre40Layout);
         }
         else
         {

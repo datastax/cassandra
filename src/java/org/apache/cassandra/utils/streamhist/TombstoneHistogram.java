@@ -22,9 +22,11 @@ import java.io.IOException;
 import org.apache.cassandra.db.TypeSizes;
 import org.apache.cassandra.db.rows.Cell;
 import org.apache.cassandra.io.ISerializer;
+import org.apache.cassandra.io.sstable.SSTable;
 import org.apache.cassandra.io.sstable.format.Version;
 import org.apache.cassandra.io.util.DataInputPlus;
 import org.apache.cassandra.io.util.DataOutputPlus;
+import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.utils.streamhist.StreamingTombstoneHistogramBuilder.DataHolder;
 
 /**
@@ -71,7 +73,11 @@ public class TombstoneHistogram
 
     public static HistogramSerializer getSerializer(Version version)
     {
-        return version.hasUIntDeletionTime() ? HistogramSerializer.instance : LegacyHistogramSerializer.instance;
+        if (version.hasUIntDeletionTime())
+            return HistogramSerializer.instance;
+        if (version.hasPre40Encoding() && DseCompat.writesForDse51())
+            return Pre40HistogramSerializer.instance;
+        return LegacyHistogramSerializer.instance;
     }
 
     public static class HistogramSerializer implements ISerializer<TombstoneHistogram>
@@ -191,6 +197,27 @@ public class TombstoneHistogram
             return (value < 0L || value > Cell.MAX_DELETION_TIME_2038_LEGACY_CAP)
                    ? Cell.MAX_DELETION_TIME_2038_LEGACY_CAP
                    : (int) value;
+        }
+    }
+
+    /**
+     * Big {@code me} in the DSE 5.1 mode: the legacy layout with the maximum bin size first, as Cassandra 3.x writes
+     * it, not the number of bins, which DSE 5.1 would take for that maximum.
+     */
+    public static class Pre40HistogramSerializer extends LegacyHistogramSerializer
+    {
+        public static final Pre40HistogramSerializer instance = new Pre40HistogramSerializer();
+
+        @Override
+        public void serialize(TombstoneHistogram histogram, DataOutputPlus out) throws IOException
+        {
+            out.writeInt(SSTable.TOMBSTONE_HISTOGRAM_BIN_SIZE);
+            out.writeInt(histogram.size());
+            histogram.forEach((point, value) ->
+                              {
+                                  out.writeDouble((double) point);
+                                  out.writeLong((long) value);
+                              });
         }
     }
 }
