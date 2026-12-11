@@ -42,6 +42,7 @@ import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.TableId;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.service.ClientState;
+import org.apache.cassandra.service.DseUpgradeGuards;
 import org.apache.cassandra.service.QueryState;
 import org.apache.cassandra.service.StorageProxy;
 import org.apache.cassandra.transport.Dispatcher;
@@ -93,6 +94,7 @@ public class TruncateStatement implements CQLStatement, CQLStatement.SingleKeysp
     @Override
     public ResultMessage execute(QueryState state, QueryOptions options, Dispatcher.RequestTime requestTime) throws InvalidRequestException, TruncateException
     {
+        refuseInDseMode();
         try
         {
             TableMetadata metaData = Schema.instance.getTableMetadata(keyspace(), name());
@@ -120,6 +122,7 @@ public class TruncateStatement implements CQLStatement, CQLStatement.SingleKeysp
 
     public ResultMessage executeLocally(QueryState state, QueryOptions options)
     {
+        refuseInDseMode();
         try
         {
             TableMetadata metaData = Schema.instance.getTableMetadata(keyspace(), name());
@@ -144,6 +147,13 @@ public class TruncateStatement implements CQLStatement, CQLStatement.SingleKeysp
             throw new TruncateException(e);
         }
         return null;
+    }
+
+    private void refuseInDseMode()
+    {
+        TableMetadata metadata = Schema.instance.getTableMetadata(keyspace(), name());
+        if (metadata != null && !metadata.isView() && !metadata.isVirtual())
+            DseUpgradeGuards.refuseTruncate(keyspace());
     }
 
     private void executeForVirtualTable(TableId id)

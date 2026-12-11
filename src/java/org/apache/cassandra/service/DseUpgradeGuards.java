@@ -29,6 +29,7 @@ import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.net.DseCompatRefusals;
 import org.apache.cassandra.net.DsePeers;
+import org.apache.cassandra.schema.Schema;
 
 import static org.apache.cassandra.net.DseCompatRefusals.Reason.UPGRADE_IN_PROGRESS;
 
@@ -37,7 +38,7 @@ import static org.apache.cassandra.net.DseCompatRefusals.Reason.UPGRADE_IN_PROGR
  * bootstrap, replace, bootstrap resume, join, decommission, removenode, move, rebuild, repair, refresh, import, an
  * incoming bulk load, resetlocalschema and a change to a Paxos v2 {@code paxos_variant} are refused and counted for
  * {@code nodetool compatstatus}; {@code assassinate} and {@code removenode force}, which stream nothing, are allowed
- * with a WARN. In a DSE mode schema, role and permission changes are refused too, unless
+ * with a WARN. In a DSE mode schema, role and permission changes and {@code TRUNCATE} are refused too, unless
  * {@code -Dcassandra.storage_compatibility_mode.allow_ddl=true}. A new node also refuses to join when its shadow round
  * shows DSE nodes ({@link #refuseJoinWithDsePeersInGossip}).
  */
@@ -131,6 +132,26 @@ public final class DseUpgradeGuards
     {
         if (schemaChangesFrozen())
             throw new InvalidRequestException(DseCompatRefusals.refuse(ROLE_CHANGE, UPGRADE_IN_PROGRESS));
+    }
+
+    /**
+     * Refuses {@code TRUNCATE} of a table of a replicated keyspace while the schema is frozen: a node rolled back to DSE
+     * has its truncation records of before the upgrade again, so it applies the hints from before the truncation that
+     * others held for it.
+     */
+    public static void refuseTruncate(String keyspace) throws InvalidRequestException
+    {
+        String refusal = truncateRefusal(keyspace);
+        if (refusal != null)
+            throw new InvalidRequestException(refusal);
+    }
+
+    /** Counts the refusal of {@code TRUNCATE} of a table of {@code keyspace} and returns its text; null if allowed. */
+    public static String truncateRefusal(String keyspace)
+    {
+        return schemaChangesFrozen() && !Schema.isKeyspaceWithLocalStrategy(keyspace)
+               ? DseCompatRefusals.refuse("TRUNCATE", UPGRADE_IN_PROGRESS)
+               : null;
     }
 
     /** Refuses a schema change that would change the schema, once {@code AlterSchemaStatement} found it frozen. */

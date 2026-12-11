@@ -21,6 +21,7 @@ import org.junit.Before;
 import org.junit.BeforeClass;
 import org.junit.Test;
 
+import com.datastax.driver.core.PreparedStatement;
 import com.datastax.driver.core.exceptions.InvalidQueryException;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.CQLTester;
@@ -31,6 +32,7 @@ import org.apache.cassandra.net.DseCompatRefusals;
 import org.apache.cassandra.net.DseCompatRefusalsCounters;
 import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.service.DseUpgradeGuards;
+import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.triggers.TriggersTest;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 
@@ -290,6 +292,39 @@ public class Dse6SchemaFreezeTest extends CQLTester
         assertThat(DseCompatRefusals.count("CREATE MATERIALIZED VIEW")).isEqualTo(3);
         assertThat(DseCompatRefusals.count(DseUpgradeGuards.SCHEMA_CHANGE)).isZero();
         assertThat(Schema.instance.getKeyspaceMetadata(KEYSPACE).views.getNullable("dse6_view")).isNull();
+    }
+
+    /**
+     * TRUNCATE of a replicated table is refused with the freeze, through CQL and JMX, and the property lifts it; a local
+     * table is not.
+     */
+    @Test
+    public void truncateIsRefusedWithTheFreeze() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, v int)");
+        execute("INSERT INTO %s (k, v) VALUES (1, 1)");
+        String refusal = "storage_compatibility_mode DSE_6_8 refuses TRUNCATE: it is not available while the upgrade " +
+                         "from DSE is in progress";
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
+        assertThatThrownBy(() -> execute("TRUNCATE %s")).isInstanceOf(InvalidRequestException.class)
+                                                         .hasMessage(refusal);
+        // prepared in the mode, refused at execution
+        PreparedStatement prepared = sessionNet().prepare("TRUNCATE " + KEYSPACE + '.' + currentTable());
+        assertThatThrownBy(() -> sessionNet().execute(prepared.bind()))
+        .isInstanceOf(InvalidQueryException.class)
+        .hasMessage(refusal);
+        assertThatThrownBy(() -> StorageService.instance.truncate(KEYSPACE, currentTable()))
+        .isInstanceOf(UnsupportedOperationException.class)
+        .hasMessage(refusal);
+        assertRows(execute("SELECT k, v FROM %s"), row(1, 1));
+        execute("TRUNCATE system.available_ranges_v2");
+
+        try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true))
+        {
+            execute("TRUNCATE %s");
+        }
+        assertEmpty(execute("SELECT k, v FROM %s"));
+        assertThat(DseCompatRefusals.count("TRUNCATE")).isEqualTo(3);
     }
 
     @Test
