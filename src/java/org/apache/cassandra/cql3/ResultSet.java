@@ -118,25 +118,7 @@ public class ResultSet implements Redactable
             StringBuilder sb = new StringBuilder();
             sb.append(metadata).append('\n');
             for (List<ByteBuffer> row : rows)
-            {
-                for (int i = 0; i < row.size(); i++)
-                {
-                    ByteBuffer v = row.get(i);
-                    if (v == null)
-                    {
-                        sb.append(" | null");
-                    }
-                    else
-                    {
-                        sb.append(" | ");
-                        if (metadata.flags.contains(Flag.NO_METADATA))
-                            sb.append(redaction.shouldRedact() ? RedactionUtil.redact(v, false) : "0x" + ByteBufferUtil.bytesToHex(v));
-                        else
-                            sb.append(metadata.names.get(i).type.getString(v, redaction));
-                    }
-                }
-                sb.append('\n');
-            }
+                appendRow(sb, row, redaction);
             sb.append("---");
             return sb.toString();
         }
@@ -144,6 +126,28 @@ public class ResultSet implements Redactable
         {
             throw new RuntimeException(e);
         }
+    }
+
+    private void appendRow(StringBuilder sb, List<ByteBuffer> row, Redaction redaction)
+    {
+        for (int i = 0; i < row.size(); i++)
+            appendValue(sb, i, row.get(i), redaction);
+        sb.append('\n');
+    }
+
+    private void appendValue(StringBuilder sb, int colIndex, ByteBuffer v, Redaction redaction)
+    {
+        if (v == null)
+        {
+            sb.append(" | null");
+            return;
+        }
+
+        sb.append(" | ");
+        if (metadata.flags.contains(Flag.NO_METADATA))
+            sb.append(redaction.shouldRedact() ? RedactionUtil.redact(v, false) : "0x" + ByteBufferUtil.bytesToHex(v));
+        else
+            sb.append(metadata.names.get(colIndex).type.getString(v, redaction));
     }
 
     public ResultSet withOverriddenKeyspace(UnaryOperator<String> keyspaceMapper)
