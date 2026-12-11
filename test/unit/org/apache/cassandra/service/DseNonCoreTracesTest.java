@@ -39,6 +39,7 @@ import org.apache.cassandra.dsecompat.DseFixtures;
 import org.apache.cassandra.dsecompat.DseFixtures.DseVersion;
 import org.apache.cassandra.exceptions.StartupException;
 import org.apache.cassandra.io.util.File;
+import org.apache.cassandra.locator.LocalStrategy;
 import org.apache.cassandra.nodes.Dse6UpgradeNodesPersistence;
 import org.apache.cassandra.schema.IndexMetadata;
 import org.apache.cassandra.schema.KeyspaceMetadata;
@@ -278,19 +279,37 @@ public class DseNonCoreTracesTest extends CQLTester
         }
     }
 
+    /**
+     * DSE_5_1 refuses the traces of DSE 6 and those of DSE 5.1: the keyspaces of its Analytics and Search, and the
+     * three keyspaces of a graph, named by the graph's, the last of LocalStrategy as DSE 5.1 writes it; user keyspaces
+     * with the same suffixes are no trace, nor are any of these in DSE 6.
+     */
     @Test
     public void theDse51ModeRefusesTheStartToo() throws Throwable
     {
-        schemaChange("CREATE KEYSPACE dse_advrep" + SIMPLE);
+        List<String> keyspaces = List.of("dse_advrep", "spark_system", "solr_admin", "g", "g_system", "g_pvt",
+                                         "h_system", "h_pvt", "orders", "orders_system", "orders_pvt");
+        for (String keyspace : keyspaces)
+            schemaChange("CREATE KEYSPACE " + keyspace + SIMPLE);
+        executeOnceInternal("UPDATE system_schema.keyspaces SET replication = {'class': '" +
+                            LocalStrategy.class.getName() + "'} WHERE keyspace_name = 'g_pvt'");
         try
         {
             DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
-            assertThat(refusal()).isEqualTo(REFUSAL.replace("DSE_6_8", "DSE_5_1") + "[keyspace dse_advrep]");
+            String refusal = refusal();
+            assertThat(refusal).startsWith(REFUSAL.replace("DSE_6_8", "DSE_5_1") + '[');
+            List<String> found = List.of(refusal.substring(refusal.indexOf('[') + 1, refusal.length() - 1)
+                                                .split(", "));
+            assertThat(found).containsExactlyInAnyOrder("keyspace dse_advrep", "keyspace spark_system",
+                                                        "keyspace solr_admin", "graph keyspace g");
+            dse6();
+            assertThat(refusal()).isEqualTo(REFUSAL + "[keyspace dse_advrep]");
         }
         finally
         {
             DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
-            schemaChange("DROP KEYSPACE dse_advrep");
+            for (String keyspace : keyspaces)
+                schemaChange("DROP KEYSPACE " + keyspace);
         }
     }
 
