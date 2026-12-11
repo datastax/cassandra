@@ -224,7 +224,7 @@ public class PurgeCoverageRecorderTest extends CQLTester
      */
     private PurgeCoverageRecorder.RingAtStart ringAtStart(RepairSession session)
     {
-        return PurgeCoverageRecorder.RingAtStart.capture(cfs, desc(session), allEndpoints(session));
+        return PurgeCoverageRecorder.RingAtStart.capture(session, cfs, desc(session), allEndpoints(session));
     }
 
     /**
@@ -705,6 +705,27 @@ public class PurgeCoverageRecorderTest extends CQLTester
         asks.get(1).fail(RequestFailureReason.UNKNOWN);
 
         assertFalse(recorded.get(10, TimeUnit.SECONDS));
+        asks.get(2).respond(new PurgeCoverageResponse(true, 2000));
+        assertEquals(3, messaging.sent.size());
+    }
+
+    /**
+     * A response the round does not wait for, as a second one from a participant, fails the round rather than leaving
+     * it, and so the job, waiting: the repair records nothing.
+     */
+    @Test
+    public void unexpectedResponseFailsRound() throws Exception
+    {
+        RepairSession session = coveringSession();
+        CapturingMessaging messaging = new CapturingMessaging();
+        Future<Boolean> recorded = record(messaging, session, desc(session));
+
+        List<Sent> asks = messaging.sent(PURGE_COVERAGE_REQ, 3);
+        asks.get(0).respond(new PurgeCoverageResponse(true, 2000));
+        asks.get(0).respond(new PurgeCoverageResponse(true, 2000));
+
+        assertFalse(recorded.get(10, TimeUnit.SECONDS));
+        asks.get(1).respond(new PurgeCoverageResponse(true, 2000));
         asks.get(2).respond(new PurgeCoverageResponse(true, 2000));
         assertEquals(3, messaging.sent.size());
     }

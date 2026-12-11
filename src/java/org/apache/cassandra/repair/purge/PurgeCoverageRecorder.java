@@ -184,20 +184,9 @@ public final class PurgeCoverageRecorder extends AsyncFuture<Boolean>
             || ringAtStart == null)
             return Coverage.NOT_ASKED;
 
-        // Incremental repairs do not count. Preview and paxos-only repairs sync no data, push and pull repairs sync it
-        // one way only, and the participants of an offline service repair are not taken from the ring.
-        if (session.isIncremental)
-            return Coverage.notCovering("an incremental repair does not count");
-        if (session.previewKind.isPreview())
-            return Coverage.notCovering("a preview repair syncs no data");
-        if (session.paxosOnly)
-            return Coverage.notCovering("a paxos-only repair syncs no data");
-        if (session.pushRepair)
-            return Coverage.notCovering("a push repair syncs data one way only");
-        if (session.pullRepair)
-            return Coverage.notCovering("a pull repair syncs data one way only");
-        if (session.offlineService)
-            return Coverage.notCovering("the participants of an offline service repair are not taken from the ring");
+        Coverage notCountingKind = notCountingKind(session);
+        if (notCountingKind != null)
+            return notCountingKind;
 
         // A transient replica only streams to the full replicas, so a deletion it missed never reaches it. Checked for the
         // keyspace, as the job's own list of transient replicas leaves out this node, and for the job, as the keyspace's
@@ -212,6 +201,30 @@ public final class PurgeCoverageRecorder extends AsyncFuture<Boolean>
             return Coverage.notCovering("the forced repair left out a replica that was down");
 
         return ringAtStart.since(allReplicas(cfs.keyspace, desc.ranges, allEndpoints), cfs.keyspace, parentSession);
+    }
+
+    /**
+     * Incremental repairs do not count. Preview and paxos-only repairs sync no data, push and pull repairs sync it one
+     * way only, and the participants of an offline service repair are not taken from the ring.
+     *
+     * @return why a repair of the session's kind does not cover deletions, or null if it may
+     */
+    @Nullable
+    private static Coverage notCountingKind(RepairSession session)
+    {
+        if (session.isIncremental)
+            return Coverage.notCovering("an incremental repair does not count");
+        if (session.previewKind.isPreview())
+            return Coverage.notCovering("a preview repair syncs no data");
+        if (session.paxosOnly)
+            return Coverage.notCovering("a paxos-only repair syncs no data");
+        if (session.pushRepair)
+            return Coverage.notCovering("a push repair syncs data one way only");
+        if (session.pullRepair)
+            return Coverage.notCovering("a pull repair syncs data one way only");
+        if (session.offlineService)
+            return Coverage.notCovering("the participants of an offline service repair are not taken from the ring");
+        return null;
     }
 
     /**
@@ -240,12 +253,13 @@ public final class PurgeCoverageRecorder extends AsyncFuture<Boolean>
             if (!participants.equals(TableRepairPurgeHistory.replicasOf(range.right, strategy, ring, pendingRanges)))
                 return notReplicasOf(endpoints, range.right, range);
 
-            // the ring tokens in the range, in ring order from its lower bound, which is not in it
+            // the ring tokens in the range, in ring order from its lower bound, which is not in it, but for its upper
+            // bound, checked above
             Iterator<Token> tokens = TokenMetadata.ringIterator(ring.sortedTokens(), range.left, false);
             while (tokens.hasNext())
             {
                 Token token = tokens.next();
-                if (token.equals(range.left))
+                if (token.equals(range.left) || token.equals(range.right))
                     continue;
                 if (!range.contains(token))
                     break;
@@ -301,9 +315,11 @@ public final class PurgeCoverageRecorder extends AsyncFuture<Boolean>
      * coordinator registered its parent session, not from the job's: a participant may validate for the job the snapshot
      * it took for an earlier job of the repair.
      * <p>
-     * A node restarting with its tokens, location and host id unchanged is not counted, so that it does not void the jobs
-     * in flight. Nor is a pending range that comes and goes in between: the participants, the natural replicas
-     * throughout, received every write the pending replica did, and nothing was streamed to them.
+     * A node restarting with its tokens, location and host id unchanged changes neither count. A pending range is not
+     * counted, as one that comes and goes does not change what the participants validate: a write succeeds only
+     * once its consistency level's worth of natural replicas have acknowledged it besides the pending ones (see
+     * {@link org.apache.cassandra.db.ConsistencyLevel#blockForWrite}), CL.ANY aside, and nothing a pending replica holds
+     * is streamed to the natural replicas.
      */
     public static final class RingAtStart
     {
@@ -317,18 +333,21 @@ public final class PurgeCoverageRecorder extends AsyncFuture<Boolean>
         /**
          * @param desc the job
          * @param allEndpoints every participant of the job, this node included
-         * @return what the ring tells of the job's participants now, or null, reading nothing, if the flag or the table's
-         * option is off: the job then records nothing
+         * @return what the ring tells of the job's participants now, or, without reading it, why a repair of the
+         * session's kind does not cover deletions; or null, reading nothing, if the flag or the table's option is off:
+         * the job then records nothing
          */
         @Nullable
-        public static RingAtStart capture(ColumnFamilyStore cfs, RepairJobDesc desc, Collection<InetAddressAndPort> allEndpoints)
+        public static RingAtStart capture(RepairSession session, ColumnFamilyStore cfs, RepairJobDesc desc,
+                                          Collection<InetAddressAndPort> allEndpoints)
         {
             if (!DatabaseDescriptor.getRepairCoveredTombstonePurgeEnabled() || !cfs.onlyPurgeRepairCoveredTombstones())
                 return null;
 
             try
             {
-                return new RingAtStart(allReplicas(cfs.keyspace, desc.ranges, allEndpoints));
+                Coverage notCountingKind = notCountingKind(session);
+                return new RingAtStart(notCountingKind != null ? notCountingKind : allReplicas(cfs.keyspace, desc.ranges, allEndpoints));
             }
             catch (Throwable t)
             {
@@ -340,9 +359,12 @@ public final class PurgeCoverageRecorder extends AsyncFuture<Boolean>
         }
 
         /**
-         * The ring counts each change as it makes it, under the same lock, and the keyspace counts a change of its
-         * replication before its strategy is visible, so once a read of the ring and the strategy shows a change undone,
-         * the change has been counted: the counts are read after them.
+         * A change is counted no later than a read can see it: the ring counts it under the lock it makes it under, and
+         * the keyspace counts a change of its replication before it publishes the new strategy. So the counts, read here
+         * after the ring and the strategy, include every change a read of them shows, the undoing of an earlier one
+         * included. The counts the repair started with were read before the job read the ring at its start: a change
+         * they include and that read did not show yet shows in the read here, unless it was undone, which is counted
+         * after them.
          *
          * @param replicas what {@link #allReplicas} tells now
          * @param keyspace the keyspace whose ring and strategy {@link #allReplicas} read
@@ -497,7 +519,12 @@ public final class PurgeCoverageRecorder extends AsyncFuture<Boolean>
                 return;
 
             if (!waitingResponse.remove(msg.from()))
-                throw new IllegalArgumentException("Received unexpected response from " + msg.from());
+            {
+                // the round must end whatever it is answered, as the job waits for it
+                tryFailure(new IllegalStateException("Unexpected response to " + verb + " from " + msg.from() +
+                                                     ", which is not a participant or has answered already"));
+                return;
+            }
 
             responses.put(msg.from(), msg.payload);
             if (waitingResponse.isEmpty())

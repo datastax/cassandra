@@ -134,7 +134,7 @@ public class RepairJob extends AsyncFuture<RepairResult> implements Runnable
         List<InetAddressAndPort> allEndpoints = new ArrayList<>(session.state.commonRange.endpoints);
         allEndpoints.add(ctx.broadcastAddressAndPort());
         // what the job's purge coverage round checks the ring against once the job has synced
-        PurgeCoverageRecorder.RingAtStart ringAtStart = PurgeCoverageRecorder.RingAtStart.capture(cfs, desc, allEndpoints);
+        PurgeCoverageRecorder.RingAtStart ringAtStart = PurgeCoverageRecorder.RingAtStart.capture(session, cfs, desc, allEndpoints);
 
         Future<Void> paxosRepair;
         if (paxosRepairEnabled() && ((useV2() && session.repairPaxos) || session.paxosOnly))
