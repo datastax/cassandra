@@ -102,10 +102,39 @@ deletion) and the two of partition 3 (range deletion, inclusive at both ends); t
 removes no row. That leaves 196 live regular rows (`DseFixtures.COLLECTION_TABLE_LIVE_REGULAR_ROWS`).
 The static row of partition 3 (`s = 30`) survives the range deletion, so `SELECT count(*) FROM t`
 answers 197 (`COLLECTION_TABLE_COUNT_STAR`: one extra row for the one static-only partition,
-`COLLECTION_TABLE_STATIC_ONLY_PARTITIONS`). `WHERE v = 'val50'` returns (25, ck2). Trie format `bb`,
-numeric generation 1, with the SAI components in the `aa` naming (6.8.65, `SAI_…`) and the `ca`
-naming (6.9.26, `SAI+ca+…`). Both sets were written with the statements above, and both were read by this
-tree on an upgraded node, cold, with the index served in place.
+`COLLECTION_TABLE_STATIC_ONLY_PARTITIONS`). Trie format `bb`, numeric generation 1, with the SAI
+components in the `aa` naming (6.8.65, `SAI_…`) and the `ca` naming (6.9.26, `SAI+ca+…`). The 6.8.65
+set was produced with the statements above, and `WHERE v = 'val50'` returns (25, ck2) there. The
+6.9.26 set was produced with the same deletions and the same live rows, but other values: in
+partitions 4 to 100, `v` is `'val<2 * i + j>'` and `n` is 100 times that number (so
+`WHERE v = 'val50'` returns (24, ck2) there), and the lists and static values differ from the
+statements above too (the static row of partition 3 holds `s = 30` in both sets); partition 2 has
+`v = 'val4'` for `ck2`, and the cell `v` of `ck1` (`'val3'`) deleted, as listed.
+`DseSaiFormatCompatibilityTest` reads both sets with the index served in place.
+
+## `sstables/dse-6.8.66-t100/`
+
+One flush of a table with an SAI index on long text values, written on 2026-12-06 by a single node of the
+`docker.io/datastax/dse-server:6.8.66` image (`RELEASE_VERSION` `4.0.0.6866`), as run with `cqlsh`:
+
+```
+CREATE KEYSPACE ks WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 1};
+CREATE TABLE ks.t100 (k int PRIMARY KEY, v text);
+CREATE CUSTOM INDEX t100_v_idx ON ks.t100 (v) USING 'StorageAttachedIndex';
+-- for k in 0..99, v = the first 200 hex digits of SHA-256('<k>-0'), SHA-256('<k>-1'), ... concatenated:
+INSERT INTO ks.t100 (k, v) VALUES (<k>, '<v>');
+```
+
+followed by `nodetool flush ks`. Trie format `bb`, numeric generation 1, SAI in the `aa` naming. The footer checksum
+of `SAI_t100_v_idx_TermsData.db` (`84dabb94`) isn't the CRC32 of the bytes before it (`fbc37e2b`); those of the other
+SAI files are. `DseSaiFormatCompatibilityTest` verifies the sstable.
+
+## `sstables/dse-6.9.26-t100/`
+
+The same table, index and statements as `sstables/dse-6.8.66-t100/`, written on 2026-12-08 by a single DSE 6.9.26 node
+(`RELEASE_VERSION` `4.0.0.6926`), followed by `nodetool flush ks`. Trie format `bb`, numeric generation 1, SAI in the
+`ca` naming. The footer checksum of every SAI file, `SAI+ca+t100_v_idx+TermsData.db` included, is the CRC32 of the bytes
+before it. `DseSaiFormatCompatibilityTest` verifies the sstable.
 
 ## `sstables/dse-6.8.65-mv/`
 
