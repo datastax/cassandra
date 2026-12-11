@@ -51,6 +51,8 @@ import org.assertj.core.api.Assertions;
  * {@link org.apache.cassandra.net.ResponseVerbHandler} from replica responses are visible in the
  * coordinator's {@link org.apache.cassandra.sensors.SensorsRegistry}.
  *
+ * <p>Covers single-partition reads, mutations, and multi-partition reads (both paged and unpaged).
+ *
  * <p>Uses {@value NODES_COUNT} nodes with {@link ConsistencyLevel#ALL}. Node 1 is always the
  * coordinator; nodes 2 through {@value NODES_COUNT} are remote replicas. Node 2 is used as the
  * per-replica reference in assertions — all remote replicas process the same data so their
@@ -248,6 +250,89 @@ public class CoordinatorSensorRegistrySyncTest extends TestBaseImpl
                   .isEqualTo(0D);
         Assertions.assertThat(coordinator[1])
                   .describedAs("coordinator READ_COST must be positive")
+                  .isGreaterThan(0D);
+    }
+
+    /**
+     * Verifies read sensor propagation via {@code StorageProxy.read()} for multi-partition reads — non-paging path.
+     */
+    @Test
+    public void testMultiPartitionReadSensorsSyncedToRegistry_NoPaging()
+    {
+        testMultiPartitionReadSensorsSyncedToRegistry(false);
+    }
+
+    /**
+     * Verifies read sensor propagation via {@code StorageProxy.read()} for multi-partition reads — paging path.
+     */
+    @Test
+    public void testMultiPartitionReadSensorsSyncedToRegistry_Paging()
+    {
+        testMultiPartitionReadSensorsSyncedToRegistry(true);
+    }
+
+    private void testMultiPartitionReadSensorsSyncedToRegistry(boolean paging)
+    {
+        String tbl = "tbl_multi_read_" + (paging ? "paging" : "nopaging") + "_sync";
+        cluster.schemaChange(withKeyspace("CREATE TABLE IF NOT EXISTS %s." + tbl + " (pk int PRIMARY KEY, v1 text)"));
+        cluster.get(1).runOnInstance(() -> {
+            executeWithResult(withKeyspace("INSERT INTO %s." + tbl + " (pk, v1) VALUES (1, 'hello 1')"));
+            executeWithResult(withKeyspace("INSERT INTO %s." + tbl + " (pk, v1) VALUES (2, 'hello 2')"));
+            executeWithResult(withKeyspace("INSERT INTO %s." + tbl + " (pk, v1) VALUES (3, 'hello 3')"));
+        });
+
+        AtomicReference<double[]> preCoordinatorRef = new AtomicReference<>();
+        cluster.get(1).acceptsOnInstance(
+        (IIsolatedExecutor.SerializableConsumer<AtomicReference<double[]>>) r -> r.set(new double[]{ registryValueOnNode(tbl, Type.READ_BYTES),
+                                                                                                     registryValueOnNode(null, Type.READ_COST) })).accept(preCoordinatorRef);
+
+        AtomicReference<double[]> preReplicaRef = new AtomicReference<>();
+        cluster.get(2).acceptsOnInstance(
+        (IIsolatedExecutor.SerializableConsumer<AtomicReference<double[]>>) r -> r.set(new double[]{ registryValueOnNode(tbl, Type.READ_BYTES),
+                                                                                                     registryValueOnNode(null, Type.READ_COST) })).accept(preReplicaRef);
+
+        AtomicReference<double[]> postCoordinatorRef = new AtomicReference<>();
+        cluster.get(1).acceptsOnInstance(
+        (IIsolatedExecutor.SerializableConsumer<AtomicReference<double[]>>) r -> {
+            ResultMessage<?> result = paging
+                                      ? executeWithResult(withKeyspace("SELECT * FROM %s." + tbl + " WHERE pk IN (1, 2, 3)"))
+                                      : executeWithResultNoPaging(withKeyspace("SELECT * FROM %s." + tbl + " WHERE pk IN (1, 2, 3)"));
+            if (!(result instanceof ResultMessage.Rows))
+                throw new AssertionError("SELECT expected ResultMessage.Rows but got: " + result);
+            int rowCount = ((ResultMessage.Rows) result).result.size();
+            if (rowCount != 3)
+                throw new AssertionError("SELECT expected 3 rows but got: " + rowCount);
+            r.set(new double[]{ registryValueOnNode(tbl, Type.READ_BYTES),
+                                registryValueOnNode(null, Type.READ_COST) });
+        }).accept(postCoordinatorRef);
+
+        AtomicReference<double[]> postReplicaRef = new AtomicReference<>();
+        cluster.get(2).acceptsOnInstance(
+        (IIsolatedExecutor.SerializableConsumer<AtomicReference<double[]>>) r -> r.set(new double[]{ registryValueOnNode(tbl, Type.READ_BYTES),
+                                                                                                     registryValueOnNode(null, Type.READ_COST) })).accept(postReplicaRef);
+
+        double deltaCoordinatorBytes = postCoordinatorRef.get()[0] - preCoordinatorRef.get()[0];
+        double deltaCoordinatorCost = postCoordinatorRef.get()[1] - preCoordinatorRef.get()[1];
+        double deltaReplicaBytes = postReplicaRef.get()[0] - preReplicaRef.get()[0];
+        double deltaReplicaCost = postReplicaRef.get()[1] - preReplicaRef.get()[1];
+
+        Assertions.assertThat(deltaReplicaBytes)
+                  .describedAs("per-replica delta READ_BYTES on node 2 must be positive")
+                  .isGreaterThan(0D);
+        Assertions.assertThat(deltaCoordinatorBytes)
+                  .describedAs("coordinator delta READ_BYTES must be positive")
+                  .isGreaterThan(0D);
+        Assertions.assertThat(deltaCoordinatorBytes % deltaReplicaBytes)
+                  .describedAs("coordinator delta READ_BYTES must divide evenly by per-replica delta value")
+                  .isEqualTo(0D);
+        Assertions.assertThat((long) (deltaCoordinatorBytes / deltaReplicaBytes))
+                  .describedAs("coordinator delta READ_BYTES must equal per-replica delta value * NODES_COUNT")
+                  .isEqualTo(NODES_COUNT);
+        Assertions.assertThat(deltaReplicaCost)
+                  .describedAs("delta READ_COST must be zero on replicas (only computed at coordinator)")
+                  .isEqualTo(0D);
+        Assertions.assertThat(deltaCoordinatorCost)
+                  .describedAs("coordinator delta READ_COST must be positive")
                   .isGreaterThan(0D);
     }
 
