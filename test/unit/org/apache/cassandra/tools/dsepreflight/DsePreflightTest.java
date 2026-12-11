@@ -41,6 +41,7 @@ import java.util.zip.CRC32;
 import javax.annotation.Nullable;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import org.apache.commons.cli.Option;
 import org.junit.Assume;
 import org.junit.BeforeClass;
 import org.junit.Rule;
@@ -160,7 +161,7 @@ public class DsePreflightTest
         }
     }
 
-    private static Run run(Path json, String... args) throws IOException
+    static Run run(Path json, String... args) throws IOException
     {
         List<String> all = new ArrayList<>(Arrays.asList(args));
         all.add("--json");
@@ -230,7 +231,7 @@ public class DsePreflightTest
      * What a run of the tool printed or wrote (its output, its error output, its JSON) holds no id of the plan; the
      * paths and this machine's host name, which the texts quote and which are not the tool's words, are left out.
      */
-    private static void assertNoPlanDecisionIds(String... texts)
+    static void assertNoPlanDecisionIds(String... texts)
     {
         for (String text : texts)
         {
@@ -2044,6 +2045,34 @@ public class DsePreflightTest
         assertThat(viewsRun.messages("UNREADABLE_SCHEMA")).contains("cannot read system_schema.views");
     }
 
+    /** --aggregate takes a directory and refuses the options of the node inspection, which it would ignore. */
+    @Test
+    public void theAggregateModeRefusesWhatItWouldIgnore() throws IOException
+    {
+        Path json = temporaryFolder.newFolder().toPath().resolve("report.json");
+        Run notADirectory = run(json, "--aggregate", json.resolveSibling("missing").toString());
+        assertThat(notADirectory.exitCode).isEqualTo(DsePreflight.EXIT_ERROR);
+        assertThat(notADirectory.err).contains("--aggregate needs a directory of JSON reports: " + json.resolveSibling("missing"));
+        List<String> refused = new ArrayList<>();
+        for (Option option : DsePreflight.options().getOptions())
+        {
+            String name = option.getLongOpt();
+            if (DsePreflight.AGGREGATE_OPTIONS.contains(name) || name.equals("help"))
+                continue;
+            refused.add(name);
+            Run misuse = run(json, "--aggregate", temporaryFolder.getRoot().toString(), option.hasArg() ? "--" + name + "=x" : "--" + name);
+            assertThat(misuse.exitCode).as(name).isEqualTo(DsePreflight.EXIT_ERROR);
+            assertThat(misuse.err).as(name).startsWith("--" + name + " does not apply to --aggregate");
+        }
+        assertThat(refused).contains("dse-home", "data-dir");
+        Run help = run(json, "--help");
+        assertThat(help.exitCode).isEqualTo(DsePreflight.EXIT_READY);
+        assertThat(help.out).contains("--aggregate").contains("With --aggregate, checks the JSON reports of the");
+        assertThat(help.out.replaceAll("\\s+", " "))
+            .contains("Exit codes: 0 ready (warnings allowed), 1 blocking findings or cluster not ready, 2 usage or inspection error.");
+        assertThat(json).doesNotExist();
+    }
+
     @Test
     public void anSSTableOfTheBigFormatIsNotOpened() throws IOException
     {
@@ -2648,7 +2677,7 @@ public class DsePreflightTest
      * {@code node} made to run DSE {@code dseVersion} ({@code 6.<minor>.<patch>}, with its peers and its installation),
      * with {@code internodeEncryption} and, unless null, {@code enable_legacy_ssl_storage_port} in DSE's cassandra.yaml.
      */
-    private static DseNodeFixture withInternodeTls(DseNodeFixture node, String dseVersion, String internodeEncryption, @Nullable Boolean legacySslStoragePort)
+    static DseNodeFixture withInternodeTls(DseNodeFixture node, String dseVersion, String internodeEncryption, @Nullable Boolean legacySslStoragePort)
     throws IOException
     {
         String release = "4.0.0." + dseVersion.replace(".", "");

@@ -34,9 +34,18 @@ if [ "x$MAX_HEAP_SIZE" = "x" ]; then
     MAX_HEAP_SIZE="512M"
 fi
 
-# DSE_HOME is passed as an option; an explicit --dse-home comes first and wins.
+# DSE_HOME is passed as an option, but not to --aggregate, which reads no node; an explicit --dse-home comes first and
+# wins.
 if [ -n "$DSE_HOME" ]; then
-    set -- "$@" --dse-home "$DSE_HOME"
+    aggregate=false
+    for arg in "$@"; do
+        case "$arg" in
+            --aggregate|--aggregate=*) aggregate=true ;;
+        esac
+    done
+    if [ "$aggregate" = false ]; then
+        set -- "$@" --dse-home "$DSE_HOME"
+    fi
 fi
 
 "$JAVA" $JAVA_AGENT -ea -cp "$CLASSPATH" $JVM_OPTS -Xmx$MAX_HEAP_SIZE \
