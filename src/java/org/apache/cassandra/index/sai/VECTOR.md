@@ -30,6 +30,11 @@ The following options can be specified when creating a SAI vector index:
 | enable_hierarchy         | false                                                                | true/false                                | When true, enables hierarchical graph construction.                                                                                                                                              |
 | source_model             | `OTHER`                                                              | enum (see [below](#vector-source-models)) | Preset configurations optimized for specific vector embedding models.                                                                                                                            |
 | similarity_function      | (from `source_model`)                                                | `COSINE`, `DOT_PRODUCT`, `EUCLIDEAN`      | Defines how vector similarity is computed.                                                                                                                                                       |
+| quantization             | `pq`                                                                 | `pq`                                      | How vectors are quantized on disk: `pq` (product quantization).                                                                                                                                  |
+| quantized_bytes          | (from `source_model`)                                                | 1 to the vector dimension                 | With `quantization: 'pq'`, the PQ code size in bytes per vector, one byte per subspace.                                                                                                          |
+
+`source_model` sets a PQ code size per model (see [below](#vector-source-models)); `quantized_bytes` overrides it. A
+model's overquery factor applies to its own code size; other sizes use the `OTHER` model's.
 
 ### Example Usage
 
@@ -46,6 +51,16 @@ USING 'StorageAttachedIndex'
 WITH OPTIONS = {
     'maximum_node_connections': '32',
     'construction_beam_width': '200'
+};
+```
+
+Setting the PQ code size:
+```cql
+CREATE CUSTOM INDEX ON mytable (vec_col)
+USING 'StorageAttachedIndex'
+WITH OPTIONS = {
+    'source_model': 'ADA002',
+    'quantized_bytes': '384'
 };
 ```
 

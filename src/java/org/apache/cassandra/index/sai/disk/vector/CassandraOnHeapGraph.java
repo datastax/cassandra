@@ -241,7 +241,7 @@ public class CassandraOnHeapGraph<T> implements Accountable
                 scores -> new GraphIndexBuilder(scores, dimension, maxDegree, beamWidth, overflow, alpha, hierarchy);
             int trainingVectors = CassandraRelevantProperties.SAI_VECTOR_LIVE_INDEX_TRAINING_VECTORS.getInt();
             boolean finishModelAtFlush = CassandraRelevantProperties.SAI_VECTOR_LIVE_INDEX_FINISH_MODEL_AT_FLUSH.getBoolean();
-            VectorCompression preferredCompression = sourceModel.compressionProvider.apply(dimension);
+            VectorCompression preferredCompression = indexConfig.getPreferredCompression(dimension);
             if ("pq".equalsIgnoreCase(liveKind) && preferredCompression.type == CompressionType.PRODUCT_QUANTIZATION)
             {
                 // PQ codes of the column's configured size, centered as flushes center them. The model is the newest
@@ -1015,7 +1015,7 @@ public class CassandraOnHeapGraph<T> implements Accountable
 
     private VectorCompressor<?> writePQ(SequentialWriter writer, V5VectorPostingsWriter.RemappedPostings remapped, IndexContext indexContext, boolean writeFusedPQ) throws IOException
     {
-        var preferredCompression = sourceModel.compressionProvider.apply(vectorValues.dimension());
+        var preferredCompression = indexContext.getIndexWriterConfig().getPreferredCompression(vectorValues.dimension());
 
         // Build encoder and compress vectors
         VectorCompressor<?> compressor = null; // will be null if we can't compress
