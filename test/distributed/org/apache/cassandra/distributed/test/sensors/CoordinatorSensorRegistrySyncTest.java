@@ -51,6 +51,8 @@ import org.assertj.core.api.Assertions;
  * {@link org.apache.cassandra.net.ResponseVerbHandler} from replica responses are visible in the
  * coordinator's {@link org.apache.cassandra.sensors.SensorsRegistry}.
  *
+ * <p>Covers single-partition reads, mutations, and multi-partition reads (both paged and unpaged).
+ *
  * <p>Uses {@value NODES_COUNT} nodes with {@link ConsistencyLevel#ALL}. Node 1 is always the
  * coordinator; nodes 2 through {@value NODES_COUNT} are remote replicas. Node 2 is used as the
  * per-replica reference in assertions — all remote replicas process the same data so their
