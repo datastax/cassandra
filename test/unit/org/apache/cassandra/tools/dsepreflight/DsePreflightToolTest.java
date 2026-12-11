@@ -21,6 +21,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Map;
 
+import com.fasterxml.jackson.core.type.TypeReference;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
@@ -69,6 +70,29 @@ public class DsePreflightToolTest extends OfflineToolUtils
         assertCLSMNotLoaded();
         assertServerNotLoaded();
         assertNoUnexpectedThreadsStarted(OPTIONAL_THREADS, false);
+    }
+
+    /** The aggregate mode through {@code main}, on the report of one fixture node: it blocks for the peers without one. */
+    @Test
+    public void theAggregateRunsAsAnOfflineClientThroughMain() throws IOException
+    {
+        DseNodeFixture node = DseNodeFixture.create(temporaryFolder.newFolder().toPath());
+        Path reports = temporaryFolder.newFolder("reports").toPath();
+        ToolResult inspection = ToolRunner.invokeClass(DsePreflight.class, node.args("--json", reports.resolve("node1.json").toString()));
+        assertThat(inspection.getExitCode()).as("%s%s", inspection.getStdout(), inspection.getStderr()).isEqualTo(DsePreflight.EXIT_READY);
+
+        Path json = temporaryFolder.getRoot().toPath().resolve("aggregate.json");
+        ToolResult tool = ToolRunner.invokeClass(DsePreflight.class, "--aggregate", reports.toString(), "--json", json.toString());
+        assertThat(tool.getExitCode()).as("%s%s", tool.getStdout(), tool.getStderr()).isEqualTo(DsePreflight.EXIT_BLOCKED);
+        assertThat(tool.getStdout()).contains("Reports read: 1").contains("Result: BLOCKED").contains("[MISSING_REPORT]");
+        Map<String, Object> aggregate = JsonUtils.JSON_OBJECT_MAPPER.readValue(Files.readAllBytes(json), new TypeReference<Map<String, Object>>() {});
+        assertThat(aggregate).containsEntry("kind", NodeReport.AGGREGATE).containsEntry("result", NodeReport.BLOCKED).containsEntry("reports_read", 1);
+
+        assertSchemaNotLoaded();
+        assertKeyspaceNotLoaded();
+        assertSystemKSNotLoaded();
+        assertCLSMNotLoaded();
+        assertServerNotLoaded();
     }
 
     @Test
