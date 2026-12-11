@@ -83,7 +83,7 @@ public final class DseStartupChecks
     /** The newest big-format sstable version DSE 6 reads. */
     private static final String DSE_6_MAX_BIG_VERSION = "me";
 
-    /** The newest big sstable version written in {@code DSE_5_1}: {@code oa} by tools, {@code nb} by the node. */
+    /** Accepted in {@code DSE_5_1}: the nb and oa of earlier builds, which nodetool upgradesstables rewrites at me. */
     private static final String DSE_5_1_MAX_BIG_VERSION = "oa";
 
     private DseStartupChecks()

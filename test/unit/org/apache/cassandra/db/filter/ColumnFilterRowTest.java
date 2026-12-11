@@ -1039,9 +1039,9 @@ public class ColumnFilterRowTest
     }
 
     @Test
-    public void testFilterKeepsOlderCellsOfFetchedNotQueriedComplexColumnInDse6Modes()
+    public void testFilterKeepsOlderCellsOfFetchedNotQueriedComplexColumnInDseModes()
     {
-        // In the DSE 6 modes, as sstable reads and DSE do, the cells of a fetched but not queried complex column older
+        // In the DSE modes, as sstable reads and DSE do, the cells of a fetched but not queried complex column older
         // than the row's primary key liveness are kept with a skipped value. Older cells of a simple column, and those
         // a subselection doesn't query, are skipped in every mode.
         Row.Builder builder = newBuilder(clustering);
@@ -1063,7 +1063,7 @@ public class ColumnFilterRowTest
                 assertNotNull(filtered);
                 assertNull(filtered.getCell(v1));
                 assertEquals(0, filtered.getCell(v2, cellPath(1)).buffer().remaining());
-                if (mode.isDse6())
+                if (mode.isDse())
                 {
                     assertEquals(0, filtered.getCell(v2, cellPath(0)).buffer().remaining());
                     assertEquals(2, filtered.getComplexColumnData(v2).cellsCount());
