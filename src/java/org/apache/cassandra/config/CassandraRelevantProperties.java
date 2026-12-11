@@ -1012,9 +1012,8 @@ public enum CassandraRelevantProperties
     // When writing a memtable's vector graph at flush, use the parallel graph writer. It is separate from the
     // compaction setting so that each can be turned off on its own. Defaults to false.
     SAI_VECTOR_FLUSH_ENCODE_AND_WRITE_GRAPH_IN_PARALLEL_ENABLED("cassandra.sai.vector.flush.encode_and_write_graph_in_parallel.enabled", "false"),
-    // The total number of threads the parallel graph writer may use at memtable flush, shared evenly by the flushes that
-    // can run at once (memtable_flush_writers per data directory), at least 1 each. Defaults to half the available
-    // processors.
+    // The number of threads in the pool that runs the parallel graph writes of all memtable flushes, at least 1. Defaults
+    // to half the available processors.
     SAI_VECTOR_FLUSH_ENCODE_AND_WRITE_GRAPH_IN_PARALLEL_NUM_THREADS("cassandra.sai.vector.flush.encode_and_write_graph_in_parallel.num_threads"),
     // Whether the parallel graph writer uses direct buffers at memtable flush. When not set, the compaction setting
     // is used.
@@ -1032,6 +1031,9 @@ public enum CassandraRelevantProperties
     // Higher percentages will result in more memory utilized to store the extra postings mappings and larger graph
     // file sizes to store the empty nodes.
     SAI_VECTOR_ORDINAL_HOLE_DENSITY_LIMIT("cassandra.sai.vector.ordinal_hole_density_limit", "0.01"),
+    // Whether graph cleanup at flush, index build and compaction reconnects every node that the entry node cannot reach
+    // (JVector's orphan repair); read once, when the node first builds a vector graph
+    SAI_VECTOR_RECONNECT_ORPHANS("cassandra.sai.vector.reconnect_orphans", "true"),
 
     /**
      * The maximum number of primary keys that a WHERE clause may materialize before the query planner switches

@@ -246,8 +246,9 @@ abstract public class VectorCompactionTest extends VectorTester
         compact();
         validateQueries();
 
-        // ONE_TO_MANY is version dependent, so we need to branch based on which version we're writing
-        var expectedStructure = V5OnDiskFormat.writeV5VectorPostings(version)
+        // ONE_TO_MANY is version dependent, so we need to branch based on which version we're writing; JVector file
+        // formats before 4 cannot store its holes
+        var expectedStructure = V5OnDiskFormat.writeV5VectorPostings(version) && V5VectorPostingsWriter.storesOrdinalGaps(version)
                                 ? V5VectorPostingsWriter.Structure.ONE_TO_MANY
                                 : V5VectorPostingsWriter.Structure.ZERO_OR_ONE_TO_MANY;
         validatePostingsStructureAndOrdinalToVectorMapping(index, expectedStructure, vectorsPerSstable * sstables);
@@ -481,6 +482,7 @@ abstract public class VectorCompactionTest extends VectorTester
                     var struct = hasUniqueVectors
                                  ? V5VectorPostingsWriter.Structure.ONE_TO_ONE
                                  : V5VectorPostingsWriter.tooManyOrdinalMappingHoles(searcher.graph.size(), numRows)
+                                   || !V5VectorPostingsWriter.storesOrdinalGaps(version)
                                    ? V5VectorPostingsWriter.Structure.ZERO_OR_ONE_TO_MANY
                                    : V5VectorPostingsWriter.Structure.ONE_TO_MANY;
                     assertEquals(struct, postingsStructure);

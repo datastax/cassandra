@@ -16,6 +16,10 @@
 
 package org.apache.cassandra.index.sai.disk.vector;
 
+import java.util.concurrent.atomic.AtomicBoolean;
+
+import io.github.jbellis.jvector.management.GraphIndexBuilderConfig;
+
 import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.index.sai.disk.format.Version;
 
@@ -30,6 +34,19 @@ public class JVectorVersionUtil
     public static volatile boolean ENABLE_FUSED = CassandraRelevantProperties.SAI_VECTOR_ENABLE_FUSED.getBoolean();
     public static volatile boolean ENABLE_NVQ = CassandraRelevantProperties.SAI_VECTOR_ENABLE_NVQ.getBoolean();
     public static final int NUM_SUB_VECTORS = CassandraRelevantProperties.SAI_VECTOR_NVQ_NUM_SUB_VECTORS.getInt();
+
+    private static final AtomicBoolean graphBuilderSettingsApplied = new AtomicBoolean();
+
+    /**
+     * Applies the node's graph builder settings to JVector, whose graph builders read them from a process-wide,
+     * JMX-managed configuration when they are created. Called before every SAI graph builder is created, it applies
+     * them once, so changes made later through JMX are kept.
+     */
+    public static void applyGraphBuilderSettings()
+    {
+        if (graphBuilderSettingsApplied.compareAndSet(false, true))
+            GraphIndexBuilderConfig.getInstance().setReconnectOrphans(CassandraRelevantProperties.SAI_VECTOR_RECONNECT_ORPHANS.getBoolean());
+    }
 
     /**
      * Decide whether we should write NVQ vectors to disk.
