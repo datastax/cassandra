@@ -216,6 +216,22 @@ public class Dse6UpgradeGuardsTest
         assertThat(DseCompatRefusals.total()).isEqualTo(11);
     }
 
+    /** The DSE 5.1 mode guards the same operations and freezes the schema, from its start, with no peer yet. */
+    @Test
+    public void operationsAreRefusedInDse51Mode()
+    {
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
+        StorageService ss = StorageService.instance;
+        String refused = "storage_compatibility_mode DSE_5_1 refuses ";
+        assertThatThrownBy(() -> ss.decommission(false)).isInstanceOf(UnsupportedOperationException.class)
+                                                        .hasMessage(refused + "decommission" + REASON);
+        assertThatThrownBy(() -> ss.repairAsync("system", Collections.emptyMap()))
+        .isInstanceOf(UnsupportedOperationException.class)
+        .hasMessage(refused + "repair" + REASON);
+        assertThat(DseUpgradeGuards.schemaChangesFrozen()).isTrue();
+        assertThat(DseCompatRefusals.total()).isEqualTo(2);
+    }
+
     @Test
     public void storageServiceOperationsAreNotGuardedInNoneMode()
     {

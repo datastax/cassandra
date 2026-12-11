@@ -155,7 +155,7 @@ public class PartitionDenylistTest
         String unavailable = "storage_compatibility_mode DSE_6_8 refuses partition denylist: it is not available " +
                              "while the upgrade from DSE is in progress";
         StorageCompatibilityMode modeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
-        long refusedBefore = DseCompatRefusals.count(PartitionDenylist.REFUSED_IN_DSE6);
+        long refusedBefore = DseCompatRefusals.count(PartitionDenylist.REFUSED_IN_DSE_MODES);
         int attemptsBefore = StorageProxy.instance.getPartitionDenylistLoadAttempts();
         try
         {
@@ -167,7 +167,7 @@ public class PartitionDenylistTest
             assertThatThrownBy(() -> denylist("table1", "aaa:bbb")).isInstanceOf(IllegalStateException.class).hasMessage(unavailable);
             assertThatThrownBy(() -> removeDenylist(ks_cql, "table1", "bbb:ccc")).isInstanceOf(IllegalStateException.class).hasMessage(unavailable);
             assertThatThrownBy(PartitionDenylistTest::refreshList).isInstanceOf(IllegalStateException.class).hasMessage(unavailable);
-            Assert.assertEquals(refusedBefore + 3, DseCompatRefusals.count(PartitionDenylist.REFUSED_IN_DSE6));
+            Assert.assertEquals(refusedBefore + 3, DseCompatRefusals.count(PartitionDenylist.REFUSED_IN_DSE_MODES));
 
             // the start-up load is skipped, not retried
             StorageProxy.instance.initialLoadPartitionDenylist();
@@ -179,6 +179,29 @@ public class PartitionDenylistTest
         }
         // without the mode the key is denied again
         testReadDenylisted();
+    }
+
+    /** In the DSE 5.1 compatibility mode too. */
+    @Test
+    public void testDenylistOffInDse51Mode()
+    {
+        String unavailable = "storage_compatibility_mode DSE_5_1 refuses partition denylist: it is not available " +
+                             "while the upgrade from DSE is in progress";
+        StorageCompatibilityMode modeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
+        long refusedBefore = DseCompatRefusals.count(PartitionDenylist.REFUSED_IN_DSE_MODES);
+        try
+        {
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
+            process("SELECT * FROM " + ks_cql + ".table1 WHERE keyone='bbb' and keytwo='ccc'", ConsistencyLevel.ONE);
+            Assert.assertFalse(StorageProxy.instance.isKeyDenylisted(ks_cql, "table1", "bbb:ccc"));
+            assertThatThrownBy(() -> denylist("table1", "aaa:bbb")).isInstanceOf(IllegalStateException.class)
+                                                                   .hasMessage(unavailable);
+            Assert.assertEquals(refusedBefore + 1, DseCompatRefusals.count(PartitionDenylist.REFUSED_IN_DSE_MODES));
+        }
+        finally
+        {
+            DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
+        }
     }
 
     @Test

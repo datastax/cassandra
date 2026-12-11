@@ -115,7 +115,7 @@ public final class TraceKeyspace
                                        Tables.of(Sessions, Events));
     }
 
-    // not with a pre-4.0 node in the cluster, nor in the DSE 6 mode, where system_traces keeps DSE's definition
+    // not with a pre-4.0 node in the cluster, nor in a DSE mode, where system_traces keeps DSE's definition
     private static boolean writesPortColumns()
     {
         return !DseCompat.enabled() && !Gossiper.instance.hasMajorVersion3OrUnknownNodes();

@@ -96,7 +96,7 @@ public class Dse6UpgradeNodesPersistence extends NodesPersistence
     public LocalInfo loadLocal()
     {
         // a reload after an import: the marker of that import must be on disk before the state is read
-        if (DseCompat.enabled())
+        if (DseCompat.isDse6())
             awaitPendingCompletion();
         ImportState state = importState(true);
         localStale = false;
@@ -126,7 +126,7 @@ public class Dse6UpgradeNodesPersistence extends NodesPersistence
             saveLocal(migrated);
             // outside the mode never flushed (as by the CC4 import); in the DSE 6 mode flushed by the completion
             // scheduled by loadPeers, never here (see the class javadoc)
-            localImported = DseCompat.enabled();
+            localImported = DseCompat.isDse6();
             return migrated;
         }
         logger.debug("No DSE6 local metadata found to migrate, falling back to system tables");
@@ -136,7 +136,7 @@ public class Dse6UpgradeNodesPersistence extends NodesPersistence
     @Override
     public Stream<PeerInfo> loadPeers()
     {
-        if (DseCompat.enabled())
+        if (DseCompat.isDse6())
             awaitPendingCompletion();
         ImportState state = localStale ? ImportState.STALE : importState(false);
         boolean flushLocal = localImported;
@@ -146,7 +146,7 @@ public class Dse6UpgradeNodesPersistence extends NodesPersistence
         {
             // the node has left the mode after an import done in the DSE 6 mode: archive now, as a CC4 import
             // would have
-            if (!DseCompat.enabled())
+            if (!DseCompat.isDse6())
                 CC4NodesFileReader.archiveCC4NodesDirectory();
             return super.loadPeers();
         }
@@ -165,14 +165,14 @@ public class Dse6UpgradeNodesPersistence extends NodesPersistence
                 savePeer(peer);
             written = true;
         }
-        if (DseCompat.enabled())
+        if (DseCompat.isDse6())
             scheduleMarker(flushLocal, written);
         else
             CC4NodesFileReader.archiveCC4NodesDirectory();
 
         if (migrated.isEmpty())
         {
-            if (DseCompat.enabled())
+            if (DseCompat.isDse6())
                 // a single DSE 6.9 node writes an empty peers map: the normal case, not a warning
                 logger.info("No DSE peer metadata found to import, falling back to system tables");
             else
@@ -190,7 +190,7 @@ public class Dse6UpgradeNodesPersistence extends NodesPersistence
      */
     static boolean handlesNodesDirectory()
     {
-        if (DseCompat.enabled())
+        if (DseCompat.isDse6())
             return true;
         Path nodes = markerDirectory();
         return Files.isDirectory(nodes) && hasMarker(nodes);
