@@ -24,7 +24,6 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Executor;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import javax.annotation.Nullable;
 
@@ -54,10 +53,10 @@ import org.apache.cassandra.repair.messages.PurgeCoverageRecord;
 import org.apache.cassandra.repair.messages.PurgeCoverageRequest;
 import org.apache.cassandra.repair.messages.PurgeCoverageResponse;
 import org.apache.cassandra.repair.messages.RepairMessage;
+import org.apache.cassandra.schema.TableId;
 import org.apache.cassandra.service.ActiveRepairService;
 import org.apache.cassandra.streaming.PreviewKind;
 import org.apache.cassandra.utils.JVMStabilityInspector;
-import org.apache.cassandra.utils.NoSpamLogger;
 import org.apache.cassandra.utils.concurrent.AsyncFuture;
 import org.apache.cassandra.utils.concurrent.Future;
 import org.apache.cassandra.utils.concurrent.ImmediateFuture;
@@ -84,23 +83,23 @@ import static org.apache.cassandra.net.Verb.PURGE_COVERAGE_REQ;
 public final class PurgeCoverageRecorder extends AsyncFuture<Boolean>
 {
     private static final Logger logger = LoggerFactory.getLogger(PurgeCoverageRecorder.class);
-    // for what each job of a repair may log, as a repair can have hundreds of jobs of a table
-    private static final NoSpamLogger noSpamLogger = NoSpamLogger.getLogger(logger, 1, TimeUnit.MINUTES);
     private static final AtomicBoolean warnedOfNegativeMargin = new AtomicBoolean();
 
     private final SharedContext ctx;
     private final RepairJobDesc desc;
+    private final TableId table;
     private final Collection<InetAddressAndPort> participants;
     private final Set<UUID> participantHostIds;
     private final Executor executor;
     // what this completes with
     private volatile boolean recordSent;
 
-    private PurgeCoverageRecorder(SharedContext ctx, RepairJobDesc desc, Collection<InetAddressAndPort> participants,
+    private PurgeCoverageRecorder(SharedContext ctx, RepairJobDesc desc, TableId table, Collection<InetAddressAndPort> participants,
                                   Set<UUID> participantHostIds, Executor executor)
     {
         this.ctx = ctx;
         this.desc = desc;
+        this.table = table;
         this.participants = participants;
         this.participantHostIds = participantHostIds;
         this.executor = executor;
@@ -128,11 +127,11 @@ public final class PurgeCoverageRecorder extends AsyncFuture<Boolean>
             if (coverage.participants == null)
             {
                 if (coverage.notCoveringReason != null)
-                    logNotCovering(ctx, desc, cfs, coverage.notCoveringReason);
+                    logNotCovering(ctx, desc, cfs.metadata.id, coverage.notCoveringReason, null);
                 return ImmediateFuture.success(false);
             }
 
-            PurgeCoverageRecorder recorder = new PurgeCoverageRecorder(ctx, desc, allEndpoints, coverage.participants, session.taskExecutor);
+            PurgeCoverageRecorder recorder = new PurgeCoverageRecorder(ctx, desc, cfs.metadata.id, allEndpoints, coverage.participants, session.taskExecutor);
             recorder.ask();
             return recorder;
         }
@@ -146,15 +145,21 @@ public final class PurgeCoverageRecorder extends AsyncFuture<Boolean>
     }
 
     /**
-     * Logs why the repair does not cover the deletions of the job's ranges for the first such job of the table in the
-     * repair only: with vnodes, a repair has a job of each table for each set of replicas.
+     * Logs why the job does not record the purge coverage of its ranges, at WARN with the failure if its round failed,
+     * and at INFO otherwise. Only the first such job of the table in the repair is logged, as a repair has a job of each
+     * table for each set of replicas, unless the repair's parent session is no longer registered here to tell.
      */
-    private static void logNotCovering(SharedContext ctx, RepairJobDesc desc, ColumnFamilyStore cfs, String reason)
+    private static void logNotCovering(SharedContext ctx, RepairJobDesc desc, TableId table, String reason, @Nullable Throwable failure)
     {
         ActiveRepairService.ParentRepairSession parentSession = ctx.repair().registeredParentSession(desc);
-        if (parentSession == null || parentSession.firstNotCoveringPurge(cfs.metadata.id))
-            logger.info("{} Not recording the purge coverage of {}.{}: {} (logged for the first such job of the table in repair #{})",
-                        logPrefix(desc), desc.keyspace, desc.columnFamily, reason, desc.parentSessionId);
+        if (parentSession != null && !parentSession.firstNotCoveringPurge(table))
+            return;
+
+        String which = parentSession == null ? "" : " (logged for the first such job of the table in repair #" + desc.parentSessionId + ')';
+        if (failure == null)
+            logger.info("{} Not recording the purge coverage of {}.{}: {}{}", logPrefix(desc), desc.keyspace, desc.columnFamily, reason, which);
+        else
+            logger.warn("{} Not recording the purge coverage of {}.{}: {}{}", logPrefix(desc), desc.keyspace, desc.columnFamily, reason, which, failure);
     }
 
     /**
@@ -414,8 +419,7 @@ public final class PurgeCoverageRecorder extends AsyncFuture<Boolean>
         {
             if (!response.getValue().ruleApplied)
             {
-                noSpamLogger.info("{} Not recording the purge coverage of {}.{}: {} did not validate it with the repair purge rule applied",
-                                  logPrefix(desc), desc.keyspace, desc.columnFamily, response.getKey());
+                logNotCovering(ctx, desc, table, response.getKey() + " did not validate it with the repair purge rule applied", null);
                 return ImmediateFuture.success(null);
             }
             earliestDataFixedAtSec = Math.min(earliestDataFixedAtSec, response.getValue().dataFixedAtSec);
@@ -448,8 +452,7 @@ public final class PurgeCoverageRecorder extends AsyncFuture<Boolean>
     private void finish(@Nullable Throwable failure)
     {
         if (failure != null)
-            noSpamLogger.warn("{} The purge coverage round of {}.{} failed, so its repair purge history may not advance",
-                              logPrefix(desc), desc.keyspace, desc.columnFamily, failure);
+            logNotCovering(ctx, desc, table, "the purge coverage round failed, so its repair purge history may not advance", failure);
         trySuccess(recordSent);
     }
 

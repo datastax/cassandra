@@ -27,6 +27,9 @@ import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
@@ -82,6 +85,7 @@ import static org.apache.cassandra.repair.purge.RepairCoveredPurgeTestUtil.t;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNotSame;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
@@ -703,6 +707,94 @@ public class PurgeCoverageRecorderTest extends CQLTester
         assertFalse(recorded.get(10, TimeUnit.SECONDS));
         asks.get(2).respond(new PurgeCoverageResponse(true, 2000));
         assertEquals(3, messaging.sent.size());
+    }
+
+    /**
+     * Each table a participant did not validate with the rule applied is logged, however many are at once.
+     */
+    @Test
+    public void ruleNotAppliedIsLoggedForEachTable() throws Throwable
+    {
+        List<ColumnFamilyStore> tables = ImmutableList.of(cfs, createTable(true));
+        withLogAppender(PurgeCoverageRecorder.class, logs -> {
+            for (ColumnFamilyStore table : tables)
+            {
+                cfs = table;
+                RepairSession session = coveringSession();
+                CapturingMessaging messaging = new CapturingMessaging();
+                Future<Boolean> recorded = record(messaging, session, desc(session));
+                List<Sent> asks = messaging.sent(PURGE_COVERAGE_REQ, 3);
+                asks.get(0).respond(new PurgeCoverageResponse(true, 2000));
+                asks.get(1).respond(PurgeCoverageResponse.NOT_APPLIED);
+                asks.get(2).respond(new PurgeCoverageResponse(true, 2000));
+                assertFalse(recorded.get(10, TimeUnit.SECONDS));
+            }
+
+            List<ILoggingEvent> notRecorded = logged(logs, "did not validate it with the repair purge rule applied");
+            assertEquals(notRecorded.toString(), tables.size(), notRecorded.size());
+            for (int i = 0; i < tables.size(); i++)
+            {
+                String message = notRecorded.get(i).getFormattedMessage();
+                assertEquals(message, Level.INFO, notRecorded.get(i).getLevel());
+                assertTrue(message, message.contains(tables.get(i).getKeyspaceName() + '.' + tables.get(i).getTableName() + ':'));
+            }
+        });
+    }
+
+    @Test
+    public void failedRoundIsLoggedAsWarningWithItsCause() throws Throwable
+    {
+        withLogAppender(PurgeCoverageRecorder.class, logs -> {
+            RepairSession session = coveringSession();
+            CapturingMessaging messaging = new CapturingMessaging();
+            Future<Boolean> recorded = record(messaging, session, desc(session));
+            messaging.sent(PURGE_COVERAGE_REQ, 3).get(1).fail(RequestFailureReason.UNKNOWN);
+            assertFalse(recorded.get(10, TimeUnit.SECONDS));
+
+            List<ILoggingEvent> failed = logged(logs, "Not recording the purge coverage of " + cfs.getKeyspaceName() + '.' +
+                                                      cfs.getTableName() + ": the purge coverage round failed");
+            assertEquals(failed.toString(), 1, failed.size());
+            assertEquals(Level.WARN, failed.get(0).getLevel());
+            assertNotNull(failed.get(0).getThrowableProxy());
+        });
+    }
+
+    /**
+     * A repair has a job of each table for each set of replicas: why a job does not record is logged for the first of
+     * them only, as the repair's parent session tells, or for every one if the parent session is gone.
+     */
+    @Test
+    public void notCoveringIsLoggedForFirstJobOfTableInRepair() throws Throwable
+    {
+        withLogAppender(PurgeCoverageRecorder.class, logs -> {
+            RepairSession session = session(Collections.singletonMap(RepairOption.PREVIEW, "ALL"));
+            assertRoundEndsWithNothingSent(session);
+            assertRoundEndsWithNothingSent(session);
+            List<ILoggingEvent> notRecorded = logged(logs, "Not recording the purge coverage of");
+            assertEquals(notRecorded.toString(), 1, notRecorded.size());
+            assertTrue(notRecorded.get(0).getFormattedMessage(),
+                       notRecorded.get(0).getFormattedMessage().endsWith("(logged for the first such job of the table in repair #" +
+                                                                         session.state.parentRepairSession + ')'));
+
+            ActiveRepairService.instance().removeParentRepairSession(session.state.parentRepairSession);
+            assertRoundEndsWithNothingSent(session);
+            assertRoundEndsWithNothingSent(session);
+            notRecorded = logged(logs, "Not recording the purge coverage of");
+            assertEquals(notRecorded.toString(), 3, notRecorded.size());
+            for (ILoggingEvent event : notRecorded.subList(1, 3))
+                assertTrue(event.getFormattedMessage(), event.getFormattedMessage().endsWith(": a preview repair syncs no data"));
+        });
+    }
+
+    private static List<ILoggingEvent> logged(ListAppender<ILoggingEvent> logs, String text)
+    {
+        List<ILoggingEvent> events = new ArrayList<>();
+        for (ILoggingEvent event : logs.list)
+        {
+            if (event.getFormattedMessage().contains(text))
+                events.add(event);
+        }
+        return events;
     }
 
     @Test
