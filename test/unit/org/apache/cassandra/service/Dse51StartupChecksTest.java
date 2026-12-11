@@ -37,6 +37,7 @@ import ch.qos.logback.core.read.ListAppender;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.StartupChecksOptions;
 import org.apache.cassandra.db.SystemKeyspace;
+import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.dsecompat.Dse51Fixtures;
 import org.apache.cassandra.dsecompat.DseFixtures;
 import org.apache.cassandra.exceptions.StartupException;
@@ -46,6 +47,7 @@ import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.schema.SchemaConstants;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 
+import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_DSE_VERSION;
 import static org.apache.cassandra.service.DseStartupChecks.isCommitLogSegmentRefused;
 import static org.apache.cassandra.service.DseStartupChecks.isSSTableRefused;
 import static org.apache.cassandra.utils.StorageCompatibilityMode.DSE_5_1;
@@ -403,5 +405,25 @@ public class Dse51StartupChecksTest
         .isInstanceOf(StartupException.class)
         .hasMessageStartingWith("storage_compatibility_mode is UPGRADING but the DSE upgrade marker " +
                                 DseUpgradeMarker.path() + " exists: ");
+    }
+
+    /** DSE_5_1 gossips the DSE version 5.1.51: the property that sets it in the DSE 6 modes refuses the start. */
+    @Test
+    public void theDseVersionPropertyRefusesTheStart() throws Exception
+    {
+        DatabaseDescriptor.setStorageCompatibilityMode(DSE_5_1);
+        assertThat(new StartupChecks().withDefaultTests().getPreFlightChecks())
+        .contains(DseStartupChecks.checkGossipedDseVersion);
+        try (WithProperties unset = new WithProperties().clear(STORAGE_COMPATIBILITY_MODE_DSE_VERSION))
+        {
+            DseStartupChecks.checkGossipedDseVersion.execute(OPTIONS);
+        }
+        try (WithProperties set = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_DSE_VERSION, "5.1.51"))
+        {
+            assertThatThrownBy(() -> DseStartupChecks.checkGossipedDseVersion.execute(OPTIONS))
+            .isInstanceOf(StartupException.class)
+            .hasMessage("storage_compatibility_mode DSE_5_1 gossips the DSE version 5.1.51: remove " +
+                        STORAGE_COMPATIBILITY_MODE_DSE_VERSION.getKey());
+        }
     }
 }

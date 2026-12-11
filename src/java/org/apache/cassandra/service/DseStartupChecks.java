@@ -165,13 +165,13 @@ public final class DseStartupChecks
                                                      DseUpgradeMarker.path(), release));
     }
 
-    /** In the DSE 6 mode, refuses a DSE version this node may not gossip ({@link DseCompat#gossipedDseVersion}). */
-    public static final StartupCheck checkDse6GossipedDseVersion = new StartupCheck()
+    /** In a DSE mode, refuses a DSE version this node may not gossip ({@link DseCompat#gossipedDseVersion}). */
+    public static final StartupCheck checkGossipedDseVersion = new StartupCheck()
     {
         @Override
         public void execute(StartupChecksOptions options) throws StartupException
         {
-            if (!DseCompat.isDse6())
+            if (!DseCompat.enabled())
                 return;
             String dseVersion;
             try

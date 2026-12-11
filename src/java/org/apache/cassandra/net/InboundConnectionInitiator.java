@@ -280,7 +280,7 @@ public class InboundConnectionInitiator
         private final InboundConnectionSettings settings;
 
         private HandshakeProtocol.Initiate initiate;
-        /** The third message of a pre-4.0 handshake (DSE 6 compatibility mode), once received. */
+        /** The third message of a pre-4.0 handshake (DSE compatibility mode), once received. */
         private HandshakeProtocol.ConfirmOutboundPre40 confirmOutboundPre40;
 
         /**
@@ -401,7 +401,7 @@ public class InboundConnectionInitiator
         }
 
         /**
-         * A pre-4.0 first message (DSE 6 mode): refused unanswered for streaming, a version below 3.0 or encryption
+         * A pre-4.0 first message (DSE mode): refused unanswered for streaming, a version below 3.0 or encryption
          * ({@link #pre40EncryptionCheckAddress}); otherwise answered with the dialect, awaiting the third message.
          */
         private void initiatePre40(ChannelHandlerContext ctx)
@@ -610,7 +610,8 @@ public class InboundConnectionInitiator
             // record the "true" endpoint, i.e. the one the peer is identified with, as opposed to the socket it connected over
             if (DseCompat.enabled())
                 // not lowered to the dialect for a peer gossiping 12..255, unless only DSE sends its first message
-                DseDialectVersions.recordHandshakeVersion(from, maxMessagingVersion, initiate.requestMessagingVersion);
+                DseDialectVersions.recordHandshakeVersion(from, maxMessagingVersion, initiate.requestMessagingVersion,
+                                                          initiate.type);
             else
                 instance().versions.set(from, maxMessagingVersion);
 
@@ -624,7 +625,7 @@ public class InboundConnectionInitiator
             }
 
             FrameDecoder frameDecoder;
-            // DSE 6 compatibility mode: unframed, or the pre-4.0 LZ4 block stream
+            // DSE compatibility mode: unframed, or the pre-4.0 LZ4 block stream
             boolean pre40 = DseCompat.enabled() && useMessagingVersion < VERSION_40;
             switch (initiate.framing)
             {

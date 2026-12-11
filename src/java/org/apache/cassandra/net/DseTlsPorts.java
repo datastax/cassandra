@@ -37,11 +37,11 @@ import org.apache.cassandra.utils.NoSpamLogger;
 import static org.apache.cassandra.net.MessagingService.VERSION_40;
 
 /**
- * Internode TLS ports in the DSE 6 compatibility mode. Every DSE 6 node dials this node's {@code ssl_storage_port} for
- * the connections it encrypts, so this node also listens there. DSE 6.8 and 6.9 before 6.9.7 accept TLS on
+ * Internode TLS ports in the DSE compatibility modes. Every DSE node dials this node's {@code ssl_storage_port} for
+ * the connections it encrypts, so this node also listens there. DSE 5.1, DSE 6.8 and 6.9 before 6.9.7 accept TLS on
  * {@code ssl_storage_port} only, DSE 6.9.7 and later on {@code storage_port}: each DSE peer is dialled on the port its
  * release listens on. A connection the configuration encrypts is never retried in plain text towards a peer not known
- * at messaging version 4.0 or later. Outside the mode every method answers what upstream does.
+ * at messaging version 4.0 or later. Outside the DSE modes every method answers what upstream does.
  */
 public final class DseTlsPorts
 {
@@ -52,7 +52,7 @@ public final class DseTlsPorts
     }
 
     /**
-     * Whether this node also listens, TLS only, on {@code ssl_storage_port} for DSE 6 nodes: in the mode, with
+     * Whether this node also listens, TLS only, on {@code ssl_storage_port} for DSE nodes: in a DSE mode, with
      * internode encryption on, {@code legacy_ssl_storage_port_enabled} false and the two ports different.
      */
     public static boolean listensOnSslStoragePortForDse(@Nullable ServerEncryptionOptions encryption)
@@ -65,14 +65,15 @@ public final class DseTlsPorts
     }
 
     /**
-     * {@code settings} with {@code ssl_storage_port} for an encrypted connection at a pre-4.0 version to a peer below
-     * DSE 6.9.7, or of unknown release when {@code legacy_ssl_storage_port_enabled} is true; else {@code settings}.
+     * {@code settings} with {@code ssl_storage_port} for an encrypted connection at a pre-4.0 version: in the DSE 5.1
+     * mode always; else to a peer below DSE 6.9.7, or of unknown release when {@code legacy_ssl_storage_port_enabled}
+     * is true.
      */
     public static OutboundConnectionSettings withDsePort(OutboundConnectionSettings settings, int messagingVersion)
     {
         if (!DseCompat.enabled() || messagingVersion >= VERSION_40 || !settings.withEncryption())
             return settings;
-        Boolean tlsOnStoragePort = listensTlsOnStoragePort(settings.to);
+        Boolean tlsOnStoragePort = DseCompat.isDse51() ? Boolean.FALSE : listensTlsOnStoragePort(settings.to);
         if (tlsOnStoragePort == null ? !settings.encryption.legacy_ssl_storage_port_enabled : tlsOnStoragePort)
             return settings;
         return settings.withConnectTo(settings.connectTo().withPort(DatabaseDescriptor.getSSLStoragePort()));
@@ -93,15 +94,15 @@ public final class DseTlsPorts
             return false;
 
         NoSpamLogger.log(logger, NoSpamLogger.Level.WARN, settings.to.toString(), 1, TimeUnit.MINUTES,
-                         "DSE 6 compatibility mode: not retrying the encrypted internode connections to {} " +
+                         "DSE compatibility mode: not retrying the encrypted internode connections to {} " +
                          "in plain text; check that it accepts TLS on port {}",
                          settings.to, settings.connectTo().getPort());
         return true;
     }
 
     /**
-     * Whether an encrypted connection must not be retried in plain text: in the mode, unless the attempt is at 4.0 or
-     * later and the connection's or the node's versions know the peer at 4.0 or later, neither below. The node's
+     * Whether an encrypted connection must not be retried in plain text: in a DSE mode, unless the attempt is at 4.0
+     * or later and the connection's or the node's versions know the peer at 4.0 or later, neither below. The node's
      * versions count because the connection's are a copy taken when it was created. Logs nothing.
      */
     @VisibleForTesting

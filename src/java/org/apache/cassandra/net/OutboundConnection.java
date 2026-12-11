@@ -505,7 +505,7 @@ public class OutboundConnection
     }
 
     /**
-     * DSE 6 mode: a verb the pre-4.0 dialect lacks fails when sized, before any byte is written; the message is
+     * DSE mode: a verb the pre-4.0 dialect lacks fails when sized, before any byte is written; the message is
      * dropped, counted as a refusal, and its callback fails at once.
      */
     private void onRefusedForPre40Peer(Message<?> message)
@@ -1106,7 +1106,7 @@ public class OutboundConnection
             // our connection settings, possibly updated on retry
             int messagingVersion = template.endpointToVersion().get(template.to);
             OutboundConnectionSettings settings;
-            /** DSE 6 compatibility mode: a connection made in a superseded dialect was made again at once already. */
+            /** DSE compatibility mode: a connection made in a superseded dialect was made again at once already. */
             boolean remadeAfterSupersededDialect;
 
             /**
@@ -1125,7 +1125,7 @@ public class OutboundConnection
 
             /**
              * Schedules the next attempt after the current delay (the delay doubles up to a second), or none without
-             * messages; also used in DSE 6 compatibility mode, with no cause, for a connection made again that is not a
+             * messages; also used in DSE compatibility mode, with no cause, for a connection made again that is not a
              * failure.
              */
             private void retryLater(Throwable cause)
@@ -1155,7 +1155,7 @@ public class OutboundConnection
                         assert !state.isClosed();
 
                         MessagingSuccess success = result.success();
-                        // DSE 6 mode: made in the dialect for a peer now at 4.0 or later; remade at once the first
+                        // DSE mode: made in the dialect for a peer now at 4.0 or later; remade at once the first
                         // time, then with the delays of a failed attempt, so that a changing version cannot spin
                         if (DseCompat.enabled() && DseDialectVersions.supersededDialect(settings.to, success.messagingVersion, MessagingService.instance().versions))
                         {
@@ -1210,7 +1210,7 @@ public class OutboundConnection
                                     success.messagingVersion,
                                     settings.framing,
                                     encryptionConnectionSummary(channel));
-                        // DSE 6 compatibility mode: a version raised after the check above and before the state was
+                        // DSE compatibility mode: a version raised after the check above and before the state was
                         // published found the connection still connecting, so its interrupt did nothing; the
                         // reconnection is a new Initiate, at once, which only a further raise in this window repeats
                         if (DseCompat.enabled()
@@ -1226,7 +1226,7 @@ public class OutboundConnection
                         // the messaging version we connected with was incorrect; try again with the one supplied by the remote host
                         messagingVersion = result.retry().withMessagingVersion;
                         settings.endpointToVersion.set(settings.to, messagingVersion);
-                        // DSE 6 compatibility mode: a peer answering in the dialect is recorded at it by the node too
+                        // DSE compatibility mode: a peer answering in the dialect is recorded at it by the node too
                         if (DseCompat.enabled() && messagingVersion < MessagingService.VERSION_40)
                             DseDialectVersions.answeredInTheDialect(settings.to, messagingVersion);
 
@@ -1267,7 +1267,7 @@ public class OutboundConnection
                  * port being selected if configured with legacy_ssl_storage_port_enabled=true.
                  */
                 int knownMessagingVersion = messagingVersion();
-                // DSE 6 compatibility mode: a peer taken for a pre-4.0 node that the node now knows at 4.0 or later
+                // DSE compatibility mode: a peer taken for a pre-4.0 node that the node now knows at 4.0 or later
                 if (DseCompat.enabled())
                     knownMessagingVersion = DseDialectVersions.connectionVersion(template.to, knownMessagingVersion, template.endpointToVersion(),
                                                                                  MessagingService.instance().versions);
@@ -1294,7 +1294,7 @@ public class OutboundConnection
                 int index = sslFallbackEnabled && settings.withEncryption() && settings.encryption.getOptional() ?
                             (int) (connectionAttempts - 1) % fallBackSslFallbackConnectionTypes.length : 0;
                 SslFallbackConnectionType sslConnectionType = fallBackSslFallbackConnectionTypes[index];
-                // DSE 6 mode: no plain-text retry of an encrypted connection to a peer that may be DSE
+                // DSE mode: no plain-text retry of an encrypted connection to a peer that may be DSE
                 if (sslConnectionType == SslFallbackConnectionType.NO_SSL
                     && DseTlsPorts.refusesPlainTextRetry(settings, messagingVersion))
                     sslConnectionType = SslFallbackConnectionType.SERVER_CONFIG;
