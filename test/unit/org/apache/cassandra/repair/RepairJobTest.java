@@ -68,6 +68,8 @@ import org.apache.cassandra.dht.Murmur3Partitioner;
 import org.apache.cassandra.dht.Range;
 import org.apache.cassandra.dht.Token;
 import org.apache.cassandra.exceptions.RepairException;
+import org.apache.cassandra.gms.ApplicationState;
+import org.apache.cassandra.gms.Gossiper;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.locator.TokenMetadata;
 import org.apache.cassandra.net.Message;
@@ -326,7 +328,7 @@ public class RepairJobTest
     }
 
     /**
-     * A node joins the ring and leaves it again while the job validates, as in a bootstrap followed by a decommission:
+     * A node joins the ring and leaves it again while the job validates, as in a bootstrap followed by a removenode:
      * the participants are the natural replicas at the job's start and at its end, but were not in between.
      */
     @Test
@@ -338,16 +340,18 @@ public class RepairJobTest
         assertTrue(ring.sortedTokens().isEmpty());
         try
         {
-            InetAddressAndPort addr4 = InetAddressAndPort.getByName("127.0.0.4");
             AtomicBoolean ringChanged = new AtomicBoolean();
             AtomicInteger asks = new AtomicInteger();
             List<Pair<Message<?>, InetAddressAndPort>> records = new CopyOnWriteArrayList<>();
             runPurgeCoverageJob(ring, asks, records, () -> {
                 if (ringChanged.compareAndSet(false, true))
                 {
-                    ring.updateHostId(UUID.randomUUID(), addr4);
+                    UUID hostId4 = UUID.randomUUID();
+                    ring.updateHostId(hostId4, addr4);
                     ring.updateNormalToken(new Murmur3Partitioner.LongToken(50), addr4);
-                    ring.removeEndpoint(addr4);
+                    // removed as gossip has StorageService remove a node, announcing that it left the ring
+                    StorageService.instance.onChange(addr4, ApplicationState.STATUS_WITH_PORT,
+                                                     StorageService.instance.valueFactory.removedNonlocal(hostId4, Gossiper.computeExpireTime()));
                 }
             });
 
@@ -358,6 +362,7 @@ public class RepairJobTest
         }
         finally
         {
+            Gossiper.runInGossipStageBlocking(() -> Gossiper.instance.unsafeAnnulEndpoint(addr4));
             ring.clearUnsafe();
             DatabaseDescriptor.setRepairCoveredTombstonePurgeEnabled(flagBefore);
         }

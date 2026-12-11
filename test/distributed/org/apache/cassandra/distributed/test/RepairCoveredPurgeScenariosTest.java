@@ -18,6 +18,7 @@ package org.apache.cassandra.distributed.test;
 
 import java.io.IOException;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -39,11 +40,18 @@ import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.Keyspace;
 import org.apache.cassandra.db.SystemKeyspace;
 import org.apache.cassandra.db.compaction.CompactionStrategyOptions;
+import org.apache.cassandra.dht.Murmur3Partitioner;
+import org.apache.cassandra.dht.Range;
+import org.apache.cassandra.dht.Token;
 import org.apache.cassandra.distributed.api.IInvokableInstance;
 import org.apache.cassandra.distributed.api.IMessageFilters;
 import org.apache.cassandra.distributed.api.NodeToolResult;
 import org.apache.cassandra.distributed.shared.ClusterUtils;
+import org.apache.cassandra.locator.Replica;
 import org.apache.cassandra.schema.SchemaConstants;
+import org.apache.cassandra.service.PendingRangeCalculatorService;
+import org.apache.cassandra.service.StorageService;
+import org.apache.cassandra.utils.FBUtilities;
 
 import static org.apache.cassandra.distributed.shared.AssertUtils.assertRows;
 import static org.apache.cassandra.distributed.shared.AssertUtils.row;
@@ -51,6 +59,7 @@ import static org.apache.cassandra.net.Verb.PURGE_COVERAGE_RECORD_REQ;
 import static org.apache.cassandra.net.Verb.PURGE_COVERAGE_REQ;
 import static org.apache.cassandra.net.Verb.REPAIR_RSP;
 import static org.apache.cassandra.net.Verb.SNAPSHOT_MSG;
+import static org.apache.cassandra.net.Verb.VALIDATION_REQ;
 import static org.awaitility.Awaitility.await;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -63,6 +72,8 @@ import static org.junit.Assert.assertTrue;
  */
 public class RepairCoveredPurgeScenariosTest extends RepairCoveredPurgeTestBase
 {
+    private static final String RF2_KEYSPACE = KEYSPACE + "_rf2";
+
     @BeforeClass
     public static void setUpCluster() throws IOException
     {
@@ -344,6 +355,88 @@ public class RepairCoveredPurgeScenariosTest extends RepairCoveredPurgeTestBase
         cluster.get(1).forceCompact(KEYSPACE, table);
         assertRows(rows(1, table));
         assertEquals("node1 purged the deletion", 0, sstableCount(1, table));
+    }
+
+    /**
+     * A repair of a range of node1 and node2 while node3, which does not replicate it, restarts: node1 applies the normal
+     * state of node3 again, with its tokens unchanged, which bumps its ring version and has its pending ranges calculated
+     * again. The repair covers the range all the same.
+     */
+    @Test
+    public void restartOfOtherNodeDuringValidationRecords() throws Exception
+    {
+        cluster.schemaChange("CREATE KEYSPACE IF NOT EXISTS " + RF2_KEYSPACE +
+                             " WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 2}");
+        String table = createTable(RF2_KEYSPACE, true);
+        String node2 = host(2);
+        // a range that does not wrap around the ring, as -st and -et cannot give one that does
+        String[] range = cluster.get(1).callOnInstance(() -> {
+            for (Range<Token> localRange : StorageService.instance.getLocalReplicas(RF2_KEYSPACE).ranges())
+            {
+                Set<String> replicas = new HashSet<>();
+                for (Replica replica : Keyspace.open(RF2_KEYSPACE).getReplicationStrategy().getNaturalReplicasForToken(localRange.right))
+                    replicas.add(replica.endpoint().getHostAddress(false));
+                if (replicas.equals(ImmutableSet.of(FBUtilities.getBroadcastAddressAndPort().getHostAddress(false), node2)))
+                {
+                    long right = ((Murmur3Partitioner.LongToken) localRange.right).token;
+                    return new String[]{ Long.toString(right - 1000), Long.toString(right) };
+                }
+            }
+            throw new AssertionError("node1 and node2 are not the replicas of any range");
+        });
+        AtomicInteger asks = countSent(PURGE_COVERAGE_REQ);
+
+        // hold the job once it has started, before its validation
+        CountDownLatch validationRequested = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        cluster.filters().outbound().verbs(VALIDATION_REQ.id).from(1).to(2).messagesMatching((from, to, message) -> {
+            validationRequested.countDown();
+            Uninterruptibles.awaitUninterruptibly(release, 2, TimeUnit.MINUTES);
+            return false;
+        }).drop();
+
+        long beforeRepairSec = nowInSec();
+        CompletableFuture<NodeToolResult> repair = CompletableFuture.supplyAsync(() -> cluster.get(1).nodetoolResult(
+            repairCommand("-full", "-st", range[0], "-et", range[1], RF2_KEYSPACE, table)));
+        NodeToolResult repaired = null;
+        Throwable failed = null;
+        try
+        {
+            assertTrue("the job did not request a validation", validationRequested.await(1, TimeUnit.MINUTES));
+            long ringVersion = cluster.get(1).callOnInstance(() -> StorageService.instance.getTokenMetadata().getRingVersion());
+            cluster.get(3).shutdown().get();
+            cluster.get(3).startup();
+            ClusterUtils.awaitRingHealthy(cluster.get(1));
+            cluster.get(1).runOnInstance(() -> PendingRangeCalculatorService.instance.blockUntilFinished());
+            assertTrue("node1 did not apply the normal state of node3 again",
+                       cluster.get(1).callOnInstance(() -> StorageService.instance.getTokenMetadata().getRingVersion()) > ringVersion);
+        }
+        catch (Throwable t)
+        {
+            failed = t;
+            throw t;
+        }
+        finally
+        {
+            release.countDown();
+            // also when the test fails above, so that the repair cannot run on into the next test, without hiding why
+            try
+            {
+                repaired = repair.get(2, TimeUnit.MINUTES);
+            }
+            catch (Exception e)
+            {
+                if (failed == null)
+                    throw e;
+                failed.addSuppressed(e);
+            }
+        }
+        repaired.asserts().success();
+
+        assertEquals(2, asks.get());
+        for (int node = 1; node <= 2; node++)
+            assertTrue("node" + node + " recorded no repair", repairedBefore(node, RF2_KEYSPACE, table, range[1]) >= beforeRepairSec);
+        assertNothingRecorded(RF2_KEYSPACE, table, 3);
     }
 
     private static void setFlagOnEveryNode(boolean enabled)

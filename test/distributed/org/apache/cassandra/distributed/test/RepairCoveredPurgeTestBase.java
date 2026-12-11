@@ -237,8 +237,13 @@ public abstract class RepairCoveredPurgeTestBase extends TestBaseImpl
 
     protected static long repairedBefore(int node, String table, String token)
     {
+        return repairedBefore(node, KEYSPACE, table, token);
+    }
+
+    protected static long repairedBefore(int node, String keyspace, String table, String token)
+    {
         return cluster.get(node).callOnInstance(() -> {
-            ColumnFamilyStore cfs = Keyspace.open(KEYSPACE).getColumnFamilyStore(table);
+            ColumnFamilyStore cfs = Keyspace.open(keyspace).getColumnFamilyStore(table);
             return cfs.getRepairPurgeHistory().repairedBefore(cfs.getPartitioner().getTokenFactory().fromString(token));
         });
     }

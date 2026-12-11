@@ -25,6 +25,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import javax.annotation.Nullable;
 
 import com.google.common.annotations.VisibleForTesting;
@@ -53,6 +54,8 @@ import org.apache.cassandra.repair.messages.PurgeCoverageRecord;
 import org.apache.cassandra.repair.messages.PurgeCoverageRequest;
 import org.apache.cassandra.repair.messages.PurgeCoverageResponse;
 import org.apache.cassandra.repair.messages.RepairMessage;
+import org.apache.cassandra.service.IEndpointLifecycleSubscriber;
+import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.streaming.PreviewKind;
 import org.apache.cassandra.utils.JVMStabilityInspector;
 import org.apache.cassandra.utils.concurrent.AsyncFuture;
@@ -139,8 +142,8 @@ public final class PurgeCoverageRecorder extends AsyncFuture<Boolean>
     /**
      * Whether the repair, as this node coordinated it, can cover the deletions of the job's ranges on every replica: a
      * full repair, syncing data both ways between every pair of participants, which are exactly the natural replicas of
-     * every token of the ranges, none of them pending, in a keyspace without transient replicas, with neither the ring
-     * nor the pending ranges changed since the job started; and the flag and the table's option are on here.
+     * every token of the ranges, none of them pending, both when the job started and now, in a keyspace without transient
+     * replicas, with no node joining, leaving or moving in between; and the flag and the table's option are on here.
      * Whether each participant validated with the rule applied is for it to tell.
      *
      * @param ringAtStart what {@link RingAtStart#capture} told when the job started
@@ -173,27 +176,25 @@ public final class PurgeCoverageRecorder extends AsyncFuture<Boolean>
         if (session.state.commonRange.hasSkippedReplicas)
             return null;
 
-        return hostIdsIfAllReplicas(cfs.keyspace, desc.ranges, allEndpoints, ringAtStart);
+        Set<UUID> participants = hostIdsIfAllReplicas(cfs.keyspace, desc.ranges, allEndpoints);
+        return ringAtStart.isFor(participants) ? participants : null;
     }
 
     /**
      * @return the host ids of the endpoints if they are exactly the natural replicas of every token of the ranges and no
-     * token of them has a pending replica, with the ring and the pending ranges as they were at the job's start, or
-     * null. A -hosts, -dc or -local repair leaves replicas out without telling, and the ring may have changed since the
-     * repair started: the replicas are checked at the upper bound of each range and at each ring token within it, which
-     * between them tell the replicas of every token in it.
+     * token of them has a pending replica, or null. A -hosts, -dc or -local repair leaves replicas out without telling,
+     * and the ring may have changed since the repair started: the replicas are checked at the upper bound of each range
+     * and at each ring token within it, which between them tell the replicas of every token in it.
      */
     @Nullable
     private static Set<UUID> hostIdsIfAllReplicas(Keyspace keyspace, Collection<Range<Token>> ranges,
-                                                  Collection<InetAddressAndPort> endpoints, RingAtStart ringAtStart)
+                                                  Collection<InetAddressAndPort> endpoints)
     {
         AbstractReplicationStrategy strategy = keyspace.getReplicationStrategy();
         TokenMetadata tokenMetadata = strategy.getTokenMetadata();
         PendingRangeMaps pendingRanges = tokenMetadata.getPendingRanges(keyspace.getName());
         // one copy of the ring, taken after reading the pending ranges, as TableRepairPurgeHistory#effective takes it
         TokenMetadata ring = tokenMetadata.cloneOnlyTokenMap();
-        if (!ringAtStart.isFor(ring.getRingVersion(), pendingRanges))
-            return null;
 
         Set<UUID> participants = hostIds(ring, endpoints);
         if (participants == null)
@@ -249,42 +250,116 @@ public final class PurgeCoverageRecorder extends AsyncFuture<Boolean>
     }
 
     /**
-     * What identifies the ring and the keyspace's pending ranges when a job starts, as TableRepairPurgeHistory#effective
-     * keys its cached bound on them. The participants of a job during which either changed may have been the natural
-     * replicas at its start and at its end but not in between, as when a node bootstraps and then decommissions, or
-     * moves and moves back, so the job does not cover deletions.
+     * What the ring told of a job's participants when it started: whether they were exactly the natural replicas of every
+     * token of its ranges, none of them pending, and how many nodes had joined, left or moved by then. The participants of
+     * a job during which a node joined and left again, or moved and moved back, were the natural replicas at its start
+     * and at its end but not in between, and a deletion written in between may reach one of them only after its
+     * validation, streamed by the change that undid the first one; so the job does not cover deletions.
+     * <p>
+     * A node restarting with its tokens unchanged is not counted, though it has the ring version bumped and the pending
+     * ranges calculated again. Nor is a pending range that comes and goes in between: the participants, the natural
+     * replicas throughout, received every write the pending replica did, and nothing was streamed to them.
      */
     public static final class RingAtStart
     {
-        private final long ringVersion;
+        private final long ringChanges;
         @Nullable
-        private final PendingRangeMaps pendingRanges;
+        private final Set<UUID> participants;
 
-        private RingAtStart(long ringVersion, @Nullable PendingRangeMaps pendingRanges)
+        private RingAtStart(long ringChanges, @Nullable Set<UUID> participants)
         {
-            this.ringVersion = ringVersion;
-            this.pendingRanges = pendingRanges;
+            this.ringChanges = ringChanges;
+            this.participants = participants;
         }
 
         /**
-         * @return what identifies the ring and the pending ranges of the table's keyspace now, or null, reading neither,
-         * if the flag or the table's option is off: the job then records nothing
+         * @param desc the job
+         * @param allEndpoints every participant of the job, this node included
+         * @return what the ring tells of the job's participants now, or null, reading nothing, if the flag or the table's
+         * option is off: the job then records nothing
          */
         @Nullable
-        public static RingAtStart capture(ColumnFamilyStore cfs)
+        public static RingAtStart capture(ColumnFamilyStore cfs, RepairJobDesc desc, Collection<InetAddressAndPort> allEndpoints)
         {
             if (!DatabaseDescriptor.getRepairCoveredTombstonePurgeEnabled() || !cfs.onlyPurgeRepairCoveredTombstones())
                 return null;
 
-            TokenMetadata tokenMetadata = cfs.keyspace.getReplicationStrategy().getTokenMetadata();
-            // each calculation of the pending ranges publishes a new PendingRangeMaps and never modifies a published one
-            PendingRangeMaps pendingRanges = tokenMetadata.getPendingRanges(cfs.keyspace.getName());
-            return new RingAtStart(tokenMetadata.getRingVersion(), pendingRanges);
+            try
+            {
+                // counted before the ring is read, so that a change the read misses is counted after this
+                long ringChanges = RingChanges.instance.count();
+                return new RingAtStart(ringChanges, hostIdsIfAllReplicas(cfs.keyspace, desc.ranges, allEndpoints));
+            }
+            catch (Throwable t)
+            {
+                // the job must run whatever happens
+                JVMStabilityInspector.inspectThrowable(t);
+                logger.warn("{} Not recording the purge coverage of {}.{}", logPrefix(desc), desc.keyspace, desc.columnFamily, t);
+                return null;
+            }
         }
 
-        private boolean isFor(long ringVersion, @Nullable PendingRangeMaps pendingRanges)
+        /**
+         * StorageService announces a join, a leave or a move once the ring shows it, one change after another, so once a
+         * read of the ring shows a change undone, the change has been counted: the count is read after the ring.
+         *
+         * @param participants what {@link #hostIdsIfAllReplicas} tells now
+         * @return whether the participants are the natural replicas they were when the job started, with no node joining,
+         * leaving or moving since
+         */
+        private boolean isFor(@Nullable Set<UUID> participants)
         {
-            return this.ringVersion == ringVersion && this.pendingRanges == pendingRanges;
+            return participants != null && participants.equals(this.participants) && RingChanges.instance.count() == ringChanges;
+        }
+    }
+
+    /**
+     * Counts the nodes that join, leave or move, as StorageService announces them: these change the normal tokens of the
+     * ring. A node restarting with its tokens unchanged is none of them. Counts from the start of the first job that
+     * reads it.
+     */
+    private static final class RingChanges implements IEndpointLifecycleSubscriber
+    {
+        private static final RingChanges instance = new RingChanges();
+
+        private final AtomicLong count = new AtomicLong();
+
+        private RingChanges()
+        {
+            StorageService.instance.register(this);
+        }
+
+        private long count()
+        {
+            return count.get();
+        }
+
+        @Override
+        public void onJoinCluster(InetAddressAndPort endpoint)
+        {
+            count.incrementAndGet();
+        }
+
+        @Override
+        public void onLeaveCluster(InetAddressAndPort endpoint)
+        {
+            count.incrementAndGet();
+        }
+
+        @Override
+        public void onMove(InetAddressAndPort endpoint)
+        {
+            count.incrementAndGet();
+        }
+
+        @Override
+        public void onUp(InetAddressAndPort endpoint)
+        {
+        }
+
+        @Override
+        public void onDown(InetAddressAndPort endpoint)
+        {
         }
     }
 

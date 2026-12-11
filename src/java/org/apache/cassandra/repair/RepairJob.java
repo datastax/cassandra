@@ -131,10 +131,10 @@ public class RepairJob extends AsyncFuture<RepairResult> implements Runnable
         Keyspace ks = Keyspace.open(desc.keyspace);
         ColumnFamilyStore cfs = ks.getColumnFamilyStore(desc.columnFamily);
         cfs.metric.repairsStarted.inc();
-        // what the job's purge coverage round checks the ring against once the job has synced
-        PurgeCoverageRecorder.RingAtStart ringAtStart = PurgeCoverageRecorder.RingAtStart.capture(cfs);
         List<InetAddressAndPort> allEndpoints = new ArrayList<>(session.state.commonRange.endpoints);
         allEndpoints.add(ctx.broadcastAddressAndPort());
+        // what the job's purge coverage round checks the ring against once the job has synced
+        PurgeCoverageRecorder.RingAtStart ringAtStart = PurgeCoverageRecorder.RingAtStart.capture(cfs, desc, allEndpoints);
 
         Future<Void> paxosRepair;
         if (paxosRepairEnabled() && ((useV2() && session.repairPaxos) || session.paxosOnly))

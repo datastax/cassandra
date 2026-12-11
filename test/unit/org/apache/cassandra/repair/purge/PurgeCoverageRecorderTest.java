@@ -47,6 +47,7 @@ import org.apache.cassandra.dht.Token;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.exceptions.RequestFailureReason;
 import org.apache.cassandra.locator.InetAddressAndPort;
+import org.apache.cassandra.locator.PendingRangeMaps;
 import org.apache.cassandra.net.ConnectionType;
 import org.apache.cassandra.net.Message;
 import org.apache.cassandra.net.MessageDelivery;
@@ -75,6 +76,8 @@ import static org.apache.cassandra.repair.purge.RepairCoveredPurgeTestUtil.t;
 import static org.apache.cassandra.utils.TimeUUID.Generator.nextTimeUUID;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotEquals;
+import static org.junit.Assert.assertNotSame;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
@@ -202,11 +205,20 @@ public class PurgeCoverageRecorderTest extends CQLTester
     }
 
     /**
+     * What the job of the session captures of the ring now, as {@link org.apache.cassandra.repair.RepairJob} does when it
+     * starts.
+     */
+    private PurgeCoverageRecorder.RingAtStart ringAtStart(RepairSession session)
+    {
+        return PurgeCoverageRecorder.RingAtStart.capture(cfs, desc(session), allEndpoints(session));
+    }
+
+    /**
      * Whether the session covers deletions, with the ring as it is now since its job started.
      */
     private boolean covers(RepairSession session)
     {
-        return covers(session, PurgeCoverageRecorder.RingAtStart.capture(cfs));
+        return covers(session, ringAtStart(session));
     }
 
     private boolean covers(RepairSession session, PurgeCoverageRecorder.RingAtStart ringAtStart)
@@ -220,7 +232,7 @@ public class PurgeCoverageRecorderTest extends CQLTester
         RepairSession session = coveringSession();
         assertEquals(ImmutableSet.of(hostId1, hostId2, hostId3),
                      PurgeCoverageRecorder.coveringParticipants(session, desc(session), cfs, allEndpoints(session),
-                                                                PurgeCoverageRecorder.RingAtStart.capture(cfs)));
+                                                                ringAtStart(session)));
     }
 
     @Test
@@ -344,23 +356,74 @@ public class PurgeCoverageRecorderTest extends CQLTester
     public void ringChangedSinceJobStartDoesNotCover()
     {
         RepairSession session = coveringSession();
-        PurgeCoverageRecorder.RingAtStart ringAtStart = PurgeCoverageRecorder.RingAtStart.capture(cfs);
+        PurgeCoverageRecorder.RingAtStart ringAtStart = ringAtStart(session);
 
-        ring.join(node4, UUID.randomUUID(), 50);
-        ring.tokenMetadata.removeEndpoint(node4);
+        UUID hostId4 = UUID.randomUUID();
+        ring.announceNormal(node4, hostId4, 50);
+        ring.announceLeft(node4, hostId4, 50);
 
         assertTrue(covers(session));
         assertFalse(covers(session, ringAtStart));
     }
 
     /**
-     * A node started to bootstrap into the range and stopped while the job ran, which does not change the ring version.
+     * A node restarted while the job ran, with its tokens unchanged: StorageService applies its normal state again, which
+     * bumps the ring version and has the pending ranges calculated again, but changes neither the replicas nor the
+     * pending ranges.
      */
     @Test
-    public void pendingRangesChangedSinceJobStartDoesNotCover()
+    public void restartWithTokensUnchangedCovers()
     {
         RepairSession session = coveringSession();
-        PurgeCoverageRecorder.RingAtStart ringAtStart = PurgeCoverageRecorder.RingAtStart.capture(cfs);
+        PurgeCoverageRecorder.RingAtStart ringAtStart = ringAtStart(session);
+        long ringVersion = ring.tokenMetadata.getRingVersion();
+        PendingRangeMaps pendingRanges = ring.tokenMetadata.getPendingRanges(cfs.keyspace.getName());
+
+        ring.announceNormal(node3, hostId3, 200);
+
+        assertNotEquals(ringVersion, ring.tokenMetadata.getRingVersion());
+        assertNotSame(pendingRanges, ring.tokenMetadata.getPendingRanges(cfs.keyspace.getName()));
+        assertTrue(covers(session, ringAtStart));
+    }
+
+    @Test
+    public void pendingRangesCalculatedAgainCovers()
+    {
+        RepairSession session = coveringSession();
+        PurgeCoverageRecorder.RingAtStart ringAtStart = ringAtStart(session);
+        PendingRangeMaps pendingRanges = ring.tokenMetadata.getPendingRanges(cfs.keyspace.getName());
+
+        ring.calculatePendingRanges(cfs.keyspace);
+
+        assertNotSame(pendingRanges, ring.tokenMetadata.getPendingRanges(cfs.keyspace.getName()));
+        assertTrue(covers(session, ringAtStart));
+    }
+
+    /**
+     * A node started to bootstrap while the job ran with a token that makes it a pending replica of the other ranges of
+     * the ring, not of the job's.
+     */
+    @Test
+    public void pendingRangeOutsideJobRangesCovers()
+    {
+        RepairSession session = coveringSession(150, 200);
+        PurgeCoverageRecorder.RingAtStart ringAtStart = ringAtStart(session);
+
+        ring.startBootstrap("127.0.0.4", UUID.randomUUID(), 150, cfs.keyspace);
+
+        assertFalse(ring.tokenMetadata.getPendingRanges(cfs.keyspace.getName()).pendingEndpointsFor(t(50)).isEmpty());
+        assertTrue(covers(session, ringAtStart));
+    }
+
+    /**
+     * A node started to bootstrap into the range and stopped while the job ran. The participants were its natural
+     * replicas throughout: they received every write the pending replica did, and nothing was streamed to them.
+     */
+    @Test
+    public void pendingRangesChangedAndBackSinceJobStartCovers()
+    {
+        RepairSession session = coveringSession();
+        PurgeCoverageRecorder.RingAtStart ringAtStart = ringAtStart(session);
         long ringVersion = ring.tokenMetadata.getRingVersion();
 
         ring.startBootstrap("127.0.0.4", UUID.randomUUID(), 50, cfs.keyspace);
@@ -368,18 +431,18 @@ public class PurgeCoverageRecorderTest extends CQLTester
         ring.calculatePendingRanges(cfs.keyspace);
         assertEquals(ringVersion, ring.tokenMetadata.getRingVersion());
 
-        assertTrue(covers(session));
-        assertFalse(covers(session, ringAtStart));
+        assertTrue(covers(session, ringAtStart));
     }
 
     @Test
     public void flagOffAtJobStartDoesNotCover()
     {
+        RepairSession session = coveringSession();
         DatabaseDescriptor.setRepairCoveredTombstonePurgeEnabled(false);
-        PurgeCoverageRecorder.RingAtStart ringAtStart = PurgeCoverageRecorder.RingAtStart.capture(cfs);
+        PurgeCoverageRecorder.RingAtStart ringAtStart = ringAtStart(session);
         DatabaseDescriptor.setRepairCoveredTombstonePurgeEnabled(true);
 
-        assertFalse(covers(coveringSession(), ringAtStart));
+        assertFalse(covers(session, ringAtStart));
     }
 
     @Test
@@ -520,7 +583,7 @@ public class PurgeCoverageRecorderTest extends CQLTester
     private Future<Boolean> record(CapturingMessaging messaging, RepairSession session, RepairJobDesc desc)
     {
         SharedContext ctx = SharedContext.Global.instance.withMessaging(messaging);
-        return PurgeCoverageRecorder.record(ctx, session, desc, cfs, allEndpoints(session), PurgeCoverageRecorder.RingAtStart.capture(cfs));
+        return PurgeCoverageRecorder.record(ctx, session, desc, cfs, allEndpoints(session), ringAtStart(session));
     }
 
     private static Set<InetAddressAndPort> destinations(List<Sent> sent)

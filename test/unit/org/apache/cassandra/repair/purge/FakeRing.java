@@ -19,6 +19,7 @@ package org.apache.cassandra.repair.purge;
 import java.net.UnknownHostException;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
@@ -29,21 +30,27 @@ import org.junit.rules.ExternalResource;
 import org.apache.cassandra.db.Keyspace;
 import org.apache.cassandra.db.SystemKeyspace;
 import org.apache.cassandra.dht.Token;
+import org.apache.cassandra.gms.ApplicationState;
+import org.apache.cassandra.gms.Gossiper;
+import org.apache.cassandra.gms.VersionedValue;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.locator.TokenMetadata;
+import org.apache.cassandra.nodes.Nodes;
+import org.apache.cassandra.service.PendingRangeCalculatorService;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.utils.FBUtilities;
 
 import static org.apache.cassandra.repair.purge.RepairCoveredPurgeTestUtil.t;
 
 /**
- * A ring of peers that exist only in this node's token metadata, cleared before each test and put back as it was
- * after it.
+ * A ring of peers that exist only in this node's token metadata, or also in its gossip state if announced, cleared
+ * before each test and put back as it was after it.
  */
 final class FakeRing extends ExternalResource
 {
     final TokenMetadata tokenMetadata = StorageService.instance.getTokenMetadata();
     private final boolean withPartner;
+    private final Set<InetAddressAndPort> announced = new HashSet<>();
     private TokenMetadata ringBefore;
 
     InetAddressAndPort partnerAddress;
@@ -90,6 +97,11 @@ final class FakeRing extends ExternalResource
     @Override
     protected void after()
     {
+        for (InetAddressAndPort endpoint : announced)
+        {
+            Gossiper.runInGossipStageBlocking(() -> Gossiper.instance.unsafeAnnulEndpoint(endpoint));
+            Nodes.peers().remove(endpoint, true, true);
+        }
         tokenMetadata.clearUnsafe();
         ringBefore.getEndpointToHostIdMapForReading().forEach((endpoint, hostId) -> tokenMetadata.updateHostId(hostId, endpoint));
         tokenMetadata.updateNormalTokens(ringBefore.getEndpointToTokenMapForReading());
@@ -129,6 +141,45 @@ final class FakeRing extends ExternalResource
         UUID hostId = UUID.randomUUID();
         join(address, hostId, token);
         return hostId;
+    }
+
+    /**
+     * Has StorageService apply the node's normal state with the tokens, as gossip does when the node joins the ring, or
+     * restarts: unlike {@link #join}, a node that was not in the ring is announced as joining it. Returns once the
+     * pending ranges have been calculated again.
+     */
+    void announceNormal(InetAddressAndPort endpoint, UUID hostId, long... tokens)
+    {
+        announce(endpoint, hostId, tokens, StorageService.instance.valueFactory.normal(tokens(tokens)));
+    }
+
+    /**
+     * Has StorageService apply the node's left state with the tokens, as gossip does once the node has been
+     * decommissioned: it leaves the ring, and is announced as leaving it. Returns once the pending ranges have been
+     * calculated again.
+     */
+    void announceLeft(InetAddressAndPort endpoint, UUID hostId, long... tokens)
+    {
+        announce(endpoint, hostId, tokens, StorageService.instance.valueFactory.left(tokens(tokens), Gossiper.computeExpireTime()));
+    }
+
+    private void announce(InetAddressAndPort endpoint, UUID hostId, long[] tokens, VersionedValue status)
+    {
+        announced.add(endpoint);
+        Gossiper.instance.initializeNodeUnsafe(endpoint, hostId, 1);
+        Gossiper.instance.injectApplicationState(endpoint, ApplicationState.TOKENS, StorageService.instance.valueFactory.tokens(tokens(tokens)));
+        // StorageService announces a join only for a node whose gossip state is normal
+        Gossiper.instance.injectApplicationState(endpoint, ApplicationState.STATUS_WITH_PORT, status);
+        StorageService.instance.onChange(endpoint, ApplicationState.STATUS_WITH_PORT, status);
+        PendingRangeCalculatorService.instance.blockUntilFinished();
+    }
+
+    private static List<Token> tokens(long... tokens)
+    {
+        List<Token> list = new ArrayList<>();
+        for (long token : tokens)
+            list.add(t(token));
+        return list;
     }
 
     /**
