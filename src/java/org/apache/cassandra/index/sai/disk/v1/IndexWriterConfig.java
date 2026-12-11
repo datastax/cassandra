@@ -25,7 +25,9 @@ import com.google.common.annotations.VisibleForTesting;
 
 import io.github.jbellis.jvector.vector.VectorSimilarityFunction;
 import org.apache.cassandra.db.marshal.AbstractType;
+import org.apache.cassandra.db.marshal.VectorType;
 import org.apache.cassandra.exceptions.InvalidRequestException;
+import org.apache.cassandra.index.sai.disk.vector.VectorCompression;
 import org.apache.cassandra.index.sai.disk.vector.VectorSourceModel;
 import org.apache.cassandra.index.sai.utils.TypeUtil;
 
@@ -47,6 +49,8 @@ public class IndexWriterConfig
     public static final String NEIGHBORHOOD_OVERFLOW = "neighborhood_overflow";
     public static final String ALPHA = "alpha";
     public static final String ENABLE_HIERARCHY = "enable_hierarchy";
+    public static final String QUANTIZATION = "quantization";
+    public static final String QUANTIZED_BYTES = "quantized_bytes";
     public static final String SIMILARITY_FUNCTION = "similarity_function";
     public static final String SOURCE_MODEL = "source_model";
     public static final String OPTIMIZE_FOR = "optimize_for"; // unused, retained for compatibility w/ old schemas
@@ -57,12 +61,17 @@ public class IndexWriterConfig
     public static final int DEFAULT_MAXIMUM_NODE_CONNECTIONS = 16;
     public static final int DEFAULT_CONSTRUCTION_BEAM_WIDTH = 100;
     public static final boolean DEFAULT_ENABLE_HIERARCHY = false;
+    public static final Quantization DEFAULT_QUANTIZATION = Quantization.PQ;
 
     public static final int MAX_TOP_K = SAI_VECTOR_SEARCH_MAX_TOP_K.getInt();
 
     public static final String validSimilarityFunctions = Arrays.stream(VectorSimilarityFunction.values())
                                                                 .map(Enum::name)
                                                                 .collect(Collectors.joining(", "));
+
+    private static final String validQuantizations = Arrays.stream(Quantization.values())
+                                                           .map(q -> "'" + q.name().toLowerCase() + "'")
+                                                           .collect(Collectors.joining(" or "));
 
     private static final VectorSourceModel DEFAULT_SOURCE_MODEL = VectorSourceModel.OTHER;
 
@@ -93,6 +102,15 @@ public class IndexWriterConfig
     private final Float neighborhoodOverflow; // default varies for in memory/compaction build
     private final Float alpha; // default varies for in memory/compaction build
     private final boolean enableHierarchy; // defaults to false
+    private final Quantization quantization; // defaults to PQ
+    private final Integer quantizedBytes; // PQ code bytes; see getPreferredCompression
+
+    /** How an index quantizes its vectors on disk, set with the {@code quantization} index option. */
+    public enum Quantization
+    {
+        /** Product quantization of {@code quantized_bytes} bytes, else sized by the source model. */
+        PQ
+    }
 
     public IndexWriterConfig(String indexName,
                              int bkdPostingsSkip,
@@ -131,6 +149,23 @@ public class IndexWriterConfig
                              Float alpha,
                              boolean enableHierarchy)
     {
+        this(indexName, bkdPostingsSkip, bkdPostingsMinLeaves, maximumNodeConnections, constructionBeamWidth,
+             similarityFunction, sourceModel, neighborhoodOverflow, alpha, enableHierarchy, DEFAULT_QUANTIZATION, null);
+    }
+
+    public IndexWriterConfig(String indexName,
+                             int bkdPostingsSkip,
+                             int bkdPostingsMinLeaves,
+                             int maximumNodeConnections,
+                             int constructionBeamWidth,
+                             VectorSimilarityFunction similarityFunction,
+                             VectorSourceModel sourceModel,
+                             Float neighborhoodOverflow,
+                             Float alpha,
+                             boolean enableHierarchy,
+                             Quantization quantization,
+                             Integer quantizedBytes)
+    {
         this.indexName = indexName;
         this.bkdPostingsSkip = bkdPostingsSkip;
         this.bkdPostingsMinLeaves = bkdPostingsMinLeaves;
@@ -141,6 +176,8 @@ public class IndexWriterConfig
         this.neighborhoodOverflow = neighborhoodOverflow;
         this.alpha = alpha;
         this.enableHierarchy = enableHierarchy;
+        this.quantization = quantization;
+        this.quantizedBytes = quantizedBytes;
     }
 
     public String getIndexName()
@@ -204,6 +241,22 @@ public class IndexWriterConfig
         return enableHierarchy;
     }
 
+    public Quantization getQuantization()
+    {
+        return quantization;
+    }
+
+    /**
+     * The PQ compression of vectors of {@code dimension} dimensions: {@code quantized_bytes} code bytes if set, else
+     * the source model's size.
+     */
+    public VectorCompression getPreferredCompression(int dimension)
+    {
+        if (quantizedBytes == null)
+            return sourceModel.compressionProvider.apply(dimension);
+        return new VectorCompression(VectorCompression.CompressionType.PRODUCT_QUANTIZATION, dimension * Float.BYTES, quantizedBytes);
+    }
+
     public static IndexWriterConfig fromOptions(String indexName, AbstractType<?> type, Map<String, String> options)
     {
         int minLeaves = DEFAULT_POSTING_LIST_MIN_LEAVES;
@@ -216,6 +269,8 @@ public class IndexWriterConfig
         Float neighborhoodOverflow = null;
         Float alpha = null;
         boolean enableHierarchy = DEFAULT_ENABLE_HIERARCHY;
+        Quantization quantization = DEFAULT_QUANTIZATION;
+        Integer quantizedBytes = null;
 
         if (options.get(POSTING_LIST_LVL_MIN_LEAVES) != null || options.get(POSTING_LIST_LVL_SKIP_OPTION) != null)
         {
@@ -261,7 +316,9 @@ public class IndexWriterConfig
                  options.get(SOURCE_MODEL) != null ||
                  options.get(NEIGHBORHOOD_OVERFLOW) != null ||
                  options.get(ALPHA) != null ||
-                 options.get(ENABLE_HIERARCHY) != null)
+                 options.get(ENABLE_HIERARCHY) != null ||
+                 options.get(QUANTIZATION) != null ||
+                 options.get(QUANTIZED_BYTES) != null)
         {
             if (!type.isVector())
                 throw new InvalidRequestException(String.format("CQL type %s cannot have vector options", type.asCQL3Type()));
@@ -368,9 +425,53 @@ public class IndexWriterConfig
                                                                   indexName, value));
                 enableHierarchy = Boolean.parseBoolean(value);
             }
+
+            if (options.containsKey(QUANTIZATION))
+            {
+                String value = options.get(QUANTIZATION);
+                try
+                {
+                    quantization = Quantization.valueOf(value.toUpperCase());
+                }
+                catch (IllegalArgumentException e)
+                {
+                    throw new InvalidRequestException(String.format("Quantization must be %s for index %s, was '%s'",
+                                                                  validQuantizations, indexName, value));
+                }
+            }
+
+            quantizedBytes = quantizationOption(options, QUANTIZED_BYTES, Quantization.PQ, quantization, 1, ((VectorType<?>) type).dimension, indexName);
         }
 
-        return new IndexWriterConfig(indexName, skip, minLeaves, maximumNodeConnections, queueSize, similarityFunction, sourceModel, neighborhoodOverflow, alpha, enableHierarchy);
+        return new IndexWriterConfig(indexName, skip, minLeaves, maximumNodeConnections, queueSize, similarityFunction, sourceModel, neighborhoodOverflow, alpha, enableHierarchy, quantization, quantizedBytes);
+    }
+
+    /**
+     * An integer option of the {@code required} quantization, between {@code min} and {@code max}; null when it is
+     * not given.
+     */
+    private static Integer quantizationOption(Map<String, String> options, String name, Quantization required, Quantization quantization,
+                                              int min, int max, String indexName)
+    {
+        String value = options.get(name);
+        if (value == null)
+            return null;
+        if (quantization != required)
+            throw new InvalidRequestException(String.format("%s requires quantization '%s' for index %s",
+                                                          name, required.name().toLowerCase(), indexName));
+        int parsed;
+        try
+        {
+            parsed = Integer.parseInt(value);
+        }
+        catch (NumberFormatException e)
+        {
+            throw new InvalidRequestException(String.format("%s must be an integer for index %s, was '%s'", name, indexName, value));
+        }
+        if (parsed < min || parsed > max)
+            throw new InvalidRequestException(String.format("%s must be between %d and %d for index %s, was %d",
+                                                          name, min, max, indexName, parsed));
+        return parsed;
     }
 
     public static IndexWriterConfig defaultConfig(String indexName)
@@ -393,7 +494,7 @@ public class IndexWriterConfig
     @Override
     public String toString()
     {
-        return String.format("IndexWriterConfig{%s=%d, %s=%d, %s=%d, %s=%d, %s=%s, %s=%s, %s=%f, %s=%f, %s=%b}",
+        return String.format("IndexWriterConfig{%s=%d, %s=%d, %s=%d, %s=%d, %s=%s, %s=%s, %s=%f, %s=%f, %s=%b, %s=%s, %s=%s}",
                              POSTING_LIST_LVL_SKIP_OPTION, bkdPostingsSkip,
                              POSTING_LIST_LVL_MIN_LEAVES, bkdPostingsMinLeaves,
                              MAXIMUM_NODE_CONNECTIONS, maximumNodeConnections,
@@ -402,6 +503,8 @@ public class IndexWriterConfig
                              SOURCE_MODEL, sourceModel,
                              NEIGHBORHOOD_OVERFLOW, neighborhoodOverflow,
                              ALPHA, alpha,
-                             ENABLE_HIERARCHY, enableHierarchy);
+                             ENABLE_HIERARCHY, enableHierarchy,
+                             QUANTIZATION, quantization,
+                             QUANTIZED_BYTES, quantizedBytes);
     }
 }
