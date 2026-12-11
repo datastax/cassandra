@@ -223,7 +223,7 @@ public class RowAwarePrimaryKeyMap implements PrimaryKeyMap
             // No match found, return the inverted ceiling
             return rowId;
         // The first index might not have been the correct match in the case of token collisions.
-        return tokenCollisionDetection(key, rowId);
+        return exactRowIdOrInvertedCeilingInToken(key, rowId);
     }
 
     /**
@@ -332,20 +332,27 @@ public class RowAwarePrimaryKeyMap implements PrimaryKeyMap
         }
     }
 
-    // Look for token collision by if the ajacent token in the token array matches the
-    // current token. If we find a collision we need to compare the partition key instead.
-    protected long tokenCollisionDetection(PrimaryKey primaryKey, long rowId)
+    /**
+     * Looks up a key of a table without clustering columns among the rows with its token. Distinct partition keys can
+     * share a token, so the key is compared with the key of each row of the token, in key order.
+     *
+     * @param primaryKey the key to look up
+     * @param rowId      the first row with the token of the key
+     * @return the row of the key, or the inverted row of the next greater key, or {@link Long#MIN_VALUE} if no key is
+     * greater
+     */
+    protected long exactRowIdOrInvertedCeilingInToken(PrimaryKey primaryKey, long rowId)
     {
-        // Look for collisions while we haven't reached the end of the tokens and the tokens don't collide
-        while (rowId + 1 < rowIdToToken.length() && primaryKey.token().getLongValue() == rowIdToToken.get(rowId + 1))
+        long token = primaryKey.token().getLongValue();
+        while (rowId < rowIdToToken.length() && rowIdToToken.get(rowId) == token)
         {
-            // If we had a collision then see if the partition key for this row is >= to the lookup partition key
-            if (primaryKeyFromRowId(rowId).compareTo(primaryKey) >= 0)
+            int cmp = primaryKeyFromRowId(rowId).compareTo(primaryKey);
+            if (cmp == 0)
                 return rowId;
-
+            if (cmp > 0)
+                return ~rowId;
             rowId++;
         }
-        // Note: We would normally expect to get here without going into the while loop
-        return rowId;
+        return rowId < rowIdToToken.length() ? ~rowId : Long.MIN_VALUE;
     }
 }
