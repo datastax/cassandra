@@ -44,10 +44,11 @@ import org.apache.cassandra.utils.StorageCompatibilityMode;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * The {@code GOSSIP_DIGEST_ACK} a DSE 5.1.51 node sent ({@link Dse51Fixtures#messages}), decoded at version 11 in the
- * DSE 5.1 compatibility mode: the states of the three nodes come out with this software's ordinals, as DSE 5.1 has
- * Apache Cassandra 3.11's, each with the release {@code 3.11.3.5151}, the {@code NET_VERSION} 11 and DSE's state, at
- * the ordinal of {@code X_11_PADDING}, naming {@code dse_version} 5.1.51.
+ * {@code GOSSIP_DIGEST_ACK} at version 11 in the DSE 5.1 compatibility mode. The one a DSE 5.1.51 node sent
+ * ({@link Dse51Fixtures#messages}) decodes with this software's ordinals, as DSE 5.1 has Apache Cassandra 3.11's: the
+ * states of the three nodes each have the release {@code 3.11.3.5151}, the {@code NET_VERSION} 11 and DSE's state, at
+ * the ordinal of {@code X_11_PADDING}, naming {@code dse_version} 5.1.51. The states this node sends are in the form
+ * DSE 5.1 reads.
  */
 public class Dse51GossipDigestAckTest
 {
