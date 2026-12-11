@@ -29,6 +29,7 @@ import java.util.Collection;
 import java.util.Comparator;
 import java.util.EnumMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.ConcurrentSkipListMap;
@@ -113,6 +114,7 @@ import org.apache.cassandra.tracing.Tracing;
 import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.CloseableIterator;
 import org.apache.cassandra.utils.FBUtilities;
+import org.apache.cassandra.utils.NoSpamLogger;
 import org.apache.lucene.util.StringHelper;
 
 import static org.apache.cassandra.concurrent.ExecutorFactory.Global.executorFactory;
@@ -127,10 +129,20 @@ public class CassandraOnHeapGraph<T> implements Accountable
         V1, // includes unit vector calculation
     }
 
+    /** How memtable indexes build and search their graphs; see {@link CassandraRelevantProperties#SAI_VECTOR_LIVE_INDEX}. */
+    private enum LiveIndexKind
+    {
+        AINT8, PQ, FP
+    }
+
+    // the clusters per subspace of a PQ that a memtable index trains, as flushes train (see computeOrRefineFrom)
+    private static final int LIVE_PQ_CLUSTERS = 256;
+
     /** minimum number of rows to perform PQ codebook generation */
     public static final int MIN_PQ_ROWS = 1024;
 
     private static final Logger logger = LoggerFactory.getLogger(CassandraOnHeapGraph.class);
+    private static final NoSpamLogger noSpamLogger = NoSpamLogger.getLogger(logger, 1, TimeUnit.MINUTES);
     private static final VectorTypeSupport vts = VectorizationProvider.getInstance().getVectorTypeSupport();
 
     @VisibleForTesting
@@ -192,8 +204,8 @@ public class CassandraOnHeapGraph<T> implements Accountable
         // full-precision vectors, read from the memtable's stored cells where the memtable keeps them in place.
         // Indexes built for writing (compaction, index builds), versions without V5 postings and the fp setting keep
         // the full-precision graph.
-        String liveKind = CassandraRelevantProperties.SAI_VECTOR_LIVE_INDEX.getString();
-        boolean compressedLive = forSearching && memtable != null && usesCompressedLiveIndex(context.version());
+        LiveIndexKind liveKind = forSearching && memtable != null ? liveIndexKind() : LiveIndexKind.FP;
+        boolean compressedLive = liveKind != LiveIndexKind.FP && V5OnDiskFormat.writeV5VectorPostings(context.version());
         memtableVectors = compressedLive ? new MemtableVectorValues(dimension) : null;
         if (memtableVectors != null)
             readsStoredCells = true;
@@ -242,12 +254,13 @@ public class CassandraOnHeapGraph<T> implements Accountable
             int trainingVectors = CassandraRelevantProperties.SAI_VECTOR_LIVE_INDEX_TRAINING_VECTORS.getInt();
             boolean finishModelAtFlush = CassandraRelevantProperties.SAI_VECTOR_LIVE_INDEX_FINISH_MODEL_AT_FLUSH.getBoolean();
             VectorCompression preferredCompression = sourceModel.compressionProvider.apply(dimension);
-            if ("pq".equalsIgnoreCase(liveKind) && preferredCompression.type == CompressionType.PRODUCT_QUANTIZATION)
+            if (liveKind == LiveIndexKind.PQ && preferredCompression.type == CompressionType.PRODUCT_QUANTIZATION)
             {
                 // PQ codes of the column's configured size, centered as flushes center them. The model is the newest
                 // on-disk PQ (as flushes reuse it), else the previous memtable index's, else trained after the cold start.
                 var options = new StreamingPQIndex.Options();
-                options.trainingCount = Math.max(trainingVectors, 0);
+                // a cold start trains on at least as many vectors as it has clusters
+                options.trainingCount = trainingVectors > 0 ? Math.max(trainingVectors, LIVE_PQ_CLUSTERS) : 0;
                 options.finishModelAtFlush = finishModelAtFlush;
                 options.globallyCenter = false;
                 StreamingPQIndex.Model model = null;
@@ -259,11 +272,10 @@ public class CassandraOnHeapGraph<T> implements Accountable
                          && ((StreamingPQIndex.Model) previous).similarityFunction() == similarityFunction)
                     model = (StreamingPQIndex.Model) previous;
                 liveModel = model;
-                // a cold start trains 256 clusters per subspace, as flushes do (see computeOrRefineFrom)
                 liveIndex = model != null
                             ? StreamingPQIndex.withModel(vectorValues, model, builders, options)
                             : StreamingPQIndex.coldStart(vectorValues, similarityFunction, preferredCompression.getCompressedSize(),
-                                                         256, builders, options);
+                                                         LIVE_PQ_CLUSTERS, builders, options);
             }
             else
             {
@@ -296,7 +308,7 @@ public class CassandraOnHeapGraph<T> implements Accountable
         return vectorValues.size();
     }
 
-    /** The graph builder: the live index's, whose graph is empty while it is cold, or this index's own. */
+    /** The graph builder: the live index's, or this index's own. */
     private GraphIndexBuilder builder()
     {
         return liveIndex != null ? liveIndex.builder() : builder;
@@ -332,6 +344,15 @@ public class CassandraOnHeapGraph<T> implements Accountable
             liveIndex.close();
     }
 
+    /** Whether the live index has a training or encoding waiting or under way, which reads the memtable's vectors. */
+    @VisibleForTesting
+    public boolean isLiveIndexTraining()
+    {
+        if (liveIndex instanceof StreamingAffineInt8Index)
+            return ((StreamingAffineInt8Index) liveIndex).isTraining();
+        return liveIndex instanceof StreamingPQIndex && ((StreamingPQIndex) liveIndex).isTraining();
+    }
+
     /** Whether this index builds its graph with compressed codes and reranks with full precision. */
     @VisibleForTesting
     public boolean hasCompressedLiveIndex()
@@ -351,14 +372,13 @@ public class CassandraOnHeapGraph<T> implements Accountable
 
     /**
      * Whether a search of the live graph can reach {@code vector}'s node from the entry node. Concurrent inserts can
-     * leave a node no other node links to until the graph is cleaned up at flush; a cold live index scores every
-     * vector, so all of them are reachable.
+     * leave a node no other node links to until the graph is cleaned up at flush.
      */
     @VisibleForTesting
     public boolean isReachable(VectorFloat<?> vector) throws IOException
     {
         int ordinal = getOrdinal(vector);
-        if (ordinal < 0 || (liveIndex != null && !liveIndex.hasModel()))
+        if (ordinal < 0)
             return true;
         var graph = builder().getGraph();
         try (var view = graph.getView())
@@ -648,19 +668,6 @@ public class CassandraOnHeapGraph<T> implements Accountable
             rerankK = limit;
 
         Bits bits = hasDeletions ? BitsUtil.bitsIgnoringDeleted(toAccept, postingsByOrdinal) : toAccept;
-        if (liveIndex != null && !liveIndex.hasModel())
-        {
-            // A cold live index has no graph yet; it scores every vector it has recorded exactly, a bounded number, so
-            // the results hold every accepted vector in order and need no resuming.
-            long start = nanoTime();
-            // exact scores need no reranking, so every vector is both a candidate and a result
-            int all = Math.max(limit, vectorValues.size());
-            var result = liveIndex.search(queryVector, all, all, bits);
-            long elapsed = nanoTime() - start;
-            context.addAnnGraphSearchLatency(elapsed);
-            // exact scores, so a threshold search keeps exactly the vectors at or above it
-            return CloseableIterator.wrap(Arrays.stream(result.getNodes()).filter(n -> threshold <= 0 || n.score >= threshold).iterator());
-        }
         var graphAccessManager = searchers.get();
         var searcher = graphAccessManager.get();
         searcher.usePruning(usePruning);
@@ -674,6 +681,7 @@ public class CassandraOnHeapGraph<T> implements Accountable
         }
         try
         {
+            // a cold live index scores exactly, also for a search under way when it switches to its codes
             var ssf = liveIndex != null ? liveIndex.searchScoreProviderFor(queryVector)
                                         : DefaultSearchScoreProvider.exact(queryVector, similarityFunction, vectorValues);
             long start = nanoTime();
@@ -710,7 +718,7 @@ public class CassandraOnHeapGraph<T> implements Accountable
      */
     public boolean preFlush(ToIntFunction<T> postingTransformer)
     {
-        // a cold live index fixes its model and builds its graph now, on the vectors it has
+        // a cold live index that finishes its model at flush fixes it now, on the vectors it has
         if (liveIndex != null)
             liveIndex.prepareForFlush();
         // no vectors are added from here on, so the model is final: the next memtable index starts from it (for
@@ -876,8 +884,23 @@ public class CassandraOnHeapGraph<T> implements Accountable
     /** Whether memtable indexes of {@code version} build their graphs with compressed codes, as configured now. */
     public static boolean usesCompressedLiveIndex(Version version)
     {
-        return !"fp".equalsIgnoreCase(CassandraRelevantProperties.SAI_VECTOR_LIVE_INDEX.getString())
-               && V5OnDiskFormat.writeV5VectorPostings(version);
+        return liveIndexKind() != LiveIndexKind.FP && V5OnDiskFormat.writeV5VectorPostings(version);
+    }
+
+    /** The live index setting; an unknown value is logged and means fp, today's memtable index. */
+    private static LiveIndexKind liveIndexKind()
+    {
+        String value = CassandraRelevantProperties.SAI_VECTOR_LIVE_INDEX.getString();
+        try
+        {
+            return LiveIndexKind.valueOf(value.toUpperCase(Locale.ROOT));
+        }
+        catch (IllegalArgumentException e)
+        {
+            noSpamLogger.error("Invalid value '{}' for {}: expected aint8, pq or fp; memtable vector indexes use fp",
+                               value, CassandraRelevantProperties.SAI_VECTOR_LIVE_INDEX.getKey());
+            return LiveIndexKind.FP;
+        }
     }
 
     /** Whether to write with the parallel writer: the flush setting for a memtable's graph, else compaction's. */

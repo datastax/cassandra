@@ -129,6 +129,13 @@ public class VectorMemtableIndex extends AbstractMemtableIndex
         return graph.liveIndexStartModel();
     }
 
+    /** Whether the live index has a training or encoding waiting or under way; see {@link CassandraOnHeapGraph}. */
+    @VisibleForTesting
+    public boolean isLiveIndexTraining()
+    {
+        return graph.isLiveIndexTraining();
+    }
+
     /** Stops the live index's background work before the memtable frees its vectors; see {@link IndexContext}. */
     public void closeLiveIndex()
     {
@@ -194,7 +201,7 @@ public class VectorMemtableIndex extends AbstractMemtableIndex
             // make the changes in this order so we don't have a window where the row is not in the index at all
             if (newRemaining > 0)
             {
-                graph.add(newValue, primaryKey);
+                memtable.markExtraOnHeapUsed(graph.add(newValue, primaryKey), opGroup);
                 overwriteCount.increment();
             }
             if (oldRemaining > 0)

@@ -46,15 +46,24 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.junit.runners.Parameterized;
 
+import org.apache.cassandra.Util;
 import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.cql3.UntypedResultSet;
+import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.marshal.Int32Type;
+import org.apache.cassandra.db.memtable.AbstractAllocatorMemtable;
+import org.apache.cassandra.index.sai.IndexContext;
 import org.apache.cassandra.index.sai.SAIUtil;
 import org.apache.cassandra.index.sai.StorageAttachedIndex;
 import org.apache.cassandra.index.sai.disk.v2.V2VectorIndexSearcher;
 import org.apache.cassandra.index.sai.disk.vector.VectorMemtableIndex;
+import org.apache.cassandra.index.sai.metrics.ColumnQueryMetrics;
+import org.apache.cassandra.inject.Injections;
+import org.apache.cassandra.inject.InvokePointBuilder;
+import org.apache.cassandra.utils.memory.MemtableAllocator;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
@@ -320,6 +329,30 @@ public class VectorLiveIndexTest extends VectorTester
         assertExact("cosine", 20);
     }
 
+    /**
+     * Overwriting a row's vector keeps adding to the memtable's on-heap usage, and the memtable releases all of its
+     * memory when it is discarded.
+     */
+    @Test
+    public void testUpsertsChargeMemtable()
+    {
+        int dimension = 256;
+        createTable("CREATE TABLE %s (pk int PRIMARY KEY, v vector<float, " + dimension + ">) WITH memtable = '" + memtable + "'");
+        createVectorIndex("%s", "v", Map.of("similarity_function", "cosine"), false);
+        ColumnFamilyStore cfs = getCurrentColumnFamilyStore();
+        execute("INSERT INTO %s (pk, v) VALUES (0, ?)", vector(randomVector(dimension)));
+        long afterInsert = cfs.metric.memtableOnHeapDataSize.getValue();
+        for (int i = 0; i < 1000; i++)
+            execute("INSERT INTO %s (pk, v) VALUES (0, ?)", vector(randomVector(dimension)));
+        long afterUpserts = cfs.metric.memtableOnHeapDataSize.getValue();
+        assertTrue(liveIndex + ": on-heap usage " + afterInsert + " after the insert, " + afterUpserts + " after the upserts",
+                   afterUpserts > afterInsert);
+
+        MemtableAllocator allocator = ((AbstractAllocatorMemtable) cfs.getCurrentMemtable()).getAllocator();
+        flush();
+        Util.spinAssertEquals(liveIndex, 0L, () -> allocator.onHeap().getReclaiming(), 10, TimeUnit.SECONDS);
+    }
+
     /** Row, cell, range and partition deletes are never returned, before and after flush. */
     @Test
     public void testDeletes()
@@ -531,6 +564,49 @@ public class VectorLiveIndexTest extends VectorTester
         assertEquals(600, checked); // pk 0-11, ck 0-49, row 11:0 included
     }
 
+    /** A PQ live index asked to train on fewer vectors than its clusters trains on as many as it has clusters. */
+    @Test
+    public void testPqWithSmallTrainingCount()
+    {
+        Assume.assumeTrue(kind.equals("pq"));
+        CassandraRelevantProperties.SAI_VECTOR_LIVE_INDEX_TRAINING_VECTORS.setInt(100);
+        createVectorTable("euclidean");
+        load(30, 10);
+        assertExact("euclidean", 10);
+        flush();
+        assertExact("euclidean", 10);
+    }
+
+    /** An unknown live index setting builds today's full-precision memtable index. */
+    @Test
+    public void testUnknownLiveIndexSetting()
+    {
+        Assume.assumeTrue(liveIndex.equals("aint8-trie"));
+        CassandraRelevantProperties.SAI_VECTOR_LIVE_INDEX.setString("ain8");
+        createVectorTable("cosine");
+        load(10, 10);
+        assertFalse(memtableIndex().hasCompressedLiveIndex());
+        assertExact("cosine", 10);
+    }
+
+    /** A search of a cold live index is a graph search: the ANN metrics count it, and it visits fewer nodes than there are. */
+    @Test
+    public void testColdIndexSearch()
+    {
+        Assume.assumeTrue(liveIndex.equals("aint8-cold-trie"));
+        createVectorTable("cosine");
+        load(100, 20);
+        var sai = (StorageAttachedIndex) getCurrentColumnFamilyStore().indexManager.listIndexes().iterator().next();
+        var metrics = (ColumnQueryMetrics.VectorIndexMetrics) sai.getIndexContext().getColumnQueryMetrics();
+        long searches = metrics.annGraphSearches.getCount();
+        long visited = metrics.annNodesVisited.getCount();
+        assertEquals(5, execute("SELECT pk FROM %s ORDER BY v ANN OF ? LIMIT 5", vector(randomVector())).size());
+        assertEquals(1, metrics.annGraphSearches.getCount() - searches);
+        long nodes = metrics.annNodesVisited.getCount() - visited;
+        assertTrue("visited " + nodes, nodes > 0 && nodes < rows.size());
+        assertExact("cosine", 10);
+    }
+
     /**
      * A compressed live index's flush writes NVQ vectors centered on the mean of the memtable's raw vectors, kept as
      * they arrived, also for COSINE, whose Affine INT8 model centers unit-length vectors instead.
@@ -615,6 +691,84 @@ public class VectorLiveIndexTest extends VectorTester
         load(5, 10);
         assertExact("cosine", 20);
         assertCopies();
+    }
+
+    /**
+     * A write that started before a truncation and indexes its row after the truncation renewed the memtable indexes
+     * leaves no index over the truncated memtable: searches don't return the row.
+     */
+    @Test
+    public void testTruncateRacingWrite() throws Throwable
+    {
+        // without durable writes or snapshots, truncation drops the memtable instead of flushing it
+        String keyspace = createKeyspace("CREATE KEYSPACE %s WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 1} " +
+                                         "AND durable_writes = false");
+        String table = keyspace + '.' + createTable(keyspace, "CREATE TABLE %s (pk int, ck int, v vector<float, " + DIMENSION + ">, " +
+                                                              "PRIMARY KEY(pk, ck)) WITH memtable = '" + memtable + "'");
+        createIndex(keyspace, "CREATE CUSTOM INDEX ON %s(v) USING 'StorageAttachedIndex' WITH OPTIONS = {'similarity_function': 'cosine'}");
+
+        Injections.Barrier indexing = Injections.newBarrier("pause_indexing", 2, false)
+                                                .add(InvokePointBuilder.newInvokePoint().onClass(IndexContext.class).onMethod("index").atEntry())
+                                                .build();
+        Injections.Counter renewed = Injections.newCounter("memtable_renewed")
+                                               .add(InvokePointBuilder.newInvokePoint().onClass(IndexContext.class).onMethod("renewMemtable").atExit())
+                                               .build();
+        Injections.inject(indexing, renewed);
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try
+        {
+            Future<?> write = executor.submit(() -> execute("INSERT INTO " + table + " (pk, ck, v) VALUES (0, 0, ?)", vector(randomVector())));
+            waitForAssert(() -> assertEquals(1, indexing.getCount()));
+            Future<?> truncate = executor.submit(() -> execute("TRUNCATE " + table));
+            waitForAssert(() -> assertEquals(1, renewed.get()));
+            indexing.countDown();
+            write.get(1, TimeUnit.MINUTES);
+            truncate.get(1, TimeUnit.MINUTES);
+        }
+        finally
+        {
+            indexing.countDown();
+            executor.shutdownNow();
+        }
+        assertEquals(0, execute("SELECT pk FROM " + table + " ORDER BY v ANN OF ? LIMIT 10", vector(randomVector())).size());
+    }
+
+    /**
+     * Dropping an index stops its memtable index's queued training, which would otherwise read the memtable's vectors
+     * after they are freed.
+     */
+    @Test
+    public void testDropIndexStopsTraining() throws Throwable
+    {
+        Assume.assumeTrue(liveIndex.equals("aint8-trie"));
+        // the first table's training takes JVector's training thread and waits, so the second table's training queues
+        Injections.Barrier training = Injections.newBarrier("pause_training", 2, false)
+                                                .add(InvokePointBuilder.newInvokePoint()
+                                                                       .onClass("io.github.jbellis.jvector.graph.AbstractTrainedStreamingIndex")
+                                                                       .onMethod("trainOnSample")
+                                                                       .atEntry())
+                                                .build();
+        Injections.inject(training);
+        try
+        {
+            createVectorTable("cosine");
+            load(4, 8);
+            waitForAssert(() -> assertEquals(1, training.getCount()));
+
+            createTable("CREATE TABLE %s (pk int, ck int, v vector<float, " + DIMENSION + ">, PRIMARY KEY(pk, ck)) WITH memtable = 'trie'");
+            String index = createVectorIndex("%s", "v", Map.of("similarity_function", "cosine"), false);
+            load(4, 8);
+            VectorMemtableIndex queued = memtableIndex();
+            assertTrue(queued.isLiveIndexTraining());
+
+            dropIndex("DROP INDEX %s." + index);
+            flush();
+            assertFalse(queued.isLiveIndexTraining());
+        }
+        finally
+        {
+            training.countDown();
+        }
     }
 
     /**

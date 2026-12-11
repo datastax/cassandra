@@ -286,7 +286,11 @@ public class IndexContext
 
     public MemtableIndex initializeMemtableIndex(Memtable memtable)
     {
-        return liveMemtables.computeIfAbsent(memtable, mt -> MemtableIndex.createIndex(this, mt));
+        MemtableIndex index = liveMemtables.computeIfAbsent(memtable, mt -> MemtableIndex.createIndex(this, mt));
+        // a write racing a drop may register an index after invalidate() closed the others
+        if (dropped)
+            discardMemtable(memtable);
+        return index;
     }
 
     public void index(DecoratedKey key, Row row, Memtable mt, OpOrder.Group opGroup)
@@ -732,7 +736,7 @@ public class IndexContext
     public void invalidate(boolean obsolete)
     {
         dropped = true;
-        liveMemtables.clear();
+        liveMemtables.keySet().forEach(this::discardMemtable);
         viewManager.invalidate(obsolete);
         indexMetrics.ifPresent(AbstractMetrics::release);
         if (columnQueryMetrics != null)

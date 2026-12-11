@@ -184,8 +184,26 @@ public final class MemtableVector implements VectorFloat<float[]>, FloatArray
     public float[] array()
     {
         float[] result = new float[dimension];
+        VectorFloat<?> current = incoming;
+        if (current != null)
+        {
+            for (int i = 0; i < dimension; i++)
+                result[i] = current.get(i);
+            return result;
+        }
+        long base = address;
+        if (base != 0)
+        {
+            ByteBuffer view = nativeView.get();
+            MemoryUtil.setDirectByteBuffer(view, base, dimension * Float.BYTES);
+            for (int i = 0; i < dimension; i++)
+                result[i] = view.getFloat(i * Float.BYTES);
+            return result;
+        }
+        ByteBuffer h = heap;
+        int start = heapStart;
         for (int i = 0; i < dimension; i++)
-            result[i] = get(i);
+            result[i] = h.getFloat(start + i * Float.BYTES);
         return result;
     }
 
