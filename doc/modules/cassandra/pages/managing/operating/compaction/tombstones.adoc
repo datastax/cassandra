@@ -76,6 +76,7 @@ Only a full repair that includes every replica of a range counts.
 One run with `-dc`, `-local` or `-hosts` counts only if it leaves no replica of the range out and runs in parallel, nodetool's default: with `-seq` or `-dcpar` it does not.
 A `--push` or `--pull` repair, a preview and an incremental repair never count.
 With `only_purge_repaired_tombstones` set as well, a tombstone must pass both, so the table then needs both incremental and full repairs.
+`nodetool forcecompact` ignores `gc_grace_seconds` for the keys it is given, but not this option: their tombstones are purged only once a repair has covered them.
 A repair covers the deletions made before the earliest time at which its participants fixed the data they validated, less a margin for clock skew between nodes, set by the system property `cassandra.repair_purge_coverage_margin_seconds` (60 by default).
 A fully expired SSTable, such as one of TTL data under TWCS or UCS, is therefore dropped only once a full repair whose data was fixed at least that margin after its last cell expired has covered the ranges of it the node replicates.
 Before raising the replication factor from 1, as by adding a datacenter back, run `nodetool cleanup` on the nodes that stopped replicating some ranges: a keyspace with a replication factor of 1 is purged by `gc_grace_seconds` alone, so a stale copy left on another node could come back once that node replicates the range again.

@@ -455,6 +455,43 @@ public class RepairCoveredPurgeCompactionTest extends CQLTester
         assertEquals(onCursors ? 0 : 2, iteratorCompactions.get());
     }
 
+    @Test
+    public void forcedCompactionOfKeyKeepsUncoveredTombstoneOnIterators() throws Throwable
+    {
+        forcedCompactionOfKeyKeepsUncoveredTombstone(false);
+    }
+
+    @Test
+    public void forcedCompactionOfKeyKeepsUncoveredTombstoneOnCursors() throws Throwable
+    {
+        forcedCompactionOfKeyKeepsUncoveredTombstone(true);
+    }
+
+    /**
+     * nodetool forcecompact purges the tombstones of the keys it is given whatever gc_grace_seconds is, here far from
+     * passed, but never past the repair purge bound.
+     */
+    private void forcedCompactionOfKeyKeepsUncoveredTombstone(boolean onCursors) throws Throwable
+    {
+        properties.set(ALLOW_CURSOR_COMPACTION, onCursors);
+        createTable("CREATE TABLE %s (k int, c int, v int, PRIMARY KEY (k, c)) WITH gc_grace_seconds = 864000 AND " +
+                    compaction(true));
+        ColumnFamilyStore cfs = getCurrentColumnFamilyStore();
+        cfs.disableAutoCompaction();
+        execute("INSERT INTO %s (k, c, v) VALUES (2, 1, 1)");
+        execute("DELETE FROM %s WHERE k = 1");
+        Util.flush(cfs);
+
+        cfs.forceCompactionKeysIgnoringGcGrace("1");
+        assertEquals(ImmutableSet.of(1, 2), partitionsOnDisk(cfs).keySet());
+
+        cover(cfs, inTheFuture());
+        cfs.forceCompactionKeysIgnoringGcGrace("1");
+        assertEquals(ImmutableSet.of(2), partitionsOnDisk(cfs).keySet());
+        assertEquals(onCursors ? 2 : 0, cursorCompactions.get());
+        assertEquals(onCursors ? 0 : 2, iteratorCompactions.get());
+    }
+
     /**
      * The fork's default strategy drops a fully expired sstable in an expiration task of its own, not in a compaction.
      */
