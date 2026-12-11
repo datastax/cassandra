@@ -14,7 +14,8 @@ inside that directory, so worktrees do not interfere with each other.
 
 - JDK 11, 17, 21 or 22 (`java.supported` in `build.xml`; the default is 11). Other JDKs fail with `Unsupported JDK version`.
   Using a non-default JDK only prints `Non default JDK version used: <n>` and is fine.
-- Apache Ant 1.10+.
+- Apache Ant 1.10+. Ant is the only build tool: do not use Maven, Gradle or any other.
+- Do not add or upgrade dependencies without approval.
 
 ## Source files and commits
 
@@ -25,6 +26,7 @@ inside that directory, so worktrees do not interfere with each other.
   the PR number when squash-merging). The body explains what and why.
 - Try to infer the project and the issue id from the branch name (e.g. branch `cndb-20324` gives `CNDB-20324`). If the
   branch name does not contain them, ask the user instead of guessing.
+- Do not commit unless explicitly asked.
 
 ## Compile
 
@@ -33,6 +35,18 @@ inside that directory, so worktrees do not interfere with each other.
 
 `build-test` is incremental and takes a few seconds when little has changed. A fresh checkout or worktree needs a full build
 first, which also resolves dependencies.
+
+## Code checks and style
+
+- `ant check` (or `.build/check-code.sh`, which runs it) runs `rat-check`, `checkstyle` and `checkstyle-test`. It depends on
+  `_main-jar`, `build-test` and `gen-doc`, so it builds the jar, the test classes and the documentation itself and is slower
+  than a plain build: run it before finishing a change.
+- Match the style of the file you are editing: 4-space indentation, no tabs, braces on their own line.
+- Comments are concise: do not comment what the code already says. Complex classes and methods need concise English documentation.
+- Do not bypass a checkstyle violation without a `checkstyle: suppress below '<check>'` or
+  `checkstyle: suppress nearby '<check>'` comment (see [`.build/checkstyle.xml`](.build/checkstyle.xml)) that explains why.
+- If a command fails because of the host environment and Docker is available, use the `.build/docker/` equivalent of the
+  `.build/*.sh` script.
 
 ## Run specific tests
 
@@ -89,6 +103,15 @@ Follow [`TESTING.md`](TESTING.md). In short:
 - Do not mock the storage layer when the component under test uses it: parameterize the keyspace/table instead.
 - Avoid new dependencies on global state: pass collaborators through the constructor, or wrap the access in a
   `@VisibleForTesting protected` method that tests override.
+- When fixing a bug, first write a regression test that reproduces it, then implement the fix and check the test passes.
+- Cover all new or modified code with tests.
+
+## Boundaries
+
+- Never modify generated files in `src/gen-java/`: they are built from the `src/antlr/` grammars.
+- Never modify the dependencies in `lib/`.
+- Ask before modifying the CQL grammar (`src/antlr/Cql.g`): changes cascade widely.
+- Never commit secrets, credentials or API keys.
 
 ## Reading results
 
