@@ -189,6 +189,21 @@ public abstract class ColumnFilter
     }
 
     /**
+     * A filter that includes all columns for the provided table plus any extra
+     * (e.g. synthetic ordering) columns.
+     */
+    public static ColumnFilter all(TableMetadata metadata, Set<ColumnMetadata> extraColumns)
+    {
+        if (extraColumns.isEmpty())
+            return all(metadata);
+
+        RegularAndStaticColumns extra = RegularAndStaticColumns.builder()
+                                                               .addAll(extraColumns)
+                                                               .build();
+        return new WildCardColumnFilter(metadata.regularAndStaticColumns().mergeTo(extra));
+    }
+
+    /**
      * A filter that only fetches/queries the provided columns.
      * <p>
      * Note that this shouldn't be used for CQL queries in general as all columns should be queried to
@@ -586,7 +601,7 @@ public abstract class ColumnFilter
         @Override
         public boolean fetchesExplicitly(ColumnMetadata column)
         {
-            return false;
+            return fetchedAndQueried.contains(column);
         }
 
         @Override
@@ -857,6 +872,9 @@ public abstract class ColumnFilter
             while (columns.hasNext())
             {
                 ColumnMetadata column = columns.next();
+                if (cql && column.isSynthetic())
+                    continue;
+
                 String columnName = cql ? column.name.toCQLString() : String.valueOf(column.name);
 
                 SortedSet<ColumnSubselection> s = subSelections != null
