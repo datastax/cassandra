@@ -27,8 +27,9 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 
 /**
- * The report of the preflight inspection of one DSE node, written as JSON with {@code --json}. Plain fields; unknown
- * properties are ignored on reading, and {@link #FORMAT_VERSION} changes when a field is removed or changes meaning.
+ * The report of the preflight inspection of one DSE node, written as JSON with {@code --json} and read back by the
+ * aggregate mode. Plain fields; unknown properties are ignored on reading, and {@link #FORMAT_VERSION} changes when a
+ * field is removed or changes meaning.
  */
 @JsonIgnoreProperties(ignoreUnknown = true)
 @JsonInclude(JsonInclude.Include.NON_NULL)
@@ -38,8 +39,9 @@ public final class NodeReport
     public static final int FORMAT_VERSION = 2;
     public static final String READY = "READY";
     public static final String BLOCKED = "BLOCKED";
-    /** The {@link #kind} of a node report. */
+    /** The {@link #kind} of a node report; an aggregate report has {@link #AGGREGATE}. */
     public static final String NODE = "node";
+    public static final String AGGREGATE = "aggregate";
 
     @JsonProperty("tool")
     public String tool = TOOL;
