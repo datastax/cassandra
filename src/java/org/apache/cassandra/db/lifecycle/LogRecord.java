@@ -202,19 +202,11 @@ final class LogRecord
         return records;
     }
 
-    /**
-     * The record written for an sstable. Its update time leaves the stats file out (see
-     * {@link #make(Type, List, int, String)}), except for a remove record in DSE 6 compatibility mode, while the node or
-     * a tool writes the sstables DSE 6 reads: DSE 6 recomputes a remove record's update time over every file of the
-     * sstable, the stats file included, and refuses to start on a record whose time differs
-     * ({@link DseTransactionLogs}). This software reads such a record back through the stats file checks of
-     * {@link LogFile#verifyRecord}. Temporary files are left out either way, which departs from DSE's computation (it
-     * takes every file of the sstable, so a temporary stats file left by a crash makes it refuse the log): with them the
-     * record's number of files would differ from the add record's, which {@link LogFile} compares it with.
-     */
-    private static LogRecord makeForSSTable(Type type, List<File> files, int minFiles, String absolutePath)
+    /** The record of an sstable; in a DSE mode a remove record includes the stats file ({@link DseTransactionLogs}). */
+    private static LogRecord makeForSSTable(Type type, List<File> files, int minFiles, String uri)
     {
-        if (type == Type.REMOVE && DseCompat.writesForDse6() && !INCLUDE_STATS_FOR_TESTS)
+        String absolutePath = DseTransactionLogs.recordPath(uri);
+        if (type == Type.REMOVE && DseCompat.writesForDse() && !INCLUDE_STATS_FOR_TESTS)
         {
             List<File> withoutTemporaryFiles = new ArrayList<>(files.size());
             for (File file : files)
@@ -239,7 +231,7 @@ final class LogRecord
      * We create a LogRecord based on the files on disk; there's some subtlety around how we handle stats files as the
      * timestamp can be mutated by the async completion of compaction if things race with node shutdown. To work around this,
      * we don't take the stats file timestamp into account when calculating nor using the timestamps for all the components
-     * as we build the LogRecord (except for the remove records written in DSE 6 compatibility mode, see
+     * as we build the LogRecord (except for the remove records written in a DSE mode, see
      * {@link #makeForSSTable}).
      */
     public static LogRecord make(Type type, List<File> files, int minFiles, String absolutePath)
@@ -251,7 +243,7 @@ final class LogRecord
      * In most cases we skip including the stats file timestamp entirely as it can be mutated during anticompaction
      * and thus "invalidate" the LogRecord. There is an edge case where we have a LogRecord that was written w/the wrong
      * timestamp (i.e. included a mutated stats file) and we need the node to come up, so we need to expose the selective
-     * ability to either include the stats file timestamp or not. In DSE 6 compatibility mode the remove records are
+     * ability to either include the stats file timestamp or not. In a DSE mode the remove records are
      * written with it (see {@link #makeForSSTable}).
      *
      * See {@link LogFile#verifyRecord}

@@ -111,7 +111,7 @@ public final class DseCompatibilityConfig
     }
 
     /** The DSE release whose nodes a DSE mode must stay readable by, as the texts name it. */
-    private static String dseRelease(StorageCompatibilityMode storageMode)
+    public static String dseRelease(StorageCompatibilityMode storageMode)
     {
         return storageMode.isDse51() ? "DSE 5.1" : "DSE 6";
     }
