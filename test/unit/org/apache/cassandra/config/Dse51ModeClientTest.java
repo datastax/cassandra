@@ -66,6 +66,9 @@ public class Dse51ModeClientTest
             "storage_compatibility_mode DSE_5_1 forces uuid_sstable_identifiers_enabled off"));
 
             assertThat(DseCompat.isDse51()).isFalse();
+            // the transaction logs and histograms of DSE_5_1
+            assertThat(DseCompat.writesForDse()).isTrue();
+            assertThat(DseCompat.writesForDse51()).isTrue();
             assertThat(TRIE_INDEX_FORMAT_VERSION.isPresent()).isFalse();
             assertThat(DatabaseDescriptor.getSelectedSSTableFormat().name()).isEqualTo(BigFormat.NAME);
             assertThat(DatabaseDescriptor.isUUIDSSTableIdentifiersEnabled()).isFalse();
