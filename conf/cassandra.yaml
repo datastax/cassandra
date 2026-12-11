@@ -894,6 +894,10 @@ memtable_allocation_type: offheap_objects
 # has covered its deletion time. Tables that already have the option keep it
 # whatever this setting is. While this setting is false, this node neither
 # records a covering repair nor confirms one to the repair's coordinator.
+# Turning this setting off does not turn the option off: tables that have it
+# keep purging only what earlier repairs covered, so they stop purging newer
+# tombstones. Remove the option from a table to go back to gc_grace_seconds
+# alone.
 # Enable only once every node runs a build that has this setting: repairs of
 # tables with the option send repair messages that older builds do not know,
 # and a node that receives one closes the connection, dropping the other

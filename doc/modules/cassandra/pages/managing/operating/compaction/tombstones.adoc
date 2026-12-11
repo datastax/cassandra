@@ -148,9 +148,14 @@ Only a full repair that includes every replica of a range counts.
 One run with `-dc`, `-local` or `-hosts` counts only if it leaves no replica of the range out and runs in parallel, nodetool's default: with `-seq` or `-dcpar` it does not.
 A `--push` or `--pull` repair, a preview and an incremental repair never count.
 A repair of a keyspace with transient replication never counts, so its tables that have the option stop purging tombstones.
-A repair job does not count if, at any time from the start of the repair command to the end of the job, a node joins, leaves or moves, the datacenter, rack or host id of a node changes, or the replication of the keyspace changes, as seen by the repair's coordinator.
-Nor does it count if one of its ranges has a pending replica when the job starts or ends.
-A node restarting with its tokens, datacenter, rack and host id unchanged does not stop a repair from counting.
+A repair job does not count if, between the start of the repair command and the end of the job, a node anywhere in the cluster joins or leaves the ring, moves, or changes its address, datacenter, rack or host id.
+Nor does it count if the replication of the keyspace changes in that time, or if one of the job's ranges has a pending replica when the job starts or when it ends.
+These go by what the repair's coordinator sees.
+So after such a change, the jobs of a running repair that had not finished do not count, and the coordinator logs why.
+Run a full repair again once the change is complete.
+A node that restarts with another address counts as such a change.
+A node that does not take part in the repair and restarts with its address, tokens, datacenter, rack and host id unchanged does not stop the repair from counting.
+A node that restarts while it takes part in the repair fails the repair.
 
 In a `SimpleStrategy` or `NetworkTopologyStrategy` keyspace with a replication factor of 1 in total, across datacenters, tombstones are purged as without the option: no other replica can have missed a deletion there.
 Every other keyspace follows the repair history, including one under any other replication strategy, such as `EverywhereStrategy`, whatever its replication factor: there a range that only one node holds, as on a one-node cluster, is never covered, so its tombstones are never purged.
@@ -176,15 +181,20 @@ To alarm on a table that is not repaired, watch the table metric `OldestRepairCo
 It is `-9223372036854775808` while one of those ranges is not covered, so that no tombstone there is removed: never repaired since the option was turned on, its replicas changed since, or in the middle of a topology change involving the node; while the host id of one of its replicas is not known; if the keyspace has no replicas at all; until the node has replayed its commit log at startup; and, in a keyspace that follows the repair history, while the node has not joined the ring.
 It is `9223372036854775807` with the option off, for an index table, in a `SimpleStrategy` or `NetworkTopologyStrategy` keyspace with a replication factor of 1, or if the node replicates no range of the keyspace.
 The `StorageService` JMX operation `getRepairPurgeHistory(keyspace, table)` shows the same value and the ranges repairs have recorded for the table.
-When a repair of a table with the option records nothing, its coordinator logs why, once per repair and table, in a line that contains `Not recording the purge coverage of`.
-The line is logged at `WARN`, with the cause, if the requests that record the coverage failed, and at `INFO` otherwise, such as when a participant did not validate with the option applied.
+When a repair of a table with the option records nothing, its coordinator logs why in a line that contains `Not recording the purge coverage of`.
+It logs the reason at `INFO` the first time per repair and table, such as when a participant did not validate with the option applied.
+If the requests that record the coverage fail, it logs that at `WARN`, with the cause, the first time per repair and table, even if it logged a reason at `INFO` before.
 Those requests, `PURGE_COVERAGE_REQ` and `PURGE_COVERAGE_RECORD_REQ`, are retried as `repair.retries` in `cassandra.yaml` sets for the other repair messages, and have the per-message repair metrics `Retries-`, `RetryTimeout-` and `RetryFailure-` followed by their names.
+A coordinator logs nothing for a job that ends while `repair_covered_tombstone_purge_enabled` is `false` on it.
 
 === Enabling, upgrading and downgrading
 
 The option can only be set, to any value, by a `CREATE TABLE` or `ALTER TABLE` statement run on a node where `repair_covered_tombstone_purge_enabled` is `true`, and cannot be set on materialized views.
 DDL that carries the option, such as a snapshot's `schema.cql` or `DESCRIBE` output, is therefore rejected on a node where it is `false`: replay it on a node where it is `true`, or remove the option from it first.
 While `repair_covered_tombstone_purge_enabled` is `false` on a node, that node neither records a covering repair nor confirms one to the repair's coordinator, so the repairs it takes part in stop advancing what the table may purge.
+Setting it to `false` does not turn the option off.
+Tables that have the option keep purging only what earlier repairs covered, so they stop purging newer tombstones.
+To go back to `gc_grace_seconds` alone, remove the option from the table with an `ALTER TABLE` that sets `compaction` without it, which is accepted whatever the setting.
 The setting can be changed at runtime through the `RepairCoveredTombstonePurgeEnabled` attribute of the `StorageService` MBean.
 Such a change is not persisted: the value in `cassandra.yaml` applies again at restart.
 Set it to `true` only once every node runs a build that has it: repairs of tables with the option send repair messages that older builds do not know, and a node that receives one closes the connection.
