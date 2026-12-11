@@ -162,7 +162,18 @@ final class HintsDescriptor
      */
     static int currentStorageVersion()
     {
-        return hintsVersionFromMessagingVersion(StorageCompatibilityMode.current().storageMessagingVersion());
+        return hintsVersionFromMessagingVersion(currentWriteMessagingVersion());
+    }
+
+    /**
+     * The messaging version this node writes hints at: the storage one, but 11 in {@code DSE_5_1}, so that files are of
+     * hints version 1, which a node rolled back to DSE 5.1 delivers.
+     */
+    static int currentWriteMessagingVersion()
+    {
+        StorageCompatibilityMode mode = StorageCompatibilityMode.current();
+        return mode == StorageCompatibilityMode.DSE_5_1 ? MessagingService.VERSION_3014
+                                                        : mode.storageMessagingVersion();
     }
 
     /**
@@ -359,7 +370,10 @@ final class HintsDescriptor
         switch (hintsVersion)
         {
             case VERSION_30:
-                return MessagingService.VERSION_30;
+                // the bytes of a mutation are the same at 10 and 11; 11 lets the dispatch to DSE 5.1 skip decoding
+                return StorageCompatibilityMode.current() == StorageCompatibilityMode.DSE_5_1
+                       ? MessagingService.VERSION_3014
+                       : MessagingService.VERSION_30;
             case VERSION_40:
                 return MessagingService.Version.VERSION_40.value;
             case VERSION_50:

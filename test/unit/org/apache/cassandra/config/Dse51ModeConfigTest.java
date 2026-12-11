@@ -17,6 +17,8 @@
 package org.apache.cassandra.config;
 
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -358,5 +360,111 @@ public class Dse51ModeConfigTest
             if (event.getLevel().isGreaterOrEqual(Level.INFO))
                 lines.add(event.getLevel() + " " + event.getFormattedMessage());
         return lines;
+    }
+
+    private static Config dse51ConfigWithHintsCompression(String className, Map<String, String> options)
+    {
+        Config config = dse51Config();
+        config.hints_compression = new ParameterizedClass(className, options);
+        return config;
+    }
+
+    private static String hintsCompressionRefusal(String shown, String problem)
+    {
+        return "storage_compatibility_mode DSE_5_1 refuses hints_compression: DSE could not read what it writes " +
+               "after a rollback; found: " + shown + ": " + problem;
+    }
+
+    private static void assertHintsCompressionRefused(String className, Map<String, String> options, String problem)
+    {
+        String shown = className + (options == null || options.isEmpty() ? "" : " " + options);
+        assertThatThrownBy(() -> DseCompatibilityConfig.apply(dse51ConfigWithHintsCompression(className, options)))
+        .as(problem)
+        .isInstanceOf(ConfigurationException.class)
+        .hasMessage(hintsCompressionRefusal(shown, problem));
+    }
+
+    /**
+     * {@code hints_compression} in the mode: the compressors DSE 5.1 builds, by the short name or under
+     * {@code org.apache.cassandra.io.compress}, with the options it supports, are accepted; any other class, option or
+     * value, an option without a name or a value, and {@code crc_check_chance} are refused.
+     */
+    @Test
+    public void dse51RefusesAHintsCompressionDse51CannotBuild()
+    {
+        DseCompatibilityConfig.apply(dse51Config());
+        DseCompatibilityConfig.apply(dse51ConfigWithHintsCompression("LZ4Compressor", null));
+        DseCompatibilityConfig.apply(dse51ConfigWithHintsCompression("LZ4Compressor", Map.of()));
+        DseCompatibilityConfig.apply(dse51ConfigWithHintsCompression("org.apache.cassandra.io.compress.LZ4Compressor",
+                                                                     Map.of("lz4_compressor_type", "high",
+                                                                            "lz4_high_compressor_level", "17")));
+        DseCompatibilityConfig.apply(dse51ConfigWithHintsCompression("LZ4Compressor",
+                                                                     Map.of("lz4_compressor_type", "fast",
+                                                                            "lz4_high_compressor_level", "1")));
+        DseCompatibilityConfig.apply(dse51ConfigWithHintsCompression("SnappyCompressor", Map.of()));
+        String deflate = "org.apache.cassandra.io.compress.DeflateCompressor";
+        DseCompatibilityConfig.apply(dse51ConfigWithHintsCompression(deflate, null));
+
+        Map<String, String[]> refused = new LinkedHashMap<>();
+        refused.put("the class ZstdCompressor is not one DSE 5.1 builds", new String[]{ "ZstdCompressor" });
+        refused.put("the class com.example.LZ4Compressor is not one DSE 5.1 builds",
+                    new String[]{ "com.example.LZ4Compressor" });
+        refused.put("the class org.apache.cassandra.io.compress.sub.LZ4Compressor is not one DSE 5.1 builds",
+                    new String[]{ "org.apache.cassandra.io.compress.sub.LZ4Compressor" });
+        refused.put("the class lz4compressor is not one DSE 5.1 builds", new String[]{ "lz4compressor" });
+        refused.put("it names no class", new String[]{ "" });
+        refused.put("the option chunk_length_in_kb is not one LZ4Compressor supports in DSE 5.1",
+                    new String[]{ "LZ4Compressor", "chunk_length_in_kb", "64" });
+        refused.put("the option lz4_compressor_type is not one SnappyCompressor supports in DSE 5.1",
+                    new String[]{ "SnappyCompressor", "lz4_compressor_type", "fast" });
+        refused.put("the option chunk_length_in_kb is not one DeflateCompressor supports in DSE 5.1",
+                    new String[]{ "DeflateCompressor", "chunk_length_in_kb", "16" });
+        refused.put("the value HIGH of lz4_compressor_type is not fast or high",
+                    new String[]{ "LZ4Compressor", "lz4_compressor_type", "HIGH" });
+        refused.put("the value 0 of lz4_high_compressor_level is not a number from 1 to 17",
+                    new String[]{ "LZ4Compressor", "lz4_high_compressor_level", "0" });
+        refused.put("the value 18 of lz4_high_compressor_level is not a number from 1 to 17",
+                    new String[]{ "LZ4Compressor", "lz4_high_compressor_level", "18" });
+        refused.put("the value nine of lz4_high_compressor_level is not a number from 1 to 17",
+                    new String[]{ "LZ4Compressor", "lz4_high_compressor_level", "nine" });
+        refused.put("the option crc_check_chance has no use in a hints file",
+                    new String[]{ "LZ4Compressor", "crc_check_chance", "1.0" });
+        for (Map.Entry<String, String[]> e : refused.entrySet())
+        {
+            String[] setting = e.getValue();
+            Map<String, String> options = setting.length == 1 ? Map.of() : Map.of(setting[1], setting[2]);
+            assertHintsCompressionRefused(setting[0], options, e.getKey());
+        }
+
+        // an option of the class without a value: its default in DSE 5.1, but the node cannot build the compressor
+        Map<String, String> noValue = new HashMap<>();
+        noValue.put("lz4_compressor_type", null);
+        assertHintsCompressionRefused("LZ4Compressor", noValue, "the option lz4_compressor_type has no value");
+        noValue.put("crc_check_chance", "1.0");
+        assertHintsCompressionRefused("LZ4Compressor", noValue,
+                                      "the option crc_check_chance has no use in a hints file");
+        Map<String, String> unsupportedWithoutValue = new HashMap<>();
+        unsupportedWithoutValue.put("chunk_length_in_kb", null);
+        assertHintsCompressionRefused("SnappyCompressor", unsupportedWithoutValue,
+                                      "the option chunk_length_in_kb is not one SnappyCompressor supports in DSE 5.1");
+        Map<String, String> noName = new HashMap<>();
+        noName.put(null, "x");
+        assertHintsCompressionRefused("LZ4Compressor", noName, "an option has no name");
+    }
+
+    /** The other modes keep {@code hints_compression} as they had it. */
+    @Test
+    public void theOtherModesStartWithAnyHintsCompression()
+    {
+        for (StorageCompatibilityMode mode : List.of(StorageCompatibilityMode.HCD_1, DSE_6_8))
+        {
+            DatabaseDescriptor.setStorageCompatibilityMode(mode);
+            Config config = new Config();
+            config.storage_compatibility_mode = mode;
+            config.paxos_variant = Config.PaxosVariant.v1;
+            config.uuid_sstable_identifiers_enabled = false;
+            config.hints_compression = new ParameterizedClass("ZstdCompressor", Map.of("chunk_length_in_kb", "64"));
+            DseCompatibilityConfig.apply(config);
+        }
     }
 }
