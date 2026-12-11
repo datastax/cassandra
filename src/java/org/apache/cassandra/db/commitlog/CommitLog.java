@@ -283,8 +283,8 @@ public class CommitLog implements CommitLogMBean
                 boolean hasInvalidMutations = !dseSegmentToDelete && segmentsWithInvalidMutations.contains(f.name());
                 segmentManager.handleReplayedSegment(f, hasInvalidMutations, hasFailedMutations);
                 if (dseSegmentToDelete && !f.exists())
-                    logger.info("Deleted DataStax Enterprise 6 commit log segment {}, read at the start; " +
-                                "any mutations of unknown tables were skipped", f);
+                    logger.info("Deleted DataStax Enterprise {} commit log segment {}, read at the start; " +
+                                "any mutations of unknown tables were skipped", DseCompat.isDse51() ? "5.1" : "6", f);
             }
         }
 
@@ -292,16 +292,17 @@ public class CommitLog implements CommitLogMBean
     }
 
     /**
-     * In the DSE 6 mode, true for a DSE 6 segment ({@link CommitLogDescriptor#VERSION_DSE_68}) without failed
-     * mutations, handed over as replayed even with skipped mutations of DSE-only tables: kept, it would be replayed at
-     * every start.
+     * In a DSE mode, true for a segment of its DSE release ({@link CommitLogDescriptor#VERSION_DSE_68}, or
+     * {@link CommitLogDescriptor#VERSION_30} in {@code DSE_5_1}) without failed mutations, handed over as replayed even
+     * with skipped mutations of DSE-only tables: kept, it would be replayed at every start.
      */
     @VisibleForTesting
     static boolean isReplayedDseSegmentToDelete(File segment, boolean hasFailedMutations)
     {
-        return DseCompat.enabled()
-               && !hasFailedMutations
-               && CommitLogDescriptor.fromFileName(segment.name()).version() == CommitLogDescriptor.VERSION_DSE_68;
+        if (hasFailedMutations || !DatabaseDescriptor.getStorageCompatibilityMode().isDse())
+            return false;
+        int dseVersion = DseCompat.isDse51() ? CommitLogDescriptor.VERSION_30 : CommitLogDescriptor.VERSION_DSE_68;
+        return CommitLogDescriptor.fromFileName(segment.name()).version() == dseVersion;
     }
 
     /**

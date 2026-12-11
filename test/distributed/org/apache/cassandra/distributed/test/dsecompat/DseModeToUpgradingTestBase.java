@@ -135,7 +135,7 @@ public abstract class DseModeToUpgradingTestBase extends TestBaseImpl
             DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.valueOf(storage));
             try
             {
-                DseStartupChecks.checkDse6Artefacts.execute(new StartupChecksOptions());
+                DseStartupChecks.checkDseArtefacts.execute(new StartupChecksOptions());
                 return null;
             }
             catch (StartupException e)

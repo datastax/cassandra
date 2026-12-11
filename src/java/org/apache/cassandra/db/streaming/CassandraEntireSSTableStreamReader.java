@@ -42,7 +42,6 @@ import org.apache.cassandra.io.sstable.metadata.StatsMetadata;
 import org.apache.cassandra.io.util.DataInputPlus;
 import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.io.util.SequentialWriterOption;
-import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.net.DseCompatRefusals;
 import org.apache.cassandra.schema.TableId;
 import org.apache.cassandra.service.DseStartupChecks;
@@ -50,6 +49,7 @@ import org.apache.cassandra.streaming.ProgressInfo;
 import org.apache.cassandra.streaming.StreamReceiver;
 import org.apache.cassandra.streaming.StreamSession;
 import org.apache.cassandra.streaming.messages.StreamMessageHeader;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static java.lang.String.format;
 import static org.apache.cassandra.utils.FBUtilities.prettyPrintMemory;
@@ -174,16 +174,16 @@ public class CassandraEntireSSTableStreamReader implements IStreamReader
     }
 
     /**
-     * In the DSE 6 mode, refuses an sstable DSE 6 does not read
-     * ({@link DseStartupChecks#isSSTableVersionUnreadableByDse6}): it would be written as it was sent, DSE 6 could not
-     * read it after a rollback, and the node's next start in the mode would refuse it. Only a node outside the mode
-     * sends one: the start of a node in the mode refuses every sstable DSE 6 does not read.
+     * In the DSE 6 mode, refuses an sstable DSE 6 does not read ({@link DseStartupChecks#isSSTableVersionRefused}): it
+     * would be written as it was sent, DSE 6 could not read it after a rollback, and the node's next start in the mode
+     * would refuse it. Only a node outside the mode sends one: the start of a node in the mode refuses every sstable
+     * DSE 6 does not read.
      */
     private void refuseWhatDse6DoesNotRead() throws IOException
     {
         Version version = header.version;
-        if (!DseCompat.writesForDse6()
-            || !DseStartupChecks.isSSTableVersionUnreadableByDse6(version.format.name(), version.version))
+        StorageCompatibilityMode mode = DatabaseDescriptor.getConfiguredStorageCompatibilityMode();
+        if (!mode.isDse6() || !DseStartupChecks.isSSTableVersionRefused(version.format.name(), version.version, mode))
             return;
         String what = "entire-sstable streams of sstables DSE 6 does not read";
         String found = version.toFormatAndVersionString() + " from " + session.peer;
