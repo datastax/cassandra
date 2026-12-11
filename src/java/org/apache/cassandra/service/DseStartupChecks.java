@@ -39,6 +39,8 @@ import com.google.common.base.Splitter;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import org.apache.cassandra.auth.AuthKeyspace;
+import org.apache.cassandra.auth.CassandraAuthorizer;
 import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.DseCompatibilityConfig;
@@ -62,6 +64,7 @@ import org.apache.cassandra.io.util.PathUtils;
 import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.schema.SchemaConstants;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
+import org.apache.cassandra.utils.SyncUtil;
 
 /**
  * The startup checks of the upgrade from DSE, in the order the daemon runs them:
@@ -227,6 +230,8 @@ public final class DseStartupChecks
                                            " could not read these files after a rollback: " +
                                            Joiner.on(", ").join(unreadableByDse) +
                                            ". Restore the node from its pre-upgrade snapshot");
+            if (mode.isDse51())
+                writeResourceIndexFillOwed();
         }
 
         @Override
@@ -237,6 +242,26 @@ public final class DseStartupChecks
                 writeUpgradeMarker(DseCompatibilityConfig.dseRelease(mode));
         }
     };
+
+    /** Writes {@link CassandraAuthorizer#resourceIndexFillOwed()} if it is absent: a failure refuses the start. */
+    private static void writeResourceIndexFillOwed() throws StartupException
+    {
+        Path owed = CassandraAuthorizer.resourceIndexFillOwed();
+        try
+        {
+            if (Files.exists(owed))
+                return;
+            Files.createDirectories(owed.getParent());
+            Files.createFile(owed);
+            SyncUtil.trySyncDir(new File(owed.getParent()));
+        }
+        catch (IOException | RuntimeException | FSError e)
+        {
+            throw new StartupException(StartupException.ERR_WRONG_DISK_STATE,
+                                       "Unable to write " + owed + ", which makes the node fill " +
+                                       AuthKeyspace.RESOURCE_ROLE_INDEX + " with the grants of DSE 5.1", e);
+        }
+    }
 
     /** Writes the upgrade marker if it is absent and logs the outcome; a failure is logged, not thrown. */
     private static void writeUpgradeMarker(String release)
