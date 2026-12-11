@@ -58,6 +58,7 @@ final class NodeLayout
     static final String RACKDC = "cassandra-rackdc.properties";
     static final String CASSANDRA_YAML = "cassandra.yaml";
     static final String DSE_YAML = "dse.yaml";
+    static final String JVM_OPTIONS = "jvm.options";
 
     /** What the operator gave on the command line; null where nothing was given. */
     static final class Options
@@ -67,6 +68,7 @@ final class NodeLayout
         Path cassandraYaml;
         Path dseYaml;
         Path rackdc;
+        Path jvmOptions;
         List<Path> dataDirectories = new ArrayList<>();
         Path metadataDirectory;
         Path commitLogDirectory;
@@ -78,6 +80,8 @@ final class NodeLayout
     final Path cassandraYaml;
     final Path dseYaml;
     final Path rackdc;
+    /** DSE 5.1's {@code jvm.options}, read by the inspection of a DSE 5.1 node only */
+    final Path jvmOptions;
     /** the YAML of {@code cassandra.yaml}; empty when the file is empty or cannot be read (see {@link #unreadable}) */
     final Map<String, Object> cassandraConf;
     /** the YAML of {@code dse.yaml}; empty when the file is empty or cannot be read (see {@link #unreadable}) */
@@ -101,6 +105,7 @@ final class NodeLayout
                                                                                                               : dseHome.resolve("resources/cassandra/conf");
         cassandraYaml = options.cassandraYaml != null ? options.cassandraYaml : confDir.resolve("cassandra.yaml");
         rackdc = options.rackdc != null ? options.rackdc : cassandraYaml.resolveSibling("cassandra-rackdc.properties");
+        jvmOptions = options.jvmOptions != null ? options.jvmOptions : cassandraYaml.resolveSibling(JVM_OPTIONS);
         dseYaml = options.dseYaml != null ? options.dseYaml
                                           : Files.isRegularFile(PACKAGE_DSE_YAML) || dseHome == null ? PACKAGE_DSE_YAML
                                                                                                      : dseHome.resolve("resources/dse/conf/dse.yaml");
@@ -222,6 +227,29 @@ final class NodeLayout
                 return trimmed.substring("DSVersion=".length()).trim();
         }
         throw new IOException(file + " has no DSVersion= line");
+    }
+
+    /**
+     * The {@code -D} options of {@link #jvmOptions} by name, the last one of a name winning: its lines that start with
+     * {@code -}, split at whitespace, as DSE 5.1's start script reads them.
+     */
+    Map<String, String> readJvmProperties() throws IOException
+    {
+        Map<String, String> properties = new LinkedHashMap<>();
+        for (String line : Files.readAllLines(jvmOptions, StandardCharsets.ISO_8859_1))
+        {
+            if (!line.startsWith("-"))
+                continue;
+            for (String option : line.trim().split("\\s+"))
+            {
+                if (!option.startsWith("-D"))
+                    continue;
+                int equals = option.indexOf('=');
+                properties.put(equals < 0 ? option.substring(2) : option.substring(2, equals),
+                               equals < 0 ? "" : option.substring(equals + 1));
+            }
+        }
+        return properties;
     }
 
     /** A YAML value as a list of strings: a list, or a comma-separated string; empty when absent. */
