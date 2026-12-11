@@ -502,9 +502,12 @@ public final class PurgeCoverageRecorder extends AsyncFuture<Boolean>
 
     /**
      * Sends a request to every participant and completes with their responses, as
-     * {@link org.apache.cassandra.service.paxos.cleanup.PaxosStartPrepareCleanup} does. Fails as soon as one fails or
-     * does not answer in time, not waiting for the others. The responses are delivered on REQUEST_RESPONSE, and a
-     * failure, such as an expiry, may be delivered on yet another thread.
+     * {@link org.apache.cassandra.service.paxos.cleanup.PaxosStartPrepareCleanup} does. A request that times out is sent
+     * again as the repair retries are configured, while the round is on (see
+     * {@link RepairMessage#sendMessageWithRetries}). Fails as soon as one fails, or does not answer in time to its last
+     * attempt, not waiting for the others. Each attempt has a callback of its own, dropped once it has timed out, so a
+     * late answer to an earlier attempt is not delivered here, and each participant answers at most once. The responses
+     * are delivered on REQUEST_RESPONSE, and a failure, such as an expiry, may be delivered on yet another thread.
      */
     private static final class Responses<T> extends AsyncFuture<Map<InetAddressAndPort, T>> implements RequestCallbackWithFailure<T>
     {
@@ -521,9 +524,8 @@ public final class PurgeCoverageRecorder extends AsyncFuture<Boolean>
         static <T> Responses<T> send(SharedContext ctx, Verb verb, RepairMessage request, Collection<InetAddressAndPort> participants)
         {
             Responses<T> responses = new Responses<>(verb, participants);
-            Message<RepairMessage> message = Message.out(verb, request);
             for (InetAddressAndPort participant : participants)
-                ctx.messaging().sendWithCallback(message, participant, responses);
+                RepairMessage.sendMessageWithRetries(ctx, RepairMessage.notDone(responses), request, verb, participant, responses);
             return responses;
         }
 

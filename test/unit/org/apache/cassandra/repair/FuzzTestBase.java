@@ -369,10 +369,7 @@ public abstract class FuzzTestBase extends CQLTester.InMemory
             @Override
             public Set<Faults> apply(Cluster.Node node, Message<?> message)
             {
-                if (RepairMessage.ALLOWS_RETRY.contains(message.verb())
-                    // not retried, as a lost one only leaves the repair purge history behind
-                    || message.verb().equals(PURGE_COVERAGE_REQ)
-                    || message.verb().equals(PURGE_COVERAGE_RECORD_REQ))
+                if (RepairMessage.ALLOWS_RETRY.contains(message.verb()))
                 {
                     allowDrop.add(message.id());
                     return Faults.DROPPED;

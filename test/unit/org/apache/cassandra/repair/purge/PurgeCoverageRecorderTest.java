@@ -38,6 +38,7 @@ import org.junit.rules.ExternalResource;
 
 import org.apache.cassandra.Util;
 import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.config.RetrySpec;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.SystemKeyspace;
@@ -66,6 +67,7 @@ import org.apache.cassandra.repair.messages.RepairOption;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.concurrent.Future;
 
+import static org.apache.cassandra.config.CassandraRelevantProperties.REPAIR_ALWAYS_CONSIDER_TIMEOUTS_SUPPORTED;
 import static org.apache.cassandra.config.CassandraRelevantProperties.REPAIR_PURGE_COVERAGE_MARGIN_SECONDS;
 import static org.apache.cassandra.net.Verb.PURGE_COVERAGE_RECORD_REQ;
 import static org.apache.cassandra.net.Verb.PURGE_COVERAGE_REQ;
@@ -629,6 +631,108 @@ public class PurgeCoverageRecorderTest extends CQLTester
 
         // a record was sent, whether or not every participant has it
         assertTrue(recorded.get(10, TimeUnit.SECONDS));
+    }
+
+    @Test
+    public void askTimedOutIsRetried() throws Exception
+    {
+        try (AutoCloseable retries = retriedTwice())
+        {
+            RepairSession session = coveringSession();
+            CapturingMessaging messaging = new CapturingMessaging();
+            Future<Boolean> recorded = record(messaging, session, desc(session));
+
+            List<Sent> asks = messaging.sent(PURGE_COVERAGE_REQ, 3);
+            asks.get(0).respond(new PurgeCoverageResponse(true, 2000));
+            asks.get(1).fail(RequestFailureReason.TIMEOUT);
+            asks.get(2).respond(new PurgeCoverageResponse(true, 2000));
+
+            // the participant is asked again, with a request of its own
+            Sent retried = messaging.sent(PURGE_COVERAGE_REQ, 4).get(3);
+            assertEquals(asks.get(1).to, retried.to);
+            assertNotEquals(asks.get(1).message.id(), retried.message.id());
+            assertFalse(recorded.isDone());
+            retried.respond(new PurgeCoverageResponse(true, 2000));
+
+            for (Sent record : messaging.sent(PURGE_COVERAGE_RECORD_REQ, 3))
+                record.respond(NoPayload.noPayload);
+            assertTrue(recorded.get(10, TimeUnit.SECONDS));
+            assertEquals(7, messaging.sent.size());
+        }
+    }
+
+    @Test
+    public void recordTimedOutIsRetried() throws Exception
+    {
+        try (AutoCloseable retries = retriedTwice())
+        {
+            RepairSession session = coveringSession();
+            CapturingMessaging messaging = new CapturingMessaging();
+            Future<Boolean> recorded = record(messaging, session, desc(session));
+
+            for (Sent ask : messaging.sent(PURGE_COVERAGE_REQ, 3))
+                ask.respond(new PurgeCoverageResponse(true, 2000));
+            List<Sent> records = messaging.sent(PURGE_COVERAGE_RECORD_REQ, 3);
+            records.get(0).respond(NoPayload.noPayload);
+            records.get(1).fail(RequestFailureReason.TIMEOUT);
+            records.get(2).respond(NoPayload.noPayload);
+
+            // the participant is sent the same record again
+            Sent retried = messaging.sent(PURGE_COVERAGE_RECORD_REQ, 4).get(3);
+            assertEquals(records.get(1).to, retried.to);
+            assertSame(records.get(1).message.payload, retried.message.payload);
+            assertFalse(recorded.isDone());
+            retried.respond(NoPayload.noPayload);
+
+            assertTrue(recorded.get(10, TimeUnit.SECONDS));
+            assertEquals(7, messaging.sent.size());
+        }
+    }
+
+    /**
+     * A participant that answers no attempt of the ask ends the round once its last attempt has timed out.
+     */
+    @Test
+    public void askNeverAnsweredEndsRoundAfterRetries() throws Exception
+    {
+        try (AutoCloseable retries = retriedTwice())
+        {
+            RepairSession session = coveringSession();
+            CapturingMessaging messaging = new CapturingMessaging();
+            Future<Boolean> recorded = record(messaging, session, desc(session));
+
+            List<Sent> asks = messaging.sent(PURGE_COVERAGE_REQ, 3);
+            asks.get(0).respond(new PurgeCoverageResponse(true, 2000));
+            asks.get(2).respond(new PurgeCoverageResponse(true, 2000));
+            Sent ask = asks.get(1);
+            for (int sent = 4; sent <= 5; sent++)
+            {
+                ask.fail(RequestFailureReason.TIMEOUT);
+                ask = messaging.sent(PURGE_COVERAGE_REQ, sent).get(sent - 1);
+                assertEquals(asks.get(1).to, ask.to);
+                assertFalse(recorded.isDone());
+            }
+            ask.fail(RequestFailureReason.TIMEOUT);
+
+            assertFalse(recorded.get(10, TimeUnit.SECONDS));
+            assertEquals(5, messaging.sent.size());
+        }
+    }
+
+    /**
+     * Has the repair messages retried twice, as on a node configured so, to every participant: one whose version is not
+     * known, as here, is retried only if told so.
+     */
+    private static AutoCloseable retriedTwice()
+    {
+        RetrySpec retrySpec = DatabaseDescriptor.getRepairRetrySpec();
+        RetrySpec.MaxAttempt maxAttemptsBefore = retrySpec.maxAttempts;
+        retrySpec.maxAttempts = new RetrySpec.MaxAttempt(2);
+        WithProperties properties = new WithProperties().set(REPAIR_ALWAYS_CONSIDER_TIMEOUTS_SUPPORTED, true);
+        return () -> {
+            properties.close();
+            retrySpec.maxAttempts = maxAttemptsBefore;
+        };
     }
 
     private Future<Boolean> record(CapturingMessaging messaging, RepairSession session, RepairJobDesc desc)

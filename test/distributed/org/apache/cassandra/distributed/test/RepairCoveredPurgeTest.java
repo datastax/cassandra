@@ -206,11 +206,17 @@ public class RepairCoveredPurgeTest extends RepairCoveredPurgeTestBase
     {
         String table = createTable(true);
         AtomicInteger records = countSent(PURGE_COVERAGE_RECORD_REQ);
-        // node2 never gets the ask, so the round fails once the ask times out
+        AtomicInteger asksToNode2 = new AtomicInteger();
+        cluster.filters().verbs(PURGE_COVERAGE_REQ.id).from(1).to(2).messagesMatching((from, to, message) -> {
+            asksToNode2.incrementAndGet();
+            return false;
+        }).drop();
+        // node2 never gets the ask, however often it is sent, so the round fails once the last attempt times out
         cluster.filters().verbs(PURGE_COVERAGE_REQ.id).from(1).to(2).drop();
         long mark = cluster.get(1).logs().mark();
-        repairWithShortRpcTimeout("-full", KEYSPACE, table);
+        repairWithRetries("-full", KEYSPACE, table);
 
+        assertEquals(3, asksToNode2.get());
         assertEquals(1, cluster.get(1).logs().grep(mark, "The purge coverage round of " + KEYSPACE + '.' + table + " failed").getResult().size());
         assertEquals(0, records.get());
         assertNothingRecorded(table, 1, 2, 3);

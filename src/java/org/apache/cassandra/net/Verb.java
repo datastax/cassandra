@@ -195,11 +195,12 @@ public class Verb
     public static Verb FAILED_SESSION_MSG     = new Verb("FAILED_SESSION_MSG",     113, P1, repairWithBackoffTimeout, ANTI_ENTROPY,      () -> FailSession.serializer,               () -> RepairMessageVerbHandler.instance(), REPAIR_RSP          );
     public static Verb STATUS_RSP             = new Verb("STATUS_RSP",             115, P1, repairTimeout,   ANTI_ENTROPY,      () -> StatusResponse.serializer,            () -> RepairMessageVerbHandler.instance(), REPAIR_RSP          );
     public static Verb STATUS_REQ             = new Verb("STATUS_REQ",             114, P1, repairTimeout,   ANTI_ENTROPY,      () -> StatusRequest.serializer,             () -> RepairMessageVerbHandler.instance(), REPAIR_RSP          );
-    // A repair's purge coverage: the ask, its answer, and the record, which is acknowledged with REPAIR_RSP. Not retried,
-    // as a lost message only leaves the history behind. 116 to 118 are unused in Apache Cassandra up to trunk.
+    // A repair's purge coverage: the ask, its answer, and the record, which is acknowledged with REPAIR_RSP. The ask and
+    // the record are retried as the other repair messages are, as both can be applied again; a message lost all the same
+    // only leaves the history behind. 116 to 118 are unused in Apache Cassandra up to trunk.
     public static Verb PURGE_COVERAGE_RSP        = new Verb("PURGE_COVERAGE_RSP",        116, P1, repairTimeout,   REQUEST_RESPONSE,  () -> PurgeCoverageResponse.serializer,     () -> ResponseVerbHandler.instance                             );
-    public static Verb PURGE_COVERAGE_REQ        = new Verb("PURGE_COVERAGE_REQ",        117, P1, repairTimeout,   ANTI_ENTROPY,      () -> PurgeCoverageRequest.serializer,      () -> PurgeCoverageVerbHandlers.ask,       PURGE_COVERAGE_RSP  );
-    public static Verb PURGE_COVERAGE_RECORD_REQ = new Verb("PURGE_COVERAGE_RECORD_REQ", 118, P1, repairTimeout,   ANTI_ENTROPY,      () -> PurgeCoverageRecord.serializer,       () -> PurgeCoverageVerbHandlers.record,    REPAIR_RSP          );
+    public static Verb PURGE_COVERAGE_REQ        = new Verb("PURGE_COVERAGE_REQ",        117, P1, repairWithBackoffTimeout, ANTI_ENTROPY, () -> PurgeCoverageRequest.serializer, () -> PurgeCoverageVerbHandlers.ask,  PURGE_COVERAGE_RSP  );
+    public static Verb PURGE_COVERAGE_RECORD_REQ = new Verb("PURGE_COVERAGE_RECORD_REQ", 118, P1, repairWithBackoffTimeout, ANTI_ENTROPY, () -> PurgeCoverageRecord.serializer,  () -> PurgeCoverageVerbHandlers.record, REPAIR_RSP          );
 
     public static Verb REPLICATION_DONE_RSP   = new Verb("REPLICATION_DONE_RSP",   82,  P0, rpcTimeout,      MISC,              () -> NoPayload.serializer,                 () -> ResponseVerbHandler.instance                             );
     public static Verb REPLICATION_DONE_REQ   = new Verb("REPLICATION_DONE_REQ",   22,  P0, rpcTimeout,      MISC,              () -> NoPayload.serializer,                 () -> ReplicationDoneVerbHandler.instance, REPLICATION_DONE_RSP);

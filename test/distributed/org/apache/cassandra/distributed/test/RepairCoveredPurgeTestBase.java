@@ -177,20 +177,20 @@ public abstract class RepairCoveredPurgeTestBase extends TestBaseImpl
     }
 
     /**
-     * Runs the repair from node1 with its repair RPC timeout shortened, so that a purge coverage round missing an answer
-     * fails within seconds.
+     * Runs the repair from node1 with the repair messages it sends retried twice, each attempt timing out after the RPC
+     * timeout, so that a purge coverage round missing an answer fails within half a minute, once its retries are spent.
      */
-    protected static void repairWithShortRpcTimeout(String... args)
+    protected static void repairWithRetries(String... args)
     {
-        long timeoutBeforeMillis = cluster.get(1).callOnInstance(() -> DatabaseDescriptor.getRepairRpcTimeout(TimeUnit.MILLISECONDS));
-        cluster.get(1).runOnInstance(() -> DatabaseDescriptor.setRepairRpcTimeout(10_000L));
+        boolean retriesBefore = cluster.get(1).callOnInstance(() -> DatabaseDescriptor.getRepairRetrySpec().isEnabled());
+        cluster.get(1).runOnInstance(() -> DatabaseDescriptor.getRepairRetrySpec().setEnabled(true));
         try
         {
             repair(1, args);
         }
         finally
         {
-            cluster.get(1).runOnInstance(() -> DatabaseDescriptor.setRepairRpcTimeout(timeoutBeforeMillis));
+            cluster.get(1).runOnInstance(() -> DatabaseDescriptor.getRepairRetrySpec().setEnabled(retriesBefore));
         }
     }
 

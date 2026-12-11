@@ -26,6 +26,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -48,6 +49,7 @@ import org.apache.cassandra.distributed.api.IMessageFilters;
 import org.apache.cassandra.distributed.api.NodeToolResult;
 import org.apache.cassandra.distributed.shared.ClusterUtils;
 import org.apache.cassandra.locator.Replica;
+import org.apache.cassandra.metrics.RepairMetrics;
 import org.apache.cassandra.schema.SchemaConstants;
 import org.apache.cassandra.service.PendingRangeCalculatorService;
 import org.apache.cassandra.service.StorageService;
@@ -299,12 +301,19 @@ public class RepairCoveredPurgeScenariosTest extends RepairCoveredPurgeTestBase
         String table = createTable(true);
         long deletedBySec = missDeletion(table);
 
-        // node2 never gets the record, so it alone does not cover the deletion
+        AtomicInteger recordsToNode2 = new AtomicInteger();
+        IMessageFilters.Filter countedRecord = cluster.filters().verbs(PURGE_COVERAGE_RECORD_REQ.id).from(1).to(2).messagesMatching((from, to, message) -> {
+            recordsToNode2.incrementAndGet();
+            return false;
+        }).drop();
+        // node2 never gets the record, however often it is sent, so it alone does not cover the deletion
         IMessageFilters.Filter lostRecord = cluster.filters().verbs(PURGE_COVERAGE_RECORD_REQ.id).from(1).to(2).drop();
         long mark = cluster.get(1).logs().mark();
-        repairWithShortRpcTimeout("-full", KEYSPACE, table);
+        repairWithRetries("-full", KEYSPACE, table);
         lostRecord.off();
+        countedRecord.off();
 
+        assertEquals(3, recordsToNode2.get());
         assertEquals(1, cluster.get(1).logs().grep(mark, "The purge coverage round of " + KEYSPACE + '.' + table + " failed").getResult().size());
         assertCoversDeletion(table, deletedBySec, 1, 3);
         assertNothingRecorded(table, 2);
@@ -329,6 +338,53 @@ public class RepairCoveredPurgeScenariosTest extends RepairCoveredPurgeTestBase
         assertPreviewInSync(table);
 
         compactAndAssertPurged(table, 1, 2, 3);
+    }
+
+    /**
+     * node2 applies the record, but its acknowledgement is lost: node2 is sent the record again, applies it again, and
+     * acknowledges it.
+     */
+    @Test
+    public void recordWithLostAcknowledgementIsRetried() throws InterruptedException
+    {
+        String table = createTable(true);
+        long deletedBySec = missDeletion(table);
+        Set<Integer> recordsToNode2 = ConcurrentHashMap.newKeySet();
+        cluster.filters().outbound().verbs(PURGE_COVERAGE_RECORD_REQ.id).from(1).to(2).messagesMatching((from, to, message) -> {
+            recordsToNode2.add(message.id());
+            return false;
+        }).drop();
+        AtomicBoolean acknowledgementLost = new AtomicBoolean();
+        cluster.filters().outbound().verbs(REPAIR_RSP.id).from(2).to(1).messagesMatching((from, to, message) ->
+            recordsToNode2.contains(message.id()) && acknowledgementLost.compareAndSet(false, true)
+        ).drop();
+        long retriedBefore = retriedRecords();
+        long timedOutBefore = recordsTimedOutAfterRetries();
+
+        repairWithRetries("-full", KEYSPACE, table);
+
+        assertTrue(acknowledgementLost.get());
+        assertEquals(2, recordsToNode2.size());
+        // the record was answered on its second attempt
+        assertEquals(retriedBefore + 1, retriedRecords());
+        assertEquals(timedOutBefore, recordsTimedOutAfterRetries());
+        assertCoversDeletion(table, deletedBySec, 1, 2, 3);
+        String history = history(1, table);
+        assertEquals(history, history(2, table));
+        assertEquals(history, history(3, table));
+    }
+
+    /**
+     * @return how many records node1 has sent again that were then answered, or timed out on their last attempt
+     */
+    private static long retriedRecords()
+    {
+        return cluster.get(1).callOnInstance(() -> RepairMetrics.retriesByVerb.get(PURGE_COVERAGE_RECORD_REQ).getCount());
+    }
+
+    private static long recordsTimedOutAfterRetries()
+    {
+        return cluster.get(1).callOnInstance(() -> RepairMetrics.retryTimeoutByVerb.get(PURGE_COVERAGE_RECORD_REQ).getCount());
     }
 
     @Test
