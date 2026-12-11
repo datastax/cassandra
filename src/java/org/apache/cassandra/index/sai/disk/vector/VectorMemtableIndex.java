@@ -462,6 +462,31 @@ public class VectorMemtableIndex extends AbstractMemtableIndex
         return graph.preFlush(ordinalMapper);
     }
 
+    // The expired terms and the shadowing deletions matter to the non-equalities (NOT CONTAINS), which a vector index
+    // doesn't serve: they are not tracked.
+
+    @Override
+    public void markExpiringTerm(long localExpirationTime)
+    {
+    }
+
+    @Override
+    public boolean mayHaveExpiredTerms(long nowInSec)
+    {
+        return true;
+    }
+
+    @Override
+    public void markShadowingDeletion()
+    {
+    }
+
+    @Override
+    public boolean hasShadowingDeletions()
+    {
+        return true;
+    }
+
     @Override
     public int getRowCount()
     {
