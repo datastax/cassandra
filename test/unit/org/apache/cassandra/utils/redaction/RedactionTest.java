@@ -30,9 +30,12 @@ import org.apache.cassandra.cql3.Operator;
 import org.apache.cassandra.cql3.ResultSet;
 import org.apache.cassandra.db.Clustering;
 import org.apache.cassandra.db.ClusteringBound;
+import org.apache.cassandra.db.ConsistencyLevel;
+import org.apache.cassandra.db.CounterMutation;
 import org.apache.cassandra.db.DataRange;
 import org.apache.cassandra.db.DecoratedKey;
 import org.apache.cassandra.db.DeletionTime;
+import org.apache.cassandra.db.Mutation;
 import org.apache.cassandra.db.MutableDeletionInfo;
 import org.apache.cassandra.db.PartitionRangeReadCommand;
 import org.apache.cassandra.db.RangeTombstone;
@@ -63,6 +66,7 @@ import org.apache.cassandra.db.rows.RangeTombstoneBoundMarker;
 import org.apache.cassandra.db.rows.RangeTombstoneBoundaryMarker;
 import org.apache.cassandra.db.rows.Row;
 import org.apache.cassandra.db.rows.Unfiltered;
+import org.apache.cassandra.db.virtual.VirtualMutation;
 import org.apache.cassandra.dht.Bounds;
 import org.apache.cassandra.dht.Murmur3Partitioner;
 import org.apache.cassandra.index.sai.utils.CellWithSource;
@@ -462,6 +466,89 @@ public class RedactionTest
         Assertions.assertThat(key.toString()).doesNotContain(key.getToken().toString());
         assertNotRedacted(key.toString(Redaction.NONE), ByteBufferUtil.bytesToHex(secret("pk")));
         Assertions.assertThat(key.toString(Redaction.NONE)).contains(key.getToken().toString());
+    }
+
+    @Test
+    public void testMutation()
+    {
+        PartitionUpdate update = update();
+        Mutation mutation = new Mutation(update);
+        String[] secrets = { "secret_ck", "secret_s", "secret_v", "secret_mk", "secret_mv" };
+        String hexKey = ByteBufferUtil.bytesToHex(ByteBufferUtil.bytes("secret_pk"));
+
+        // by default, the mutation is redacted, both deeply and shallowly
+        String redacted = mutation.toString();
+        assertRedacted(redacted);
+        Assertions.assertThat(redacted).doesNotContain(hexKey)
+                  .startsWith("Mutation(keyspace='ks', key='?', modifications=[")
+                  .contains("key=?", "ck=?", "v=?", "m[?]=?");
+        Assertions.assertThat(mutation.toString(Redaction.REDACT)).isEqualTo(redacted);
+        Assertions.assertThat(mutation.toString(Redaction.REDACT, false)).isEqualTo(redacted);
+
+        String redactedShallow = mutation.toString(Redaction.REDACT, true);
+        assertRedacted(redactedShallow);
+        Assertions.assertThat(redactedShallow).doesNotContain(hexKey);
+        Assertions.assertThat(mutation.toString(Redaction.REDACT, true)).isEqualTo(redactedShallow);
+
+        // with no redaction, we get the user data
+        String clear = mutation.toString(Redaction.NONE);
+        assertNotRedacted(clear, secrets);
+        Assertions.assertThat(clear).startsWith("Mutation(keyspace='ks', key='" + hexKey + "', modifications=[")
+                  .contains("secret_pk");
+        Assertions.assertThat(mutation.toString(Redaction.NONE, false)).isEqualTo(clear);
+
+        // shallow representations don't include the modifications, but they do include the key
+        String clearShallow = mutation.toString(Redaction.NONE, true);
+        Assertions.assertThat(clearShallow).contains("key='" + hexKey + "'")
+                  .doesNotContain(secrets)
+                  .isNotEqualTo(clear);
+
+        // mutations with several tables
+        TableMetadata other = TableMetadata.builder("ks", "other")
+                                           .partitioner(Murmur3Partitioner.instance)
+                                           .addPartitionKeyColumn("pk", UTF8Type.instance)
+                                           .addRegularColumn("v", UTF8Type.instance)
+                                           .build();
+        PartitionUpdate.SimpleBuilder builder = PartitionUpdate.simpleBuilder(other, "secret_pk");
+        builder.row().add("v", "secret_other");
+        Mutation merged = Mutation.merge(Arrays.asList(mutation, new Mutation(builder.build())));
+        assertRedacted(merged.toString());
+        assertNotRedacted(merged.toString(Redaction.NONE), "secret_v", "secret_other");
+    }
+
+    @Test
+    public void testCounterMutation()
+    {
+        Mutation mutation = new Mutation(update());
+        CounterMutation counterMutation = new CounterMutation(mutation, ConsistencyLevel.ONE);
+        String hexKey = ByteBufferUtil.bytesToHex(ByteBufferUtil.bytes("secret_pk"));
+
+        String redacted = counterMutation.toString();
+        assertRedacted(redacted);
+        Assertions.assertThat(redacted).doesNotContain(hexKey).startsWith("CounterMutation(Mutation(keyspace='ks', key='?'");
+        Assertions.assertThat(counterMutation.toString(Redaction.REDACT)).isEqualTo(redacted);
+        assertRedacted(counterMutation.toString(Redaction.REDACT, true));
+
+        assertNotRedacted(counterMutation.toString(Redaction.NONE), "secret_ck", "secret_v", hexKey);
+        Assertions.assertThat(counterMutation.toString(Redaction.NONE, true)).contains(hexKey).doesNotContain("secret_v");
+    }
+
+    @Test
+    public void testVirtualMutation()
+    {
+        VirtualMutation mutation = new VirtualMutation(update());
+        String[] secrets = { "secret_ck", "secret_s", "secret_v", "secret_mk", "secret_mv" };
+        String hexKey = ByteBufferUtil.bytesToHex(ByteBufferUtil.bytes("secret_pk"));
+
+        String redacted = mutation.toString();
+        assertRedacted(redacted);
+        Assertions.assertThat(redacted).doesNotContain(hexKey).contains("DecoratedKey(?, ?)", "ck=?");
+        Assertions.assertThat(mutation.toString(Redaction.REDACT)).isEqualTo(redacted);
+        assertRedacted(mutation.toString(Redaction.REDACT, true));
+
+        assertNotRedacted(mutation.toString(Redaction.NONE), secrets);
+        assertNotRedacted(mutation.toString(Redaction.NONE), hexKey);
+        Assertions.assertThat(mutation.toString(Redaction.NONE, true)).contains(hexKey).doesNotContain(secrets);
     }
 
     @Test

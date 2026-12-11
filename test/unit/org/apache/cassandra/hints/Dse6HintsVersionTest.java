@@ -42,6 +42,7 @@ import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
+import org.apache.cassandra.utils.redaction.Redaction;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -184,11 +185,11 @@ public class Dse6HintsVersionTest extends CQLTester
             {
                 for (HintsReader.Page page : reader)
                     for (Iterator<Hint> it = page.hintsIterator(); it.hasNext(); )
-                        read.add(it.next().mutation().toString(false));
+                        read.add(it.next().mutation().toString(Redaction.NONE, false));
             }
             List<String> expected = new ArrayList<>();
             for (Mutation mutation : written)
-                expected.add(mutation.toString(false));
+                expected.add(mutation.toString(Redaction.NONE, false));
             assertThat(read).as(mode.name()).containsExactlyElementsOf(expected);
         }
     }
