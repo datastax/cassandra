@@ -120,6 +120,9 @@ public class DseCompatibilityConfigTest
             DatabaseDescriptor.setStorageCompatibilityMode(storage);
             Config config = dse6Config();
             config.storage_compatibility_mode = storage;
+            // the DSE 5.1 mode requires the big format
+            if (storage.isDse51())
+                config.sstable.selected_format = "big";
             DseCompatibilityConfig.apply(config);
             assertThat(DseCompat.enabled()).as(storage.name()).isEqualTo(storage.isDse6());
             assertThat(DseCompat.writesForDse6()).as(storage.name()).isEqualTo(storage.isDse6());
@@ -366,27 +369,27 @@ public class DseCompatibilityConfigTest
     }
 
     @Test
-    public void clientPropertyAcceptsTheDse6StorageModesOnly()
+    public void clientPropertyAcceptsTheDseStorageModesOnly()
     {
         for (StorageCompatibilityMode mode : StorageCompatibilityMode.values())
         {
             try (WithProperties properties = new WithProperties().set(CLIENT_STORAGE_COMPATIBILITY_MODE, mode.name()))
             {
-                if (mode.isDse6())
+                if (mode.isDse())
                     assertThat(DseCompatibilityConfig.clientStorageCompatibilityMode()).isEqualTo(mode);
                 else
                     assertThatThrownBy(DseCompatibilityConfig::clientStorageCompatibilityMode)
                     .isInstanceOf(ConfigurationException.class)
                     .hasMessage("cassandra.client.storage_compatibility_mode: " + mode + " is not accepted, " +
-                                "expected DSE_6_8 or DSE_6_9");
+                                "expected DSE_6_8, DSE_6_9 or DSE_5_1");
             }
         }
         try (WithProperties properties = new WithProperties().set(CLIENT_STORAGE_COMPATIBILITY_MODE, "dse6"))
         {
             assertThatThrownBy(DseCompatibilityConfig::clientStorageCompatibilityMode)
             .isInstanceOf(ConfigurationException.class)
-            .hasMessage("cassandra.client.storage_compatibility_mode: dse6 is not accepted, expected DSE_6_8 or " +
-                        "DSE_6_9");
+            .hasMessage("cassandra.client.storage_compatibility_mode: dse6 is not accepted, expected DSE_6_8, " +
+                        "DSE_6_9 or DSE_5_1");
         }
     }
 

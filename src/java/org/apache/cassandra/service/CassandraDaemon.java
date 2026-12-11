@@ -64,6 +64,7 @@ import org.apache.cassandra.metrics.DefaultNameFactory;
 import org.apache.cassandra.net.DsePeers;
 import org.apache.cassandra.net.StartupClusterConnectivityChecker;
 import org.apache.cassandra.nodes.Nodes;
+import org.apache.cassandra.schema.Dse51Compressors;
 import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.SchemaConstants;
 import org.apache.cassandra.schema.TableMetadata;
@@ -303,10 +304,10 @@ public class CassandraDaemon
             throw e;
         }
 
-        // before the keyspaces are opened, so that no sstable of a DSE feature is read
+        // before the keyspaces are opened, so that nothing DSE cannot read or does not support is read or written
         try
         {
-            DseNonCoreTraces.verifyAtStartup();
+            verifyDseSchemaAtStartup();
         }
         catch (StartupException e)
         {
@@ -406,7 +407,7 @@ public class CassandraDaemon
         // reads system_auth: after the schema load and the commit log replay, before the node joins the ring
         try
         {
-            DseAccessControlCheck.verifyAtStartup();
+            verifyDseAccessControlAtStartup();
         }
         catch (StartupException e)
         {
@@ -590,6 +591,25 @@ public class CassandraDaemon
                 }
             }
         }
+    }
+
+    /**
+     * The checks of the loaded schema of the DSE compatibility modes, after the schema is loaded and before the
+     * keyspaces are opened.
+     */
+    public void verifyDseSchemaAtStartup() throws StartupException
+    {
+        DseNonCoreTraces.verifyAtStartup();
+        Dse51Compressors.verifyAtStartup();
+    }
+
+    /**
+     * The check of the access controls of the DSE compatibility modes, which reads {@code system_auth}: after the
+     * commit log replay, before the node joins the ring.
+     */
+    public void verifyDseAccessControlAtStartup() throws StartupException
+    {
+        DseAccessControlCheck.verifyAtStartup();
     }
 
     public void setupVirtualKeyspaces()

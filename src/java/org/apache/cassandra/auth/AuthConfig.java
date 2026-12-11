@@ -29,7 +29,6 @@ import org.apache.cassandra.config.Config;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.ParameterizedClass;
 import org.apache.cassandra.exceptions.ConfigurationException;
-import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.net.DseCompatRefusals;
 
 import static org.apache.cassandra.net.DseCompatRefusals.Reason.UPGRADE_IN_PROGRESS;
@@ -123,8 +122,7 @@ public final class AuthConfig
 
         DatabaseDescriptor.setCIDRAuthorizer(cidrAuthorizer);
 
-        if (DseCompat.enabled())
-            validateAgainstDseSystemAuth(authenticator, networkAuthorizer, cidrAuthorizer);
+        validateAgainstDseSystemAuth(authenticator, networkAuthorizer, cidrAuthorizer);
 
         // Validate at last to have authenticator, authorizer, role-manager and internode-auth setup
         // in case these rely on each other.
@@ -138,13 +136,15 @@ public final class AuthConfig
     }
 
     /**
-     * Refuses the settings whose implementation reads tables of {@code system_auth} DSE 6 does not have, created at
-     * the first start with storage_compatibility_mode UPGRADING: not enforcing a restriction would open access.
+     * In a DSE mode, refuses the settings whose implementation reads tables of {@code system_auth} DSE does not have,
+     * created at the first start with storage_compatibility_mode UPGRADING: not enforcing a restriction opens access.
      */
     @VisibleForTesting
     static void validateAgainstDseSystemAuth(IAuthenticator authenticator, INetworkAuthorizer networkAuthorizer,
                                              ICIDRAuthorizer cidrAuthorizer)
     {
+        if (!DatabaseDescriptor.getStorageCompatibilityMode().isDse())
+            return;
         List<String> refused = new ArrayList<>();
         if (networkAuthorizer instanceof CassandraNetworkAuthorizer)
             refused.add("network_authorizer");

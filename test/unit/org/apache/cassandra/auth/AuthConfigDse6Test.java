@@ -32,6 +32,7 @@ import static org.mockito.Mockito.mock;
 /**
  * In the DSE 6 compatibility mode the node refuses to start with an authenticator or authorizer that reads a table of
  * {@code system_auth} DSE 6 does not have: silently not enforcing a network or CIDR restriction would open access.
+ * The DSE 5.1 mode refuses the same settings.
  */
 public class AuthConfigDse6Test
 {
@@ -109,5 +110,31 @@ public class AuthConfigDse6Test
         .isInstanceOf(ConfigurationException.class)
         .hasMessage("storage_compatibility_mode DSE_6_8 refuses network_authorizer, cidr_authorizer: it is not " +
                     "available while the upgrade from DSE is in progress");
+    }
+
+    @Test
+    public void theSameSettingsAreRefusedInDse51Mode()
+    {
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
+        assertThatCode(() -> AuthConfig.validateAgainstDseSystemAuth(PASSWORD, ALLOW_ALL_NETWORK, ALLOW_ALL_CIDR))
+        .doesNotThrowAnyException();
+        assertThatThrownBy(() -> AuthConfig.validateAgainstDseSystemAuth(PASSWORD, NETWORK, CIDR))
+        .isInstanceOf(ConfigurationException.class)
+        .hasMessage("storage_compatibility_mode DSE_5_1 refuses network_authorizer, cidr_authorizer: it is not " +
+                    "available while the upgrade from DSE is in progress");
+    }
+
+    @Test
+    public void nothingIsRefusedOutsideTheDseModes()
+    {
+        for (StorageCompatibilityMode mode : StorageCompatibilityMode.values())
+        {
+            if (mode.isDse())
+                continue;
+            DatabaseDescriptor.setStorageCompatibilityMode(mode);
+            assertThatCode(() -> AuthConfig.validateAgainstDseSystemAuth(PASSWORD, NETWORK, CIDR))
+            .as("%s", mode)
+            .doesNotThrowAnyException();
+        }
     }
 }
