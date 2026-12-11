@@ -560,6 +560,7 @@ public abstract class ReadCommand extends AbstractReadQuery
                  * processing we do on it).
                  */
                 iterator = filter.filter(iterator, nowInSec());
+                iterator = rowFilter().withoutDeadPartitions(iterator, nowInSec());
 
                 // GROUP BY limits can read a row that they don't return, RTBoundCloser needs to know about it
                 RTBoundCloser.LastReadRow lastReadRow = null;
