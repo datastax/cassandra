@@ -81,6 +81,8 @@ public final class DseCompat
 
     /** A {@code dse_version} of DSE 5.1 ({@link #isDse51DseVersion}). */
     private static final Pattern DSE51_DSE_VERSION = Pattern.compile("5\\.1\\.(0|[1-9]\\d?)");
+    /** The DSE version the DSE 5.1 mode gossips: that of the DSE 5.1 nodes, which keeps their version gates. */
+    private static final String DSE51_GOSSIPED_DSE_VERSION = "5.1.51";
 
     /** The {@code compatstatus} key of the refused reads of Thrift clients that DSE 5.1 nodes forward. */
     public static final String REFUSED_DSE51_THRIFT_READ = "Thrift read from a DSE 5.1 peer";
@@ -113,13 +115,13 @@ public final class DseCompat
     }
 
     /**
-     * In the DSE 6 mode, adds the {@code DSE_GOSSIP_STATE} this node gossips, at the ordinal of {@code X_11_PADDING},
+     * In a DSE mode, adds the {@code DSE_GOSSIP_STATE} this node gossips, at the ordinal of {@code X_11_PADDING},
      * unless the gossiped DSE version is {@link #NO_DSE_VERSION}.
      */
     public static void addDseState(Map<ApplicationState, VersionedValue> appStates,
                                    VersionedValue.VersionedValueFactory valueFactory)
     {
-        if (!isDse6())
+        if (!enabled())
             return;
         String dseVersion = gossipedDseVersion();
         if (dseVersion != null)
@@ -128,16 +130,25 @@ public final class DseCompat
 
     /**
      * The DSE version to gossip to DSE nodes, from
-     * {@link CassandraRelevantProperties#STORAGE_COMPATIBILITY_MODE_DSE_VERSION}, or null for {@link #NO_DSE_VERSION}.
-     * @throws ConfigurationException if the property is neither {@link #NO_DSE_VERSION} nor such a version
+     * {@link CassandraRelevantProperties#STORAGE_COMPATIBILITY_MODE_DSE_VERSION}, or null for {@link #NO_DSE_VERSION};
+     * always {@link #DSE51_GOSSIPED_DSE_VERSION} in the DSE 5.1 mode, which refuses the property.
+     * @throws ConfigurationException if the property is not none or such a version, or is set in DSE_5_1
      */
     @Nullable
     public static String gossipedDseVersion()
     {
+        String key = CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_DSE_VERSION.getKey();
+        if (isDse51())
+        {
+            if (CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_DSE_VERSION.isPresent())
+                throw new ConfigurationException(String.format("storage_compatibility_mode DSE_5_1 gossips the DSE " +
+                                                               "version %s: remove %s",
+                                                               DSE51_GOSSIPED_DSE_VERSION, key));
+            return DSE51_GOSSIPED_DSE_VERSION;
+        }
         String configured = CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_DSE_VERSION.getString();
         if (NO_DSE_VERSION.equals(configured))
             return null;
-        String key = CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_DSE_VERSION.getKey();
         if (!GOSSIPED_DSE_VERSION.equals(configured))
             throw new ConfigurationException(String.format("%s is '%s': it must be '%s' or '%s'",
                                                            key, configured, GOSSIPED_DSE_VERSION, NO_DSE_VERSION));

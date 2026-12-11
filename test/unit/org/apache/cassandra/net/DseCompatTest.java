@@ -232,6 +232,27 @@ public class DseCompatTest
         }
     }
 
+    /** DSE_5_1 gossips 5.1.51 and refuses the property, whatever its value. */
+    @Test
+    public void gossipedDseVersionInDse51Mode()
+    {
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
+        try (WithProperties unset = new WithProperties().clear(STORAGE_COMPATIBILITY_MODE_DSE_VERSION))
+        {
+            assertThat(DseCompat.gossipedDseVersion()).isEqualTo("5.1.51");
+        }
+        for (String refused : new String[]{ "5.1.51", DseCompat.NO_DSE_VERSION, "6.8.1", "" })
+        {
+            try (WithProperties other = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_DSE_VERSION, refused))
+            {
+                assertThatThrownBy(DseCompat::gossipedDseVersion).as(refused)
+                .isInstanceOf(ConfigurationException.class)
+                .hasMessage("storage_compatibility_mode DSE_5_1 gossips the DSE version 5.1.51: remove " +
+                            STORAGE_COMPATIBILITY_MODE_DSE_VERSION.getKey());
+            }
+        }
+    }
+
     @Test
     public void refusedVerbReason()
     {

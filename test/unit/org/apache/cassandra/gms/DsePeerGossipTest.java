@@ -331,6 +331,12 @@ public class DsePeerGossipTest
             Gossiper.instance.examineGossiper(olderGeneration, new ArrayList<>(), answeringSyn, dsePeer);
             assertThat(byOrdinal(answeringSyn.get(self))).isEqualTo(all);
 
+            // the same in DSE_5_1 mode: DSE 5.1 also fires its listeners for every state it receives
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
+            assertThat(byOrdinal(ownStatesSentTo(dsePeer, generation, 8)))
+            .containsOnlyKeys(ApplicationState.LOAD.ordinal());
+            assertThat(byOrdinal(ownStatesSentTo(peer, generation, 8))).isEqualTo(all);
+
             // with the mode off a peer at the dialect gets all the states, as before
             DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
             assertThat(byOrdinal(ownStatesSentTo(dsePeer, generation, 8))).isEqualTo(all);

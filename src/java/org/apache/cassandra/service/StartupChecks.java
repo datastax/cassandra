@@ -152,7 +152,7 @@ public class StartupChecks
                                                                       checkReadAheadKbSetting,
                                                                       checkDataDirs,
                                                                       DseStartupChecks.checkDseArtefacts,
-                                                                      DseStartupChecks.checkDse6GossipedDseVersion,
+                                                                      DseStartupChecks.checkGossipedDseVersion,
                                                                       checkSSTablesFormat,
                                                                       checkSystemKeyspaceState,
                                                                       checkDatacenter,
