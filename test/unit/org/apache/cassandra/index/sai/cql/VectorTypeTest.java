@@ -19,6 +19,7 @@
 package org.apache.cassandra.index.sai.cql;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -38,6 +39,7 @@ import org.apache.cassandra.cql3.UntypedResultSet;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.Keyspace;
 import org.apache.cassandra.index.sai.StorageAttachedIndex;
+import org.apache.cassandra.index.sai.disk.format.Version;
 import org.apache.cassandra.index.sai.disk.v1.IndexWriterConfig;
 import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.index.sai.disk.v1.SegmentBuilder;
@@ -58,6 +60,14 @@ import static org.junit.Assert.assertTrue;
 @RunWith(Parameterized.class)
 public class VectorTypeTest extends VectorTester.VersionedWithChecksums
 {
+    // The full version matrix takes longer than the test fork timeout, so the suite is sharded by version: this
+    // class covers ED and later, older versions are covered by VectorTypeLegacyTest.
+    @Parameterized.Parameters(name = "version={0} enableNVQ={1} enableFused={2}")
+    public static Collection<Object[]> data()
+    {
+        return data(v -> v.onOrAfter(Version.ED));
+    }
+
     // Flag to skip checksum verification for tests that use V3 format vector indexes
     private boolean skipChecksumForVectorTests = false;
     
