@@ -200,10 +200,33 @@ public class NativeIndexDDLTest extends SAITester
     }
 
     @Test
-    public void shouldFailCreationOnPartitionKey()
+    public void shouldCreateOnOnlyPartitionKeyColumn()
     {
         createTable("CREATE TABLE %s (id text PRIMARY KEY, val text)");
-        assertThatThrownBy(() -> executeNet("CREATE CUSTOM INDEX ON %s(id) USING 'StorageAttachedIndex'"))
+        executeNet("CREATE CUSTOM INDEX ON %s(id) USING 'StorageAttachedIndex'");
+
+        // the defaults of the analyzer options are like no options
+        createTable("CREATE TABLE %s (id text PRIMARY KEY, val text)");
+        executeNet("CREATE CUSTOM INDEX ON %s(id) USING 'StorageAttachedIndex' " +
+                   "WITH OPTIONS = {'case_sensitive': 'true', 'normalize': 'false', 'ascii': 'false'}");
+    }
+
+    @Test
+    public void shouldFailAnalyzedCreationOnOnlyPartitionKeyColumn()
+    {
+        createTable("CREATE TABLE %s (id text PRIMARY KEY, val text)");
+        for (String option : new String[]{ "'index_analyzer': 'standard'", "'case_sensitive': 'false'", "'normalize': 'true'", "'ascii': 'true'" })
+            assertThatThrownBy(() -> executeNet("CREATE CUSTOM INDEX ON %s(id) USING 'StorageAttachedIndex' WITH OPTIONS = {" + option + '}'))
+                    .as(option)
+                    .isInstanceOf(InvalidQueryException.class)
+                    .hasMessageContaining("SAI indexes with an analyzer or on vectors cannot be created on the only partition key column id");
+    }
+
+    @Test
+    public void shouldFailLegacyCreationOnOnlyPartitionKeyColumn()
+    {
+        createTable("CREATE TABLE %s (id text PRIMARY KEY, val text)");
+        assertThatThrownBy(() -> executeNet("CREATE CUSTOM INDEX ON %s(id) USING 'org.apache.cassandra.index.internal.CassandraIndex'"))
                 .isInstanceOf(InvalidQueryException.class)
                 .hasMessageContaining("Cannot create secondary index on the only partition key column id");
     }

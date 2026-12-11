@@ -143,6 +143,7 @@ public class RandomisedComplexQueryTest extends SAITester
         public List<String> generateIndexStrings()
         {
             List<String> indexes = new ArrayList<>();
+            partitionKeys.stream().map(RandomColumn::toIndexDefinition).forEach(indexes::add);
             clusteringKeys.stream().map(RandomColumn::toIndexDefinition).forEach(indexes::add);
             normalColumns.stream().map(RandomColumn::toIndexDefinition).forEach(indexes::add);
             return indexes;
@@ -179,7 +180,8 @@ public class RandomisedComplexQueryTest extends SAITester
 
             boolean applyPrecedence = CQLTester.getRandom().nextBoolean();
 
-            List<RandomColumn> allColumns = Lists.newArrayList(clusteringKeys);
+            List<RandomColumn> allColumns = Lists.newArrayList(partitionKeys);
+            allColumns.addAll(clusteringKeys);
             allColumns.addAll(normalColumns);
             int numberOfElements = CQLTester.getRandom().nextIntBetween(1, allColumns.size());
             Set<RandomColumn> columns = new HashSet<>();
