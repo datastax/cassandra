@@ -108,6 +108,8 @@ public class MessagingMetrics implements InboundMessageHandlers.GlobalMetricCall
         allLatency = Metrics.timer(factory.createMetricName("CrossNodeLatency"));
         for (Verb verb : Verb.getValues())
         {
+            if (verb == Verb._DSE51_REPAIR) // a stub whose messages are refused, not a verb of this software
+                continue;
             internalLatency.put(verb, Metrics.timer(factory.createMetricName(verb + "-WaitLatency")));
             droppedMessages.put(verb, new DroppedForVerb(verb));
         }

@@ -195,7 +195,7 @@ class HandshakeProtocol
 
                 int framingBits = getBits(flags, 2, 1) | (getBits(flags, 4, 1) << 1);
 
-                // DSE 6 mode: a DSE-flagged or plain pre-4.0 first message, 8 bytes without address or CRC
+                // DSE mode: a DSE-flagged or plain pre-4.0 first message, 8 bytes without address or CRC
                 if (DseCompat.enabled())
                 {
                     boolean flagged = DseCompat.isDseFlaggedInitiate(requestedMessagingVersion, minMessagingVersion,

@@ -227,6 +227,8 @@ public class Verb
     public static Verb _SAMPLE                = new Verb("_SAMPLE",                49,  P1, rpcTimeout,      INTERNAL_RESPONSE, () -> NoPayload.serializer,                 () -> null                                                     );
     public static Verb _TEST_1                = new Verb("_TEST_1",                10,  P0, writeTimeout,    IMMEDIATE,         () -> NoPayload.serializer,                 () -> null                                                     );
     public static Verb _TEST_2                = new Verb("_TEST_2",                11,  P1, rpcTimeout,      IMMEDIATE,         () -> NoPayload.serializer,                 () -> null                                                     );
+    // Cassandra 3.x's REPAIR_MESSAGE, read from DSE 5.1 nodes only to refuse it
+    public static Verb _DSE51_REPAIR          = new Verb("_DSE51_REPAIR",          32,  P1, rpcTimeout,      IMMEDIATE,         () -> DseCompat.DSE51_REPAIR_SERIALIZER,    () -> null                                                     );
 
     /** @deprecated See CASSANDRA-15066 */
     @Deprecated(since = "4.0")
@@ -354,11 +356,11 @@ public class Verb
         return handler.get() == ResponseVerbHandler.instance;
     }
 
-    /** The Cassandra 3.0 request ids a DSE 6 peer maps to a verb of its own at version 11; no other is sent or read. */
+    /** The Cassandra 3.0 request ids a DSE peer maps to a verb of its own at version 11; no other is sent or read. */
     private static final int[] PRE40_REQUEST_IDS = { 0, 1, 2, 3, 5, 6, 9, 14, 15, 16, 18, 19, 20, 22, 24, 27, 28, 29, 31, 33, 34, 35 };
 
     /**
-     * True when a peer speaking the pre-4.0 dialect (DSE 6 compatibility mode) can receive this verb: every response,
+     * True when a peer speaking the pre-4.0 dialect (DSE compatibility mode) can receive this verb: every response,
      * and the requests whose id is one of {@link #PRE40_REQUEST_IDS}. A request without a 3.0 id (Paxos v2, repair
      * sessions, ping, multi-range and other DS-only reads, custom verbs) must never reach such a peer.
      */
@@ -370,19 +372,21 @@ public class Verb
     }
 
     /**
-     * True for a verb a peer speaking the pre-4.0 dialect (DSE 6 compatibility mode) sends: the generic responses
-     * {@link #REQUEST_RSP} and {@link #INTERNAL_RSP}, and the requests whose id is one of {@link #PRE40_REQUEST_IDS}.
-     * {@link #toPre40Verb()} gives no other verb.
+     * True for a verb a peer speaking the pre-4.0 dialect (DSE compatibility mode) sends: the generic responses
+     * {@link #REQUEST_RSP} and {@link #INTERNAL_RSP}, the requests whose id is one of {@link #PRE40_REQUEST_IDS}, and
+     * in the DSE 5.1 mode {@link #_DSE51_REPAIR}. {@link #toPre40Verb()} gives no other verb.
      */
     boolean isSentInPre40Dialect()
     {
+        if (this == _DSE51_REPAIR)
+            return DseCompat.isDse51();
         if (this == REQUEST_RSP || this == INTERNAL_RSP)
             return true;
         return kind != CUSTOM && !isResponse() && Arrays.binarySearch(PRE40_REQUEST_IDS, id) >= 0;
     }
 
     /**
-     * The verb a pre-4.0 peer (DSE 6 mode) sees: a request keeps its 3.0 id, a response becomes {@link #REQUEST_RSP},
+     * The verb a pre-4.0 peer (DSE mode) sees: a request keeps its 3.0 id, a response becomes {@link #REQUEST_RSP},
      * or {@link #INTERNAL_RSP} when urgent or a failure, as the peer routes responses by message id.
      *
      * @throws UnsupportedOperationException for a request the dialect lacks, before anything is written
@@ -396,7 +400,8 @@ public class Verb
         if (isResponse())
             return priority == P0 ? INTERNAL_RSP : REQUEST_RSP;
         if (!existsInPre40Dialect())
-            throw new UnsupportedOperationException("Verb " + name + " (id " + id + ") does not exist in the pre-4.0 dialect and cannot be sent to a DSE 6 peer");
+            throw new UnsupportedOperationException("Verb " + name + " (id " + id + ") does not exist in the pre-4.0 " +
+                                                    "dialect and cannot be sent to a DSE peer");
         return this;
     }
 
@@ -527,6 +532,8 @@ public class Verb
             verbs = idToCustomVerbMap;
         }
         Verb verb = id >= 0 && id < verbs.length ? verbs[id] : null;
+        if (verb == _DSE51_REPAIR && !DseCompat.isDse51())
+            verb = null;
         if (verb == null)
             throw new IllegalArgumentException("Unknown verb id " + id);
         return verb;

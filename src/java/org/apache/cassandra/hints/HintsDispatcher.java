@@ -171,7 +171,7 @@ final class HintsDispatcher implements AutoCloseable
         {
             HintDiagnostics.pageFailureResult(this, success, failures, timeouts);
             if (DseCompat.isPre40Layout(messagingVersion))
-                warnUnacknowledgedByDse6(failures + timeouts);
+                warnUnacknowledgedByDse(failures + timeouts);
             return Action.ABORT;
         }
         else
@@ -182,15 +182,15 @@ final class HintsDispatcher implements AutoCloseable
     }
 
     /**
-     * A DSE 6 node answers a hint it fails to apply with a failure, or not at all if the write hangs, which holds back
-     * every hint to the node until that hint is applied or expires.
+     * A DSE node answers a hint it fails to apply with a failure, or not at all if the write hangs (or, on DSE 5.1,
+     * fails asynchronously), which holds back every hint to the node until that hint is applied or expires.
      */
-    private void warnUnacknowledgedByDse6(long unacknowledged)
+    private void warnUnacknowledgedByDse(long unacknowledged)
     {
-        warnEvery(10, "dse6-unacknowledged-hints-" + address,
-                  "Hints not acknowledged by DSE 6 node {}: {} in file {}; the file is sent again from the first " +
+        warnEvery(10, "dse-unacknowledged-hints-" + address,
+                  "Hints not acknowledged by DSE node {}: {} in file {}; the file is sent again from the first " +
                   "page not acknowledged. If this repeats with the node up, not overloaded and reachable over a " +
-                  "stable connection, and NodeSync off on the DSE nodes, it may be failing to apply a hint, which " +
+                  "stable connection, and NodeSync off on DSE 6 nodes, it may be failing to apply a hint, which " +
                   "holds back the hints to that node until that hint is applied or expires",
                   address, unacknowledged, reader.descriptor().fileName());
     }

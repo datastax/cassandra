@@ -120,9 +120,8 @@ public class Dse6DialectSmokeTest extends DseDialectTestBase
             String options = " WITH optimizer_options = {'query_optimization_level': '0'}";
             Throwable refused = catchThrowable(() -> cluster.coordinator(node).execute(filtered + options,
                                                                                        ConsistencyLevel.ALL));
-            assertThat(refused).hasMessageContaining("DSE 6 compatibility mode: an SAI optimizer option is not " +
-                                                     "available until storage_compatibility_mode is UPGRADING or " +
-                                                     "later on every node");
+            assertThat(refused).hasMessageContaining("refuses read with an SAI optimizer option: it is not available " +
+                                                     "while the upgrade from DSE is in progress");
             String status = compatStatus(cluster, node);
             assertThat(status).contains("Requests refused (upgrade)   : 1\n");
             assertThat(status).containsPattern("  read with an SAI optimizer option +1\n");

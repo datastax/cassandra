@@ -184,7 +184,7 @@ public class BlockingPartitionRepair
         }
     }
 
-    /** The lowest version of a replica: {@link DseCompat#OLDEST_PRE40_VERSION} in the DSE 6 mode, else the minimum. */
+    /** The lowest version of a replica: {@link DseCompat#OLDEST_PRE40_VERSION} in a DSE mode, else the minimum. */
     private static int lowestVersion()
     {
         return DseCompat.enabled() ? DseCompat.OLDEST_PRE40_VERSION : MessagingService.minimum_version;

@@ -1374,6 +1374,8 @@ public abstract class ReadCommand extends AbstractReadQuery
             int flags = in.readByte();
             boolean isDigest = isDigest(flags);
             boolean acceptsTransient = acceptsTransient(flags);
+            if (version < MessagingService.VERSION_40 && isForThrift(flags) && DseCompat.isDse51())
+                throw DseCompat.refuseDse51ThriftRead("the Thrift flag");
             // Shouldn't happen or it's a user error (see comment above) but
             // better complain loudly than doing the wrong thing.
             if (isForThrift(flags))
