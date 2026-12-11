@@ -129,6 +129,45 @@ public class DsePreflightToolTest extends OfflineToolUtils
         assertServerNotLoaded();
     }
 
+    /**
+     * The rollback check through {@code main}, on the node as DSE 5.1.51 left it with a segment of this software
+     * holding writes: that segment is read and its entries counted without loading {@code CommitLogSegment}, and
+     * nothing of the server is loaded.
+     */
+    @Test
+    public void theRollbackCheckRunsAsAnOfflineClientThroughMain() throws IOException
+    {
+        Dse51NodeFixture node = Dse51NodeFixture.create(temporaryFolder.newFolder().toPath());
+        Path segment = Dse51RollbackInspectionTest.segmentWithMutations(node.commitLog,
+                                                                        temporaryFolder.newFolder().toPath());
+        Map<String, String> before = node.fingerprint();
+        Path json = temporaryFolder.getRoot().toPath().resolve("rollback.json");
+        ToolResult tool = ToolRunner.invokeClass(DsePreflight.class, node.rollbackCheckArgs("--json", json.toString()));
+        // it has no snapshot; DSE 5.1.51's own segment is kept for DSE 5.1 to replay
+        assertThat(tool.getExitCode()).as("%s%s", tool.getStdout(), tool.getStderr())
+                                      .isEqualTo(DsePreflight.EXIT_BLOCKED);
+        assertThat(tool.getStdout()).startsWith("DSE 5.1 rollback check of this node")
+                                    .contains("[SNAPSHOT_MISSING]")
+                                    .contains("[COMMITLOG_UNFLUSHED]")
+                                    .contains(segment.getFileName() + " (")
+                                    .doesNotContain("COMMITLOG_UNREADABLE")
+                                    .doesNotContain("HINTS_TARGETS_UNKNOWN");
+        assertThat(node.fingerprint()).isEqualTo(before);
+        Map<String, Object> report = JsonUtils.JSON_OBJECT_MAPPER.readValue(Files.readAllBytes(json),
+                                                                            new TypeReference<>() {});
+        assertThat(report).containsEntry("kind", NodeReport.ROLLBACK_CHECK)
+                          .containsEntry("result", NodeReport.BLOCKED)
+                          .doesNotContainKey("peers");
+
+        assertSchemaNotLoaded();
+        assertKeyspaceNotLoaded();
+        assertSystemKSNotLoaded();
+        assertCLSMNotLoaded();
+        assertClassNotLoaded("org.apache.cassandra.db.commitlog.CommitLogSegment");
+        assertServerNotLoaded();
+        assertNoUnexpectedThreadsStarted(OPTIONAL_THREADS, false);
+    }
+
     @Test
     public void wrongUsageExitsWithTwoThroughMain()
     {

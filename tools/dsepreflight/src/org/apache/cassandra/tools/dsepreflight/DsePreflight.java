@@ -54,8 +54,8 @@ import org.apache.cassandra.utils.logging.LoggingSupportFactory;
  * {@code dsepreflight}: the preflight inspection of a DataStax Enterprise 6.8/6.9 or 5.1.51 node before its in-place
  * upgrade to HCD 2.0. Run on every DSE node, DSE running or stopped, from the unpacked HCD 2.0 tarball; it reads the
  * node's files and never writes to them. It reports whether the node can be upgraded, and exits with
- * {@value #EXIT_BLOCKED} when it finds a feature that forbids the upgrade. The aggregate mode checks the reports of
- * every node together.
+ * {@value #EXIT_BLOCKED} when it finds a feature that forbids the upgrade. Other modes: the aggregate of the reports,
+ * the Paxos rollback, the rollback check of a node going back to DSE 5.1 ({@link Dse51RollbackInspection}).
  * <p>
  * Exit codes: {@value #EXIT_READY} ready (warnings allowed), {@value #EXIT_BLOCKED} blocking findings or a cluster not
  * ready, {@value #EXIT_ERROR} wrong usage or an error that stopped the inspection.
@@ -70,14 +70,20 @@ public final class DsePreflight
                                 "       dsepreflight --aggregate <directory> [--json <file>]   " +
                                 "check the reports of a cluster\n" +
                                 "       dsepreflight --paxos-rollback [options]   " +
-                                "list the open Paxos rounds and lost commits of a node to roll back to DSE";
+                                "list the open Paxos rounds and lost commits of a node to roll back to DSE\n" +
+                                "       dsepreflight --rollback-check [options]   " +
+                                "check a node to roll back to DSE 5.1";
     /** The options of the Paxos rollback mode only. */
     static final List<String> PAXOS_ROLLBACK_ONLY = List.of("snapshot", "dc", "serial-consistency", "cql");
     /** The options the Paxos rollback mode does not take. */
     static final List<String> PAXOS_ROLLBACK_EXCLUDED = List.of("aggregate", "commitlog-dir", "hints-dir",
-                                                                "jvm-options");
+                                                                "jvm-options", "rollback-check", "saved-caches-dir");
     /** The options the aggregate mode takes; it refuses every other, so that none is silently ignored. */
     static final Set<String> AGGREGATE_OPTIONS = Set.of("aggregate", "json");
+    /** The options the rollback check takes; it refuses every other, so that none is silently ignored. */
+    static final Set<String> ROLLBACK_CHECK_OPTIONS = Set.of("rollback-check", "dse-home", "conf-dir", "cassandra-yaml",
+                                                             "data-dir", "metadata-dir", "commitlog-dir", "hints-dir",
+                                                             "saved-caches-dir", "snapshot", "json");
 
     private DsePreflight()
     {
@@ -160,6 +166,8 @@ public final class DsePreflight
                 return aggregate(cmd, out, err);
             if (cmd.hasOption("paxos-rollback"))
                 return paxosRollback(cmd, out, err);
+            if (cmd.hasOption("rollback-check"))
+                return rollbackCheck(cmd, out, err);
             return inspect(cmd, out, err);
         }
         catch (OutOfMemoryError e)
@@ -172,7 +180,9 @@ public final class DsePreflight
         {
             // an error too, so that the exit code is never that of blocking findings
             err.println((cmd.hasOption("paxos-rollback") ? "the listing of the open Paxos rounds failed: "
-                         : cmd.hasOption("aggregate") ? "the aggregate failed: " : "the inspection failed: ") + e);
+                         : cmd.hasOption("aggregate") ? "the aggregate failed: "
+                         : cmd.hasOption("rollback-check") ? "the rollback check failed: "
+                         : "the inspection failed: ") + e);
             return EXIT_ERROR;
         }
     }
@@ -223,7 +233,7 @@ public final class DsePreflight
      * No {@code nodes/local} (or {@code local.old}), and {@code ds_version.txt} before DSE 6 or, without one, a
      * {@code system.local} in big {@code m*} sstables and in no trie one; any other node is inspected as DSE 6.
      */
-    private static boolean isDse51Node(NodeLayout layout)
+    static boolean isDse51Node(NodeLayout layout)
     {
         Path nodes = layout.metadataDirectory.toPath().resolve("nodes");
         if (Files.exists(nodes.resolve("local")) || Files.exists(nodes.resolve("local.old")))
@@ -271,9 +281,19 @@ public final class DsePreflight
             for (Option option : options.getOptions())
                 if (!AGGREGATE_OPTIONS.contains(option.getLongOpt()) && cmd.hasOption(option.getLongOpt()))
                     return "--" + option.getLongOpt() + " does not apply to --aggregate";
+        if (cmd.hasOption("rollback-check"))
+        {
+            for (Option option : options.getOptions())
+                if (!ROLLBACK_CHECK_OPTIONS.contains(option.getLongOpt()) && cmd.hasOption(option.getLongOpt()))
+                    return "--" + option.getLongOpt() + " does not apply to --rollback-check";
+            return null;
+        }
+        if (cmd.hasOption("saved-caches-dir"))
+            return "--saved-caches-dir applies only to --rollback-check";
         for (String option : PAXOS_ROLLBACK_ONLY)
             if (cmd.hasOption(option))
-                return "--" + option + " applies only to --paxos-rollback";
+                return "--" + option + " applies only to --paxos-rollback" +
+                       (option.equals("snapshot") ? " and --rollback-check" : "");
         return null;
     }
 
@@ -282,6 +302,8 @@ public final class DsePreflight
     {
         NodeLayout layout = layout(cmd);
         PaxosRollback.Options options = new PaxosRollback.Options();
+        // a DSE 6 node keeps its nodes/local, which isDse51Node looks at first
+        options.dse51 = isDse51Node(layout);
         options.dataDirectories.addAll(layout.dataDirectories);
         options.metadataDirectory = layout.metadataDirectory;
         options.defaultsAssumed.addAll(layout.defaultsAssumed);
@@ -350,6 +372,41 @@ public final class DsePreflight
         return PaxosRollbackReport.NEEDS_ATTENTION.equals(report.result) ? EXIT_BLOCKED : EXIT_READY;
     }
 
+    /** The rollback check: whether a drained node of HCD 2.0 in {@code DSE_5_1} mode can go back to DSE 5.1. */
+    private static int rollbackCheck(CommandLine cmd, PrintStream out, PrintStream err) throws IOException
+    {
+        NodeLayout layout = layout(cmd);
+        if (!isDse51Node(layout))
+        {
+            err.println("--rollback-check applies to nodes rolled back to DSE 5.1 only, and this node is inspected " +
+                        "as a DSE 6 node");
+            return EXIT_ERROR;
+        }
+        String snapshot = cmd.getOptionValue("snapshot");
+        String notATag = PaxosRollback.notASnapshotTag(snapshot);
+        if (notATag != null)
+        {
+            err.println(notATag);
+            return EXIT_ERROR;
+        }
+        Path savedCaches = path(cmd, "saved-caches-dir");
+        NodeReport report = new Dse51RollbackInspection(layout, snapshot, savedCaches == null ? null
+                                                                                             : new File(savedCaches))
+                            .inspect(hostname());
+        // printed first, so that a report that cannot be written as JSON still leaves the findings with the operator
+        out.println("DSE 5.1 rollback check of this node (" + NodeReport.TOOL + ' ' + report.softwareVersion + ')');
+        out.println("Host: " + report.hostname);
+        out.println();
+        out.println("Result: " + report.result + " (" + report.count(Finding.Severity.BLOCKING) + " blocking, " +
+                    report.count(Finding.Severity.WARNING) + " warnings, " + report.count(Finding.Severity.INFO) +
+                    " notes)");
+        printFindings(report.findings, out);
+        if (cmd.hasOption("json"))
+            writeAtomically(Path.of(cmd.getOptionValue("json")),
+                            JsonUtils.JSON_OBJECT_PRETTY_WRITER.writeValueAsBytes(report));
+        return exitCode(report);
+    }
+
     private static int aggregate(CommandLine cmd, PrintStream out, PrintStream err) throws IOException
     {
         Path directory = Path.of(cmd.getOptionValue("aggregate"));
@@ -402,7 +459,7 @@ public final class DsePreflight
         String release = node.releaseVersion == null ? "unknown"
                                                      : dse + "(release " + node.releaseVersion + installation + ')';
         out.println("DSE release: " + release);
-        boolean dse51 = "DSE 5.1".equals(report.source);
+        boolean dse51 = NodeReport.DSE_51.equals(report.source);
         out.println("Peers in " + (dse51 ? "system.peers: " : "nodes/peers: ") + peersSummary(report, dse51));
         out.println();
         out.println("Result: " + report.result + " (" + report.count(Finding.Severity.BLOCKING) + " blocking, " +
@@ -552,6 +609,9 @@ public final class DsePreflight
                                 .desc("instead of commitlog_directory of cassandra.yaml").build());
         options.addOption(Option.builder().longOpt("hints-dir").hasArg().argName("dir")
                                 .desc("instead of hints_directory of cassandra.yaml").build());
+        options.addOption(Option.builder().longOpt("saved-caches-dir").hasArg().argName("dir")
+                                .desc("with --rollback-check: instead of saved_caches_directory of cassandra.yaml")
+                                .build());
         options.addOption(Option.builder().longOpt("json").hasArg().argName("file")
                                 .desc("also write the report as JSON to this file").build());
         options.addOption(Option.builder().longOpt("aggregate").hasArg().argName("directory")
@@ -563,11 +623,12 @@ public final class DsePreflight
                                       "an open Paxos round, and those with a commit of HCD 2.0 the snapshot does not " +
                                       "hold, and write the serial reads that protect them").build());
         options.addOption(Option.builder().longOpt("snapshot").hasArg().argName("tag")
-                                .desc("with --paxos-rollback: the snapshot the rollback restores; default the only " +
-                                      "pre-hcd-* snapshot of the node").build());
+                                .desc("with --paxos-rollback or --rollback-check: the snapshot the rollback " +
+                                      "restores; default the only pre-hcd-* snapshot of the node").build());
         options.addOption(Option.builder().longOpt("dc").hasArg().argName("name")
-                                .desc("with --paxos-rollback: this node's data center; default from nodes/local, " +
-                                      "else cassandra-rackdc.properties").build());
+                                .desc("with --paxos-rollback: this node's data center; default from nodes/local " +
+                                      "(DSE 6) or system.local of the snapshot (DSE 5.1), else " +
+                                      "cassandra-rackdc.properties").build());
         options.addOption(Option.builder().longOpt("serial-consistency").hasArg().argName("keyspace=level")
                                 .desc("with --paxos-rollback: the serial consistency (SERIAL or LOCAL_SERIAL) the " +
                                       "tables of a keyspace are written at, needed where the two are different " +
@@ -578,6 +639,11 @@ public final class DsePreflight
                                       "runs on the node (2 replicas) to <file>-after-start.cql, <file> without its " +
                                       ".cql (--cql reads.cql: reads-local-serial.cql, reads-after-start.cql), for " +
                                       "cqlsh -f").build());
+        options.addOption(Option.builder().longOpt("rollback-check")
+                                .desc("instead of inspecting a DSE node: on a node to roll back to DSE 5.1, HCD 2.0 " +
+                                      "stopped after its drain, system and system_schema not restored and DSE 5.1 " +
+                                      "not started, check that DSE 5.1 can start on the files HCD 2.0 left, and list " +
+                                      "those the rollback removes and keeps").build());
         options.addOption(Option.builder("h").longOpt("help").desc("print this help").build());
         return options;
     }
@@ -591,13 +657,16 @@ public final class DsePreflight
                                       "With --aggregate, checks the JSON reports of the nodes of a cluster " +
                                       "together. With --paxos-rollback, lists the open Paxos rounds of a node to " +
                                       "roll back to DSE and the commits its restore drops, and writes their serial " +
-                                      "reads.\n\n",
+                                      "reads. With --rollback-check, checks a node of HCD 2.0 to roll back to DSE " +
+                                      "5.1.\n\n",
                                       options, 2, 2,
                                       "\nExit codes: 0 ready (warnings allowed), " +
                                       "1 blocking findings or cluster not ready, " +
                                       "2 usage or inspection error. With --paxos-rollback: 0 every partition " +
                                       "listed is covered by the reads listed or needs none, 1 the report needs " +
-                                      "attention, 2 usage or inspection error.");
+                                      "attention, 2 usage or inspection error. With --rollback-check: 0 the node can " +
+                                      "go back to DSE 5.1 (warnings allowed), 1 blocking findings, 2 usage or " +
+                                      "inspection error.");
         writer.flush();
     }
 }
