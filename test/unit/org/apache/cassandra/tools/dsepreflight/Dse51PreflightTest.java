@@ -581,22 +581,19 @@ public class Dse51PreflightTest
         assertThat(assertBlocked(run(node), "NATIVE_PORTS").messages("NATIVE_PORTS")).isEqualTo(message);
     }
 
-    /**
-     * Without client encryption DSE opens only its main port: here the JVM option's, with the file's two ports equal,
-     * as DSE then requires.
-     */
+    /** Without client encryption DSE opens only its main port, with the file's two ports equal, as it then requires. */
     @Test
     public void onePlainNativePortWithoutClientEncryption() throws IOException
     {
         Dse51NodeFixture node = thriftOff();
-        node.append(NodeLayout.JVM_OPTIONS, "-Dcassandra.native_transport_port=9142");
         node.append(NodeLayout.CASSANDRA_YAML, "native_transport_port_ssl: 9042");
         assertThat(assertReady(run(node)).findings("NATIVE_PORTS")).isEmpty();
-
-        assertThat(assertReady(run(thriftOff())).findings("NATIVE_PORTS")).isEmpty();
     }
 
-    /** Without client encryption DSE refuses to start when the file's two ports differ, whatever the JVM option. */
+    /**
+     * Without client encryption DSE refuses to start when the file's two ports differ, whatever the JVM option, and HCD
+     * 2.0 opens a second port, or refuses to start, when the JVM option's port differs from native_transport_port_ssl.
+     */
     @Test
     public void differentPortsWithoutClientEncryptionBlock() throws IOException
     {
@@ -606,6 +603,24 @@ public class Dse51PreflightTest
         assertThat(assertBlocked(run(node), "NATIVE_PORTS").messages("NATIVE_PORTS"))
         .isEqualTo("DSE's cassandra.yaml sets native_transport_port_ssl 9142, different from native_transport_port " +
                    "9042, without client encryption, which DSE refuses at start");
+
+        String refused = "DSE's cassandra.yaml sets native_transport_port_ssl 9142, different from " +
+                         "native_transport_port 9042, without client encryption, which DSE refuses at start";
+        Dse51NodeFixture noOption = thriftOff();
+        noOption.append(NodeLayout.CASSANDRA_YAML, "native_transport_port_ssl: 9142");
+        assertThat(assertBlocked(run(noOption), "NATIVE_PORTS").messages("NATIVE_PORTS")).isEqualTo(refused);
+
+        Dse51NodeFixture third = thriftOff();
+        third.append(NodeLayout.JVM_OPTIONS, "-Dcassandra.native_transport_port=9242");
+        third.append(NodeLayout.CASSANDRA_YAML, "native_transport_port_ssl: 9142");
+        assertThat(assertBlocked(run(third), "NATIVE_PORTS").messages("NATIVE_PORTS")).isEqualTo(refused);
+
+        Dse51NodeFixture option = thriftOff();
+        option.append(NodeLayout.JVM_OPTIONS, "-Dcassandra.native_transport_port=9142");
+        option.append(NodeLayout.CASSANDRA_YAML, "native_transport_port_ssl: 9042");
+        assertThat(assertBlocked(run(option), "NATIVE_PORTS").messages("NATIVE_PORTS"))
+        .isEqualTo("-Dcassandra.native_transport_port=9142 in " + option.conf.resolve("jvm.options") +
+                   " sets the native port, and DSE's cassandra.yaml sets native_transport_port_ssl 9042");
     }
 
     /** -Dcassandra.native_transport_port of jvm.options is DSE's main native port, the last one of the name winning. */
@@ -624,6 +639,13 @@ public class Dse51PreflightTest
         assertThat(assertBlocked(run(two), "NATIVE_PORTS").messages("NATIVE_PORTS"))
         .isEqualTo("-Dcassandra.native_transport_port=9142 in " + two.conf.resolve("jvm.options") +
                    " sets the native port, and DSE's cassandra.yaml sets native_transport_port_ssl 9042");
+
+        Dse51NodeFixture three = clientEncryption();
+        three.append(NodeLayout.JVM_OPTIONS, "-Dcassandra.native_transport_port=9142");
+        three.append(NodeLayout.CASSANDRA_YAML, "native_transport_port_ssl: 9242");
+        assertThat(assertBlocked(run(three), "NATIVE_PORTS").messages("NATIVE_PORTS"))
+        .isEqualTo("-Dcassandra.native_transport_port=9142 in " + three.conf.resolve("jvm.options") +
+                   " sets the native port, and DSE's cassandra.yaml sets native_transport_port_ssl 9242");
     }
 
     @Test

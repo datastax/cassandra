@@ -856,7 +856,8 @@ final class NodeInspector
      * DSE 5.1 publishes no native port of a node: drivers use one port for every node, so two ports block. DSE's main
      * port is {@code -Dcassandra.native_transport_port} of {@code jvm.options} when set, else cassandra.yaml's; with
      * client encryption enabled, DSE opens a second one when {@code native_transport_port_ssl} differs from it.
-     * Without, DSE refuses to start when the yaml's two ports differ, and HCD 2.0 may open both.
+     * Without, DSE refuses to start when the yaml's two ports differ, and HCD 2.0 opens both, or refuses to start, when
+     * the JVM option's port differs from {@code native_transport_port_ssl}.
      */
     private void checkNativePorts(Map<String, Object> yaml)
     {
@@ -889,10 +890,10 @@ final class NodeInspector
             findings.add(blocking("NATIVE_PORTS", notAPort("native_transport_port_ssl", sslPort)));
             return;
         }
-        if (mainPort.equals(sslNumber))
+        if (mainPort.equals(sslNumber) && (optionPort == null || optionPort.equals(sslNumber)))
             return;
         String ssl = "native_transport_port_ssl " + sslNumber;
-        if (!encrypted)
+        if (!encrypted && !mainPort.equals(sslNumber))
             findings.add(blocking("NATIVE_PORTS", "DSE's cassandra.yaml sets " + ssl + ", different from " +
                                                   "native_transport_port " + mainPort + ", without client " +
                                                   "encryption, which DSE refuses at start"));
