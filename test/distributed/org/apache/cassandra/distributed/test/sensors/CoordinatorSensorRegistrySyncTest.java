@@ -301,6 +301,61 @@ public class CoordinatorSensorRegistrySyncTest extends TestBaseImpl
                   .isGreaterThan(0D);
     }
 
+    /**
+     * Verifies that a {@code SERIAL} read syncs {@code WRITE_COST} (Paxos write work) to the coordinator registry,
+     * and that {@code TOTAL_COST} grows by {@code READ_COST + WRITE_COST}.
+     *
+     * <p>Request-level cost sensors are shared by all tests in this class, so the assertions are on the delta
+     * produced by the SERIAL read rather than on absolute values.
+     */
+    @Test
+    public void testSerialReadCostSensorsSyncedToRegistry()
+    {
+        assertSerialReadCostSensorsSyncedToRegistry("tbl_serial_read_sync", "SERIAL");
+    }
+
+    /**
+     * Same as {@link #testSerialReadCostSensorsSyncedToRegistry()} for {@code LOCAL_SERIAL}.
+     */
+    @Test
+    public void testLocalSerialReadCostSensorsSyncedToRegistry()
+    {
+        assertSerialReadCostSensorsSyncedToRegistry("tbl_local_serial_read_sync", "LOCAL_SERIAL");
+    }
+
+    private void assertSerialReadCostSensorsSyncedToRegistry(String tbl, String serialCL)
+    {
+        cluster.schemaChange(withKeyspace("CREATE TABLE IF NOT EXISTS %s." + tbl + " (pk int PRIMARY KEY, v1 text)"));
+        cluster.get(1).runOnInstance(() ->
+                                     executeWithResult(withKeyspace("INSERT INTO %s." + tbl + " (pk, v1) VALUES (1, 'hello')")));
+
+        AtomicReference<double[]> coordinatorRef = new AtomicReference<>();
+        cluster.get(1).acceptsOnInstance(
+        (IIsolatedExecutor.SerializableConsumer<AtomicReference<double[]>>) r -> {
+            double readCostBefore = registryValueOnNode(null, Type.READ_COST);
+            double writeCostBefore = registryValueOnNode(null, Type.WRITE_COST);
+            double totalCostBefore = registryValueOnNode(null, Type.TOTAL_COST);
+            ResultMessage<?> result = executeWithResultSerial(withKeyspace("SELECT * FROM %s." + tbl + " WHERE pk = 1"), serialCL);
+            if (!(result instanceof ResultMessage.Rows))
+                throw new AssertionError("SELECT expected ResultMessage.Rows but got: " + result);
+            r.set(new double[]{ registryValueOnNode(null, Type.READ_COST) - readCostBefore,
+                                registryValueOnNode(null, Type.WRITE_COST) - writeCostBefore,
+                                registryValueOnNode(null, Type.TOTAL_COST) - totalCostBefore });
+        }).accept(coordinatorRef);
+
+        double[] delta = coordinatorRef.get();
+
+        Assertions.assertThat(delta[0])
+                  .describedAs("%s read must increase coordinator READ_COST", serialCL)
+                  .isGreaterThan(0D);
+        Assertions.assertThat(delta[1])
+                  .describedAs("%s read must increase coordinator WRITE_COST (Paxos write work)", serialCL)
+                  .isGreaterThan(0D);
+        Assertions.assertThat(delta[2])
+                  .describedAs("%s read must increase coordinator TOTAL_COST by READ_COST + WRITE_COST", serialCL)
+                  .isEqualTo(delta[0] + delta[1]);
+    }
+
     // -------------------------------------------------------------------------
     // Helpers
     // -------------------------------------------------------------------------
@@ -345,6 +400,19 @@ public class CoordinatorSensorRegistrySyncTest extends TestBaseImpl
     private static ResultMessage<?> executeWithResultNoPaging(String query)
     {
         return executeWithResult(query, PageSize.NONE);
+    }
+
+    /**
+     * Executes {@code query} without paging at the given serial consistency level ({@code SERIAL} or
+     * {@code LOCAL_SERIAL}), routing through {@code StorageProxy.readWithPaxos}.
+     */
+    private static ResultMessage<?> executeWithResultSerial(String query, String serialCL)
+    {
+        QueryHandler.Prepared prepared = QueryProcessor.prepareInternal(query);
+        QueryOptions options = QueryOptions.create(org.apache.cassandra.db.ConsistencyLevel.valueOf(serialCL),
+                                                   null, false, PageSize.NONE, null, null,
+                                                   ProtocolVersion.CURRENT, prepared.keyspace);
+        return prepared.statement.execute(QueryProcessor.internalQueryState(), options, Dispatcher.RequestTime.forImmediateExecution());
     }
 
     private static ResultMessage<?> executeWithResult(String query, PageSize pageSize)
