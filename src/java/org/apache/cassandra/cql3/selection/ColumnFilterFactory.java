@@ -40,19 +40,7 @@ abstract class ColumnFilterFactory
 
     public static ColumnFilterFactory wildcard(TableMetadata table, Set<ColumnMetadata> orderingColumns)
     {
-        ColumnFilter cf;
-        if (orderingColumns.isEmpty())
-        {
-            cf = ColumnFilter.all(table);
-        }
-        else
-        {
-            ColumnFilter.Builder builder = ColumnFilter.selectionBuilder();
-            builder.addAll(table.regularAndStaticColumns());
-            builder.addAll(orderingColumns);
-            cf = builder.build();
-        }
-        return new PrecomputedColumnFilter(cf);
+        return new PrecomputedColumnFilter(ColumnFilter.all(table, orderingColumns));
     }
 
     public static ColumnFilterFactory fromColumns(TableMetadata table,
