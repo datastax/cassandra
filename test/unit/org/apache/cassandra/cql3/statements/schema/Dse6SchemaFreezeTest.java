@@ -16,6 +16,9 @@
 
 package org.apache.cassandra.cql3.statements.schema;
 
+import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
+
 import org.junit.After;
 import org.junit.Before;
 import org.junit.BeforeClass;
@@ -26,11 +29,17 @@ import com.datastax.driver.core.exceptions.InvalidQueryException;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.cql3.ColumnIdentifier;
+import org.apache.cassandra.db.marshal.Int32Type;
+import org.apache.cassandra.db.virtual.AbstractVirtualTable;
+import org.apache.cassandra.db.virtual.SimpleDataSet;
+import org.apache.cassandra.db.virtual.VirtualKeyspace;
+import org.apache.cassandra.db.virtual.VirtualKeyspaceRegistry;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.net.DseCompatRefusals;
 import org.apache.cassandra.net.DseCompatRefusalsCounters;
 import org.apache.cassandra.schema.Schema;
+import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.service.DseUpgradeGuards;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.triggers.TriggersTest;
@@ -44,7 +53,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * The schema freeze of the DSE 6 upgrade: every kind of schema statement that would change the schema is refused in
  * {@code DSE_6} mode, through the client path and the internal one alike, unless
  * {@code cassandra.storage_compatibility_mode.allow_ddl} is set; one that changes nothing runs. A materialized view is
- * not created in the mode, property or not.
+ * not created in the mode, property or not. TRUNCATE of a replicated table is refused with it, in DSE_5_1 too; the
+ * other modes are unchanged.
  */
 public class Dse6SchemaFreezeTest extends CQLTester
 {
@@ -295,8 +305,8 @@ public class Dse6SchemaFreezeTest extends CQLTester
     }
 
     /**
-     * TRUNCATE of a replicated table is refused with the freeze, through CQL and JMX, and the property lifts it; a local
-     * table is not.
+     * TRUNCATE of a replicated table is refused with the freeze, through CQL and JMX, and the property lifts it; a
+     * local table is not.
      */
     @Test
     public void truncateIsRefusedWithTheFreeze() throws Throwable
@@ -318,13 +328,85 @@ public class Dse6SchemaFreezeTest extends CQLTester
         .hasMessage(refusal);
         assertRows(execute("SELECT k, v FROM %s"), row(1, 1));
         execute("TRUNCATE system.available_ranges_v2");
+        StorageService.instance.truncate("system", "available_ranges_v2");
 
         try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true))
         {
             execute("TRUNCATE %s");
+            assertEmpty(execute("SELECT k, v FROM %s"));
+            execute("INSERT INTO %s (k, v) VALUES (1, 1)");
+            executeNet("TRUNCATE %s");
+            assertEmpty(execute("SELECT k, v FROM %s"));
+            execute("INSERT INTO %s (k, v) VALUES (1, 1)");
+            StorageService.instance.truncate(KEYSPACE, currentTable());
+            assertEmpty(execute("SELECT k, v FROM %s"));
         }
-        assertEmpty(execute("SELECT k, v FROM %s"));
-        assertThat(DseCompatRefusals.count("TRUNCATE")).isEqualTo(3);
+        assertThat(DseCompatRefusals.count(DseUpgradeGuards.TRUNCATE)).isEqualTo(3);
+    }
+
+    /**
+     * DSE_5_1 refuses TRUNCATE too; a view keeps its own refusal through CQL, and neither a view over JMX nor a
+     * virtual table is counted as a refusal of the freeze.
+     */
+    @Test
+    public void truncateInDse51ModeOfAViewAndOfAVirtualTable() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, v int)");
+        String view = createView("CREATE MATERIALIZED VIEW %s AS SELECT k, v FROM %s " +
+                                 "WHERE k IS NOT NULL AND v IS NOT NULL PRIMARY KEY (v, k)");
+        execute("INSERT INTO %s (k, v) VALUES (1, 1)");
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
+        assertThatThrownBy(() -> executeNet("TRUNCATE %s")).isInstanceOf(InvalidQueryException.class)
+                                                            .hasMessage("storage_compatibility_mode DSE_5_1 refuses " +
+                                                                        "TRUNCATE: it is not available while the " +
+                                                                        "upgrade from DSE is in progress");
+        assertThatThrownBy(() -> execute("TRUNCATE " + KEYSPACE + '.' + view))
+        .hasMessageContaining("Cannot TRUNCATE materialized view directly");
+        StorageService.instance.truncate(KEYSPACE, view);
+        AtomicBoolean truncated = new AtomicBoolean();
+        TableMetadata virtual = TableMetadata.builder("dse6_freeze_virtual", "t")
+                                             .kind(TableMetadata.Kind.VIRTUAL)
+                                             .addPartitionKeyColumn("k", Int32Type.instance)
+                                             .build();
+        VirtualKeyspaceRegistry.instance.register(new VirtualKeyspace("dse6_freeze_virtual", List.of(
+        new AbstractVirtualTable(virtual)
+        {
+            public DataSet data()
+            {
+                return new SimpleDataSet(metadata());
+            }
+
+            @Override
+            public void truncate()
+            {
+                truncated.set(true);
+            }
+        })));
+        executeNet("TRUNCATE dse6_freeze_virtual.t");
+        assertThat(truncated).isTrue();
+        assertRows(execute("SELECT k, v FROM %s"), row(1, 1));
+        assertThat(DseCompatRefusals.count(DseUpgradeGuards.TRUNCATE)).isEqualTo(1);
+    }
+
+    /** Outside the DSE modes TRUNCATE runs as before, through CQL and JMX. */
+    @Test
+    public void truncateIsUnchangedOutsideTheDseModes() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, v int)");
+        for (StorageCompatibilityMode mode : new StorageCompatibilityMode[]{ StorageCompatibilityMode.HCD_1,
+                                                                             StorageCompatibilityMode.CASSANDRA_4,
+                                                                             StorageCompatibilityMode.UPGRADING,
+                                                                             StorageCompatibilityMode.NONE })
+        {
+            DatabaseDescriptor.setStorageCompatibilityMode(mode);
+            execute("INSERT INTO %s (k, v) VALUES (1, 1)");
+            executeNet("TRUNCATE %s");
+            assertEmpty(execute("SELECT k, v FROM %s"));
+            execute("INSERT INTO %s (k, v) VALUES (1, 1)");
+            StorageService.instance.truncate(KEYSPACE, currentTable());
+            assertEmpty(execute("SELECT k, v FROM %s"));
+        }
+        assertThat(DseCompatRefusals.total()).isZero();
     }
 
     @Test

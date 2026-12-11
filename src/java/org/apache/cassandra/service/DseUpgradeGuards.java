@@ -30,6 +30,7 @@ import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.net.DseCompatRefusals;
 import org.apache.cassandra.net.DsePeers;
 import org.apache.cassandra.schema.Schema;
+import org.apache.cassandra.schema.TableMetadata;
 
 import static org.apache.cassandra.net.DseCompatRefusals.Reason.UPGRADE_IN_PROGRESS;
 
@@ -38,9 +39,9 @@ import static org.apache.cassandra.net.DseCompatRefusals.Reason.UPGRADE_IN_PROGR
  * bootstrap, replace, bootstrap resume, join, decommission, removenode, move, rebuild, repair, refresh, import, an
  * incoming bulk load, resetlocalschema and a change to a Paxos v2 {@code paxos_variant} are refused and counted for
  * {@code nodetool compatstatus}; {@code assassinate} and {@code removenode force}, which stream nothing, are allowed
- * with a WARN. In a DSE mode schema, role and permission changes and {@code TRUNCATE} are refused too, unless
- * {@code -Dcassandra.storage_compatibility_mode.allow_ddl=true}. A new node also refuses to join when its shadow round
- * shows DSE nodes ({@link #refuseJoinWithDsePeersInGossip}).
+ * with a WARN. In a DSE mode schema, role and permission changes and {@code TRUNCATE} of a table of a keyspace without
+ * LocalStrategy are refused too, unless {@code -Dcassandra.storage_compatibility_mode.allow_ddl=true}. A new node
+ * also refuses to join when its shadow round shows DSE nodes ({@link #refuseJoinWithDsePeersInGossip}).
  */
 public final class DseUpgradeGuards
 {
@@ -52,6 +53,8 @@ public final class DseUpgradeGuards
     public static final String ROLE_CHANGE = "role or permission change";
     /** What a refused incoming bulk load (sstableloader) is counted under, once per stream session. */
     public static final String BULK_LOAD = "bulk load";
+    /** What refused {@code TRUNCATE}s are counted under. */
+    public static final String TRUNCATE = "TRUNCATE";
 
     private DseUpgradeGuards()
     {
@@ -135,23 +138,29 @@ public final class DseUpgradeGuards
     }
 
     /**
-     * Refuses {@code TRUNCATE} of a table of a replicated keyspace while the schema is frozen: a node rolled back to DSE
-     * has its truncation records of before the upgrade again, so it applies the hints from before the truncation that
-     * others held for it.
+     * Refuses {@code TRUNCATE} of a table of a replicated keyspace while the schema is frozen: a node rolled back to
+     * DSE has its truncation records of before the upgrade again, so it applies the hints and batch replays from
+     * before the truncation that others held for it.
      */
-    public static void refuseTruncate(String keyspace) throws InvalidRequestException
+    public static void refuseTruncate(String keyspace, String table) throws InvalidRequestException
     {
-        String refusal = truncateRefusal(keyspace);
+        String refusal = truncateRefusal(keyspace, table);
         if (refusal != null)
             throw new InvalidRequestException(refusal);
     }
 
-    /** Counts the refusal of {@code TRUNCATE} of a table of {@code keyspace} and returns its text; null if allowed. */
-    public static String truncateRefusal(String keyspace)
+    /**
+     * Counts the refusal of {@code TRUNCATE} of {@code keyspace.table} and returns its text; null if allowed, or if the
+     * table is unknown, a view or virtual, which keep their own errors.
+     */
+    public static String truncateRefusal(String keyspace, String table)
     {
-        return schemaChangesFrozen() && !Schema.isKeyspaceWithLocalStrategy(keyspace)
-               ? DseCompatRefusals.refuse("TRUNCATE", UPGRADE_IN_PROGRESS)
-               : null;
+        if (!schemaChangesFrozen() || Schema.isKeyspaceWithLocalStrategy(keyspace))
+            return null;
+        TableMetadata metadata = Schema.instance.getTableMetadata(keyspace, table);
+        if (metadata == null || metadata.isView() || metadata.isVirtual())
+            return null;
+        return DseCompatRefusals.refuse(TRUNCATE, UPGRADE_IN_PROGRESS);
     }
 
     /** Refuses a schema change that would change the schema, once {@code AlterSchemaStatement} found it frozen. */

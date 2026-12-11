@@ -94,7 +94,8 @@ public class TruncateStatement implements CQLStatement, CQLStatement.SingleKeysp
     @Override
     public ResultMessage execute(QueryState state, QueryOptions options, Dispatcher.RequestTime requestTime) throws InvalidRequestException, TruncateException
     {
-        refuseInDseMode();
+        // before the try, which would wrap the refusal into a TruncateException
+        DseUpgradeGuards.refuseTruncate(keyspace(), name());
         try
         {
             TableMetadata metaData = Schema.instance.getTableMetadata(keyspace(), name());
@@ -122,7 +123,8 @@ public class TruncateStatement implements CQLStatement, CQLStatement.SingleKeysp
 
     public ResultMessage executeLocally(QueryState state, QueryOptions options)
     {
-        refuseInDseMode();
+        // before the try, which would wrap the refusal into a TruncateException
+        DseUpgradeGuards.refuseTruncate(keyspace(), name());
         try
         {
             TableMetadata metaData = Schema.instance.getTableMetadata(keyspace(), name());
@@ -147,13 +149,6 @@ public class TruncateStatement implements CQLStatement, CQLStatement.SingleKeysp
             throw new TruncateException(e);
         }
         return null;
-    }
-
-    private void refuseInDseMode()
-    {
-        TableMetadata metadata = Schema.instance.getTableMetadata(keyspace(), name());
-        if (metadata != null && !metadata.isView() && !metadata.isVirtual())
-            DseUpgradeGuards.refuseTruncate(keyspace());
     }
 
     private void executeForVirtualTable(TableId id)

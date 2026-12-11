@@ -6392,7 +6392,7 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
     public void truncate(String keyspace, String table) throws TimeoutException, IOException
     {
         verifyKeyspaceIsValid(keyspace);
-        String refusal = DseUpgradeGuards.truncateRefusal(keyspace);
+        String refusal = DseUpgradeGuards.truncateRefusal(keyspace, table);
         if (refusal != null)
             throw new UnsupportedOperationException(refusal);
 
