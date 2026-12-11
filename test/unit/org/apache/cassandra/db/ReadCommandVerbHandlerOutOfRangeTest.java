@@ -47,6 +47,7 @@ import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.TokenRangeTestUtil;
+import org.apache.cassandra.utils.redaction.Redaction;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.fail;
@@ -223,7 +224,8 @@ public class ReadCommandVerbHandlerOutOfRangeTest
             return EmptyIterators.unfilteredPartition(tmd);
         }
 
-        public String toString()
+        @Override
+        public String toString(Redaction redaction)
         {
             return "<<StubReadCommand>>";
         }

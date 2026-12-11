@@ -17,6 +17,7 @@
  */
 package org.apache.cassandra.db.partitions;
 
+import java.nio.ByteBuffer;
 import java.util.Iterator;
 import java.util.NavigableSet;
 
@@ -26,6 +27,8 @@ import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.db.*;
 import org.apache.cassandra.db.rows.*;
 import org.apache.cassandra.db.filter.ColumnFilter;
+import org.apache.cassandra.utils.redaction.Redactable;
+import org.apache.cassandra.utils.redaction.Redaction;
 
 /**
  * In-memory representation of a Partition.
@@ -35,7 +38,7 @@ import org.apache.cassandra.db.filter.ColumnFilter;
  * and so Partition objects should be use as sparingly as possible. There is a couple
  * of cases where we do need to represent partition in-memory (memtables and row cache).
  */
-public interface Partition
+public interface Partition extends Redactable
 {
     public TableMetadata metadata();
     public DecoratedKey partitionKey();
@@ -108,36 +111,49 @@ public interface Partition
      */
     public UnfilteredRowIterator unfilteredIterator(ColumnFilter columns, NavigableSet<Clustering<?>> clusteringsInQueryOrder, boolean reversed);
 
-    static String toString(Partition p)
+    @Override
+    default String toString(Redaction redaction)
     {
-        return toString(p, true);
+        return toString(this, redaction);
     }
 
-    static String toString(Partition p, boolean includeFullDetails)
+    static String toString(Partition p, Redaction redaction)
+    {
+        return toString(p, true, redaction);
+    }
+
+    static String toString(Partition p, boolean includeFullDetails, Redaction redaction)
     {
         StringBuilder sb = new StringBuilder();
+        TableMetadata metadata = p.metadata();
+
+        // partition key
+        ByteBuffer key = p.partitionKey().getKey();
         if (includeFullDetails)
         {
             sb.append(String.format("[%s.%s] key=%s partition_deletion=%s columns=%s",
-                                    p.metadata().keyspace,
-                                    p.metadata().name,
-                                    p.metadata().partitionKeyType.getString(p.partitionKey().getKey()),
+                                    metadata.keyspace,
+                                    metadata.name,
+                                    metadata.partitionKeyType.getString(key, redaction),
                                     p.partitionLevelDeletion(),
                                     p.columns()));
         }
         else
         {
-            sb.append("key=").append(p.metadata().partitionKeyType.getString(p.partitionKey().getKey()));
+            sb.append("key=").append(metadata.partitionKeyType.getString(key, redaction));
         }
 
+        // static row
         if (p.staticRow() != Rows.EMPTY_STATIC_ROW)
-            sb.append("\n    ").append(p.staticRow().toString(p.metadata(), includeFullDetails));
+            sb.append("\n    ").append(p.staticRow().toString(metadata, true, includeFullDetails, redaction));
 
+        // regular rows/tombstones
         try (UnfilteredRowIterator iter = p.unfilteredIterator())
         {
             while (iter.hasNext())
-                sb.append("\n    ").append(iter.next().toString(p.metadata(), includeFullDetails));
+                sb.append("\n    ").append(iter.next().toString(metadata, true, includeFullDetails, redaction));
         }
+
         return sb.toString();
     }
 }

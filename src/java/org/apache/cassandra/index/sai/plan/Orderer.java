@@ -35,8 +35,6 @@ import io.github.jbellis.jvector.vector.types.VectorTypeSupport;
 import org.apache.cassandra.cql3.Operator;
 import org.apache.cassandra.db.filter.ANNOptions;
 import org.apache.cassandra.db.filter.RowFilter;
-import org.apache.cassandra.db.marshal.Redaction;
-import org.apache.cassandra.db.marshal.RedactionUtil;
 import org.apache.cassandra.index.SecondaryIndexManager;
 import org.apache.cassandra.index.sai.IndexContext;
 import org.apache.cassandra.index.sai.StorageAttachedIndex;
@@ -44,13 +42,16 @@ import org.apache.cassandra.index.sai.disk.vector.VectorCompression;
 import org.apache.cassandra.index.sai.utils.DocBm25Stats;
 import org.apache.cassandra.index.sai.utils.PrimaryKeyWithSortKey;
 import org.apache.cassandra.index.sai.utils.TypeUtil;
+import org.apache.cassandra.utils.redaction.Redactable;
+import org.apache.cassandra.utils.redaction.Redaction;
+import org.apache.cassandra.utils.redaction.RedactionUtil;
 
 import static org.apache.cassandra.index.sai.disk.v3.V3OnDiskFormat.JVECTOR_USE_PRUNING_DEFAULT;
 
 /**
  * An SAI Orderer represents an index based order by clause.
  */
-public class Orderer
+public class Orderer implements Redactable
 {
     private static final VectorTypeSupport vts = VectorizationProvider.getInstance().getVectorTypeSupport();
 
@@ -171,11 +172,12 @@ public class Orderer
     }
 
     @Override
-    public String toString()
+    public final String toString()
     {
-        return toString(Redaction.NONE);
+        return toString(Redaction.REDACT);
     }
 
+    @Override
     public String toString(Redaction redaction)
     {
         String direction = isAscending() ? "ASC" : "DESC";

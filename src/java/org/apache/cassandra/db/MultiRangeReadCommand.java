@@ -32,7 +32,6 @@ import org.apache.cassandra.db.filter.ClusteringIndexFilter;
 import org.apache.cassandra.db.filter.ColumnFilter;
 import org.apache.cassandra.db.filter.DataLimits;
 import org.apache.cassandra.db.filter.RowFilter;
-import org.apache.cassandra.db.marshal.Redaction;
 import org.apache.cassandra.db.partitions.PartitionIterator;
 import org.apache.cassandra.db.partitions.UnfilteredPartitionIterator;
 import org.apache.cassandra.db.partitions.UnfilteredPartitionIterators;
@@ -52,6 +51,7 @@ import org.apache.cassandra.service.pager.QueryPager;
 import org.apache.cassandra.service.reads.ReadCallback;
 import org.apache.cassandra.transport.Dispatcher;
 import org.apache.cassandra.transport.ProtocolVersion;
+import org.apache.cassandra.utils.redaction.Redaction;
 
 /**
  * Used by {@code EndpointGroupingCoordinator} to query all involved ranges on a given replica at once.
@@ -378,6 +378,17 @@ public class MultiRangeReadCommand extends ReadCommand implements MultiPartition
     public void appendCQLWhereClause(CqlBuilder builder, Redaction redaction)
     {
         MultiPartitionReadQuery.super.appendCQLWhereClause(builder, redaction);
+    }
+
+    @Override
+    public String toString(Redaction redaction)
+    {
+        return String.format("Read(%s columns=%s rowfilter=%s limits=%s %s)",
+                             metadata().toString(),
+                             columnFilter(),
+                             rowFilter().toCQLString(redaction),
+                             limits(),
+                             dataRanges.stream().map(r -> r.toString(metadata(), redaction)).collect(Collectors.toList()));
     }
 
     @Override

@@ -16,9 +16,9 @@
 
 package org.apache.cassandra.index.sai.plan;
 
-import org.apache.cassandra.db.marshal.Redaction;
 import org.apache.cassandra.db.monitoring.Monitorable;
 import org.apache.cassandra.index.sai.QueryContext;
+import org.apache.cassandra.utils.redaction.Redaction;
 
 import javax.annotation.Nullable;
 

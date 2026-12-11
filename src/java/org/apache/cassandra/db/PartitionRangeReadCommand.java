@@ -24,7 +24,6 @@ import java.util.concurrent.TimeUnit;
 import com.google.common.annotations.VisibleForTesting;
 
 import org.apache.cassandra.cql3.CqlBuilder;
-import org.apache.cassandra.db.marshal.Redaction;
 import org.apache.cassandra.db.memtable.Memtable;
 import org.apache.cassandra.net.Verb;
 import org.apache.cassandra.schema.TableMetadata;
@@ -57,6 +56,8 @@ import org.apache.cassandra.service.ClientState;
 import org.apache.cassandra.service.StorageProxy;
 import org.apache.cassandra.tracing.Tracing;
 import org.apache.cassandra.transport.Dispatcher;
+import org.apache.cassandra.utils.redaction.Redactable;
+import org.apache.cassandra.utils.redaction.Redaction;
 
 /**
  * A read command that selects a (part of a) range of partitions.
@@ -348,7 +349,12 @@ public class PartitionRangeReadCommand extends ReadCommand implements PartitionR
     public UnfilteredPartitionIterator queryStorage(final ColumnFamilyStore cfs, ReadExecutionController controller)
     {
         ColumnFamilyStore.ViewFragment view = cfs.select(View.selectLive(dataRange().keyRange()));
-        Tracing.trace("Executing seq scan across {} sstables for {}", view.sstables.size(), dataRange().keyRange().getString(metadata().partitionKeyType));
+        if (Tracing.isTracing())
+        {
+            // the client that requested the trace gets the key range in clear, and the logs get it redacted
+            Redactable keyRange = redaction -> dataRange().keyRange().getString(metadata().partitionKeyType, redaction);
+            Tracing.trace("Executing seq scan across {} sstables for {}", view.sstables.size(), keyRange);
+        }
 
         // fetch data from current memtable, historical memtables, and SSTables in the correct order.
         InputCollector<UnfilteredPartitionIterator> inputCollector = iteratorsForRange(view, controller);
@@ -494,14 +500,14 @@ public class PartitionRangeReadCommand extends ReadCommand implements PartitionR
     }
 
     @Override
-    public String toString()
+    public String toString(Redaction redaction)
     {
         return String.format("Read(%s columns=%s rowfilter=%s limits=%s %s)",
                              metadata().toString(),
                              columnFilter(),
-                             rowFilter(),
+                             rowFilter().toCQLString(redaction),
                              limits(),
-                             dataRange().toString(metadata()));
+                             dataRange().toString(metadata(), redaction));
     }
 
     protected void serializeSelection(DataOutputPlus out, int version) throws IOException

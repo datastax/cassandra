@@ -25,6 +25,7 @@ import org.apache.cassandra.db.*;
 import org.apache.cassandra.db.rows.*;
 import org.apache.cassandra.db.filter.*;
 import org.apache.cassandra.transport.ProtocolVersion;
+import org.apache.cassandra.utils.redaction.Redaction;
 
 /**
  * Common interface to single partition queries (by slice and by name).
@@ -113,11 +114,11 @@ public class SinglePartitionPager extends AbstractQueryPager<SinglePartitionRead
     }
 
     @Override
-    public String toString()
+    public String toString(Redaction redaction)
     {
         return new StringJoiner(", ", SinglePartitionPager.class.getSimpleName() + "[", "]")
-               .add("super=" + super.toString())
-               .add("lastReturned=" + (lastReturned != null ? lastReturned.clustering(query.metadata()).toString(query.metadata()) : null))
+               .add("super=" + super.toString(redaction))
+               .add("lastReturned=" + (lastReturned != null ? lastReturned.clustering(query.metadata()).toString(query.metadata(), redaction) : null))
                .toString();
     }
 }

@@ -58,6 +58,7 @@ import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.utils.bytecomparable.ByteComparable;
 import org.apache.cassandra.utils.bytecomparable.ByteSource;
 import org.apache.cassandra.utils.memory.HeapCloner;
+import org.apache.cassandra.utils.redaction.Redaction;
 
 /// In-memory partition backed by a deletion-aware trie. The rows of the partition are values in the leaves of the trie,
 /// where the key to the row is only stored as the path to reach that leaf; static rows are also treated as a row with
@@ -645,9 +646,9 @@ public class TrieBackedPartition implements Partition
     }
 
     @Override
-    public String toString()
+    public final String toString()
     {
-        return Partition.toString(this);
+        return Partition.toString(this, Redaction.REDACT);
     }
 
     private static class WithDroppedColumnsSource extends TrieBackedPartition

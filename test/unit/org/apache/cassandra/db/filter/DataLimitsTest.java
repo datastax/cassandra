@@ -20,6 +20,7 @@ package org.apache.cassandra.db.filter;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.util.Arrays;
 
 import org.junit.BeforeClass;
 import org.junit.Test;
@@ -36,6 +37,7 @@ import org.apache.cassandra.io.util.DataOutputBuffer;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.utils.ByteBufferUtil;
+import org.apache.cassandra.utils.redaction.Redaction;
 
 import static org.apache.cassandra.db.filter.DataLimits.NO_LIMIT;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -86,20 +88,39 @@ public class DataLimitsTest
     @Test
     public void toStringTest()
     {
-        String lastRetKeyStr = String.format("lastReturnedKey=%s", ByteBufferUtil.bytesToHex(lastReturnedKey));
+        // the last returned key is user data, so it should be redacted
+        String lastRetKeyStr = "lastReturnedKey=?";
+        String lastRetKeyHex = ByteBufferUtil.bytesToHex(lastReturnedKey);
         String lastRetKeyRemainingStr = "lastReturnedKeyRemaining=5";
 
         assertThat(cqlLimits.toString()).contains("LIMIT 19").contains("PER PARTITION LIMIT 17").doesNotContain("BYTES LIMIT");
         assertThat(cqlLimitsForPagingInRows.toString()).contains("LIMIT 13").contains("PER PARTITION LIMIT 17").doesNotContain("BYTES LIMIT");
         assertThat(cqlLimitsForPagingInBytes.toString()).contains("BYTES LIMIT 13").contains("LIMIT 19").contains("PER PARTITION LIMIT 17");
-        assertThat(cqlLimitsForPagingInRowsWithLastRow.toString()).contains("LIMIT 13").contains("PER PARTITION LIMIT 17").doesNotContain("BYTES LIMIT").contains(lastRetKeyStr).contains(lastRetKeyRemainingStr);
-        assertThat(cqlLimitsForPagingInBytesWithLastRow.toString()).contains("BYTES LIMIT 13").contains("LIMIT 19").contains("PER PARTITION LIMIT 17").contains(lastRetKeyStr).contains(lastRetKeyRemainingStr);
+        assertThat(cqlLimitsForPagingInRowsWithLastRow.toString()).contains("LIMIT 13").contains("PER PARTITION LIMIT 17").doesNotContain("BYTES LIMIT").contains(lastRetKeyStr).contains(lastRetKeyRemainingStr).doesNotContain(lastRetKeyHex);
+        assertThat(cqlLimitsForPagingInBytesWithLastRow.toString()).contains("BYTES LIMIT 13").contains("LIMIT 19").contains("PER PARTITION LIMIT 17").contains(lastRetKeyStr).contains(lastRetKeyRemainingStr).doesNotContain(lastRetKeyHex);
 
         assertThat(groupByLimits.toString()).contains("GROUP LIMIT 19").contains("GROUP PER PARTITION LIMIT 17").doesNotContain("BYTES LIMIT");
         assertThat(groupByLimitsForPagingInRows.toString()).contains("GROUP LIMIT 19").contains("GROUP PER PARTITION LIMIT 17").contains("LIMIT 13").doesNotContain("BYTES LIMIT");
         assertThat(groupByLimitsForPagingInBytes.toString()).contains("GROUP LIMIT 19").contains("GROUP PER PARTITION LIMIT 17").contains("BYTES LIMIT 13");
-        assertThat(groupByLimitsForPagingInRowsWithLastRow.toString()).contains("GROUP LIMIT 19").contains("GROUP PER PARTITION LIMIT 17").contains("LIMIT 13").doesNotContain("BYTES LIMIT").contains(lastRetKeyStr).contains(lastRetKeyRemainingStr);
-        assertThat(groupByLimitsForPagingInBytesWithLastRow.toString()).contains("GROUP LIMIT 19").contains("GROUP PER PARTITION LIMIT 17").contains("BYTES LIMIT 13").contains(lastRetKeyStr).contains(lastRetKeyRemainingStr);
+        assertThat(groupByLimitsForPagingInRowsWithLastRow.toString()).contains("GROUP LIMIT 19").contains("GROUP PER PARTITION LIMIT 17").contains("LIMIT 13").doesNotContain("BYTES LIMIT").contains(lastRetKeyStr).contains(lastRetKeyRemainingStr).doesNotContain(lastRetKeyHex);
+        assertThat(groupByLimitsForPagingInBytesWithLastRow.toString()).contains("GROUP LIMIT 19").contains("GROUP PER PARTITION LIMIT 17").contains("BYTES LIMIT 13").contains(lastRetKeyStr).contains(lastRetKeyRemainingStr).doesNotContain(lastRetKeyHex);
+
+        // toString() is the same as toString(REDACT), and only toString(NONE) shows the clear key
+        String lastRetKeyClearStr = String.format("lastReturnedKey=%s", lastRetKeyHex);
+        for (DataLimits limits : Arrays.asList(cqlLimitsForPagingInRowsWithLastRow, cqlLimitsForPagingInBytesWithLastRow,
+                                               groupByLimitsForPagingInRowsWithLastRow, groupByLimitsForPagingInBytesWithLastRow))
+        {
+            assertThat(limits.toString()).isEqualTo(limits.toString(Redaction.REDACT));
+            assertThat(limits.toString(Redaction.REDACT)).contains(lastRetKeyStr).contains(lastRetKeyRemainingStr).doesNotContain(lastRetKeyHex);
+            assertThat(limits.toString(Redaction.NONE)).contains(lastRetKeyClearStr).contains(lastRetKeyRemainingStr).doesNotContain(lastRetKeyStr);
+        }
+
+        // limits without a last key are not affected by redaction
+        for (DataLimits limits : Arrays.asList(cqlLimits, cqlLimitsForPagingInRows, cqlLimitsForPagingInBytes,
+                                               groupByLimits, groupByLimitsForPagingInRows, groupByLimitsForPagingInBytes))
+        {
+            assertThat(limits.toString(Redaction.NONE)).isEqualTo(limits.toString(Redaction.REDACT));
+        }
     }
 
     private void checkSerialization(MessagingService.Version version, DataLimits limits, String name, TableMetadata metadata)

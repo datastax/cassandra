@@ -62,7 +62,6 @@ import org.apache.cassandra.db.filter.DataLimits;
 import org.apache.cassandra.db.filter.LocalReadSizeTooLargeException;
 import org.apache.cassandra.db.filter.RowFilter;
 import org.apache.cassandra.db.filter.TombstoneOverwhelmingException;
-import org.apache.cassandra.db.marshal.Redaction;
 import org.apache.cassandra.db.partitions.PartitionIterator;
 import org.apache.cassandra.db.partitions.PurgeFunction;
 import org.apache.cassandra.db.partitions.UnfilteredPartitionIterator;
@@ -104,6 +103,8 @@ import org.apache.cassandra.transport.Dispatcher;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.ObjectSizes;
 import org.apache.cassandra.utils.TimeUUID;
+import org.apache.cassandra.utils.redaction.Redactable;
+import org.apache.cassandra.utils.redaction.Redaction;
 
 import static com.google.common.collect.Iterables.any;
 import static com.google.common.collect.Iterables.filter;
@@ -118,7 +119,7 @@ import static org.apache.cassandra.utils.MonotonicClock.Global.approxTime;
  * <p>
  * This contains all the informations needed to do a local read.
  */
-public abstract class ReadCommand extends AbstractReadQuery
+public abstract class ReadCommand extends AbstractReadQuery implements Redactable
 {
     private static final int TEST_ITERATION_DELAY_MILLIS = CassandraRelevantProperties.TEST_READ_ITERATION_DELAY_MS.getInt();
 
@@ -142,6 +143,15 @@ public abstract class ReadCommand extends AbstractReadQuery
 
     @Nullable
     protected final Index.QueryPlan indexQueryPlan;
+
+    @Override
+    public final String toString()
+    {
+        return toString(Redaction.REDACT);
+    }
+
+    @Override
+    public abstract String toString(Redaction redaction);
 
     private Supplier<ExecutionInfo> executionInfoSupplier = ExecutionInfo.EMPTY_SUPPLIER;
 

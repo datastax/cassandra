@@ -36,12 +36,12 @@ import org.junit.Test;
 import org.apache.cassandra.cql3.Operator;
 import org.apache.cassandra.db.filter.IndexHints;
 import org.apache.cassandra.db.filter.RowFilter;
-import org.apache.cassandra.db.marshal.Redaction;
 import org.apache.cassandra.index.sai.disk.vector.VectorMemtableIndex;
 import org.apache.cassandra.index.sai.iterators.KeyRangeIterator;
 import org.apache.cassandra.index.sai.iterators.LongIterator;
 import org.apache.cassandra.index.sai.utils.PrimaryKey;
 import org.apache.cassandra.index.sai.utils.PrimaryKeyWithSortKey;
+import org.apache.cassandra.utils.redaction.Redaction;
 import org.assertj.core.api.Assertions;
 import org.mockito.Mockito;
 
@@ -653,6 +653,14 @@ public class PlanTest
 
         assertEquals(String.format(expectedPlan, 'X'), limit.toStringRecursive(Redaction.NONE));
         assertEquals(String.format(expectedPlan, '?'), limit.toStringRecursive(Redaction.REDACT));
+
+        // the default string representation of a node is redacted
+        assertEquals(filter.toString(Redaction.REDACT), filter.toString());
+        assertEquals(sort.toString(Redaction.REDACT), sort.toString());
+        assertTrue(filter.toString(), filter.toString().contains("pred1 < ?"));
+        assertTrue(sort.toString(), sort.toString().contains("ORDER BY v ANN OF ?"));
+        assertFalse(filter.toString(), filter.toString().contains("X"));
+        assertFalse(sort.toString(), sort.toString().contains("ANN OF X"));
     }
 
     @Test

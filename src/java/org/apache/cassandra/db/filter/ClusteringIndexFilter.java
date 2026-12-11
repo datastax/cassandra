@@ -20,13 +20,13 @@ package org.apache.cassandra.db.filter;
 import java.io.IOException;
 
 import org.apache.cassandra.db.*;
-import org.apache.cassandra.db.marshal.Redaction;
 import org.apache.cassandra.db.partitions.CachedPartition;
 import org.apache.cassandra.db.partitions.Partition;
 import org.apache.cassandra.db.rows.*;
 import org.apache.cassandra.io.util.DataInputPlus;
 import org.apache.cassandra.io.util.DataOutputPlus;
 import org.apache.cassandra.schema.TableMetadata;
+import org.apache.cassandra.utils.redaction.Redaction;
 
 /**
  * A filter that selects a subset of the rows of a given partition by using the "clustering index".
@@ -153,7 +153,7 @@ public interface ClusteringIndexFilter
 
     public Kind kind();
 
-    public String toString(TableMetadata metadata);
+    String toString(TableMetadata metadata, Redaction redaction);
 
     /**
      * Returns a CQL string representing this clustering index filter and the specified {@link RowFilter}.

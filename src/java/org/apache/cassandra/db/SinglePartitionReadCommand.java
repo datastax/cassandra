@@ -47,7 +47,6 @@ import org.apache.cassandra.db.filter.DataLimits;
 import org.apache.cassandra.db.filter.RowFilter;
 import org.apache.cassandra.db.lifecycle.SSTableSet;
 import org.apache.cassandra.db.lifecycle.View;
-import org.apache.cassandra.db.marshal.Redaction;
 import org.apache.cassandra.db.memtable.Memtable;
 import org.apache.cassandra.db.partitions.CachedBTreePartition;
 import org.apache.cassandra.db.partitions.CachedPartition;
@@ -88,6 +87,7 @@ import org.apache.cassandra.transport.Dispatcher;
 import org.apache.cassandra.utils.Clock;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.btree.BTreeSet;
+import org.apache.cassandra.utils.redaction.Redaction;
 
 /**
  * A read command that selects a (part of a) single partition.
@@ -1265,15 +1265,15 @@ public class SinglePartitionReadCommand extends ReadCommand implements SinglePar
     }
 
     @Override
-    public String toString()
+    public String toString(Redaction redaction)
     {
         return String.format("Read(%s columns=%s rowFilter=%s limits=%s key=%s filter=%s, nowInSec=%d)",
                              metadata().toString(),
                              columnFilter(),
-                             rowFilter(),
+                             rowFilter().toCQLString(redaction),
                              limits(),
-                             metadata().partitionKeyType.getString(partitionKey().getKey()),
-                             clusteringIndexFilter.toString(metadata()),
+                             metadata().partitionKeyType.getString(partitionKey().getKey(), redaction),
+                             clusteringIndexFilter.toString(metadata(), redaction),
                              nowInSec());
     }
 

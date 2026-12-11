@@ -66,6 +66,7 @@ import org.apache.cassandra.utils.concurrent.OpOrder;
 import org.apache.cassandra.utils.memory.EnsureOnHeap;
 import org.apache.cassandra.utils.memory.HeapCloner;
 import org.apache.cassandra.utils.memory.MemtableAllocator;
+import org.apache.cassandra.utils.redaction.Redaction;
 import org.github.jamm.Unmetered;
 
 /// Trie memtable implementation working as a trie map to the row level, with range deletion data at partition roots.
@@ -259,9 +260,9 @@ public class TrieMemtableStage2 extends AbstractTrieMemtable
         }
 
         @Override
-        public String toString()
+        public String toString(Redaction redaction)
         {
-            return "partition " + super.toString();
+            return "partition " + super.toString(redaction);
         }
 
         @Override

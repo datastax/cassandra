@@ -19,8 +19,8 @@ package org.apache.cassandra.db;
 import java.util.List;
 
 import org.apache.cassandra.cql3.CqlBuilder;
-import org.apache.cassandra.db.marshal.Redaction;
 import org.apache.cassandra.schema.TableMetadata;
+import org.apache.cassandra.utils.redaction.Redaction;
 
 /**
  * A {@code ReadQuery} for multiple partitions, restricted by one of more data ranges.

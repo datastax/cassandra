@@ -34,6 +34,7 @@ import org.apache.cassandra.db.Slices;
 import org.apache.cassandra.db.marshal.AbstractType;
 import org.apache.cassandra.db.marshal.Int32Type;
 import org.apache.cassandra.utils.ByteBufferUtil;
+import org.apache.cassandra.utils.redaction.Redaction;
 
 import static org.apache.cassandra.db.ClusteringPrefix.Kind.EXCL_END_BOUND;
 import static org.apache.cassandra.db.ClusteringPrefix.Kind.EXCL_START_BOUND;
@@ -399,13 +400,17 @@ public class SliceTest
 
     private void assertSlicesIntersectInternal(ClusteringComparator cc, Slice s1, Slice s2)
     {
-        assertTrue(String.format("Slice %s should intersect with slice %s", s1.toString(cc), s2.toString(cc)), s1.intersects(cc, s2));
-        assertTrue(String.format("Slice %s should intersect with slice %s", s2.toString(cc), s1.toString(cc)), s2.intersects(cc, s1));
+        assertTrue(String.format("Slice %s should intersect with slice %s", s1.toString(cc, Redaction.REDACT), s2.toString(cc, Redaction.REDACT)), s1.intersects(cc, s2));
+        assertTrue(String.format("Slice %s should intersect with slice %s", s2.toString(cc, Redaction.REDACT), s1.toString(cc, Redaction.REDACT)), s2.intersects(cc, s1));
     }
 
     private void assertSlicesDoNotIntersect(ClusteringComparator cc, Slice s1, Slice s2)
     {
-        assertFalse(String.format("Slice %s should not intersect with slice %s", s1.toString(cc), s2.toString(cc)), s1.intersects(cc, s2));
-        assertFalse(String.format("Slice %s should not intersect with slice %s", s2.toString(cc), s1.toString(cc)), s2.intersects(cc, s1));
+        assertFalse(String.format("Slice %s should not intersect with slice %s",
+                                  s1.toString(cc, Redaction.NONE), s2.toString(cc, Redaction.NONE)),
+                    s1.intersects(cc, s2));
+        assertFalse(String.format("Slice %s should not intersect with slice %s",
+                                  s2.toString(cc, Redaction.NONE), s1.toString(cc, Redaction.NONE)),
+                    s2.intersects(cc, s1));
     }
 }

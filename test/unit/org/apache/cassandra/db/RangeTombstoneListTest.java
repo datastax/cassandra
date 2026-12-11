@@ -35,6 +35,7 @@ import org.apache.cassandra.db.marshal.Int32Type;
 import org.apache.cassandra.distributed.shared.ThrowingRunnable;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.utils.ByteBufferUtil;
+import org.apache.cassandra.utils.redaction.Redaction;
 
 import static org.apache.cassandra.utils.Clock.Global.nanoTime;
 import static org.junit.Assert.assertEquals;
@@ -657,20 +658,22 @@ public class RangeTombstoneListTest
         // We check that ranges are in the right order and non overlapping
         Iterator<RangeTombstone> iter = l.iterator();
         Slice prev = iter.next().deletedSlice();
-        assertFalse("Invalid empty slice " + prev.toString(cmp), prev.isEmpty(cmp));
+        assertFalse("Invalid empty slice " + prev.toString(cmp, Redaction.NONE), prev.isEmpty(cmp));
 
         while (iter.hasNext())
         {
             Slice curr = iter.next().deletedSlice();
 
-            assertFalse("Invalid empty slice " + curr.toString(cmp), curr.isEmpty(cmp));
-            assertTrue("Slice not in order or overlapping : " + prev.toString(cmp) + curr.toString(cmp), cmp.compare(prev.end(), curr.start()) <= 0);
+            assertFalse("Invalid empty slice " + curr.toString(cmp, Redaction.NONE), curr.isEmpty(cmp));
+            assertTrue("Slice not in order or overlapping : " + prev.toString(cmp, Redaction.NONE) + curr.toString(cmp, Redaction.NONE),
+                       cmp.compare(prev.end(), curr.start()) <= 0);
         }
     }
 
     private static String toString(RangeTombstone rt)
     {
-        return String.format("%s@%d", rt.deletedSlice().toString(cmp), rt.deletionTime().markedForDeleteAt());
+        return String.format("%s@%d", rt.deletedSlice().toString(cmp, Redaction.NONE),
+                             rt.deletionTime().markedForDeleteAt());
     }
 
     private static String toString(RangeTombstoneList l)

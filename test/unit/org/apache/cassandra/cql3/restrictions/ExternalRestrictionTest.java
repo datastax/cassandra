@@ -25,6 +25,8 @@ import java.util.List;
 import java.util.Map;
 import javax.annotation.Nullable;
 
+import org.apache.cassandra.utils.redaction.Redaction;
+
 import org.junit.After;
 import org.junit.BeforeClass;
 import org.junit.Test;
@@ -40,7 +42,6 @@ import org.apache.cassandra.cql3.statements.SelectStatement;
 import org.apache.cassandra.db.DecoratedKey;
 import org.apache.cassandra.db.filter.RowFilter;
 import org.apache.cassandra.db.marshal.Int32Type;
-import org.apache.cassandra.db.marshal.Redaction;
 import org.apache.cassandra.db.rows.Row;
 import org.apache.cassandra.index.Index;
 import org.apache.cassandra.io.util.DataOutputPlus;
@@ -151,11 +152,6 @@ public class ExternalRestrictionTest extends CQLTester
                     column.name.toCQLString(),
                     operator,
                     ByteBufferUtil.bytesToHex(value));
-        }
-
-        @Override
-        public String toString() {
-            return String.format("%s %s %s", column.name.toString(), operator, ByteBufferUtil.bytesToHex(value));
         }
 
         @Override

@@ -31,6 +31,7 @@ import com.datastax.driver.core.QueryTrace;
 import com.datastax.driver.core.Session;
 import com.datastax.driver.core.SimpleStatement;
 import org.apache.cassandra.config.CassandraRelevantProperties;
+import org.apache.cassandra.config.Config;
 import org.apache.cassandra.config.DataStorageSpec;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.QueryProcessor;
@@ -39,6 +40,7 @@ import org.apache.cassandra.distributed.api.ConsistencyLevel;
 import org.apache.cassandra.distributed.api.ICoordinator;
 import org.apache.cassandra.distributed.api.IInvokableInstance;
 import org.apache.cassandra.service.StorageService;
+import org.apache.cassandra.service.paxos.Paxos;
 import org.assertj.core.api.Assertions;
 import org.slf4j.Logger;
 
@@ -373,6 +375,91 @@ public class RedactionTest extends TestBaseImpl
 
         // ... but no sensitive data should make it to the logs, where tracing messages are redacted
         assertNoSecretsInLogs(mark);
+    }
+
+    /// Verify that the key range of the sequential scans of partition range queries is sent in clear to the client
+    /// through tracing, but it's redacted in the logs. The key range of the continuation pages starts at the last
+    /// returned partition key.
+    @Test
+    public void testTracingOfRangeScan()
+    {
+        table = "range_scan_trace";
+        cluster.schemaChange(format("CREATE TABLE %s.%s (k text PRIMARY KEY, v text)"));
+        coordinator.execute(format("INSERT INTO %s.%s (k, v) VALUES ('secret_k1', 'secret_v1')"), ConsistencyLevel.ALL);
+        coordinator.execute(format("INSERT INTO %s.%s (k, v) VALUES ('secret_k2', 'secret_v2')"), ConsistencyLevel.ALL);
+
+        long mark = node.logs().mark();
+        com.datastax.driver.core.ResultSet rs = driverSession.execute(new SimpleStatement(format("SELECT * FROM %s.%s"))
+                                                                      .setFetchSize(1)
+                                                                      .enableTracing());
+        Assertions.assertThat(rs.all()).hasSize(2);
+
+        List<String> descriptions = rs.getAllExecutionInfo()
+                                      .stream()
+                                      .flatMap(info -> info.getQueryTrace().getEvents().stream())
+                                      .map(QueryTrace.Event::getDescription)
+                                      .collect(Collectors.toList());
+        Assertions.assertThat(descriptions).anyMatch(d -> d.contains("Executing seq scan") && d.contains("secret_k"));
+
+        assertNoSecretsInLogs(mark, "Executing seq scan");
+    }
+
+    /// Verify that the tracing of rejected LWT conditions doesn't leak the current values into the logs, for all the
+    /// Paxos variants, while still sending them to the client.
+    @Test
+    public void testTracingOfRejectedLWT()
+    {
+        table = "lwt_trace";
+        cluster.schemaChange(format("CREATE TABLE %s.%s (k text PRIMARY KEY, v text)"));
+        coordinator.execute(format("INSERT INTO %s.%s (k, v) VALUES ('secret_k', 'secret_v')"), ConsistencyLevel.ALL);
+
+        String original = node.callOnInstance(() -> Paxos.getPaxosVariant().name());
+        try
+        {
+            for (Config.PaxosVariant variant : Config.PaxosVariant.values())
+            {
+                String variantName = variant.name();
+                node.runOnInstance(() -> Paxos.setPaxosVariant(Config.PaxosVariant.valueOf(variantName)));
+
+                long mark = node.logs().mark();
+                QueryTrace trace = driverSession.execute(new SimpleStatement(format("UPDATE %s.%s SET v = 'secret_v2' WHERE k = 'secret_k' IF v = 'other'"))
+                                                         .enableTracing())
+                                                .getExecutionInfo()
+                                                .getQueryTrace();
+
+                List<String> descriptions = trace.getEvents().stream().map(QueryTrace.Event::getDescription).collect(Collectors.toList());
+                // this variant doesn't include the current values in the trace, so there is nothing to leak
+                boolean includesValues = variant != Config.PaxosVariant.v2_without_linearizable_reads_or_rejected_writes;
+                Assertions.assertThat(descriptions).as(variantName)
+                          .anyMatch(d -> d.contains("CAS precondition") && (!includesValues || d.contains("secret_v")));
+
+                assertNoSecretsInLogs(mark, "CAS precondition");
+            }
+        }
+        finally
+        {
+            node.runOnInstance(() -> Paxos.setPaxosVariant(Config.PaxosVariant.valueOf(original)));
+        }
+    }
+
+    /// Verify that the messages of the scrubber run online, such as through `nodetool scrub`, are redacted in the server
+    /// logs. Those messages are produced with an `OutputHandler.LogOutput`, and they include the partition key and the
+    /// clustering and cell values of the rows. The scrubber run offline by `StandaloneScrubber` is not redacted, since
+    /// its output is only seen by the user running the tool, but that is covered by the unit tests.
+    @Test
+    public void testScrubber()
+    {
+        table = "scrubber";
+        cluster.schemaChange(format("CREATE TABLE %s.%s (k text, c text, v text, PRIMARY KEY (k, c))"));
+        coordinator.execute(format("INSERT INTO %s.%s (k, c, v) VALUES ('secret_k', 'secret_c', 'secret_v') USING TTL 3600"),
+                ConsistencyLevel.ALL);
+        node.flush(KEYSPACE);
+
+        // scrubbing with NO_TTL logs, at trace level, the rows whose TTL is removed
+        long mark = node.logs().mark();
+        Assertions.assertThat(node.nodetool("scrub", "--overwrite-ttl", "NO_TTL", KEYSPACE, table)).isZero();
+
+        assertNoSecretsInLogs(mark, "Found row with TTL to remove");
     }
 
     /// Verify that the log messages for the guardrails about read size use redaction.

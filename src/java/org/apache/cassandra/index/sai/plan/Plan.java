@@ -36,7 +36,6 @@ import org.slf4j.LoggerFactory;
 import org.apache.cassandra.cache.ChunkCache;
 import org.apache.cassandra.db.filter.IndexHints;
 import org.apache.cassandra.db.filter.RowFilter;
-import org.apache.cassandra.db.marshal.Redaction;
 import org.apache.cassandra.index.sai.IndexContext;
 import org.apache.cassandra.index.sai.disk.format.Version;
 import org.apache.cassandra.index.sai.iterators.KeyRangeIntersectionIterator;
@@ -45,6 +44,8 @@ import org.apache.cassandra.index.sai.iterators.KeyRangeUnionIterator;
 import org.apache.cassandra.index.sai.utils.PrimaryKey;
 import org.apache.cassandra.index.sai.utils.TreeFormatter;
 import org.apache.cassandra.io.util.FileUtils;
+import org.apache.cassandra.utils.redaction.Redactable;
+import org.apache.cassandra.utils.redaction.Redaction;
 
 import static java.lang.Math.max;
 import static java.lang.Math.min;
@@ -107,7 +108,7 @@ import static org.apache.cassandra.index.sai.plan.Plan.CostCoefficients.*;
  * </pre>
  */
 @NotThreadSafe
-abstract public class Plan
+public abstract class Plan implements Redactable
 {
     private static final Logger logger = LoggerFactory.getLogger(Plan.class);
 
@@ -289,6 +290,16 @@ abstract public class Plan
     protected abstract double estimateSelectivity();
 
     /**
+     * @return a view of this plan as a {@link Redactable} whose string representation is the whole plan as a tree,
+     * as returned by {@link #toStringRecursive(Redaction)}, rather than just this node as returned by
+     * {@link #toString(Redaction)}.
+     */
+    public Redactable recursiveRedactable()
+    {
+        return this::toStringRecursive;
+    }
+
+    /**
      * Formats the whole plan as a pretty tree.
      *
      * @param redaction whether to redact the queried column values.
@@ -311,13 +322,13 @@ abstract public class Plan
     }
 
     /**
-     * Returns the string representation of this node only, without redacting the queried column values.
+     * Returns the string representation of this node only, redacting the queried column values.
      * @see #toString(Redaction)
      */
     @Override
     public final String toString()
     {
-        return toString(Redaction.NONE);
+        return toString(Redaction.REDACT);
     }
 
     /**
@@ -325,6 +336,7 @@ abstract public class Plan
      *
      * @param redaction whether to redact the queried column values.
      */
+    @Override
     public final String toString(Redaction redaction)
     {
         String title = title(redaction);

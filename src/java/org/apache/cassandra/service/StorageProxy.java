@@ -160,6 +160,7 @@ import org.apache.cassandra.utils.Pair;
 import org.apache.cassandra.utils.TimeUUID;
 import org.apache.cassandra.utils.concurrent.CountDownLatch;
 import org.apache.cassandra.utils.concurrent.UncheckedInterruptedException;
+import org.apache.cassandra.utils.redaction.Redaction;
 
 import static com.google.common.collect.Iterables.concat;
 import static java.util.concurrent.TimeUnit.MILLISECONDS;
@@ -2132,8 +2133,9 @@ public class StorageProxy implements StorageProxyMBean
             @Override
             public String description()
             {
-                // Mutation.toString() is only evaluated when the description is explicitly checked
-                return mutation.toString();
+                // This is exposed to authorized users through the queries virtual table, not written to logs, so it's
+                // not redacted. Mutation.toString() is only evaluated when the description is explicitly checked.
+                return mutation.toString(Redaction.NONE);
             }
 
             @Override

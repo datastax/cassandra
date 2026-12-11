@@ -30,6 +30,7 @@ import org.apache.cassandra.db.filter.ColumnFilter;
 import org.apache.cassandra.db.rows.*;
 import org.apache.cassandra.utils.SearchIterator;
 import org.apache.cassandra.utils.btree.BTree;
+import org.apache.cassandra.utils.redaction.Redaction;
 
 import static org.apache.cassandra.utils.btree.BTree.Dir.desc;
 
@@ -350,9 +351,9 @@ public abstract class AbstractBTreePartition implements Partition
     }
 
     @Override
-    public String toString()
+    public final String toString()
     {
-        return Partition.toString(this);
+        return toString(Redaction.REDACT);
     }
 
     @Override

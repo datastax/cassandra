@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-package org.apache.cassandra.db.marshal;
+package org.apache.cassandra.utils.redaction;
 
 /**
  * Named boolan to express whether sensitive data should be presented in clear or redacted.

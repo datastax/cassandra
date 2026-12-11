@@ -31,7 +31,6 @@ import org.apache.cassandra.cql3.Ordering;
 import org.apache.cassandra.db.ReadQuery;
 import org.apache.cassandra.db.marshal.InetAddressType;
 import org.apache.cassandra.db.marshal.Int32Type;
-import org.apache.cassandra.db.marshal.Redaction;
 import org.apache.cassandra.db.virtual.AbstractVirtualTable;
 import org.apache.cassandra.db.virtual.SimpleDataSet;
 import org.apache.cassandra.db.virtual.VirtualKeyspace;
@@ -40,6 +39,7 @@ import org.apache.cassandra.db.virtual.VirtualTable;
 import org.apache.cassandra.io.util.DataOutputBuffer;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.schema.TableMetadata;
+import org.apache.cassandra.utils.redaction.Redaction;
 import org.assertj.core.api.Assertions;
 
 import static org.apache.cassandra.cql3.restrictions.StatementRestrictions.BM25_ORDERING_REQUIRES_ANALYZED_INDEX_MESSAGE;

@@ -19,7 +19,6 @@ package org.apache.cassandra.db;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 
-import org.apache.cassandra.db.marshal.Redaction;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.db.filter.*;
@@ -29,6 +28,7 @@ import org.apache.cassandra.dht.*;
 import org.apache.cassandra.io.util.DataInputPlus;
 import org.apache.cassandra.io.util.DataOutputPlus;
 import org.apache.cassandra.utils.bytecomparable.ByteComparable;
+import org.apache.cassandra.utils.redaction.Redaction;
 
 /**
  * Groups both the range of partitions to query, and the clustering index filter to
@@ -299,7 +299,12 @@ public class DataRange
 
     public String toString(TableMetadata metadata)
     {
-        return String.format("range=%s pfilter=%s", keyRange.getString(metadata.partitionKeyType), clusteringIndexFilter.toString(metadata));
+        return toString(metadata, Redaction.REDACT);
+    }
+
+    public String toString(TableMetadata metadata, Redaction redaction)
+    {
+        return String.format("range=%s pfilter=%s", keyRange.getString(metadata.partitionKeyType, redaction), clusteringIndexFilter.toString(metadata, redaction));
     }
 
     public String toCQLString(TableMetadata metadata, RowFilter rowFilter, Redaction redaction)
@@ -452,12 +457,12 @@ public class DataRange
         }
 
         @Override
-        public String toString(TableMetadata metadata)
+        public String toString(TableMetadata metadata, Redaction redaction)
         {
             return String.format("range=%s (paging) pfilter=%s lastReturned=%s (%s)",
-                                 keyRange.getString(metadata.partitionKeyType),
-                                 clusteringIndexFilter.toString(metadata),
-                                 lastReturned.toString(metadata),
+                                 keyRange.getString(metadata.partitionKeyType, redaction),
+                                 clusteringIndexFilter.toString(metadata, redaction),
+                                 lastReturned.toString(metadata, redaction),
                                  inclusive ? "included" : "excluded");
         }
     }

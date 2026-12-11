@@ -24,7 +24,6 @@ import java.util.List;
 
 import org.apache.cassandra.cache.IMeasurableMemory;
 import org.apache.cassandra.db.marshal.ByteArrayAccessor;
-import org.apache.cassandra.db.marshal.Redaction;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.db.marshal.AbstractType;
@@ -33,6 +32,7 @@ import org.apache.cassandra.io.util.DataInputPlus;
 import org.apache.cassandra.io.util.DataOutputBuffer;
 import org.apache.cassandra.io.util.DataOutputPlus;
 import org.apache.cassandra.utils.memory.ByteBufferCloner;
+import org.apache.cassandra.utils.redaction.Redaction;
 
 import static org.apache.cassandra.db.AbstractBufferClusteringPrefix.EMPTY_VALUES_ARRAY;
 
@@ -69,13 +69,18 @@ public interface Clustering<V> extends ClusteringPrefix<V>, IMeasurableMemory
         return ClusteringBound.inclusiveEndOf(this);
     }
 
-    public default String toString(TableMetadata metadata)
+    @Override
+    public default String toString(TableMetadata metadata, Redaction redaction)
     {
         StringBuilder sb = new StringBuilder();
         for (int i = 0; i < size(); i++)
         {
             ColumnMetadata c = metadata.clusteringColumns().get(i);
-            sb.append(i == 0 ? "" : ", ").append(c.name).append('=').append(get(i) == null ? "null" : c.type.getString(get(i), accessor()));
+            sb.append(i == 0 ? "" : ", ").append(c.name).append('=');
+            if (get(i) == null)
+                sb.append("null");
+            else
+                sb.append(c.type.getString(get(i), accessor(), redaction));
         }
         return sb.toString();
     }
@@ -116,7 +121,7 @@ public interface Clustering<V> extends ClusteringPrefix<V>, IMeasurableMemory
         }
 
         @Override
-        public String toString(TableMetadata metadata)
+        public String toString(TableMetadata metadata, Redaction redaction)
         {
             return toString();
         }
@@ -126,7 +131,7 @@ public interface Clustering<V> extends ClusteringPrefix<V>, IMeasurableMemory
     public static final Clustering<ByteBuffer> EMPTY = new BufferClustering(EMPTY_VALUES_ARRAY)
     {
         @Override
-        public String toString(TableMetadata metadata)
+        public String toString(TableMetadata metadata, Redaction redaction)
         {
             return "EMPTY";
         }

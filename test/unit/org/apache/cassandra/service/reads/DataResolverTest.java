@@ -70,6 +70,7 @@ import org.apache.cassandra.service.reads.repair.RepairedDataVerifier;
 import org.apache.cassandra.service.reads.repair.TestableReadRepair;
 import org.apache.cassandra.transport.Dispatcher;
 import org.apache.cassandra.utils.ByteBufferUtil;
+import org.apache.cassandra.utils.redaction.Redaction;
 
 import static org.apache.cassandra.Util.assertClustering;
 import static org.apache.cassandra.Util.assertColumn;
@@ -1281,7 +1282,9 @@ public class DataResolverTest extends AbstractReadResponseTest
         {
             RangeTombstone expected = rangeTombstones[i++];
             RangeTombstone actual = ranges.next();
-            String msg = String.format("Expected %s, but got %s", expected.toString(cfm.comparator), actual.toString(cfm.comparator));
+            String msg = String.format("Expected %s, but got %s",
+                                       expected.toString(cfm.comparator, Redaction.REDACT),
+                                       actual.toString(cfm.comparator, Redaction.REDACT));
             assertEquals(msg, expected, actual);
         }
     }

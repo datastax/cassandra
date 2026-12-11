@@ -49,6 +49,7 @@ import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.schema.TableMetadataRef;
 import org.apache.cassandra.utils.FBUtilities;
+import org.apache.cassandra.utils.redaction.Redaction;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.TEST_UTIL_ALLOW_TOOL_REINIT_FOR_TEST;
 
@@ -196,13 +197,13 @@ public class SSTableExport
                         if (!partition.staticRow().isEmpty())
                         {
                             System.out.println("[" + metadata.partitionKeyType.getString(partition.partitionKey().getKey()) + "]@" +
-                                               position.get() + " " + partition.staticRow().toString(metadata, true));
+                                               position.get() + " " + partition.staticRow().toString(metadata, true, true, Redaction.NONE));
                         }
                         partition.forEachRemaining(row ->
                         {
                             System.out.println(
                             "[" + metadata.partitionKeyType.getString(partition.partitionKey().getKey()) + "]@"
-                            + position.get() + " " + row.toString(metadata, false, true));
+                            + position.get() + " " + row.toString(metadata, false, true, Redaction.NONE));
                             position.set(currentScanner.getCurrentPosition());
                         });
                     });

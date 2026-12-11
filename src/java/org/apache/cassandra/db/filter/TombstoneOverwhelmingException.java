@@ -28,7 +28,12 @@ import org.apache.cassandra.db.marshal.CompositeType;
 import org.apache.cassandra.exceptions.InternalRequestExecutionException;
 import org.apache.cassandra.exceptions.RequestFailureReason;
 import org.apache.cassandra.schema.TableMetadata;
+import org.apache.cassandra.utils.redaction.Redaction;
 
+/**
+ * The message of this exception is only written to the server logs, it is never sent to the client, which only gets
+ * the {@link RequestFailureReason#READ_TOO_MANY_TOMBSTONES} reason code. Thus, it doesn't include any user data.
+ */
 public class TombstoneOverwhelmingException extends RejectException implements InternalRequestExecutionException
 {
     public TombstoneOverwhelmingException(long numTombstones, String query, TableMetadata metadata, DecoratedKey lastPartitionKey, ClusteringPrefix<?> lastClustering)
@@ -60,19 +65,19 @@ public class TombstoneOverwhelmingException extends RejectException implements I
             {
                 if (i > 0)
                     sb.append(", ");
-                sb.append(ct.subTypes.get(i).getString(values[i]));
+                sb.append(ct.subTypes.get(i).getString(values[i], Redaction.REDACT));
             }
         }
         else
         {
-            sb.append(pkType.getString(partitionKey));
+            sb.append(pkType.getString(partitionKey, Redaction.REDACT));
         }
 
         if (clustering.size() > 0)
             sb.append(")");
 
         for (int i = 0; i < clustering.size(); i++)
-            sb.append(", ").append(clustering.stringAt(i, metadata.comparator));
+            sb.append(", ").append(clustering.stringAt(i, metadata.comparator, Redaction.REDACT));
 
         return sb.toString();
     }

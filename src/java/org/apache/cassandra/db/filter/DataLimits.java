@@ -51,6 +51,9 @@ import org.apache.cassandra.io.util.DataOutputPlus;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.utils.ByteBufferUtil;
+import org.apache.cassandra.utils.redaction.Redactable;
+import org.apache.cassandra.utils.redaction.Redaction;
+import org.apache.cassandra.utils.redaction.RedactionUtil;
 
 /**
  * Object in charge of tracking if we have fetched enough data for a given query.
@@ -67,7 +70,7 @@ import org.apache.cassandra.utils.ByteBufferUtil;
  * limit is enforced, meaning that we'll never return more rows than requested.
  * </p>
  */
-public abstract class DataLimits
+public abstract class DataLimits implements Redactable
 {
     private static final Logger logger = LoggerFactory.getLogger(DataLimits.class);
     public static final Serializer serializer = new Serializer();
@@ -394,6 +397,12 @@ public abstract class DataLimits
     public abstract float estimateTotalResults(ColumnFamilyStore cfs);
 
     public abstract String toCQLString();
+
+    @Override
+    public final String toString()
+    {
+        return toString(Redaction.REDACT);
+    }
 
     public static abstract class Counter extends StoppingTransformation<BaseRowIterator<?>>
     {
@@ -796,7 +805,7 @@ public abstract class DataLimits
         }
 
         @Override
-        public String toString()
+        public String toString(Redaction redaction)
         {
             return toCQLString();
         }
@@ -908,11 +917,11 @@ public abstract class DataLimits
         }
 
         @Override
-        public String toString()
+        public String toString(Redaction redaction)
         {
-            return new StringJoiner(", ", CQLPagingLimits.class.getSimpleName() + "[", "]")
-                   .add("super=" + super.toString())
-                   .add("lastReturnedKey=" + (lastReturnedKey != null ? ByteBufferUtil.bytesToHex(lastReturnedKey) : null))
+            return new StringJoiner(", ", CQLPagingLimits.class.getSimpleName() + '[', "]")
+                   .add("super=" + super.toString(redaction))
+                   .add("lastReturnedKey=" + RedactionUtil.bytesToHex(lastReturnedKey, redaction))
                    .add("lastReturnedKeyRemaining=" + lastReturnedKeyRemaining)
                    .toString();
         }
@@ -1021,9 +1030,9 @@ public abstract class DataLimits
                 logger.trace("{} forPaging({}, {}, {}) vs state {}/{}",
                              hashCode(),
                              pageSize,
-                             lastReturnedKey == null ? "null" : ByteBufferUtil.bytesToHex(lastReturnedKey),
+                             RedactionUtil.bytesToHex(lastReturnedKey, Redaction.REDACT),
                              lastReturnedKeyRemaining,
-                             state.partitionKey() == null ? "null" : ByteBufferUtil.bytesToHex(state.partitionKey()),
+                             RedactionUtil.bytesToHex(state.partitionKey(), Redaction.REDACT),
                              state.clustering() == null ? "null" : state.clustering().toString());
 
             return new CQLGroupByPagingLimits(groupLimit,
@@ -1091,7 +1100,7 @@ public abstract class DataLimits
 
 
         @Override
-        public String toString()
+        public String toString(Redaction redaction)
         {
             List<String> limits = new ArrayList<>(4);
 
@@ -1242,7 +1251,8 @@ public abstract class DataLimits
             {
                 if (logger.isTraceEnabled())
                     logger.trace("{} - GroupByAwareCounter.newPartition {} with state {}", hashCode(),
-                                 ByteBufferUtil.bytesToHex(partitionKey.getKey()), state.partitionKey() != null ? ByteBufferUtil.bytesToHex(state.partitionKey()) : "null");
+                                 RedactionUtil.bytesToHex(partitionKey.getKey(), Redaction.REDACT),
+                                 RedactionUtil.bytesToHex(state.partitionKey(), Redaction.REDACT));
 
                 if (partitionKey.getKey().equals(state.partitionKey()))
                 {
@@ -1295,7 +1305,7 @@ public abstract class DataLimits
                 if (logger.isTraceEnabled())
                     logger.trace("{} - GroupByAwareCounter.applyToStatic {}/{}",
                                  hashCode(),
-                                 currentPartitionKey != null ? ByteBufferUtil.bytesToHex(currentPartitionKey.getKey()) : "null",
+                                 currentPartitionKey != null ? RedactionUtil.bytesToHex(currentPartitionKey.getKey(), Redaction.REDACT) : "null",
                                  row == null ? "null" : row.clustering().toString());
 
                 // It's possible that we're "done" if the partition we just started bumped the number of groups (in
@@ -1316,7 +1326,7 @@ public abstract class DataLimits
                 if (logger.isTraceEnabled())
                     logger.trace("{} - GroupByAwareCounter.applyToRow {}/{}",
                                  hashCode(),
-                                 ByteBufferUtil.bytesToHex(currentPartitionKey.getKey()),
+                                 RedactionUtil.bytesToHex(currentPartitionKey.getKey(), Redaction.REDACT),
                                  row.clustering().toString());
 
                 // We want to check if the row belongs to a new group even if it has been deleted. The goal being
@@ -1555,7 +1565,7 @@ public abstract class DataLimits
             {
                 if (logger.isTraceEnabled())
                     logger.trace("{} - CQLGroupByPagingLimits.applyToPartition {}",
-                                 hashCode(), ByteBufferUtil.bytesToHex(partitionKey.getKey()));
+                                 hashCode(), RedactionUtil.bytesToHex(partitionKey.getKey(), Redaction.REDACT));
 
                 if (partitionKey.getKey().equals(lastReturnedKey))
                 {
@@ -1574,11 +1584,11 @@ public abstract class DataLimits
         }
 
         @Override
-        public String toString()
+        public String toString(Redaction redaction)
         {
             return new StringJoiner(", ", CQLGroupByPagingLimits.class.getSimpleName() + "[", "]")
-                   .add("super=" + super.toString())
-                   .add("lastReturnedKey=" + (lastReturnedKey != null ? ByteBufferUtil.bytesToHex(lastReturnedKey) : null))
+                   .add("super=" + super.toString(redaction))
+                   .add("lastReturnedKey=" + RedactionUtil.bytesToHex(lastReturnedKey, redaction))
                    .add("lastReturnedKeyRemaining=" + lastReturnedKeyRemaining)
                    .toString();
         }

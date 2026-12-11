@@ -19,6 +19,7 @@ package org.apache.cassandra.db.rows;
 
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.db.ClusteringBoundOrBoundary;
+import org.apache.cassandra.utils.redaction.Redaction;
 
 public abstract class AbstractRangeTombstoneMarker<B extends ClusteringBoundOrBoundary<?>> implements RangeTombstoneMarker
 {
@@ -63,12 +64,11 @@ public abstract class AbstractRangeTombstoneMarker<B extends ClusteringBoundOrBo
         }
     }
 
-    public String toString(TableMetadata metadata, boolean fullDetails)
+    @Override
+    public String toString(TableMetadata metadata, boolean includeClusteringKeys, boolean fullDetails, Redaction redaction)
     {
-        return toString(metadata);
+        return toString(metadata, redaction);
     }
-    public String toString(TableMetadata metadata, boolean includeClusteringKeys, boolean fullDetails)
-    {
-        return toString(metadata);
-    }
+
+    protected abstract String toString(TableMetadata metadata, Redaction redaction);
 }

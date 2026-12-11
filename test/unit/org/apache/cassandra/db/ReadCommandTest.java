@@ -88,6 +88,7 @@ import org.apache.cassandra.tracing.Tracing;
 import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.TimeUUID;
+import org.apache.cassandra.utils.redaction.Redaction;
 
 import static org.apache.cassandra.utils.ByteBufferUtil.EMPTY_BYTE_BUFFER;
 import static org.apache.cassandra.utils.TimeUUID.Generator.nextTimeUUID;
@@ -450,7 +451,7 @@ public class ReadCommandTest
                     while (rowIterator.hasNext())
                     {
                         Row row = rowIterator.next();
-                        assertEquals("col=" + expectedRows[i++], row.clustering().toString(cfs.metadata()));
+                        assertEquals("col=" + expectedRows[i++], row.clustering().toString(cfs.metadata(), Redaction.NONE));
                         //System.out.print(row.toString(cfs.metadata, true));
                     }
                 }

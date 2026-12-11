@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-package org.apache.cassandra.db.marshal;
+package org.apache.cassandra.utils.redaction;
 
 import java.nio.ByteBuffer;
 import java.util.Locale;
@@ -26,6 +26,7 @@ import org.apache.commons.lang3.StringUtils;
 
 import org.apache.cassandra.cql3.ReservedKeywords;
 import org.apache.cassandra.exceptions.CassandraException;
+import org.apache.cassandra.utils.ByteBufferUtil;
 
 /**
  * Utility class for redacting sensitive data values while preserving some orientative size information.
@@ -75,6 +76,28 @@ public final class RedactionUtil
 
     private RedactionUtil()
     {
+    }
+
+    /**
+     * Returns the string representation of the specified bytes, in hexadecimal unless they should be redacted.
+     *
+     * @param bytes the bytes to be represented, possibly {@code null}
+     * @param redaction whether the bytes should be redacted
+     * @return {@code "null"} for null bytes, the redacted representation if {@code redaction} requires it, or the
+     * hexadecimal representation otherwise
+     */
+    public static String bytesToHex(@Nullable ByteBuffer bytes, Redaction redaction)
+    {
+        if (bytes == null)
+            return "null";
+
+        return redaction.shouldRedact() ? redact(bytes, false) : ByteBufferUtil.bytesToHex(bytes);
+    }
+
+    @SuppressWarnings("unused")
+    public static String redact(Object o)
+    {
+        return REDACTED;
     }
 
     /**
