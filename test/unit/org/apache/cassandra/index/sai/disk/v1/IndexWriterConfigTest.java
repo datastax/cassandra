@@ -184,11 +184,25 @@ public class IndexWriterConfigTest
         config = IndexWriterConfig.fromOptions("test", VectorType.getInstance(FloatType.instance, 3), options);
         assertThat(config.getQuantization()).isEqualTo(IndexWriterConfig.Quantization.PQ);
 
+        // ASH takes every similarity function, the default cosine included, in any case
+        options.put(IndexWriterConfig.QUANTIZATION, "ASH");
+        assertThat(IndexWriterConfig.fromOptions("test", VectorType.getInstance(FloatType.instance, 3), options).getQuantization())
+        .isEqualTo(IndexWriterConfig.Quantization.ASH);
+        options.put(IndexWriterConfig.QUANTIZATION, "ash");
+        options.put(IndexWriterConfig.SIMILARITY_FUNCTION, "dot_product");
+        config = IndexWriterConfig.fromOptions("test", VectorType.getInstance(FloatType.instance, 3), options);
+        assertThat(config.getQuantization()).isEqualTo(IndexWriterConfig.Quantization.ASH);
+
+        // ASH needs at least 2 dimensions
+        assertThatThrownBy(() -> IndexWriterConfig.fromOptions("test", VectorType.getInstance(FloatType.instance, 1), options))
+        .isInstanceOf(InvalidRequestException.class)
+        .hasMessageContaining("ASH quantization requires vectors of at least 2 dimensions for index test");
+
         // Provide an invalid quantization
         options.put(IndexWriterConfig.QUANTIZATION, "foo");
         assertThatThrownBy(() -> IndexWriterConfig.fromOptions("test", VectorType.getInstance(FloatType.instance, 3), options))
         .isInstanceOf(InvalidRequestException.class)
-        .hasMessageContaining("Quantization must be 'pq' for index test, was 'foo'");
+        .hasMessageContaining("Quantization must be 'pq' or 'ash' for index test, was 'foo'");
     }
 
     @Test
@@ -220,5 +234,82 @@ public class IndexWriterConfigTest
         assertThatThrownBy(() -> IndexWriterConfig.fromOptions("test", VectorType.getInstance(FloatType.instance, 768), options))
         .isInstanceOf(InvalidRequestException.class)
         .hasMessageContaining("quantized_bytes must be an integer for index test, was 'foo'");
+
+        // quantized_bytes needs PQ quantization
+        options.put(IndexWriterConfig.QUANTIZED_BYTES, "96");
+        options.put(IndexWriterConfig.QUANTIZATION, "ash");
+        assertThatThrownBy(() -> IndexWriterConfig.fromOptions("test", VectorType.getInstance(FloatType.instance, 768), options))
+        .isInstanceOf(InvalidRequestException.class)
+        .hasMessageContaining("quantized_bytes requires quantization 'pq' for index test");
+    }
+
+    @Test
+    public void quantizedDimsTest()
+    {
+        Map<String, String> options = new HashMap<>();
+        options.put(IndexWriterConfig.SIMILARITY_FUNCTION, "dot_product");
+        options.put(IndexWriterConfig.QUANTIZATION, "ash");
+        // ASH codes project to half the dimensions from 256 up, and keep all of them below, unless set
+        IndexWriterConfig config = IndexWriterConfig.fromOptions("test", VectorType.getInstance(FloatType.instance, 384), options);
+        assertThat(config.getQuantizedDims(384)).isEqualTo(192);
+        assertThat(config.getQuantizedDims(256)).isEqualTo(128);
+        assertThat(config.getQuantizedDims(255)).isEqualTo(255);
+
+        // Provide a valid quantized_dims
+        options.put(IndexWriterConfig.QUANTIZED_DIMS, "380");
+        config = IndexWriterConfig.fromOptions("test", VectorType.getInstance(FloatType.instance, 384), options);
+        assertThat(config.getQuantizedDims(384)).isEqualTo(380);
+
+        // quantized_dims must be between 1 and the vector dimension
+        options.put(IndexWriterConfig.QUANTIZED_DIMS, "385");
+        assertThatThrownBy(() -> IndexWriterConfig.fromOptions("test", VectorType.getInstance(FloatType.instance, 384), options))
+        .isInstanceOf(InvalidRequestException.class)
+        .hasMessageContaining("quantized_dims must be between 1 and 384 for index test, was 385");
+        options.put(IndexWriterConfig.QUANTIZED_DIMS, "0");
+        assertThatThrownBy(() -> IndexWriterConfig.fromOptions("test", VectorType.getInstance(FloatType.instance, 384), options))
+        .isInstanceOf(InvalidRequestException.class)
+        .hasMessageContaining("quantized_dims must be between 1 and 384 for index test, was 0");
+
+        // Provide an invalid quantized_dims
+        options.put(IndexWriterConfig.QUANTIZED_DIMS, "foo");
+        assertThatThrownBy(() -> IndexWriterConfig.fromOptions("test", VectorType.getInstance(FloatType.instance, 384), options))
+        .isInstanceOf(InvalidRequestException.class)
+        .hasMessageContaining("quantized_dims must be an integer for index test, was 'foo'");
+
+        // quantized_dims needs ASH quantization
+        options.put(IndexWriterConfig.QUANTIZED_DIMS, "380");
+        options.put(IndexWriterConfig.QUANTIZATION, "pq");
+        assertThatThrownBy(() -> IndexWriterConfig.fromOptions("test", VectorType.getInstance(FloatType.instance, 384), options))
+        .isInstanceOf(InvalidRequestException.class)
+        .hasMessageContaining("quantized_dims requires quantization 'ash' for index test");
+    }
+
+    @Test
+    public void bitsPerDimTest()
+    {
+        Map<String, String> options = new HashMap<>();
+        options.put(IndexWriterConfig.SIMILARITY_FUNCTION, "dot_product");
+        options.put(IndexWriterConfig.QUANTIZATION, "ash");
+        // 2 bits per projected dimension unless set
+        IndexWriterConfig config = IndexWriterConfig.fromOptions("test", VectorType.getInstance(FloatType.instance, 384), options);
+        assertThat(config.getBitsPerDim()).isEqualTo(2);
+
+        // Provide a valid bits_per_dim
+        options.put(IndexWriterConfig.BITS_PER_DIM, "4");
+        config = IndexWriterConfig.fromOptions("test", VectorType.getInstance(FloatType.instance, 384), options);
+        assertThat(config.getBitsPerDim()).isEqualTo(4);
+
+        // bits_per_dim must be between 1 and 9
+        options.put(IndexWriterConfig.BITS_PER_DIM, "10");
+        assertThatThrownBy(() -> IndexWriterConfig.fromOptions("test", VectorType.getInstance(FloatType.instance, 384), options))
+        .isInstanceOf(InvalidRequestException.class)
+        .hasMessageContaining("bits_per_dim must be between 1 and 9 for index test, was 10");
+
+        // bits_per_dim needs ASH quantization
+        options.put(IndexWriterConfig.BITS_PER_DIM, "4");
+        options.remove(IndexWriterConfig.QUANTIZATION);
+        assertThatThrownBy(() -> IndexWriterConfig.fromOptions("test", VectorType.getInstance(FloatType.instance, 384), options))
+        .isInstanceOf(InvalidRequestException.class)
+        .hasMessageContaining("bits_per_dim requires quantization 'ash' for index test");
     }
 }
