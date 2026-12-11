@@ -537,20 +537,53 @@ public class Dse51PreflightTest
         assertThat(run.messages("NATIVE_PORTS"))
         .isEqualTo("DSE's cassandra.yaml sets native_transport_port 9042 and native_transport_port_ssl 9142");
 
-        // a quoted value with a sign or a leading zero is not followed
-        Dse51NodeFixture signed = clientEncryption();
-        signed.append(NodeLayout.CASSANDRA_YAML, "native_transport_port_ssl: '+9042'");
-        assertThat(assertBlocked(run(signed), "NATIVE_PORTS").messages("NATIVE_PORTS"))
-        .isEqualTo("DSE's cassandra.yaml sets native_transport_port_ssl +9042, not a plain port number");
-
         Dse51NodeFixture quoted = clientEncryption();
         quoted.append(NodeLayout.CASSANDRA_YAML, "native_transport_port_ssl: '9042'");
         assertThat(assertReady(run(quoted)).findings("NATIVE_PORTS")).isEmpty();
+
+        // jvm.options unreadable: cassandra.yaml's port, and the file blocks once
+        Dse51NodeFixture missing = clientEncryption();
+        missing.append(NodeLayout.CASSANDRA_YAML, "native_transport_port_ssl: 9142");
+        Files.delete(missing.conf.resolve(NodeLayout.JVM_OPTIONS));
+        DsePreflightTest.Run unreadable = assertBlocked(run(missing), "UNREADABLE_INPUT");
+        assertThat(unreadable.findings("UNREADABLE_INPUT")).hasSize(1);
+        assertThat(unreadable.messages("NATIVE_PORTS"))
+        .isEqualTo("DSE's cassandra.yaml sets native_transport_port 9042 and native_transport_port_ssl 9142");
+    }
+
+    /** A quoted value with a sign or a leading zero blocks, as does a number that is no port. */
+    @Test
+    public void aNativePortSettingThatIsNoPlainPortBlocks() throws IOException
+    {
+        assertNativePorts("native_transport_port_ssl: '+9042'",
+                          "DSE's cassandra.yaml sets native_transport_port_ssl '+9042', not a plain port number");
+        assertNativePorts("native_transport_port_ssl: '09142'",
+                          "DSE's cassandra.yaml sets native_transport_port_ssl '09142', not a plain port number");
+        assertNativePorts("native_transport_port_ssl: ''",
+                          "DSE's cassandra.yaml sets native_transport_port_ssl empty, not a plain port number");
+        assertNativePorts("native_transport_port_ssl: 70000",
+                          "DSE's cassandra.yaml sets native_transport_port_ssl 70000, which is not a port number");
+        assertNativePorts("native_transport_port_ssl: -1",
+                          "DSE's cassandra.yaml sets native_transport_port_ssl -1, which is not a port number");
+        assertNativePorts("native_transport_port_ssl: 9042.5",
+                          "DSE's cassandra.yaml sets native_transport_port_ssl 9042.5, which is not a port number");
+        // no YAML number: the loader reads it as a string
+        assertNativePorts("native_transport_port_ssl: 09042",
+                          "DSE's cassandra.yaml sets native_transport_port_ssl '09042', not a plain port number");
+        assertNativePorts("native_transport_port: '+9042'\nnative_transport_port_ssl: 9042",
+                          "DSE's cassandra.yaml sets native_transport_port '+9042', not a plain port number");
+    }
+
+    private void assertNativePorts(String yaml, String message) throws IOException
+    {
+        Dse51NodeFixture node = clientEncryption();
+        node.append(NodeLayout.CASSANDRA_YAML, yaml);
+        assertThat(assertBlocked(run(node), "NATIVE_PORTS").messages("NATIVE_PORTS")).isEqualTo(message);
     }
 
     /**
-     * Without client encryption DSE opens only its main port: here the JVM option's, with the file's two ports equal, as
-     * DSE then requires.
+     * Without client encryption DSE opens only its main port: here the JVM option's, with the file's two ports equal,
+     * as DSE then requires.
      */
     @Test
     public void onePlainNativePortWithoutClientEncryption() throws IOException
@@ -559,6 +592,20 @@ public class Dse51PreflightTest
         node.append(NodeLayout.JVM_OPTIONS, "-Dcassandra.native_transport_port=9142");
         node.append(NodeLayout.CASSANDRA_YAML, "native_transport_port_ssl: 9042");
         assertThat(assertReady(run(node)).findings("NATIVE_PORTS")).isEmpty();
+
+        assertThat(assertReady(run(thriftOff())).findings("NATIVE_PORTS")).isEmpty();
+    }
+
+    /** Without client encryption DSE refuses to start when the file's two ports differ, whatever the JVM option. */
+    @Test
+    public void differentPortsWithoutClientEncryptionBlock() throws IOException
+    {
+        Dse51NodeFixture node = thriftOff();
+        node.append(NodeLayout.JVM_OPTIONS, "-Dcassandra.native_transport_port=9142");
+        node.append(NodeLayout.CASSANDRA_YAML, "native_transport_port_ssl: 9142");
+        assertThat(assertBlocked(run(node), "NATIVE_PORTS").messages("NATIVE_PORTS"))
+        .isEqualTo("DSE's cassandra.yaml sets native_transport_port_ssl 9142, different from native_transport_port " +
+                   "9042, without client encryption, which DSE refuses at start");
     }
 
     /** -Dcassandra.native_transport_port of jvm.options is DSE's main native port, the last one of the name winning. */

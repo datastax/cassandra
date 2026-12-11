@@ -855,8 +855,8 @@ final class NodeInspector
     /**
      * DSE 5.1 publishes no native port of a node: drivers use one port for every node, so two ports block. DSE's main
      * port is {@code -Dcassandra.native_transport_port} of {@code jvm.options} when set, else cassandra.yaml's; with
-     * client encryption enabled, DSE opens a second one when {@code native_transport_port_ssl} differs from it, and
-     * without, only the main port.
+     * client encryption enabled, DSE opens a second one when {@code native_transport_port_ssl} differs from it.
+     * Without, DSE refuses to start when the yaml's two ports differ, and HCD 2.0 may open both.
      */
     private void checkNativePorts(Map<String, Object> yaml)
     {
@@ -872,26 +872,46 @@ final class NodeInspector
         }
         Object port = yaml.get("native_transport_port");
         Object sslPort = yaml.get("native_transport_port_ssl");
-        if (sslPort == null || !isTrue(get(yaml, "client_encryption_options", "enabled")))
+        if (sslPort == null)
             return;
-        String plain = optionPort != null ? optionPort.toString() : port == null ? "9042" : port.toString().trim();
-        Integer mainPort = optionPort != null ? optionPort : port == null ? Integer.valueOf(9042) : yamlPort(port);
-        Integer sslNumber = yamlPort(sslPort);
-        if (mainPort == null || sslNumber == null)
+        boolean encrypted = isTrue(get(yaml, "client_encryption_options", "enabled"));
+        // without client encryption DSE compares the yaml's values at start
+        Integer yamlMain = port == null ? Integer.valueOf(9042) : yamlPort(port);
+        Integer mainPort = encrypted && optionPort != null ? optionPort : yamlMain;
+        if (mainPort == null)
         {
-            String setting = mainPort == null ? "native_transport_port " + plain
-                                              : "native_transport_port_ssl " + sslPort.toString().trim();
-            findings.add(blocking("NATIVE_PORTS", "DSE's cassandra.yaml sets " + setting +
-                                                  ", not a plain port number"));
+            findings.add(blocking("NATIVE_PORTS", notAPort("native_transport_port", port)));
+            return;
+        }
+        Integer sslNumber = yamlPort(sslPort);
+        if (sslNumber == null)
+        {
+            findings.add(blocking("NATIVE_PORTS", notAPort("native_transport_port_ssl", sslPort)));
             return;
         }
         if (mainPort.equals(sslNumber))
             return;
-        String ssl = "native_transport_port_ssl " + sslPort.toString().trim();
-        findings.add(blocking("NATIVE_PORTS", optionPort == null ? "DSE's cassandra.yaml sets native_transport_port " +
-                                                                   plain + " and " + ssl
-                                                                 : where + " sets the native port, and DSE's " +
-                                                                   "cassandra.yaml sets " + ssl));
+        String ssl = "native_transport_port_ssl " + sslNumber;
+        if (!encrypted)
+            findings.add(blocking("NATIVE_PORTS", "DSE's cassandra.yaml sets " + ssl + ", different from " +
+                                                  "native_transport_port " + mainPort + ", without client " +
+                                                  "encryption, which DSE refuses at start"));
+        else if (optionPort == null)
+            findings.add(blocking("NATIVE_PORTS", "DSE's cassandra.yaml sets native_transport_port " + mainPort +
+                                                  " and " + ssl));
+        else
+            findings.add(blocking("NATIVE_PORTS", where + " sets the native port, and DSE's cassandra.yaml sets " +
+                                                  ssl));
+    }
+
+    /** The finding text of a port setting of cassandra.yaml {@link #yamlPort} does not read. */
+    private static String notAPort(String setting, Object value)
+    {
+        String text = value.toString();
+        if (value instanceof Number)
+            return "DSE's cassandra.yaml sets " + setting + ' ' + text + ", which is not a port number";
+        return "DSE's cassandra.yaml sets " + setting + ' ' + (text.isEmpty() ? "empty" : '\'' + text + '\'') +
+               ", not a plain port number";
     }
 
     /** A TCP port number, null for any other value. */
@@ -910,8 +930,8 @@ final class NodeInspector
     }
 
     /**
-     * A port of cassandra.yaml: a number, or a string of plain decimal digits; null for any other value, as DSE's loader
-     * reads a quoted value with a sign or a leading zero in ways this check does not follow.
+     * A port of cassandra.yaml: an integer number, or a string of plain decimal digits; a quoted value with a sign, a
+     * leading zero, {@code 0x} or {@code _}, which DSE's loader converts, is null, as is any other value.
      */
     @Nullable
     private static Integer yamlPort(Object value)
