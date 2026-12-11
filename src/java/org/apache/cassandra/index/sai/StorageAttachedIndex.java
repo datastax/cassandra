@@ -214,6 +214,8 @@ public class StorageAttachedIndex implements Index
                                                                      IndexWriterConfig.ENABLE_HIERARCHY,
                                                                      IndexWriterConfig.QUANTIZATION,
                                                                      IndexWriterConfig.QUANTIZED_BYTES,
+                                                                     IndexWriterConfig.QUANTIZED_DIMS,
+                                                                     IndexWriterConfig.BITS_PER_DIM,
                                                                      IndexWriterConfig.SIMILARITY_FUNCTION,
                                                                      IndexWriterConfig.SOURCE_MODEL,
                                                                      IndexWriterConfig.OPTIMIZE_FOR,
@@ -361,6 +363,9 @@ public class StorageAttachedIndex implements Index
         else if (type.isVector())
         {
             validateVersionsForVectorIndex(target.left, metadata);
+
+            if (config.getQuantization() == IndexWriterConfig.Quantization.ASH && !Version.current(metadata.keyspace).onOrAfter(Version.ASH_EARLIEST))
+                throw new InvalidRequestException(ashUnsupportedByCurrentVersionError(Version.current(metadata.keyspace)));
 
             if (type.valueLengthIfFixed() == 4 && config.getSimilarityFunction() == VectorSimilarityFunction.COSINE)
                 throw new InvalidRequestException("Cosine similarity is not supported for single-dimension vectors");
@@ -535,6 +540,17 @@ public class StorageAttachedIndex implements Index
 
         logger.info(indexContext.logMessage("Submitting {} parallel initial index builds over {} total sstables..."), futures.size(), nonIndexed.size());
         return FutureCombiner.allOf(futures);
+    }
+
+    @VisibleForTesting
+    public static String ashUnsupportedByCurrentVersionError(Version currentVersion)
+    {
+        return String.format("The current configured on-disk format version %s does not support quantization 'ash'. " +
+                             "The minimum version that supports ASH is %s. " +
+                             "The on-disk format version can be set via the -D%s system property.",
+                             currentVersion,
+                             Version.ASH_EARLIEST,
+                             CassandraRelevantProperties.SAI_CURRENT_VERSION.name());
     }
 
     public static String vectorUnsupportedByExistingVersionError(Version existingVersion)

@@ -396,7 +396,23 @@ public class SSTableIndexWriter implements PerIndexWriter
     {
         SegmentBuilder builder;
 
-        if (indexContext.isVector())
+        if (CassandraOnHeapGraph.writesAshCodes(indexContext))
+        {
+            // build a CompactionGraph with the newest ASH model, or, without one, with a model it trains on a sample of
+            // the segment's vectors; otherwise build on heap
+            var ash = CassandraOnHeapGraph.getAshIfPresent(indexContext);
+            if (V3OnDiskFormat.ENABLE_LTM_CONSTRUCTION)
+            {
+                var allRowsHaveVectors = allRowsHaveVectorsInWrittenSegments(indexContext);
+                // the segment measures whether its own vectors are unit length
+                builder = new SegmentBuilder.VectorOffHeapSegmentBuilder(perIndexComponents, rowIdOffset, keyCount, ash, false, allRowsHaveVectors, limiter);
+            }
+            else
+            {
+                builder = new SegmentBuilder.VectorOnHeapSegmentBuilder(perIndexComponents, rowIdOffset, keyCount, limiter);
+            }
+        }
+        else if (indexContext.isVector())
         {
             checkVectorSupport();
             // if we have a PQ instance available, we can use it to build a CompactionGraph;
