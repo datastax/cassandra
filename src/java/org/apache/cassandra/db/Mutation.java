@@ -53,8 +53,9 @@ import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.sensors.RequestSensors;
 import org.apache.cassandra.sensors.RequestTracker;
 import org.apache.cassandra.service.AbstractWriteResponseHandler;
-import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.concurrent.Future;
+import org.apache.cassandra.utils.redaction.Redaction;
+import org.apache.cassandra.utils.redaction.RedactionUtil;
 
 import static org.apache.cassandra.net.MessagingService.VERSION_40;
 import static org.apache.cassandra.net.MessagingService.VERSION_50;
@@ -344,16 +345,18 @@ public class Mutation implements IMutation, Supplier<Mutation>
         return cdcEnabled;
     }
 
-    public String toString()
+    @Override
+    public final String toString()
     {
-        return toString(false);
+        return toString(Redaction.REDACT);
     }
 
-    public String toString(boolean shallow)
+    @Override
+    public String toString(Redaction redaction, boolean shallow)
     {
         StringBuilder buff = new StringBuilder("Mutation(");
         buff.append("keyspace='").append(keyspaceName).append('\'');
-        buff.append(", key='").append(ByteBufferUtil.bytesToHex(key.getKey())).append('\'');
+        buff.append(", key='").append(RedactionUtil.bytesToHex(key.getKey(), redaction)).append('\'');
         buff.append(", modifications=[");
         if (shallow)
         {
@@ -367,7 +370,16 @@ public class Mutation implements IMutation, Supplier<Mutation>
         }
         else
         {
-            buff.append("\n  ").append(StringUtils.join(modifications.values(), "\n  ")).append('\n');
+            buff.append("\n  ");
+            boolean first = true;
+            for (PartitionUpdate update : modifications.values())
+            {
+                if (!first)
+                    buff.append("\n  ");
+                first = false;
+                buff.append(update.toString(redaction));
+            }
+            buff.append('\n');
         }
         return buff.append("])").toString();
     }

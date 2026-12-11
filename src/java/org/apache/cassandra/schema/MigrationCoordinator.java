@@ -74,6 +74,8 @@ import org.apache.cassandra.utils.Simulate;
 import org.apache.cassandra.utils.concurrent.Future;
 import org.apache.cassandra.utils.concurrent.ImmediateFuture;
 import org.apache.cassandra.utils.concurrent.WaitQueue;
+import org.apache.cassandra.utils.redaction.Redactable;
+import org.apache.cassandra.utils.redaction.Redaction;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.IGNORED_SCHEMA_CHECK_ENDPOINTS;
 import static org.apache.cassandra.config.CassandraRelevantProperties.IGNORED_SCHEMA_CHECK_VERSIONS;
@@ -753,7 +755,9 @@ public class MigrationCoordinator
 
     Pair<Set<InetAddressAndPort>, Set<InetAddressAndPort>> pushSchemaMutations(Collection<Mutation> schemaMutations)
     {
-        logger.debug("Pushing schema mutations: {}", schemaMutations);
+        // schema mutations only contain schema definitions and not user data, so they are not redacted
+        String schemaMutationsString = logger.isDebugEnabled() ? Redactable.toString(Redaction.NONE, schemaMutations) : null;
+        logger.debug("Pushing schema mutations: {}", schemaMutationsString);
         Set<InetAddressAndPort> schemaDestinationEndpoints = new HashSet<>();
         Set<InetAddressAndPort> schemaEndpointsIgnored = new HashSet<>();
         Message<Collection<Mutation>> message = Message.out(SCHEMA_PUSH_REQ, schemaMutations);
@@ -761,7 +765,7 @@ public class MigrationCoordinator
         {
             if (shouldPushSchemaTo(endpoint))
             {
-                logger.debug("Pushing schema mutations to {}: {}", endpoint, schemaMutations);
+                logger.debug("Pushing schema mutations to {}: {}", endpoint, schemaMutationsString);
                 messagingService.send(message, endpoint);
                 schemaDestinationEndpoints.add(endpoint);
             }

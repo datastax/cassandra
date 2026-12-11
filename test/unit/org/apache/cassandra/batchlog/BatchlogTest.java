@@ -43,6 +43,8 @@ import org.apache.cassandra.schema.TableId;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.TimeUUID;
+import org.apache.cassandra.utils.redaction.Redactable;
+import org.apache.cassandra.utils.redaction.Redaction;
 
 import static org.apache.cassandra.utils.ByteBufferUtil.bytes;
 import static org.apache.cassandra.utils.TimeUUID.Generator.nextTimeUUID;
@@ -103,7 +105,7 @@ public class BatchlogTest
         {
             try (DataInputBuffer in = new DataInputBuffer(it2.next().array()))
             {
-                assertEquals(it1.next().toString(), Mutation.serializer.deserialize(in, version).toString());
+                assertEquals(it1.next().toString(Redaction.NONE), Mutation.serializer.deserialize(in, version).toString(Redaction.NONE));
             }
         }
     }
@@ -156,6 +158,7 @@ public class BatchlogTest
         assertEquals(batch1.creationTime, batch2.creationTime);
         assertEquals(batch1.decodedMutations.size(), batch2.decodedMutations.size());
 
-        assertEquals(batch1.decodedMutations.toString(), batch2.decodedMutations.toString());
+        assertEquals(Redactable.toString(Redaction.NONE, batch1.decodedMutations),
+                     Redactable.toString(Redaction.NONE, batch2.decodedMutations));
     }
 }

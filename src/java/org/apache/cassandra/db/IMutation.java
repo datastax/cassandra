@@ -25,8 +25,10 @@ import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.db.partitions.PartitionUpdate;
 import org.apache.cassandra.schema.TableId;
 import org.apache.cassandra.service.ClientState;
+import org.apache.cassandra.utils.redaction.Redactable;
+import org.apache.cassandra.utils.redaction.Redaction;
 
-public interface IMutation
+public interface IMutation extends Redactable
 {
     long MAX_MUTATION_SIZE = DatabaseDescriptor.getMaxMutationSize();
 
@@ -35,7 +37,20 @@ public interface IMutation
     Collection<TableId> getTableIds();
     DecoratedKey key();
     long getTimeout(TimeUnit unit);
-    String toString(boolean shallow);
+
+    @Override
+    default String toString(Redaction redaction)
+    {
+        return toString(redaction, false);
+    }
+
+    /**
+     * @param redaction whether the user data in the mutation should be redacted
+     * @param shallow whether only the names of the modified tables should be included instead of their modifications
+     * @return the string representation of this mutation
+     */
+    String toString(Redaction redaction, boolean shallow);
+
     Collection<PartitionUpdate> getPartitionUpdates();
     Supplier<Mutation> hintOnFailure();
     Keyspace getKeyspace();

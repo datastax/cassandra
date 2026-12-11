@@ -68,6 +68,7 @@ import org.apache.cassandra.utils.NoSpamLogger;
 import org.apache.cassandra.utils.Pair;
 import org.apache.cassandra.utils.btree.BTreeSet;
 import org.apache.cassandra.utils.concurrent.Future;
+import org.apache.cassandra.utils.redaction.Redaction;
 
 import static java.util.concurrent.TimeUnit.MILLISECONDS;
 import static java.util.concurrent.TimeUnit.NANOSECONDS;
@@ -530,14 +531,15 @@ public class CounterMutation implements IMutation
     }
 
     @Override
-    public String toString()
+    public final String toString()
     {
-        return toString(false);
+        return toString(Redaction.REDACT);
     }
 
-    public String toString(boolean shallow)
+    @Override
+    public String toString(Redaction redaction, boolean shallow)
     {
-        return String.format("CounterMutation(%s, %s)", mutation.toString(shallow), consistency);
+        return String.format("CounterMutation(%s, %s)", mutation.toString(redaction, shallow), consistency);
     }
 
     public static class CounterMutationSerializer implements IVersionedSerializer<CounterMutation>
