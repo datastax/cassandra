@@ -23,6 +23,7 @@ import org.junit.Test;
 
 import org.apache.cassandra.distributed.Cluster;
 import org.apache.cassandra.distributed.api.IInvokableInstance;
+import org.apache.cassandra.distributed.api.IIsolatedExecutor.SerializableCallable;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.service.DseUpgradeMarker;
 
@@ -37,6 +38,9 @@ import static org.apache.cassandra.distributed.api.Feature.NETWORK;
  */
 public class Dse51ModeToUpgradingTest extends DseModeToUpgradingTestBase
 {
+    /** The files of the upgrade from DSE 5.1 a node deletes while it is stopped, before its start in UPGRADING. */
+    static final SerializableCallable<List<String>> UPGRADE_FILES = () -> List.of(DseUpgradeMarker.path().toString());
+
     @Test
     public void dse51ToUpgradingThenNone() throws Throwable
     {
@@ -59,7 +63,7 @@ public class Dse51ModeToUpgradingTest extends DseModeToUpgradingTestBase
                 restart(instance, "DSE_5_1");
 
             // the system.local sstables written outside the mode are big oa, which the check of DSE_5_1 accepts
-            rollToUpgradingThenNone(cluster, () -> List.of(DseUpgradeMarker.path().toString()), "DSE_5_1", null);
+            rollToUpgradingThenNone(cluster, UPGRADE_FILES, "DSE_5_1", null);
         }
     }
 }

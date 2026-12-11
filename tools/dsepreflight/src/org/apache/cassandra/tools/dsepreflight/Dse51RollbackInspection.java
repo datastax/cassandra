@@ -60,9 +60,10 @@ import static org.apache.cassandra.tools.dsepreflight.NodeInspector.rootCause;
  * The rollback check ({@code --rollback-check}): whether a drained node of HCD 2.0 in {@code DSE_5_1} mode can go
  * back to DSE 5.1.51 with the files HCD 2.0 left, before the restore of {@code system} and {@code system_schema}.
  * It blocks on what DSE 5.1.51 could not start on, would lose or misread, or what the check cannot tell; it lists
- * what the rollback removes and keeps. It reads file names, hints descriptors, commit log entries (counted, only
- * their first table id decoded) and {@code system.local}/{@code system.peers}/{@code system.batches} from scratch
- * copies, and never writes to the node's files.
+ * what the rollback removes and keeps. It reads file names, hints files ({@link Dse51HintsFileCheck}), commit log
+ * entries (counted, only their first table id decoded) and
+ * {@code system.local}/{@code system.peers}/{@code system.batches} from scratch copies, and never writes to the node's
+ * files.
  */
 final class Dse51RollbackInspection
 {
@@ -500,6 +501,9 @@ final class Dse51RollbackInspection
         sorted.sort(Comparator.comparing(File::name));
         List<String> otherVersions = new ArrayList<>();
         List<String> unreadableDescriptors = new ArrayList<>();
+        List<String> damaged = new ArrayList<>();
+        List<String> unverified = new ArrayList<>();
+        List<String> truncated = new ArrayList<>();
         Map<String, List<String>> byHostId = new TreeMap<>();
         for (File file : sorted)
         {
@@ -531,6 +535,28 @@ final class Dse51RollbackInspection
                 otherVersions.add(file.name() + " (version " + header.version + " by its descriptor)");
                 continue;
             }
+            Dse51HintsFileCheck.Outcome outcome;
+            try
+            {
+                outcome = Dse51HintsFileCheck.check(file.toPath());
+            }
+            catch (IOException | RuntimeException | LinkageError e)
+            {
+                unverified.add(file.name() + " (" + rootCause(e) + ')');
+                continue;
+            }
+            if (outcome.damaged != null)
+            {
+                damaged.add(file.name() + " (" + outcome.damaged + ')');
+                continue;
+            }
+            if (outcome.unverified != null)
+            {
+                unverified.add(file.name() + " (" + outcome.unverified + ')');
+                continue;
+            }
+            if (outcome.truncated != null)
+                truncated.add(file.name() + " (" + outcome.truncated + ')');
             // DSE 5.1 dispatches a file to the host its descriptor names
             byHostId.computeIfAbsent(header.hostId.toString(), h -> new ArrayList<>()).add(file.name());
         }
@@ -540,6 +566,15 @@ final class Dse51RollbackInspection
         if (!otherVersions.isEmpty())
             findings.add(blocking("HINTS_VERSION", "hints files of a version DSE 5.1.51 never delivers: " +
                                                    list(otherVersions)));
+        if (!damaged.isEmpty())
+            findings.add(blocking("HINTS_DAMAGED", "hints files of version 1 DSE 5.1.51 would set aside as corrupt " +
+                                                   "or never deliver: " + list(damaged)));
+        if (!unverified.isEmpty())
+            findings.add(blocking("HINTS_UNVERIFIED", "hints files of version 1 this check cannot read to their " +
+                                                      "end: " + list(unverified)));
+        if (!truncated.isEmpty())
+            findings.add(warning("HINTS_TRUNCATED", "hints files of version 1 of which DSE 5.1.51 drops some " +
+                                                    "hints: " + list(truncated)));
         if (!byHostId.isEmpty())
             listHints(directory, byHostId);
     }
