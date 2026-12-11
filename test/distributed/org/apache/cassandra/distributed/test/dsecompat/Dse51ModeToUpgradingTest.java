@@ -20,11 +20,13 @@ import java.util.List;
 import java.util.Map;
 
 import org.junit.Test;
+import org.junit.experimental.categories.Category;
 
 import org.apache.cassandra.distributed.Cluster;
 import org.apache.cassandra.distributed.api.IInvokableInstance;
 import org.apache.cassandra.distributed.api.IIsolatedExecutor.SerializableCallable;
 import org.apache.cassandra.distributed.shared.WithProperties;
+import org.apache.cassandra.dsecompat.SlowDseUpgradeTests;
 import org.apache.cassandra.service.DseUpgradeMarker;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION;
@@ -36,6 +38,7 @@ import static org.apache.cassandra.distributed.api.Feature.NETWORK;
  * the big me sstables of the mode are read after the switch, and the startup check of the DSE 5.1 mode refuses the
  * files of a node that ran outside it.
  */
+@Category(SlowDseUpgradeTests.class)
 public class Dse51ModeToUpgradingTest extends DseModeToUpgradingTestBase
 {
     /** The files of the upgrade from DSE 5.1 a node deletes while it is stopped, before its start in UPGRADING. */

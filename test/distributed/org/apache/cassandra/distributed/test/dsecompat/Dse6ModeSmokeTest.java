@@ -26,6 +26,7 @@ import java.util.stream.Collectors;
 import org.junit.After;
 import org.junit.FixMethodOrder;
 import org.junit.Test;
+import org.junit.experimental.categories.Category;
 import org.junit.runners.MethodSorters;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
@@ -35,6 +36,7 @@ import org.apache.cassandra.distributed.api.ConsistencyLevel;
 import org.apache.cassandra.distributed.api.NodeToolResult;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.distributed.test.TestBaseImpl;
+import org.apache.cassandra.dsecompat.SlowDseUpgradeTests;
 import org.apache.cassandra.index.SecondaryIndexManager;
 import org.awaitility.Awaitility;
 
@@ -58,6 +60,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * in name order, the DSE 6 ones first, so that a leak of the property into the other one would fail it.
  */
 @FixMethodOrder(MethodSorters.NAME_ASCENDING)
+@Category(SlowDseUpgradeTests.class)
 public class Dse6ModeSmokeTest extends TestBaseImpl
 {
     @After

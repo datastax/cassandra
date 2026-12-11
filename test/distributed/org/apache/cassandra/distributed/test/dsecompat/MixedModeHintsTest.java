@@ -17,10 +17,12 @@
 package org.apache.cassandra.distributed.test.dsecompat;
 
 import org.junit.Test;
+import org.junit.experimental.categories.Category;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.distributed.UpgradeableCluster;
 import org.apache.cassandra.distributed.api.IInvokableInstance;
+import org.apache.cassandra.dsecompat.SlowDseUpgradeTests;
 import org.apache.cassandra.metrics.HintsServiceMetrics;
 
 import static org.apache.cassandra.distributed.api.ConsistencyLevel.ONE;
@@ -41,6 +43,7 @@ import static org.junit.Assert.assertTrue;
  * nodes run without gossip; given that version, it writes hints files at descriptor version 11, which its own
  * {@code HintsDescriptor.messagingVersion} refuses. The other direction would need gossip in the harness.
  */
+@Category(SlowDseUpgradeTests.class)
 public class MixedModeHintsTest extends DseDialectTestBase
 {
     private static final int UPGRADED = 1;

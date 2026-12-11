@@ -21,9 +21,11 @@ import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 
 import org.junit.Test;
+import org.junit.experimental.categories.Category;
 
 import org.apache.cassandra.distributed.UpgradeableCluster;
 import org.apache.cassandra.distributed.api.IMessageFilters;
+import org.apache.cassandra.dsecompat.SlowDseUpgradeTests;
 
 import static org.apache.cassandra.distributed.api.ConsistencyLevel.QUORUM;
 import static org.apache.cassandra.distributed.shared.AssertUtils.assertRows;
@@ -48,6 +50,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * center, the uncontacted replicas include a node of the other version every time a DSE 6 stand-in coordinates in
  * {@code datacenter1}, or an upgraded node in {@code datacenter2}.
  */
+@Category(SlowDseUpgradeTests.class)
 public class MixedModeMultiDcReadRepairTest extends DseDialectTestBase
 {
     private static final String KS = "ks_rr";

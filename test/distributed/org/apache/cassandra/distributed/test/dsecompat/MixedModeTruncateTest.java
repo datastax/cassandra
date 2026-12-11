@@ -17,8 +17,10 @@
 package org.apache.cassandra.distributed.test.dsecompat;
 
 import org.junit.Test;
+import org.junit.experimental.categories.Category;
 
 import org.apache.cassandra.distributed.UpgradeableCluster;
+import org.apache.cassandra.dsecompat.SlowDseUpgradeTests;
 
 import static org.apache.cassandra.distributed.api.ConsistencyLevel.ALL;
 import static org.apache.cassandra.distributed.shared.AssertUtils.assertRows;
@@ -29,6 +31,7 @@ import static org.apache.cassandra.distributed.shared.AssertUtils.row;
  * nodes, node 1 upgraded first, then node 2; after each upgrade a table with RF 3 and one with RF 1, with rows both
  * in sstables and in memtables, are truncated by a coordinator of each version, and every node is checked empty.
  */
+@Category(SlowDseUpgradeTests.class)
 public class MixedModeTruncateTest extends DseDialectTestBase
 {
     private static final int HCD = 3;

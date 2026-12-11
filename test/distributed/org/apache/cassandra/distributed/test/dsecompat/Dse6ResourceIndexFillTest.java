@@ -26,6 +26,7 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.TimeUnit;
 
 import org.junit.Test;
+import org.junit.experimental.categories.Category;
 
 import net.bytebuddy.ByteBuddy;
 import net.bytebuddy.dynamic.loading.ClassLoadingStrategy;
@@ -47,6 +48,7 @@ import org.apache.cassandra.distributed.api.IInvokableInstance;
 import org.apache.cassandra.distributed.api.IMessageFilters;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.distributed.test.TestBaseImpl;
+import org.apache.cassandra.dsecompat.SlowDseUpgradeTests;
 import org.apache.cassandra.net.Verb;
 import org.apache.cassandra.schema.KeyspaceMetadata;
 import org.apache.cassandra.schema.MigrationCoordinator;
@@ -76,6 +78,7 @@ import static org.awaitility.Awaitility.await;
  * The nodes are of this software only: a node in {@code DSE_6} mode needs no DSE peer to keep DSE's
  * {@code system_auth}.
  */
+@Category(SlowDseUpgradeTests.class)
 public class Dse6ResourceIndexFillTest extends TestBaseImpl
 {
     @Test

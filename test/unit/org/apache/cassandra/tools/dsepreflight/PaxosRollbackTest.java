@@ -44,6 +44,7 @@ import org.junit.Assume;
 import org.junit.BeforeClass;
 import org.junit.Rule;
 import org.junit.Test;
+import org.junit.experimental.categories.Category;
 import org.junit.rules.TemporaryFolder;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
@@ -68,6 +69,7 @@ import org.apache.cassandra.db.rows.RowIterator;
 import org.apache.cassandra.dht.Murmur3Partitioner;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.dsecompat.DseFixtures;
+import org.apache.cassandra.dsecompat.SlowDseUpgradeTests;
 import org.apache.cassandra.io.sstable.Descriptor;
 import org.apache.cassandra.io.sstable.SSTableTxnWriter;
 import org.apache.cassandra.io.sstable.SequenceBasedSSTableId;
@@ -101,6 +103,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * ({@link DseFixtures#paxosRollbackDump()}), written back cell by cell, in the {@code bti} format version {@code bb} DSE
  * 6.8 writes; and the sstable of {@code system.paxos} DSE 6.9.26 wrote itself ({@link DseFixtures#dse6926PaxosSSTableDirectory()}).
  */
+@Category(SlowDseUpgradeTests.class)
 public class PaxosRollbackTest
 {
     private static final String TAG = "pre-hcd-20261003T155007Z";
