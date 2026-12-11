@@ -209,9 +209,9 @@ public class BTreeComplexColumn extends ComplexColumnData
         // that is not newer than the drop of the column.
         boolean isDroppedDeletion = dropped != null && complexDeletion.markedForDeleteAt() <= dropped.droppedTime;
         DeletionTime newDeletion = isDroppedDeletion || activeDeletion.supersedes(complexDeletion) ? DeletionTime.LIVE : complexDeletion;
-        // in the DSE 6 modes, as sstable reads (see DeserializationHelper#includes) and DSE do, the older cells of a
+        // in the DSE modes, as sstable reads (see DeserializationHelper#includes) and DSE do, the older cells of a
         // not queried column are kept
-        boolean skipsOlderCells = isQueriedColumn || !StorageCompatibilityMode.current().isDse6();
+        boolean skipsOlderCells = isQueriedColumn || !StorageCompatibilityMode.current().isDse();
         return transformAndFilter(newDeletion, (cell) ->
         {
             CellPath path = cell.path();

@@ -69,7 +69,7 @@ public abstract class DseModeToUpgradingTestBase extends TestBaseImpl
      * Rolls the nodes of {@code cluster}, all in {@code dseMode}, to UPGRADING (each stopped, its files of the upgrade
      * named by {@code upgradeFiles} deleted, started in UPGRADING), then to NONE. Once node 1 runs UPGRADING, before
      * the other nodes move, the startup check of {@code dseMode} refuses the files of node 1: a commit log segment of
-     * version 110 and a {@code system.local} data file matching {@code systemLocalData}.
+     * version 110 and, unless null, a {@code system.local} data file matching {@code systemLocalData}.
      */
     static void rollToUpgradingThenNone(Cluster cluster, SerializableCallable<List<String>> upgradeFiles,
                                         String dseMode, String systemLocalData)
@@ -149,8 +149,9 @@ public abstract class DseModeToUpgradingTestBase extends TestBaseImpl
         });
         assertThat(refusal).startsWith("cannot enter storage_compatibility_mode " + storage + ": the node already " +
                                        "ran without it")
-                           .contains("/CommitLog-110-")
-                           .containsPattern("/system/local-[0-9a-f]+/" + systemLocalData);
+                           .contains("/CommitLog-110-");
+        if (systemLocalData != null)
+            assertThat(refusal).containsPattern("/system/local-[0-9a-f]+/" + systemLocalData);
     }
 
     /** Reads the row flushed in the DSE mode on {@code instance} alone, which no read at ALL has repaired. */
