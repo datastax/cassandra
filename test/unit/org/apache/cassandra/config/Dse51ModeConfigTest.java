@@ -104,6 +104,9 @@ public class Dse51ModeConfigTest
         assertThat(TRIE_INDEX_FORMAT_VERSION.isPresent()).isFalse();
         assertThat(DseCompat.enabled()).isFalse();
         assertThat(DseCompat.writesForDse6()).isFalse();
+        // the transaction logs and histograms of DSE_5_1
+        assertThat(DseCompat.writesForDse()).isTrue();
+        assertThat(DseCompat.writesForDse51()).isTrue();
         assertThat(config.sstable.selected_format).isEqualTo("big");
     }
 
