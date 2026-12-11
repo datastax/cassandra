@@ -73,7 +73,8 @@ public class JVectorVersionUtil
      * <p>
      * FusedPQ is not supported in versions before FA, so it is not enabled regardless of any config.
      * For version FA, FusedPQ is always enabled regardless of {@code ENABLE_FUSED}.
-     * For version FB and later, FusedPQ is opt-in via {@code cassandra.sai.vector.enable_fused}.
+     * For version FB and later, FusedPQ is opt-in via {@code cassandra.sai.vector.enable_fused}, as is FusedASH for
+     * indexes that write ASH codes.
      *
      * @param version the SAI on disk format to use when writing to disk
      * @return true if conditions are met, false otherwise

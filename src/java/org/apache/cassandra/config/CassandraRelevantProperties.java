@@ -1001,7 +1001,8 @@ public enum CassandraRelevantProperties
      * See: <a href="https://github.com/riptano/cndb/issues/17471">CNDB-17471</a>
      * <p>
      * Note: for indexes using version FA (jvector file format version 6), FusedPQ is always enabled regardless
-     * of this property. For version FB and later, this property controls whether FusedPQ is used.
+     * of this property. For version FB and later, this property controls whether FusedPQ is used, and for indexes
+     * with ASH quantization (version HA and later), whether their ASH codes are fused (FusedASH).
      */
     SAI_VECTOR_ENABLE_FUSED("cassandra.sai.vector.enable_fused", "false"),
 
@@ -1030,8 +1031,6 @@ public enum CassandraRelevantProperties
     // memtable index is created, so a change applies from the next memtable. Flushed segments are written the same way
     // whatever the memtable index used.
     SAI_VECTOR_LIVE_INDEX("cassandra.sai.vector.live_index", "aint8"),
-    // Bits per ASH code, header included, of an experimental ASH memtable index; 0 means half the dimension, at 2 bits each
-    SAI_VECTOR_LIVE_INDEX_ASH_BITS("cassandra.sai.vector.live_index_ash_bits", "0"),
     // Whether a compressed memtable index that never fixed its model fixes it at flush from the vectors it has, so the
     // next memtable index starts from it; off by default (a flush trains no live index model)
     SAI_VECTOR_LIVE_INDEX_FINISH_MODEL_AT_FLUSH("cassandra.sai.vector.live_index_finish_model_at_flush", "false"),
