@@ -328,8 +328,9 @@ public class RepairJobTest
 
     /**
      * A node joins the ring and leaves it again while the job validates, as in a bootstrap followed by a removenode:
-     * the participants are the natural replicas at the job's start and at its end, but were not in between. The ring is
-     * changed directly, as by a caller other than StorageService's gossip handlers.
+     * the participants are the natural replicas at the job's start and at its end, but were not in between. The test
+     * gives the node a host id and a normal token and removes it again through TokenMetadata, as the first validation
+     * request is sent, and checks that the ring counts both changes and that the job asks and records nothing.
      */
     @Test
     public void testRingChangeDuringJobRecordsNoPurgeCoverage() throws Exception

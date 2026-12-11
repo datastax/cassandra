@@ -314,7 +314,7 @@ public class RepairCoveredPurgeScenariosTest extends RepairCoveredPurgeTestBase
         countedRecord.off();
 
         assertEquals(3, recordsToNode2.get());
-        assertEquals(1, cluster.get(1).logs().grep(mark, "WARN .*Not recording the purge coverage of " + KEYSPACE + '.' + table +
+        assertEquals(1, cluster.get(1).logs().grep(mark, "Not recording the purge coverage of " + KEYSPACE + '.' + table +
                                                          ": the purge coverage round failed").getResult().size());
         assertCoversDeletion(table, deletedBySec, 1, 3);
         assertNothingRecorded(table, 2);

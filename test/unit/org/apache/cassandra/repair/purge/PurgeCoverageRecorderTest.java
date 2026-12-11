@@ -512,6 +512,19 @@ public class PurgeCoverageRecorderTest extends CQLTester
         assertTrue(covers(session, ringAtStart));
     }
 
+    @Test
+    public void keyspaceAlteredWithSameReplicationCovers()
+    {
+        RepairSession session = coveringSession();
+        PurgeCoverageRecorder.RingAtStart ringAtStart = ringAtStart(session);
+        long replicationChanges = cfs.keyspace.getReplicationChanges();
+
+        schemaChange(alterReplicationFactor(cfs.getKeyspaceName(), 3));
+
+        assertEquals(replicationChanges, cfs.keyspace.getReplicationChanges());
+        assertTrue(covers(session, ringAtStart));
+    }
+
     /**
      * A node restarted while the job ran, with its tokens unchanged: StorageService applies its normal state again, which
      * bumps the ring version and has the pending ranges calculated again, but changes neither the replicas nor the

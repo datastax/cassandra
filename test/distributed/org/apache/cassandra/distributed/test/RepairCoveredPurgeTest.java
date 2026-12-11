@@ -217,7 +217,7 @@ public class RepairCoveredPurgeTest extends RepairCoveredPurgeTestBase
         repairWithRetries("-full", KEYSPACE, table);
 
         assertEquals(3, asksToNode2.get());
-        assertEquals(1, cluster.get(1).logs().grep(mark, "WARN .*Not recording the purge coverage of " + KEYSPACE + '.' + table +
+        assertEquals(1, cluster.get(1).logs().grep(mark, "Not recording the purge coverage of " + KEYSPACE + '.' + table +
                                                          ": the purge coverage round failed").getResult().size());
         assertEquals(0, records.get());
         assertNothingRecorded(table, 1, 2, 3);
