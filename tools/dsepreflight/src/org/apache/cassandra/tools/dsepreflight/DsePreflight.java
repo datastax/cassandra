@@ -16,18 +16,23 @@
 
 package org.apache.cassandra.tools.dsepreflight;
 
+import java.io.BufferedWriter;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.io.OutputStreamWriter;
 import java.io.PrintStream;
 import java.io.PrintWriter;
+import java.io.Writer;
 import java.net.InetAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Consumer;
 
 import com.google.common.annotations.VisibleForTesting;
 import org.apache.commons.cli.CommandLine;
@@ -60,7 +65,13 @@ public final class DsePreflight
 
     static final String USAGE = "dsepreflight [options]   inspect this DSE node\n" +
                                 "       dsepreflight --aggregate <directory> [--json <file>]   " +
-                                "check the reports of a cluster";
+                                "check the reports of a cluster\n" +
+                                "       dsepreflight --paxos-rollback [options]   " +
+                                "list the open Paxos rounds and lost commits of a node to roll back to DSE";
+    /** The options of the Paxos rollback mode only. */
+    static final List<String> PAXOS_ROLLBACK_ONLY = List.of("snapshot", "dc", "serial-consistency", "cql");
+    /** The options the Paxos rollback mode does not take. */
+    static final List<String> PAXOS_ROLLBACK_EXCLUDED = List.of("aggregate", "commitlog-dir", "hints-dir");
     /** The options the aggregate mode takes; it refuses every other, so that none is silently ignored. */
     static final Set<String> AGGREGATE_OPTIONS = Set.of("aggregate", "json");
 
@@ -125,8 +136,8 @@ public final class DsePreflight
         }
         try
         {
-            // as a client: the configuration of the HCD 2.0 installation the tool runs from is neither read nor needed, and
-            // none of its directories is created
+            // as a client: the configuration of the HCD 2.0 installation the tool runs from is neither read nor
+            // needed, and none of its directories is created
             DatabaseDescriptor.clientInitialization(false);
         }
         catch (Throwable e)
@@ -145,12 +156,21 @@ public final class DsePreflight
         {
             if (cmd.hasOption("aggregate"))
                 return aggregate(cmd, out, err);
+            if (cmd.hasOption("paxos-rollback"))
+                return paxosRollback(cmd, out, err);
             return inspect(cmd, out);
+        }
+        catch (OutOfMemoryError e)
+        {
+            err.println("the tool ran out of memory (" + Runtime.getRuntime().maxMemory() / (1024 * 1024) +
+                        " MiB of heap): run it again with a larger MAX_HEAP_SIZE, such as MAX_HEAP_SIZE=4G");
+            return EXIT_ERROR;
         }
         catch (Throwable e)
         {
             // an error too, so that the exit code is never that of blocking findings
-            err.println((cmd.hasOption("aggregate") ? "the aggregate failed: " : "the inspection failed: ") + e);
+            err.println((cmd.hasOption("paxos-rollback") ? "the listing of the open Paxos rounds failed: "
+                         : cmd.hasOption("aggregate") ? "the aggregate failed: " : "the inspection failed: ") + e);
             return EXIT_ERROR;
         }
     }
@@ -178,7 +198,8 @@ public final class DsePreflight
         // printed first, so that a report that cannot be written as JSON still leaves the findings with the operator
         printNodeReport(report, out);
         if (cmd.hasOption("json"))
-            writeAtomically(Path.of(cmd.getOptionValue("json")), JsonUtils.JSON_OBJECT_PRETTY_WRITER.writeValueAsBytes(report));
+            writeAtomically(Path.of(cmd.getOptionValue("json")),
+                            JsonUtils.JSON_OBJECT_PRETTY_WRITER.writeValueAsBytes(report));
         return exitCode(report);
     }
 
@@ -191,11 +212,94 @@ public final class DsePreflight
     /** Why the options given do not go together; null when they do. */
     private static String misuse(Options options, CommandLine cmd)
     {
+        if (cmd.hasOption("paxos-rollback"))
+        {
+            for (String option : PAXOS_ROLLBACK_EXCLUDED)
+                if (cmd.hasOption(option))
+                    return "--" + option + " does not apply to --paxos-rollback";
+            return null;
+        }
         if (cmd.hasOption("aggregate"))
             for (Option option : options.getOptions())
                 if (!AGGREGATE_OPTIONS.contains(option.getLongOpt()) && cmd.hasOption(option.getLongOpt()))
                     return "--" + option.getLongOpt() + " does not apply to --aggregate";
+        for (String option : PAXOS_ROLLBACK_ONLY)
+            if (cmd.hasOption(option))
+                return "--" + option + " applies only to --paxos-rollback";
         return null;
+    }
+
+    /** The Paxos rollback mode: the open Paxos rounds of a node to roll back to DSE, and their serial reads. */
+    private static int paxosRollback(CommandLine cmd, PrintStream out, PrintStream err) throws IOException
+    {
+        NodeLayout layout = layout(cmd);
+        PaxosRollback.Options options = new PaxosRollback.Options();
+        options.dataDirectories.addAll(layout.dataDirectories);
+        options.metadataDirectory = layout.metadataDirectory;
+        options.defaultsAssumed.addAll(layout.defaultsAssumed);
+        options.cassandraYamlUnreadable = layout.unreadable.get(NodeLayout.CASSANDRA_YAML);
+        options.rackdcUnreadable = layout.unreadable.get(NodeLayout.RACKDC);
+        String rackdcDataCenter = layout.rackdcProperties.getProperty("dc");
+        options.rackdcDataCenter = rackdcDataCenter == null || rackdcDataCenter.trim().isEmpty()
+                                   ? null : rackdcDataCenter.trim();
+        options.snapshot = cmd.getOptionValue("snapshot");
+        options.dataCenter = cmd.getOptionValue("dc");
+        if (cmd.hasOption("serial-consistency"))
+        {
+            for (String value : cmd.getOptionValues("serial-consistency"))
+            {
+                int equals = value.indexOf('=');
+                String keyspace = equals < 0 ? "" : value.substring(0, equals).trim();
+                String level = equals < 0 ? "" : value.substring(equals + 1).trim().toUpperCase(Locale.ROOT);
+                boolean serial = PaxosRollback.SERIAL.equals(level) || PaxosRollback.LOCAL_SERIAL.equals(level);
+                if (keyspace.isEmpty() || !serial)
+                {
+                    err.println("--serial-consistency needs <keyspace>=SERIAL or <keyspace>=LOCAL_SERIAL: " + value);
+                    return EXIT_ERROR;
+                }
+                if (options.serialConsistencies.put(keyspace, level) != null)
+                {
+                    err.println("--serial-consistency names keyspace " + keyspace + " more than once");
+                    return EXIT_ERROR;
+                }
+            }
+        }
+        options.hostname = hostname();
+        options.softwareVersion = FBUtilities.getReleaseVersionString();
+        options.generatedAt = FBUtilities.now().toString();
+
+        PaxosRollbackReport report;
+        try
+        {
+            report = new PaxosRollback(options).run();
+        }
+        catch (PaxosRollback.UsageException e)
+        {
+            err.println(e.getMessage());
+            return EXIT_ERROR;
+        }
+        if (cmd.hasOption("cql"))
+        {
+            // the files of an earlier run go first, so that none is taken for this run's
+            Path file = Path.of(cmd.getOptionValue("cql")).toAbsolutePath();
+            Path localFile = PaxosRollback.localSerialFile(file);
+            Path afterStartFile = PaxosRollback.afterStartFile(file);
+            report.cqlFile = file.toString();
+            report.cqlLocalSerialFile = localFile.toString();
+            report.cqlAfterStartFile = afterStartFile.toString();
+            Files.deleteIfExists(file);
+            Files.deleteIfExists(localFile);
+            Files.deleteIfExists(afterStartFile);
+            // written from the report a statement at a time: a large report is not copied into a string
+            writeTextAtomically(file, w -> PaxosRollback.writeCql(report, PaxosRollback.SERIAL, w));
+            writeTextAtomically(localFile, w -> PaxosRollback.writeCql(report, PaxosRollback.LOCAL_SERIAL, w));
+            writeTextAtomically(afterStartFile, w -> PaxosRollback.writeCqlAfterStart(report, w));
+        }
+        if (cmd.hasOption("json"))
+            writeAtomically(Path.of(cmd.getOptionValue("json")),
+                            json -> JsonUtils.JSON_OBJECT_PRETTY_WRITER.writeValue(json, report));
+        PaxosRollback.print(report, out);
+        return PaxosRollbackReport.NEEDS_ATTENTION.equals(report.result) ? EXIT_BLOCKED : EXIT_READY;
     }
 
     private static int aggregate(CommandLine cmd, PrintStream out, PrintStream err) throws IOException
@@ -240,9 +344,11 @@ public final class DsePreflight
     static void printNodeReport(NodeReport report, PrintStream out)
     {
         NodeReport.Node node = report.node;
-        out.println("DSE 6 preflight inspection for the upgrade to HCD 2.0 (" + NodeReport.TOOL + ' ' + report.softwareVersion + ')');
-        out.println("Node: " + (node.broadcastAddress != null ? node.broadcastAddress : report.hostname) + " (host " + report.hostname + ", host id " + node.hostId +
-                    ", data center " + node.dataCenter + ", rack " + node.rack + ", cluster " + node.clusterName + ')');
+        out.println("DSE 6 preflight inspection for the upgrade to HCD 2.0 (" + NodeReport.TOOL + ' ' +
+                    report.softwareVersion + ')');
+        out.println("Node: " + (node.broadcastAddress != null ? node.broadcastAddress : report.hostname) +
+                    " (host " + report.hostname + ", host id " + node.hostId + ", data center " + node.dataCenter +
+                    ", rack " + node.rack + ", cluster " + node.clusterName + ')');
         String installation = node.installedDseVersion == null ? "" : ", installation " + node.installedDseVersion;
         String dse = node.dseVersion == null ? "" : "DSE " + node.dseVersion + ' ';
         String release = node.releaseVersion == null ? "unknown"
@@ -250,8 +356,9 @@ public final class DsePreflight
         out.println("DSE release: " + release);
         out.println("Peers in nodes/peers: " + peersSummary(report));
         out.println();
-        out.println("Result: " + report.result + " (" + report.count(Finding.Severity.BLOCKING) + " blocking, " + report.count(Finding.Severity.WARNING) +
-                    " warnings, " + report.count(Finding.Severity.INFO) + " notes)");
+        out.println("Result: " + report.result + " (" + report.count(Finding.Severity.BLOCKING) + " blocking, " +
+                    report.count(Finding.Severity.WARNING) + " warnings, " + report.count(Finding.Severity.INFO) +
+                    " notes)");
         printFindings(report.findings, out);
         out.println();
         out.println("storage_compatibility_mode to set: " + (report.storageCompatibilityMode == null
@@ -288,7 +395,8 @@ public final class DsePreflight
                 if (!header)
                 {
                     out.println();
-                    out.println(severity == Finding.Severity.BLOCKING ? "Blocking findings:" : severity == Finding.Severity.WARNING ? "Warnings:" : "Notes:");
+                    out.println(severity == Finding.Severity.BLOCKING ? "Blocking findings:"
+                                : severity == Finding.Severity.WARNING ? "Warnings:" : "Notes:");
                     header = true;
                 }
                 out.println("  [" + finding.code + "] " + finding.message);
@@ -299,11 +407,36 @@ public final class DsePreflight
     /** Writes to a new owner-only temporary file, then renames it: never half written, never through a link. */
     private static void writeAtomically(Path target, byte[] content) throws IOException
     {
+        writeAtomically(target, out -> out.write(content));
+    }
+
+    /** Writes the text of {@code content} to a file, as {@link #writeAtomically(Path, Content)} does. */
+    private static void writeTextAtomically(Path target, Consumer<Writer> content) throws IOException
+    {
+        writeAtomically(target, out -> {
+            Writer writer = new BufferedWriter(new OutputStreamWriter(out, StandardCharsets.UTF_8));
+            content.accept(writer);
+            writer.flush();
+        });
+    }
+
+    /** What {@link #writeAtomically(Path, Content)} writes. */
+    private interface Content
+    {
+        void writeTo(OutputStream out) throws IOException;
+    }
+
+    /** Writes a file whole or not at all: to a temporary file of the same directory, then moved in place. */
+    private static void writeAtomically(Path target, Content content) throws IOException
+    {
         Path absolute = target.toAbsolutePath();
         Path temporary = Files.createTempFile(absolute.getParent(), absolute.getFileName() + ".", ".tmp");
         try
         {
-            Files.write(temporary, content);
+            try (OutputStream out = Files.newOutputStream(temporary))
+            {
+                content.writeTo(out);
+            }
             Files.move(temporary, absolute, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
         }
         catch (IOException | RuntimeException e)
@@ -346,23 +479,53 @@ public final class DsePreflight
     {
         Options options = new Options();
         options.addOption(Option.builder().longOpt("dse-home").hasArg().argName("dir")
-                                .desc("the DSE installation directory (ds_version.txt); default DSE_HOME, else /opt/dse, else /usr/share/dse").build());
+                                .desc("the DSE installation directory (ds_version.txt); default DSE_HOME, else " +
+                                      "/opt/dse, else /usr/share/dse").build());
         options.addOption(Option.builder().longOpt("conf-dir").hasArg().argName("dir")
-                                .desc("DSE's Cassandra configuration directory; default /etc/dse/cassandra, else <dse home>/resources/cassandra/conf").build());
-        options.addOption(Option.builder().longOpt("cassandra-yaml").hasArg().argName("file").desc("DSE's cassandra.yaml; default <conf dir>/cassandra.yaml").build());
+                                .desc("DSE's Cassandra configuration directory; default /etc/dse/cassandra, else " +
+                                      "<dse home>/resources/cassandra/conf").build());
+        options.addOption(Option.builder().longOpt("cassandra-yaml").hasArg().argName("file")
+                                .desc("DSE's cassandra.yaml; default <conf dir>/cassandra.yaml").build());
         options.addOption(Option.builder().longOpt("dse-yaml").hasArg().argName("file")
-                                .desc("DSE's dse.yaml; default /etc/dse/dse.yaml, else <dse home>/resources/dse/conf/dse.yaml").build());
+                                .desc("DSE's dse.yaml; default /etc/dse/dse.yaml, else " +
+                                      "<dse home>/resources/dse/conf/dse.yaml").build());
         options.addOption(Option.builder().longOpt("rackdc").hasArg().argName("file")
                                 .desc("DSE's cassandra-rackdc.properties; default next to cassandra.yaml").build());
         options.addOption(Option.builder().longOpt("data-dir").hasArg().argName("dir")
-                                .desc("a data directory, instead of data_file_directories of cassandra.yaml (repeat for each)").build());
-        options.addOption(Option.builder().longOpt("metadata-dir").hasArg().argName("dir").desc("instead of metadata_directory of cassandra.yaml").build());
-        options.addOption(Option.builder().longOpt("commitlog-dir").hasArg().argName("dir").desc("instead of commitlog_directory of cassandra.yaml").build());
-        options.addOption(Option.builder().longOpt("hints-dir").hasArg().argName("dir").desc("instead of hints_directory of cassandra.yaml").build());
-        options.addOption(Option.builder().longOpt("json").hasArg().argName("file").desc("also write the report as JSON to this file").build());
+                                .desc("a data directory, instead of data_file_directories of cassandra.yaml (repeat " +
+                                      "for each)").build());
+        options.addOption(Option.builder().longOpt("metadata-dir").hasArg().argName("dir")
+                                .desc("instead of metadata_directory of cassandra.yaml").build());
+        options.addOption(Option.builder().longOpt("commitlog-dir").hasArg().argName("dir")
+                                .desc("instead of commitlog_directory of cassandra.yaml").build());
+        options.addOption(Option.builder().longOpt("hints-dir").hasArg().argName("dir")
+                                .desc("instead of hints_directory of cassandra.yaml").build());
+        options.addOption(Option.builder().longOpt("json").hasArg().argName("file")
+                                .desc("also write the report as JSON to this file").build());
         options.addOption(Option.builder().longOpt("aggregate").hasArg().argName("directory")
                                 .desc("check the JSON reports (*.json) of the nodes of a cluster in this directory, " +
                                       "instead of inspecting this node").build());
+        options.addOption(Option.builder().longOpt("paxos-rollback")
+                                .desc("instead of inspecting a DSE node: on a node to roll back to DSE, after the " +
+                                      "drain of HCD 2.0 and before the restore of system, list the partitions with " +
+                                      "an open Paxos round, and those with a commit of HCD 2.0 the snapshot does not " +
+                                      "hold, and write the serial reads that protect them").build());
+        options.addOption(Option.builder().longOpt("snapshot").hasArg().argName("tag")
+                                .desc("with --paxos-rollback: the snapshot the rollback restores; default the only " +
+                                      "pre-hcd-* snapshot of the node").build());
+        options.addOption(Option.builder().longOpt("dc").hasArg().argName("name")
+                                .desc("with --paxos-rollback: this node's data center; default from nodes/local, " +
+                                      "else cassandra-rackdc.properties").build());
+        options.addOption(Option.builder().longOpt("serial-consistency").hasArg().argName("keyspace=level")
+                                .desc("with --paxos-rollback: the serial consistency (SERIAL or LOCAL_SERIAL) the " +
+                                      "tables of a keyspace are written at, needed where the two are different " +
+                                      "quorums; keyspace * for every keyspace not named (repeat for each)").build());
+        options.addOption(Option.builder().longOpt("cql").hasArg().argName("file")
+                                .desc("with --paxos-rollback: write the SERIAL reads to this file, the " +
+                                      "LOCAL_SERIAL reads to <file>-local-serial.cql and the reads to run once DSE " +
+                                      "runs on the node (2 replicas) to <file>-after-start.cql, <file> without its " +
+                                      ".cql (--cql reads.cql: reads-local-serial.cql, reads-after-start.cql), for " +
+                                      "cqlsh -f").build());
         options.addOption(Option.builder("h").longOpt("help").desc("print this help").build());
         return options;
     }
@@ -373,11 +536,15 @@ public final class DsePreflight
         new HelpFormatter().printHelp(writer, 120, USAGE,
                                       "\nInspects a DSE 6.8/6.9 node, read-only, before its upgrade to HCD 2.0. " +
                                       "With --aggregate, checks the JSON reports of the nodes of a cluster " +
-                                      "together.\n\n",
+                                      "together. With --paxos-rollback, lists the open Paxos rounds of a node to " +
+                                      "roll back to DSE and the commits its restore drops, and writes their serial " +
+                                      "reads.\n\n",
                                       options, 2, 2,
                                       "\nExit codes: 0 ready (warnings allowed), " +
                                       "1 blocking findings or cluster not ready, " +
-                                      "2 usage or inspection error.");
+                                      "2 usage or inspection error. With --paxos-rollback: 0 every partition " +
+                                      "listed is covered by the reads listed or needs none, 1 the report needs " +
+                                      "attention, 2 usage or inspection error.");
         writer.flush();
     }
 }

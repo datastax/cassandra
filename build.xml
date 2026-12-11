@@ -822,7 +822,7 @@
     </target>
 
     <!--
-        dsepreflight build file; its tests are in test/unit
+        dsepreflight build file; its tests are in test/unit and test/distributed
         -->
     <property name="dsepreflight.build.src" value="${basedir}/tools/dsepreflight/src" />
     <property name="dsepreflight.build.classes" value="${build.classes}/dsepreflight" />
