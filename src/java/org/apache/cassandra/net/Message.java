@@ -1761,10 +1761,7 @@ public class Message<T>
              : instance().callbacks.responseSerializer(id, from);
     }
 
-    /**
-     * The sizes at the pre-4.0 versions 10 and 11, used in DSE 6 compatibility mode only: allocated on first use, so
-     * that the mode costs a message a single reference when it is off.
-     */
+    /** The sizes at the pre-4.0 versions 10 and 11, used in a DSE mode only: allocated on first use. */
     private Pre40Sizes pre40Sizes;
 
     private static final class Pre40Sizes

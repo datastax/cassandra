@@ -223,11 +223,11 @@ public class DseHintsInPlaceTest extends CQLTester
         }
 
         assertThat(warnings()).filteredOn(w -> w.startsWith("Skipped ")).hasSize(2);
-        assertThat(warnings()).filteredOn(w -> w.startsWith("Hints not acknowledged by DSE 6 node " + peer + ": "))
+        assertThat(warnings()).filteredOn(w -> w.startsWith("Hints not acknowledged by DSE node " + peer + ": "))
                               .hasSize(1);
     }
 
-    /** Not acknowledged by a DSE 6 peer: dispatched at version 11, so the WARN for DSE 6 nodes is logged. */
+    /** Not acknowledged by a DSE 6 peer: dispatched at version 11, so the WARN for DSE nodes is logged. */
     @Test
     public void undeliveredHintsToADse6PeerAreReported() throws Throwable
     {
@@ -250,7 +250,7 @@ public class DseHintsInPlaceTest extends CQLTester
 
         assertThat(spy.messagesIntercepted()).isPositive();
         assertThat(store.hasFiles()).isTrue();
-        assertThat(warnings()).filteredOn(w -> w.startsWith("Hints not acknowledged by DSE 6 node " + peer + ": "))
+        assertThat(warnings()).filteredOn(w -> w.startsWith("Hints not acknowledged by DSE node " + peer + ": "))
                               .hasSize(1);
     }
 

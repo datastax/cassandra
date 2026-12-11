@@ -342,7 +342,7 @@ public class UnfilteredSerializer
     {
         if (localDeletionTime > CellData.MAX_DELETION_TIME_2038_LEGACY_CAP
             && localDeletionTime != Cell.NO_DELETION_TIME)
-            throw new IllegalStateException("DSE 6 compatibility mode: local deletion time " + localDeletionTime +
+            throw new IllegalStateException("DSE compatibility mode: local deletion time " + localDeletionTime +
                                             " is past 2038 and cannot be sent at messaging version " + version +
                                             ", whose deletion times are 32-bit");
     }

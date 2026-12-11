@@ -188,7 +188,7 @@ public class Dse6GossipTest extends TestBaseImpl
             cluster.get(3).startup();
             awaitNewGeneration(cluster, 3);
             List<String> seeded = cluster.get(3).logs()
-                                         .grep(mark, "connecting to the DSE 6 peers .* with the pre-4.0 handshake")
+                                         .grep(mark, "connecting to the DSE peers .* with the pre-4.0 handshake")
                                          .getResult();
             assertThat(seeded).as("the stale rows took both peers for DSE nodes").hasSize(1);
             for (String peer : peers)
@@ -291,7 +291,7 @@ public class Dse6GossipTest extends TestBaseImpl
 
             for (int node = 1; node <= 2; node++)
             {
-                List<String> seeded = cluster.get(node).logs().grep(marks[node - 1], "connecting to the DSE 6 peers")
+                List<String> seeded = cluster.get(node).logs().grep(marks[node - 1], "connecting to the DSE peers")
                                              .getResult();
                 assertThat(seeded).as("node " + node + " seeded the other").hasSize(1);
                 assertThat(seeded.get(0)).contains('/' + addresses[2 - node]);

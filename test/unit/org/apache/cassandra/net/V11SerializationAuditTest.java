@@ -182,6 +182,43 @@ public class V11SerializationAuditTest extends CQLTester
         DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
     }
 
+    /**
+     * In DSE 5.1 compatibility mode the same verbs and payloads round trip at version 11, the pre-4.0 layout DSE 5.1
+     * speaks (Apache Cassandra 3.11's), and the same verbs are refused, as in the DSE 6 compatibility mode.
+     */
+    @Test
+    public void everyPayloadRoundTripsAtVersion11InDse51Mode() throws Throwable
+    {
+        Audit[] audits = { this::everyVerbEitherMapsToThe30DialectOrIsRefused,
+                           this::refusedVerbsAreNotSerialized,
+                           this::requestsRoundTripAtVersion11,
+                           this::responsesRoundTripAtVersion11,
+                           this::headerAndFlagParamBytes,
+                           this::failureResponseBytes,
+                           this::forwardingParamBytes,
+                           this::columnFilterAtVersion11,
+                           this::readResponseAtVersion11,
+                           this::reconciliationFlagIsNotSentAtVersion11,
+                           this::optimizerOptionsAreNotSentAtVersion11,
+                           this::responseReadAtVersion11SerializesAtVersion11,
+                           this::pre40ResponseExpiresWithItsCallback,
+                           this::pre40PayloadWithoutCallbackIsSkipped,
+                           this::hintAcknowledgementAtVersion11,
+                           this::headerParamsRoundTripAtVersion11,
+                           this::extendedDeletionTimesAreNeverSentAtVersion11 };
+        for (Audit audit : audits)
+        {
+            // each in the mode: some end with another mode
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
+            audit.run();
+        }
+    }
+
+    private interface Audit
+    {
+        void run() throws Throwable;
+    }
+
     @Test
     public void everyVerbEitherMapsToThe30DialectOrIsRefused()
     {
@@ -964,7 +1001,7 @@ public class V11SerializationAuditTest extends CQLTester
                     assertThrows(e.getKey(), IllegalStateException.class,
                                  () -> Mutation.serializer.serialize(mutation, out, VERSION_3014));
                 assertTrue(e.getKey() + ": " + refused.getMessage(),
-                           refused.getMessage().matches("DSE 6 compatibility mode: local deletion time \\d+ is past " +
+                           refused.getMessage().matches("DSE compatibility mode: local deletion time \\d+ is past " +
                                                         "2038 and cannot be sent at messaging version " +
                                                         VERSION_3014 + ", whose deletion times are 32-bit"));
             }
@@ -994,7 +1031,7 @@ public class V11SerializationAuditTest extends CQLTester
                 IllegalStateException refused =
                     assertThrows(marker.toString(), IllegalStateException.class,
                                  () -> UnfilteredSerializer.serializer.serialize(marker, helper, out, VERSION_3014));
-                assertEquals("DSE 6 compatibility mode: local deletion time " + past2038 +
+                assertEquals("DSE compatibility mode: local deletion time " + past2038 +
                              " is past 2038 and cannot be sent at messaging version " +
                              VERSION_3014 + ", whose deletion times are 32-bit", refused.getMessage());
             }
@@ -1027,7 +1064,7 @@ public class V11SerializationAuditTest extends CQLTester
             IllegalStateException refused =
                 assertThrows(IllegalStateException.class,
                              () -> Mutation.serializer.serialize(cellTombstone, out, VERSION_3014));
-            assertEquals("DSE 6 compatibility mode: local deletion time " + past2038 +
+            assertEquals("DSE compatibility mode: local deletion time " + past2038 +
                          " is past 2038 and cannot be sent at messaging version " +
                          VERSION_3014 + ", whose deletion times are 32-bit", refused.getMessage());
         }
@@ -1042,7 +1079,7 @@ public class V11SerializationAuditTest extends CQLTester
         IllegalStateException refusedResponse =
             assertThrows(IllegalStateException.class,
                          () -> ReadResponse.serializer.serializedSize(pastCapResponse, VERSION_3014));
-        assertEquals("DSE 6 compatibility mode: local deletion time " + past2038 +
+        assertEquals("DSE compatibility mode: local deletion time " + past2038 +
                      " is past 2038 and cannot be sent at messaging version " + VERSION_3014 +
                      ", whose deletion times are 32-bit",
                      refusedResponse.getMessage());

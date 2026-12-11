@@ -66,9 +66,8 @@ public final class DseReadGuard
         String feature = unsupportedReadFeature(command);
         if (feature != null)
         {
-            DseCompatRefusals.refused("read with " + feature);
-            throw new InvalidRequestException("DSE 6 compatibility mode: " + feature + " is not available until "
-                                              + "storage_compatibility_mode is UPGRADING or later on every node");
+            throw new InvalidRequestException(DseCompatRefusals.refuse("read with " + feature,
+                                                                       DseCompatRefusals.Reason.UPGRADE_IN_PROGRESS));
         }
     }
 

@@ -113,8 +113,24 @@ public class Dse51StartupChecksTest
             Files.write(dir.resolve(name), new byte[0]);
     }
 
-    /** Runs the artefact check and its post-action as {@link StartupChecks#verify} does; returns its INFO lines. */
+    /** The artefact check and its post-action, run as {@link StartupChecks#verify} does. */
+    private static final Check VERIFY_ARTEFACTS =
+        () -> new StartupChecks().withTest(DseStartupChecks.checkDseArtefacts).verify(OPTIONS);
+
+    /** Runs {@link #VERIFY_ARTEFACTS}; returns its INFO lines. */
     private static List<String> verifyArtefacts() throws StartupException
+    {
+        return logLines(Level.INFO, VERIFY_ARTEFACTS);
+    }
+
+    /** A start-up step that can refuse the start. */
+    private interface Check
+    {
+        void run() throws StartupException;
+    }
+
+    /** Runs {@code check}; returns the lines {@link DseStartupChecks} logged at {@code level}. */
+    private static List<String> logLines(Level level, Check check) throws StartupException
     {
         Logger logger = (Logger) LoggerFactory.getLogger(DseStartupChecks.class);
         ListAppender<ILoggingEvent> appender = new ListAppender<>();
@@ -122,19 +138,19 @@ public class Dse51StartupChecksTest
         logger.addAppender(appender);
         try
         {
-            new StartupChecks().withTest(DseStartupChecks.checkDseArtefacts).verify(OPTIONS);
+            check.run();
         }
         finally
         {
             logger.detachAppender(appender);
         }
-        List<String> infos = new ArrayList<>();
+        List<String> lines = new ArrayList<>();
         for (ILoggingEvent event : appender.list)
         {
-            if (event.getLevel() == Level.INFO)
-                infos.add(event.getFormattedMessage());
+            if (event.getLevel() == level)
+                lines.add(event.getFormattedMessage());
         }
-        return infos;
+        return lines;
     }
 
     @Test
@@ -226,15 +242,68 @@ public class Dse51StartupChecksTest
             n.replaceFirst("^CommitLog-" + Dse51Fixtures.COMMIT_LOG_VERSION + '-', "CommitLog-680-"), DSE_5_1));
     }
 
-    /** The marker of a DSE 6 upgrade does not refuse a start in DSE_5_1, which keeps it as it is. */
+    /**
+     * The marker of a DSE 6 upgrade refuses a start in DSE_5_1, whose dialect DSE 6 nodes do not speak, and the marker
+     * of a DSE 5.1 upgrade a start in DSE_6_8; each mode starts with its own marker.
+     */
     @Test
-    public void theMarkerOfADse6UpgradeDoesNotRefuseDse51() throws Exception
+    public void theMarkerOfTheOtherReleaseRefusesTheStart() throws Exception
     {
+        String refusal = "The DSE upgrade marker " + DseUpgradeMarker.path() + " is not of %s: set the " +
+                         "storage_compatibility_mode of the release it names";
         assertThat(DseUpgradeMarker.writeIfAbsent("DSE 6")).isTrue();
-        String content = Files.readString(DseUpgradeMarker.path());
+        assertThatThrownBy(() -> DseStartupChecks.checkDsePeersWithoutFlag.execute(OPTIONS))
+        .isInstanceOf(StartupException.class)
+        .hasMessage(String.format(refusal, "DSE 5.1"));
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         DseStartupChecks.checkDsePeersWithoutFlag.execute(OPTIONS);
-        assertThat(verifyArtefacts()).isEmpty();
-        assertThat(Files.readString(DseUpgradeMarker.path())).isEqualTo(content).startsWith("DSE 6 in-place");
+
+        Files.delete(DseUpgradeMarker.path());
+        assertThat(DseUpgradeMarker.writeIfAbsent("DSE 5.1")).isTrue();
+        assertThatThrownBy(() -> DseStartupChecks.checkDsePeersWithoutFlag.execute(OPTIONS))
+        .isInstanceOf(StartupException.class)
+        .hasMessage(String.format(refusal, "DSE 6"));
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
+        DseStartupChecks.checkDsePeersWithoutFlag.execute(OPTIONS);
+
+        // an empty or hand-written marker names no release: no mode is refused
+        for (String content : new String[]{ "", "upgrade\n" })
+        {
+            Files.writeString(DseUpgradeMarker.path(), content);
+            for (StorageCompatibilityMode mode : new StorageCompatibilityMode[]{ StorageCompatibilityMode.DSE_5_1,
+                                                                                 StorageCompatibilityMode.DSE_6_8 })
+            {
+                DatabaseDescriptor.setStorageCompatibilityMode(mode);
+                DseStartupChecks.checkDsePeersWithoutFlag.execute(OPTIONS);
+            }
+        }
+    }
+
+    /**
+     * In a DSE mode a marker that cannot be read (here a directory) does not refuse the start and gets a WARN naming
+     * it; a missing marker gets none.
+     */
+    @Test
+    public void aMarkerThatCannotBeReadIsLoggedInTheDseModes() throws Exception
+    {
+        assertThat(markerWarnings()).isEmpty();
+        Files.createDirectories(DseUpgradeMarker.path());
+        for (StorageCompatibilityMode mode : new StorageCompatibilityMode[]{ StorageCompatibilityMode.DSE_5_1,
+                                                                             StorageCompatibilityMode.DSE_6_8 })
+        {
+            DatabaseDescriptor.setStorageCompatibilityMode(mode);
+            assertThat(markerWarnings()).as("%s", mode)
+                                        .singleElement()
+                                        .asString()
+                                        .startsWith("Unable to read the DSE upgrade marker " + DseUpgradeMarker.path())
+                                        .endsWith(": the release it names is not checked");
+        }
+    }
+
+    /** Runs {@link DseStartupChecks#checkDsePeersWithoutFlag}; returns its WARN lines. */
+    private static List<String> markerWarnings() throws StartupException
+    {
+        return logLines(Level.WARN, () -> DseStartupChecks.checkDsePeersWithoutFlag.execute(OPTIONS));
     }
 
     /** A marker that cannot be written is logged as an ERROR naming DSE 5.1, and the start goes on. */
@@ -244,23 +313,9 @@ public class Dse51StartupChecksTest
         // the metadata directory is a file: the marker's directory cannot be created
         Path notADirectory = Files.createFile(root.resolve("not-a-directory"));
         DatabaseDescriptor.setMetadataDirectory(new File(notADirectory));
-        Logger logger = (Logger) LoggerFactory.getLogger(DseStartupChecks.class);
-        ListAppender<ILoggingEvent> appender = new ListAppender<>();
-        appender.start();
-        logger.addAppender(appender);
-        try
-        {
-            new StartupChecks().withTest(DseStartupChecks.checkDseArtefacts).verify(OPTIONS);
-        }
-        finally
-        {
-            logger.detachAppender(appender);
-        }
-        assertThat(appender.list).filteredOn(e -> e.getLevel() == Level.ERROR)
-                                 .extracting(ILoggingEvent::getFormattedMessage)
-                                 .containsExactly("Unable to write the DSE 5.1 upgrade marker " +
-                                                  DseUpgradeMarker.path() + ": create it by hand, or a later start " +
-                                                  "without the DSE 5.1 mode is not refused");
+        assertThat(logLines(Level.ERROR, VERIFY_ARTEFACTS))
+        .containsExactly("Unable to write the DSE 5.1 upgrade marker " + DseUpgradeMarker.path() + ": create it by " +
+                         "hand, or a later start without the DSE 5.1 mode is not refused");
     }
 
     @Test

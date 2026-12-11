@@ -214,8 +214,17 @@ public class StartupClusterConnectivityChecker
             // DSE 6.8/6.9 advertises itself with value higher than VERSION_40, thus we need to compare it with VERSION_DSE_68
             boolean detectedDse = known && MessagingService.instance().versions.getRaw(peer) >= MessagingService.VERSION_DSE_68;
             if (MessagingService.instance().versions.get(peer) < MessagingService.VERSION_40 || detectedDse)
+            {
                 // DSE 6.x doesn't support PING_REQ, and while C* 3.x does, PING only improves rolling restart times. CASSANDRA-13993 → CASSANDRA-14447
+                // In a DSE mode the two pings count as answered, so that such a peer is waited for until it is alive
+                if (DseCompat.enabled())
+                {
+                    Message<NoPayload> answer = Message.synthetic(peer, Verb.PING_RSP, NoPayload.noPayload);
+                    responseHandler.onResponse(answer);
+                    responseHandler.onResponse(answer);
+                }
                 continue;
+            }
 
             MessagingService.instance().sendWithCallback(small, peer, responseHandler, SMALL_MESSAGES);
             MessagingService.instance().sendWithCallback(large, peer, responseHandler, LARGE_MESSAGES);

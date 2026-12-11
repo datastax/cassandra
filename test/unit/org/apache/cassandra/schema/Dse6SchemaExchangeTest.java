@@ -118,8 +118,8 @@ public class Dse6SchemaExchangeTest extends CQLTester
         long before = DseCompatRefusals.count(DefaultSchemaUpdateHandler.SCHEMA_PULL_WITHOUT_SCHEMA);
         withLogAppender(DefaultSchemaUpdateHandler.class, appender -> {
             assertThat(handler().schemaMutationsForPull(dsePeer)).isEmpty();
-            assertThat(messages(appender)).contains("Answering with no schema the schema pulls of DSE 6 nodes " +
-                                                    "(first: " + dsePeer + "): in the DSE 6 mode no schema crosses " +
+            assertThat(messages(appender)).contains("Answering with no schema the schema pulls of DSE nodes " +
+                                                    "(first: " + dsePeer + "): in the DSE modes no schema crosses " +
                                                     "between this node and DSE nodes");
         });
         assertThat(DseCompatRefusals.count(DefaultSchemaUpdateHandler.SCHEMA_PULL_WITHOUT_SCHEMA)).isEqualTo(before + 1);
@@ -141,7 +141,7 @@ public class Dse6SchemaExchangeTest extends CQLTester
             assertThat(handler().schemaMutationsForPull(unknownPeer)).isNull();
             assertThat(messages(appender)).contains("Answering with a failure the schema pulls of peers not at this " +
                                                     "node's messaging version (first: " + unknownPeer + "): the " +
-                                                    "DSE 6 mode sends the schema only at that version");
+                                                    "DSE modes send the schema only at that version");
         });
         assertThat(DseCompatRefusals.count(DefaultSchemaUpdateHandler.SCHEMA_PULL_WITHOUT_SCHEMA)).isEqualTo(before);
     }
@@ -205,7 +205,7 @@ public class Dse6SchemaExchangeTest extends CQLTester
         withLogAppender(DefaultSchemaUpdateHandler.class, appender -> {
             push(dsePeer, pushedKeyspace);
             assertThat(messages(appender)).contains("Ignoring the schema pushes of peers not at this node's " +
-                                                    "messaging version (first: " + dsePeer + "): in the DSE 6 mode " +
+                                                    "messaging version (first: " + dsePeer + "): in the DSE modes " +
                                                     "a DSE node's schema change does not reach this node");
         });
         assertThat(Schema.instance.getKeyspaceMetadata(pushedKeyspace)).isNull();
@@ -215,6 +215,22 @@ public class Dse6SchemaExchangeTest extends CQLTester
         push(upgradedPeer, pushedKeyspace);
         assertThat(Schema.instance.getKeyspaceMetadata(pushedKeyspace)).isNotNull();
         assertThat(DseCompatRefusals.count(DefaultSchemaUpdateHandler.SCHEMA_PUSH_IGNORED)).isEqualTo(before + 1);
+    }
+
+    /** In the DSE 5.1 mode a DSE 5.1 peer at version 11 gets no schema and its pushes are ignored, as in DSE_6_8. */
+    @Test
+    public void noSchemaExchangedWithTheDsePeerInDse51Mode()
+    {
+        setModeAndPeers(StorageCompatibilityMode.DSE_5_1);
+        pushedKeyspace = "pushed_in_dse51_mode";
+        long pulls = DseCompatRefusals.count(DefaultSchemaUpdateHandler.SCHEMA_PULL_WITHOUT_SCHEMA);
+        long pushes = DseCompatRefusals.count(DefaultSchemaUpdateHandler.SCHEMA_PUSH_IGNORED);
+        assertThat(handler().schemaMutationsForPull(dsePeer)).isEmpty();
+        push(dsePeer, pushedKeyspace);
+        assertThat(Schema.instance.getKeyspaceMetadata(pushedKeyspace)).isNull();
+        assertThat(DseCompatRefusals.count(DefaultSchemaUpdateHandler.SCHEMA_PULL_WITHOUT_SCHEMA)).isEqualTo(pulls + 1);
+        assertThat(DseCompatRefusals.count(DefaultSchemaUpdateHandler.SCHEMA_PUSH_IGNORED)).isEqualTo(pushes + 1);
+        assertThat(handler().schemaMutationsForPull(upgradedPeer)).isNotEmpty();
     }
 
     @Test

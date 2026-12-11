@@ -1952,7 +1952,7 @@ public class Gossiper implements IFailureDetectionEventListener, GossiperMBean, 
             EndpointState remoteState = entry.getValue();
 
             // DSE 6 compatibility mode: a DSE node gossips its addresses and ports as separate states
-            if (DseCompat.enabled())
+            if (DseCompat.isDse6())
                 DseGossipStates.deriveAddressesAndPorts(ep, remoteState, localEpStatePtr);
 
             if (!hasMajorVersion3Nodes)
