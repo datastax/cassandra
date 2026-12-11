@@ -36,6 +36,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
@@ -68,8 +69,6 @@ import org.apache.cassandra.dht.Murmur3Partitioner;
 import org.apache.cassandra.dht.Range;
 import org.apache.cassandra.dht.Token;
 import org.apache.cassandra.exceptions.RepairException;
-import org.apache.cassandra.gms.ApplicationState;
-import org.apache.cassandra.gms.Gossiper;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.locator.TokenMetadata;
 import org.apache.cassandra.net.Message;
@@ -329,7 +328,8 @@ public class RepairJobTest
 
     /**
      * A node joins the ring and leaves it again while the job validates, as in a bootstrap followed by a removenode:
-     * the participants are the natural replicas at the job's start and at its end, but were not in between.
+     * the participants are the natural replicas at the job's start and at its end, but were not in between. The ring is
+     * changed directly, as by a caller other than StorageService's gossip handlers.
      */
     @Test
     public void testRingChangeDuringJobRecordsNoPurgeCoverage() throws Exception
@@ -341,28 +341,29 @@ public class RepairJobTest
         try
         {
             AtomicBoolean ringChanged = new AtomicBoolean();
+            AtomicLong placementChanges = new AtomicLong();
             AtomicInteger asks = new AtomicInteger();
             List<Pair<Message<?>, InetAddressAndPort>> records = new CopyOnWriteArrayList<>();
             runPurgeCoverageJob(ring, asks, records, () -> {
                 if (ringChanged.compareAndSet(false, true))
                 {
-                    UUID hostId4 = UUID.randomUUID();
-                    ring.updateHostId(hostId4, addr4);
+                    long before = ring.getPlacementChanges();
+                    ring.updateHostId(UUID.randomUUID(), addr4);
                     ring.updateNormalToken(new Murmur3Partitioner.LongToken(50), addr4);
-                    // removed as gossip has StorageService remove a node, announcing that it left the ring
-                    StorageService.instance.onChange(addr4, ApplicationState.STATUS_WITH_PORT,
-                                                     StorageService.instance.valueFactory.removedNonlocal(hostId4, Gossiper.computeExpireTime()));
+                    ring.removeEndpoint(addr4);
+                    placementChanges.set(ring.getPlacementChanges() - before);
                 }
             });
 
             assertThat(job.get(TEST_TIMEOUT_S, TimeUnit.SECONDS).stats).isEmpty();
             assertTrue(ringChanged.get());
+            // the join and the leave
+            assertEquals(2, placementChanges.get());
             assertEquals(0, asks.get());
             assertTrue(records.isEmpty());
         }
         finally
         {
-            Gossiper.runInGossipStageBlocking(() -> Gossiper.instance.unsafeAnnulEndpoint(addr4));
             ring.clearUnsafe();
             DatabaseDescriptor.setRepairCoveredTombstonePurgeEnabled(flagBefore);
         }

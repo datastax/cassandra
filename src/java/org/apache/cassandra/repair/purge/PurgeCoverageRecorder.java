@@ -26,7 +26,6 @@ import java.util.UUID;
 import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicLong;
 import javax.annotation.Nullable;
 
 import com.google.common.annotations.VisibleForTesting;
@@ -56,8 +55,6 @@ import org.apache.cassandra.repair.messages.PurgeCoverageRequest;
 import org.apache.cassandra.repair.messages.PurgeCoverageResponse;
 import org.apache.cassandra.repair.messages.RepairMessage;
 import org.apache.cassandra.service.ActiveRepairService;
-import org.apache.cassandra.service.IEndpointLifecycleSubscriber;
-import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.streaming.PreviewKind;
 import org.apache.cassandra.utils.JVMStabilityInspector;
 import org.apache.cassandra.utils.NoSpamLogger;
@@ -164,7 +161,8 @@ public final class PurgeCoverageRecorder extends AsyncFuture<Boolean>
      * Whether the repair, as this node coordinated it, can cover the deletions of the job's ranges on every replica: a
      * full repair, syncing data both ways between every pair of participants, which are exactly the natural replicas of
      * every token of the ranges, none of them pending, both when the job started and now, in a keyspace without transient
-     * replicas, with no node joining, leaving or moving in between; and the flag and the table's option are on here.
+     * replicas, with no node joining, leaving or moving, and no node's location or host id changing, in between; and the
+     * flag and the table's option are on here.
      * Whether each participant validated with the rule applied is for it to tell.
      *
      * @param ringAtStart what {@link RingAtStart#capture} told when the job started
@@ -206,7 +204,7 @@ public final class PurgeCoverageRecorder extends AsyncFuture<Boolean>
         if (session.state.commonRange.hasSkippedReplicas)
             return Coverage.notCovering("the forced repair left out a replica that was down");
 
-        return ringAtStart.since(allReplicas(cfs.keyspace, desc.ranges, allEndpoints));
+        return ringAtStart.since(allReplicas(cfs.keyspace, desc.ranges, allEndpoints), cfs.keyspace);
     }
 
     /**
@@ -286,23 +284,24 @@ public final class PurgeCoverageRecorder extends AsyncFuture<Boolean>
 
     /**
      * What the ring told of a job's participants when it started: whether they were exactly the natural replicas of every
-     * token of its ranges, none of them pending, and how many nodes had joined, left or moved by then. The participants of
-     * a job during which a node joined and left again, or moved and moved back, were the natural replicas at its start
-     * and at its end but not in between, and a deletion written in between may reach one of them only after its
-     * validation, streamed by the change that undid the first one; so the job does not cover deletions.
+     * token of its ranges, none of them pending, and how often the placement of data had changed by then (see
+     * {@link TokenMetadata#getPlacementChanges}). The participants of a job during which a node joined and left again,
+     * or moved and moved back, were the natural replicas at its start and at its end but not in between, and a deletion
+     * written in between may reach one of them only after its validation, streamed by the change that undid the first
+     * one; so the job does not cover deletions.
      * <p>
-     * A node restarting with its tokens unchanged is not counted, so that it does not void the jobs in flight. Nor is a
-     * pending range that comes and goes in between: the participants, the natural replicas throughout, received every
-     * write the pending replica did, and nothing was streamed to them.
+     * A node restarting with its tokens, location and host id unchanged is not counted, so that it does not void the jobs
+     * in flight. Nor is a pending range that comes and goes in between: the participants, the natural replicas
+     * throughout, received every write the pending replica did, and nothing was streamed to them.
      */
     public static final class RingAtStart
     {
-        private final long ringChanges;
+        private final long placementChanges;
         private final Coverage replicas;
 
-        private RingAtStart(long ringChanges, Coverage replicas)
+        private RingAtStart(long placementChanges, Coverage replicas)
         {
-            this.ringChanges = ringChanges;
+            this.placementChanges = placementChanges;
             this.replicas = replicas;
         }
 
@@ -321,8 +320,8 @@ public final class PurgeCoverageRecorder extends AsyncFuture<Boolean>
             try
             {
                 // counted before the ring is read, so that a change the read misses is counted after this
-                long ringChanges = RingChanges.instance.count();
-                return new RingAtStart(ringChanges, allReplicas(cfs.keyspace, desc.ranges, allEndpoints));
+                long placementChanges = cfs.keyspace.getReplicationStrategy().getTokenMetadata().getPlacementChanges();
+                return new RingAtStart(placementChanges, allReplicas(cfs.keyspace, desc.ranges, allEndpoints));
             }
             catch (Throwable t)
             {
@@ -334,14 +333,15 @@ public final class PurgeCoverageRecorder extends AsyncFuture<Boolean>
         }
 
         /**
-         * StorageService announces a join, a leave or a move once the ring shows it, one change after another, so once a
-         * read of the ring shows a change undone, the change has been counted: the count is read after the ring.
+         * The ring counts each change as it makes it, under the same lock, so once a read of the ring shows a change
+         * undone, the change has been counted: the count is read after the ring.
          *
          * @param replicas what {@link #allReplicas} tells now
-         * @return the participants if they are the natural replicas they were when the job started, with no node joining,
-         * leaving or moving since, or else why not
+         * @param keyspace the keyspace whose ring {@link #allReplicas} read
+         * @return the participants if they are the natural replicas they were when the job started, with no change of the
+         * placement of data since, or else why not
          */
-        private Coverage since(Coverage replicas)
+        private Coverage since(Coverage replicas, Keyspace keyspace)
         {
             if (replicas.participants == null)
                 return replicas;
@@ -349,8 +349,8 @@ public final class PurgeCoverageRecorder extends AsyncFuture<Boolean>
                 return Coverage.notCovering("when the job started, " + this.replicas.notCoveringReason);
             if (!replicas.participants.equals(this.replicas.participants))
                 return Coverage.notCovering("the host ids of the participants changed since the job started");
-            if (RingChanges.instance.count() != ringChanges)
-                return Coverage.notCovering("a node joined, left or moved since the job started");
+            if (keyspace.getReplicationStrategy().getTokenMetadata().getPlacementChanges() != placementChanges)
+                return Coverage.notCovering("a node joined, left or moved, or the location or host id of a node changed, since the job started");
             return replicas;
         }
     }
@@ -385,56 +385,6 @@ public final class PurgeCoverageRecorder extends AsyncFuture<Boolean>
         private static Coverage notCovering(String reason)
         {
             return new Coverage(null, reason);
-        }
-    }
-
-    /**
-     * Counts the nodes that join, leave or move, as StorageService announces them: these change the normal tokens of the
-     * ring. A node restarting with its tokens unchanged is none of them. Counts from the start of the first job that
-     * reads it.
-     */
-    private static final class RingChanges implements IEndpointLifecycleSubscriber
-    {
-        private static final RingChanges instance = new RingChanges();
-
-        private final AtomicLong count = new AtomicLong();
-
-        private RingChanges()
-        {
-            StorageService.instance.register(this);
-        }
-
-        private long count()
-        {
-            return count.get();
-        }
-
-        @Override
-        public void onJoinCluster(InetAddressAndPort endpoint)
-        {
-            count.incrementAndGet();
-        }
-
-        @Override
-        public void onLeaveCluster(InetAddressAndPort endpoint)
-        {
-            count.incrementAndGet();
-        }
-
-        @Override
-        public void onMove(InetAddressAndPort endpoint)
-        {
-            count.incrementAndGet();
-        }
-
-        @Override
-        public void onUp(InetAddressAndPort endpoint)
-        {
-        }
-
-        @Override
-        public void onDown(InetAddressAndPort endpoint)
-        {
         }
     }
 

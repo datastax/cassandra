@@ -416,7 +416,26 @@ public class PurgeCoverageRecorderTest extends CQLTester
         ring.announceLeft(node4, hostId4, 50);
 
         assertTrue(covers(session));
-        assertEquals("a node joined, left or moved since the job started", whyNotCovering(session, ringAtStart));
+        assertEquals("a node joined, left or moved, or the location or host id of a node changed, since the job started",
+                     whyNotCovering(session, ringAtStart));
+    }
+
+    /**
+     * A node moved away and back while the job ran, with this node seeing only its normal state with other tokens each
+     * time, as when it misses the moving state in between: StorageService announces no move.
+     */
+    @Test
+    public void movedAndBackSinceJobStartDoesNotCover()
+    {
+        RepairSession session = coveringSession();
+        PurgeCoverageRecorder.RingAtStart ringAtStart = ringAtStart(session);
+
+        ring.announceNormal(node3, hostId3, 250);
+        ring.announceNormal(node3, hostId3, 200);
+
+        assertTrue(covers(session));
+        assertEquals("a node joined, left or moved, or the location or host id of a node changed, since the job started",
+                     whyNotCovering(session, ringAtStart));
     }
 
     /**
