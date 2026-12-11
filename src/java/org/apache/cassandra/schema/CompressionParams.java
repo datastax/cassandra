@@ -446,6 +446,15 @@ public final class CompressionParams
         return maxCompressedLength;
     }
 
+    /** These parameters without {@link #MIN_COMPRESS_RATIO}: for big {@code m*}, whose readers decompress all. */
+    public CompressionParams withEveryChunkCompressed()
+    {
+        if (maxCompressedLength == Integer.MAX_VALUE)
+            return this;
+        return new CompressionParams(sstableCompressor, chunkLength, Integer.MAX_VALUE, DEFAULT_MIN_COMPRESS_RATIO,
+                                     otherOptions);
+    }
+
     private static Class<?> parseCompressorClass(String className) throws ConfigurationException
     {
         if (className == null || className.isEmpty())

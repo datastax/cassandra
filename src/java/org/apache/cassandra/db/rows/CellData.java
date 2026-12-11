@@ -58,9 +58,9 @@ public interface CellData<V, C extends CellData<?, ?>> extends IDataSize
     {
         // Nodes in HCD_1 and CASSANDRA_4 advertise the messaging version of UPGRADING, so the cluster version can't tell
         // whether a peer still writes formats limited to 2038.
-        // bti bb stores signed 32-bit deletion times: the tools and clients of a DSE 6 mode, which run with the
-        // storage mode NONE, are capped too (DseCompat#writesForDse6).
-        return DatabaseDescriptor.getStorageCompatibilityMode().disabled() && !DseCompat.writesForDse6()
+        // bti bb and big me store signed 32-bit deletion times: the tools and clients of a DSE mode, which run with the
+        // storage mode NONE, are capped too (DseCompat#writesForDse).
+        return DatabaseDescriptor.getStorageCompatibilityMode().disabled() && !DseCompat.writesForDse()
                ? MAX_DELETION_TIME
                : MAX_DELETION_TIME_2038_LEGACY_CAP;
     }

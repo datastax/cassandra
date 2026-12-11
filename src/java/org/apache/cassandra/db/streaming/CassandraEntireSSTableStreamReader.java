@@ -28,6 +28,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.config.DseCompatibilityConfig;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.Directories;
 import org.apache.cassandra.db.lifecycle.LifecycleNewTracker;
@@ -38,6 +39,7 @@ import org.apache.cassandra.io.sstable.IOOptions;
 import org.apache.cassandra.io.sstable.SSTableMultiWriter;
 import org.apache.cassandra.io.sstable.SSTableZeroCopyWriter;
 import org.apache.cassandra.io.sstable.format.Version;
+import org.apache.cassandra.io.sstable.format.big.BigFormat;
 import org.apache.cassandra.io.sstable.metadata.StatsMetadata;
 import org.apache.cassandra.io.util.DataInputPlus;
 import org.apache.cassandra.io.util.File;
@@ -99,7 +101,7 @@ public class CassandraEntireSSTableStreamReader implements IStreamReader
             // schema was dropped during streaming
             throw new IOException("Table " + tableId + " was dropped during streaming");
         }
-        refuseWhatDse6DoesNotRead();
+        refuseWhatDseDoesNotRead();
 
         ComponentManifest manifest = header.componentManifest;
         long totalSize = manifest.totalSize();
@@ -174,19 +176,27 @@ public class CassandraEntireSSTableStreamReader implements IStreamReader
     }
 
     /**
-     * In the DSE 6 mode, refuses an sstable DSE 6 does not read ({@link DseStartupChecks#isSSTableVersionRefused}): it
-     * would be written as it was sent, DSE 6 could not read it after a rollback, and the node's next start in the mode
-     * would refuse it. Only a node outside the mode sends one: the start of a node in the mode refuses every sstable
-     * DSE 6 does not read.
+     * In a DSE mode, refuses an sstable the DSE release does not read: it would be written as it was sent, and DSE
+     * could not read it after a rollback. In DSE_5_1 anything but big {@code me}; in a DSE 6 mode what
+     * {@link DseStartupChecks#isSSTableVersionRefused} refuses. Only a node outside the mode sends one: big
+     * {@code me} is never sent whole (old bloom filter layout), a node in DSE_5_1 sends no whole sstable, and the
+     * start of a node in a DSE 6 mode refuses every sstable DSE 6 does not read.
      */
-    private void refuseWhatDse6DoesNotRead() throws IOException
+    private void refuseWhatDseDoesNotRead() throws IOException
     {
-        Version version = header.version;
         StorageCompatibilityMode mode = DatabaseDescriptor.getConfiguredStorageCompatibilityMode();
-        if (!mode.isDse6() || !DseStartupChecks.isSSTableVersionRefused(version.format.name(), version.version, mode))
+        if (!mode.isDse())
             return;
-        String what = "entire-sstable streams of sstables DSE 6 does not read";
+        Version version = header.version;
+        boolean refused = mode.isDse51()
+                          ? !BigFormat.is(version.format)
+                            || !DseCompatibilityConfig.DSE_51_BIG_VERSION.equals(version.version)
+                          : DseStartupChecks.isSSTableVersionRefused(version.format.name(), version.version, mode);
+        if (!refused)
+            return;
         String found = version.toFormatAndVersionString() + " from " + session.peer;
+        String what = "entire-sstable streams of sstables " + DseCompatibilityConfig.dseRelease(mode) +
+                      " does not read";
         throw new IOException(DseCompatRefusals.refuse(what, DseCompatRefusals.Reason.ROLLBACK_UNREADABLE, found) +
                               "; set stream_entire_sstables: false on the nodes outside the mode");
     }

@@ -51,12 +51,15 @@ public final class BloomFilterSerializer implements IGenericSerializer<BloomFilt
         return newFormatInstance;
     }
 
+    /** The old format: big {@code me} in the DSE 5.1 mode, and in every mode a filter rebuilt for an old sstable. */
     @Override
     public void serialize(BloomFilter bf, DataOutputStreamPlus out) throws IOException
     {
-        assert !oldFormat : "Filter should not be serialized in old format";
         out.writeInt(bf.hashCount);
-        bf.bitset.serialize(out);
+        if (oldFormat)
+            bf.bitset.serializeOldBfFormat(out);
+        else
+            bf.bitset.serialize(out);
     }
 
     /**

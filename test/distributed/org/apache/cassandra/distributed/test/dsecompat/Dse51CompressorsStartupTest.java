@@ -104,7 +104,7 @@ public class Dse51CompressorsStartupTest extends TestBaseImpl
             IInvokableInstance node = restartedInTheMode(cluster, true);
             assertThat(node.callOnInstance(DseCompat::isDse51)).isTrue();
             // announced once, at the start in the mode, with the version the node writes
-            assertThat(node.logs().grep("Running in storage_compatibility_mode DSE_5_1: the node writes big nb " +
+            assertThat(node.logs().grep("Running in storage_compatibility_mode DSE_5_1: the node writes big me " +
                                         "sstables with numeric generations").getResult())
             .hasSize(1);
         }
