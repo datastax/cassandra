@@ -33,6 +33,7 @@ import org.apache.cassandra.net.DsePeers;
 import org.apache.cassandra.net.Message;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.net.Verb;
+import org.apache.cassandra.utils.JsonUtils;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -46,6 +47,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 public class Dse51GossipDigestAckTest
 {
     private static final Dse51Fixtures DSE51 = DseFixtures.dse51();
+    /** The last ordinal DSE 5.1 knows. */
+    private static final int DSE51_MAX_ORDINAL = 24;
 
     private StorageCompatibilityMode modeBefore;
 
@@ -94,6 +97,32 @@ public class Dse51GossipDigestAckTest
             assertThat(DsePeers.gossipedNetVersion(state)).as(node).isEqualTo(MessagingService.VERSION_3014);
             assertThat(DsePeers.gossipedDseVersion(state)).as(node).isEqualTo(-1);
             assertThat(value(state, ApplicationState.X_11_PADDING)).as(node).contains(Dse51Fixtures.DSE_VERSION);
+            // the capture: DSE 5.1's highest ordinal
+            assertThat(state.states()).as(node).allMatch(s -> s.getKey().ordinal() <= DSE51_MAX_ORDINAL);
+        }
+    }
+
+    /** The DSE state this node gossips in the mode has the entries of the captured ones but server id and health. */
+    @Test
+    public void thisNodeGossipsTheDseStateInDse51Form() throws Exception
+    {
+        Dse51Fixtures.Message captured = DSE51.messages("gossip-digest-ack").get(0);
+        InetAddressAndPort sender = InetAddressAndPort.getByName(captured.from);
+        Message<GossipDigestAck> message;
+        try (DataInputBuffer in = new DataInputBuffer(captured.bytes))
+        {
+            message = Message.serializer.deserialize(in, sender, MessagingService.VERSION_3014);
+        }
+        VersionedValue.VersionedValueFactory factory =
+            new VersionedValue.VersionedValueFactory(DatabaseDescriptor.getPartitioner());
+        Map<String, Object> published = JsonUtils.fromJsonMap(factory.dseState(Dse51Fixtures.DSE_VERSION).value);
+        for (EndpointState state : message.payload.getEndpointStateMap().values())
+        {
+            Map<String, Object> dseState = JsonUtils.fromJsonMap(value(state, ApplicationState.X_11_PADDING));
+            dseState.remove("server_id");
+            dseState.remove("health");
+            dseState.put("active", "true"); // "false" for the node that had just restarted
+            assertThat(published).isEqualTo(dseState);
         }
     }
 

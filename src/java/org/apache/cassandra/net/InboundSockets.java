@@ -220,13 +220,13 @@ class InboundSockets
         InboundConnectionSettings       settings = template.withDefaults();
         InboundConnectionSettings legacySettings = template.withLegacySslStoragePortDefaults();
 
-        // DSE 6 nodes dial ssl_storage_port for the connections they encrypt, whatever legacy_ssl_storage_port_enabled
+        // DSE nodes dial ssl_storage_port for the connections they encrypt, whatever legacy_ssl_storage_port_enabled
         boolean forDse = DseTlsPorts.listensOnSslStoragePortForDse(settings.encryption);
         if (settings.encryption.legacy_ssl_storage_port_enabled || forDse)
         {
             if (forDse)
-                logger.info("DSE 6 compatibility mode: also listening with TLS only on {} (ssl_storage_port) " +
-                            "for DSE 6 nodes", legacySettings.bindAddress);
+                logger.info("DSE compatibility mode: also listening with TLS only on {} (ssl_storage_port) " +
+                            "for DSE nodes", legacySettings.bindAddress);
             // Initialize hot reloading here rather than in org.apache.cassandra.security.SSLFactory.initHotReloading
             // as the legacySettings.encryption.sslContextFactory is not shared outside the messaging system.
             // Any SslContexts created will be checked when checkCertFilesForHotReloading is called if initialization

@@ -169,7 +169,7 @@ public class AnnouncedDsePeersTest
 
     private static String announcedLine(int version)
     {
-        return "DSE 6 compatibility mode: 127.0.0.228 sent a DSE-flagged first message at DSE messaging version " +
+        return "DSE compatibility mode: 127.0.0.228 sent a DSE-flagged first message at DSE messaging version " +
                version + "; used for the TLS port of that address and to record it at the dialect while its " +
                "gossip names no DSE version";
     }

@@ -163,17 +163,20 @@ public final class DseDialectVersions
      * announcement.
      *
      * @param requestedVersion the version the peer's first message requested
+     * @param type the connection type of the peer's first message
      */
-    static void recordHandshakeVersion(InetAddressAndPort peer, int version, int requestedVersion)
+    static void recordHandshakeVersion(InetAddressAndPort peer, int version, int requestedVersion, ConnectionType type)
     {
         EndpointMessagingVersions versions = MessagingService.instance().versions;
         if (version >= VERSION_40)
             AnnouncedDsePeers.forget(peer); // it handshook as a node of this software
-        // the peer is DSE whatever gossip says: its first message is one only DSE sends, or DSE 6.8.65's plain
-        // reconnect after announcing DSE. A 4.0-style first message also carries 12 in its legacy byte
-        // (acceptVersions.min of a node without the mode), so only a pre-4.0 handshake can show a DSE peer.
+        // the peer is DSE whatever gossip says: its first message is one only DSE sends (DSE leaves the connection
+        // type bits at 0, which this software's pre-4.0 first messages always set), or DSE 6.8.65's plain reconnect
+        // after announcing DSE. A 4.0-style first message also carries 12 in its legacy byte (acceptVersions.min of a
+        // node without the mode), so only a pre-4.0 handshake can show a DSE peer.
         boolean peerIsDse = version < VERSION_40
-                            && (requestedVersion == DseCompat.DSE_VERSION_BYTE
+                            && (type == ConnectionType.LEGACY_MESSAGES
+                                || requestedVersion == DseCompat.DSE_VERSION_BYTE
                                 || requestedVersion == DseCompat.NET_VERSION_PUBLISHED
                                 || (requestedVersion == DseCompat.DSE_DIALECT && AnnouncedDsePeers.announced(peer)));
         boolean keep;

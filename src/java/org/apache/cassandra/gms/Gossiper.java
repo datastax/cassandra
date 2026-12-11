@@ -2802,7 +2802,9 @@ public class Gossiper implements IFailureDetectionEventListener, GossiperMBean, 
      */
     public boolean hasMajorVersion3OrUnknownNodes()
     {
-        return isUpgradingFromVersionLowerThan(CassandraVersion.CASSANDRA_4_0) || // this is quite obvious
+        // in DSE_5_1 a node can roll back to DSE 5.1, which reads only the pre-4.0 states of its peers
+        return DseCompat.isDse51() ||
+               isUpgradingFromVersionLowerThan(CassandraVersion.CASSANDRA_4_0) || // this is quite obvious
                // this is not so obvious:// however if we discovered only nodes at current version so far (in particular only this node),
                // but still there are nodes with unknown version, we also want to report that the cluster may have nodes at 3.x
                hasNodeWithUnknownVersion;
