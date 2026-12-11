@@ -162,14 +162,18 @@ public class TrieBackedPartition implements Partition
 
     protected static ContentBuilder build(UnfilteredRowIterator iterator, boolean collectDataSize)
     {
-        ContentBuilder builder = new ContentBuilder(iterator.metadata(), iterator.partitionLevelDeletion(), iterator.isReverseOrder(), collectDataSize);
+        return build(iterator, new ContentBuilder(iterator.metadata(), iterator.partitionLevelDeletion(), iterator.isReverseOrder(), collectDataSize));
+    }
 
+    protected static <B extends ContentBuilder> B build(UnfilteredRowIterator iterator, B builder)
+    {
         builder.addStatic(iterator.staticRow());
 
         while (iterator.hasNext())
             builder.addUnfiltered(iterator.next());
 
-        return builder.complete();
+        builder.complete();
+        return builder;
     }
 
     /// Create a row with the given properties and content, making sure to copy all off-heap data to keep it alive when
@@ -255,6 +259,37 @@ public class TrieBackedPartition implements Partition
         // The mutators used with this method do not apply existing deletions to the incoming data, so the root
         // content of the row is now also in the destination trie.
         return row.trie().get(ByteComparable.EMPTY) != null;
+    }
+
+    /// Put the given row in the trie, used by methods to build stand-alone partitions where each row is new to the
+    /// trie. Rows that are not trie-backed are written directly into the trie.
+    ///
+    /// @param trie       destination trie
+    /// @param mutator    destination trie's mutator, made by [#makeNoConflictMutator]
+    /// @param comparator for converting key to byte-comparable
+    /// @param row        content to put
+    /// @return true if the row has live data, as for [#putInTrie(InMemoryDeletionAwareTrie.Mutator, TableMetadata, ClusteringComparator, Row)]
+    protected static boolean putInTrie(InMemoryDeletionAwareTrie<Object, TrieTombstoneMarker> trie,
+                                       InMemoryDeletionAwareTrie<Object, TrieTombstoneMarker>.Mutator<Object, TrieTombstoneMarker> mutator,
+                                       TableMetadata metadata,
+                                       ClusteringComparator comparator,
+                                       Row row)
+    {
+        if (row instanceof TrieBackedRow)
+            return putInTrie(mutator, metadata, comparator, row);
+
+        try
+        {
+            return TrieBackedRow.putInPartitionTrie(trie,
+                                                    mutator,
+                                                    metadata,
+                                                    comparator.asByteComparable(row.clustering()),
+                                                    row);
+        }
+        catch (TrieSpaceExhaustedException e)
+        {
+            throw new AssertionError(e);
+        }
     }
 
     protected static
@@ -660,6 +695,16 @@ public class TrieBackedPartition implements Partition
         {
             return droppedColumnsSource;
         }
+
+        /// Builds the row as a `BTreeRow` in one walk of the trie, without copying the cells, as the flush writer
+        /// walks a trie-backed row several times. With dropped columns the row stays trie-backed, for its filter.
+        @Override
+        Row toRow(DeletionAwareTrie<Object, TrieTombstoneMarker> data, Clustering<?> clustering)
+        {
+            if (data == null || !droppedColumnsSource.droppedColumns.isEmpty())
+                return super.toRow(data, clustering);
+            return TrieBackedRow.toBTreeRow(metadata, clustering, data, null);
+        }
     }
 
     /// A snapshot of the current [TrieBackedPartition] data, copied on heap when retrieved.
@@ -718,22 +763,18 @@ public class TrieBackedPartition implements Partition
         return MERGE_TOMBSTONE_RANGES;
     }
 
-    private static final InMemoryBaseTrie.UpsertTransformer<Object, TrieTombstoneMarker> IGNORE_UPDATE = (left, right) -> left;
-
     /// Resolver for applying incoming deletions to existing data in trie-backed partitions. We assume that the data is
-    /// not affected by the deletion.
+    /// not affected by the deletion. Null, so that mutators skip applying the deletions.
     public static InMemoryBaseTrie.UpsertTransformer<Object, TrieTombstoneMarker> noIncomingSelfDeletion()
     {
-        return IGNORE_UPDATE;
+        return null;
     }
 
-    private static final BiFunction<TrieTombstoneMarker, Object, Object> IGNORE_EXISTING = (left, right) -> right;
-
     /// Resolver for applying existing deletions to incoming data in trie-backed partitions. We assume that the data is
-    /// not affected by the deletion.
+    /// not affected by the deletion. Null, so that mutators skip applying the deletions.
     public static BiFunction<TrieTombstoneMarker, Object, Object> noExistingSelfDeletion()
     {
-        return IGNORE_EXISTING;
+        return null;
     }
 
     protected static InMemoryDeletionAwareTrie<Object, TrieTombstoneMarker> newTrieWithPartitionMarker()
@@ -795,7 +836,7 @@ public class TrieBackedPartition implements Partition
         {
             // Only count rows with live data, as the memtable and the partition update builder do. The partition
             // constructor relies on this to decide whether to exclude the static row from the row count.
-            if (putInTrie(mutator, metadata, comparator, row))
+            if (putInTrie(trie, mutator, metadata, comparator, row))
                 ++rowCountIncludingStatic;
             if (collectDataSize)
                 dataSize += row.dataSize();

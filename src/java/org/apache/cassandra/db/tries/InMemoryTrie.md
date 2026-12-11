@@ -66,6 +66,8 @@ serializer defines:
   the cell base to form the leaf pointer/id.
 - How to deserialize content from a 32-byte cell and the pointer's `offsetBits`
 - Which values should be treated as "special" (encoded without using cells, using `offsetBits == 0x1F`)
+- How many bytes at the start of the cell content uses (`contentSize`), which lets the chain node leading to the
+  content take the rest of the cell (see [Chain nodes](#chain-nodes---single-path-multiple-transitions-in-one-cell))
 
 The `offsetBits` are to be used to help determine the type of content, and they also may be used to store e.g.
 length and flags that could otherwise take up a byte in the cell. 
@@ -177,6 +179,12 @@ integer stored at `pointer + 1` (if the pointer's last 5 bits are `0x1B`).
 
 Note: offset `0x00` also specifies a chain node, but the pointer 0 is a special case and care must be taken to ensure no
 28-byte chain node is placed in the cell at bytes `0x00`-`0x1F`.
+
+With `ContentManagerBytes`, a chain node can also take the end of the cell of the content it leads to, when the
+content leaves room after it: its transition bytes end at `1B` and its child pointer at `1C` is the id of the content
+in the same cell. Readers see an ordinary chain node and leaf. Such a cell is recycled with the chain node, so content
+that becomes referenced from elsewhere (by a prefix node or a sparse node) is first copied to a cell of its own, and the
+chain never grows over the content.
 
 #### `Sparse` nodes - between 2 and 6 children in one cell
 
@@ -429,7 +437,7 @@ child of a prefix node cannot be a leaf.
 There are two types of prefixes:
 - standalone, which has a full 32-bit pointer to the linked node
 - embedded, which occupies unused space in `Chain` or `Split` nodes and specifies the 5-bit offset within the same cell
-of the linked node
+of the linked node (never in a cell whose chain node leads to content in the same cell)
 
 Standalone prefixes have this layout:
 
@@ -623,6 +631,9 @@ For example, updating `N -> 0x39C` is accomplished by making the volatile write:
 Readers have to read the pointer to reach the child (old or new), so this achieves the happens-before guarantees we
 seek. Readers either see the old value (where none of the branch's data has been modified in any way), or the new value
 (where the happens-before guarantees all writes creating the attached substructure are fully visible).
+
+A chain node in the cell of the content it leads to (see [Chain nodes](#chain-nodes---single-path-multiple-transitions-in-one-cell))
+is copied instead, as a reader may still hold that content.
 
 Note that if the node is not the last in the chain, the pointer is implicit and we cannot change it. Thus we have
 to copy, i.e. create a new node, which in this case will also be a `Chain` node, because there is nothing else in the
