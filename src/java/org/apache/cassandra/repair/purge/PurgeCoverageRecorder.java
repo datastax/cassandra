@@ -161,8 +161,8 @@ public final class PurgeCoverageRecorder extends AsyncFuture<Boolean>
      * Whether the repair, as this node coordinated it, can cover the deletions of the job's ranges on every replica: a
      * full repair, syncing data both ways between every pair of participants, which are exactly the natural replicas of
      * every token of the ranges, none of them pending, both when the job started and now, in a keyspace without transient
-     * replicas, with no node joining, leaving or moving, and no node's location or host id changing, in between; and the
-     * flag and the table's option are on here.
+     * replicas, with no node joining, leaving or moving, no node's location or host id changing and no change of the
+     * keyspace's replication in between; and the flag and the table's option are on here.
      * Whether each participant validated with the rule applied is for it to tell.
      *
      * @param ringAtStart what {@link RingAtStart#capture} told when the job started
@@ -284,11 +284,12 @@ public final class PurgeCoverageRecorder extends AsyncFuture<Boolean>
 
     /**
      * What the ring told of a job's participants when it started: whether they were exactly the natural replicas of every
-     * token of its ranges, none of them pending, and how often the placement of data had changed by then (see
-     * {@link TokenMetadata#getPlacementChanges}). The participants of a job during which a node joined and left again,
-     * or moved and moved back, were the natural replicas at its start and at its end but not in between, and a deletion
-     * written in between may reach one of them only after its validation, streamed by the change that undid the first
-     * one; so the job does not cover deletions.
+     * token of its ranges, none of them pending, and how often the placement of data and the keyspace's replication had
+     * changed by then (see {@link TokenMetadata#getPlacementChanges} and {@link Keyspace#getReplicationChanges}). The
+     * participants of a job during which a node joined and left again, moved and moved back, or the replication factor
+     * was raised and lowered again, were the natural replicas at its start and at its end but not in between, and a
+     * deletion written in between may reach one of them only after its validation, streamed by the change that undid the
+     * first one or repaired by a read; so the job does not cover deletions.
      * <p>
      * A node restarting with its tokens, location and host id unchanged is not counted, so that it does not void the jobs
      * in flight. Nor is a pending range that comes and goes in between: the participants, the natural replicas
@@ -297,11 +298,13 @@ public final class PurgeCoverageRecorder extends AsyncFuture<Boolean>
     public static final class RingAtStart
     {
         private final long placementChanges;
+        private final long replicationChanges;
         private final Coverage replicas;
 
-        private RingAtStart(long placementChanges, Coverage replicas)
+        private RingAtStart(long placementChanges, long replicationChanges, Coverage replicas)
         {
             this.placementChanges = placementChanges;
+            this.replicationChanges = replicationChanges;
             this.replicas = replicas;
         }
 
@@ -321,7 +324,8 @@ public final class PurgeCoverageRecorder extends AsyncFuture<Boolean>
             {
                 // counted before the ring is read, so that a change the read misses is counted after this
                 long placementChanges = cfs.keyspace.getReplicationStrategy().getTokenMetadata().getPlacementChanges();
-                return new RingAtStart(placementChanges, allReplicas(cfs.keyspace, desc.ranges, allEndpoints));
+                long replicationChanges = cfs.keyspace.getReplicationChanges();
+                return new RingAtStart(placementChanges, replicationChanges, allReplicas(cfs.keyspace, desc.ranges, allEndpoints));
             }
             catch (Throwable t)
             {
@@ -333,13 +337,14 @@ public final class PurgeCoverageRecorder extends AsyncFuture<Boolean>
         }
 
         /**
-         * The ring counts each change as it makes it, under the same lock, so once a read of the ring shows a change
-         * undone, the change has been counted: the count is read after the ring.
+         * The ring counts each change as it makes it, under the same lock, and the keyspace counts a change of its
+         * replication before its strategy is visible, so once a read of the ring and the strategy shows a change undone,
+         * the change has been counted: the counts are read after them.
          *
          * @param replicas what {@link #allReplicas} tells now
-         * @param keyspace the keyspace whose ring {@link #allReplicas} read
+         * @param keyspace the keyspace whose ring and strategy {@link #allReplicas} read
          * @return the participants if they are the natural replicas they were when the job started, with no change of the
-         * placement of data since, or else why not
+         * placement of data or of the keyspace's replication since, or else why not
          */
         private Coverage since(Coverage replicas, Keyspace keyspace)
         {
@@ -351,6 +356,8 @@ public final class PurgeCoverageRecorder extends AsyncFuture<Boolean>
                 return Coverage.notCovering("the host ids of the participants changed since the job started");
             if (keyspace.getReplicationStrategy().getTokenMetadata().getPlacementChanges() != placementChanges)
                 return Coverage.notCovering("a node joined, left or moved, or the location or host id of a node changed, since the job started");
+            if (keyspace.getReplicationChanges() != replicationChanges)
+                return Coverage.notCovering("the replication of the keyspace changed since the job started");
             return replicas;
         }
     }

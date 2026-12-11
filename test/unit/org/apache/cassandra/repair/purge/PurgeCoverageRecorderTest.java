@@ -71,6 +71,7 @@ import static org.apache.cassandra.config.CassandraRelevantProperties.REPAIR_ALW
 import static org.apache.cassandra.config.CassandraRelevantProperties.REPAIR_PURGE_COVERAGE_MARGIN_SECONDS;
 import static org.apache.cassandra.net.Verb.PURGE_COVERAGE_RECORD_REQ;
 import static org.apache.cassandra.net.Verb.PURGE_COVERAGE_REQ;
+import static org.apache.cassandra.repair.purge.RepairCoveredPurgeTestUtil.alterReplicationFactor;
 import static org.apache.cassandra.repair.purge.RepairCoveredPurgeTestUtil.compaction;
 import static org.apache.cassandra.repair.purge.RepairCoveredPurgeTestUtil.flagOn;
 import static org.apache.cassandra.repair.purge.RepairCoveredPurgeTestUtil.range;
@@ -436,6 +437,35 @@ public class PurgeCoverageRecorderTest extends CQLTester
         assertTrue(covers(session));
         assertEquals("a node joined, left or moved, or the location or host id of a node changed, since the job started",
                      whyNotCovering(session, ringAtStart));
+    }
+
+    /**
+     * The keyspace's replication factor was raised and lowered again while the job ran, with no data streamed: a deletion
+     * the extra replica alone acknowledged may reach a participant after its validation, repaired by a read.
+     */
+    @Test
+    public void replicationChangedAndBackSinceJobStartDoesNotCover()
+    {
+        RepairSession session = coveringSession();
+        PurgeCoverageRecorder.RingAtStart ringAtStart = ringAtStart(session);
+
+        schemaChange(alterReplicationFactor(cfs.getKeyspaceName(), 4));
+        schemaChange(alterReplicationFactor(cfs.getKeyspaceName(), 3));
+
+        assertTrue(covers(session));
+        assertEquals("the replication of the keyspace changed since the job started", whyNotCovering(session, ringAtStart));
+    }
+
+    @Test
+    public void keyspaceAlteredWithReplicationUnchangedCovers()
+    {
+        RepairSession session = coveringSession();
+        PurgeCoverageRecorder.RingAtStart ringAtStart = ringAtStart(session);
+
+        schemaChange("ALTER KEYSPACE " + cfs.getKeyspaceName() + " WITH durable_writes = false");
+
+        assertFalse(cfs.keyspace.getMetadata().params.durableWrites);
+        assertTrue(covers(session, ringAtStart));
     }
 
     /**
