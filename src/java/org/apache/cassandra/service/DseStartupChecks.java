@@ -22,6 +22,7 @@ import java.nio.file.FileVisitOption;
 import java.nio.file.FileVisitResult;
 import java.nio.file.FileVisitor;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.SimpleFileVisitor;
 import java.nio.file.attribute.BasicFileAttributes;
@@ -66,7 +67,8 @@ import org.apache.cassandra.utils.StorageCompatibilityMode;
  * The startup checks of the upgrade from DSE, in the order the daemon runs them:
  * <ol>
  *     <li>before the commit log starts ({@link #beforeCommitLogStart}): outside the DSE modes, refuse the start while
- *     DSE peers may remain ({@link #checkDsePeersWithoutFlag});</li>
+ *     DSE peers may remain, and in a DSE mode with the marker of the other release
+ *     ({@link #checkDsePeersWithoutFlag});</li>
  *     <li>in the default list of {@link StartupChecks}, before the sstables are checked: in a DSE mode, refuse files
  *     the node wrote without it and write the upgrade marker ({@link #checkDseArtefacts}).</li>
  * </ol>
@@ -95,16 +97,21 @@ public final class DseStartupChecks
     }
 
     /**
-     * Outside the DSE modes, refuses to start while the upgrade marker is known to exist; a marker whose presence
-     * cannot be determined (the metadata directory cannot be searched) only gets a warning.
+     * Outside the DSE modes, refuses to start while the upgrade marker is known to exist (a marker whose presence
+     * cannot be determined, the metadata directory cannot be searched, only gets a warning); in a DSE mode, refuses a
+     * marker that names the other DSE release.
      */
     public static final StartupCheck checkDsePeersWithoutFlag = new StartupCheck()
     {
         @Override
         public void execute(StartupChecksOptions options) throws StartupException
         {
-            if (DatabaseDescriptor.getStorageCompatibilityMode().isDse())
+            StorageCompatibilityMode mode = DatabaseDescriptor.getStorageCompatibilityMode();
+            if (mode.isDse())
+            {
+                checkMarkerRelease(DseCompatibilityConfig.dseRelease(mode));
                 return;
+            }
             // Files.exists and Files.notExists are both false when the lookup fails
             if (Files.notExists(DseUpgradeMarker.path()))
                 return;
@@ -130,13 +137,41 @@ public final class DseStartupChecks
         }
     };
 
+    /**
+     * Refuses a marker whose content names another release than {@code release}; a missing one is not checked, and
+     * one that cannot be read only gets a warning.
+     */
+    private static void checkMarkerRelease(String release) throws StartupException
+    {
+        String content;
+        try
+        {
+            content = Files.readString(DseUpgradeMarker.path());
+        }
+        catch (NoSuchFileException e)
+        {
+            return;
+        }
+        catch (IOException | RuntimeException e)
+        {
+            logger.warn("Unable to read the DSE upgrade marker {} ({}): the release it names is not checked",
+                        DseUpgradeMarker.path(), e.toString());
+            return;
+        }
+        if (content.startsWith("DSE ") && !content.startsWith(release + ' '))
+            throw new StartupException(StartupException.ERR_WRONG_CONFIG,
+                                       String.format("The DSE upgrade marker %s is not of %s: set the " +
+                                                     "storage_compatibility_mode of the release it names",
+                                                     DseUpgradeMarker.path(), release));
+    }
+
     /** In the DSE 6 mode, refuses a DSE version this node may not gossip ({@link DseCompat#gossipedDseVersion}). */
     public static final StartupCheck checkDse6GossipedDseVersion = new StartupCheck()
     {
         @Override
         public void execute(StartupChecksOptions options) throws StartupException
         {
-            if (!DseCompat.enabled())
+            if (!DseCompat.isDse6())
                 return;
             String dseVersion;
             try
@@ -214,8 +249,9 @@ public final class DseStartupChecks
         catch (IOException | RuntimeException | FSError e)
         {
             if (Files.exists(DseUpgradeMarker.path()))
-                logger.warn("Unable to write the content of the {} upgrade marker {}; the file exists, which " +
-                            "is all that matters", release, DseUpgradeMarker.path(), e);
+                logger.warn("Unable to write the content of the {} upgrade marker {}: write the line '{} upgrade " +
+                            "in progress' into it, or a start in the mode of the other DSE release is not refused",
+                            release, DseUpgradeMarker.path(), release, e);
             else
                 logger.error("Unable to write the {} upgrade marker {}: create it by hand, or a later start " +
                              "without the {} mode is not refused", release, DseUpgradeMarker.path(), release, e);

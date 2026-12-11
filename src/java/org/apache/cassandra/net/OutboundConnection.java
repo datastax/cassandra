@@ -510,8 +510,8 @@ public class OutboundConnection
      */
     private void onRefusedForPre40Peer(Message<?> message)
     {
-        noSpamLogger.warn("{} not sending {}: the verb does not exist in the pre-4.0 dialect this peer speaks (DSE 6 compatibility mode)",
-                          id(), message.verb());
+        noSpamLogger.warn("{} not sending {}: the verb does not exist in the pre-4.0 dialect this peer speaks " +
+                          "(DSE compatibility mode)", id(), message.verb());
         releaseCapacity(1, canonicalSize(message));
         errorCount += 1;
         errorBytes += canonicalSize(message);

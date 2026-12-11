@@ -248,7 +248,7 @@ public final class CC4NodesFileReader
         Path nodesDir = getCC4NodesDirectory();
         if (nodesDir == null)
             return;
-        if (DseCompat.enabled())
+        if (DseCompat.isDse6())
         {
             // a rolled-back DSE node restarts from these files: leave them exactly where they are
             logger.info("Leaving the DSE node metadata directory {} in place (storage_compatibility_mode {})", nodesDir,

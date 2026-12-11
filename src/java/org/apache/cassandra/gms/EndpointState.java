@@ -491,7 +491,7 @@ class EndpointStateSerializer implements IVersionedSerializer<EndpointState>
     /** True when states are written and read with DSE's ordinals: in the DSE 6 mode below 4.0 (only DSE 6 peers). */
     static boolean dseOrdinals(int version)
     {
-        return version < MessagingService.VERSION_40 && DseCompat.enabled();
+        return version < MessagingService.VERSION_40 && DseCompat.isDse6();
     }
 
     public void serialize(EndpointState epState, DataOutputPlus out, int version) throws IOException

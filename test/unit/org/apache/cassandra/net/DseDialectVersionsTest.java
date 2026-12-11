@@ -44,6 +44,7 @@ import org.apache.cassandra.SchemaLoader;
 import org.apache.cassandra.Util;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.distributed.shared.WithProperties;
+import org.apache.cassandra.dsecompat.Dse51Fixtures;
 import org.apache.cassandra.dsecompat.DseFixtures.DseVersion;
 import org.apache.cassandra.gms.ApplicationState;
 import org.apache.cassandra.gms.EndpointState;
@@ -134,8 +135,8 @@ public class DseDialectVersionsTest
     }
 
     /**
-     * In DSE_6 mode only, the saved peers (system.peers) stored with a DSE 6 release and not known yet are seeded at
-     * the dialect.
+     * In DSE_6 mode, not with NONE, the saved peers (system.peers) stored with a DSE 6 release and not known yet are
+     * seeded at the dialect.
      */
     @Test
     public void onlySavedPeersStoredWithADseReleaseAndNotKnownYetAreSeeded() throws Exception
@@ -172,6 +173,32 @@ public class DseDialectVersionsTest
         finally
         {
             for (InetAddressAndPort peer : new InetAddressAndPort[]{ dse, dseKnown, upgraded, hcd, noRelease })
+                Nodes.peers().remove(peer, true, true);
+        }
+    }
+
+    /** In DSE_5_1 mode the saved peers stored with a DSE 5.1 release are seeded at the dialect, those of DSE 6 not. */
+    @Test
+    public void theSavedDse51PeersAreSeededInDse51Mode() throws Exception
+    {
+        InetAddressAndPort dse51 = InetAddressAndPort.getByName("127.0.0.216:7000");
+        InetAddressAndPort dse6 = InetAddressAndPort.getByName("127.0.0.217:7000");
+        InetAddressAndPort apache311 = InetAddressAndPort.getByName("127.0.0.218:7000");
+        savePeer(dse51, Dse51Fixtures.RELEASE_VERSION);
+        savePeer(dse6, DseVersion.DSE_6_8_65.releaseVersion);
+        savePeer(apache311, "3.11.17");
+        try
+        {
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
+            EndpointMessagingVersions versions = new EndpointMessagingVersions();
+            DseDialectVersions.seedFromSavedPeers(versions);
+            assertThat(versions.getRaw(dse51)).isEqualTo(DSE_DIALECT);
+            assertThat(versions.knows(dse6)).isFalse();
+            assertThat(versions.knows(apache311)).isFalse();
+        }
+        finally
+        {
+            for (InetAddressAndPort peer : new InetAddressAndPort[]{ dse51, dse6, apache311 })
                 Nodes.peers().remove(peer, true, true);
         }
     }
@@ -224,7 +251,7 @@ public class DseDialectVersionsTest
                                      .satisfies(e -> {
                                          assertThat(e.getLevel()).isEqualTo(Level.WARN);
                                          assertThat(e.getFormattedMessage())
-                                         .startsWith("DSE 6 compatibility mode: could not read the saved peers");
+                                         .startsWith("DSE compatibility mode: could not read the saved peers");
                                          assertThat(e.getThrowableProxy().getMessage()).isEqualTo("unreadable");
                                      });
         }
@@ -266,9 +293,9 @@ public class DseDialectVersionsTest
             DsePeers.warnIfNoneKnownAtStartup();
             assertThat(appender.list).singleElement().satisfies(e -> {
                 assertThat(e.getLevel()).isEqualTo(Level.WARN);
-                assertThat(e.getFormattedMessage()).isEqualTo("No DSE peers found: once every node runs this software, " +
-                                                              "delete the DSE 6 upgrade marker " + DseUpgradeMarker.path() +
-                                                              " and restart the node with storage_compatibility_mode UPGRADING");
+                assertThat(e.getFormattedMessage())
+                .isEqualTo("No DSE peers found: once every node runs this software, delete the DSE upgrade marker " +
+                           DseUpgradeMarker.path() + " and restart the node with storage_compatibility_mode UPGRADING");
             });
 
             // a node of this software, and a DSE node that left the ring, are not DSE peers

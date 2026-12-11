@@ -405,12 +405,12 @@ public class BatchlogManager implements BatchlogManagerMBean
 
     /**
      * Whether this node decodes the mutations of a batch stored with {@code version} (a DSE 6 version through
-     * {@link DseCompat#storedDecodingVersion}).
+     * {@link DseCompat#storedDecodingVersion}, 10 and 11 of DSE 5.1 in every mode).
      */
     @VisibleForTesting
     static boolean isSupportedVersion(int version)
     {
-        // the rows DSE 6 left in system.batches carry DSE's messaging versions, in every mode
+        // DSE 5.1 stores at 10 and 11 (3.0 layout), DSE 6 at its own versions: both are decoded in every mode
         try
         {
             version = DseCompat.storedDecodingVersion(version);
@@ -419,8 +419,7 @@ public class BatchlogManager implements BatchlogManagerMBean
         {
             return false;
         }
-        if (version < MessagingService.minimum_version)
-            return false;
+        // every version of this software, 10 and 11 included
         for (MessagingService.Version v : MessagingService.Version.values())
             if (v.value == version)
                 return true;
@@ -792,7 +791,7 @@ public class BatchlogManager implements BatchlogManagerMBean
                 ret += serializedMutation.remaining();
                 try (DataInputBuffer in = new DataInputBuffer(serializedMutation, true))
                 {
-                    // the rows DSE 6 left in system.batches carry DSE's messaging versions, in every mode
+                    // the stored version, mapped as in isSupportedVersion
                     addMutation(Mutation.serializer.deserialize(in, DseCompat.storedDecodingVersion(version)));
                 }
             }

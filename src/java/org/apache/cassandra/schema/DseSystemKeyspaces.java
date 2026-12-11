@@ -29,8 +29,8 @@ import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.net.DseCompat;
 
 /**
- * The replicated system keyspaces ({@code system_auth}, {@code system_distributed}, {@code system_traces}) in the DSE 6
- * mode: they keep the definitions DSE 6 wrote, since DSE merges the schema it pulls from a peer and a table it does
+ * The replicated system keyspaces ({@code system_auth}, {@code system_distributed}, {@code system_traces}) in a DSE
+ * mode: they keep the definitions DSE wrote, since DSE merges the schema it pulls from a peer and a table it does
  * not know stays in its schema after a rollback. This software's additions are made at the first start with
  * storage_compatibility_mode UPGRADING. Meanwhile what needs them is off: the network and CIDR authorizers and the
  * mutual TLS authenticators are refused ({@code AuthConfig}), the reverse permissions index is maintained only where
@@ -47,7 +47,7 @@ public final class DseSystemKeyspaces
     }
 
     /**
-     * In the DSE 6 mode, true for a keyspace already loaded (DSE's definition on an upgraded node): it keeps that
+     * In a DSE mode, true for a keyspace already loaded (DSE's definition on an upgraded node): it keeps that
      * definition, and what this software would add is logged once per keyspace.
      */
     public static boolean keepsLoadedDefinition(KeyspaceMetadata keyspace)

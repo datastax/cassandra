@@ -34,9 +34,9 @@ import org.apache.cassandra.utils.NoSpamLogger;
 import static org.apache.cassandra.net.MessagingService.VERSION_40;
 
 /**
- * DSE 6 compatibility mode: the messaging version a connection to a peer starts with. DSE logs an error when it gets
- * the 4.0-style first message, so the saved peers stored with a DSE 6 release
- * ({@link DseCompat#isDse6ReleaseVersion}) are assumed at the pre-4.0 dialect (11) before any connection.
+ * DSE compatibility mode: the messaging version a connection to a peer starts with. DSE 6 logs an error when it gets
+ * the 4.0-style first message, DSE 5.1 closes the socket, so the saved peers stored with a release of the mode's DSE
+ * ({@link DseCompat#isDseReleaseVersion}) are assumed at the pre-4.0 dialect (11) before any connection.
  * <p>
  * A stale release (a peer upgraded meanwhile) only lasts until the peer gossips or handshakes at 4.0 or later
  * ({@link #versionRaised}, {@link #connectionVersion}, {@link #supersededDialect}); a node rolled back to DSE is
@@ -54,7 +54,7 @@ public final class DseDialectVersions
     }
 
     /**
-     * In the DSE 6 mode, assumes the dialect for every saved peer whose stored release is a DSE 6 one, unless
+     * In a DSE mode, assumes the dialect for every saved peer whose stored release is one of the mode's DSE, unless
      * {@code versions} knows it already; called when the node is about to listen, before any connection to a peer.
      * A failure to read the saved peers is logged: the peers not seeded get the 4.0-style probe.
      */
@@ -68,19 +68,18 @@ public final class DseDialectVersions
             for (IPeerInfo peer : (Iterable<IPeerInfo>) Nodes.peers().get()::iterator)
             {
                 InetAddressAndPort address = peer.getPeerAddressAndPort();
-                if (address != null && DseCompat.isDse6ReleaseVersion(peer.getReleaseVersion())
+                if (address != null && DseCompat.isDseReleaseVersion(peer.getReleaseVersion())
                     && versions.assume(address, DseCompat.DSE_DIALECT))
                     seeded.add(address);
             }
         }
         catch (RuntimeException e)
         {
-            logger.warn("DSE 6 compatibility mode: could not read the saved peers; " +
+            logger.warn("DSE compatibility mode: could not read the saved peers; " +
                         "connecting to each peer with the 4.0-style handshake first", e);
         }
         if (!seeded.isEmpty())
-            logger.info("DSE 6 compatibility mode: connecting to the DSE 6 peers {} with the pre-4.0 handshake",
-                        seeded);
+            logger.info("DSE compatibility mode: connecting to the DSE peers {} with the pre-4.0 handshake", seeded);
     }
 
     /** True when {@code versions} knows {@code peer} at the pre-4.0 dialect (or at a DSE version, which maps to it). */
@@ -201,7 +200,7 @@ public final class DseDialectVersions
         {
             // logged outside the lock, at most one such line a minute whatever the peer: every connection type of
             // such a peer reconnects this way
-            noSpamLogger.info("DSE 6 compatibility mode: keeping {} for {}, which gossips a version of 4.0 or later",
+            noSpamLogger.info("DSE compatibility mode: keeping {} for {}, which gossips a version of 4.0 or later",
                               kept == null ? "no version" : "version " + kept, peer);
             return;
         }
@@ -217,7 +216,7 @@ public final class DseDialectVersions
     {
         if (!wasPre40 || version < VERSION_40)
             return;
-        logger.info("DSE 6 compatibility mode: {} is at messaging version {}; " +
+        logger.info("DSE compatibility mode: {} is at messaging version {}; " +
                     "reconnecting with the 4.0-style handshake", peer, version);
         MessagingService.instance().interruptOutbound(peer);
     }
@@ -237,7 +236,7 @@ public final class DseDialectVersions
         {
             if (!isPre40(nodeVersions, peer))
                 return connectionVersion;
-            logger.debug("DSE 6 compatibility mode: {} is at the pre-4.0 dialect; " +
+            logger.debug("DSE compatibility mode: {} is at the pre-4.0 dialect; " +
                          "connecting to it with the pre-4.0 handshake", peer);
             connectionVersions.set(peer, DseCompat.DSE_DIALECT);
             return DseCompat.DSE_DIALECT;
@@ -245,7 +244,7 @@ public final class DseDialectVersions
         int nodeVersion = version40OrLater(nodeVersions, peer);
         if (nodeVersion < 0)
             return connectionVersion;
-        logger.debug("DSE 6 compatibility mode: {} is at messaging version {}; connecting with the 4.0-style handshake",
+        logger.debug("DSE compatibility mode: {} is at messaging version {}; connecting with the 4.0-style handshake",
                      peer, nodeVersion);
         connectionVersions.set(peer, nodeVersion);
         return nodeVersion;
@@ -263,7 +262,7 @@ public final class DseDialectVersions
         int nodeVersion = version40OrLater(nodeVersions, peer);
         if (nodeVersion < 0)
             return false;
-        logger.info("DSE 6 compatibility mode: {} is at messaging version {} now; remaking the connection made in " +
+        logger.info("DSE compatibility mode: {} is at messaging version {} now; remaking the connection made in " +
                     "the dialect", peer, nodeVersion);
         return true;
     }

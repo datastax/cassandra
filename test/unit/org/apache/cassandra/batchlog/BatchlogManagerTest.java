@@ -576,8 +576,8 @@ public class BatchlogManagerTest
         TableMetadata cfm = Keyspace.open(KEYSPACE1).getColumnFamilyStore(CF_STANDARD4).metadata();
         long timestamp = currentTimeMillis() - BatchlogManager.getBatchlogTimeout();
 
-        // the batch in the middle of the scan has a messaging version this node does not support, and mutations that
-        // decode at it: it is kept without decoding them
+        // the batch in the middle of the scan has a messaging version this node does not support: it is kept without
+        // decoding its mutations
         TimeUUID undecodable = atUnixMillis(timestamp, 5);
         for (int i = 0; i < 10; i++)
         {
@@ -649,8 +649,7 @@ public class BatchlogManagerTest
     }
 
     /**
-     * Stores a batch of the mutation at a messaging version below the lowest this node supports, at which its bytes
-     * still decode.
+     * Stores a batch of the mutation at maximum_version + 1, a messaging version this node does not know.
      */
     private static void storeAtUnsupportedVersion(TimeUUID id, Mutation mutation) throws Exception
     {
@@ -660,8 +659,9 @@ public class BatchlogManagerTest
             Mutation.serializer.serialize(mutation, out, MessagingService.VERSION_40);
             serialized = ByteBuffer.wrap(out.toByteArray());
         }
+        assertFalse(BatchlogManager.isSupportedVersion(MessagingService.maximum_version + 1));
         executeInternal("INSERT INTO system.batches (id, mutations, version) VALUES (?, ?, ?)",
-                        id, Collections.singletonList(serialized), MessagingService.VERSION_30);
+                        id, Collections.singletonList(serialized), MessagingService.maximum_version + 1);
     }
 
     @Test
@@ -672,11 +672,9 @@ public class BatchlogManagerTest
         List<TimeUUID> ids = new ArrayList<>();
         for (MessagingService.Version version : MessagingService.Version.values())
         {
-            if (version.value < MessagingService.minimum_version)
-                continue;
-            // every version from the minimum is accepted, including those this node does not write
+            // every version is accepted, including those this node does not write
             assertTrue(version.toString(), BatchlogManager.isSupportedVersion(version.value));
-            if (version.value > MessagingService.maximum_version)
+            if (version.value < MessagingService.minimum_version || version.value > MessagingService.maximum_version)
                 continue;
             Mutation mutation = new RowUpdateBuilder(cfm, timestamp * 1000, ByteBufferUtil.bytes(version.value))
                                 .clustering("name")

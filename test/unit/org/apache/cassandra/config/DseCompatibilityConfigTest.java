@@ -124,7 +124,8 @@ public class DseCompatibilityConfigTest
             if (storage.isDse51())
                 config.sstable.selected_format = "big";
             DseCompatibilityConfig.apply(config);
-            assertThat(DseCompat.enabled()).as(storage.name()).isEqualTo(storage.isDse6());
+            assertThat(DseCompat.enabled()).as(storage.name()).isEqualTo(storage.isDse());
+            assertThat(DseCompat.isDse6()).as(storage.name()).isEqualTo(storage.isDse6());
             assertThat(DseCompat.writesForDse6()).as(storage.name()).isEqualTo(storage.isDse6());
         }
     }

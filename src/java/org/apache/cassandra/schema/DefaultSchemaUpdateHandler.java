@@ -383,13 +383,13 @@ public class DefaultSchemaUpdateHandler implements SchemaUpdateHandler, IEndpoin
             {
                 NoSpamLogger.log(logger, NoSpamLogger.Level.INFO, 10, TimeUnit.MINUTES,
                                  "Answering with a failure the schema pulls of peers not at this node's messaging " +
-                                 "version (first: {}): the DSE 6 mode sends the schema only at that version", from);
+                                 "version (first: {}): the DSE modes send the schema only at that version", from);
                 return null;
             }
             DseCompatRefusals.refused(SCHEMA_PULL_WITHOUT_SCHEMA);
             NoSpamLogger.log(logger, NoSpamLogger.Level.INFO, 10, TimeUnit.MINUTES,
-                             "Answering with no schema the schema pulls of DSE 6 nodes (first: {}): in the DSE 6 " +
-                             "mode no schema crosses between this node and DSE nodes", from);
+                             "Answering with no schema the schema pulls of DSE nodes (first: {}): in the DSE " +
+                             "modes no schema crosses between this node and DSE nodes", from);
             return Collections.emptyList();
         }
         return getSchemaMutations();
@@ -404,7 +404,7 @@ public class DefaultSchemaUpdateHandler implements SchemaUpdateHandler, IEndpoin
         DseCompatRefusals.refused(SCHEMA_PUSH_IGNORED);
         NoSpamLogger.log(logger, NoSpamLogger.Level.WARN, 10, TimeUnit.MINUTES,
                          "Ignoring the schema pushes of peers not at this node's messaging version (first: {}): in " +
-                         "the DSE 6 mode a DSE node's schema change does not reach this node", from);
+                         "the DSE modes a DSE node's schema change does not reach this node", from);
     }
 
     private synchronized Collection<Mutation> getSchemaMutations()

@@ -230,6 +230,42 @@ public class Dse6SchemaFreezeTest extends CQLTester
                                                                      .hasMessage(FROZEN);
     }
 
+    /** In the DSE 5.1 mode the schema is frozen as in DSE_6_8, client path included, and the property lifts it. */
+    @Test
+    public void theSchemaIsFrozenInDse51ModeToo() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, v int)");
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
+        String frozen = FROZEN.replace("DSE_6_8", "DSE_5_1");
+        String[] statements = { "CREATE KEYSPACE dse51_frozen WITH replication = " +
+                                "{'class': 'SimpleStrategy', 'replication_factor': 1}",
+                                "CREATE TABLE " + KEYSPACE + ".dse51_frozen (k int PRIMARY KEY)",
+                                "ALTER TABLE %s ADD w int",
+                                "CREATE INDEX dse51_frozen_idx ON %s (v)",
+                                "DROP TABLE %s" };
+        for (String statement : statements)
+        {
+            assertThatThrownBy(() -> execute(statement))
+            .as(statement)
+            .isInstanceOf(InvalidRequestException.class)
+            .hasMessage(frozen);
+        }
+        assertThatThrownBy(() -> executeNet("ALTER TABLE " + KEYSPACE + '.' + currentTable() + " ADD w int"))
+        .isInstanceOf(InvalidQueryException.class)
+        .hasMessage(frozen);
+        assertThat(DseCompatRefusals.count(DseUpgradeGuards.SCHEMA_CHANGE)).isEqualTo(statements.length + 1);
+        // a statement that changes nothing runs
+        execute("CREATE TABLE IF NOT EXISTS %s (k int PRIMARY KEY, v int)");
+
+        try (WithProperties properties = new WithProperties().set(STORAGE_COMPATIBILITY_MODE_ALLOW_DDL, true))
+        {
+            execute("ALTER TABLE %s ADD w int");
+        }
+        assertThat(Schema.instance.getTableMetadata(KEYSPACE, currentTable())
+                                  .getColumn(ColumnIdentifier.getInterned("w", false))).isNotNull();
+        assertThat(DseCompatRefusals.count(DseUpgradeGuards.SCHEMA_CHANGE)).isEqualTo(statements.length + 1);
+    }
+
     @Test
     public void createMaterializedViewIsRefusedEvenWithThePropertyThatLiftsTheFreeze() throws Throwable
     {
