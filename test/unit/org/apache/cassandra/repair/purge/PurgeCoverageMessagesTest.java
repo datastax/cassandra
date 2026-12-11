@@ -349,7 +349,8 @@ public class PurgeCoverageMessagesTest extends CQLTester
         assertFalse(ask(desc).ruleApplied);
         assertThatThrownBy(() -> alterTableMayThrow("ALTER TABLE %s WITH " + compaction(false)))
             .isInstanceOf(ConfigurationException.class)
-            .hasMessageContaining("repair_covered_tombstone_purge_enabled");
+            .hasMessageContaining("repair_covered_tombstone_purge_enabled")
+            .hasMessageContaining("RepairCoveredTombstonePurgeEnabled");
         assertTrue(cfs.onlyPurgeRepairCoveredTombstones());
 
         StorageService.instance.setRepairCoveredTombstonePurgeEnabled(true);
@@ -359,6 +360,24 @@ public class PurgeCoverageMessagesTest extends CQLTester
         assertEquals(DATA_FIXED_AT_SEC, response.dataFixedAtSec);
         alterTable("ALTER TABLE %s WITH " + compaction(false));
         assertFalse(cfs.onlyPurgeRepairCoveredTombstones());
+    }
+
+    /**
+     * A node with the flag off records no job, not even one it confirmed before the flag was switched off over JMX: the
+     * record is acknowledged as one not applied.
+     */
+    @Test
+    public void recordAckedNotAppliedOnceFlagSwitchedOff() throws Throwable
+    {
+        ColumnFamilyStore cfs = createTable(true);
+        RepairJobDesc desc = validatedJob(registerFullRepair(cfs), cfs);
+        assertTrue(ask(desc).ruleApplied);
+
+        StorageService.instance.setRepairCoveredTombstonePurgeEnabled(false);
+        record(desc, REPAIRED_BEFORE_SEC);
+
+        assertEquals(RepairPurgeHistory.EMPTY, cfs.getRepairPurgeHistory());
+        assertEquals(RepairPurgeHistory.EMPTY, SystemKeyspace.loadRepairPurgeHistory(cfs.metadata.id));
     }
 
     @Test

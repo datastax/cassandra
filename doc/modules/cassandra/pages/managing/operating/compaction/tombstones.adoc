@@ -67,6 +67,7 @@ This process is described in the "Deletes with tombstones" sections.
 
 If a node remains down or disconnected for longer than `gc_grace_seconds`, its deleted data will be repaired back to the other nodes and reappear in the cluster.
 This is basically the same as in the "Deletes without Tombstones" section.
+With `only_purge_repair_covered_tombstones` on, the other nodes keep their tombstones until a full repair that includes that node has covered them, so a full repair converges to the deletion instead, see <<repair-covered-purge>>.
 
 === Deletes without tombstones
 
@@ -147,8 +148,9 @@ Only a full repair that includes every replica of a range counts.
 One run with `-dc`, `-local` or `-hosts` counts only if it leaves no replica of the range out and runs in parallel, nodetool's default: with `-seq` or `-dcpar` it does not.
 A `--push` or `--pull` repair, a preview and an incremental repair never count.
 A repair of a keyspace with transient replication never counts, so its tables that have the option stop purging tombstones.
-A repair job does not count if a node joins, leaves or moves while it runs, or if one of its ranges has a pending replica when it starts or ends.
-A node restarting with its tokens unchanged does not stop a repair from counting.
+A repair job does not count if, at any time from the start of the repair command to the end of the job, a node joins, leaves or moves, the datacenter, rack or host id of a node changes, or the replication of the keyspace changes, as seen by the repair's coordinator.
+Nor does it count if one of its ranges has a pending replica when the job starts or ends.
+A node restarting with its tokens, datacenter, rack and host id unchanged does not stop a repair from counting.
 
 In a `SimpleStrategy` or `NetworkTopologyStrategy` keyspace with a replication factor of 1 in total, across datacenters, tombstones are purged as without the option: no other replica can have missed a deletion there.
 Every other keyspace follows the repair history, including one under any other replication strategy, such as `EverywhereStrategy`, whatever its replication factor: there a range that only one node holds, as on a one-node cluster, is never covered, so its tombstones are never purged.
@@ -174,9 +176,8 @@ To alarm on a table that is not repaired, watch the table metric `OldestRepairCo
 It is `-9223372036854775808` while one of those ranges is not covered, so that no tombstone there is removed: never repaired since the option was turned on, its replicas changed since, or in the middle of a topology change involving the node; while the host id of one of its replicas is not known; if the keyspace has no replicas at all; until the node has replayed its commit log at startup; and, in a keyspace that follows the repair history, while the node has not joined the ring.
 It is `9223372036854775807` with the option off, for an index table, in a `SimpleStrategy` or `NetworkTopologyStrategy` keyspace with a replication factor of 1, or if the node replicates no range of the keyspace.
 The `StorageService` JMX operation `getRepairPurgeHistory(keyspace, table)` shows the same value and the ranges repairs have recorded for the table.
-When a repair of a table with the option records nothing, its coordinator logs why at `INFO`, in a line that contains `Not recording the purge coverage of`.
-It logs this once per repair and table when the repair cannot cover the table, and at most once a minute when a participant did not validate with the option applied.
-If the requests that record the coverage fail, the coordinator logs a warning that contains `The purge coverage round of`.
+When a repair of a table with the option records nothing, its coordinator logs why, once per repair and table, in a line that contains `Not recording the purge coverage of`.
+The line is logged at `WARN`, with the cause, if the requests that record the coverage failed, and at `INFO` otherwise, such as when a participant did not validate with the option applied.
 Those requests, `PURGE_COVERAGE_REQ` and `PURGE_COVERAGE_RECORD_REQ`, are retried as `repair.retries` in `cassandra.yaml` sets for the other repair messages, and have the per-message repair metrics `Retries-`, `RetryTimeout-` and `RetryFailure-` followed by their names.
 
 === Enabling, upgrading and downgrading

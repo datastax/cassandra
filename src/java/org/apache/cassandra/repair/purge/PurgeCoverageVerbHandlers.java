@@ -75,24 +75,29 @@ public final class PurgeCoverageVerbHandlers
             if (cfs != null)
                 cfs.recordRepairPurgeCoverage(record.desc.ranges, record.repairedBeforeSec, record.participants);
             else
-                logger.debug("Not recording the purge coverage of {} before {}: the table has the option off or is not the " +
-                             "one the repair session holds, the session is gone, or this node's validation of the job does " +
-                             "not cover that time", record.desc, record.repairedBeforeSec);
+                logger.debug("Not recording the purge coverage of {} before {}: the flag or the table's option is off, the " +
+                             "table is not the one the repair session holds, the session is gone, or this node's " +
+                             "validation of the job does not cover that time", record.desc, record.repairedBeforeSec);
             RepairMessage.sendAck(ctx, message);
         };
     }
 
     /**
-     * @return the store of the record's table if the record is to be applied, or null. It is applied only to a table
-     * with only_purge_repair_covered_tombstones on that is still the one the job's parent session, still registered, was
-     * prepared with: a record arriving late may be for a table dropped, or dropped and created again under the same id,
-     * since the repair started. And only up to the time this node's own validation of the job tells: the coordinator
-     * records at most the earliest time its participants told, so a later time, or a job this node did not validate with
-     * the rule applied, is a mistake that would cover deletions this node's validation did not see.
+     * @return the store of the record's table if the record is to be applied, or null. It is applied only with the flag
+     * on, as a node with the flag off neither confirms nor records a job, whatever it confirmed before the flag was
+     * switched off. Only to a table with only_purge_repair_covered_tombstones on that is still the one the job's parent
+     * session, still registered, was prepared with: a record arriving late may be for a table dropped, or dropped and
+     * created again under the same id, since the repair started. And only up to the time this node's own validation of
+     * the job tells: the coordinator records at most the earliest time its participants told, so a later time, or a job
+     * this node did not validate with the rule applied, is a mistake that would cover deletions this node's validation
+     * did not see.
      */
     @Nullable
     private static ColumnFamilyStore storeToRecordIn(SharedContext ctx, PurgeCoverageRecord record)
     {
+        if (!DatabaseDescriptor.getRepairCoveredTombstonePurgeEnabled())
+            return null;
+
         RepairJobDesc desc = record.desc;
         ColumnFamilyStore cfs = currentStore(desc);
         if (cfs == null || !cfs.onlyPurgeRepairCoveredTombstones())

@@ -175,7 +175,8 @@ public abstract class AlterSchemaStatement implements CQLStatement.SingleKeyspac
 
         if (!DatabaseDescriptor.getRepairCoveredTombstonePurgeEnabled())
         {
-            throw new ConfigurationException(String.format("Compaction option '%s' is disabled. Enable repair_covered_tombstone_purge_enabled in cassandra.yaml to use.",
+            throw new ConfigurationException(String.format("Compaction option '%s' is disabled. Enable repair_covered_tombstone_purge_enabled in cassandra.yaml, " +
+                                                           "or at runtime with the StorageService MBean attribute RepairCoveredTombstonePurgeEnabled, to use.",
                                                            CompactionStrategyOptions.ONLY_PURGE_REPAIR_COVERED_TOMBSTONES));
         }
 
