@@ -16,12 +16,17 @@
 
 package org.apache.cassandra.config;
 
+import java.util.HashMap;
+import java.util.Map;
+import java.util.TreeMap;
+
 import com.google.common.annotations.VisibleForTesting;
 import org.apache.commons.lang3.StringUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import org.apache.cassandra.exceptions.ConfigurationException;
+import org.apache.cassandra.hints.Dse51HintsCompression;
 import org.apache.cassandra.io.sstable.format.big.BigFormat;
 import org.apache.cassandra.io.sstable.format.bti.BtiFormat;
 import org.apache.cassandra.net.DseCompatRefusals;
@@ -106,11 +111,47 @@ public final class DseCompatibilityConfig
             if (storageMode.isDse51() && conf != null && conf.transient_replication_enabled)
                 throw new ConfigurationException(DseCompatRefusals.refuse("transient_replication_enabled",
                                                                           ROLLBACK_UNREADABLE), false);
+            if (storageMode.isDse51() && conf != null)
+                checkDse51HintsCompression(conf.hints_compression);
         }
         if (storageMode.isDse6())
             applyDse6SSTableOutput(conf, storageMode);
         else
             applyDse51SSTableOutput(conf, storageMode);
+    }
+
+    /** Refuses a {@code hints_compression} DSE 5.1 cannot build: it would never deliver the files written with it. */
+    private static void checkDse51HintsCompression(ParameterizedClass compression)
+    {
+        if (compression == null)
+            return;
+        Map<String, String> options = new HashMap<>();
+        if (compression.parameters != null)
+            options.putAll(compression.parameters);
+        boolean crcCheckChance = options.containsKey(Dse51HintsCompression.CRC_CHECK_CHANCE);
+        options.remove(Dse51HintsCompression.CRC_CHECK_CHANCE);
+        String problem = Dse51HintsCompression.refusal(compression.class_name, options);
+        if (problem == null && crcCheckChance)
+            problem = "the option " + Dse51HintsCompression.CRC_CHECK_CHANCE + " has no use in a hints file";
+        // DSE 5.1 takes an option without a value as its default; this node cannot build the compressor with it
+        if (problem == null)
+        {
+            for (Map.Entry<String, String> option : new TreeMap<>(options).entrySet())
+            {
+                if (option.getValue() == null)
+                {
+                    problem = "the option " + option.getKey() + " has no value";
+                    break;
+                }
+            }
+        }
+        if (problem != null)
+        {
+            boolean noOption = compression.parameters == null || compression.parameters.isEmpty();
+            String shown = compression.class_name + (noOption ? "" : " " + compression.parameters);
+            throw new ConfigurationException(DseCompatRefusals.refuse("hints_compression", ROLLBACK_UNREADABLE,
+                                                                      shown + ": " + problem), false);
+        }
     }
 
     /** The sstable format {@code conf} selects, {@code bti} when it selects none. */
