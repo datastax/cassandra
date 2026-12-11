@@ -121,12 +121,12 @@ public class PartitionRangeReadCommandCQLTest extends ReadCommandCQLTester<Parti
         createIndex("CREATE CUSTOM INDEX ON %s(n) USING 'StorageAttachedIndex'");
         String truncationError = "no viable alternative at input '..'";
         assertToCQLString("SELECT * FROM %s ORDER BY v ANN OF [1, 2] LIMIT 10",
-                          "SELECT * FROM %s ORDER BY v ANN OF [1.0, ... LIMIT 10 ALLOW FILTERING",
-                          "SELECT * FROM %s ORDER BY v ANN OF ? LIMIT 10 ALLOW FILTERING",
+                          "SELECT \"+:!score\", n, v FROM %s ORDER BY v ANN OF [1.0, ... LIMIT 10 ALLOW FILTERING",
+                          "SELECT \"+:!score\", n, v FROM %s ORDER BY v ANN OF ? LIMIT 10 ALLOW FILTERING",
                           truncationError);
         assertToCQLString("SELECT * FROM %s WHERE n = 0 ORDER BY v ANN OF [1, 2] LIMIT 10",
-                          "SELECT * FROM %s WHERE n = 0 ORDER BY v ANN OF [1.0, ... LIMIT 10 ALLOW FILTERING",
-                          "SELECT * FROM %s WHERE n = ? ORDER BY v ANN OF ? LIMIT 10 ALLOW FILTERING",
+                          "SELECT \"+:!score\", n, v FROM %s WHERE n = 0 ORDER BY v ANN OF [1.0, ... LIMIT 10 ALLOW FILTERING",
+                          "SELECT \"+:!score\", n, v FROM %s WHERE n = ? ORDER BY v ANN OF ? LIMIT 10 ALLOW FILTERING",
                           truncationError);
 
         // test literals
