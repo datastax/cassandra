@@ -18,6 +18,7 @@
 
 package org.apache.cassandra.db.lifecycle;
 
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -181,6 +182,11 @@ final class LogReplica implements AutoCloseable
     void setError(String line, String error)
     {
         errors.put(line, error);
+    }
+
+    Collection<String> errors()
+    {
+        return errors.values();
     }
 
     void printContentsWithAnyErrors(StringBuilder str)
