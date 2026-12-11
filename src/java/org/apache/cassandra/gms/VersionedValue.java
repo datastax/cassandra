@@ -345,20 +345,23 @@ public class VersionedValue implements Comparable<VersionedValue>
         }
 
         /**
-         * DSE 6 mode: DSE's {@code DSE_GOSSIP_STATE} for this node. A {@code dse_version} below 6.8.2 keeps DSE nodes
-         * from sending this node index range reads as {@code READS.MULTI_RANGE_READ}, which it cannot receive; the
-         * other entries are those DSE writes, without server id and node health.
+         * DSE's {@code DSE_GOSSIP_STATE} for this node. In the DSE 6 mode a {@code dse_version} below 6.8.2 keeps DSE
+         * nodes from sending this node index range reads as {@code READS.MULTI_RANGE_READ}, which it cannot receive;
+         * the other entries are those DSE writes, without server id and node health; DSE 5.1 writes no cluster and
+         * partitioner names.
          */
         public VersionedValue dseState(String dseVersion)
         {
             Map<String, Object> state = new LinkedHashMap<>();
-            state.put("cluster_name", DatabaseDescriptor.getClusterName());
+            if (DseCompat.isDse6())
+                state.put("cluster_name", DatabaseDescriptor.getClusterName());
             state.put("dse_version", dseVersion);
             state.put("graph", false);
             state.put("workload", DseGossipStates.DSE_WORKLOAD);
             state.put("workloads", DseGossipStates.DSE_WORKLOAD);
             state.put("active", "true");
-            state.put("partitioner_name", DatabaseDescriptor.getPartitionerName());
+            if (DseCompat.isDse6())
+                state.put("partitioner_name", DatabaseDescriptor.getPartitionerName());
             return new VersionedValue(JsonUtils.writeAsJsonString(state));
         }
 

@@ -42,9 +42,14 @@ import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.distributed.test.TestBaseImpl;
 import org.apache.cassandra.dsecompat.Dse51Fixtures;
 import org.apache.cassandra.dsecompat.DseFixtures;
+import org.apache.cassandra.gms.ApplicationState;
+import org.apache.cassandra.gms.EndpointState;
+import org.apache.cassandra.gms.Gossiper;
+import org.apache.cassandra.gms.VersionedValue;
 import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.service.DseUpgradeMarker;
+import org.apache.cassandra.utils.FBUtilities;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_ALLOW_DDL;
 import static org.apache.cassandra.distributed.api.Feature.GOSSIP;
@@ -60,7 +65,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * segments at the restarts, not as DSE 5.1's. The nodes talk to each other as nodes of this software, at their own
  * messaging version: GROUP BY queries with paging, logged batches and lightweight transactions run between them, while
  * the schema is frozen and the property lifts the freeze. A node in the mode also starts on the {@code system.local}
- * and {@code system.peers} sstables DSE 5.1.51 wrote.
+ * and {@code system.peers} sstables DSE 5.1.51 wrote, and gossips its DSE state in DSE 5.1's form.
  */
 public class Dse51ModeSmokeTest extends TestBaseImpl
 {
@@ -105,6 +110,22 @@ public class Dse51ModeSmokeTest extends TestBaseImpl
             ClusterUtils.awaitRingStatus(cluster.get(1), cluster.get(2), "Up");
             assertThat(cluster.coordinator(2).execute(withKeyspace("SELECT count(*) FROM %s.t"), ConsistencyLevel.ALL))
             .isDeepEqualTo(new Object[][]{ { (long) ROWS } });
+
+            // node 1 gossips its DSE state in DSE 5.1's form at ordinal 9, and no state above INDEX_STATUS (DSE 5.1
+            // knows up to 24)
+            Map<Integer, String> gossiped = cluster.get(1).callOnInstance(() -> {
+                EndpointState state =
+                    Gossiper.instance.getEndpointStateForEndpoint(FBUtilities.getBroadcastAddressAndPort());
+                Map<Integer, String> byOrdinal = new HashMap<>();
+                for (Map.Entry<ApplicationState, VersionedValue> e : state.states())
+                    byOrdinal.put(e.getKey().ordinal(), e.getValue().value);
+                return byOrdinal;
+            });
+            assertThat(ApplicationState.X_11_PADDING.ordinal()).isEqualTo(9);
+            assertThat(gossiped).containsEntry(9, "{\"dse_version\":\"5.1.51\",\"graph\":false," +
+                                                  "\"workload\":\"Cassandra\",\"workloads\":\"Cassandra\"," +
+                                                  "\"active\":\"true\"}");
+            assertThat(gossiped.keySet()).allMatch(ordinal -> ordinal <= ApplicationState.INDEX_STATUS.ordinal());
         }
     }
 

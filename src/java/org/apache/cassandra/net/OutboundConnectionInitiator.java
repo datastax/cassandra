@@ -98,10 +98,8 @@ public class OutboundConnectionInitiator<SuccessType extends OutboundConnectionI
     private final ConnectionType type;
     private final SslFallbackConnectionType sslConnectionType;
     private final OutboundConnectionSettings settings;
-    /**
-     * The version we request; only the DSE 6 mode puts it on the wire: as the pre-4.0 first message below 4.0, else
-     * raised to at least 13 in the legacy byte, streaming included.
-     */
+    // the version we request, on the wire in a DSE mode only (pre-4.0 below 4.0, else at least 13 in the legacy
+    // byte); DSE_5_1 requests 11 for 10, so that a DSE 5.1 node forced to the 3.0 protocol is refused
     private final int requestMessagingVersion;
     private final Promise<Result<SuccessType>> resultPromise;
     private boolean isClosed;
@@ -112,7 +110,8 @@ public class OutboundConnectionInitiator<SuccessType extends OutboundConnectionI
         this.type = type;
         this.sslConnectionType = sslConnectionType;
         this.settings = settings;
-        this.requestMessagingVersion = requestMessagingVersion;
+        this.requestMessagingVersion = DseCompat.isDse51() && requestMessagingVersion < DseCompat.DSE_DIALECT
+                                       ? DseCompat.DSE_DIALECT : requestMessagingVersion;
         this.resultPromise = resultPromise;
     }
 
@@ -144,7 +143,7 @@ public class OutboundConnectionInitiator<SuccessType extends OutboundConnectionI
     }
 
     /**
-     * @param requestMessagingVersion the version to request; below 4.0 the pre-4.0 handshake is used (DSE 6 compatibility mode)
+     * @param requestMessagingVersion the version to request; below 4.0 the pre-4.0 handshake (DSE modes)
      */
     static Future<Result<MessagingSuccess>> initiateMessaging(EventLoop eventLoop, ConnectionType type, SslFallbackConnectionType sslConnectionType,
                                                               OutboundConnectionSettings settings, int requestMessagingVersion, Promise<Result<MessagingSuccess>> result)
@@ -326,7 +325,7 @@ public class OutboundConnectionInitiator<SuccessType extends OutboundConnectionI
             Initiate msg;
             if (DseCompat.enabled() && requestMessagingVersion < VERSION_40 && type.isMessaging())
             {
-                // DSE 6 compatibility mode, a peer known to speak the 3.0.14 dialect: the 8-byte pre-4.0 first message
+                // DSE compatibility mode, a peer known to speak the 3.0.14 dialect: the 8-byte pre-4.0 first message
                 msg = new Initiate(requestMessagingVersion, null, type, settings.framing, settings.from);
             }
             else if (DseCompat.enabled() && requestMessagingVersion >= VERSION_40)
@@ -389,7 +388,7 @@ public class OutboundConnectionInitiator<SuccessType extends OutboundConnectionI
                 assert useMessagingVersion > 0 || DseCompat.enabled();
                 if (useMessagingVersion == 0 && DseCompat.enabled())
                 {
-                    // a pre-4.0 reply (only decoded in DSE 6 compatibility mode): 4 bytes carrying the peer's version, or
+                    // a pre-4.0 reply (only decoded in DSE compatibility mode): 4 bytes carrying the peer's version, or
                     // the dialect a DSE version (relative << 8) maps to.
                     if (!type.isMessaging())
                     {

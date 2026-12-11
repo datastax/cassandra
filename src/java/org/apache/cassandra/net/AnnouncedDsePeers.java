@@ -54,7 +54,7 @@ final class AnnouncedDsePeers
     static void record(InetAddress source, int dseVersion)
     {
         if (recordUnlessRemoved(source, dseVersion))
-            logger.debug("DSE 6 compatibility mode: {} sent a DSE-flagged first message at DSE messaging version {}; " +
+            logger.debug("DSE compatibility mode: {} sent a DSE-flagged first message at DSE messaging version {}; " +
                          "used for the TLS port of that address and to record it at the dialect while its gossip " +
                          "names no DSE version",
                          source.getHostAddress(), dseVersion);

@@ -49,6 +49,7 @@ import org.apache.cassandra.config.EncryptionOptions.ServerEncryptionOptions.Int
 import org.apache.cassandra.config.EncryptionOptions.ServerEncryptionOptions;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.dsecompat.DseFixtures;
+import org.apache.cassandra.dsecompat.Dse51Fixtures;
 import org.apache.cassandra.dsecompat.DseFixtures.DseVersion;
 import org.apache.cassandra.gms.Gossiper;
 import org.apache.cassandra.locator.AbstractNetworkTopologySnitch;
@@ -74,7 +75,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  * 6.9.7's for the node); it dials a DSE 6 peer on {@code ssl_storage_port} below DSE 6.9.7 and on {@code storage_port}
  * from 6.9.7 on, by the DSE version gossip, a DSE announcement ({@link AnnouncedDsePeers}) or the stored release gives,
  * and by {@code legacy_ssl_storage_port_enabled} when none does. With {@code NONE} the sockets and the ports are the
- * upstream ones.
+ * upstream ones. {@code DSE_5_1} listens in the same cases and dials every encrypted pre-4.0 connection on
+ * {@code ssl_storage_port}.
  */
 public class DseTlsPortsTest
 {
@@ -83,7 +85,7 @@ public class DseTlsPortsTest
     private static final CassandraVersion DSE_69_RELEASE = new CassandraVersion(DseVersion.DSE_6_9_26.releaseVersion);
     /** The values of {@code optional} the socket tests run with: unset, false and true. */
     private static final Boolean[] OPTIONAL = { null, false, true };
-    private static final String INFO_PREFIX = "DSE 6 compatibility mode: also listening with TLS only on ";
+    private static final String INFO_PREFIX = "DSE compatibility mode: also listening with TLS only on ";
 
     private StorageCompatibilityMode modeBefore;
 
@@ -140,15 +142,16 @@ public class DseTlsPortsTest
                       .collect(Collectors.toList());
     }
 
-    /** The extra socket is bound in DSE_6 mode only, with internode encryption on and the legacy port setting false. */
+    /** The extra socket is bound in a DSE mode only, with internode encryption on and the legacy port setting false. */
     @Test
-    public void theExtraSocketIsBoundOnlyInDse6ModeWithEncryptionAndNoLegacyPort()
+    public void theExtraSocketIsBoundOnlyInADseModeWithEncryptionAndNoLegacyPort()
     {
         int storage = DatabaseDescriptor.getStoragePort();
         int ssl = DatabaseDescriptor.getSSLStoragePort();
         assertThat(ssl).isNotEqualTo(storage);
         for (StorageCompatibilityMode mode : new StorageCompatibilityMode[]{ modeBefore,
-                                                                             StorageCompatibilityMode.DSE_6_8 })
+                                                                             StorageCompatibilityMode.DSE_6_8,
+                                                                             StorageCompatibilityMode.DSE_5_1 })
         {
             mode(mode);
             for (InternodeEncryption internodeEncryption : InternodeEncryption.values())
@@ -158,8 +161,7 @@ public class DseTlsPortsTest
                     for (Boolean optional : OPTIONAL)
                     {
                         ServerEncryptionOptions options = encryption(internodeEncryption, legacyPort, optional);
-                        boolean forDse = mode == StorageCompatibilityMode.DSE_6_8
-                                         && internodeEncryption != InternodeEncryption.none && !legacyPort;
+                        boolean forDse = mode.isDse() && internodeEncryption != InternodeEncryption.none && !legacyPort;
                         String as = mode + ", internode_encryption " + internodeEncryption +
                                     ", legacy_ssl_storage_port_enabled " + legacyPort + ", optional " + optional;
                         assertThat(DseTlsPorts.listensOnSslStoragePortForDse(options)).as(as).isEqualTo(forDse);
@@ -262,15 +264,18 @@ public class DseTlsPortsTest
 
             mode(StorageCompatibilityMode.DSE_6_8);
             boundPorts(encryption(InternodeEncryption.dc, false));
+            mode(StorageCompatibilityMode.DSE_5_1);
+            boundPorts(encryption(InternodeEncryption.all, false));
             List<ILoggingEvent> logged = appender.list.stream()
                                                       .filter(e -> e.getFormattedMessage().startsWith(INFO_PREFIX))
                                                       .collect(Collectors.toList());
-            assertThat(logged).hasSize(1);
-            assertThat(logged.get(0).getLevel()).isEqualTo(Level.INFO);
+            assertThat(logged).hasSize(2);
             int sslPort = DatabaseDescriptor.getSSLStoragePort();
             InetAddressAndPort ssl = FBUtilities.getLocalAddressAndPort().withPort(sslPort);
-            assertThat(logged.get(0).getFormattedMessage())
-            .isEqualTo(INFO_PREFIX + ssl + " (ssl_storage_port) for DSE 6 nodes");
+            assertThat(logged).allSatisfy(e -> {
+                assertThat(e.getLevel()).isEqualTo(Level.INFO);
+                assertThat(e.getFormattedMessage()).isEqualTo(INFO_PREFIX + ssl + " (ssl_storage_port) for DSE nodes");
+            });
         }
         finally
         {
@@ -624,6 +629,93 @@ public class DseTlsPortsTest
             // the peer's inbound side recorded this node's address
             versions.reset(FBUtilities.getBroadcastAddressAndPort());
         }
+    }
+
+    /**
+     * DSE_5_1 mode, the port rule of Apache Cassandra 3.11: an encrypted connection at a pre-4.0 version goes to
+     * ssl_storage_port, whatever the peer's gossip or release and the legacy port setting; a connection at 4.0 or later
+     * and an unencrypted one keep storage_port.
+     */
+    @Test
+    public void aDse51PeerIsDialledOnSslStoragePort() throws Exception
+    {
+        int storage = DatabaseDescriptor.getStoragePort();
+        int ssl = DatabaseDescriptor.getSSLStoragePort();
+        InetAddressAndPort gossiped = InetAddressAndPort.getByName("127.0.0.251:" + storage);
+        InetAddressAndPort dse697 = InetAddressAndPort.getByName("127.0.0.252:" + storage);
+        InetAddressAndPort stored = InetAddressAndPort.getByName("127.0.0.253:" + storage);
+        InetAddressAndPort unknown = InetAddressAndPort.getByName("127.0.0.254:" + storage);
+        try
+        {
+            Gossiper.instance.initializeNodeUnsafe(gossiped, UUID.randomUUID(), DSE_DIALECT, 1);
+            Gossiper.instance.initializeNodeUnsafe(dse697, UUID.randomUUID(), DseCompat.DSE_697_VERSION, 1);
+            CassandraVersion release = new CassandraVersion(Dse51Fixtures.RELEASE_VERSION);
+            Nodes.peers().update(stored, p -> p.setReleaseVersion(release), true);
+            mode(StorageCompatibilityMode.DSE_5_1);
+            for (boolean legacyPort : new boolean[]{ false, true })
+            {
+                ServerEncryptionOptions options = encryption(InternodeEncryption.all, legacyPort);
+                for (InetAddressAndPort peer : List.of(gossiped, dse697, stored, unknown))
+                {
+                    String as = peer + ", legacy " + legacyPort;
+                    assertThat(port(peer, options, DSE_DIALECT)).as(as).isEqualTo(ssl);
+                    assertThat(port(peer, options, MessagingService.VERSION_30)).as(as).isEqualTo(ssl);
+                    assertThat(port(peer, options, current_version)).as(as).isEqualTo(storage);
+                    assertThat(port(peer, null, DSE_DIALECT)).as(as).isEqualTo(storage);
+                }
+            }
+        }
+        finally
+        {
+            Gossiper.instance.unsafeAnnulEndpoint(gossiped);
+            Gossiper.instance.unsafeAnnulEndpoint(dse697);
+            Nodes.peers().remove(stored, true, true);
+        }
+    }
+
+    /**
+     * DSE_5_1 mode: an encrypted connection to a peer not known at 4.0 or later is not retried in plain text; a peer
+     * known at 4.0 or later keeps the upstream plain-text retry.
+     */
+    @Test
+    public void thePlainTextRetryIsRefusedTowardsDse51Peers() throws Exception
+    {
+        InetAddressAndPort peer = InetAddressAndPort.getByName("127.0.0.250:" + DatabaseDescriptor.getStoragePort());
+        OutboundConnectionSettings settings = settings(peer, encryption(InternodeEncryption.all, false));
+        mode(StorageCompatibilityMode.DSE_5_1);
+        EndpointMessagingVersions unknown = new EndpointMessagingVersions();
+        EndpointMessagingVersions dse51 = new EndpointMessagingVersions();
+        dse51.set(peer, DSE_DIALECT);
+        EndpointMessagingVersions upgraded = new EndpointMessagingVersions();
+        upgraded.set(peer, current_version);
+        assertThat(DseTlsPorts.refusesPlainTextRetry(settings, current_version, unknown, unknown)).isTrue();
+        assertThat(DseTlsPorts.refusesPlainTextRetry(settings, current_version, unknown, dse51)).isTrue();
+        assertThat(DseTlsPorts.refusesPlainTextRetry(settings, DSE_DIALECT, upgraded, upgraded)).isTrue();
+        assertThat(DseTlsPorts.refusesPlainTextRetry(settings, current_version, upgraded, upgraded)).isFalse();
+        mode(modeBefore);
+        assertThat(DseTlsPorts.refusesPlainTextRetry(settings, DSE_DIALECT, unknown, unknown)).isFalse();
+    }
+
+    /**
+     * DSE_5_1 mode: a connection created while a DSE 5.1 peer was not known yet (its 4.0-style probe on storage_port)
+     * requests 11 once the node knows the peer at 11, and is then dialled on ssl_storage_port.
+     */
+    @Test
+    public void aConnectionToADse51PeerKnownSinceMovesToSslStoragePort() throws Exception
+    {
+        InetAddressAndPort peer = InetAddressAndPort.getByName("127.0.0.248:" + DatabaseDescriptor.getStoragePort());
+        ServerEncryptionOptions options = encryption(InternodeEncryption.all, false);
+        mode(StorageCompatibilityMode.DSE_5_1);
+        EndpointMessagingVersions connectionVersions = new EndpointMessagingVersions();
+        EndpointMessagingVersions nodeVersions = new EndpointMessagingVersions();
+        int unknown = DseDialectVersions.connectionVersion(peer, current_version, connectionVersions, nodeVersions);
+        assertThat(unknown).isEqualTo(current_version);
+        assertThat(port(peer, options, unknown)).isEqualTo(DatabaseDescriptor.getStoragePort());
+
+        nodeVersions.set(peer, DSE_DIALECT);
+        int known = DseDialectVersions.connectionVersion(peer, current_version, connectionVersions, nodeVersions);
+        assertThat(known).isEqualTo(DSE_DIALECT);
+        assertThat(port(peer, options, known)).isEqualTo(DatabaseDescriptor.getSSLStoragePort());
     }
 
     private static OutboundConnectionSettings settings(InetAddressAndPort peer, ServerEncryptionOptions encryption)

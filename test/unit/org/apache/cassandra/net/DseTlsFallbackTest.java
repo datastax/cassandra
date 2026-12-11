@@ -88,7 +88,7 @@ public class DseTlsFallbackTest
     /** The values of {@code optional}: unset, false and true. */
     private static final Boolean[] OPTIONAL = { null, false, true };
     private static final String WARN_PREFIX =
-    "DSE 6 compatibility mode: not retrying the encrypted internode connections to ";
+    "DSE compatibility mode: not retrying the encrypted internode connections to ";
     private static final String FALLING_BACK_TO_NO_SSL = "is falling back to NO_SSL reconnect strategy for retry";
     private static final String FALLING_BACK_TO_MTLS = "is falling back to MTLS reconnect strategy for retry";
     private static final String FALLING_BACK_TO_SSL = "is falling back to SSL reconnect strategy for retry";
