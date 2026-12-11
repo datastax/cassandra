@@ -34,6 +34,7 @@ import ch.qos.logback.classic.spi.ILoggingEvent;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
+import org.junit.experimental.categories.Category;
 
 import org.apache.cassandra.Util;
 import org.apache.cassandra.config.DatabaseDescriptor;
@@ -47,6 +48,7 @@ import org.apache.cassandra.db.marshal.BytesType;
 import org.apache.cassandra.dsecompat.Dse51Fixtures;
 import org.apache.cassandra.dsecompat.DseFixtures;
 import org.apache.cassandra.dsecompat.DseFixtures.DseVersion;
+import org.apache.cassandra.dsecompat.SlowDseUpgradeTests;
 import org.apache.cassandra.io.util.DataInputBuffer;
 import org.apache.cassandra.io.util.DataOutputBuffer;
 import org.apache.cassandra.io.util.File;
@@ -76,6 +78,7 @@ import static org.junit.Assert.fail;
  * {@code version} column (1024 on 6.8.1+, 1536 on 6.9.7+) and the mutations in the layout of its WRITES version DSE_68,
  * here the mutations of the DSE 6.8.65 and 6.9.26 hints fixtures.
  */
+@Category(SlowDseUpgradeTests.class)
 public class DseBatchlogReplayTest extends CQLTester
 {
     private static final String KS = DseFixtures.FIXTURE_KEYSPACE;

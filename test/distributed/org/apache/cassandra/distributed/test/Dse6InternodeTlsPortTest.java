@@ -26,6 +26,7 @@ import java.net.SocketException;
 
 import com.google.common.collect.ImmutableMap;
 import org.junit.Test;
+import org.junit.experimental.categories.Category;
 
 import org.apache.cassandra.config.DseCompatibilityConfig;
 import org.apache.cassandra.distributed.Cluster;
@@ -33,6 +34,7 @@ import org.apache.cassandra.distributed.api.ConsistencyLevel;
 import org.apache.cassandra.distributed.api.Feature;
 import org.apache.cassandra.distributed.api.IInvokableInstance;
 import org.apache.cassandra.distributed.shared.WithProperties;
+import org.apache.cassandra.dsecompat.SlowDseUpgradeTests;
 import org.apache.cassandra.net.DseCompat;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION;
@@ -54,6 +56,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * {@code DSE_6_8} as an upgraded DSE 6.8 node starts; node 2 stands for a node outside the mode, as in
  * {@code UPGRADING}, and does not listen there.
  */
+@Category(SlowDseUpgradeTests.class)
 public class Dse6InternodeTlsPortTest extends AbstractEncryptionOptionsImpl
 {
     private static final int SSL_STORAGE_PORT = 7013;

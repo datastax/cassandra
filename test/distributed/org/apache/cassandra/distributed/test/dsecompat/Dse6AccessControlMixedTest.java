@@ -19,8 +19,10 @@ package org.apache.cassandra.distributed.test.dsecompat;
 import java.lang.reflect.InvocationTargetException;
 
 import org.junit.Test;
+import org.junit.experimental.categories.Category;
 
 import org.apache.cassandra.distributed.UpgradeableCluster;
+import org.apache.cassandra.dsecompat.SlowDseUpgradeTests;
 
 import static org.apache.cassandra.distributed.api.ConsistencyLevel.ALL;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -30,6 +32,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * the pre-4.0 dialect: a row-level grant written through the peer refuses the start when this node's replica holds it;
  * one held by the peer alone is left to the preflight report of that node. {@code system_auth} has one replica here.
  */
+@Category(SlowDseUpgradeTests.class)
 public class Dse6AccessControlMixedTest extends DseDialectTestBase
 {
     private static final int UPGRADED = 1;

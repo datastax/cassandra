@@ -29,6 +29,7 @@ import java.util.regex.Pattern;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
+import org.junit.experimental.categories.Category;
 
 import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.config.DatabaseDescriptor;
@@ -43,6 +44,7 @@ import org.apache.cassandra.distributed.api.IInvokableInstance;
 import org.apache.cassandra.distributed.api.NodeToolResult;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.distributed.test.TestBaseImpl;
+import org.apache.cassandra.dsecompat.SlowDseUpgradeTests;
 import org.apache.cassandra.exceptions.StartupException;
 import org.apache.cassandra.gms.Gossiper;
 import org.apache.cassandra.io.sstable.SequenceBasedSSTableId;
@@ -78,6 +80,7 @@ import static org.assertj.core.api.Assertions.catchThrowable;
  * are started without the mode first, on the storage settings DSE reads (trie {@code bb}, numeric generations,
  * {@code HCD_1}), and restarted in the mode ({@code DSE_6_8}): the same restart as an upgraded DSE node.
  */
+@Category(SlowDseUpgradeTests.class)
 public class Dse6GuardsTest extends TestBaseImpl
 {
     private static final String REASON = ": it is not available while the upgrade from DSE is in progress";

@@ -28,6 +28,7 @@ import org.junit.After;
 import org.junit.Before;
 import org.junit.BeforeClass;
 import org.junit.Test;
+import org.junit.experimental.categories.Category;
 
 import org.apache.cassandra.Util;
 import org.apache.cassandra.config.DatabaseDescriptor;
@@ -51,6 +52,7 @@ import org.apache.cassandra.db.marshal.Redaction;
 import org.apache.cassandra.db.marshal.UTF8Type;
 import org.apache.cassandra.db.marshal.VectorType;
 import org.apache.cassandra.db.rows.Row;
+import org.apache.cassandra.dsecompat.SlowDseUpgradeTests;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.io.util.DataOutputPlus;
 import org.apache.cassandra.locator.InetAddressAndPort;
@@ -84,6 +86,7 @@ import static org.junit.Assert.assertTrue;
  * this software can serve is refused at the coordinator while the mode is on, counted in {@code compatstatus}, and
  * untouched when the mode is off.
  */
+@Category(SlowDseUpgradeTests.class)
 public class Dse6ReadGuardTest extends CQLTester
 {
     private static final String REFUSED = "storage_compatibility_mode DSE_6_8 refuses read with ";

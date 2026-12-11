@@ -25,6 +25,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import org.junit.Test;
+import org.junit.experimental.categories.Category;
 
 import org.apache.cassandra.config.DseCompatibilityConfig;
 import org.apache.cassandra.distributed.Cluster;
@@ -35,6 +36,7 @@ import org.apache.cassandra.distributed.shared.ClusterUtils;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.distributed.test.TestBaseImpl;
 import org.apache.cassandra.dsecompat.DseFixtures.DseVersion;
+import org.apache.cassandra.dsecompat.SlowDseUpgradeTests;
 import org.apache.cassandra.gms.Gossiper;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.net.EndpointMessagingVersions;
@@ -60,6 +62,7 @@ import static org.awaitility.Awaitility.await;
  * DSE 6 configuration and the {@code compatstatus} helper of {@link DseDialectTestBase}. Why no HCD 1.2 node can join
  * such nodes is in {@code Dse6DialectSmokeTest}.
  */
+@Category(SlowDseUpgradeTests.class)
 public class Dse6GossipTest extends TestBaseImpl
 {
     private static final String PUBLISHED_NET_VERSION = "12";

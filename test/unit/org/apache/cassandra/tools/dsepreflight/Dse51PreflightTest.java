@@ -38,6 +38,7 @@ import org.junit.Assume;
 import org.junit.BeforeClass;
 import org.junit.Rule;
 import org.junit.Test;
+import org.junit.experimental.categories.Category;
 import org.junit.rules.TemporaryFolder;
 import org.slf4j.LoggerFactory;
 
@@ -55,6 +56,7 @@ import org.apache.cassandra.db.marshal.VectorType;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.dsecompat.Dse51Fixtures;
 import org.apache.cassandra.dsecompat.DseFixtures;
+import org.apache.cassandra.dsecompat.SlowDseUpgradeTests;
 import org.apache.cassandra.io.sstable.SSTableTxnWriter;
 import org.apache.cassandra.io.sstable.format.big.BigFormat;
 import org.apache.cassandra.io.util.File;
@@ -78,6 +80,7 @@ import static org.assertj.core.api.Assertions.entry;
  * makes the tool name it. The rows a test adds are written as big {@code me} sstables by this JVM, a client in the
  * DSE 5.1 compatibility mode.
  */
+@Category(SlowDseUpgradeTests.class)
 public class Dse51PreflightTest
 {
     private static final String SCRATCH_PREFIX = "dsepreflight-";
