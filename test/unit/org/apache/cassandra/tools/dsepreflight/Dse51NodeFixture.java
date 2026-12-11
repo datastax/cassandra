@@ -46,6 +46,8 @@ import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.schema.TableMetadataRef;
 import org.apache.cassandra.utils.FBUtilities;
 
+import static org.assertj.core.api.Assertions.assertThat;
+
 /**
  * Node 1 of the three-node DSE 5.1.51 cluster of the fixtures ({@link Dse51Fixtures}), laid out in a temporary
  * directory: its configuration as it ran ({@code conf/dse-5.1.51/running/}, the cut paths of its directories put back
@@ -126,6 +128,18 @@ final class Dse51NodeFixture
                                                           "--dse-yaml", conf.resolve(NodeLayout.DSE_YAML).toString(),
                                                           "--dse-home", dseHome.toString(),
                                                           "--metadata-dir", metadata.toString()));
+        args.addAll(Arrays.asList(extra));
+        return args.toArray(new String[0]);
+    }
+
+    /** The arguments of the rollback check of this node, followed by {@code extra}: {@link #args} but --dse-yaml. */
+    String[] rollbackCheckArgs(String... extra)
+    {
+        List<String> args = new ArrayList<>(Arrays.asList(args("--rollback-check")));
+        int dseYaml = args.indexOf("--dse-yaml");
+        assertThat(dseYaml).isNotNegative();
+        args.remove(dseYaml + 1);
+        args.remove(dseYaml);
         args.addAll(Arrays.asList(extra));
         return args.toArray(new String[0]);
     }

@@ -1644,12 +1644,12 @@ public class DsePreflightTest
         .isEqualTo("DSE hints files compressed or encrypted: " + compressed + " (compression)");
         assertThat(run.out).doesNotContain("s3cr3t");
         assertThat(run.codes(Finding.Severity.WARNING)).doesNotContain("HINTS_UNREADABLE");
-        assertThat(NodeInspector.hintsFileParameters(node.hints.resolve(plain))).isEmpty();
+        assertThat(NodeInspector.hintsFileHeader(node.hints.resolve(plain)).parameters).isEmpty();
         // the header as this software's own HintsDescriptor writes it, with DSE's version, and DSE's own file
         Path written = node.hints.resolve(UUID.randomUUID() + "-1790335633211-v1.hints");
         Files.write(written, HintsDescriptorBytes.header(UUID.randomUUID(), -1, 1790335633211L, "LZ4Compressor"));
-        assertThat(NodeInspector.hintsFileParameters(written)).containsOnlyKeys("compression");
-        assertThat(NodeInspector.hintsFileParameters(DseFixtures.hintsFile(DseVersion.DSE_6_8_65))).isEmpty();
+        assertThat(NodeInspector.hintsFileHeader(written).parameters).containsOnlyKeys("compression");
+        assertThat(NodeInspector.hintsFileHeader(DseFixtures.hintsFile(DseVersion.DSE_6_8_65)).parameters).isEmpty();
 
         // a file DSE encrypted while system_info_encryption was enabled, the setting off since: its header records DSE's
         // encrypting compressor
@@ -2852,6 +2852,44 @@ public class DsePreflightTest
         node.editYaml("cassandra.yaml", yaml -> yaml.put("num_tokens", 16));
         Run run = assertReady(run(node));
         assertThat(run.messages("IDENTITY_MISMATCH")).contains("num_tokens 16 but nodes/local records 8 tokens");
+    }
+
+    /**
+     * The rollback check takes the options of its inputs and --json only, refusing the others; --snapshot alone names
+     * both rollback modes; the help names the check and its exit codes.
+     */
+    @Test
+    public void theRollbackCheckTakesOnlyItsOptions() throws IOException
+    {
+        Path json = temporaryFolder.getRoot().toPath().resolve("unused.json");
+        List<String> refused = new ArrayList<>();
+        for (Option option : DsePreflight.options().getOptions())
+        {
+            String name = option.getLongOpt();
+            if (DsePreflight.ROLLBACK_CHECK_OPTIONS.contains(name) || name.equals("help"))
+                continue;
+            refused.add(name);
+            Run misuse = run(json, "--rollback-check", option.hasArg() ? "--" + name + "=x" : "--" + name);
+            assertThat(misuse.exitCode).as(name).isEqualTo(DsePreflight.EXIT_ERROR);
+            // the Paxos rollback mode and the aggregate mode refuse it first
+            String refusal = name.equals("paxos-rollback") ? "--rollback-check does not apply to --paxos-rollback"
+                             : name.equals("aggregate") ? "--rollback-check does not apply to --aggregate"
+                             : "--" + name + " does not apply to --rollback-check";
+            assertThat(misuse.err).as(name).startsWith(refusal);
+        }
+        assertThat(refused).contains("dse-yaml", "rackdc", "jvm-options", "cql", "dc").doesNotContain("snapshot");
+        Run snapshotAlone = run(json, "--snapshot", "pre-hcd-x");
+        assertThat(snapshotAlone.exitCode).isEqualTo(DsePreflight.EXIT_ERROR);
+        assertThat(snapshotAlone.err).startsWith("--snapshot applies only to --paxos-rollback and --rollback-check");
+        Run help = run(json, "--help");
+        assertThat(help.exitCode).isEqualTo(DsePreflight.EXIT_READY);
+        assertThat(help.out.lines()).anyMatch(l -> l.matches("^ +--rollback-check .*"));
+        assertThat(help.out.replaceAll("\\s+", " "))
+        .contains("dsepreflight --rollback-check [options] check a node to roll back to DSE 5.1")
+        .contains("With --rollback-check, checks a node of HCD 2.0 to roll back to DSE 5.1.")
+        .contains("With --rollback-check: 0 the node can go back to DSE 5.1 (warnings allowed), 1 blocking findings, " +
+                  "2 usage or inspection error.");
+        assertThat(json).doesNotExist();
     }
 
     // ---- helpers ----

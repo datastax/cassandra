@@ -119,14 +119,17 @@ final class NodesEntry
     }
 
     /**
-     * The rows of DSE 5.1's {@code system.local} (key {@code local} only) or {@code system.peers}.
+     * The rows of DSE 5.1's {@code system.local} (key {@code local} only) or {@code system.peers}, of the data
+     * directories or, when not null, of their snapshot {@code snapshot}.
      *
      * @throws IOException when an sstable cannot be read; RuntimeException, not decoded
      */
-    static List<NodesEntry> readSystemTable(List<File> dataDirectories, boolean peers) throws IOException
+    static List<NodesEntry> readSystemTable(List<File> dataDirectories, @Nullable String snapshot, boolean peers)
+    throws IOException
     {
-        DseTableReader.TableRows rows = DseTableReader.readBig(dataDirectories, "system", peers ? "peers" : "local",
-                                                               List.of(peers ? "peer" : "key"), List.of());
+        DseTableReader.TableRows rows = DseTableReader.read(dataDirectories, snapshot, "system",
+                                                            peers ? "peers" : "local", List.of(peers ? "peer" : "key"),
+                                                            List.of(), true);
         List<NodesEntry> entries = new ArrayList<>();
         for (UntypedResultSet.Row row : rows.rows)
             if (peers || "local".equals(row.getString("key")))
