@@ -195,10 +195,10 @@ final class ClusterAggregate
         if (!blockedNodes.isEmpty())
             findings.add(blocking("NODE_BLOCKED", "nodes not ready: " + list(blockedNodes)));
         if (releases.size() > 1)
-            findings.add(blocking("MIXED_RELEASES", "the nodes record different release_version in nodes/local: " +
+            findings.add(blocking("MIXED_RELEASES", "the nodes record different release_version: " +
                                                     groups(releases)));
         if (schemaVersions.size() > 1)
-            findings.add(blocking("SCHEMA_DISAGREEMENT", "the nodes record different schema versions in nodes/local: " +
+            findings.add(blocking("SCHEMA_DISAGREEMENT", "the nodes record different schema versions: " +
                                                          groups(schemaVersions)));
         if (clusterNames.size() > 1)
             findings.add(blocking("CLUSTER_NAMES", "the reports come from more than one cluster: " +

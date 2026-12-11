@@ -23,6 +23,7 @@ import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -73,6 +74,7 @@ import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.CassandraVersion;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.JsonUtils;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 import org.apache.cassandra.utils.TimeUUID;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION;
@@ -2074,7 +2076,9 @@ public class DsePreflightTest
         assertThat(refused).contains("dse-home", "data-dir");
         Run help = run(json, "--help");
         assertThat(help.exitCode).isEqualTo(DsePreflight.EXIT_READY);
-        assertThat(help.out).contains("--aggregate").contains("With --aggregate, checks the JSON reports of the");
+        assertThat(help.out).contains("--aggregate");
+        assertThat(help.out.replaceAll("\\s+", " "))
+            .contains("Inspects a DSE 6.8/6.9 or DSE 5.1.51 node").contains("With --aggregate, checks the JSON reports of the");
         assertThat(help.out.replaceAll("\\s+", " "))
             .contains("Exit codes: 0 ready (warnings allowed), 1 blocking findings or cluster not ready, 2 usage or inspection error.");
         assertThat(help.out.lines()).anyMatch(l -> l.matches("^ +--paxos-rollback .*"));
@@ -2392,6 +2396,80 @@ public class DsePreflightTest
         Run duplicatedRun = assertBlocked(run(duplicated), "TXN_LOG_INVALID");
         assertThat(duplicatedRun.messages("TXN_LOG_INVALID"))
         .contains(duplicatedTable + " (" + duplicatedLog + ": Duplicated record)");
+    }
+
+    /**
+     * A remove record whose time is between that of the sstable's other files and that of its Statistics.db, written
+     * again since: the node accepts it in its DSE mode, and so does the tool, which runs in NONE, both in a table
+     * directory it inspects and in one of system_schema, whose rows it reads. A time after both fails verification.
+     */
+    @Test
+    public void aRemoveRecordTheNodeAcceptsInItsModeIsValid() throws IOException
+    {
+        long others = 1_700_000_000_000L;
+        DseNodeFixture node = node();
+        Path table = Files.createDirectories(node.data.resolve("lab")
+                                                 .resolve("wide-a6472ef0b80b11f1acb39d12a1a4d70a"));
+        for (String sstable : List.of("bb-1-bti", "bb-2-bti"))
+            for (String component : List.of("Data.db", "TOC.txt", "Statistics.db"))
+                Files.write(table.resolve(sstable + '-' + component), new byte[0]);
+        setTimes(table, "bb-1-bti-", others, others + 20_000);
+        commitRewrite(table, "bb-2-bti-", "bb-1-bti-", 3, others + 10_000);
+        Path keyspaces;
+        try (Stream<Path> directories = Files.list(node.data.resolve("system_schema")))
+        {
+            keyspaces = directories.filter(d -> d.getFileName().toString().startsWith("keyspaces-"))
+                                   .findFirst().orElseThrow();
+        }
+        String replaced;
+        List<Path> files;
+        try (Stream<Path> list = Files.list(keyspaces))
+        {
+            files = list.filter(f -> f.getFileName().toString().endsWith("-Data.db")).collect(Collectors.toList());
+            replaced = files.get(0).getFileName().toString().replace("Data.db", "");
+        }
+        try (Stream<Path> list = Files.list(keyspaces))
+        {
+            files = list.filter(f -> f.getFileName().toString().startsWith(replaced)).collect(Collectors.toList());
+        }
+        for (Path file : files)
+            Files.copy(file, keyspaces.resolve(file.getFileName().toString().replace(replaced, "bb-90000-bti-")));
+        setTimes(keyspaces, replaced, others, others + 20_000);
+        commitRewrite(keyspaces, "bb-90000-bti-", replaced, files.size(), others + 10_000);
+        Run run = assertReady(run(node));
+        assertThat(run.findings("TXN_LOG_INVALID")).isEmpty();
+        assertThat(run.findings("TXN_LOG_UNREADABLE")).isEmpty();
+        assertThat(DatabaseDescriptor.getConfiguredStorageCompatibilityMode()).isEqualTo(StorageCompatibilityMode.NONE);
+
+        // the Statistics.db of the same time as the other files: the remove record is after all of them
+        setTimes(table, "bb-1-bti-", others, others);
+        assertThat(assertBlocked(run(node), "TXN_LOG_INVALID").messages("TXN_LOG_INVALID")).contains(table.toString());
+        setTimes(table, "bb-1-bti-", others, others + 20_000);
+        setTimes(keyspaces, replaced, others, others);
+        assertThat(run(node).exitCode).isNotEqualTo(DsePreflight.EXIT_READY);
+    }
+
+    /** Sets the times of the files of an sstable: {@code statsTime} for its Statistics.db, {@code time} otherwise. */
+    private static void setTimes(Path directory, String sstable, long time, long statsTime) throws IOException
+    {
+        try (Stream<Path> files = Files.list(directory))
+        {
+            for (Path file : files.filter(f -> f.getFileName().toString().startsWith(sstable))
+                                  .collect(Collectors.toList()))
+                Files.setLastModifiedTime(file, FileTime.fromMillis(file.getFileName().toString()
+                                                                        .endsWith("-Statistics.db") ? statsTime
+                                                                                                    : time));
+        }
+    }
+
+    /** Writes the log of a committed rewrite of {@code removed} into {@code added}, as DSE 6 writes it. */
+    private static void commitRewrite(Path table, String added, String removed, int files, long removedAt)
+    throws IOException
+    {
+        List<String> records = List.of(logRecord("ADD", table.resolve(added).toUri().toString(), 0, files),
+                                       logRecord("REMOVE", table.resolve(removed).toUri().toString(), removedAt, files),
+                                       logRecord("COMMIT", "", 0, 0));
+        Files.write(table.resolve("bb_txn_compaction_" + TimeUUID.Generator.nextTimeUUID() + ".log"), records);
     }
 
     @Test
