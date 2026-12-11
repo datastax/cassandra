@@ -1,0 +1,101 @@
+# AGENTS.md
+
+Instructions for agents and contributors.
+
+The build tool is Apache Ant (`build.xml` at the repository root).
+Run every command from the root of the checkout (or of the git worktree) you are working in: build output goes to `build/`
+inside that directory, so worktrees do not interfere with each other.
+
+## Prerequisites
+
+- JDK 11, 17, 21 or 22 (`java.supported` in `build.xml`; the default is 11). Other JDKs fail with `Unsupported JDK version`.
+  Using a non-default JDK only prints `Non default JDK version used: <n>` and is fine.
+- Apache Ant 1.10+.
+
+## Source files and commits
+
+- New files carry the IBM copyright header, not the Apache or DataStax one. Copy the header of a recent file, e.g.
+  [`CostCalculator.java`](src/java/org/apache/cassandra/sensors/CostCalculator.java).
+- Commit message title: `<PROJECT>-<number>: <meaningful description>`, e.g.
+  `CNDB-20552: Fix paged reads of some static columns from trie memtables` (the project is `CNDB`, `HCD`, ...; GitHub appends
+  the PR number when squash-merging). The body explains what and why.
+- Try to infer the project and the issue id from the branch name (e.g. branch `cndb-20324` gives `CNDB-20324`). If the
+  branch name does not contain them, ask the user instead of guessing.
+
+## Compile
+
+- Main classes only: `ant build`
+- Main and test classes (use this to validate any change, including test-only changes): `ant build-test`
+
+`build-test` is incremental and takes a few seconds when little has changed. A fresh checkout or worktree needs a full build
+first, which also resolves dependencies.
+
+## Run specific tests
+
+Do not run the whole test suite. Run only the tests you added or changed.
+
+### Unit tests (`test/unit`)
+
+```
+ant testsome -Dtest.name=org.apache.cassandra.sensors.CoordinatorCostSensorsTest
+ant testsome -Dtest.name=org.apache.cassandra.sensors.CoordinatorCostSensorsTest -Dtest.methods=testCoordinatorAddsReadAndWriteCostSerialReadPaging
+```
+
+`-Dtest.name` is the fully qualified class name; `-Dtest.methods` is an optional comma separated list of methods.
+Add `-Dno-build-test=true` to skip the build when the test classes are already compiled.
+
+For parameterized tests, `-Dtest.methods=<method>` may not match any test (the reported names carry the parameters):
+omit it and run the whole class.
+
+### In-JVM distributed tests (`test/distributed`)
+
+```
+ant test-jvm-dtest-some -Dtest.name=org.apache.cassandra.distributed.test.sensors.SensorsTest
+ant test-jvm-dtest-some -Dtest.name=org.apache.cassandra.distributed.test.sensors.SensorsTest -Dtest.methods=<method>
+```
+
+These start several nodes in one JVM and need up to 8 GB of heap (`-Xmx8G` is set by the target).
+`SensorsTest` runs in about one minute.
+
+### Other test targets
+
+All of them are defined in `build.xml`. `test.timeout` defaults to 480000 ms (8 minutes).
+
+| Purpose | Command |
+| :--- | :--- |
+| Unit test with sstable compression, CDC or the `oa` sstable format | `ant test-compression`, `ant test-cdc`, `ant test-oa` |
+| Long and burn unit tests | `ant long-testsome -Dtest.name=<class>`, `ant burn-testsome -Dtest.name=<class>` |
+| CQL tests only (`org.apache.cassandra.cql3` package, simple class name) | `ant cql-test-some -Dtest.name=ListsTest` |
+| Stress tool tests | `ant stress-test-some -Dtest.name=<class>` |
+| In-JVM distributed tests with the latest configuration | `ant test-jvm-dtest-latest-some -Dtest.name=<class>` |
+| A list of classes (one per line, e.g. `org/apache/cassandra/db/SomeTest.java`) | `ant testclasslist -Dtest.classlistfile=<file>` |
+
+`test-compression`, `test-cdc` and `test-oa` default to `-Dtest.name=*Test`, i.e. the whole unit test suite: always pass
+`-Dtest.name=<simple class name>` (e.g. `-Dtest.name=CoordinatorCostSensorsTest`), or use `testclasslist-compression`,
+`testclasslist-cdc` or `testclasslist-oa` with a class list.
+
+## Writing tests
+
+Follow [`TESTING.md`](TESTING.md). In short:
+
+- Structure each test as setup, precondition check, action under test, postcondition check.
+- Cover every branch and the boundaries of value ranges, every state transition, and the exceptions raised for illegal
+  states or arguments.
+- Test behavior, not implementation details.
+- Do not mock the storage layer when the component under test uses it: parameterize the keyspace/table instead.
+- Avoid new dependencies on global state: pass collaborators through the constructor, or wrap the access in a
+  `@VisibleForTesting protected` method that tests override.
+
+## Reading results
+
+- The console ends with `BUILD SUCCESSFUL` or `BUILD FAILED`. The `Tests run: N, Failures: F, Errors: E, Skipped: S` line of
+  the `junit-timeout` output gives the result.
+- JUnit XML reports are written to `build/test/output/TEST-<fully qualified class name>.xml`.
+- Test names in the reports carry a JDK suffix (for example `testFoo-_jdk22`).
+
+## Running long commands from tools and agents
+
+- Run `ant` as a background process and poll its log: a single tool call is limited to a few minutes, and shell jobs started
+  with `&` inside a tool call are killed when the call returns.
+- Do not use `ant clean` or `realclean` unless needed: it forces a full rebuild.
+- Remove no files under `build/`: it is git-ignored.
