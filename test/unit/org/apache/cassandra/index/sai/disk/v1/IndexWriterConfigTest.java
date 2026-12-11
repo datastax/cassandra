@@ -26,6 +26,8 @@ import org.junit.Test;
 import org.apache.cassandra.db.marshal.FloatType;
 import org.apache.cassandra.db.marshal.VectorType;
 import org.apache.cassandra.exceptions.InvalidRequestException;
+import org.apache.cassandra.index.sai.disk.vector.VectorCompression;
+import org.apache.cassandra.index.sai.disk.vector.VectorSourceModel;
 import io.github.jbellis.jvector.vector.VectorSimilarityFunction;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -167,5 +169,56 @@ public class IndexWriterConfigTest
         assertThatThrownBy(() -> IndexWriterConfig.fromOptions("test", VectorType.getInstance(FloatType.instance, 3), options))
         .isInstanceOf(InvalidRequestException.class)
         .hasMessageContaining("Enable hierarchy must be 'true' or 'false' for index test, was 'foo'");
+    }
+
+    @Test
+    public void quantizationTest()
+    {
+        Map<String, String> options = new HashMap<>();
+        // PQ unless set
+        IndexWriterConfig config = IndexWriterConfig.fromOptions("test", VectorType.getInstance(FloatType.instance, 3), options);
+        assertThat(config.getQuantization()).isEqualTo(IndexWriterConfig.Quantization.PQ);
+
+        // in any case
+        options.put(IndexWriterConfig.QUANTIZATION, "PQ");
+        config = IndexWriterConfig.fromOptions("test", VectorType.getInstance(FloatType.instance, 3), options);
+        assertThat(config.getQuantization()).isEqualTo(IndexWriterConfig.Quantization.PQ);
+
+        // Provide an invalid quantization
+        options.put(IndexWriterConfig.QUANTIZATION, "foo");
+        assertThatThrownBy(() -> IndexWriterConfig.fromOptions("test", VectorType.getInstance(FloatType.instance, 3), options))
+        .isInstanceOf(InvalidRequestException.class)
+        .hasMessageContaining("Quantization must be 'pq' for index test, was 'foo'");
+    }
+
+    @Test
+    public void quantizedBytesTest()
+    {
+        Map<String, String> options = new HashMap<>();
+        // the source model's PQ size unless set
+        IndexWriterConfig config = IndexWriterConfig.fromOptions("test", VectorType.getInstance(FloatType.instance, 768), options);
+        assertThat(config.getPreferredCompression(768)).isEqualTo(VectorSourceModel.OTHER.compressionProvider.apply(768));
+
+        // Provide a valid quantized_bytes
+        options.put(IndexWriterConfig.QUANTIZED_BYTES, "96");
+        config = IndexWriterConfig.fromOptions("test", VectorType.getInstance(FloatType.instance, 768), options);
+        assertThat(config.getPreferredCompression(768))
+        .isEqualTo(new VectorCompression(VectorCompression.CompressionType.PRODUCT_QUANTIZATION, 768 * Float.BYTES, 96));
+
+        // quantized_bytes must be between 1 and the vector dimension
+        options.put(IndexWriterConfig.QUANTIZED_BYTES, "769");
+        assertThatThrownBy(() -> IndexWriterConfig.fromOptions("test", VectorType.getInstance(FloatType.instance, 768), options))
+        .isInstanceOf(InvalidRequestException.class)
+        .hasMessageContaining("quantized_bytes must be between 1 and 768 for index test, was 769");
+        options.put(IndexWriterConfig.QUANTIZED_BYTES, "0");
+        assertThatThrownBy(() -> IndexWriterConfig.fromOptions("test", VectorType.getInstance(FloatType.instance, 768), options))
+        .isInstanceOf(InvalidRequestException.class)
+        .hasMessageContaining("quantized_bytes must be between 1 and 768 for index test, was 0");
+
+        // Provide an invalid quantized_bytes
+        options.put(IndexWriterConfig.QUANTIZED_BYTES, "foo");
+        assertThatThrownBy(() -> IndexWriterConfig.fromOptions("test", VectorType.getInstance(FloatType.instance, 768), options))
+        .isInstanceOf(InvalidRequestException.class)
+        .hasMessageContaining("quantized_bytes must be an integer for index test, was 'foo'");
     }
 }

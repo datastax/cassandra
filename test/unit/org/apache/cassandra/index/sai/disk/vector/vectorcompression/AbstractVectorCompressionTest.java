@@ -44,6 +44,12 @@ public abstract class AbstractVectorCompressionTest extends VectorTester
 
     protected void testOne(int rows, VectorSourceModel model, int originalDimension, VectorCompression expectedCompression) throws IOException
     {
+        testOne(rows, model, originalDimension, "", expectedCompression);
+    }
+
+    /** As {@link #testOne(int, VectorSourceModel, int, VectorCompression)}, with {@code extraOptions} added to the index options. */
+    protected void testOne(int rows, VectorSourceModel model, int originalDimension, String extraOptions, VectorCompression expectedCompression) throws IOException
+    {
         createTable(String.format("CREATE TABLE %%s (pk int, v vector<float, %d>, PRIMARY KEY(pk)) " +
                                   "WITH compaction = {'class': 'UnifiedCompactionStrategy', 'num_shards': 1, 'enabled': false}",
                                   originalDimension));
@@ -61,7 +67,7 @@ public abstract class AbstractVectorCompressionTest extends VectorTester
         // create index after compaction, so we don't have to wait for it to (potentially) build twice,
         // and give it extra time to build large models
         String indexName = createIndexAsync(String.format("CREATE CUSTOM INDEX ON %%s(v) USING 'StorageAttachedIndex'" +
-                                                          " WITH OPTIONS = {'source_model': '%s'}", model));
+                                                          " WITH OPTIONS = {'source_model': '%s'%s}", model, extraOptions));
         waitForIndexQueryable(KEYSPACE, indexName, 5, TimeUnit.MINUTES);
 
         // get a View of the sstables that contain indexed data
