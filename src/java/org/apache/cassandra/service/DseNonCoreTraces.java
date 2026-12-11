@@ -26,7 +26,6 @@ import org.apache.cassandra.cql3.UntypedResultSet;
 import org.apache.cassandra.cql3.statements.schema.IndexTarget;
 import org.apache.cassandra.exceptions.StartupException;
 import org.apache.cassandra.io.util.File;
-import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.net.DseCompatRefusals;
 import org.apache.cassandra.nodes.Dse6UpgradeNodesPersistence;
 import org.apache.cassandra.nodes.DseNodeWorkloads;
@@ -44,7 +43,8 @@ import static org.apache.cassandra.net.DseCompatRefusals.Reason.NOT_SUPPORTED;
  * Refuses the start of a node in a DSE compatibility mode on any trace of the DSE features this software does not
  * support: a workload other than Cassandra in this node's {@code nodes/local}, the keyspaces of DSE Graph, Analytics,
  * DSEFS, CFS and Advanced Replication, DSE Search indexes and {@code solr.data} directories, materialized views. It
- * runs once the schema is loaded and before the keyspaces are opened.
+ * runs once the schema is loaded and before the keyspaces are opened. In {@code DSE_5_1} the workload and the graphs
+ * of DSE 5.1, kept elsewhere, are not checked yet.
  */
 public final class DseNonCoreTraces
 {
@@ -67,7 +67,7 @@ public final class DseNonCoreTraces
      */
     public static void verifyAtStartup() throws StartupException
     {
-        if (!DseCompat.enabled())
+        if (!DatabaseDescriptor.getStorageCompatibilityMode().isDse())
             return;
         List<String> found = new ArrayList<>();
         DseNodeWorkloads local = Dse6UpgradeNodesPersistence.localWorkloadsInNodesDirectory();
