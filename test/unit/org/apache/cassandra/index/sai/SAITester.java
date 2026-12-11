@@ -145,10 +145,7 @@ public class SAITester extends CQLTester
     }
 
 
-    protected static final Injections.Counter INDEX_BUILD_COUNTER = Injections.newCounter("IndexBuildCounter")
-                                                                              .add(newInvokePoint().onClass(CompactionManager.class)
-                                                                                                   .onMethod("submitIndexBuild", "SecondaryIndexBuilder", "TableOperationObserver"))
-                                                                              .build();
+    protected static final Injections.Counter INDEX_BUILD_COUNTER = SAIUtil.INDEX_BUILD_COUNTER;
 
     protected static final Injections.Counter perSSTableValidationCounter = addConditions(Injections.newCounter("PerSSTableValidationCounter")
                                                                                       .add(newInvokePoint().onClass("IndexDescriptor$IndexComponentsImpl")
