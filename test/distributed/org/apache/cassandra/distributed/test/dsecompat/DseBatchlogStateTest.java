@@ -24,6 +24,7 @@ import java.util.function.Consumer;
 
 import org.junit.After;
 import org.junit.Test;
+import org.junit.experimental.categories.Category;
 
 import org.apache.cassandra.batchlog.BatchlogManager;
 import org.apache.cassandra.config.DseCompatibilityConfig;
@@ -35,6 +36,7 @@ import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.distributed.test.TestBaseImpl;
 import org.apache.cassandra.dsecompat.DseFixtures;
 import org.apache.cassandra.dsecompat.DseFixtures.DseVersion;
+import org.apache.cassandra.dsecompat.SlowDseUpgradeTests;
 import org.apache.cassandra.metrics.StorageMetrics;
 import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.utils.FBUtilities;
@@ -53,6 +55,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * batchlog replay of the first node applies DSE's batches on both replicas and removes them, in {@code DSE_6} and in
  * {@code NONE}. In {@code DSE_6} the nodes enter the mode on a restart, as on an upgrade, after the schema is created.
  */
+@Category(SlowDseUpgradeTests.class)
 public class DseBatchlogStateTest extends TestBaseImpl
 {
     private static final String KS = DseFixtures.FIXTURE_KEYSPACE;

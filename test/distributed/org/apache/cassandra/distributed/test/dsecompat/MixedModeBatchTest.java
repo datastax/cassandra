@@ -23,10 +23,12 @@ import java.util.List;
 import java.util.Set;
 
 import org.junit.Test;
+import org.junit.experimental.categories.Category;
 
 import org.apache.cassandra.distributed.UpgradeableCluster;
 import org.apache.cassandra.distributed.api.ConsistencyLevel;
 import org.apache.cassandra.distributed.api.IInvokableInstance;
+import org.apache.cassandra.dsecompat.SlowDseUpgradeTests;
 import org.apache.cassandra.service.StorageService;
 
 import static org.apache.cassandra.distributed.api.ConsistencyLevel.ALL;
@@ -44,6 +46,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * batches that span the ring, on a keyspace with RF 3 and one with RF 2, so that the batchlog, its removal and the
  * batched mutations cross the version boundary in both directions.
  */
+@Category(SlowDseUpgradeTests.class)
 public class MixedModeBatchTest extends DseDialectTestBase
 {
     private static final String KS2 = "ks_rf2";

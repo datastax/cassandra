@@ -27,8 +27,10 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 
 import org.junit.Test;
+import org.junit.experimental.categories.Category;
 
 import org.apache.cassandra.distributed.UpgradeableCluster;
+import org.apache.cassandra.dsecompat.SlowDseUpgradeTests;
 
 import static org.apache.cassandra.distributed.api.ConsistencyLevel.ALL;
 import static org.apache.cassandra.distributed.test.dsecompat.TwoDataCenters.DC1;
@@ -56,6 +58,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * order, those every node computed while the whole cluster ran HCD 1.2; the replicas of sample keys agree on every
  * node, and writes at {@code ALL} through a coordinator of each version land on exactly those replicas.
  */
+@Category(SlowDseUpgradeTests.class)
 public class MixedModeMultiDcPlacementTest extends DseDialectTestBase
 {
     /** Two replicas per data center: the minimal layout where the rack rule and {@code SimpleStrategy} differ. */

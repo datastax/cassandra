@@ -30,6 +30,7 @@ import java.util.stream.Stream;
 import org.junit.BeforeClass;
 import org.junit.Rule;
 import org.junit.Test;
+import org.junit.experimental.categories.Category;
 import org.junit.rules.TemporaryFolder;
 
 import org.apache.cassandra.db.ColumnFamilyStore;
@@ -38,6 +39,7 @@ import org.apache.cassandra.distributed.Cluster;
 import org.apache.cassandra.distributed.api.ConsistencyLevel;
 import org.apache.cassandra.distributed.api.IInvokableInstance;
 import org.apache.cassandra.distributed.api.IMessageFilters;
+import org.apache.cassandra.dsecompat.SlowDseUpgradeTests;
 import org.apache.cassandra.tools.dsepreflight.DsePreflight;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.PAXOS_USE_SELF_EXECUTION;
@@ -58,6 +60,7 @@ import static org.junit.Assert.fail;
  * reads after the start run through it. A serial read through a quorum that includes the rolled-back node then returns
  * the last value acknowledged.
  */
+@Category(SlowDseUpgradeTests.class)
 public class PaxosRollbackReadsTest extends TestBaseImpl
 {
     private static final String TAG = "pre-hcd-1";
