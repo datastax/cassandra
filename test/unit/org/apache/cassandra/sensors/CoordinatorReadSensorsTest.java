@@ -69,7 +69,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * Each test injects a Byteman sleep inside {@code ReadCommand.executeLocally} to assert
  * the execution-time sensor gains at least that much time, and also asserts byte sensors are non-zero.
  * <p>
- * Five paths are covered:
+ * Query execution paths covered:
  * <ul>
  *   <li><b>Range read, non-paging</b> — {@code SELECT *} with no page size routes through
  *       {@link org.apache.cassandra.db.PartitionRangeReadCommand} →
@@ -94,6 +94,10 @@ import static org.assertj.core.api.Assertions.assertThat;
  *       {@link Type#READ_BYTES} accumulates across all queried partitions.</li>
  *   <li><b>Multi-partition read, non-paging</b> — {@code SELECT * WHERE key IN (...)} with
  *       no page size, taking the non-paging path.</li>
+ *   <li><b>Multi-partition read, GROUP BY</b> — {@code SELECT key, count(*) WHERE key IN (...) GROUP BY key}
+ *       exercises aggregation over multiple partitions, verifying {@link Type#READ_BYTES} accumulates across all partitions.</li>
+ *   <li><b>Range read, GROUP BY</b> — {@code SELECT key, count(*) GROUP BY key}
+ *       exercises range aggregation via {@code StorageProxy.getRangeSlice}.</li>
  *   <li><b>SERIAL read (v1)</b> — exercises the v1 Paxos path ({@code paxos_variant=v1}).
  *       {@link Type#WRITE_EXECUTION_TIME} must be >= 50ms (Byteman sleeps in Prepare+Propose writes).
  *       {@link Type#READ_EXECUTION_TIME} must be >= 50ms (Byteman sleep in data fetch).</li>
@@ -339,48 +343,8 @@ public class CoordinatorReadSensorsTest
     @Test
     public void testMultiPartitionReadWithPaging()
     {
-        Context context = Context.from(store.metadata());
-
-        // Measure single partition reads for key=0 and key=1
-        double[] singleBytes = new double[2];
-        for (int i = 0; i < 2; i++)
-        {
-            RequestTracker.instance.set(null);
-            QueryProcessor.Prepared prep = QueryProcessor.prepareInternal(
-                    String.format("SELECT * FROM %s.%s WHERE key = ?", KEYSPACE, TABLE));
-            SelectStatement stmt = (SelectStatement) prep.statement;
-            stmt.execute(QueryState.forInternalCalls(), queryOptionsWithValues(PageSize.NONE, String.valueOf(i)), Dispatcher.RequestTime.forImmediateExecution());
-            RequestSensors s = RequestTracker.instance.get();
-            assertThat(s).isNotNull();
-            singleBytes[i] = s.getSensor(context, Type.READ_BYTES).get().getValue();
-            assertThat(singleBytes[i]).isGreaterThan(0.0);
-        }
-
-        double expectedTotal = singleBytes[0] + singleBytes[1];
-
-        // Paged multi-partition read
-        RequestTracker.instance.set(null);
-        SensorsRegistry.instance.clear();
-        SensorsRegistry.instance.onCreateKeyspace(Keyspace.open(KEYSPACE).getMetadata());
-        SensorsRegistry.instance.onCreateTable(store.metadata());
-        QueryProcessor.Prepared prepared = QueryProcessor.prepareInternal(
-                String.format("SELECT * FROM %s.%s WHERE key IN ('0', '1')", KEYSPACE, TABLE));
-        SelectStatement select = (SelectStatement) prepared.statement;
-
-        QueryOptions options = queryOptions(PageSize.inRows(10));
-        select.execute(QueryState.forInternalCalls(), options, Dispatcher.RequestTime.forImmediateExecution());
-
-        RequestSensors sensors = RequestTracker.instance.get();
-        assertThat(sensors).isNotNull();
-
-        double readBytes = sensors.getSensor(context, Type.READ_BYTES).get().getValue();
-        assertThat(readBytes)
-                .as("READ_BYTES must be the sum of all queried partitions for paged multi-partition read")
-                .isEqualTo(expectedTotal);
-        Sensor registryReadBytes = SensorsRegistry.instance.getOrCreateSensor(context, Type.READ_BYTES).get();
-        assertThat(registryReadBytes.getValue())
-                .as("registry READ_BYTES must equal request sensor")
-                .isEqualTo(readBytes);
+        testReadBytesAccumulation(String.format("SELECT * FROM %s.%s WHERE key IN ('0', '1')", KEYSPACE, TABLE),
+                                  PageSize.inRows(10), "paged multi-partition read", "0", "1");
     }
 
     /**
@@ -389,41 +353,76 @@ public class CoordinatorReadSensorsTest
     @Test
     public void testMultiPartitionReadNonPaging()
     {
+        testReadBytesAccumulation(String.format("SELECT * FROM %s.%s WHERE key IN ('0', '1')", KEYSPACE, TABLE),
+                                  PageSize.NONE, "unpaged multi-partition read", "0", "1");
+    }
+
+    /**
+     * Multi-partition read with GROUP BY: {@code SELECT key, count(*) WHERE key IN ('0', '1') GROUP BY key}
+     * forces the aggregation and paging path.
+     * Verifies that {@link Type#READ_BYTES} accumulates across all queried partitions.
+     */
+    @Test
+    public void testMultiPartitionReadGroupBy()
+    {
+        testReadBytesAccumulation(String.format("SELECT key, count(*) FROM %s.%s WHERE key IN ('0', '1') GROUP BY key", KEYSPACE, TABLE),
+                                  PageSize.inRows(10), "multi-partition read with GROUP BY", "0", "1");
+    }
+
+    /**
+     * Range read with GROUP BY (no IN clause): {@code SELECT key, count(*) GROUP BY key}.
+     * Exercises range aggregation via {@code StorageProxy.getRangeSlice} across all rows in the table.
+     */
+    @Test
+    public void testRangeReadGroupBy()
+    {
+        String[] allKeys = new String[NUM_ROWS];
+        for (int i = 0; i < NUM_ROWS; i++)
+            allKeys[i] = String.valueOf(i);
+        testReadBytesAccumulation(String.format("SELECT key, count(*) FROM %s.%s GROUP BY key", KEYSPACE, TABLE),
+                                  PageSize.inRows(10), "range read with GROUP BY", allKeys);
+    }
+
+    private void testReadBytesAccumulation(String query, PageSize pageSize, String description, String... expectedKeys)
+    {
         Context context = Context.from(store.metadata());
 
-        double[] singleBytes = new double[2];
-        for (int i = 0; i < 2; i++)
+        // Measure single partition reads for each expected key
+        double expectedTotal = 0;
+        for (String key : expectedKeys)
         {
             RequestTracker.instance.set(null);
             QueryProcessor.Prepared prep = QueryProcessor.prepareInternal(
                     String.format("SELECT * FROM %s.%s WHERE key = ?", KEYSPACE, TABLE));
             SelectStatement stmt = (SelectStatement) prep.statement;
-            stmt.execute(QueryState.forInternalCalls(), queryOptionsWithValues(PageSize.NONE, String.valueOf(i)), Dispatcher.RequestTime.forImmediateExecution());
+            stmt.execute(QueryState.forInternalCalls(), queryOptionsWithValues(PageSize.NONE, key), Dispatcher.RequestTime.forImmediateExecution());
             RequestSensors s = RequestTracker.instance.get();
             assertThat(s).isNotNull();
-            singleBytes[i] = s.getSensor(context, Type.READ_BYTES).get().getValue();
+            double bytes = s.getSensor(context, Type.READ_BYTES).get().getValue();
+            assertThat(bytes).isGreaterThan(0.0);
+            expectedTotal += bytes;
         }
-
-        double expectedTotal = singleBytes[0] + singleBytes[1];
 
         RequestTracker.instance.set(null);
         SensorsRegistry.instance.clear();
         SensorsRegistry.instance.onCreateKeyspace(Keyspace.open(KEYSPACE).getMetadata());
         SensorsRegistry.instance.onCreateTable(store.metadata());
-        QueryProcessor.Prepared prepared = QueryProcessor.prepareInternal(
-                String.format("SELECT * FROM %s.%s WHERE key IN ('0', '1')", KEYSPACE, TABLE));
+        QueryProcessor.Prepared prepared = QueryProcessor.prepareInternal(query);
         SelectStatement select = (SelectStatement) prepared.statement;
 
-        QueryOptions options = queryOptions(PageSize.NONE);
-        select.execute(QueryState.forInternalCalls(), options, Dispatcher.RequestTime.forImmediateExecution());
+        select.execute(QueryState.forInternalCalls(), queryOptions(pageSize), Dispatcher.RequestTime.forImmediateExecution());
 
         RequestSensors sensors = RequestTracker.instance.get();
         assertThat(sensors).isNotNull();
 
         double readBytes = sensors.getSensor(context, Type.READ_BYTES).get().getValue();
         assertThat(readBytes)
-                .as("READ_BYTES must be the sum of all queried partitions for unpaged multi-partition read")
+                .as("READ_BYTES must be the sum of all queried partitions for %s", description)
                 .isEqualTo(expectedTotal);
+        Sensor registryReadBytes = SensorsRegistry.instance.getOrCreateSensor(context, Type.READ_BYTES).get();
+        assertThat(registryReadBytes.getValue())
+                .as("registry READ_BYTES must equal request sensor")
+                .isEqualTo(readBytes);
     }
 
     // -------------------------------------------------------------------------
