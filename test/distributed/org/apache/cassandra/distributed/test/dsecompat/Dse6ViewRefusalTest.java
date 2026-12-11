@@ -19,6 +19,7 @@ package org.apache.cassandra.distributed.test.dsecompat;
 import java.util.concurrent.TimeUnit;
 
 import org.junit.Test;
+import org.junit.experimental.categories.Category;
 
 import org.apache.cassandra.config.DseCompatibilityConfig;
 import org.apache.cassandra.distributed.Cluster;
@@ -27,6 +28,7 @@ import org.apache.cassandra.distributed.api.Feature;
 import org.apache.cassandra.distributed.api.IInvokableInstance;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.distributed.test.TestBaseImpl;
+import org.apache.cassandra.dsecompat.SlowDseUpgradeTests;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -37,6 +39,7 @@ import static org.awaitility.Awaitility.await;
  * The in-place upgrade from DSE does not support materialized views: a node whose schema holds one refuses to start in
  * the DSE 6 compatibility mode, before it opens the sstables of the view.
  */
+@Category(SlowDseUpgradeTests.class)
 public class Dse6ViewRefusalTest extends TestBaseImpl
 {
     @Test

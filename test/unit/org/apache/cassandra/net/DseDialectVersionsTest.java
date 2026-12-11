@@ -35,6 +35,7 @@ import org.junit.After;
 import org.junit.Before;
 import org.junit.BeforeClass;
 import org.junit.Test;
+import org.junit.experimental.categories.Category;
 import org.slf4j.LoggerFactory;
 
 import ch.qos.logback.classic.Level;
@@ -50,6 +51,7 @@ import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.dsecompat.Dse51Fixtures;
 import org.apache.cassandra.dsecompat.DseFixtures;
 import org.apache.cassandra.dsecompat.DseFixtures.DseVersion;
+import org.apache.cassandra.dsecompat.SlowDseUpgradeTests;
 import org.apache.cassandra.gms.ApplicationState;
 import org.apache.cassandra.gms.EndpointState;
 import org.apache.cassandra.gms.Gossiper;
@@ -85,6 +87,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * seeded and no connection corrects its version. The bytes of the first messages, and the retries, are asserted over
  * sockets in {@link DseHandshakeTest}.
  */
+@Category(SlowDseUpgradeTests.class)
 public class DseDialectVersionsTest
 {
     private static final int DSE_DIALECT = DseCompat.DSE_DIALECT;

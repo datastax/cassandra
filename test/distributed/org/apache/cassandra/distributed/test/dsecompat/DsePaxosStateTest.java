@@ -24,6 +24,7 @@ import java.util.stream.Collectors;
 import org.awaitility.Awaitility;
 import org.junit.After;
 import org.junit.Test;
+import org.junit.experimental.categories.Category;
 
 import org.apache.cassandra.config.DseCompatibilityConfig;
 import org.apache.cassandra.distributed.Cluster;
@@ -34,6 +35,7 @@ import org.apache.cassandra.distributed.test.TestBaseImpl;
 import org.apache.cassandra.dsecompat.DseFixtures;
 import org.apache.cassandra.dsecompat.DseFixtures.PaxosRow;
 import org.apache.cassandra.dsecompat.DseFixtures.Statement;
+import org.apache.cassandra.dsecompat.SlowDseUpgradeTests;
 import org.apache.cassandra.service.paxos.Ballot;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 
@@ -56,6 +58,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * complete the rounds instead, and only Paxos v1 runs, the only variant DSE 6 peers have. In both modes lightweight
  * transactions on those partitions work through every coordinator, and no node logs a decoding error.
  */
+@Category(SlowDseUpgradeTests.class)
 public class DsePaxosStateTest extends TestBaseImpl
 {
     /** What a node logs on an LWT or Paxos repair of such a partition when DSE's layout is not decoded. */

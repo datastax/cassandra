@@ -31,6 +31,7 @@ import org.junit.After;
 import org.junit.Before;
 import org.junit.BeforeClass;
 import org.junit.Test;
+import org.junit.experimental.categories.Category;
 import org.slf4j.LoggerFactory;
 
 import ch.qos.logback.classic.Level;
@@ -43,6 +44,7 @@ import org.apache.cassandra.config.EncryptionOptions.ServerEncryptionOptions.Int
 import org.apache.cassandra.config.EncryptionOptions.ServerEncryptionOptions;
 import org.apache.cassandra.config.ParameterizedClass;
 import org.apache.cassandra.distributed.shared.WithProperties;
+import org.apache.cassandra.dsecompat.SlowDseUpgradeTests;
 import org.apache.cassandra.gms.GossipDigestSyn;
 import org.apache.cassandra.gms.Gossiper;
 import org.apache.cassandra.locator.AbstractNetworkTopologySnitch;
@@ -80,6 +82,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * storage port: every address of 127.0.0.0/8 is local on Linux (elsewhere they need loopback aliases), and like
  * {@code ConnectionTest} they must not run next to another test that binds that port.
  */
+@Category(SlowDseUpgradeTests.class)
 public class DseTlsFallbackTest
 {
     private static final int DSE_DIALECT = DseCompat.DSE_DIALECT;

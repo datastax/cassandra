@@ -23,9 +23,11 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 
 import org.junit.Test;
+import org.junit.experimental.categories.Category;
 
 import org.apache.cassandra.distributed.UpgradeableCluster;
 import org.apache.cassandra.distributed.api.IMessageFilters;
+import org.apache.cassandra.dsecompat.SlowDseUpgradeTests;
 
 import static org.apache.cassandra.distributed.api.ConsistencyLevel.EACH_QUORUM;
 import static org.apache.cassandra.distributed.api.ConsistencyLevel.QUORUM;
@@ -52,6 +54,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * forwarded the write into the other data center; a read at {@code EACH_QUORUM} repairs the replicas it contacts in
  * each data center.
  */
+@Category(SlowDseUpgradeTests.class)
 public class MixedModeMultiDcEachQuorumTest extends DseDialectTestBase
 {
     private static final String KS = "ks_eq";

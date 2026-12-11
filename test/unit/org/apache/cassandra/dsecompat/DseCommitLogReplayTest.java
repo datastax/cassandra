@@ -43,6 +43,7 @@ import org.junit.AfterClass;
 import org.junit.BeforeClass;
 import org.junit.Rule;
 import org.junit.Test;
+import org.junit.experimental.categories.Category;
 import org.junit.rules.TemporaryFolder;
 import org.slf4j.LoggerFactory;
 
@@ -114,6 +115,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * built here; the other tests of {@code DSE_5_1} replay a segment of version 6 built here ({@code segment}), holding
  * mutations this software serializes at version 12.
  */
+@Category(SlowDseUpgradeTests.class)
 public class DseCommitLogReplayTest extends CQLTester
 {
     private static final String FIXTURE_KEYSPACE = DseFixtures.FIXTURE_KEYSPACE;

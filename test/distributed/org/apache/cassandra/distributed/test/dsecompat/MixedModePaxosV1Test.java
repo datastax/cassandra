@@ -17,9 +17,11 @@
 package org.apache.cassandra.distributed.test.dsecompat;
 
 import org.junit.Test;
+import org.junit.experimental.categories.Category;
 
 import org.apache.cassandra.distributed.UpgradeableCluster;
 import org.apache.cassandra.distributed.api.ConsistencyLevel;
+import org.apache.cassandra.dsecompat.SlowDseUpgradeTests;
 
 import static org.apache.cassandra.distributed.api.ConsistencyLevel.ALL;
 import static org.apache.cassandra.distributed.api.ConsistencyLevel.ONE;
@@ -37,6 +39,7 @@ import static org.apache.cassandra.net.Verb.PAXOS_COMMIT_REQ;
  * from the other version with a SERIAL read, and a round whose commit never reached a quorum is completed by a
  * coordinator of the other version.
  */
+@Category(SlowDseUpgradeTests.class)
 public class MixedModePaxosV1Test extends DseDialectTestBase
 {
     private static final int HCD = 3;

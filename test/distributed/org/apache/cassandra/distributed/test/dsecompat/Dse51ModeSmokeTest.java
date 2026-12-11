@@ -35,6 +35,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 
 import org.junit.Test;
+import org.junit.experimental.categories.Category;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.QueryProcessor;
@@ -47,6 +48,7 @@ import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.distributed.test.TestBaseImpl;
 import org.apache.cassandra.dsecompat.Dse51Fixtures;
 import org.apache.cassandra.dsecompat.DseFixtures;
+import org.apache.cassandra.dsecompat.SlowDseUpgradeTests;
 import org.apache.cassandra.gms.ApplicationState;
 import org.apache.cassandra.gms.EndpointState;
 import org.apache.cassandra.gms.Gossiper;
@@ -74,6 +76,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * the schema is frozen and the property lifts the freeze. A node in the mode also starts on the {@code system.local}
  * and {@code system.peers} sstables DSE 5.1.51 wrote, and gossips its DSE state in DSE 5.1's form.
  */
+@Category(SlowDseUpgradeTests.class)
 public class Dse51ModeSmokeTest extends TestBaseImpl
 {
     private static final int NODES = 2;

@@ -30,6 +30,7 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import org.junit.Test;
+import org.junit.experimental.categories.Category;
 
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.DecoratedKey;
@@ -42,6 +43,7 @@ import org.apache.cassandra.distributed.api.IInstanceConfig;
 import org.apache.cassandra.distributed.api.IInvokableInstance;
 import org.apache.cassandra.dsecompat.DseFixtures;
 import org.apache.cassandra.dsecompat.DseFixtures.DseVersion;
+import org.apache.cassandra.dsecompat.SlowDseUpgradeTests;
 import org.apache.cassandra.io.sstable.ISSTableScanner;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.service.CacheService;
@@ -90,6 +92,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * The content of the system tables and of {@code system_schema} written by this software cannot be checked by
  * a directory walk, and is not checked here.
  */
+@Category(SlowDseUpgradeTests.class)
 public class Dse6RollbackArtefactsTest extends DseDialectTestBase
 {
     private static final String FIXTURE_KEYSPACE = DseFixtures.FIXTURE_KEYSPACE;

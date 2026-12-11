@@ -28,6 +28,7 @@ import java.util.regex.Pattern;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
+import org.junit.experimental.categories.Category;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.dht.Murmur3Partitioner;
@@ -38,6 +39,7 @@ import org.apache.cassandra.distributed.api.IInstanceConfig;
 import org.apache.cassandra.distributed.api.IInvokableInstance;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.distributed.test.TestBaseImpl;
+import org.apache.cassandra.dsecompat.SlowDseUpgradeTests;
 import org.apache.cassandra.gms.ApplicationState;
 import org.apache.cassandra.gms.EndpointState;
 import org.apache.cassandra.gms.Gossiper;
@@ -62,6 +64,7 @@ import static org.awaitility.Awaitility.await;
  * in-JVM nodes of HCD 1.2 run without gossip): in {@code DSE_6_8} removenode stays refused and assassinate removes
  * it; without the mode, its replacement is refused while it is in gossip.
  */
+@Category(SlowDseUpgradeTests.class)
 public class Dse6LostDseNodeTest extends TestBaseImpl
 {
     /** A DSE node lost for good: a ring member that exists only in the gossip state injected on node 1. */

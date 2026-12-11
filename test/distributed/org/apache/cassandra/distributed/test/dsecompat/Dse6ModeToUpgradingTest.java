@@ -19,11 +19,13 @@ package org.apache.cassandra.distributed.test.dsecompat;
 import java.util.List;
 
 import org.junit.Test;
+import org.junit.experimental.categories.Category;
 
 import org.apache.cassandra.config.DseCompatibilityConfig;
 import org.apache.cassandra.distributed.Cluster;
 import org.apache.cassandra.distributed.api.IInvokableInstance;
 import org.apache.cassandra.distributed.shared.WithProperties;
+import org.apache.cassandra.dsecompat.SlowDseUpgradeTests;
 import org.apache.cassandra.service.DseUpgradeMarker;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION;
@@ -34,6 +36,7 @@ import static org.apache.cassandra.distributed.api.Feature.NETWORK;
  * {@code DSE_6_9} -> {@code UPGRADING} -> {@code NONE}, one node at a time (see {@link DseModeToUpgradingTestBase}),
  * and the startup check of the DSE 6 mode refusing the files of a node that ran outside it.
  */
+@Category(SlowDseUpgradeTests.class)
 public class Dse6ModeToUpgradingTest extends DseModeToUpgradingTestBase
 {
     @Test

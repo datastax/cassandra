@@ -25,6 +25,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.Test;
+import org.junit.experimental.categories.Category;
 
 import org.apache.cassandra.db.Mutation;
 import org.apache.cassandra.db.MutationVerbHandler;
@@ -32,6 +33,7 @@ import org.apache.cassandra.db.marshal.Int32Type;
 import org.apache.cassandra.distributed.UpgradeableCluster;
 import org.apache.cassandra.distributed.api.IInvokableInstance;
 import org.apache.cassandra.distributed.api.IMessageFilters;
+import org.apache.cassandra.dsecompat.SlowDseUpgradeTests;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.net.ForwardingInfo;
 import org.apache.cassandra.net.Message;
@@ -55,6 +57,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * and its neighbour are of either version in turn: both params are then written and read by both versions. The second
  * test forwards a write with DSE's message ids, in the six-node layout of {@link TwoDataCenters}.
  */
+@Category(SlowDseUpgradeTests.class)
 public class MixedModeForwardingTest extends DseDialectTestBase
 {
     private static final String TABLE = "ks_dc.kv";

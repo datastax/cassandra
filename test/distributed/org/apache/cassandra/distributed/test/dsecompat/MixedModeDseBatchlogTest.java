@@ -22,11 +22,13 @@ import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
 import org.junit.Test;
+import org.junit.experimental.categories.Category;
 
 import org.apache.cassandra.distributed.UpgradeableCluster;
 import org.apache.cassandra.distributed.api.IInvokableInstance;
 import org.apache.cassandra.dsecompat.DseFixtures;
 import org.apache.cassandra.dsecompat.DseFixtures.DseVersion;
+import org.apache.cassandra.dsecompat.SlowDseUpgradeTests;
 import org.apache.cassandra.metrics.StorageMetrics;
 import org.apache.cassandra.utils.FBUtilities;
 
@@ -41,6 +43,7 @@ import static org.junit.Assert.assertEquals;
  * HCD 1.2 node at messaging version 11: the mutations decoded from DSE's layout reach the old replica in the pre-4.0
  * dialect.
  */
+@Category(SlowDseUpgradeTests.class)
 public class MixedModeDseBatchlogTest extends DseDialectTestBase
 {
     private static final String KS = DseFixtures.FIXTURE_KEYSPACE;

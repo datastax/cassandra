@@ -27,10 +27,12 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import org.junit.Test;
+import org.junit.experimental.categories.Category;
 
 import org.apache.cassandra.distributed.UpgradeableCluster;
 import org.apache.cassandra.distributed.api.ConsistencyLevel;
 import org.apache.cassandra.distributed.api.NodeToolResult;
+import org.apache.cassandra.dsecompat.SlowDseUpgradeTests;
 
 import static org.apache.cassandra.distributed.api.ConsistencyLevel.ALL;
 import static org.apache.cassandra.distributed.api.ConsistencyLevel.ONE;
@@ -47,6 +49,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * make the read see the write (ONE/ALL, QUORUM/QUORUM, ALL/ONE); the replicas are then checked one by one with
  * local queries, so each mutation is proven to have crossed the version boundary in both directions.
  */
+@Category(SlowDseUpgradeTests.class)
 public class MixedModeReadWriteTest extends DseDialectTestBase
 {
     private static final int HCD = 3;
