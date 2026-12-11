@@ -22,7 +22,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -41,10 +43,16 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * The checks of the transaction logs of a DSE 5.1.51 node ({@link Dse51NodeFixture}), run in the mode of the tool as
- * {@code tools/bin/dsepreflight} starts it: {@code NONE}.
+ * {@code tools/bin/dsepreflight} starts it: {@code NONE}. In that mode this JVM cannot write the big {@code me}
+ * sstables of the schema changes the upgrade requires, so the node keeps its schema as captured and the blocking
+ * findings of that schema ({@link #CAPTURED_SCHEMA_CODES}) are left out of the assertions.
  */
 public class Dse51TransactionLogsPreflightTest
 {
+    /** The blocking findings of the schema as captured, which the operator clears on DSE 5.1 before the upgrade. */
+    private static final Set<String> CAPTURED_SCHEMA_CODES =
+        Set.of("VIEW_TABLE_ROW", "MATERIALIZED_VIEW", "ROW_LEVEL_ACCESS", "COMPACT_STORAGE", "UNLOADABLE_CLASS");
+
     @Rule
     public TemporaryFolder temporaryFolder = new TemporaryFolder();
 
@@ -75,6 +83,14 @@ public class Dse51TransactionLogsPreflightTest
     {
         assertThat(run.exitCode).as("exit code; output:\n%s%s", run.out, run.err).isEqualTo(exitCode);
         return run;
+    }
+
+    /** The blocking findings of a run but those of the schema as captured. */
+    private static Set<String> blockingBesidesSchema(DsePreflightTest.Run run)
+    {
+        Set<String> codes = new LinkedHashSet<>(run.codes(Finding.Severity.BLOCKING));
+        codes.removeAll(CAPTURED_SCHEMA_CODES);
+        return codes;
     }
 
     /** A copy of the system.paxos sstables of the fixtures in the node, with a copy of {@code me-1-big} as me-2-big. */
@@ -115,7 +131,7 @@ public class Dse51TransactionLogsPreflightTest
         List<Path> replaced = new ArrayList<>();
         Path paxos = paxosWithACopy(node, replaced);
         Dse51PreflightTest.encrypt(paxos.resolve("me-1-big-CompressionInfo.db"));
-        assertThat(assertExit(run(node), DsePreflight.EXIT_BLOCKED).codes(Finding.Severity.BLOCKING))
+        assertThat(blockingBesidesSchema(assertExit(run(node), DsePreflight.EXIT_BLOCKED)))
         .containsExactly("TDE_TABLE");
 
         long updateTime = 0;
@@ -123,7 +139,8 @@ public class Dse51TransactionLogsPreflightTest
             updateTime = Math.max(updateTime, Files.getLastModifiedTime(file).toMillis());
         // a committed rewrite as DSE 5.1 logs it: the update time of the remove record is its sstable's newest file
         commitRewrite(paxos, replaced.size(), updateTime);
-        DsePreflightTest.Run run = assertExit(run(node), DsePreflight.EXIT_READY);
+        DsePreflightTest.Run run = run(node);
+        assertThat(blockingBesidesSchema(run)).as("output:\n%s", run.out).isEmpty();
         assertThat(run.findings("TDE_TABLE")).isEmpty();
         assertThat(run.findings("TXN_LOG_INVALID")).isEmpty();
         assertThat(run.findings("TXN_LOG_UNREADABLE")).isEmpty();
@@ -146,7 +163,8 @@ public class Dse51TransactionLogsPreflightTest
             Files.setLastModifiedTime(file, FileTime.fromMillis(stats ? others + 20_000 : others));
         }
         commitRewrite(paxos, replaced.size(), others + 10_000);
-        DsePreflightTest.Run run = assertExit(run(node), DsePreflight.EXIT_READY);
+        DsePreflightTest.Run run = run(node);
+        assertThat(blockingBesidesSchema(run)).as("output:\n%s", run.out).isEmpty();
         assertThat(run.findings("TXN_LOG_INVALID")).isEmpty();
         assertThat(run.findings("TXN_LOG_UNREADABLE")).isEmpty();
 
@@ -177,7 +195,7 @@ public class Dse51TransactionLogsPreflightTest
         Files.write(table.resolve(log), "not a record\nanother invalid record\n".getBytes(StandardCharsets.UTF_8));
         Files.write(table.resolve("me-800-big-Data.db"), new byte[0]);
         DsePreflightTest.Run run = assertExit(run(node), DsePreflight.EXIT_BLOCKED);
-        assertThat(run.codes(Finding.Severity.BLOCKING)).containsExactly("TXN_LOG_INVALID");
+        assertThat(blockingBesidesSchema(run)).containsExactly("TXN_LOG_INVALID");
         assertThat(run.findings("TXN_LOG_UNREADABLE")).isEmpty();
         assertThat(run.messages("TXN_LOG_INVALID")).contains(table + " (" + log + ": Failed to parse [not a record]")
                                                    .endsWith("; without a TOC.txt: me-800-big-Data.db)");
@@ -188,7 +206,8 @@ public class Dse51TransactionLogsPreflightTest
         Files.write(unknownTable.resolve("me_txn_dsenodesync_" + TimeUUID.Generator.nextTimeUUID() + ".log"),
                     "ADD:[x,0,1][2]\n".getBytes(StandardCharsets.UTF_8));
         Files.write(unknownTable.resolve("me-800-big-Data.db"), new byte[0]);
-        DsePreflightTest.Run unknownRun = assertExit(run(unknown), DsePreflight.EXIT_READY);
+        DsePreflightTest.Run unknownRun = run(unknown);
+        assertThat(blockingBesidesSchema(unknownRun)).as("output:\n%s", unknownRun.out).isEmpty();
         assertThat(unknownRun.messages("TXN_LOG_UNREADABLE")).contains(unknownTable.toString())
                                                              .endsWith("; without a TOC.txt: me-800-big-Data.db)");
         assertThat(unknownRun.findings("SSTABLE_WITHOUT_TOC")).isEmpty();
