@@ -226,6 +226,7 @@ public class HintsDescriptorTest
                 case HCD_1:
                 case DSE_6_8:
                 case DSE_6_9:
+                case DSE_5_1:
                     // These modes should use VERSION_40 for storage
                     assertEquals("Mode " + mode + " should use VERSION_40 for hints storage",
                                  MessagingService.VERSION_40, expectedVersion);

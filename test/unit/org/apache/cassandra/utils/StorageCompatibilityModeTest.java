@@ -46,6 +46,7 @@ public class StorageCompatibilityModeTest
                 case HCD_1:
                 case DSE_6_8:
                 case DSE_6_9:
+                case DSE_5_1:
                 case UPGRADING:
                 case NONE:
                     mode.validateSstableFormat(big);
@@ -91,6 +92,7 @@ public class StorageCompatibilityModeTest
         assertEquals(MessagingService.VERSION_40, StorageCompatibilityMode.HCD_1.storageMessagingVersion());
         assertEquals(MessagingService.VERSION_40, StorageCompatibilityMode.DSE_6_8.storageMessagingVersion());
         assertEquals(MessagingService.VERSION_40, StorageCompatibilityMode.DSE_6_9.storageMessagingVersion());
+        assertEquals(MessagingService.VERSION_40, StorageCompatibilityMode.DSE_5_1.storageMessagingVersion());
 
         // UPGRADING and NONE should use the current messaging version
         assertEquals(MessagingService.current_version, StorageCompatibilityMode.UPGRADING.storageMessagingVersion());
@@ -110,6 +112,7 @@ public class StorageCompatibilityModeTest
                 case HCD_1:
                 case DSE_6_8:
                 case DSE_6_9:
+                case DSE_5_1:
                     assertEquals("Mode " + mode + " should use VERSION_40 for storage",
                                  MessagingService.VERSION_40, version);
                     break;
