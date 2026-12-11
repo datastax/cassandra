@@ -309,6 +309,7 @@ public class CassandraOnHeapGraph<T> implements Accountable
                 Object previous = context.getLiveIndexModel();
                 if (model == null && previous instanceof AsymmetricHashing
                     && ((AsymmetricHashing) previous).encodedBits == bits
+                    && ((AsymmetricHashing) previous).bitsPerDimension == indexConfig.getBitsPerDim()
                     && ((AsymmetricHashing) previous).similarityFunction() == similarityFunction)
                     model = (AsymmetricHashing) previous;
                 liveModel = model;
@@ -1067,12 +1068,13 @@ public class CassandraOnHeapGraph<T> implements Accountable
     }
 
     /**
-     * The ASH model of the newest flushed segment that has one with this index's code size, so a new memtable index
-     * or a compaction starts from it instead of training its own; null if there is none.
+     * The ASH model of the newest flushed segment that has one with this index's code size and bits per dimension, so
+     * a new memtable index or a compaction starts from it instead of training its own; null if there is none.
      */
     public static AsymmetricHashing getAshIfPresent(IndexContext indexContext)
     {
-        int encodedBits = ashEncodedBits(indexContext.getIndexWriterConfig(), ((VectorType<?>) indexContext.getValidator()).dimension);
+        var config = indexContext.getIndexWriterConfig();
+        int encodedBits = ashEncodedBits(config, ((VectorType<?>) indexContext.getValidator()).dimension);
         var view = indexContext.getReferencedView(TimeUnit.SECONDS.toNanos(5));
         if (view == null)
         {
@@ -1092,7 +1094,7 @@ public class CassandraOnHeapGraph<T> implements Accountable
                     if (graph.getCompression().type != CompressionType.ASH)
                         continue;
                     var model = graph.getAsh();
-                    if (model.encodedBits == encodedBits)
+                    if (model.encodedBits == encodedBits && model.bitsPerDimension == config.getBitsPerDim())
                         return model;
                 }
             }
