@@ -124,7 +124,7 @@ public final class PurgeCoverageRecorder extends AsyncFuture<Boolean>
     {
         try
         {
-            Coverage coverage = coverage(session, desc, cfs, allEndpoints, ringAtStart);
+            Coverage coverage = coverage(session, desc, cfs, allEndpoints, ringAtStart, ctx.repair().registeredParentSession(desc));
             if (coverage.participants == null)
             {
                 if (coverage.notCoveringReason != null)
@@ -162,16 +162,18 @@ public final class PurgeCoverageRecorder extends AsyncFuture<Boolean>
      * full repair, syncing data both ways between every pair of participants, which are exactly the natural replicas of
      * every token of the ranges, none of them pending, both when the job started and now, in a keyspace without transient
      * replicas, with no node joining, leaving or moving, no node's location or host id changing and no change of the
-     * keyspace's replication in between; and the flag and the table's option are on here.
+     * keyspace's replication since the repair started; and the flag and the table's option are on here.
      * Whether each participant validated with the rule applied is for it to tell.
      *
      * @param ringAtStart what {@link RingAtStart#capture} told when the job started
+     * @param parentSession the repair's parent session as this node, its coordinator, registered it, if it still is
      * @return the host ids of the participants, as checked against the natural replicas, if the repair covers the
      * deletions, or else why not, unless the flag or the table's option is off
      */
     @VisibleForTesting
     static Coverage coverage(RepairSession session, RepairJobDesc desc, ColumnFamilyStore cfs,
-                             Collection<InetAddressAndPort> allEndpoints, @Nullable RingAtStart ringAtStart)
+                             Collection<InetAddressAndPort> allEndpoints, @Nullable RingAtStart ringAtStart,
+                             @Nullable ActiveRepairService.ParentRepairSession parentSession)
     {
         if (!DatabaseDescriptor.getRepairCoveredTombstonePurgeEnabled() || !cfs.onlyPurgeRepairCoveredTombstones()
             || ringAtStart == null)
@@ -204,7 +206,7 @@ public final class PurgeCoverageRecorder extends AsyncFuture<Boolean>
         if (session.state.commonRange.hasSkippedReplicas)
             return Coverage.notCovering("the forced repair left out a replica that was down");
 
-        return ringAtStart.since(allReplicas(cfs.keyspace, desc.ranges, allEndpoints), cfs.keyspace);
+        return ringAtStart.since(allReplicas(cfs.keyspace, desc.ranges, allEndpoints), cfs.keyspace, parentSession);
     }
 
     /**
@@ -284,12 +286,15 @@ public final class PurgeCoverageRecorder extends AsyncFuture<Boolean>
 
     /**
      * What the ring told of a job's participants when it started: whether they were exactly the natural replicas of every
-     * token of its ranges, none of them pending, and how often the placement of data and the keyspace's replication had
-     * changed by then (see {@link TokenMetadata#getPlacementChanges} and {@link Keyspace#getReplicationChanges}). The
-     * participants of a job during which a node joined and left again, moved and moved back, or the replication factor
-     * was raised and lowered again, were the natural replicas at its start and at its end but not in between, and a
-     * deletion written in between may reach one of them only after its validation, streamed by the change that undid the
-     * first one or repaired by a read; so the job does not cover deletions.
+     * token of its ranges, none of them pending. When the job ends, they must still be, and neither the placement of data
+     * nor the keyspace's replication may have changed since the repair started (see
+     * {@link TokenMetadata#getPlacementChanges} and {@link Keyspace#getReplicationChanges}): the participants of a repair
+     * during which a node joined and left again, moved and moved back, or the replication factor was raised and lowered
+     * again, were the natural replicas at the job's start and at its end but not in between, and a deletion written in
+     * between may reach one of them only after its validation, streamed by the change that undid the first one or
+     * repaired by a read; so the job does not cover deletions. The changes are counted from the repair's start, as the
+     * coordinator registered its parent session, not from the job's: a participant may validate for the job the snapshot
+     * it took for an earlier job of the repair.
      * <p>
      * A node restarting with its tokens, location and host id unchanged is not counted, so that it does not void the jobs
      * in flight. Nor is a pending range that comes and goes in between: the participants, the natural replicas
@@ -297,14 +302,10 @@ public final class PurgeCoverageRecorder extends AsyncFuture<Boolean>
      */
     public static final class RingAtStart
     {
-        private final long placementChanges;
-        private final long replicationChanges;
         private final Coverage replicas;
 
-        private RingAtStart(long placementChanges, long replicationChanges, Coverage replicas)
+        private RingAtStart(Coverage replicas)
         {
-            this.placementChanges = placementChanges;
-            this.replicationChanges = replicationChanges;
             this.replicas = replicas;
         }
 
@@ -322,10 +323,7 @@ public final class PurgeCoverageRecorder extends AsyncFuture<Boolean>
 
             try
             {
-                // counted before the ring is read, so that a change the read misses is counted after this
-                long placementChanges = cfs.keyspace.getReplicationStrategy().getTokenMetadata().getPlacementChanges();
-                long replicationChanges = cfs.keyspace.getReplicationChanges();
-                return new RingAtStart(placementChanges, replicationChanges, allReplicas(cfs.keyspace, desc.ranges, allEndpoints));
+                return new RingAtStart(allReplicas(cfs.keyspace, desc.ranges, allEndpoints));
             }
             catch (Throwable t)
             {
@@ -343,10 +341,11 @@ public final class PurgeCoverageRecorder extends AsyncFuture<Boolean>
          *
          * @param replicas what {@link #allReplicas} tells now
          * @param keyspace the keyspace whose ring and strategy {@link #allReplicas} read
+         * @param parentSession the repair's parent session as this node, its coordinator, registered it, if it still is
          * @return the participants if they are the natural replicas they were when the job started, with no change of the
-         * placement of data or of the keyspace's replication since, or else why not
+         * placement of data or of the keyspace's replication since the repair started, or else why not
          */
-        private Coverage since(Coverage replicas, Keyspace keyspace)
+        private Coverage since(Coverage replicas, Keyspace keyspace, @Nullable ActiveRepairService.ParentRepairSession parentSession)
         {
             if (replicas.participants == null)
                 return replicas;
@@ -354,10 +353,12 @@ public final class PurgeCoverageRecorder extends AsyncFuture<Boolean>
                 return Coverage.notCovering("when the job started, " + this.replicas.notCoveringReason);
             if (!replicas.participants.equals(this.replicas.participants))
                 return Coverage.notCovering("the host ids of the participants changed since the job started");
-            if (keyspace.getReplicationStrategy().getTokenMetadata().getPlacementChanges() != placementChanges)
-                return Coverage.notCovering("a node joined, left or moved, or the location or host id of a node changed, since the job started");
-            if (keyspace.getReplicationChanges() != replicationChanges)
-                return Coverage.notCovering("the replication of the keyspace changed since the job started");
+            if (parentSession == null)
+                return Coverage.notCovering("the parent session of the repair is no longer registered on this node");
+            if (keyspace.getReplicationStrategy().getTokenMetadata().getPlacementChanges() != parentSession.placementChangesAtStart)
+                return Coverage.notCovering("a node joined, left or moved, or the location or host id of a node changed, since the repair started");
+            if (keyspace.getReplicationChanges() != parentSession.replicationChangesAtStart)
+                return Coverage.notCovering("the replication of the keyspace changed since the repair started");
             return replicas;
         }
     }

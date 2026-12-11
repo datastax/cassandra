@@ -989,6 +989,12 @@ public class ActiveRepairService implements IEndpointStateChangeSubscriber, IFai
         private final Map<RepairJobDesc, Long> purgeCoverageDataFixedAtSec = new ConcurrentHashMap<>();
         // the tables of which a job, as this node coordinates the session, has not covered the purge of its deletions
         private final Set<TableId> notCoveringPurge = ConcurrentHashMap.newKeySet();
+        // How often the placement of data in the ring of the keyspace's strategy, and the keyspace's replication, had
+        // changed when the session was registered. The coordinator registers it before it sends any message for the
+        // repair, and so before any participant fixes the data it validates for it: a job that may cover deletions
+        // compares the counts with these when it ends (see PurgeCoverageRecorder).
+        public final long placementChangesAtStart;
+        public final long replicationChangesAtStart;
 
         public ParentRepairSession(InetAddressAndPort coordinator, List<ColumnFamilyStore> columnFamilyStores, Collection<Range<Token>> ranges, boolean isIncremental, long repairedAt, boolean isGlobal, PreviewKind previewKind)
         {
@@ -1002,6 +1008,8 @@ public class ActiveRepairService implements IEndpointStateChangeSubscriber, IFai
 
             Preconditions.checkArgument(keyspaces.size() == 1, "repair sessions cannot operate on multiple keyspaces");
             this.keyspace = Iterables.getOnlyElement(keyspaces);
+            this.placementChangesAtStart = keyspace.getReplicationStrategy().getTokenMetadata().getPlacementChanges();
+            this.replicationChangesAtStart = keyspace.getReplicationChanges();
 
             this.ranges = ranges;
             this.repairedAt = repairedAt;

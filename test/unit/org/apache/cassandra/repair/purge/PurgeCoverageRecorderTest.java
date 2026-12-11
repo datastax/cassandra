@@ -64,7 +64,9 @@ import org.apache.cassandra.repair.messages.PurgeCoverageRecord;
 import org.apache.cassandra.repair.messages.PurgeCoverageRequest;
 import org.apache.cassandra.repair.messages.PurgeCoverageResponse;
 import org.apache.cassandra.repair.messages.RepairOption;
+import org.apache.cassandra.service.ActiveRepairService;
 import org.apache.cassandra.utils.FBUtilities;
+import org.apache.cassandra.utils.TimeUUID;
 import org.apache.cassandra.utils.concurrent.Future;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.REPAIR_ALWAYS_CONSIDER_TIMEOUTS_SUPPORTED;
@@ -75,8 +77,8 @@ import static org.apache.cassandra.repair.purge.RepairCoveredPurgeTestUtil.alter
 import static org.apache.cassandra.repair.purge.RepairCoveredPurgeTestUtil.compaction;
 import static org.apache.cassandra.repair.purge.RepairCoveredPurgeTestUtil.flagOn;
 import static org.apache.cassandra.repair.purge.RepairCoveredPurgeTestUtil.range;
+import static org.apache.cassandra.repair.purge.RepairCoveredPurgeTestUtil.registerFullRepair;
 import static org.apache.cassandra.repair.purge.RepairCoveredPurgeTestUtil.t;
-import static org.apache.cassandra.utils.TimeUUID.Generator.nextTimeUUID;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
@@ -127,6 +129,7 @@ public class PurgeCoverageRecorderTest extends CQLTester
     public void shutDownSessions()
     {
         sessions.forEach(session -> session.forceShutdown(new RuntimeException("The test is over")));
+        sessions.forEach(session -> ActiveRepairService.instance().removeParentRepairSession(session.state.parentRepairSession));
     }
 
     private ColumnFamilyStore createTable(boolean onlyPurgeRepairCovered)
@@ -151,7 +154,8 @@ public class PurgeCoverageRecorderTest extends CQLTester
     }
 
     /**
-     * A session of a full, parallel repair of the table with the other two nodes, with the given repair options on top.
+     * A session of a full, parallel repair of the table with the other two nodes, with the given repair options on top,
+     * and its parent session registered.
      */
     private RepairSession session(Map<String, String> options, Set<InetAddressAndPort> neighbours,
                                   Set<InetAddressAndPort> transientNeighbours, boolean hasSkippedReplicas, List<Range<Token>> ranges)
@@ -162,7 +166,9 @@ public class PurgeCoverageRecorderTest extends CQLTester
         allOptions.putAll(options);
         RepairOption option = RepairOption.parse(allOptions, Murmur3Partitioner.instance);
         CommonRange commonRange = new CommonRange(neighbours, transientNeighbours, ranges, hasSkippedReplicas);
-        RepairSession session = new RepairSession(SharedContext.Global.instance, new Scheduler.NoopScheduler(), nextTimeUUID(),
+        // the parent session, as this node registers it when it coordinates the repair
+        TimeUUID parentId = registerFullRepair(cfs, ranges);
+        RepairSession session = new RepairSession(SharedContext.Global.instance, new Scheduler.NoopScheduler(), parentId,
                                                   commonRange, cfs.getKeyspaceName(), option, option.isIncremental(), cfs.getTableName());
         sessions.add(session);
         return session;
@@ -249,7 +255,9 @@ public class PurgeCoverageRecorderTest extends CQLTester
 
     private PurgeCoverageRecorder.Coverage coverage(RepairSession session, PurgeCoverageRecorder.RingAtStart ringAtStart)
     {
-        return PurgeCoverageRecorder.coverage(session, desc(session), cfs, allEndpoints(session), ringAtStart);
+        RepairJobDesc desc = desc(session);
+        return PurgeCoverageRecorder.coverage(session, desc, cfs, allEndpoints(session), ringAtStart,
+                                              ActiveRepairService.instance().registeredParentSession(desc));
     }
 
     @Test
@@ -416,8 +424,9 @@ public class PurgeCoverageRecorderTest extends CQLTester
         ring.announceNormal(node4, hostId4, 50);
         ring.announceLeft(node4, hostId4, 50);
 
-        assertTrue(covers(session));
-        assertEquals("a node joined, left or moved, or the location or host id of a node changed, since the job started",
+        // the participants are the natural replicas again: a repair started now covers
+        assertTrue(covers(coveringSession()));
+        assertEquals("a node joined, left or moved, or the location or host id of a node changed, since the repair started",
                      whyNotCovering(session, ringAtStart));
     }
 
@@ -434,8 +443,9 @@ public class PurgeCoverageRecorderTest extends CQLTester
         ring.announceNormal(node3, hostId3, 250);
         ring.announceNormal(node3, hostId3, 200);
 
-        assertTrue(covers(session));
-        assertEquals("a node joined, left or moved, or the location or host id of a node changed, since the job started",
+        // the participants are the natural replicas again: a repair started now covers
+        assertTrue(covers(coveringSession()));
+        assertEquals("a node joined, left or moved, or the location or host id of a node changed, since the repair started",
                      whyNotCovering(session, ringAtStart));
     }
 
@@ -452,8 +462,38 @@ public class PurgeCoverageRecorderTest extends CQLTester
         schemaChange(alterReplicationFactor(cfs.getKeyspaceName(), 4));
         schemaChange(alterReplicationFactor(cfs.getKeyspaceName(), 3));
 
-        assertTrue(covers(session));
-        assertEquals("the replication of the keyspace changed since the job started", whyNotCovering(session, ringAtStart));
+        // the participants are the natural replicas again: a repair started now covers
+        assertTrue(covers(coveringSession()));
+        assertEquals("the replication of the keyspace changed since the repair started", whyNotCovering(session, ringAtStart));
+    }
+
+    /**
+     * A node joined and left again after the repair started, before the job did: a participant may validate for the job
+     * the snapshot it took for an earlier job of the repair, before the node left. The participants are the natural
+     * replicas at the job's start and at its end.
+     */
+    @Test
+    public void ringChangedSinceRepairStartBeforeJobStartDoesNotCover()
+    {
+        RepairSession session = coveringSession();
+        UUID hostId4 = UUID.randomUUID();
+        ring.announceNormal(node4, hostId4, 50);
+        ring.announceLeft(node4, hostId4, 50);
+
+        PurgeCoverageRecorder.RingAtStart ringAtStart = ringAtStart(session);
+        assertEquals("a node joined, left or moved, or the location or host id of a node changed, since the repair started",
+                     whyNotCovering(session, ringAtStart));
+    }
+
+    @Test
+    public void parentSessionRemovedDoesNotCover()
+    {
+        RepairSession session = coveringSession();
+        PurgeCoverageRecorder.RingAtStart ringAtStart = ringAtStart(session);
+
+        ActiveRepairService.instance().removeParentRepairSession(session.state.parentRepairSession);
+
+        assertEquals("the parent session of the repair is no longer registered on this node", whyNotCovering(session, ringAtStart));
     }
 
     @Test
