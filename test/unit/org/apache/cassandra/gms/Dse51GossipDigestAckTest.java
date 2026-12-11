@@ -16,7 +16,11 @@
 
 package org.apache.cassandra.gms;
 
+import java.util.EnumMap;
+import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 import org.junit.After;
@@ -28,6 +32,7 @@ import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.dsecompat.Dse51Fixtures;
 import org.apache.cassandra.dsecompat.DseFixtures;
 import org.apache.cassandra.io.util.DataInputBuffer;
+import org.apache.cassandra.io.util.DataOutputBuffer;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.net.DsePeers;
 import org.apache.cassandra.net.Message;
@@ -123,6 +128,40 @@ public class Dse51GossipDigestAckTest
             dseState.remove("health");
             dseState.put("active", "true"); // "false" for the node that had just restarted
             assertThat(published).isEqualTo(dseState);
+        }
+    }
+
+    /** Every release version this node sends to DSE 5.1 parses as on pre-4.0 nodes, which only strip -SNAPSHOT. */
+    @Test
+    public void releaseVersionsSentAtVersion11ParseOnPre40Nodes() throws Exception
+    {
+        // the pattern of CassandraVersion in Apache Cassandra 3.x
+        Pattern pre40 = Pattern.compile("(\\d+)\\.(\\d+)(?:\\.(\\w+))?(\\-[.\\w]+)?([.+][.\\w]+)?");
+        Map<InetAddressAndPort, EndpointState> sent = new HashMap<>();
+        String[] releases = { "5.0.7.0-b403a0a6069c", "5.0.7.0-SNAPSHOT", Dse51Fixtures.RELEASE_VERSION };
+        for (int i = 0; i < releases.length; i++)
+        {
+            Map<ApplicationState, VersionedValue> states = new EnumMap<>(ApplicationState.class);
+            states.put(ApplicationState.RELEASE_VERSION, VersionedValue.unsafeMakeVersionedValue(releases[i], 1));
+            sent.put(InetAddressAndPort.getByName("127.0.51." + (21 + i)),
+                     new EndpointState(new HeartBeatState(1, 2), states));
+        }
+        GossipDigestAck ack = new GossipDigestAck(List.of(), sent);
+
+        GossipDigestAck received;
+        try (DataOutputBuffer out = new DataOutputBuffer())
+        {
+            GossipDigestAck.serializer.serialize(ack, out, MessagingService.VERSION_3014);
+            try (DataInputBuffer in = new DataInputBuffer(out.getData()))
+            {
+                received = GossipDigestAck.serializer.deserialize(in, MessagingService.VERSION_3014);
+            }
+        }
+        assertThat(received.getEndpointStateMap()).hasSize(releases.length);
+        for (EndpointState state : received.getEndpointStateMap().values())
+        {
+            String release = value(state, ApplicationState.RELEASE_VERSION);
+            assertThat(release.replace("-SNAPSHOT", "")).as(release).matches(pre40);
         }
     }
 

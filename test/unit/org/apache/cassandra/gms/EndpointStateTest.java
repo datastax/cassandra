@@ -34,6 +34,8 @@ import org.junit.Test;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.dht.Token;
+import org.apache.cassandra.index.Index;
+import org.apache.cassandra.index.IndexStatusFormat;
 import org.apache.cassandra.io.util.DataInputBuffer;
 import org.apache.cassandra.io.util.DataOutputBuffer;
 import org.apache.cassandra.net.MessagingService;
@@ -194,7 +196,7 @@ public class EndpointStateTest
         EndpointState deserializedCurrent = EndpointState.serializer.deserialize(input, MessagingService.VERSION_40);
         assertEquals(versionString, deserializedCurrent.getApplicationState(ApplicationState.RELEASE_VERSION).value);
 
-        // pre-4.0 versions are spoken only in the DSE 6 mode
+        // the DSE 6 mode, with DSE's ordinals; DSE_5_1 is covered below
         StorageCompatibilityMode mode = DatabaseDescriptor.getStorageCompatibilityMode();
         DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         try
@@ -208,6 +210,59 @@ public class EndpointStateTest
         finally
         {
             DatabaseDescriptor.setStorageCompatibilityMode(mode);
+        }
+    }
+
+    @Test
+    public void testCCReleaseVersionForDse51Peers() throws IOException
+    {
+        String versionString = "5.0.7.0-b403a0a6069c";
+        Map<String, Index.Status> statuses = Map.of("ks.idx", Index.Status.BUILD_SUCCEEDED);
+        String compact = IndexStatusFormat.toSerializedFormat(statuses);
+        Map<ApplicationState, VersionedValue> states = new EnumMap<>(ApplicationState.class);
+        states.put(ApplicationState.RELEASE_VERSION, VersionedValue.unsafeMakeVersionedValue(versionString, 3));
+        states.put(ApplicationState.INDEX_STATUS, VersionedValue.unsafeMakeVersionedValue(compact, 4));
+        EndpointState state = new EndpointState(new HeartBeatState(1, 2), states);
+
+        StorageCompatibilityMode mode = DatabaseDescriptor.getStorageCompatibilityMode();
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
+        try
+        {
+            EndpointState old = roundTrip(state, MessagingService.VERSION_3014);
+            assertEquals("5.0.7.0", old.getApplicationState(ApplicationState.RELEASE_VERSION).value);
+            assertEquals(3, old.getApplicationState(ApplicationState.RELEASE_VERSION).version);
+            assertEquals(IndexStatusFormat.toLegacySerializedFormat(statuses),
+                         old.getApplicationState(ApplicationState.INDEX_STATUS).value);
+
+            // nothing to strip
+            Map<ApplicationState, VersionedValue> snapshot = new EnumMap<>(ApplicationState.class);
+            String snapshotVersion = "5.0.7.0-SNAPSHOT";
+            snapshot.put(ApplicationState.RELEASE_VERSION, VersionedValue.unsafeMakeVersionedValue(snapshotVersion, 3));
+            old = roundTrip(new EndpointState(new HeartBeatState(1, 2), snapshot), MessagingService.VERSION_3014);
+            assertEquals(snapshotVersion, old.getApplicationState(ApplicationState.RELEASE_VERSION).value);
+
+            EndpointState current = roundTrip(state, MessagingService.VERSION_40);
+            assertEquals(versionString, current.getApplicationState(ApplicationState.RELEASE_VERSION).value);
+            current = roundTrip(state, MessagingService.VERSION_DS_20);
+            assertEquals(versionString, current.getApplicationState(ApplicationState.RELEASE_VERSION).value);
+            assertEquals(compact, current.getApplicationState(ApplicationState.INDEX_STATUS).value);
+        }
+        finally
+        {
+            DatabaseDescriptor.setStorageCompatibilityMode(mode);
+        }
+    }
+
+    private static EndpointState roundTrip(EndpointState state, int version) throws IOException
+    {
+        try (DataOutputBuffer out = new DataOutputBuffer())
+        {
+            EndpointState.serializer.serialize(state, out, version);
+            assertEquals(EndpointState.serializer.serializedSize(state, version), out.getLength());
+            try (DataInputBuffer in = new DataInputBuffer(out.getData()))
+            {
+                return EndpointState.serializer.deserialize(in, version);
+            }
         }
     }
 }
