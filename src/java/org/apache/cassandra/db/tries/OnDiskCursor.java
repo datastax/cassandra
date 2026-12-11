@@ -103,6 +103,8 @@ public class OnDiskCursor<T> implements Cursor<T>
     class SharedStream extends RebufferingInputStream
     {
         final DataDeserializer<T> deserializer;
+        /// The total length of the payloads handed to the deserializer.
+        long payloadBytes;
 
         protected SharedStream(DataDeserializer<T> deserializer)
         {
@@ -136,6 +138,7 @@ public class OnDiskCursor<T> implements Cursor<T>
 
         public T deserialize(long startPos, int len)
         {
+            payloadBytes += len;
             seekTo(startPos);
             try
             {
@@ -169,6 +172,13 @@ public class OnDiskCursor<T> implements Cursor<T>
     }
 
     final SharedStream rdr;
+
+    /// The total length of the payloads this cursor has read.
+    long payloadBytesRead()
+    {
+        return rdr.payloadBytes;
+    }
+
     /// The trie's buffer source, shared by all its cursors and needed to make further cursors over the same trie.
     final RebuffererFactory rebuffererFactory;
     /// This cursor's own rebufferer, taken from [#rebuffererFactory] on construction and given back on [#close].
@@ -244,6 +254,10 @@ public class OnDiskCursor<T> implements Cursor<T>
         this.nodeCode = readByteBefore(nodePos);
         this.postCodePos = nodePos - 1;
         this.currentImpl = OnDiskReadNodeType.selectNodeImpl(nodeCode);
+        // The writer puts a node's children in a node of their own after its content, so a leaf or another prefix
+        // there is corrupt; another prefix would be loaded by this method again, as many times as the bytes repeat it.
+        if (currentImpl == OnDiskReadNodeType.LEAF || currentImpl == OnDiskReadNodeType.PREFIX)
+            throw corrupt("prefix node followed by node code " + nodeCode + " at position " + nodePos);
         this.currentImpl.load(this); // may modify currentEncodedPosition
     }
 

@@ -541,6 +541,23 @@ public class OnDiskTrieWriterTest
         assertEquals(OnDiskWriteNodeType.BITMAP.bits, rootCode(sizes));
     }
 
+    /// A bitmap node with a child for every transition, which is written when the delta to the furthest child is
+    /// all-ones in its width. The 255 children after it take 1, 257 or 65793 bytes each, so that the delta is 0xff,
+    /// 0xffff or 0xffffff: empty leaves, or prefix nodes with a value of 254 or 65789 bytes and a two- or three-byte
+    /// length.
+    @Test
+    public void testBitmapWithEveryTransition() throws Exception
+    {
+        for (int size : new int[]{ 0, 254, 65789 })
+        {
+            InMemoryTrie<Integer> trie = InMemoryTrie.shortLived(VERSION);
+            for (int i = 0; i < 256; ++i)
+                trie.putRecursive(ByteComparable.preencoded(VERSION, new byte[]{ (byte) i }), size, false, (x, y) -> y);
+            byte[] bytes = writeSized(trie);
+            assertEquals(OnDiskWriteNodeType.BITMAP.bits, bytes[bytes.length - 1] & ~0x7 & 0xFF);
+        }
+    }
+
     /// The code of the root of a trie with a child for each transition from 0, whose leaf content is `sizes[i]` bytes,
     /// with the bytes-per-pointer bits masked off.
     private static int rootCode(int[] sizes) throws Exception

@@ -59,7 +59,6 @@ import org.apache.cassandra.utils.bytecomparable.ByteComparable;
 public interface TrieTombstoneMarker extends RangeState<TrieTombstoneMarker>, IMeasurableMemory
 {
     /// The kind of covering deletion specifies the origin of the range that is in effect with a given deletion time.
-    /// Partition updates are serialized with a kind's ordinal, so the order of these constants must never change.
     /// Listed from the broadest to the narrowest; [#combine] relies on this order.
     enum Kind
     {

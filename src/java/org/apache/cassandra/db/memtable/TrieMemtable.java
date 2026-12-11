@@ -91,6 +91,7 @@ import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.schema.TableMetadataRef;
 import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.Clock;
+import org.apache.cassandra.utils.CloseableIterator;
 import org.apache.cassandra.utils.FastByteOperations;
 import org.apache.cassandra.utils.MBeanWrapper;
 import org.apache.cassandra.utils.NoSpamLogger;
@@ -401,13 +402,16 @@ public class TrieMemtable extends AbstractShardedMemtable
     /// complex column.
     private static boolean holdsDataOf(TriePartitionUpdate update, ColumnMetadata column)
     {
-        for (Iterator<Row> rows = update.rowsIncludingStatic(); rows.hasNext();)
+        try (CloseableIterator<Row> rows = update.rowsIncludingStatic())
         {
-            Row row = rows.next();
-            if (row.isStatic() == column.isStatic() && row.getColumnData(column) != null)
-                return true;
+            while (rows.hasNext())
+            {
+                Row row = rows.next();
+                if (row.isStatic() == column.isStatic() && row.getColumnData(column) != null)
+                    return true;
+            }
+            return false;
         }
-        return false;
     }
 
     @Override

@@ -104,15 +104,27 @@ abstract class CollectionMergeCursor<T, C extends Cursor<T>> implements Cursor<T
         heap = cursorArrayConstructor.apply(count - 1);
         contents = new ArrayList<>(count);
         int i = -1;
-        for (I src : inputs)
+        try
         {
-            C cursor = extractor.apply(src, direction);
-            cursor.assertFresh();
-            if (i >= 0)
-                heap[i] = cursor;
-            else
-                head = cursor;
-            ++i;
+            for (I src : inputs)
+            {
+                C cursor = extractor.apply(src, direction);
+                if (i >= 0)
+                    heap[i] = cursor;
+                else
+                    head = cursor;
+                ++i;
+                cursor.assertFresh();
+            }
+        }
+        catch (Throwable t)
+        {
+            // Nothing else can close the cursors taken so far, and over a file each holds a buffer until it is closed.
+            if (head != null)
+                head.close();
+            for (int j = 0; j < i; ++j)
+                heap[j].close();
+            throw t;
         }
 
         // Initialize currentPosition since encodedPosition() now returns it directly

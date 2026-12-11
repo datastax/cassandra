@@ -24,6 +24,7 @@ import java.util.function.Predicate;
 
 import com.google.common.base.Predicates;
 
+import org.apache.cassandra.utils.CloseableIterator;
 import org.apache.cassandra.utils.bytecomparable.ByteComparable;
 
 /// Convertor of trie entries to iterator where each entry is passed through [#mapContent] (to be implemented by
@@ -31,7 +32,7 @@ import org.apache.cassandra.utils.bytecomparable.ByteComparable;
 ///
 /// If [#mapContent] returns null, this version of the class will pass on that null upstream. If this is not the desired
 /// behaviour, see [WithNullFiltering].
-public abstract class TrieEntriesIterator<T, V> extends TriePathReconstructor implements Iterator<V>
+public abstract class TrieEntriesIterator<T, V> extends TriePathReconstructor implements CloseableIterator<V>
 {
     protected final Cursor<T> cursor;
     private final Predicate<T> predicate;
@@ -67,6 +68,13 @@ public abstract class TrieEntriesIterator<T, V> extends TriePathReconstructor im
         }
 
         return next != null;
+    }
+
+    /// Release the cursor of an iterator that is not run to its end, which does so itself.
+    @Override
+    public void close()
+    {
+        cursor.close();
     }
 
     public V next()

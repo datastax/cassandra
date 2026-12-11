@@ -1242,6 +1242,12 @@ public class TrieUtil
         }
     }
 
+    /// The given trie, read through `rebuffererFactory`, such as a [CountingRebuffererFactory] over its own.
+    public static <T, D extends RangeState<D>> OnDiskDeletionAwareTrie<T, D> readThrough(OnDiskDeletionAwareTrie<T, D> trie, RebuffererFactory rebuffererFactory)
+    {
+        return new OnDiskDeletionAwareTrie<>(rebuffererFactory, trie.deserializer, trie.deletionDeserializer, trie.byteComparableVersion, trie.root);
+    }
+
     /// A [RebuffererFactory] that counts the rebufferers it has handed out and not been given back, so that a test
     /// can tell whether the cursors made over it were closed.
     public static class CountingRebuffererFactory implements RebuffererFactory

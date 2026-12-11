@@ -55,6 +55,7 @@ import org.apache.cassandra.db.tries.TrieSet;
 import org.apache.cassandra.db.tries.TrieSpaceExhaustedException;
 import org.apache.cassandra.db.tries.TrieTailsIterator;
 import org.apache.cassandra.schema.TableMetadata;
+import org.apache.cassandra.utils.CloseableIterator;
 import org.apache.cassandra.utils.bytecomparable.ByteComparable;
 import org.apache.cassandra.utils.bytecomparable.ByteSource;
 import org.apache.cassandra.utils.memory.HeapCloner;
@@ -420,16 +421,18 @@ public class TrieBackedPartition implements Partition
     }
 
     /// Iterator over all rows of the partition including the static one.
-    public Iterator<Row> rowsIncludingStatic()
+    public CloseableIterator<Row> rowsIncludingStatic()
     {
-        return rowIterator(trie, Direction.FORWARD);
+        return new RowIterator(trie, Direction.FORWARD);
     }
 
     @Override
     public Row lastRow()
     {
-        Iterator<Row> reverseIterator = rowIterator(nonStaticSubtrie(), Direction.REVERSE);
-        return reverseIterator.hasNext() ? reverseIterator.next() : null;
+        try (RowIterator reverseIterator = new RowIterator(nonStaticSubtrie(), Direction.REVERSE))
+        {
+            return reverseIterator.hasNext() ? reverseIterator.next() : null;
+        }
     }
 
     @Override
@@ -583,12 +586,6 @@ public class TrieBackedPartition implements Partition
         public Row staticRow()
         {
             return staticRow;
-        }
-
-        @Override
-        public void close()
-        {
-            // nothing to close
         }
 
         @Override

@@ -114,7 +114,7 @@ public interface RangeTrie<S extends RangeState<S>> extends BaseTrie<S, RangeCur
     @Override
     default RangeTrie<S> intersect(TrieSet set)
     {
-        return dir -> new RangeIntersectionCursor.RangeBySet<>(cursor(dir), set.cursor(dir));
+        return dir -> Cursor.combine(cursor(dir), () -> set.cursor(dir), RangeIntersectionCursor.RangeBySet::new);
     }
 
     /// Constructs a view of the merge of this trie with the given one. The view is live, i.e. any write to any of the
@@ -125,7 +125,7 @@ public interface RangeTrie<S extends RangeState<S>> extends BaseTrie<S, RangeCur
     /// (The resolver will not be called if when only one source has non-null applicable state.)
     default RangeTrie<S> mergeWith(RangeTrie<S> other, Trie.MergeResolver<S> resolver)
     {
-        return dir -> new MergeCursor.Range<>(resolver, cursor(dir), other.cursor(dir));
+        return dir -> Cursor.combine(cursor(dir), () -> other.cursor(dir), (c1, c2) -> new MergeCursor.Range<>(resolver, c1, c2));
     }
 
     /// Constructs a view of the merge of multiple tries. The view is live, i.e. any write to any of the
@@ -165,7 +165,7 @@ public interface RangeTrie<S extends RangeState<S>> extends BaseTrie<S, RangeCur
     /// processing it.
     default <T> Trie<T> applyTo(Trie<T> source, BiFunction<S, T, T> mapper)
     {
-        return dir -> new RangeApplyCursor<>(mapper, cursor(dir), source.cursor(dir));
+        return dir -> Cursor.combine(cursor(dir), () -> source.cursor(dir), (c1, c2) -> new RangeApplyCursor<>(mapper, c1, c2));
     }
 
     @Override

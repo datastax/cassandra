@@ -848,6 +848,42 @@ public class OnDiskDeletionAwareTrieTest
         }
     }
 
+    /// [OnDiskDeletionAwareTrie#validate] walks a deletion branch whose range ends at an inclusive bound, where the end
+    /// is on the return path of a key that has no content on its descent.
+    @Test
+    public void testValidateWalksRangeEndOnReturnPathOnly() throws IOException, TrieSpaceExhaustedException
+    {
+        InMemoryDeletionAwareTrie<String, TestRangeState> source = InMemoryDeletionAwareTrie.shortLived(VERSION);
+        source.putRecursive(ByteComparable.EMPTY, "root", (x, y) -> y);
+        source.<String, TestRangeState>mutator((x, y) -> y, (x, y) -> y, (v, d) -> v, (d, v) -> v, true, x -> false)
+              .delete(RangeTrie.range(TrieUtil.directComparable("a"), true, TrieUtil.directComparable("b"), true, VERSION, TestRangeState.covering(1)));
+        try (DataOutputBuffer out = new DataOutputBuffer())
+        {
+            long root = OnDiskDeletionAwareTrieWriter.write(source, TrieUtil.STRING_SERDE, TrieUtil.RANGE_SERDE, out);
+            List<String> deletions = new ArrayList<>();
+            OnDiskDeletionAwareTrie.open(out.asNewBuffer(), TrieUtil.STRING_SERDE, TrieUtil.RANGE_SERDE, VERSION, root)
+                                   .validate(new OnDiskDeletionAwareTrie.ContentChecker<>()
+                                   {
+                                       @Override
+                                       public void content(String content, byte[] key, int keyLength, int sharedLength)
+                                       {
+                                       }
+
+                                       @Override
+                                       public void deletionBranch(byte[] key, int keyLength)
+                                       {
+                                       }
+
+                                       @Override
+                                       public void deletion(TestRangeState content, byte[] key, int keyLength, int sharedLength, boolean onReturnPath)
+                                       {
+                                           deletions.add(new String(key, 0, keyLength) + (onReturnPath ? " on return" : ""));
+                                       }
+                                   });
+            assertEquals(List.of("a", "b on return"), deletions);
+        }
+    }
+
     /// Every way of reading a deletion-aware trie that does not hand a cursor to its caller must give back the buffers
     /// of the cursors it takes, including those of the deletion branches it visits, once the walk has run to its end.
     @Test

@@ -480,7 +480,7 @@ public class TrieBackedRow extends AbstractRow
         {
             // The row deletion marker may remain even if the data is deleted/filtered out.
             // Check for the existence of a deletion boundary
-            return !data.deletionBranchAtRoot().filteredValuesIterator(Direction.FORWARD, TrieTombstoneMarker.Boundary.class).hasNext();
+            return !data.deletionBranchAtRoot().hasContent(TrieTombstoneMarker.Boundary.class::isInstance);
         }
     }
 
@@ -507,7 +507,7 @@ public class TrieBackedRow extends AbstractRow
                 return false;
 
             // - a cell
-            return !data.contentOnlyTrie().filteredValuesIterator(Direction.FORWARD, CellData.class).hasNext();
+            return !data.contentOnlyTrie().hasContent(CellData.class::isInstance);
         }
     }
 
@@ -605,7 +605,7 @@ public class TrieBackedRow extends AbstractRow
     }
 
     /// Convert the cell-path part of the trie path into a cell path to use in a [Cell].
-    static CellPath cellPath(ColumnMetadata column, ByteSource.Peekable src)
+    public static CellPath cellPath(ColumnMetadata column, ByteSource.Peekable src)
     {
         int next = src.next();
         if (next == ByteSource.LT_NEXT_COMPONENT)
@@ -664,7 +664,7 @@ public class TrieBackedRow extends AbstractRow
         if (TrieTombstoneMarker.applicableDeletionAtRoot(tail) != null)
             return false;
         // otherwise it's empty if it has no cells
-        return !tail.filteredValuesIterator(Direction.FORWARD, CellData.class).hasNext();
+        return !tail.hasContent(CellData.class::isInstance);
     }
 
     @Override
@@ -949,14 +949,8 @@ public class TrieBackedRow extends AbstractRow
     @Override
     public boolean hasComplexDeletion()
     {
-        for (Iterator<TrieTombstoneMarker> it = data.deletionBranchAtRoot().valueIterator(); it.hasNext();)
-        {
-            TrieTombstoneMarker marker = it.next();
-            TrieTombstoneMarker.Covering introducedDeletion = marker.rightDeletion();
-            if (introducedDeletion != null && introducedDeletion.deletionKind() == TrieTombstoneMarker.Kind.COLUMN)
-                return true;
-        }
-        return false;
+        return data.deletionBranchAtRoot().hasContent(marker -> marker.rightDeletion() != null
+                                                                && marker.rightDeletion().deletionKind() == TrieTombstoneMarker.Kind.COLUMN);
     }
 
     @Override

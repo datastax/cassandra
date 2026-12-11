@@ -19,6 +19,7 @@ package org.apache.cassandra.db.partitions;
 
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.EnumSet;
 import java.util.HashSet;
 import java.util.Iterator;
@@ -65,6 +66,7 @@ import org.apache.cassandra.db.tries.OnDiskDeletionAwareTrie;
 import org.apache.cassandra.db.tries.TrieSpaceExhaustedException;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.TableMetadata;
+import org.apache.cassandra.utils.CloseableIterator;
 import org.apache.cassandra.utils.bytecomparable.ByteComparable;
 import org.apache.cassandra.utils.bytecomparable.ByteSource;
 
@@ -275,8 +277,20 @@ public class TriePartitionUpdate extends TrieBackedPartition implements Partitio
         // Collect deletion info from the trie.
         DeletionTime partitionLevelDeletion = partitionLevelDeletion();
         MutableDeletionInfo.Builder builder = MutableDeletionInfo.builder(partitionLevelDeletion, metadata.comparator, false);
+        // The markers of a row, at its clustering and below it, give the row's deletions, not range tombstones: a range
+        // tombstone around the row is on both sides of them, and its own markers bound it.
+        byte[] rowKey = null;
         for (Map.Entry<ByteComparable.Preencoded, TrieTombstoneMarker> entry : trie.deletionBranchAtRoot().entrySet())
         {
+            byte[] key = entry.getKey().asByteComparableArray(BYTE_COMPARABLE_VERSION);
+            if (rowKey != null && key.length >= rowKey.length && Arrays.equals(key, 0, rowKey.length, rowKey, 0, rowKey.length))
+                continue;
+            rowKey = null;
+            if (entry.getValue().hasLevelMarker(TrieTombstoneMarker.LevelMarker.ROW))
+            {
+                rowKey = key;
+                continue;
+            }
             RangeTombstoneMarker marker = entry.getValue().toRangeTombstoneMarker(entry.getKey(), BYTE_COMPARABLE_VERSION, metadata.comparator);
             if (marker != null)
                 builder.add(marker);
@@ -364,13 +378,16 @@ public class TriePartitionUpdate extends TrieBackedPartition implements Partitio
     @Override
     public void validate()
     {
-        for (Iterator<Row> it = rowsIncludingStatic(); it.hasNext();)
+        try (CloseableIterator<Row> it = rowsIncludingStatic())
         {
-            Row row = it.next();
-            metadata().comparator.validate(row.clustering());
+            while (it.hasNext())
+            {
+                Row row = it.next();
+                metadata().comparator.validate(row.clustering());
 
-            for (Cell<?> cell : row.cells())
-                cell.validate();
+                for (Cell<?> cell : row.cells())
+                    cell.validate();
+            }
         }
     }
 
@@ -455,9 +472,12 @@ public class TriePartitionUpdate extends TrieBackedPartition implements Partitio
     {
         Set<ColumnMetadata> columnSet = new HashSet<>();
 
-        for (Row row : rows())
-            for (ColumnData column : row)
-                columnSet.add(column.column());
+        try (CloseableIterator<Row> rows = rowsIncludingStatic())
+        {
+            while (rows.hasNext())
+                for (ColumnData column : rows.next())
+                    columnSet.add(column.column());
+        }
 
         RegularAndStaticColumns columns = RegularAndStaticColumns.builder().addAll(columnSet).build();
         return new TriePartitionUpdate(metadata,
@@ -500,9 +520,10 @@ public class TriePartitionUpdate extends TrieBackedPartition implements Partitio
         RegularAndStaticColumns.Builder columns = RegularAndStaticColumns.builder();
         for (ColumnMetadata column : source.columns())
         {
-            // Of the same kind: a column dropped can have its name taken by a primary key column renamed since.
+            // Of the same kind: a column dropped can have its name taken by a primary key column renamed since, which
+            // the header already gives in its place.
             ColumnMetadata metadataColumn = metadata.getColumn(column.name);
-            if (metadataColumn != null && metadataColumn.kind == column.kind)
+            if (metadataColumn != null && metadataColumn.kind == column.kind && !metadataColumn.isPrimaryKeyColumn())
                 columns.add(metadataColumn);
         }
 

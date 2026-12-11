@@ -308,9 +308,9 @@ public interface DeletionAwareCursor<T, D extends RangeState<D>> extends Cursor<
         {
             Direction direction = c.direction();
             if (deletionBranch != null)
-                return new PrefixedCursor.DeletionAwareSeparately<>(ByteComparable.EMPTY,
-                                                                    c.tailCursor(direction),
-                                                                    deletionBranch.tailCursor(direction));
+                return Cursor.combine(c.tailCursor(direction),
+                                      () -> deletionBranch.tailCursor(direction),
+                                      (data, deletions) -> new PrefixedCursor.DeletionAwareSeparately<>(ByteComparable.EMPTY, data, deletions));
             else
                 return c.tailCursor(direction);
         }

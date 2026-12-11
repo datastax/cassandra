@@ -107,6 +107,9 @@ Upgrading
     - memtable_offheap_space: 0 is now rejected at startup when memtable_allocation_type is
     offheap_buffers or offheap_objects. Set a positive memtable_offheap_space, or an allocation
     type that does not allocate off-heap. See CASSANDRA-21019.
+    - Nodes in storage_compatibility_mode UPGRADING or NONE write commit logs, hints, the batchlog and Paxos
+    state at messaging version 111, which earlier 5.0 builds cannot read, so such a node cannot be rolled back
+    to an earlier 5.0 build. Nodes in HCD_1 or CASSANDRA_4 are not affected.
 
 5.0.7
 ======

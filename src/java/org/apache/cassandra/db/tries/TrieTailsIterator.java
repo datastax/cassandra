@@ -18,7 +18,6 @@
 package org.apache.cassandra.db.tries;
 
 import java.util.AbstractMap;
-import java.util.Iterator;
 import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.function.BiFunction;
@@ -26,13 +25,14 @@ import java.util.function.Predicate;
 
 import com.google.common.base.Predicates;
 
+import org.apache.cassandra.utils.CloseableIterator;
 import org.apache.cassandra.utils.bytecomparable.ByteComparable;
 
 /// Iterator of trie entries that constructs tail tries for the content-bearing branches that satisfy the given predicate
 /// and skips over the returned branches. When a branch that satisfies the predicate is found, the iterator calls
 /// [#getContent] which in turn refers to a trie-specific flavour of `mapContent`; if the latter returns null, the null
 /// will not be returned by the iterator, but the branch will still be skipped.
-public abstract class TrieTailsIterator<T, V, C extends Cursor<T>> extends TriePathReconstructor implements Iterator<V>
+public abstract class TrieTailsIterator<T, V, C extends Cursor<T>> extends TriePathReconstructor implements CloseableIterator<V>
 {
     final C cursor;
     private final Predicate<? super T> predicate;
@@ -107,6 +107,13 @@ public abstract class TrieTailsIterator<T, V, C extends Cursor<T>> extends TrieP
         V v = next;
         next = null;
         return v;
+    }
+
+    /// Release the cursor of an iterator that is not run to its end, which does so itself.
+    @Override
+    public void close()
+    {
+        cursor.close();
     }
 
     void skipPreparedNextIf(Predicate<V> shouldSkipPreparedNext)

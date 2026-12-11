@@ -22,9 +22,13 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
 import java.util.Objects;
+import java.util.function.Supplier;
 
+import org.agrona.collections.Int2ObjectHashMap;
 import org.agrona.collections.Object2IntHashMap;
 import org.apache.cassandra.cql3.ColumnIdentifier;
+import org.apache.cassandra.db.Clustering;
+import org.apache.cassandra.db.ClusteringComparator;
 import org.apache.cassandra.db.Columns;
 import org.apache.cassandra.db.DecoratedKey;
 import org.apache.cassandra.db.DeletionTime;
@@ -32,12 +36,15 @@ import org.apache.cassandra.db.LivenessInfo;
 import org.apache.cassandra.db.RegularAndStaticColumns;
 import org.apache.cassandra.db.SerializationHeader;
 import org.apache.cassandra.db.TypeSizes;
+import org.apache.cassandra.db.context.CounterContext;
 import org.apache.cassandra.db.marshal.ByteBufferAccessor;
 import org.apache.cassandra.db.rows.BufferCellData;
 import org.apache.cassandra.db.rows.Cell;
 import org.apache.cassandra.db.rows.CellData;
+import org.apache.cassandra.db.rows.CellPath;
 import org.apache.cassandra.db.rows.DeserializationHelper;
 import org.apache.cassandra.db.rows.EncodingStats;
+import org.apache.cassandra.db.rows.RangeTombstoneMarker;
 import org.apache.cassandra.db.rows.TrieBackedRow;
 import org.apache.cassandra.db.rows.TrieTombstoneMarker;
 import org.apache.cassandra.db.rows.UnfilteredRowIteratorSerializer;
@@ -54,7 +61,10 @@ import org.apache.cassandra.io.util.LimitedDataOutputPlus;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.DroppedColumn;
 import org.apache.cassandra.schema.TableMetadata;
+import org.apache.cassandra.serializers.MarshalException;
 import org.apache.cassandra.utils.ByteBufferUtil;
+import org.apache.cassandra.utils.bytecomparable.ByteSource;
+import org.apache.cassandra.utils.vint.VIntCoding;
 
 /**
  * Serializer for {@link TriePartitionUpdate} across messaging versions (VERSION_DS_21+).
@@ -91,6 +101,13 @@ public class TriePartitionUpdateSerializer
     /// payload as the value, so a flag that adds or moves a field needs a new messaging version.
     private static final int CELL_IS_DELETED = 0x01;
     private static final int CELL_IS_EXPIRING = 0x02;
+
+    /// What a [ContentSerDe] that only checks a trie returns for a cell, of which only its place in the trie is checked.
+    private static final CellData<?, ?> CHECKED_CELL = new BufferCellData(ByteBufferUtil.EMPTY_BYTE_BUFFER,
+                                                                         LivenessInfo.NO_TIMESTAMP,
+                                                                         CellData.NO_DELETION_TIME,
+                                                                         CellData.NO_TTL,
+                                                                         false);
 
     private TriePartitionUpdateSerializer()
     {
@@ -177,7 +194,13 @@ public class TriePartitionUpdateSerializer
     {
         int[] indexes = new int[columns.size()];
         for (int i = 0; i < indexes.length; ++i)
+        {
+            // Read as unsigned, a value of 2^31 or more comes back negative, and -1 is what localIndex gives a column
+            // this node does not have.
             indexes[i] = in.readUnsignedVInt32();
+            if (indexes[i] < 0)
+                throw new IOException("Invalid column index " + Integer.toUnsignedString(indexes[i]));
+        }
         return indexes;
     }
 
@@ -269,9 +292,20 @@ public class TriePartitionUpdateSerializer
         // view over the buffer. TrieBackedPartition stores a DeletionAwareTrie, not specifically an
         // in-memory one, which is what makes reading without materialising possible.
         ByteBuffer trieBytes = ByteBufferUtil.readWithVIntLength(in);
+        // The bytes come from a peer, a hint or the commit log, and a mutation keeps them to write to the commit log as
+        // they are. Everything else reads them lazily, so walk them once here, and reject them before they are kept if
+        // they are not an update's trie. The walk does not keep the cells it reads.
+        ReceivedTrieChecker checker = new ReceivedTrieChecker(metadata, statics, staticIndexes, regulars, regularIndexes);
+        OnDiskDeletionAwareTrie.open(trieBytes,
+                                     new ContentSerDe(header, desHelper, metadata.isCounter(), true),
+                                     new MarkerSerDe(header),
+                                     TrieBackedPartition.BYTE_COMPARABLE_VERSION,
+                                     -1)
+                               .validate(checker);
+        checker.checkComplete();
         DeletionAwareTrie<Object, TrieTombstoneMarker> trie =
             OnDiskDeletionAwareTrie.open(trieBytes,
-                                         new ContentSerDe(header, desHelper, metadata.isCounter()),
+                                         new ContentSerDe(header, desHelper, metadata.isCounter(), false),
                                          new MarkerSerDe(header),
                                          TrieBackedPartition.BYTE_COMPARABLE_VERSION,
                                          -1);
@@ -366,6 +400,268 @@ public class TriePartitionUpdateSerializer
             throw new IOException("Read " + read + " bytes of a payload of " + length);
     }
 
+    /// Checks, for [OnDiskDeletionAwareTrie#validate], that each content item of a received trie is where the trie of
+    /// a partition update can have it, and that the keys the readers of the update decode do decode, so that they find
+    /// only what they expect. See [TrieBackedPartition] and [TrieBackedRow] for the layout. The partition marker is at
+    /// the root, which holds the only deletion branch. A row's liveness is at its clustering. Under it, a simple cell
+    /// is at the index of one of the header's columns of the row's kind, and a complex column has its marker at its
+    /// index and its cells below, at their cell paths. In the deletion branch, a row has a row level marker at its
+    /// clustering, a complex deletion is at the column's index, and every other marker is at a bound or at the root.
+    /// The deletion a marker has on its left is the one the marker before it has on its right, so that every deletion
+    /// opened is closed, and a row leaves the deletion around it as it found it. Point deletions, which the update's
+    /// builders do not write, are refused. Content of a header column that this node has as a primary key column, a
+    /// dropped column whose name such a column has taken since, is left to the rebuild that leaves it out.
+    private static final class ReceivedTrieChecker implements OnDiskDeletionAwareTrie.ContentChecker<Object, TrieTombstoneMarker>
+    {
+        private final ClusteringComparator comparator;
+        private final Int2ObjectHashMap<ColumnMetadata> statics;
+        private final Int2ObjectHashMap<ColumnMetadata> regulars;
+
+        private boolean hasPartitionMarker;
+        /// The key length of the row the walk of the data trie is in, or -1 if it is not in one, and the row's columns
+        /// by index.
+        private int rowDepth = -1;
+        private Int2ObjectHashMap<ColumnMetadata> rowColumns;
+        /// The same for the walk of the deletion branch.
+        private int deletionRowDepth = -1;
+        private Int2ObjectHashMap<ColumnMetadata> deletionRowColumns;
+        /// The key length of the complex column marker the walk of the data trie is under, or -1 if none.
+        private int complexColumnDepth = -1;
+        /// The deletion on the right of the last marker of the deletion branch.
+        private TrieTombstoneMarker.Covering openDeletion;
+        /// The deletions on the left and the right of the row level marker of the row the walk of the deletion branch
+        /// is in.
+        private TrieTombstoneMarker.Covering rowOuterDeletion;
+        private TrieTombstoneMarker.Covering rowDeletion;
+        /// The key length at which the column index the last [#column] call read ends.
+        private int columnKeyEnd;
+
+        ReceivedTrieChecker(TableMetadata metadata, Columns statics, int[] staticIndexes, Columns regulars, int[] regularIndexes) throws IOException
+        {
+            this.comparator = metadata.comparator;
+            this.statics = byIndex(statics, staticIndexes);
+            this.regulars = byIndex(regulars, regularIndexes);
+        }
+
+        private static Int2ObjectHashMap<ColumnMetadata> byIndex(Columns columns, int[] indexes) throws IOException
+        {
+            Int2ObjectHashMap<ColumnMetadata> byIndex = new Int2ObjectHashMap<>();
+            int i = 0;
+            for (ColumnMetadata column : columns)
+            {
+                int index = indexes[i++];
+                if (byIndex.put(index, column) != null)
+                    throw new IOException("Two columns of a partition update with index " + index);
+            }
+            return byIndex;
+        }
+
+        @Override
+        public void content(Object content, byte[] key, int keyLength, int sharedLength) throws IOException
+        {
+            if (content == TrieBackedPartition.PARTITION_MARKER)
+            {
+                if (keyLength != 0)
+                    throw new IOException("Partition marker below the root of a partition update's trie");
+                hasPartitionMarker = true;
+                return;
+            }
+            if (!hasPartitionMarker)
+                throw new IOException("Partition update's trie without a partition marker at its root");
+            if (rowDepth >= 0 && (keyLength <= rowDepth || sharedLength < rowDepth))
+                rowDepth = -1;
+            if (complexColumnDepth >= 0 && (keyLength <= complexColumnDepth || sharedLength < complexColumnDepth))
+                complexColumnDepth = -1;
+
+            if (content instanceof LivenessInfo)
+            {
+                if (rowDepth >= 0)
+                    throw new IOException("Row liveness inside a row of a partition update");
+                rowColumns = rowColumns(key, keyLength);
+                rowDepth = keyLength;
+                return;
+            }
+
+            boolean isCell = content instanceof CellData;
+            if (rowDepth < 0)
+                throw new IOException((isCell ? "Cell" : "Complex column marker") + " outside a row of a partition update");
+            ColumnMetadata column = column(rowColumns, key, rowDepth, keyLength);
+            if (column.isPrimaryKeyColumn())
+                return;
+            if (!isCell)
+            {
+                if (!column.isComplex() || columnKeyEnd != keyLength)
+                    throw new IOException("Complex column marker away from the key of a complex column, under column " + column.name);
+                complexColumnDepth = keyLength;
+            }
+            else if (column.isComplex())
+            {
+                if (complexColumnDepth != columnKeyEnd)
+                    throw new IOException("Cell of complex column " + column.name + " without its column's marker");
+                checkCellPath(column, key, keyLength);
+            }
+            else if (columnKeyEnd != keyLength)
+            {
+                throw new IOException("Cell of simple column " + column.name + " below the column's key");
+            }
+        }
+
+        @Override
+        public void deletionBranch(byte[] key, int keyLength) throws IOException
+        {
+            if (keyLength != 0)
+                throw new IOException("Deletion branch below the root of a partition update's trie");
+        }
+
+        @Override
+        public void deletion(TrieTombstoneMarker marker, byte[] key, int keyLength, int sharedLength, boolean onReturnPath) throws IOException
+        {
+            if (!Objects.equals(marker.leftDeletion(), openDeletion))
+                throw new IOException("Deletion marker " + marker + " after the deletion " + openDeletion);
+            openDeletion = marker.rightDeletion();
+            if (marker.pointDeletion() != null)
+                throw new IOException("Point deletion " + marker + " in a partition update's trie");
+
+            if (deletionRowDepth >= 0
+                && (keyLength < deletionRowDepth || keyLength == deletionRowDepth && !onReturnPath || sharedLength < deletionRowDepth))
+                throw new IOException("Row level marker without one on the return path of its key");
+
+            if (marker.hasLevelMarker(TrieTombstoneMarker.LevelMarker.ROW))
+            {
+                if (onReturnPath)
+                {
+                    if (deletionRowDepth != keyLength)
+                        throw new IOException("Row level marker on the return path of a key that is not a row's");
+                    if (!Objects.equals(marker.rightDeletion(), rowOuterDeletion))
+                        throw new IOException("Row deletion marker " + marker + " that leaves the deletion " + rowOuterDeletion);
+                    deletionRowDepth = -1;
+                }
+                else
+                {
+                    if (deletionRowDepth >= 0)
+                        throw new IOException("Row level marker inside a row of a partition update");
+                    TrieTombstoneMarker.Covering right = marker.rightDeletion();
+                    if (right != null && right.deletionKind() != TrieTombstoneMarker.Kind.ROW && !right.equals(marker.leftDeletion()))
+                        throw new IOException("Row level marker " + marker + " that starts a deletion of kind " + right.deletionKind());
+                    deletionRowColumns = rowColumns(key, keyLength);
+                    deletionRowDepth = keyLength;
+                    rowOuterDeletion = marker.leftDeletion();
+                    rowDeletion = marker.rightDeletion();
+                }
+                return;
+            }
+
+            if (deletionRowDepth >= 0)
+            {
+                ColumnMetadata column = column(deletionRowColumns, key, deletionRowDepth, keyLength);
+                if (column.isPrimaryKeyColumn())
+                    return;
+                if (!column.isComplex() || columnKeyEnd != keyLength)
+                    throw new IOException("Deletion inside a row away from the key of a complex column, under column " + column.name);
+                if (!isRowOrColumnDeletion(marker.leftDeletion()) || !isRowOrColumnDeletion(marker.rightDeletion()))
+                    throw new IOException("Deletion marker " + marker + " of complex column " + column.name + " in a row deleted by " + rowDeletion);
+                return;
+            }
+
+            // What the update's deletion info makes of the marker, which decodes its key if it bounds a range tombstone.
+            ByteSource.Peekable bytes = ByteSource.preencoded(key, 0, keyLength);
+            RangeTombstoneMarker rangeMarker = decodeKey(() -> marker.toRangeTombstoneMarker(v -> bytes, TrieBackedPartition.BYTE_COMPARABLE_VERSION, comparator),
+                                                         "range tombstone bound");
+            if (rangeMarker != null && bytes.peek() != ByteSource.END_OF_STREAM)
+                throw new IOException("Range tombstone bound followed by other bytes in a partition update's trie");
+            // Outside rows only the partition deletion, at the root, and range tombstones are in force, and a marker below
+            // the root is where a range tombstone starts or ends.
+            if ((rangeMarker == null) != (keyLength == 0))
+                throw new IOException("Deletion marker " + marker + " outside a row, at a key that is neither the root nor a range tombstone bound");
+        }
+
+        void checkComplete() throws IOException
+        {
+            if (!hasPartitionMarker)
+                throw new IOException("Partition update's trie without a partition marker at its root");
+            if (deletionRowDepth >= 0)
+                throw new IOException("Row level marker without one on the return path of its key");
+            if (openDeletion != null)
+                throw new IOException("Deletion " + openDeletion + " not closed in a partition update's trie");
+        }
+
+        /// Whether a side of a deletion marker of a complex column is the row's own deletion or a column deletion.
+        private boolean isRowOrColumnDeletion(TrieTombstoneMarker.Covering side)
+        {
+            return Objects.equals(side, rowDeletion) || side != null && side.deletionKind() == TrieTombstoneMarker.Kind.COLUMN;
+        }
+
+        /// The columns of the row at the given key, which must be a clustering or the static clustering.
+        private Int2ObjectHashMap<ColumnMetadata> rowColumns(byte[] key, int keyLength) throws IOException
+        {
+            ByteSource.Peekable bytes = ByteSource.preencoded(key, 0, keyLength);
+            Clustering<?> clustering = decodeKey(() -> comparator.clusteringFromByteComparable(ByteBufferAccessor.instance,
+                                                                                               v -> bytes,
+                                                                                               TrieBackedPartition.BYTE_COMPARABLE_VERSION),
+                                                 "clustering");
+            if (bytes.peek() != ByteSource.END_OF_STREAM)
+                throw new IOException("Clustering followed by other bytes in a partition update's trie");
+            if (clustering == Clustering.STATIC_CLUSTERING)
+                return statics;
+            if (clustering.size() != comparator.size())
+                throw new IOException("Clustering of " + clustering.size() + " components in a partition update's trie, of " + comparator.size());
+            return regulars;
+        }
+
+        /// The column whose index starts at `start` in the key, which is a variable-length unsigned integer
+        /// ([ByteSource#variableLengthUnsignedInteger]); sets [#columnKeyEnd] to where it ends.
+        private ColumnMetadata column(Int2ObjectHashMap<ColumnMetadata> columns, byte[] key, int start, int keyLength) throws IOException
+        {
+            if (start >= keyLength)
+                throw new IOException("Missing column index in a partition update's trie");
+            // The leading ones of the first byte count the bytes that follow; an index takes at most four bytes.
+            int first = key[start] & 0xFF;
+            int extraBytes = Integer.numberOfLeadingZeros(~first & 0xFF) - 24;
+            columnKeyEnd = start + 1 + extraBytes;
+            if (extraBytes > 3 || columnKeyEnd > keyLength)
+                throw new IOException("Invalid column index in a partition update's trie");
+            int index = first & (0xFF >> (extraBytes + 1));
+            for (int i = start + 1; i < columnKeyEnd; ++i)
+                index = index << 8 | key[i] & 0xFF;
+            // An index written with more bytes than it needs would be another key for the same column.
+            if (extraBytes != (31 - Integer.numberOfLeadingZeros(index | 1)) / 7)
+                throw new IOException("Column index " + index + " written in " + (1 + extraBytes) + " bytes in a partition update's trie");
+            ColumnMetadata column = columns.get(index);
+            if (column == null)
+                throw new IOException("Column index " + index + " in a partition update's trie is not one of its header's");
+            return column;
+        }
+
+        /// The rest of the key after the column index is the cell path, a single component followed by the terminator.
+        /// The component is null for an empty value of a type whose empty value has no byte-comparable form, which must
+        /// then decode to the empty value.
+        private void checkCellPath(ColumnMetadata column, byte[] key, int keyLength) throws IOException
+        {
+            ByteSource.Peekable bytes = ByteSource.preencoded(key, columnKeyEnd, keyLength - columnKeyEnd);
+            if (bytes.peek() != ByteSource.NEXT_COMPONENT && bytes.peek() != ByteSource.NEXT_COMPONENT_NULL)
+                throw new IOException("Cell of complex column " + column.name + " without a cell path");
+            CellPath path = decodeKey(() -> TrieBackedRow.cellPath(column, bytes), "cell path");
+            if (path.get(0) == null)
+                throw new IOException("Null cell path of complex column " + column.name);
+            if (bytes.next() != ByteSource.TERMINATOR || bytes.next() != ByteSource.END_OF_STREAM)
+                throw new IOException("Cell path of complex column " + column.name + " followed by other bytes");
+        }
+
+        /// The decoders of byte-comparable keys report bytes that do not decode in several ways, some of them assertion
+        /// errors whether assertions are enabled or not.
+        private static <V> V decodeKey(Supplier<V> decoder, String what) throws IOException
+        {
+            try
+            {
+                return decoder.get();
+            }
+            catch (RuntimeException | AssertionError e)
+            {
+                throw new IOException("Undecodable " + what + " in a partition update's trie", e);
+            }
+        }
+    }
+
     /**
      * Encodes and decodes the payloads of the trie's live branch, each behind a tag: {@link CellData},
      * {@link LivenessInfo}, and the row and partition markers.
@@ -377,6 +673,8 @@ public class TriePartitionUpdateSerializer
         private final DeserializationHelper desHelper;
         /// Only set for reading.
         private final boolean isCounterTable;
+        /// Only set for reading: whether the cells read are only checked, so that their values need not be kept.
+        private final boolean onlyChecking;
 
         /// For writing.
         ContentSerDe(SerializationHeader header)
@@ -384,14 +682,16 @@ public class TriePartitionUpdateSerializer
             this.header = header;
             this.desHelper = null;
             this.isCounterTable = false;
+            this.onlyChecking = false;
         }
 
         /// For reading.
-        ContentSerDe(SerializationHeader header, DeserializationHelper desHelper, boolean isCounterTable)
+        ContentSerDe(SerializationHeader header, DeserializationHelper desHelper, boolean isCounterTable, boolean onlyChecking)
         {
             this.header = header;
             this.desHelper = desHelper;
             this.isCounterTable = isCounterTable;
+            this.onlyChecking = onlyChecking;
         }
 
         @Override
@@ -409,7 +709,15 @@ public class TriePartitionUpdateSerializer
         public Object deserialize(DataInputPlus in, int length) throws IOException
         {
             long start = OnDiskCursor.position(in);
-            Object content = deserializeContent(in, start + length);
+            Object content;
+            try
+            {
+                content = deserializeContent(in, start + length);
+            }
+            catch (VIntCoding.VIntOutOfRangeException e)
+            {
+                throw new IOException(e.getMessage(), e);
+            }
             checkReadToEnd(in, start, length);
             return content;
         }
@@ -469,13 +777,36 @@ public class TriePartitionUpdateSerializer
             long valueLength = end - OnDiskCursor.position(in);
             if (valueLength < 0)
                 throw new IOException("Cell read " + -valueLength + " bytes past the end of its payload");
+            if (onlyChecking && !isCounter)
+            {
+                in.skipBytesFully((int) valueLength);
+                return CHECKED_CELL;
+            }
             ByteBuffer value = ByteBufferUtil.read(in, (int) valueLength);
             // An empty value has no shards to clear, and Cell.Serializer does not clear one either.
             if (isCounter && valueLength > 0)
+            {
+                checkCounterContext(value);
                 value = desHelper.maybeClearCounterValue(value, ByteBufferAccessor.instance);
+            }
 
             localDeletionTime = Cell.decodeLocalDeletionTime(localDeletionTime, ttl, desHelper);
             return new BufferCellData(value, timestamp, localDeletionTime, ttl, isCounter);
+        }
+
+        /// Clearing a counter's local shards reads its header, which must fit in the value and leave whole shards.
+        private static void checkCounterContext(ByteBuffer value) throws IOException
+        {
+            if (value.remaining() < 2 || CounterContext.headerLength(value, ByteBufferAccessor.instance) > value.remaining())
+                throw new IOException("Counter context of " + value.remaining() + " bytes too short for its header");
+            try
+            {
+                CounterContext.instance().validateContext(value, ByteBufferAccessor.instance);
+            }
+            catch (MarshalException e)
+            {
+                throw new IOException(e.getMessage(), e);
+            }
         }
 
         /// Writes the tag as well, as there is one for [LivenessInfo#EMPTY] and one for any other liveness. Any empty
@@ -508,7 +839,11 @@ public class TriePartitionUpdateSerializer
             if (isExpiring)
             {
                 int ttl = header.readTTL(in);
-                long localExp = header.readLocalDeletionTime(in);
+                // As a cell's: the stats the time is written as a delta from can be one past 2038 that reads back
+                // as a negative int.
+                long localExp = Cell.decodeLocalDeletionTime(header.readLocalDeletionTime(in), ttl, desHelper);
+                if (ttl < 0 || localExp == LivenessInfo.NO_EXPIRATION_TIME)
+                    throw new IOException("Invalid expiring liveness: ttl " + ttl + ", local expiration time " + localExp);
                 return LivenessInfo.withExpirationTime(ts, ttl, localExp);
             }
             return LivenessInfo.create(ts, 0);
@@ -548,13 +883,21 @@ public class TriePartitionUpdateSerializer
             int type = in.readByte();
             if (type != TYPE_TRIE_TOMBSTONE_MARKER)
                 throw new IOException("Unexpected content type tag " + type + " in a deletion branch");
-            TrieTombstoneMarker marker = deserializeTrieTombstoneMarker(in);
+            TrieTombstoneMarker marker;
+            try
+            {
+                marker = deserializeTrieTombstoneMarker(in);
+            }
+            catch (VIntCoding.VIntOutOfRangeException e)
+            {
+                throw new IOException(e.getMessage(), e);
+            }
             checkReadToEnd(in, start, length);
             return marker;
         }
 
         /**
-         * Serializes a {@link TrieTombstoneMarker.Covering} instance (boolean presence tag, {@link DeletionTime}, and {@link TrieTombstoneMarker.Kind} ordinal).
+         * Serializes a {@link TrieTombstoneMarker.Covering} instance (boolean presence tag, {@link DeletionTime}, and {@link TrieTombstoneMarker.Kind} code).
          */
         private void serializeCovering(TrieTombstoneMarker.Covering covering, DataOutputPlus out) throws IOException
         {
@@ -566,11 +909,26 @@ public class TriePartitionUpdateSerializer
             {
                 out.writeBoolean(true);
                 header.writeDeletionTime(covering, out);
-                out.writeByte(covering.deletionKind().ordinal());
+                out.writeByte(kindCode(covering.deletionKind()));
             }
         }
 
-        private static final TrieTombstoneMarker.Kind[] KINDS = TrieTombstoneMarker.Kind.values();
+        /// The deletion kinds by the code they are written as. The codes are set here rather than taken from the kinds'
+        /// ordinals, so that a change to [TrieTombstoneMarker.Kind] does not change the format; a new kind needs a code.
+        private static final TrieTombstoneMarker.Kind[] KINDS_BY_CODE = { TrieTombstoneMarker.Kind.PARTITION,
+                                                                          TrieTombstoneMarker.Kind.RANGE,
+                                                                          TrieTombstoneMarker.Kind.ROW,
+                                                                          TrieTombstoneMarker.Kind.COLUMN };
+
+        private static int kindCode(TrieTombstoneMarker.Kind kind)
+        {
+            for (int code = 0; code < KINDS_BY_CODE.length; ++code)
+            {
+                if (KINDS_BY_CODE[code] == kind)
+                    return code;
+            }
+            throw new IllegalArgumentException("No code for deletion kind " + kind);
+        }
 
         /**
          * Deserializes a {@link TrieTombstoneMarker.Covering} instance from stream.
@@ -582,10 +940,10 @@ public class TriePartitionUpdateSerializer
             DeletionTime dt = header.readDeletionTime(in);
             if (dt.isLive())
                 throw new IOException("Live deletion time in a deletion marker");
-            int ordinal = in.readByte() & 0xFF;
-            if (ordinal >= KINDS.length)
-                throw new IOException("Invalid TrieTombstoneMarker.Kind ordinal: " + ordinal);
-            return TrieTombstoneMarker.covering(dt, KINDS[ordinal]);
+            int code = in.readByte() & 0xFF;
+            if (code >= KINDS_BY_CODE.length)
+                throw new IOException("Invalid deletion kind code: " + code);
+            return TrieTombstoneMarker.covering(dt, KINDS_BY_CODE[code]);
         }
 
         /**

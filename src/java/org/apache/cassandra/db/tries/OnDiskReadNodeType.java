@@ -392,9 +392,10 @@ enum OnDiskReadNodeType
             return (int) (state.nodeImplData >> 8) & 0xFF;
         }
 
+        /// 1 to 256, which takes nine bits.
         private int length(OnDiskCursor<?> state)
         {
-            return (int) (state.nodeImplData >> 16) & 0xFF;
+            return (int) (state.nodeImplData >> 16) & 0x1FF;
         }
 
         private int bytes(int nodeCode)

@@ -90,7 +90,7 @@ public interface Trie<T> extends BaseTrie<T, Cursor<T>, Trie<T>>
     @Override
     default Trie<T> intersect(TrieSet set)
     {
-        return dir -> new IntersectionCursor.Plain<>(cursor(dir), set.cursor(dir));
+        return dir -> Cursor.combine(cursor(dir), () -> set.cursor(dir), IntersectionCursor.Plain::new);
     }
 
 
@@ -105,7 +105,7 @@ public interface Trie<T> extends BaseTrie<T, Cursor<T>, Trie<T>>
     /// The view is live, i.e. any write to the source will be reflected in the intersection.
     default Trie<T> intersectSlicing(TrieSet set)
     {
-        return dir -> new IntersectionCursor.PlainSlice<>(cursor(dir), set.cursor(dir));
+        return dir -> Cursor.combine(cursor(dir), () -> set.cursor(dir), IntersectionCursor.PlainSlice::new);
     }
 
     /// A version of subtrie that lists content falling between two bounds in lexicographic order. Unlike `subtrie`,
@@ -160,7 +160,7 @@ public interface Trie<T> extends BaseTrie<T, Cursor<T>, Trie<T>>
     /// (The resolver will not be called if there's content from only one source.)
     default Trie<T> mergeWith(Trie<T> other, MergeResolver<T> resolver)
     {
-        return dir -> new MergeCursor.Plain<>(resolver, this.cursor(dir), other.cursor(dir));
+        return dir -> Cursor.combine(cursor(dir), () -> other.cursor(dir), (c1, c2) -> new MergeCursor.Plain<>(resolver, c1, c2));
     }
 
     /// Constructs a view of the merge of this trie with the given one, applying a transformation over all values.
@@ -171,9 +171,7 @@ public interface Trie<T> extends BaseTrie<T, Cursor<T>, Trie<T>>
     default <Q, R>
     Trie<R> mappingMergeWith(Trie<Q> other, BiFunction<T, Q, R> resolver)
     {
-        return dir -> new MergeCursor.PlainMapping<>(resolver,
-                                                     cursor(dir),
-                                                     other.cursor(dir));
+        return dir -> Cursor.combine(cursor(dir), () -> other.cursor(dir), (c1, c2) -> new MergeCursor.PlainMapping<>(resolver, c1, c2));
     }
 
     /// Resolver of content of merged nodes.
@@ -253,7 +251,7 @@ public interface Trie<T> extends BaseTrie<T, Cursor<T>, Trie<T>>
             @Override
             public Cursor<T> makeCursor(Direction direction)
             {
-                return new MergeCursor.Plain<>(throwingResolver(), t1.cursor(direction), t2.cursor(direction));
+                return Cursor.combine(t1.cursor(direction), () -> t2.cursor(direction), (c1, c2) -> new MergeCursor.Plain<>(throwingResolver(), c1, c2));
             }
 
             @Override

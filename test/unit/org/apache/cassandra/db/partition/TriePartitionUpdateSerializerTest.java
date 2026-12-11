@@ -23,8 +23,10 @@ import java.math.BigDecimal;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
@@ -53,6 +55,7 @@ import org.apache.cassandra.db.Mutation;
 import org.apache.cassandra.db.RangeTombstone;
 import org.apache.cassandra.db.Slice;
 import org.apache.cassandra.db.SystemKeyspace;
+import org.apache.cassandra.db.TypeSizes;
 import org.apache.cassandra.db.context.CounterContext;
 import org.apache.cassandra.db.marshal.DecimalType;
 import org.apache.cassandra.db.marshal.Int32Type;
@@ -65,6 +68,7 @@ import org.apache.cassandra.db.rows.BTreeRow;
 import org.apache.cassandra.db.rows.BufferCell;
 import org.apache.cassandra.db.rows.Cell;
 import org.apache.cassandra.db.rows.CellData;
+import org.apache.cassandra.db.rows.CellPath;
 import org.apache.cassandra.db.rows.ColumnData;
 import org.apache.cassandra.db.rows.ComplexColumnData;
 import org.apache.cassandra.db.rows.DeserializationHelper;
@@ -79,6 +83,7 @@ import org.apache.cassandra.db.tries.InMemoryDeletionAwareTrie;
 import org.apache.cassandra.db.tries.OnDiskDeletionAwareTrie;
 import org.apache.cassandra.db.tries.RangeTrie;
 import org.apache.cassandra.db.tries.TrieSpaceExhaustedException;
+import org.apache.cassandra.db.tries.TrieUtil;
 import org.apache.cassandra.io.util.DataInputBuffer;
 import org.apache.cassandra.io.util.DataOutputBuffer;
 import org.apache.cassandra.net.MessagingService;
@@ -92,6 +97,7 @@ import org.apache.cassandra.utils.CounterId;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.Hex;
 import org.apache.cassandra.utils.bytecomparable.ByteComparable;
+import org.apache.cassandra.utils.bytecomparable.ByteSource;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
@@ -251,10 +257,12 @@ public class TriePartitionUpdateSerializerTest extends CQLTester
                         })),
                         "046b65793000000200fffffadfb5522583e8ffffffffffa9ff6bdc0000003f070183e800010100000000000c2040070100"
                         + "00000183e8000100000c20400f090580000080424040070100000000000008070001000000000008f7000601f6");
-        assertWireBytes("point deletion inside a range tombstone", pointDeletionInsideRange(),
-                        "046b65793000000100fffffadfb5522587cfffffffffffa9ff6bdc00020173027373020176016d00010001360701000001"
-                        + "00000008604007010000010100000101010002000e384007000100000100000820401c0b090605840000804043000601"
-                        + "f6");
+        // A point deletion is written with its point side, and refused when read (testPointDeletionIsRejected).
+        assertEquals("point deletion inside a range tombstone",
+                     "046b65793000000100fffffadfb5522587cfffffffffffa9ff6bdc00020173027373020176016d00010001360701000001"
+                     + "00000008604007010000010100000101010002000e384007000100000100000820401c0b090605840000804043000601"
+                     + "f6",
+                     Hex.bytesToHex(serialize(pointDeletionInsideRange())));
         // The trie keys a column by its index among the table's columns, which the indexes after the header record for
         // the columns it lists, and not by its index among those: 1 and not 0 here, for the static column and the
         // regular one alike. A cell does not name its column.
@@ -779,6 +787,39 @@ public class TriePartitionUpdateSerializerTest extends CQLTester
         createRichTable();
         TriePartitionUpdate update = richUpdate();
         assertEquals(update.withOnlyPresentColumns(), deserialize(serialize(update)).withOnlyPresentColumns());
+        // The static row's columns are present columns too.
+        TriePartitionUpdate present = (TriePartitionUpdate) update.withOnlyPresentColumns();
+        assertEquals(update.columns().statics, present.columns().statics);
+        assertEquals(present, deserialize(serialize(present)));
+    }
+
+    /** An empty map key of a type whose empty value has no byte-comparable form, which its cell path encodes as null. */
+    @Test
+    public void testEmptyIntMapKeyRoundTrip() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k text, c int, m map<int, text>, PRIMARY KEY(k, c))");
+        ColumnMetadata column = currentTableMetadata().getColumn(ByteBufferUtil.bytes("m"));
+        TriePartitionUpdate update = build(builder -> builder.row(1).add("m", ImmutableMap.of(ByteBufferUtil.EMPTY_BYTE_BUFFER, "value")));
+        assertEquals(ByteBufferUtil.EMPTY_BYTE_BUFFER, onlyElement(deserialize(serialize(update)), column));
+    }
+
+    /** A row whose liveness expires after 2038, past what a signed 32-bit local deletion time holds. */
+    @Test
+    public void testExpiringLivenessAfter2038RoundTrip() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k text, c int, v int, PRIMARY KEY(k, c))");
+        TableMetadata metadata = currentTableMetadata();
+        Row.Builder row = TrieBackedRow.builder(metadata.regularColumns());
+        row.newRow(Clustering.make(ByteBufferUtil.bytes(1)));
+        row.addPrimaryKeyLivenessInfo(LivenessInfo.withExpirationTime(2000, 60, 2_500_000_000L));
+        PartitionUpdate.Builder builder = TriePartitionUpdate.FACTORY.builder(metadata,
+                                                                              metadata.partitioner.decorateKey(ByteBufferUtil.bytes("key0")),
+                                                                              metadata.regularAndStaticColumns(),
+                                                                              1);
+        builder.add(row.build());
+        TriePartitionUpdate update = (TriePartitionUpdate) builder.build();
+
+        assertEquals(update, deserialize(serialize(update)));
     }
 
     /**
@@ -1195,6 +1236,99 @@ public class TriePartitionUpdateSerializerTest extends CQLTester
                    row(2, null, null, 7));
     }
 
+    /** A row deleted inside an older range tombstone, read by a node that has dropped a column of the update. */
+    @Test
+    public void testReceiverHasDroppedColumnOfRowDeletedInsideRangeTombstone() throws Throwable
+    {
+        createSchemaChangeTable();
+        byte[] bytes = serialize(build(builder -> {
+            builder.timestamp(1000).nowInSec(1500);
+            builder.addRangeTombstone().start(5).end(9).inclStart().exclEnd();
+            builder.timestamp(2000).nowInSec(1500);
+            builder.row(1).add("b", 1).add("d", 42);
+            builder.row(7).delete();
+        }));
+
+        alterTable("ALTER TABLE %s DROP b");
+
+        new Mutation(deserialize(bytes)).apply();
+        assertRows(execute("SELECT c, d FROM %s WHERE k = 'key0'"), row(1, 42));
+    }
+
+    /**
+     * A partition deletion and the deletion of one of its rows at the same timestamp, the row deletion added after
+     * a newer deletion of the row's collection, as a batch whose statements carry their own timestamps adds them.
+     */
+    @Test
+    public void testPartitionAndRowDeletionAtOneTimestampRoundTrip() throws Throwable
+    {
+        createRichTable();
+        TableMetadata metadata = currentTableMetadata();
+        PartitionUpdate.Builder builder = TriePartitionUpdate.FACTORY.builder(metadata,
+                                                                              metadata.partitioner.decorateKey(ByteBufferUtil.bytes("key0")),
+                                                                              metadata.regularAndStaticColumns(),
+                                                                              1);
+        builder.addPartitionDeletion(DeletionTime.build(1000, 1500));
+        ColumnMetadata column = metadata.getColumn(ByteBufferUtil.bytes("m"));
+        Row.Builder row = BTreeRow.unsortedBuilder();
+        row.newRow(Clustering.make(ByteBufferUtil.bytes(1)));
+        row.addComplexDeletion(column, DeletionTime.build(1999, 1500));
+        row.addCell(BufferCell.live(column, 2000, ByteBufferUtil.bytes("1"), CellPath.create(ByteBufferUtil.bytes("a"))));
+        builder.add(row.build());
+        builder.add(BTreeRow.emptyDeletedRow(Clustering.make(ByteBufferUtil.bytes(1)), Row.Deletion.regular(DeletionTime.build(1000, 1500))));
+        TriePartitionUpdate update = (TriePartitionUpdate) builder.build();
+
+        assertEquals(update, deserialize(serialize(update)));
+    }
+
+    /** As {@link #testPartitionAndRowDeletionAtOneTimestampRoundTrip}, with a range tombstone in place of the row deletion. */
+    @Test
+    public void testPartitionDeletionAndRangeTombstoneAtOneTimestampRoundTrip() throws Throwable
+    {
+        createRichTable();
+        TableMetadata metadata = currentTableMetadata();
+        PartitionUpdate.Builder builder = TriePartitionUpdate.FACTORY.builder(metadata,
+                                                                              metadata.partitioner.decorateKey(ByteBufferUtil.bytes("key0")),
+                                                                              metadata.regularAndStaticColumns(),
+                                                                              1);
+        builder.addPartitionDeletion(DeletionTime.build(1000, 1500));
+        builder.add(new RangeTombstone(Slice.make(Clustering.make(ByteBufferUtil.bytes(1)), Clustering.make(ByteBufferUtil.bytes(5))),
+                                       DeletionTime.build(3000, 1500)));
+        builder.add(new RangeTombstone(Slice.make(Clustering.make(ByteBufferUtil.bytes(1)), Clustering.make(ByteBufferUtil.bytes(9))),
+                                       DeletionTime.build(1000, 1500)));
+        TriePartitionUpdate update = (TriePartitionUpdate) builder.build();
+
+        assertEquals(update, deserialize(serialize(update)));
+    }
+
+    /** As {@link #testReceiverHasDroppedColumn}, with the dropped column's name taken by a clustering column since. */
+    @Test
+    public void testReceiverRenamedClusteringColumnToDroppedColumnName() throws Throwable
+    {
+        createSchemaChangeTable();
+        byte[] bytes = serialize(build(builder -> builder.timestamp(2000).row(1).add("b", 1).add("d", 42)));
+
+        alterTable("ALTER TABLE %s DROP b");
+        alterTable("ALTER TABLE %s RENAME c TO b");
+
+        assertReadAsLocalUpdate(bytes, build(builder -> builder.timestamp(2000).row(1).add("d", 42)));
+        assertRows(execute("SELECT b, d FROM %s WHERE k = 'key0'"), row(1, 42));
+    }
+
+    /** As {@link #testReceiverRenamedClusteringColumnToDroppedColumnName}, with a dropped collection. */
+    @Test
+    public void testReceiverRenamedClusteringColumnToDroppedMapName() throws Throwable
+    {
+        createSchemaChangeTable();
+        byte[] bytes = serialize(build(builder -> builder.timestamp(2000).row(1).add("d", 42).add("m", ImmutableMap.of("x", "1"))));
+
+        alterTable("ALTER TABLE %s DROP m");
+        alterTable("ALTER TABLE %s RENAME c TO m");
+
+        assertReadAsLocalUpdate(bytes, build(builder -> builder.timestamp(2000).row(1).add("d", 42)));
+        assertRows(execute("SELECT m, d FROM %s WHERE k = 'key0'"), row(1, 42));
+    }
+
     /** A sender that has added columns the receiver has not seen yet, which the update does not use. */
     @Test
     public void testSenderHasAddedColumns() throws Throwable
@@ -1347,7 +1481,6 @@ public class TriePartitionUpdateSerializerTest extends CQLTester
             byte[] truncated = Arrays.copyOf(bytes, length);
             try
             {
-                // Opening the trie does not touch it, so the update has to be consumed too.
                 walk(deserialize(truncated));
                 fail("Truncating to " + length + " of " + bytes.length + " bytes was accepted");
             }
@@ -1376,15 +1509,7 @@ public class TriePartitionUpdateSerializerTest extends CQLTester
         // that a nine-byte vint whose value reaches far before the start of the payload.
         bytes[bytes.length - 2] = (byte) 0xFF;
 
-        try
-        {
-            walk(deserialize(bytes));
-            fail("A content length reaching before the start of the payload was accepted");
-        }
-        catch (UncheckedIOException e)
-        {
-            assertTrue(e.getMessage(), e.getMessage().contains("Corrupt serialized trie"));
-        }
+        assertCorruptionRejected(bytes, "Corrupt serialized trie");
     }
 
     /**
@@ -1406,15 +1531,7 @@ public class TriePartitionUpdateSerializerTest extends CQLTester
         for (int tag : new int[]{ 4, 5, 6, 8, 9 })
         {
             bytes[trieStart] = (byte) tag;
-            try
-            {
-                walk(deserialize(bytes));
-                fail("Tag " + tag + " in a deletion branch was accepted");
-            }
-            catch (UncheckedIOException e)
-            {
-                assertTrue(e.getMessage(), e.getMessage().contains("in a deletion branch"));
-            }
+            assertCorruptionRejected(bytes, "in a deletion branch");
         }
     }
 
@@ -1660,7 +1777,7 @@ public class TriePartitionUpdateSerializerTest extends CQLTester
     }
 
     /**
-     * A deletion kind is written as its ordinal, and one past the last kind is corrupt.
+     * A deletion kind is written as its code, and one past the last code is corrupt.
      */
     @Test
     public void testInvalidDeletionKindIsRejected() throws Throwable
@@ -1672,9 +1789,9 @@ public class TriePartitionUpdateSerializerTest extends CQLTester
         // The row deletion's first marker, as in testPayloadNotReadToItsEndIsRejected: its left side's kind is ROW.
         int marker = trieStart(bytes);
         assertArrayEquals(new byte[]{ 7, 1, 0, 0, 2, 0, 0, 1 }, Arrays.copyOfRange(bytes, marker, marker + 8));
-        bytes[marker + 4] = (byte) TrieTombstoneMarker.Kind.values().length;
+        bytes[marker + 4] = 4;
 
-        assertCorruptionRejected(bytes, "Invalid TrieTombstoneMarker.Kind ordinal");
+        assertCorruptionRejected(bytes, "Invalid deletion kind code: 4");
     }
 
     /** Where the trie starts in the bytes written for an update, the trie being written last. */
@@ -1685,16 +1802,391 @@ public class TriePartitionUpdateSerializerTest extends CQLTester
         return bytes.length - (int) ((OnDiskDeletionAwareTrie<Object, TrieTombstoneMarker>) TriePartitionUpdate.asMergableTrieWithoutPartitionPrefix(read)).sizeInBytes();
     }
 
-    private void assertCorruptionRejected(byte[] bytes, String expectedMessage) throws IOException
+    private void assertCorruptionRejected(byte[] bytes, String expectedMessage)
     {
-        try
+        IOException e = assertThrows(IOException.class, () -> deserialize(bytes));
+        assertTrue(e.getMessage(), e.getMessage().contains(expectedMessage));
+    }
+
+    /** The bytes written for an update, with its trie replaced by the given bytes. */
+    private byte[] withTrie(byte[] bytes, byte[] trie) throws IOException
+    {
+        int trieStart = trieStart(bytes);
+        int lengthStart = trieStart - TypeSizes.sizeofUnsignedVInt(bytes.length - trieStart);
+        try (DataOutputBuffer out = new DataOutputBuffer())
         {
-            walk(deserialize(bytes));
-            fail("Corrupt bytes were accepted");
+            out.write(bytes, 0, lengthStart);
+            out.writeUnsignedVInt32(trie.length);
+            out.write(trie);
+            return out.toByteArray();
         }
-        catch (UncheckedIOException e)
+    }
+
+    /**
+     * Rejects a trie whose prefix nodes, the nodes that give the content of a node with children, are each followed
+     * by another prefix node rather than by the node of their children.
+     */
+    @Test
+    public void testChainedPrefixNodesAreRejected() throws Throwable
+    {
+        createRichTable();
+        byte[] bytes = serialize(viaBTree(build(builder -> builder.timestamp(2000).nowInSec(1500).row(1).add("v", 11))));
+
+        // Each prefix node holds a partition marker, 06 of length 01, and has a child (code F5).
+        byte[] trie = new byte[3 * 20_000];
+        for (int i = 0; i < trie.length; i += 3)
         {
-            assertTrue(e.getMessage(), e.getMessage().contains(expectedMessage));
+            trie[i] = 6;
+            trie[i + 1] = 1;
+            trie[i + 2] = (byte) 0xF5;
         }
+        assertCorruptionRejected(withTrie(bytes, trie), "prefix node followed by node code 245");
+    }
+
+    /**
+     * Rejects, without walking all its paths, a trie whose nodes each point to the same child twice, so that the
+     * number of paths, each of them a valid row, doubles with every node.
+     */
+    @Test
+    public void testSharedChildrenAreRejected() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k text, c blob, v int, PRIMARY KEY(k, c))");
+        byte[] bytes = serialize(build(builder -> builder.timestamp(2000).row(ByteBufferUtil.bytes(1)).add("v", 1)));
+
+        try (DataOutputBuffer trie = new DataOutputBuffer())
+        {
+            // A row's liveness (tag 04, not expiring, timestamp delta 0) in a leaf of 3 bytes, under a chain of the
+            // bytes that end a blob clustering, 00 38, written in reverse.
+            trie.write(Hex.hexToBytes("04000003" + "380041"));
+            // Sparse nodes with the children 01 and 02, whose pointers, the explicit one 00 and the implicit one, both
+            // give the node before.
+            for (int i = 0; i < 60; ++i)
+                trie.write(Hex.hexToBytes("00020180"));
+            // The separator that starts the clustering, 40, in a chain, and the root, with the partition marker.
+            trie.write(Hex.hexToBytes("4040" + "0601f5"));
+
+            byte[] crafted = withTrie(bytes, trie.toByteArray());
+            withTimeLimit("deserialize", () -> assertCorruptionRejected(crafted, "takes more than"));
+        }
+    }
+
+    /** Rejects a column index that reads back negative, as the index of a column this node does not have reads. */
+    @Test
+    public void testNegativeColumnIndexIsRejected() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k text, c int, v int, PRIMARY KEY(k, c))");
+        byte[] bytes = serialize(build(builder -> builder.timestamp(2000).row(1).add("v", 11)));
+
+        // The index of the update's only column, 0, then the trie's length, in a byte.
+        int trieStart = trieStart(bytes);
+        assertEquals(bytes.length - trieStart, bytes[trieStart - 1]);
+        int index = trieStart - 2;
+        assertEquals(0, bytes[index]);
+        try (DataOutputBuffer out = new DataOutputBuffer())
+        {
+            out.write(bytes, 0, index);
+            out.writeUnsignedVInt32(-1);
+            out.write(bytes, index + 1, bytes.length - index - 1);
+            assertDeserializationRejected(out.toByteArray(), "Invalid column index 4294967295");
+        }
+    }
+
+    /** Rejects a trie with a cell where a row's liveness goes. */
+    @Test
+    public void testCellAtRowLivenessIsRejected() throws Throwable
+    {
+        createRichTable();
+        byte[] bytes = serialize(viaBTree(build(builder -> builder.timestamp(2000).nowInSec(1500).row(1).add("v", 11))));
+
+        // The row's liveness: its tag, not expiring, and the delta of its timestamp. Under the tag of a cell, the same
+        // bytes are a cell with no flags, the same timestamp and an empty value.
+        int trieStart = trieStart(bytes);
+        int liveness = Bytes.indexOf(Arrays.copyOfRange(bytes, trieStart, bytes.length), new byte[]{ 4, 0, 0 }) + trieStart;
+        assertTrue(liveness >= trieStart);
+        bytes[liveness] = 9;
+
+        assertCorruptionRejected(bytes, "Cell outside a row");
+    }
+
+    /** Rejects a trie whose deletion branch opens a range deletion and does not close it. */
+    @Test
+    public void testUnclosedDeletionRangeIsRejected() throws Throwable
+    {
+        createRichTable();
+        byte[] bytes = serialize(viaBTree(build(builder -> builder.timestamp(1999).nowInSec(1500).row(1).delete())));
+
+        // The deletion branch: in a leaf of 8 bytes, the marker that opens a range deletion (tag 07, no left side, a
+        // right side with timestamp and local deletion time deltas 0 and the kind RANGE, no point deletion and no level
+        // marker), under a chain of the inclusive start bound of clustering 5, 40 80000005 20, written in reverse. Then
+        // the root: an empty slot for the branch's position, which is right before it, and the partition marker.
+        byte[] trie = Hex.hexToBytes("070001000001000008" + "20050000804045" + "000601f6");
+
+        assertCorruptionRejected(withTrie(bytes, trie), "not closed");
+    }
+
+    /** Rejects an update whose trie is empty, without the partition marker every update's trie has. */
+    @Test
+    public void testEmptyTrieIsRejected() throws Throwable
+    {
+        createRichTable();
+        byte[] bytes = serialize(viaBTree(build(builder -> builder.timestamp(2000).nowInSec(1500).row(1).add("v", 11))));
+
+        assertDeserializationRejected(withTrie(bytes, new byte[0]), "Partition update's trie without a partition marker at its root");
+    }
+
+    /** Rejects a trie with a cell of a complex column that is not under its column's marker. */
+    @Test
+    public void testComplexCellWithoutColumnMarkerIsRejected() throws Throwable
+    {
+        createRichTable();
+        TableMetadata metadata = currentTableMetadata();
+        ColumnMetadata column = metadata.getColumn(ByteBufferUtil.bytes("m"));
+        CellPath path = CellPath.create(ByteBufferUtil.bytes("a"));
+        InMemoryDeletionAwareTrie<Object, TrieTombstoneMarker> row = TrieBackedRow.newTrie();
+        row.putRecursive(ByteComparable.EMPTY, LivenessInfo.EMPTY, (existing, update) -> update);
+        row.putRecursive(v -> ByteSource.concat(TrieBackedRow.columnKey(metadata.regularAndStaticColumns().regulars, column),
+                                                TrieBackedRow.cellPathKey(column, path, v)),
+                         BufferCell.live(column, 2000, ByteBufferUtil.bytes("1"), path),
+                         (existing, update) -> update);
+        PartitionUpdate.Builder builder = TriePartitionUpdate.FACTORY.builder(metadata,
+                                                                              metadata.partitioner.decorateKey(ByteBufferUtil.bytes("key0")),
+                                                                              metadata.regularAndStaticColumns(),
+                                                                              1);
+        builder.add(TrieBackedRow.create(metadata, Clustering.make(ByteBufferUtil.bytes(1)), row));
+
+        assertCorruptionRejected(serialize((TriePartitionUpdate) builder.build()), "without its column's marker");
+    }
+
+    /** Rejects a point deletion, which only the stage 3 trie partitions give, and which a row's deletion cannot merge with. */
+    @Test
+    public void testPointDeletionIsRejected() throws Throwable
+    {
+        createRichTable();
+        assertCorruptionRejected(serialize(pointDeletionInsideRange()), "Point deletion");
+    }
+
+    /** Rejects a trie with a range deletion at a complex column's key, inside a row. */
+    @Test
+    public void testRangeDeletionInsideRowIsRejected() throws Throwable
+    {
+        createRichTable();
+        byte[] bytes = serialize(viaBTree(build(builder -> builder.timestamp(2000).nowInSec(1500).row(1).delete("m"))));
+
+        // The markers of the collection's deletion: tag 07, then the deletion on one side (present, timestamp and local
+        // deletion time deltas 0, kind COLUMN) and none on the other, no point deletion and no level marker. Their
+        // kinds made RANGE.
+        int trieStart = trieStart(bytes);
+        for (String marker : new String[]{ "0700010000030000", "0701000003000000" })
+        {
+            int at = Bytes.indexOf(Arrays.copyOfRange(bytes, trieStart, bytes.length), Hex.hexToBytes(marker)) + trieStart;
+            assertTrue(at >= trieStart);
+            int kind = marker.startsWith("070001") ? at + 5 : at + 4;
+            assertEquals(3, bytes[kind]);
+            bytes[kind] = 1;
+        }
+
+        assertCorruptionRejected(bytes, "of complex column m in a row deleted by");
+    }
+
+    /** Rejects a trie whose range deletion is closed at the end of a row inside it, rather than at a bound. */
+    @Test
+    public void testRangeClosedAtRowIsRejected() throws Throwable
+    {
+        createRichTable();
+        byte[] bytes = serialize(viaBTree(build(builder -> builder.timestamp(1999).nowInSec(1500).row(1).delete())));
+
+        try (DataOutputBuffer trie = new DataOutputBuffer())
+        {
+            // The deletion branch. The row at clustering 1 (key 40 80000001 38): a prefix node with no child whose
+            // markers, written ascent first, are the row's end, from its ROW deletion to none, with a row level marker,
+            // and its start, from a RANGE deletion to the ROW one, with a row level marker.
+            trie.write(Hex.hexToBytes("070100000200000108" + "07010000010100000200010b" + "f6"));
+            // The start bound of clustering 1 (40 80000001 20): a leaf opening the RANGE deletion.
+            trie.write(Hex.hexToBytes("070001000001000008"));
+            // A sparse node of two children, 20 and 38, with the explicit pointer 9 to the second, under a chain of
+            // 40 80000001 written in reverse.
+            trie.write(Hex.hexToBytes("09382080" + "010000804044"));
+            // The root: an empty slot for the branch's position, right before it, and the partition marker.
+            trie.write(Hex.hexToBytes("000601f6"));
+
+            assertCorruptionRejected(withTrie(bytes, trie.toByteArray()), "that leaves the deletion");
+        }
+    }
+
+    /**
+     * Rejects a row level marker that starts a deletion of another kind than a row's, here a collection's, which the
+     * readers of the row would take as the deletion of a column at the row's key.
+     */
+    @Test
+    public void testRowDeletionOfAnotherKindIsRejected() throws Throwable
+    {
+        createRichTable();
+        byte[] bytes = serialize(viaBTree(build(builder -> builder.timestamp(1999).nowInSec(1500).row(1).delete())));
+        // The row's first marker: tag 07, no left side, a right side with timestamp and local deletion time deltas 0
+        // and the kind ROW (02), no point deletion and a row level marker.
+        setDeletionKind(bytes, "0700010000020001", 3);
+        assertCorruptionRejected(bytes, "that starts a deletion of kind COLUMN");
+    }
+
+    /**
+     * Rejects a row deletion whose markers lost their row level markers: a deletion outside a row, below the root, that
+     * is not a range tombstone, which the readers of the row would take as the deletion of a column at the row's key.
+     */
+    @Test
+    public void testRowDeletionWithoutRowLevelMarkersIsRejected() throws Throwable
+    {
+        createRichTable();
+        byte[] bytes = serialize(viaBTree(build(builder -> builder.timestamp(1999).nowInSec(1500).row(1).delete())));
+        // The row's markers, each ending with its row level marker: the one that starts the row's deletion and the one
+        // that ends it.
+        int trieStart = trieStart(bytes);
+        for (String marker : new String[]{ "0700010000020001", "0701000002000001" })
+        {
+            int at = Bytes.indexOf(Arrays.copyOfRange(bytes, trieStart, bytes.length), Hex.hexToBytes(marker)) + trieStart;
+            assertTrue(at >= trieStart);
+            bytes[at + 7] = 0;
+        }
+
+        assertCorruptionRejected(bytes, "outside a row, at a key that is neither the root nor a range tombstone bound");
+    }
+
+    /** Rejects a row level marker that is not repeated on the return path of the row's key. */
+    @Test
+    public void testRowNotClosedAtItsKeyIsRejected() throws Throwable
+    {
+        createRichTable();
+        byte[] bytes = serialize(viaBTree(build(builder -> builder.timestamp(1999).nowInSec(1500).row(1).delete())));
+
+        // The deletion branch: a range deletion R (timestamp delta 0, kind RANGE 01) opened at the inclusive start bound
+        // of clustering 1 (40 80000001 20); the row at clustering 1 (40 80000001 38) whose row level marker goes from R
+        // to the row's deletion D (timestamp delta 1, kind ROW 02) with no marker on the row's return path; and D,
+        // labelled RANGE, ended at the inclusive end bound of clustering 2 (40 80000002 60).
+        try (DataOutputBuffer trie = new DataOutputBuffer())
+        {
+            // The end bound: a leaf under the chain 60.
+            trie.write(Hex.hexToBytes("0701010001000000" + "08" + "6040"));
+            // The row, a leaf of 11 bytes, then the start bound, a leaf of 8 bytes, under a sparse node of the two,
+            // 20 and 38, whose explicit pointer 9 skips the start bound's leaf.
+            trie.write(Hex.hexToBytes("0701000001010100020001" + "0b"));
+            trie.write(Hex.hexToBytes("0700010000010000" + "08"));
+            trie.write(Hex.hexToBytes("09382080"));
+            // A sparse node of clusterings 1 and 2, whose explicit pointer 0x19 skips the 25 bytes of the node of 1,
+            // under the chain of 40 800000 written in reverse, and the root.
+            trie.write(Hex.hexToBytes("19020180" + "0000804043" + "000601f6"));
+
+            assertCorruptionRejected(withTrie(bytes, trie.toByteArray()), "Row level marker without one on the return path of its key");
+        }
+    }
+
+    /** A deleted collection cell with the local deletion time that marks it invalid is reported as an invalid deletion. */
+    @Test
+    public void testInvalidDeletionTimeOfCollectionCellIsReported() throws Throwable
+    {
+        createRichTable();
+        TableMetadata metadata = currentTableMetadata();
+        ColumnMetadata column = metadata.getColumn(ByteBufferUtil.bytes("m"));
+        Row.Builder row = BTreeRow.unsortedBuilder();
+        row.newRow(Clustering.make(ByteBufferUtil.bytes(1)));
+        row.addCell(BufferCell.tombstone(column, 2000, Cell.INVALID_DELETION_TIME, CellPath.create(ByteBufferUtil.bytes("a"))));
+        PartitionUpdate.Builder builder = TriePartitionUpdate.FACTORY.builder(metadata,
+                                                                              metadata.partitioner.decorateKey(ByteBufferUtil.bytes("key0")),
+                                                                              metadata.regularAndStaticColumns(),
+                                                                              1);
+        builder.add(row.build());
+
+        TriePartitionUpdate read = deserialize(serialize((TriePartitionUpdate) builder.build()));
+        assertTrue(read.getRow(Clustering.make(ByteBufferUtil.bytes(1))).getComplexColumnData(column).hasInvalidDeletions());
+    }
+
+    /** Sets the kind of the right side of the only marker of the given bytes in the trie of an update. */
+    private void setDeletionKind(byte[] bytes, String marker, int kind) throws IOException
+    {
+        int trieStart = trieStart(bytes);
+        int at = Bytes.indexOf(Arrays.copyOfRange(bytes, trieStart, bytes.length), Hex.hexToBytes(marker)) + trieStart;
+        assertTrue(at >= trieStart);
+        bytes[at + 5] = (byte) kind;
+    }
+
+    /** Rejects a counter cell whose context's header does not fit in it. */
+    @Test
+    public void testCounterContextWithoutRoomForItsHeaderIsRejected() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k text, c int, cnt counter, PRIMARY KEY(k, c))");
+        ByteBuffer context = CounterContext.instance().createGlobal(CounterId.generate(), 1L, 1L);
+        byte[] bytes = serialize(viaBTree(build(builder -> builder.timestamp(2000).nowInSec(1500).row(1).add("cnt", context))));
+
+        // The context's first two bytes count the shards its header lists; a negative count asks for its local shards
+        // to be cleared.
+        int at = Bytes.indexOf(bytes, ByteBufferUtil.getArray(context));
+        assertTrue(at > 0);
+        bytes[at] = (byte) 0x80;
+        bytes[at + 1] = 1;
+
+        assertDeserializationRejected(bytes, "Counter context of " + context.remaining() + " bytes too short for its header");
+    }
+
+    /**
+     * Rows whose clusterings differ only in their last byte, one for each of its values, and whose sizes put them under
+     * a bitmap node with a child for every transition.
+     */
+    @Test
+    public void testRowForEveryLastClusteringByte() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k text, c int, v blob, PRIMARY KEY(k, c))");
+        TriePartitionUpdate update = build(builder -> {
+            builder.timestamp(2000);
+            for (int c = 0; c < 256; ++c)
+                builder.row(c).add("v", ByteBuffer.allocate(242));
+        });
+
+        assertEquals(update, deserialize(serialize(update)));
+    }
+
+    /**
+     * Reads of a partition read in place that stop before the end of what they walk give back the cursors they take:
+     * over a file, each holds a buffer until it is closed.
+     */
+    @Test
+    public void testReadsThatStopEarlyReleaseTheirCursors() throws Throwable
+    {
+        createRichTable();
+        TriePartitionUpdate read = deserialize(serialize(build(builder -> {
+            builder.timestamp(2000).nowInSec(1500);
+            builder.row(1).noPrimaryKeyLivenessInfo().add("v", 11).appendAll("m", ImmutableMap.of("a", "1", "b", "2"));
+            builder.row(2).delete("m");
+            builder.row(3).add("v", 33);
+        })));
+        OnDiskDeletionAwareTrie<Object, TrieTombstoneMarker> trie =
+            (OnDiskDeletionAwareTrie<Object, TrieTombstoneMarker>) TriePartitionUpdate.asMergableTrieWithoutPartitionPrefix(read);
+        TrieUtil.CountingRebuffererFactory factory = new TrieUtil.CountingRebuffererFactory(trie.rebuffererFactory());
+        // No row or tombstone counted, so that isEmpty looks for deletions.
+        TrieBackedPartition partition = new TrieBackedPartition(read.partitionKey(), read.columns(), read.stats(), 0, 0,
+                                                                TrieUtil.readThrough(trie, factory), read.metadata());
+        ColumnMetadata m = currentTableMetadata().getColumn(ByteBufferUtil.bytes("m"));
+
+        Map<String, Runnable> reads = new LinkedHashMap<>();
+        reads.put("isEmpty", partition::isEmpty);
+        reads.put("lastRow", partition::lastRow);
+        reads.put("unfilteredIterator closed after its first row", () -> {
+            try (UnfilteredRowIterator iterator = partition.unfilteredIterator())
+            {
+                iterator.next();
+            }
+        });
+        reads.put("row isEmpty", () -> partition.getRow(Clustering.make(ByteBufferUtil.bytes(1))).isEmpty());
+        reads.put("row isEmptyAfterDeletion", () -> partition.getRow(Clustering.make(ByteBufferUtil.bytes(1))).isEmptyAfterDeletion());
+        reads.put("row getComplexColumnData", () -> partition.getRow(Clustering.make(ByteBufferUtil.bytes(1))).getComplexColumnData(m));
+        reads.put("complex column getCellByIndex", () -> partition.getRow(Clustering.make(ByteBufferUtil.bytes(1))).getComplexColumnData(m).getCellByIndex(0));
+        reads.put("row hasComplexDeletion", () -> partition.getRow(Clustering.make(ByteBufferUtil.bytes(2))).hasComplexDeletion());
+
+        List<String> leaking = new ArrayList<>();
+        for (Map.Entry<String, Runnable> r : reads.entrySet())
+        {
+            int before = factory.outstanding;
+            r.getValue().run();
+            if (factory.outstanding != before)
+                leaking.add(r.getKey() + " (" + (factory.outstanding - before) + ")");
+        }
+        assertEquals("Reads leaving rebufferers outstanding", new ArrayList<>(), leaking);
     }
 }

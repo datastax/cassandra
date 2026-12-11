@@ -27,6 +27,7 @@ import java.util.function.Predicate;
 import com.google.common.base.Predicates;
 
 import org.agrona.DirectBuffer;
+import org.apache.cassandra.utils.CloseableIterator;
 import org.apache.cassandra.utils.bytecomparable.ByteComparable;
 
 /// Base trie interface, providing various transformations of the trie, conversion
@@ -213,7 +214,7 @@ public interface BaseTrie<T, C extends Cursor<T>, Q extends BaseTrie<T, C, Q>> e
     }
 
     /// Returns the ordered entry set of this trie's content in an iterator, filtered by the given type.
-    default <U extends T> Iterator<Map.Entry<ByteComparable.Preencoded, U>> filteredEntryIterator(Direction direction, Class<U> clazz)
+    default <U extends T> CloseableIterator<Map.Entry<ByteComparable.Preencoded, U>> filteredEntryIterator(Direction direction, Class<U> clazz)
     {
         return new TrieEntriesIterator.AsEntriesFilteredByType<>(cursor(direction), clazz);
     }
@@ -264,6 +265,24 @@ public interface BaseTrie<T, C extends Cursor<T>, Q extends BaseTrie<T, C, Q>> e
     default <U extends T> Iterator<U> filteredValuesIterator(Direction direction, Class<U> clazz)
     {
         return new TrieValuesIterator.FilteredByType<>(cursor(direction), clazz);
+    }
+
+    /// Whether this trie has any content that passes the given predicate. Unlike asking an iterator whether it has a
+    /// next value, this closes the cursor it takes once it has the answer: over a file, a cursor holds a buffer until
+    /// it is closed.
+    default boolean hasContent(Predicate<? super T> predicate)
+    {
+        try (C cursor = cursor(Direction.FORWARD))
+        {
+            T content = cursor.content();
+            while (content == null || !predicate.test(content))
+            {
+                content = cursor.advanceToContent(null);
+                if (content == null)
+                    return false;
+            }
+            return true;
+        }
     }
 
     /// Returns a view of the subtrie containing everything in this trie whose keys fall between the given boundaries,

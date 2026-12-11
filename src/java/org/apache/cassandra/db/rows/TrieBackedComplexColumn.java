@@ -88,10 +88,13 @@ public class TrieBackedComplexColumn extends ComplexColumnData
     @Override
     public Cell<?> getCellByIndex(int idx)
     {
-        var entry = Iterators.get(data.contentOnlyTrie().filteredEntryIterator(Direction.FORWARD, CellData.class), idx, null);
-        if (entry == null)
-            throw new IndexOutOfBoundsException();
-        return cellDataToCell(entry.getValue(), entry.getKey());
+        try (var entries = data.contentOnlyTrie().filteredEntryIterator(Direction.FORWARD, CellData.class))
+        {
+            var entry = Iterators.get(entries, idx, null);
+            if (entry == null)
+                throw new IndexOutOfBoundsException();
+            return cellDataToCell(entry.getValue(), entry.getKey());
+        }
     }
 
     private Cell<?> cellDataToCell(CellData<?, ?> value, byte[] keyBytes, int keyLength)

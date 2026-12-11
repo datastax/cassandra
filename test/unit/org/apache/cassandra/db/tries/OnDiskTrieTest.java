@@ -499,6 +499,24 @@ public class OnDiskTrieTest
         }
     }
 
+    /// A trie opened over a buffer whose position is not 0 starts at that position: the root is given from it, and the
+    /// bytes before it are not part of the trie.
+    @Test
+    public void testOpenAtBufferPosition() throws IOException, TrieSpaceExhaustedException
+    {
+        InMemoryTrie<String> source = isOrdered ? InMemoryTrie.shortLivedOrdered(VERSION) : InMemoryTrie.shortLived(VERSION);
+        for (String key : new String[]{ "a", "ab", "abc", "b", "c" })
+            source.putRecursive(TrieUtil.directComparable(key), key, (x, y) -> y);
+        try (DataOutputBuffer out = new DataOutputBuffer())
+        {
+            out.writeLong(-1);
+            long root = OnDiskTrieWriter.write(source, isOrdered, TrieUtil.STRING_SERDE, out);
+            ByteBuffer buffer = out.asNewBuffer();
+            buffer.position(8);
+            TrieUtil.assertTriesEqual(source, OnDiskTrie.open(buffer, TrieUtil.STRING_SERDE, VERSION, isOrdered, root - 8));
+        }
+    }
+
     /// A key over a three-letter alphabet, so that random keys share prefixes and land on each other's paths.
     private static String randomKey(Random rand, int length)
     {

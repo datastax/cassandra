@@ -18,8 +18,10 @@
 
 package org.apache.cassandra.db.tries;
 
+import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 
 import javax.annotation.Nullable;
 
@@ -564,6 +566,34 @@ interface Cursor<T> extends Closeable
     /// leave the cursor part way, and nothing catches a cursor's exception and goes on using it.
     @Override
     void close();
+
+    /// Makes a cursor over two sources with `combiner`, taking the second source's cursor from `second`. Until the
+    /// combined cursor exists nothing else can close the cursors already taken, so if taking the second or combining
+    /// them fails, they are closed here: over a file, each holds a buffer until it is closed.
+    static <A extends Cursor<?>, B extends Cursor<?>, R> R combine(A first, Supplier<B> second, BiFunction<A, B, R> combiner)
+    {
+        B secondCursor;
+        try
+        {
+            secondCursor = second.get();
+        }
+        catch (Throwable t)
+        {
+            first.close();
+            throw t;
+        }
+
+        try
+        {
+            return combiner.apply(first, secondCursor);
+        }
+        catch (Throwable t)
+        {
+            secondCursor.close();
+            first.close();
+            throw t;
+        }
+    }
 
     /// Used by [#advanceMultiple] to feed the transitions taken.
     interface TransitionsReceiver

@@ -37,9 +37,10 @@ public class ByteBufferRebufferer implements Rebufferer, RebuffererFactory
     private final ByteBuffer buffer;
     private final BufferHolder holder;
 
+    /// Position 0 is the buffer's position, and the length what remains of it.
     public ByteBufferRebufferer(ByteBuffer buffer)
     {
-        this.buffer = buffer;
+        this.buffer = buffer.slice();
         this.holder = new BufferHolder()
         {
             @Override
@@ -47,7 +48,7 @@ public class ByteBufferRebufferer implements Rebufferer, RebuffererFactory
             {
                 // Duplicate: readers set position and limit on what they are handed, and must not
                 // disturb the buffer the caller still owns.
-                return buffer.duplicate();
+                return ByteBufferRebufferer.this.buffer.duplicate();
             }
 
             @Override

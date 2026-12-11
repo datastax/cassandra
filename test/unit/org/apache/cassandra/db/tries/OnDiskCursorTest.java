@@ -61,6 +61,28 @@ public class OnDiskCursorTest
         DatabaseDescriptor.toolInitialization();
     }
 
+    /// Opening a merge whose last source fails to open closes the cursors of the sources opened before it: over a
+    /// file, each holds a buffer until it is closed.
+    @Test
+    public void testMergeClosesOpenedCursorsWhenASourceFailsToOpen() throws IOException
+    {
+        try (DataOutputBuffer out = new DataOutputBuffer())
+        {
+            long root = OnDiskTrieWriter.write(Trie.singleton(ByteComparable.EMPTY, VERSION, "value"), false, TrieUtil.STRING_SERDE, out);
+            TrieUtil.CountingRebuffererFactory factory = new TrieUtil.CountingRebuffererFactory(new ByteBufferRebufferer(out.asNewBuffer()));
+            Trie<String> onDisk = new OnDiskTrie<>(factory, TrieUtil.STRING_SERDE, VERSION, false, root);
+            Trie<String> failing = direction -> { throw new UncheckedIOException(new IOException("Cannot open trie")); };
+
+            Trie<String> merged = onDisk.mergeWith(failing, (left, right) -> left);
+            assertThrows(UncheckedIOException.class, () -> merged.get(ByteComparable.EMPTY));
+            assertEquals(0, factory.outstanding);
+
+            Trie<String> collectionMerged = Trie.merge(Arrays.asList(onDisk, onDisk, failing), values -> values.iterator().next());
+            assertThrows(UncheckedIOException.class, () -> collectionMerged.get(ByteComparable.EMPTY));
+            assertEquals(0, factory.outstanding);
+        }
+    }
+
     /// One value per encoded length the writer can produce, on both sides of every length boundary,
     /// including the nine-byte encoding, which no content can be long enough to need but which a
     /// corrupt leading byte still asks the reader to decode.
@@ -526,7 +548,9 @@ public class OnDiskCursorTest
         {
             try (DataOutputBuffer out = new DataOutputBuffer())
             {
-                out.writeByte(OnDiskWriteNodeType.LEAF.bits);       // the child, at position 1
+                out.writeByte(OnDiskWriteNodeType.LEAF.bits);       // the child, a chain to an empty leaf, at position 3
+                out.writeByte('a');
+                out.writeByte(OnDiskWriteNodeType.CHAIN.bits);
                 if (slotLength > 0)
                     OnDiskBaseTrieWriter.writeReversedSized(out, 0, slotLength);   // the slot: the delta 0
                 OnDiskBaseTrieWriter.writeReversedVint(out, slotLength);

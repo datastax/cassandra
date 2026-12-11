@@ -170,7 +170,7 @@ extends BaseTrie<T, DeletionAwareCursor<T, D>, DeletionAwareTrie<T, D>>
     @Override
     default DeletionAwareTrie<T, D> intersect(TrieSet set)
     {
-        return dir -> new IntersectionCursor.DeletionAware<>(cursor(dir), set.cursor(dir));
+        return dir -> Cursor.combine(cursor(dir), () -> set.cursor(dir), IntersectionCursor.DeletionAware::new);
     }
 
     /// Specialized merge resolver for deletion-aware trie operations.
@@ -240,12 +240,14 @@ extends BaseTrie<T, DeletionAwareCursor<T, D>, DeletionAwareTrie<T, D>>
                                               BiFunction<D, T, T> deleter,
                                               boolean deletionsAtFixedPoints)
     {
-        return dir -> new MergeCursor.DeletionAware<>(mergeResolver,
-                                                      deletionResolver,
-                                                      deleter,
-                                                      cursor(dir),
-                                                      other.cursor(dir),
-                                                      deletionsAtFixedPoints);
+        return dir -> Cursor.combine(cursor(dir),
+                                     () -> other.cursor(dir),
+                                     (c1, c2) -> new MergeCursor.DeletionAware<>(mergeResolver,
+                                                                                 deletionResolver,
+                                                                                 deleter,
+                                                                                 c1,
+                                                                                 c2,
+                                                                                 deletionsAtFixedPoints));
     }
 
     /// Constructs a view of the merge of this deletion-aware trie with another, applying deletions during the merge
@@ -319,11 +321,13 @@ extends BaseTrie<T, DeletionAwareCursor<T, D>, DeletionAwareTrie<T, D>>
                                           BiFunction<T, ? super S, T> dataResolver,
                                           BiFunction<D, ? super S, D> deletionResolver)
     {
-        return dir -> new IntersectionCursor.DeletionAwareByRange<>(cursor(dir), intersectionTrie.cursor(dir),
-                                                                    includedInRange,
-                                                                    includedInSource,
-                                                                    dataResolver,
-                                                                    deletionResolver);
+        return dir -> Cursor.combine(cursor(dir),
+                                     () -> intersectionTrie.cursor(dir),
+                                     (c1, c2) -> new IntersectionCursor.DeletionAwareByRange<>(c1, c2,
+                                                                                               includedInRange,
+                                                                                               includedInSource,
+                                                                                               dataResolver,
+                                                                                               deletionResolver));
     }
 
     /// See [MergeResolver]
@@ -651,9 +655,11 @@ extends BaseTrie<T, DeletionAwareCursor<T, D>, DeletionAwareTrie<T, D>>
         {
             DeletionAwareCursor<T, D> cursor = cursor(dir);
             if (deletionsMustBeAtRoot)
-                return new PrefixedCursor.DeletionAwareSeparately<>(prefix, cursor, cursor.deletionBranchCursor(dir));
+                return Cursor.combine(cursor, () -> cursor.deletionBranchCursor(dir),
+                                      (data, deletions) -> new PrefixedCursor.DeletionAwareSeparately<>(prefix, data, deletions));
             else
-                return new PrefixedCursor.DeletionAwareSeparately<>(prefix, cursor, new DeletionAwareCursor.DeletionsTrieCursor<>(cursor.tailCursor(dir)));
+                return Cursor.combine(cursor, () -> new DeletionAwareCursor.DeletionsTrieCursor<>(cursor.tailCursor(dir)),
+                                      (data, deletions) -> new PrefixedCursor.DeletionAwareSeparately<>(prefix, data, deletions));
         };
     }
 
