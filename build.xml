@@ -822,6 +822,29 @@
     </target>
 
     <!--
+        dsepreflight build file; its tests are in test/unit
+        -->
+    <property name="dsepreflight.build.src" value="${basedir}/tools/dsepreflight/src" />
+    <property name="dsepreflight.build.classes" value="${build.classes}/dsepreflight" />
+    <property name="dsepreflight.manifest" value="${dsepreflight.build.classes}/MANIFEST.MF" />
+
+    <target name="dsepreflight-build" depends="build" description="build dsepreflight">
+        <antcall target="_dsepreflight_build"/>
+    </target>
+
+    <target name="_dsepreflight_build">
+        <mkdir dir="${dsepreflight.build.classes}" />
+        <javac compiler="modern" debug="true" debuglevel="${debuglevel}"
+               source="${ant.java.version}" target="${ant.java.version}"
+               encoding="utf-8" destdir="${dsepreflight.build.classes}" includeantruntime="true">
+            <src path="${dsepreflight.build.src}" />
+            <classpath>
+                <path refid="cassandra.classpath" />
+            </classpath>
+        </javac>
+    </target>
+
+    <!--
         simulator asm build file
         -->
     <property name="simulator-asm.build.src" value="${test.simulator-asm.src}" />
@@ -965,6 +988,19 @@
         </jar>
     </target>
 
+    <target name="dsepreflight-jar"
+            depends="dsepreflight-build"
+            description="Assemble the dsepreflight JAR file">
+        <manifest file="${dsepreflight.manifest}">
+            <attribute name="Main-Class" value="org.apache.cassandra.tools.dsepreflight.DsePreflight"/>
+        </manifest>
+        <mkdir dir="${dsepreflight.build.classes}/META-INF" />
+        <mkdir dir="${build.dir}/tools/lib/" />
+        <jar destfile="${build.dir}/tools/lib/dsepreflight.jar" manifest="${dsepreflight.manifest}">
+            <fileset dir="${dsepreflight.build.classes}"/>
+        </jar>
+    </target>
+
     <target name="simulator-jars"
             depends="simulator-asm-build,simulator-bootstrap-build"
             description="Assemble DSE DB JAR files">
@@ -1001,7 +1037,7 @@
     </target>
 
     <target name="jar"
-            depends="_main-jar,build-test,stress-jar,fqltool-jar,simulator-jars,write-poms"
+            depends="_main-jar,build-test,stress-jar,fqltool-jar,dsepreflight-jar,simulator-jars,write-poms"
             description="Assemble DSE DB JAR files">
     </target>
 
@@ -1301,7 +1337,8 @@
     <antcall target="build-test" inheritRefs="true"/>
   </target>
 
-  <target name="build-test" depends="_main-jar,stress-build-test,fqltool-build,resolver-dist-lib,simulator-jars"
+  <target name="build-test"
+          depends="_main-jar,stress-build-test,fqltool-build,dsepreflight-build,resolver-dist-lib,simulator-jars"
           description="Compile test classes">
     <antcall target="_build-test"/>
     <antcall target="_check-test-names"/>
@@ -1320,6 +1357,7 @@
      <classpath>
         <path refid="cassandra.classpath.test"/>
         <pathelement location="${fqltool.build.classes}"/>
+        <pathelement location="${dsepreflight.build.classes}"/>
      </classpath>
      <compilerarg value="-XDignore.symbol.file"/>
      <!-- needed to compile org.apache.cassandra.utils.memory.BufferPoolTest -->
@@ -1359,6 +1397,7 @@
                 <classpath>
                     <path refid="cassandra.classpath.test"/>
                     <pathelement location="${fqltool.build.classes}"/>
+                    <pathelement location="${dsepreflight.build.classes}"/>
                     <pathelement location="${stress.build.classes}"/>
                     <pathelement location="${test.classes}"/>
                     <pathelement location="${fqltool.test.classes}"/>
@@ -1500,6 +1539,7 @@
           <pathelement path="${java.class.path}"/>
           <pathelement location="${stress.build.classes}"/>
           <pathelement location="${fqltool.build.classes}"/>
+          <pathelement location="${dsepreflight.build.classes}"/>
           <pathelement location="${test.classes}"/>
           <path refid="cassandra.classpath.test" />
           <pathelement location="${stress.test.classes}"/>
@@ -2068,12 +2108,16 @@
           <fileset dir="${build.classes.main}">
             <include name="**/*.class"/>
           </fileset>
+          <fileset dir="${dsepreflight.build.classes}">
+            <include name="**/*.class"/>
+          </fileset>
         </classfiles>
         <sourcefiles encoding="UTF-8">
           <dirset dir="${build.src}">
             <include name="java"/>
             <include name="gen-java"/>
           </dirset>
+          <dirset dir="${basedir}/tools/dsepreflight"><include name="src"/></dirset>
         </sourcefiles>
       </structure>
       <!-- to produce reports in different formats. -->
@@ -2541,6 +2585,7 @@
   <classpathentry kind="src" output="${test.classes}" path="test/resources" />
   <classpathentry kind="src" path="tools/stress/src"/>
   <classpathentry kind="src" path="tools/fqltool/src"/>
+  <classpathentry kind="src" path="tools/dsepreflight/src"/>
   <classpathentry kind="src" output="build/test/stress-classes" path="tools/stress/test/unit" />
   <classpathentry kind="src" output="build/test/fqltool-classes" path="tools/fqltool/test/unit" />
   <classpathentry kind="con" path="org.eclipse.jdt.launching.JRE_CONTAINER"/>
