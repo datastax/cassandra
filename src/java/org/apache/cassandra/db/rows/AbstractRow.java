@@ -29,6 +29,7 @@ import org.apache.cassandra.db.Digest;
 import org.apache.cassandra.db.marshal.CollectionType;
 import org.apache.cassandra.db.marshal.ByteBufferAccessor;
 import org.apache.cassandra.db.marshal.UserType;
+import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.serializers.MarshalException;
 import org.apache.cassandra.utils.redaction.Redaction;
@@ -126,12 +127,7 @@ public abstract class AbstractRow implements Row
         StringBuilder sb = new StringBuilder();
         sb.append("Row");
         if (fullDetails)
-        {
-            sb.append("[info=").append(primaryKeyLivenessInfo());
-            if (!deletion().isLive())
-                sb.append(" del=").append(deletion());
-            sb.append(" ]");
-        }
+            appendLivenessInfo(sb);
         sb.append(": ");
         if (includeClusterKeys)
             sb.append(clustering().toString(metadata, redaction));
@@ -143,65 +139,82 @@ public abstract class AbstractRow implements Row
         {
             if (isFirst) isFirst = false; else sb.append(", ");
             if (fullDetails)
-            {
-                if (cd.column().isSimple())
-                {
-                    sb.append(((Cell<?>) cd).toString(redaction));
-                }
-                else
-                {
-                    ComplexColumnData complexData = (ComplexColumnData)cd;
-                    if (!complexData.complexDeletion().isLive())
-                        sb.append("del(").append(cd.column().name).append(")=").append(complexData.complexDeletion());
-                    for (Cell<?> cell : complexData)
-                        sb.append(", ").append(cell.toString(redaction));
-                }
-            }
+                appendFullDetailsColumn(sb, cd, redaction);
             else
-            {
-                if (cd.column().isSimple())
-                {
-                    Cell<?> cell = (Cell<?>)cd;
-                    sb.append(cell.column().name).append('=');
-                    if (cell.isTombstone())
-                        sb.append("<tombstone>");
-                    else
-                        sb.append(Cells.valueString(cell, redaction));
-                }
-                else
-                {
-                    sb.append(cd.column().name).append('=');
-                    ComplexColumnData complexData = (ComplexColumnData) cd;
-                    Function<Cell<?>, String> transform = null;
-                    if (cd.column().type.isCollection())
-                    {
-                        CollectionType ct = (CollectionType) cd.column().type;
-                        transform = cell -> String.format("%s -> %s",
-                                                  ct.nameComparator().getString(cell.path().get(0), ByteBufferAccessor.instance, redaction),
-                                                  Cells.valueString(cell, ct.valueComparator(), redaction));
-
-                    }
-                    else if (cd.column().type.isUDT())
-                    {
-                        UserType ut = (UserType)cd.column().type;
-                        transform = cell -> {
-                            Short fId = ut.nameComparator().getSerializer().deserialize(cell.path().get(0));
-                            return String.format("%s -> %s",
-                                                 ut.fieldNameAsString(fId),
-                                                 Cells.valueString(cell, ut.fieldType(fId), redaction));
-                        };
-                    }
-                    else
-                    {
-                        transform = cell -> "";
-                    }
-                    sb.append(StreamSupport.stream(complexData.spliterator(), false)
-                                           .map(transform)
-                                           .collect(Collectors.joining(", ", "{", "}")));
-                }
-            }
+                appendCompactColumn(sb, cd, redaction);
         }
         return sb.toString();
+    }
+
+    private void appendLivenessInfo(StringBuilder sb)
+    {
+        sb.append("[info=").append(primaryKeyLivenessInfo());
+        if (!deletion().isLive())
+            sb.append(" del=").append(deletion());
+        sb.append(" ]");
+    }
+
+    private void appendFullDetailsColumn(StringBuilder sb, ColumnData cd, Redaction redaction)
+    {
+        if (cd.column().isSimple())
+        {
+            sb.append(((Cell<?>) cd).toString(redaction));
+        }
+        else
+        {
+            ComplexColumnData complexData = (ComplexColumnData) cd;
+            if (!complexData.complexDeletion().isLive())
+                sb.append("del(").append(cd.column().name).append(")=").append(complexData.complexDeletion());
+            for (Cell<?> cell : complexData)
+                sb.append(", ").append(cell.toString(redaction));
+        }
+    }
+
+    private void appendCompactColumn(StringBuilder sb, ColumnData cd, Redaction redaction)
+    {
+        sb.append(cd.column().name).append('=');
+        if (cd.column().isSimple())
+        {
+            Cell<?> cell = (Cell<?>) cd;
+            if (cell.isTombstone())
+                sb.append("<tombstone>");
+            else
+                sb.append(Cells.valueString(cell, redaction));
+        }
+        else
+        {
+            appendCompactComplexColumn(sb, (ComplexColumnData) cd, redaction);
+        }
+    }
+
+    private void appendCompactComplexColumn(StringBuilder sb, ComplexColumnData complexData, Redaction redaction)
+    {
+        Function<Cell<?>, String> transform = cellTransform(complexData.column(), redaction);
+        sb.append(StreamSupport.stream(complexData.spliterator(), false)
+                               .map(transform)
+                               .collect(Collectors.joining(", ", "{", "}")));
+    }
+
+    private Function<Cell<?>, String> cellTransform(ColumnMetadata column, Redaction redaction)
+    {
+        if (column.type.isCollection())
+        {
+            CollectionType ct = (CollectionType) column.type;
+            return cell -> String.format("%s -> %s",
+                                         ct.nameComparator().getString(cell.path().get(0), ByteBufferAccessor.instance, redaction),
+                                         Cells.valueString(cell, ct.valueComparator(), redaction));
+        }
+        if (column.type.isUDT())
+        {
+            UserType ut = (UserType) column.type;
+            return cell -> {
+                Short fId = ut.nameComparator().getSerializer().deserialize(cell.path().get(0));
+                return String.format("%s -> %s",
+                                     ut.fieldNameAsString(fId),
+                                     Cells.valueString(cell, ut.fieldType(fId), redaction));
+            };
+        }
+        return cell -> "";
     }
 
     @Override
