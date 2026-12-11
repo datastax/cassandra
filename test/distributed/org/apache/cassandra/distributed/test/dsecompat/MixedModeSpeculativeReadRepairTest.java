@@ -20,9 +20,11 @@ import java.util.ArrayList;
 import java.util.List;
 
 import org.junit.Test;
+import org.junit.experimental.categories.Category;
 
 import org.apache.cassandra.distributed.UpgradeableCluster;
 import org.apache.cassandra.distributed.api.NodeToolResult;
+import org.apache.cassandra.dsecompat.SlowDseUpgradeTests;
 
 import static org.apache.cassandra.distributed.api.ConsistencyLevel.QUORUM;
 import static org.apache.cassandra.distributed.shared.AssertUtils.assertRows;
@@ -38,6 +40,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * coordinator then sends the merged repair to node 3, the replica it did not contact, and the read completes with
  * node 3's acknowledgement.
  */
+@Category(SlowDseUpgradeTests.class)
 public class MixedModeSpeculativeReadRepairTest extends DseDialectTestBase
 {
     private static final int HCD = 3;

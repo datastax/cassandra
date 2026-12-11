@@ -20,6 +20,7 @@ import java.io.IOException;
 import java.util.Map;
 
 import org.junit.Test;
+import org.junit.experimental.categories.Category;
 
 import org.apache.cassandra.db.Keyspace;
 import org.apache.cassandra.distributed.Cluster;
@@ -27,6 +28,7 @@ import org.apache.cassandra.distributed.api.ConsistencyLevel;
 import org.apache.cassandra.distributed.api.IInvokableInstance;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.distributed.test.TestBaseImpl;
+import org.apache.cassandra.dsecompat.SlowDseUpgradeTests;
 import org.apache.cassandra.net.DseCompat;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_ALLOW_DDL;
@@ -39,6 +41,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * first runs without the mode, on the storage settings the mode requires, then is restarted in it. In the mode a
  * {@code CREATE TABLE} with such a compressor is refused when it runs, {@code allow_ddl} or not.
  */
+@Category(SlowDseUpgradeTests.class)
 public class Dse51CompressorsStartupTest extends TestBaseImpl
 {
     @Test

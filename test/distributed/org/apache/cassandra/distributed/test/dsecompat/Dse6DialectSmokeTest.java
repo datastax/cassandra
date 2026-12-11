@@ -20,9 +20,11 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import org.junit.Test;
+import org.junit.experimental.categories.Category;
 
 import org.apache.cassandra.distributed.api.ConsistencyLevel;
 import org.apache.cassandra.distributed.api.IInvokableInstance;
+import org.apache.cassandra.dsecompat.SlowDseUpgradeTests;
 import org.apache.cassandra.net.MessagingService;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -36,6 +38,7 @@ import static org.assertj.core.api.Assertions.catchThrowable;
  * over gossip: started at version 11 it refuses an inbound pre-4.0 connection requesting 11, so an HCD 1.2 cluster
  * with gossip never forms. The gossip between nodes of this software in the DSE 6 mode is {@code Dse6GossipTest}'s.
  */
+@Category(SlowDseUpgradeTests.class)
 public class Dse6DialectSmokeTest extends DseDialectTestBase
 {
     @Test

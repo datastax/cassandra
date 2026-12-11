@@ -28,10 +28,12 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import org.junit.Test;
+import org.junit.experimental.categories.Category;
 
 import org.apache.cassandra.distributed.UpgradeableCluster;
 import org.apache.cassandra.dsecompat.DseFixtures;
 import org.apache.cassandra.dsecompat.DseFixtures.DseVersion;
+import org.apache.cassandra.dsecompat.SlowDseUpgradeTests;
 
 import static org.apache.cassandra.net.Verb.HINT_REQ;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -46,6 +48,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * them, as DSE leaves a file it was still writing when it stopped. The in-JVM nodes run without gossip, so the
  * dispatch is started by reflection ({@link #startHintsDispatch}).
  */
+@Category(SlowDseUpgradeTests.class)
 public class Dse6HintsDeliveryTest extends DseDialectTestBase
 {
     private static final int UPGRADED = 1;

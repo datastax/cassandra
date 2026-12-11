@@ -21,10 +21,12 @@ import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 
 import org.junit.Test;
+import org.junit.experimental.categories.Category;
 
 import org.apache.cassandra.distributed.UpgradeableCluster;
 import org.apache.cassandra.distributed.api.ConsistencyLevel;
 import org.apache.cassandra.distributed.api.IMessageFilters;
+import org.apache.cassandra.dsecompat.SlowDseUpgradeTests;
 
 import static org.apache.cassandra.distributed.api.ConsistencyLevel.LOCAL_QUORUM;
 import static org.apache.cassandra.distributed.api.ConsistencyLevel.QUORUM;
@@ -54,6 +56,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * which applies it and replicates the result to both data centers; with no replica in the coordinator's data center,
  * the closest replica of the other one leads, and a data-center-local level is unavailable.
  */
+@Category(SlowDseUpgradeTests.class)
 public class MixedModeMultiDcBatchlogCounterTest extends DseDialectTestBase
 {
     private static final String KS = "ks_bc";

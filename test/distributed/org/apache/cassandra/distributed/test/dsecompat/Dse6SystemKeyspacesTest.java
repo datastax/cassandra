@@ -30,9 +30,11 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
 import org.junit.Test;
+import org.junit.experimental.categories.Category;
 
 import org.apache.cassandra.distributed.api.IInstance;
 import org.apache.cassandra.distributed.shared.WithProperties;
+import org.apache.cassandra.dsecompat.SlowDseUpgradeTests;
 import org.apache.cassandra.schema.DefaultSchemaUpdateHandler;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS;
@@ -51,6 +53,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * the upgraded node, which ignores it. At the end the upgraded node restarts with storage_compatibility_mode
  * {@code UPGRADING} and makes the additions it deferred.
  */
+@Category(SlowDseUpgradeTests.class)
 public class Dse6SystemKeyspacesTest extends DseDialectTestBase
 {
     private static final String REPLICATED_SYSTEM_KEYSPACES = "'system_auth', 'system_distributed', 'system_traces'";

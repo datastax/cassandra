@@ -47,6 +47,7 @@ import org.junit.Assume;
 import org.junit.BeforeClass;
 import org.junit.Rule;
 import org.junit.Test;
+import org.junit.experimental.categories.Category;
 import org.junit.rules.TemporaryFolder;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
@@ -56,6 +57,7 @@ import org.apache.cassandra.db.marshal.UTF8Type;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.dsecompat.DseFixtures;
 import org.apache.cassandra.dsecompat.DseFixtures.DseVersion;
+import org.apache.cassandra.dsecompat.SlowDseUpgradeTests;
 import org.apache.cassandra.exceptions.ConfigurationException;
 import org.apache.cassandra.hints.HintsDescriptorBytes;
 import org.apache.cassandra.index.StubIndex;
@@ -89,6 +91,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * a copy of it makes the tool exit with a blocking finding naming it. The JSON report written with {@code --json} is
  * what the assertions read.
  */
+@Category(SlowDseUpgradeTests.class)
 public class DsePreflightTest
 {
     private static final List<String> KEYSPACES_KEY = List.of("keyspace_name");

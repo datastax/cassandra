@@ -34,6 +34,7 @@ import org.junit.AfterClass;
 import org.junit.Before;
 import org.junit.BeforeClass;
 import org.junit.Test;
+import org.junit.experimental.categories.Category;
 import org.slf4j.LoggerFactory;
 
 import ch.qos.logback.classic.Level;
@@ -43,6 +44,7 @@ import ch.qos.logback.core.read.ListAppender;
 import org.apache.cassandra.SchemaLoader;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.DurationSpec;
+import org.apache.cassandra.dsecompat.SlowDseUpgradeTests;
 import org.apache.cassandra.exceptions.RequestFailureReason;
 import org.apache.cassandra.io.util.DataInputBuffer;
 import org.apache.cassandra.io.util.DataOutputBuffer;
@@ -93,6 +95,7 @@ import static org.junit.Assert.assertTrue;
  * which runs the response verb handler. The hints go through the real dispatch executor, at messaging version 11
  * because that is the version recorded for the target.
  */
+@Category(SlowDseUpgradeTests.class)
 public class DseHintsAcknowledgementTest
 {
     private static final String KEYSPACE = "dse_hints_ack_test";

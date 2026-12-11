@@ -30,6 +30,7 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import org.junit.Test;
+import org.junit.experimental.categories.Category;
 
 import com.datastax.driver.core.ConsistencyLevel;
 import com.datastax.driver.core.ResultSet;
@@ -37,6 +38,7 @@ import com.datastax.driver.core.Session;
 import com.datastax.driver.core.SimpleStatement;
 import org.apache.cassandra.distributed.UpgradeableCluster;
 import org.apache.cassandra.distributed.api.IMessageFilters;
+import org.apache.cassandra.dsecompat.SlowDseUpgradeTests;
 
 import static org.apache.cassandra.distributed.api.ConsistencyLevel.ALL;
 import static org.apache.cassandra.distributed.api.Feature.NATIVE_PROTOCOL;
@@ -69,6 +71,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * <p>
  * The statements go through the native protocol (the in-JVM coordinator of HCD 1.2 cannot set a serial consistency).
  */
+@Category(SlowDseUpgradeTests.class)
 public class MixedModeMultiDcPaxosTest extends DseDialectTestBase
 {
     private static final String KS = "ks_lwt";
