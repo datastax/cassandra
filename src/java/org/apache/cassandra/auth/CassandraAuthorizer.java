@@ -18,6 +18,8 @@
 package org.apache.cassandra.auth;
 
 import java.nio.ByteBuffer;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -111,7 +113,7 @@ public class CassandraAuthorizer implements IAuthorizer
     private static final String DSE_UPDATE = "UPDATE";
     private static final String DSE_TRUNCATE = "TRUNCATE";
     private static final List<String> DSE_MODIFY = ImmutableList.of(DSE_UPDATE, DSE_TRUNCATE);
-    // permissions DSE 6 does not have on data resources, not written there in the DSE 6 mode: DSE reads the same rows
+    // permissions DSE does not have on data resources, not written there in a DSE mode: DSE reads the same rows
     private static final Set<Permission> UNKNOWN_TO_DSE =
         Sets.immutableEnumSet(EnumSet.complementOf(EnumSet.of(Permission.CREATE, Permission.ALTER, Permission.DROP,
                                                               Permission.SELECT, Permission.MODIFY,
@@ -123,6 +125,7 @@ public class CassandraAuthorizer implements IAuthorizer
     // DSE-only column of role_permissions (AUTHORIZE FOR), kept by the update of system_auth
     private static final ColumnIdentifier DSE_GRANTABLES = ColumnIdentifier.getInterned("grantables", true);
     private static final PageSize RESOURCE_INDEX_FILL_PAGE_SIZE = PageSize.inRows(1000);
+    private static final String RESOURCE_INDEX_FILL_OWED = "dse51-resource-index-fill-owed";
     private static final NoSpamLogger noSpamLogger = NoSpamLogger.getLogger(logger, 1L, TimeUnit.MINUTES);
 
     private static final String ROLE = "role";
@@ -135,7 +138,7 @@ public class CassandraAuthorizer implements IAuthorizer
     {
     }
 
-    // whether the reverse index is kept up to date: always outside the DSE 6 mode, in it while the table exists
+    // whether the reverse index is kept up to date: always outside the DSE modes, in them while the table exists
     private static boolean maintainsResourceIndex()
     {
         return !DseCompat.enabled() ||
@@ -145,19 +148,30 @@ public class CassandraAuthorizer implements IAuthorizer
 
     /**
      * Whether this node has yet to fill the reverse index of a {@code system_auth} that came from DSE (its
-     * role_permissions has DSE's {@code grantables} column); until then a dropped resource's roles are found by
-     * filtering the permissions.
+     * role_permissions has DSE 6's {@code grantables} column, or {@link #resourceIndexFillOwed()} exists); until then
+     * a dropped resource's roles are found by filtering the permissions.
      */
     @VisibleForTesting
     static boolean resourceIndexFillPending()
     {
         TableMetadata permissions = Schema.instance.getTableMetadata(SchemaConstants.AUTH_KEYSPACE_NAME,
                                                                      AuthKeyspace.ROLE_PERMISSIONS);
-        return permissions != null && permissions.getColumn(DSE_GRANTABLES) != null &&
+        return permissions != null &&
+               (permissions.getColumn(DSE_GRANTABLES) != null ||
+                DatabaseDescriptor.getMetadataDirectory() != null && Files.exists(resourceIndexFillOwed())) &&
                !SystemKeyspace.isIndexBuilt(SchemaConstants.AUTH_KEYSPACE_NAME, AuthKeyspace.RESOURCE_ROLE_INDEX);
     }
 
-    /** Whether {@link #setup()} fills the reverse index: not in the DSE 6 mode, where DSE may lack the table. */
+    /**
+     * The file a node writes in the DSE 5.1 mode, whatever its authorizer: DSE 5.1 has no reverse index, so the
+     * grants it made are in none until the index is filled once the mode ends. Kept after the fill, which then counts.
+     */
+    public static Path resourceIndexFillOwed()
+    {
+        return DatabaseDescriptor.getMetadataDirectory().toPath().resolve(RESOURCE_INDEX_FILL_OWED);
+    }
+
+    /** Whether {@link #setup()} fills the reverse index: not in a DSE mode, where DSE may lack the table. */
     @VisibleForTesting
     static boolean fillsResourceIndex()
     {
@@ -276,7 +290,7 @@ public class CassandraAuthorizer implements IAuthorizer
 
     /**
      * Grants the permissions the role does not have yet; DSE's {@code UPDATE} + {@code TRUNCATE} count as
-     * {@code MODIFY}. In the DSE 6 mode (GRANT needs allow_ddl there) the permissions DSE 6 does not have are left out
+     * {@code MODIFY}. In a DSE mode (GRANT needs allow_ddl there) the permissions DSE does not have are left out
      * of data resources with a client warning, and returned as granted.
      */
     public Set<Permission> grant(AuthenticatedUser performer, Set<Permission> permissions, IResource resource, RoleResource grantee)
@@ -300,7 +314,7 @@ public class CassandraAuthorizer implements IAuthorizer
         if (!notGranted.isEmpty())
         {
             String message = String.format("%s not granted to role '%s' on %s: storage_compatibility_mode %s writes " +
-                                           "only the permissions DSE 6 has",
+                                           "only the permissions DSE has",
                                            joined(notGranted), grantee.getRoleName(), resource.getName(),
                                            DatabaseDescriptor.getStorageCompatibilityMode());
             logger.info(message);
@@ -319,7 +333,7 @@ public class CassandraAuthorizer implements IAuthorizer
 
     /**
      * Revokes the permissions the role has. {@code REVOKE MODIFY} on a data resource also removes DSE's {@code UPDATE}
-     * and {@code TRUNCATE}, so that DSE nodes and a rollback do not keep granting them: in the DSE 6 mode always (the
+     * and {@code TRUNCATE}, so that DSE nodes and a rollback do not keep granting them: in a DSE mode always (the
      * row is read at {@code LOCAL_ONE}), otherwise those read. DSE names held alone are named in a client warning.
      */
     public Set<Permission> revoke(AuthenticatedUser performer, Set<Permission> permissions, IResource resource, RoleResource revokee)
@@ -373,7 +387,7 @@ public class CassandraAuthorizer implements IAuthorizer
         return StringUtils.join(EnumSet.copyOf(permissions), " and ");
     }
 
-    // DSE nodes read the permissions of data resources in the DSE 6 mode
+    // DSE nodes read the permissions of data resources in a DSE mode
     private static boolean readByDse(IResource resource)
     {
         return DseCompat.enabled() && resource instanceof DataResource;
@@ -389,7 +403,7 @@ public class CassandraAuthorizer implements IAuthorizer
         try
         {
             List<CQLStatement> statements = new ArrayList<>();
-            // without the reverse index (a DSE system_auth in the DSE 6 mode) only the permissions are deleted
+            // without the reverse index (a DSE system_auth in a DSE mode) only the permissions are deleted
             if (maintainsResourceIndex())
             {
                 UntypedResultSet rows = process(String.format("SELECT resource FROM %s.%s WHERE role = '%s'",

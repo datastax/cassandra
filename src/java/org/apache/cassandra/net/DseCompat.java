@@ -87,6 +87,9 @@ public final class DseCompat
     /** The {@code compatstatus} key of the refused reads of Thrift clients that DSE 5.1 nodes forward. */
     public static final String REFUSED_DSE51_THRIFT_READ = "Thrift read from a DSE 5.1 peer";
 
+    /** The {@code compatstatus} key of the refused reads with DSE 5.1's row-level access control. */
+    public static final String REFUSED_DSE51_RLAC_READ = "reads with row-level access control from DSE 5.1 peers";
+
     /** The {@code compatstatus} key of the refused repair messages of DSE 5.1 nodes. */
     public static final String REFUSED_DSE51_REPAIR_MESSAGE = "repair message from a DSE 5.1 peer";
 
@@ -292,6 +295,12 @@ public final class DseCompat
     {
         String refusal = DseCompatRefusals.refuse(REFUSED_DSE51_THRIFT_READ, Reason.THRIFT, found);
         return new DseRefusedMessageException(refusal);
+    }
+
+    /** Refuses a read carrying a user expression from a DSE 5.1 node, its row-level access control: never served. */
+    public static DseRefusedMessageException refuseDse51RlacRead()
+    {
+        return new DseRefusedMessageException(DseCompatRefusals.refuse(REFUSED_DSE51_RLAC_READ, Reason.NOT_ENFORCED));
     }
 
     /** The {@code compatstatus} refusal reason of a request whose verb does not exist in the pre-4.0 dialect. */
