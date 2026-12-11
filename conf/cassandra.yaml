@@ -910,6 +910,9 @@ memtable_allocation_type: offheap_objects
 # While this setting is false, this node neither records a covering repair
 # nor confirms one to the repair's coordinator, so the repairs it takes part
 # in stop advancing what tables with the option may purge.
+# This setting can be changed at runtime through the
+# RepairCoveredTombstonePurgeEnabled attribute of the StorageService MBean.
+# Such a change is not persisted: the value here applies again at restart.
 # A node downgraded to a build without the option cannot load a schema that
 # carries it, so remove the option from every table first. Then run nodetool
 # drain on the node: the writes to system.repair_purge_history are on disk

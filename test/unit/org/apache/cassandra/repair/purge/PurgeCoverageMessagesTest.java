@@ -42,6 +42,7 @@ import org.apache.cassandra.db.SystemKeyspace;
 import org.apache.cassandra.db.TypeSizes;
 import org.apache.cassandra.dht.Range;
 import org.apache.cassandra.dht.Token;
+import org.apache.cassandra.exceptions.ConfigurationException;
 import org.apache.cassandra.io.IVersionedAsymmetricSerializer;
 import org.apache.cassandra.io.util.DataInputBuffer;
 import org.apache.cassandra.io.util.DataOutputBuffer;
@@ -54,6 +55,7 @@ import org.apache.cassandra.repair.messages.PurgeCoverageRecord;
 import org.apache.cassandra.repair.messages.PurgeCoverageRequest;
 import org.apache.cassandra.repair.messages.PurgeCoverageResponse;
 import org.apache.cassandra.service.ActiveRepairService;
+import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.utils.TimeUUID;
 import org.jboss.byteman.contrib.bmunit.BMRule;
 import org.jboss.byteman.contrib.bmunit.BMUnitRunner;
@@ -331,6 +333,32 @@ public class PurgeCoverageMessagesTest extends CQLTester
         DatabaseDescriptor.setRepairCoveredTombstonePurgeEnabled(false);
 
         assertFalse(ask(desc).ruleApplied);
+    }
+
+    /**
+     * The flag is read by each statement and each ask, so a switch over JMX applies to the next ones, both ways.
+     */
+    @Test
+    public void flagSwitchedOverJmxAppliesAtOnce() throws Throwable
+    {
+        ColumnFamilyStore cfs = createTable(true);
+        RepairJobDesc desc = validatedJob(registerFullRepair(cfs), cfs);
+
+        StorageService.instance.setRepairCoveredTombstonePurgeEnabled(false);
+        assertFalse(StorageService.instance.getRepairCoveredTombstonePurgeEnabled());
+        assertFalse(ask(desc).ruleApplied);
+        assertThatThrownBy(() -> alterTableMayThrow("ALTER TABLE %s WITH " + compaction(false)))
+            .isInstanceOf(ConfigurationException.class)
+            .hasMessageContaining("repair_covered_tombstone_purge_enabled");
+        assertTrue(cfs.onlyPurgeRepairCoveredTombstones());
+
+        StorageService.instance.setRepairCoveredTombstonePurgeEnabled(true);
+        assertTrue(StorageService.instance.getRepairCoveredTombstonePurgeEnabled());
+        PurgeCoverageResponse response = ask(desc);
+        assertTrue(response.ruleApplied);
+        assertEquals(DATA_FIXED_AT_SEC, response.dataFixedAtSec);
+        alterTable("ALTER TABLE %s WITH " + compaction(false));
+        assertFalse(cfs.onlyPurgeRepairCoveredTombstones());
     }
 
     @Test

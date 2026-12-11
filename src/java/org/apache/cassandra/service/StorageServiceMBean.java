@@ -1279,6 +1279,13 @@ public interface StorageServiceMBean extends NotificationEmitter
      */
     String getRepairPurgeHistory(String keyspace, String table);
 
+    /**
+     * repair_covered_tombstone_purge_enabled on this node. A value set here is not persisted: the one in cassandra.yaml
+     * applies again at restart.
+     */
+    boolean getRepairCoveredTombstonePurgeEnabled();
+    void setRepairCoveredTombstonePurgeEnabled(boolean enabled);
+
     public Long getRepairRpcTimeout();
     public void setRepairRpcTimeout(Long timeoutInMillis);
 

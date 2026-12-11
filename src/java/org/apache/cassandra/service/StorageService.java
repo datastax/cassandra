@@ -7722,6 +7722,16 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
                              CommitLog.instance.isReplayed() ? cfs.getRepairPurgeHistory() : "not loaded: commit log not replayed");
     }
 
+    public boolean getRepairCoveredTombstonePurgeEnabled()
+    {
+        return DatabaseDescriptor.getRepairCoveredTombstonePurgeEnabled();
+    }
+
+    public void setRepairCoveredTombstonePurgeEnabled(boolean enabled)
+    {
+        DatabaseDescriptor.setRepairCoveredTombstonePurgeEnabled(enabled);
+    }
+
     public Long getRepairRpcTimeout()
     {
         return DatabaseDescriptor.getRepairRpcTimeout(MILLISECONDS);

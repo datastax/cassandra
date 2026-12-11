@@ -80,6 +80,8 @@ A repair covers the deletions made before the earliest time at which its partici
 A fully expired SSTable, such as one of TTL data under TWCS or UCS, is therefore dropped only once a full repair whose data was fixed at least that margin after its last cell expired has covered the ranges of it the node replicates.
 Before raising the replication factor from 1, as by adding a datacenter back, run `nodetool cleanup` on the nodes that stopped replicating some ranges: a keyspace with a replication factor of 1 is purged by `gc_grace_seconds` alone, so a stale copy left on another node could come back once that node replicates the range again.
 While `repair_covered_tombstone_purge_enabled` is `false` on a node, that node neither records a covering repair nor confirms one to the repair's coordinator, so the repairs it takes part in stop advancing what the table may purge.
+The setting can be changed at runtime through the `RepairCoveredTombstonePurgeEnabled` attribute of the `StorageService` MBean.
+Such a change is not persisted: the value in `cassandra.yaml` applies again at restart.
 The option cannot be set on materialized views.
 DDL that carries the option, such as a snapshot's `schema.cql` or `DESCRIBE` output, is rejected on a node without `repair_covered_tombstone_purge_enabled` set in `cassandra.yaml`: replay it on a node that has it set, or remove the option from it first.
 A node downgraded to a build without the option cannot load a schema that carries it, so remove the option from every table first.
