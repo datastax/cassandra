@@ -989,6 +989,8 @@ public class ActiveRepairService implements IEndpointStateChangeSubscriber, IFai
         private final Map<RepairJobDesc, Long> purgeCoverageDataFixedAtSec = new ConcurrentHashMap<>();
         // the tables of which a job, as this node coordinates the session, has not covered the purge of its deletions
         private final Set<TableId> notCoveringPurge = ConcurrentHashMap.newKeySet();
+        // the tables of which a job's purge coverage round, as this node coordinates the session, has failed
+        private final Set<TableId> failedPurgeCoverageRound = ConcurrentHashMap.newKeySet();
         // How often the placement of data in the ring of the keyspace's strategy, and the keyspace's replication, had
         // changed when the session was registered. The coordinator registers it before it sends any message for the
         // repair, and so before any participant fixes the data it validates for it: a job that may cover deletions
@@ -1112,6 +1114,16 @@ public class ActiveRepairService implements IEndpointStateChangeSubscriber, IFai
         public boolean firstNotCoveringPurge(TableId table)
         {
             return notCoveringPurge.add(table);
+        }
+
+        /**
+         * Notes that the purge coverage round of a job of the table, as this node coordinates the session, has failed.
+         *
+         * @return whether it is the first job of the table to have been noted
+         */
+        public boolean firstFailedPurgeCoverageRound(TableId table)
+        {
+            return failedPurgeCoverageRound.add(table);
         }
     }
 

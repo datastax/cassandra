@@ -146,13 +146,15 @@ public final class PurgeCoverageRecorder extends AsyncFuture<Boolean>
 
     /**
      * Logs why the job does not record the purge coverage of its ranges, at WARN with the failure if its round failed,
-     * and at INFO otherwise. Only the first such job of the table in the repair is logged, as a repair has a job of each
-     * table for each set of replicas, unless the repair's parent session is no longer registered here to tell.
+     * and at INFO otherwise. Only the first job of the table in the repair whose round failed, and the first that does
+     * not record for another reason, are logged, as a repair has a job of each table for each set of replicas, unless
+     * the repair's parent session is no longer registered here to tell.
      */
     private static void logNotCovering(SharedContext ctx, RepairJobDesc desc, TableId table, String reason, @Nullable Throwable failure)
     {
         ActiveRepairService.ParentRepairSession parentSession = ctx.repair().registeredParentSession(desc);
-        if (parentSession != null && !parentSession.firstNotCoveringPurge(table))
+        if (parentSession != null && !(failure == null ? parentSession.firstNotCoveringPurge(table)
+                                                       : parentSession.firstFailedPurgeCoverageRound(table)))
             return;
 
         String which = parentSession == null ? "" : " (logged for the first such job of the table in repair #" + desc.parentSessionId + ')';
@@ -441,7 +443,9 @@ public final class PurgeCoverageRecorder extends AsyncFuture<Boolean>
         {
             if (!response.getValue().ruleApplied)
             {
-                logNotCovering(ctx, desc, table, response.getKey() + " did not validate it with the repair purge rule applied", null);
+                logNotCovering(ctx, desc, table, response.getKey() + " did not validate it with the repair purge rule " +
+                                                 "applied, has repair_covered_tombstone_purge_enabled off, no longer has " +
+                                                 "the table, or no longer knows the repair", null);
                 return ImmediateFuture.success(null);
             }
             earliestDataFixedAtSec = Math.min(earliestDataFixedAtSec, response.getValue().dataFixedAtSec);

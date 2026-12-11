@@ -674,9 +674,9 @@ public class TokenMetadata
             Collection<Token> removedTokens = tokenToEndpointMap.removeValue(endpoint);
             if (removedTokens != null && !removedTokens.isEmpty())
             {
+                placementChanges++;
                 sortedTokens = sortTokens();
                 invalidateCachedRingsUnsafe();
-                placementChanges++;
             }
             else if (topologyBuilder.locationsChanged())
             {

@@ -751,7 +751,9 @@ public class PurgeCoverageRecorderTest extends CQLTester
                 assertFalse(recorded.get(10, TimeUnit.SECONDS));
             }
 
-            List<ILoggingEvent> notRecorded = logged(logs, "did not validate it with the repair purge rule applied");
+            List<ILoggingEvent> notRecorded = logged(logs, "did not validate it with the repair purge rule applied, has " +
+                                                           "repair_covered_tombstone_purge_enabled off, no longer has the " +
+                                                           "table, or no longer knows the repair");
             assertEquals(notRecorded.toString(), tables.size(), notRecorded.size());
             for (int i = 0; i < tables.size(); i++)
             {
@@ -777,6 +779,44 @@ public class PurgeCoverageRecorderTest extends CQLTester
             assertEquals(failed.toString(), 1, failed.size());
             assertEquals(Level.WARN, failed.get(0).getLevel());
             assertNotNull(failed.get(0).getThrowableProxy());
+        });
+    }
+
+    /**
+     * The first job of the table in the repair whose round failed is logged, whatever an earlier job of the table logged
+     * at INFO.
+     */
+    @Test
+    public void failedRoundIsLoggedAfterReasonForSameTableAndRepair() throws Throwable
+    {
+        withLogAppender(PurgeCoverageRecorder.class, logs -> {
+            RepairSession session = coveringSession();
+            CapturingMessaging messaging = new CapturingMessaging();
+            Future<Boolean> recorded = record(messaging, session, desc(session));
+            List<Sent> asks = messaging.sent(PURGE_COVERAGE_REQ, 3);
+            asks.get(0).respond(new PurgeCoverageResponse(true, 2000));
+            asks.get(1).respond(PurgeCoverageResponse.NOT_APPLIED);
+            asks.get(2).respond(new PurgeCoverageResponse(true, 2000));
+            assertFalse(recorded.get(10, TimeUnit.SECONDS));
+
+            for (int job = 0; job < 2; job++)
+            {
+                messaging = new CapturingMessaging();
+                recorded = record(messaging, session, desc(session));
+                messaging.sent(PURGE_COVERAGE_REQ, 3).get(1).fail(RequestFailureReason.UNKNOWN);
+                assertFalse(recorded.get(10, TimeUnit.SECONDS));
+            }
+
+            String table = cfs.getKeyspaceName() + '.' + cfs.getTableName();
+            List<ILoggingEvent> notRecorded = logged(logs, "Not recording the purge coverage of " + table);
+            assertEquals(notRecorded.toString(), 2, notRecorded.size());
+            assertEquals(Level.INFO, notRecorded.get(0).getLevel());
+            assertTrue(notRecorded.get(0).getFormattedMessage(),
+                       notRecorded.get(0).getFormattedMessage().contains("did not validate it with the repair purge rule applied"));
+            assertEquals(Level.WARN, notRecorded.get(1).getLevel());
+            assertTrue(notRecorded.get(1).getFormattedMessage(),
+                       notRecorded.get(1).getFormattedMessage().contains(table + ": the purge coverage round failed"));
+            assertNotNull(notRecorded.get(1).getThrowableProxy());
         });
     }
 
