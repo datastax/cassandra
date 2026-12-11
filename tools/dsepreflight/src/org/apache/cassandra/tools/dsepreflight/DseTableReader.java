@@ -22,31 +22,48 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.function.Consumer;
 import java.util.regex.Pattern;
 
 import com.google.common.annotations.VisibleForTesting;
 
 import org.apache.cassandra.cql3.ColumnIdentifier;
+import org.apache.cassandra.cql3.UntypedResultSet;
 import org.apache.cassandra.db.Directories;
 import org.apache.cassandra.db.SerializationHeader;
 import org.apache.cassandra.db.lifecycle.LifecycleTransaction;
 import org.apache.cassandra.db.marshal.AbstractType;
 import org.apache.cassandra.db.marshal.CompositeType;
 import org.apache.cassandra.db.marshal.UTF8Type;
+import org.apache.cassandra.db.partitions.PartitionIterator;
+import org.apache.cassandra.db.partitions.UnfilteredPartitionIterator;
+import org.apache.cassandra.db.partitions.UnfilteredPartitionIterators;
+import org.apache.cassandra.db.rows.Row;
+import org.apache.cassandra.db.rows.RowIterator;
 import org.apache.cassandra.dht.IPartitioner;
+import org.apache.cassandra.io.sstable.Component;
 import org.apache.cassandra.io.sstable.Descriptor;
 import org.apache.cassandra.io.sstable.format.SSTableFormat.Components;
+import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.io.sstable.format.StatsComponent;
+import org.apache.cassandra.io.sstable.format.TOCComponent;
+import org.apache.cassandra.io.sstable.format.bti.BtiFormat;
 import org.apache.cassandra.io.sstable.metadata.MetadataType;
 import org.apache.cassandra.io.util.File;
+import org.apache.cassandra.io.util.FileUtils;
 import org.apache.cassandra.schema.TableMetadata;
+import org.apache.cassandra.schema.TableMetadataRef;
 import org.apache.cassandra.utils.FBUtilities;
 
 /**
- * The tables DSE left in a node's data directories, offline: whether a directory is one of a table's, and the table as
- * the sstables of committed transactions ({@link LifecycleTransaction#getFiles}) describe it in their serialization
- * headers (the union of their columns, with the types DSE wrote, so that a column DSE has and this software does not is
- * described too), the primary key columns named by the caller. Only the statistics component of each sstable is read.
+ * Reads the rows of one table from the sstables DSE left in a node's data directories, offline and read-only: the
+ * sstables of committed transactions only ({@link LifecycleTransaction#getFiles}), opened without validation, which
+ * neither rebuilds nor saves any component. The table is described by the serialization headers of its sstables (the
+ * union of their columns, with the types DSE wrote), so that a column DSE has and this software does not, such as the
+ * {@code restricted} set of DSE's {@code system_auth.role_permissions}, is read too; the primary key columns are named
+ * by the caller. The sstables are merged as a node merges them, so rows deleted later (a keyspace DSE dropped, for
+ * instance) are not returned.
  */
 final class DseTableReader
 {
@@ -57,27 +74,125 @@ final class DseTableReader
     {
     }
 
+    /** The rows of a table, and the sstables they were read from. */
+    static final class TableRows
+    {
+        final List<UntypedResultSet.Row> rows;
+        final List<String> sstables;
+        /** whether a directory of the table exists in any data directory */
+        final boolean found;
+
+        TableRows(List<UntypedResultSet.Row> rows, List<String> sstables, boolean found)
+        {
+            this.rows = rows;
+            this.sstables = sstables;
+            this.found = found;
+        }
+    }
+
+    /**
+     * Reads every live row of {@code keyspace.table} from the data directories.
+     *
+     * @param clustering the clustering columns; more in an sstable are named {@code clustering<n>}
+     * @throws IOException when an sstable cannot be read or is not in a trie format; RuntimeException, not decoded
+     */
+    static TableRows read(List<File> dataDirectories, String keyspace, String table, List<String> partitionKey,
+                          List<String> clustering) throws IOException
+    {
+        List<Descriptor> descriptors = new ArrayList<>();
+        boolean found = descriptors(dataDirectories, keyspace, table, descriptors);
+        List<String> names = new ArrayList<>(descriptors.size());
+        for (Descriptor descriptor : descriptors)
+            names.add(descriptor.baseFile().toString());
+        if (descriptors.isEmpty())
+            return new TableRows(List.of(), names, found);
+        // only trie sstables are opened: opening a big one may delete its Summary.db or rewrite its TOC.txt
+        for (Descriptor descriptor : descriptors)
+            if (!(descriptor.version.format instanceof BtiFormat))
+                throw new IOException(descriptor.baseFile() + " is in the " + descriptor.version.format.name() +
+                                      " format, which this tool does not read");
+
+        TableMetadata metadata = metadataFromHeaders(keyspace, table, descriptors, partitionKey, clustering);
+        List<UntypedResultSet.Row> rows = new ArrayList<>();
+        rows(descriptors, metadata, rows::add);
+        return new TableRows(rows, names, found);
+    }
+
     /** The descriptors of the sstables of committed transactions in one table directory. */
     private static List<Descriptor> sstablesIn(File directory)
     {
         List<Descriptor> descriptors = new ArrayList<>();
-        // a transaction log that cannot be read fails, as the startup of HCD 2.0 would on the same log (the scan of the data
-        // directories, which is advisory, falls back instead)
+        // an unreadable transaction log fails the read: the schema must be exact, and HCD 2.0 would fail on it too
         List<File> dataFiles = LifecycleTransaction.getFiles(directory.toPath(),
-                                                             (file, type) -> type == Directories.FileType.FINAL && file.name().endsWith("-" + Components.DATA.name),
+                                                             DseTableReader::isFinalDataFile,
                                                              Directories.OnTxnErr.THROW);
         for (File dataFile : dataFiles)
             descriptors.add(Descriptor.fromFileWithComponent(dataFile, false).left);
         return descriptors;
     }
 
+    private static boolean isFinalDataFile(File file, Directories.FileType type)
+    {
+        return type == Directories.FileType.FINAL && file.name().endsWith("-" + Components.DATA.name);
+    }
+
+    /** Passes the live rows of the sstables given, merged as a node merges them, to {@code consumer}. */
+    private static void rows(List<Descriptor> descriptors, TableMetadata metadata,
+                             Consumer<UntypedResultSet.Row> consumer) throws IOException
+    {
+        List<SSTableReader> readers = new ArrayList<>(descriptors.size());
+        List<UnfilteredPartitionIterator> scanners = new ArrayList<>(descriptors.size());
+        try
+        {
+            for (Descriptor descriptor : descriptors)
+            {
+                // components given, so no TOC.txt is written for an sstable without one; no validation, nothing rebuilt
+                Set<Component> components = descriptor.fileFor(Components.TOC).exists()
+                                            ? TOCComponent.loadTOC(descriptor, false)
+                                            : descriptor.discoverComponents();
+                readers.add(SSTableReader.open(null, descriptor, components, TableMetadataRef.forOfflineTools(metadata),
+                                               false, true));
+            }
+            for (SSTableReader reader : readers)
+                scanners.add(reader.getScanner());
+            UnfilteredPartitionIterators.MergeListener noop = UnfilteredPartitionIterators.MergeListener.NOOP;
+            // from here the merge owns the scanners, and closes them
+            try (UnfilteredPartitionIterator merged =
+                 UnfilteredPartitionIterators.merge(new ArrayList<>(scanners), noop))
+            {
+                scanners.clear();
+                PartitionIterator partitions = UnfilteredPartitionIterators.filter(merged, FBUtilities.nowInSeconds());
+                while (partitions.hasNext())
+                {
+                    try (RowIterator partition = partitions.next())
+                    {
+                        while (partition.hasNext())
+                        {
+                            Row row = partition.next();
+                            consumer.accept(UntypedResultSet.Row.fromInternalRow(metadata, partition.partitionKey(),
+                                                                                 row));
+                        }
+                    }
+                }
+            }
+        }
+        finally
+        {
+            for (UnfilteredPartitionIterator scanner : scanners)
+                FileUtils.closeQuietly(scanner);
+            for (SSTableReader reader : readers)
+                reader.selfRef().release();
+        }
+    }
+
     /**
-     * The table as the serialization headers of its sstables in the data directories describe it.
+     * The table as {@link #read} describes it from the serialization headers of its sstables.
      *
      * @throws IllegalStateException when the data directories hold no sstable of the table
      */
     @VisibleForTesting
-    static TableMetadata metadataFromSSTables(List<File> dataDirectories, String keyspace, String table, List<String> partitionKey, List<String> clustering) throws IOException
+    static TableMetadata metadataFromSSTables(List<File> dataDirectories, String keyspace, String table,
+                                              List<String> partitionKey, List<String> clustering) throws IOException
     {
         List<Descriptor> descriptors = new ArrayList<>();
         descriptors(dataDirectories, keyspace, table, descriptors);
@@ -86,17 +201,25 @@ final class DseTableReader
         return metadataFromHeaders(keyspace, table, descriptors, partitionKey, clustering);
     }
 
-    /** Adds the descriptors of the committed sstables of {@code keyspace.table} to {@code descriptors}. */
-    private static void descriptors(List<File> dataDirectories, String keyspace, String table, List<Descriptor> descriptors)
+    /** Adds the descriptors of the committed sstables of {@code keyspace.table}; whether a table directory exists. */
+    private static boolean descriptors(List<File> dataDirectories, String keyspace, String table,
+                                       List<Descriptor> descriptors)
     {
+        boolean found = false;
         for (File dataDirectory : dataDirectories)
         {
             File keyspaceDirectory = new File(dataDirectory, keyspace);
             if (!keyspaceDirectory.isDirectory())
                 continue;
-            for (File tableDirectory : keyspaceDirectory.listUnchecked(f -> f.isDirectory() && (isDirectoryOf(f.name(), table) || f.name().equals(table))))
+            for (File tableDirectory : keyspaceDirectory.listUnchecked(f -> f.isDirectory() &&
+                                                                             (isDirectoryOf(f.name(), table) ||
+                                                                              f.name().equals(table))))
+            {
+                found = true;
                 descriptors.addAll(sstablesIn(tableDirectory));
+            }
         }
+        return found;
     }
 
     /**
@@ -105,11 +228,19 @@ final class DseTableReader
      */
     static boolean isDirectoryOf(String name, String table)
     {
-        return name.length() == table.length() + 33 && name.startsWith(table + '-') && TABLE_ID.matcher(name.substring(table.length() + 1)).matches();
+        return name.length() == table.length() + 33 && name.startsWith(table + '-') &&
+               TABLE_ID.matcher(name.substring(table.length() + 1)).matches();
+    }
+
+    private static ColumnIdentifier columnName(ByteBuffer name)
+    {
+        return ColumnIdentifier.getInterned(UTF8Type.instance.getString(name), true);
     }
 
     /** Key, clustering types and partitioner from the first sstable; static and regular columns from all of them. */
-    private static TableMetadata metadataFromHeaders(String keyspace, String table, List<Descriptor> descriptors, List<String> partitionKey, List<String> clustering) throws IOException
+    private static TableMetadata metadataFromHeaders(String keyspace, String table, List<Descriptor> descriptors,
+                                                     List<String> partitionKey, List<String> clustering)
+    throws IOException
     {
         Map<ByteBuffer, AbstractType<?>> statics = new LinkedHashMap<>();
         Map<ByteBuffer, AbstractType<?>> regulars = new LinkedHashMap<>();
@@ -134,7 +265,8 @@ final class DseTableReader
         {
             List<AbstractType<?>> components = keyType.subTypes();
             for (int i = 0; i < components.size(); i++)
-                builder.addPartitionKeyColumn(i < partitionKey.size() ? partitionKey.get(i) : "key" + i, components.get(i));
+                builder.addPartitionKeyColumn(i < partitionKey.size() ? partitionKey.get(i) : "key" + i,
+                                              components.get(i));
         }
         else
         {
@@ -142,9 +274,10 @@ final class DseTableReader
         }
         List<AbstractType<?>> clusteringTypes = first.getClusteringTypes();
         for (int i = 0; i < clusteringTypes.size(); i++)
-            builder.addClusteringColumn(i < clustering.size() ? clustering.get(i) : "clustering" + i, clusteringTypes.get(i));
-        statics.forEach((name, type) -> builder.addStaticColumn(ColumnIdentifier.getInterned(UTF8Type.instance.getString(name), true), type));
-        regulars.forEach((name, type) -> builder.addRegularColumn(ColumnIdentifier.getInterned(UTF8Type.instance.getString(name), true), type));
+            builder.addClusteringColumn(i < clustering.size() ? clustering.get(i) : "clustering" + i,
+                                        clusteringTypes.get(i));
+        statics.forEach((name, type) -> builder.addStaticColumn(columnName(name), type));
+        regulars.forEach((name, type) -> builder.addRegularColumn(columnName(name), type));
         return builder.build();
     }
 }

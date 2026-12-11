@@ -369,7 +369,19 @@ public final class DseFixtures
      */
     public static Path schemaDataDirectory()
     {
-        return existing(ROOT.resolve("schema").resolve(DseVersion.DSE_6_8_65.dir).resolve("sstables"));
+        return schemaDataDirectory(DseVersion.DSE_6_8_65);
+    }
+
+    /**
+     * {@link #schemaDataDirectory()} for 6.8.65; for 6.9.26, the {@code system_schema} and
+     * {@code system_auth/role_permissions} sstables of a single-node DSE 6.9.26 cluster ({@code Test Cluster}, data
+     * center {@code Cassandra}) with the keyspaces {@code lab} (table {@code plain}) and {@code vec} (table
+     * {@code items}, its column {@code embedding vector<float, 3>} and the SAI index {@code items_ann} on it), and the
+     * grants of the role {@code app}.
+     */
+    public static Path schemaDataDirectory(DseVersion version)
+    {
+        return existing(ROOT.resolve("schema").resolve(version.dir).resolve("sstables"));
     }
 
     /**
