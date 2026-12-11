@@ -145,8 +145,29 @@ final class DseTableReader
         return read(dataDirectories, null, keyspace, table, partitionKey, clustering, true);
     }
 
+    /** As {@link #read(List, String, String, String, List, List)}; of big sstables, as {@link #readBig}, if big. */
+    static TableRows read(List<File> dataDirectories, @Nullable String snapshot, String keyspace, String table,
+                          List<String> partitionKey, List<String> clustering, boolean big) throws IOException
+    {
+        List<UntypedResultSet.Row> rows = new ArrayList<>();
+        TableRows read = read(dataDirectories, snapshot, keyspace, table, partitionKey, clustering, big,
+                              (row, cells) -> rows.add(row));
+        return new TableRows(rows, read.sstables, read.found);
+    }
+
+    /**
+     * As {@link #readBig(List, String, String, List, List)}, passing each live row to {@code consumer} instead of
+     * keeping it.
+     */
+    static void readBig(List<File> dataDirectories, String keyspace, String table, List<String> partitionKey,
+                        List<String> clustering, BiConsumer<UntypedResultSet.Row, Row> consumer) throws IOException
+    {
+        read(dataDirectories, null, keyspace, table, partitionKey, clustering, true, consumer);
+    }
+
     private static TableRows read(List<File> dataDirectories, @Nullable String snapshot, String keyspace, String table,
-                                  List<String> partitionKey, List<String> clustering, boolean big) throws IOException
+                                  List<String> partitionKey, List<String> clustering, boolean big,
+                                  BiConsumer<UntypedResultSet.Row, Row> consumer) throws IOException
     {
         List<Descriptor> descriptors = new ArrayList<>();
         boolean found = descriptors(dataDirectories, snapshot, keyspace, table, descriptors);
@@ -167,17 +188,14 @@ final class DseTableReader
                     readable.add(descriptor);
                     continue;
                 }
-                if (!BigFormat.is(descriptor.version.format))
-                    throw new IOException(descriptor.baseFile() + " is in the " + descriptor.version.format.name() +
-                                          " format, which DSE 5.1 does not write");
+                checkBigFormat(descriptor);
                 if (scratch == null)
                     scratch = Files.createTempDirectory("dsepreflight-");
                 readable.add(scratchCopy(descriptor, scratch.resolve(Integer.toString(readable.size()))));
             }
             TableMetadata metadata = metadataFromHeaders(keyspace, table, readable, partitionKey, clustering);
-            List<UntypedResultSet.Row> rows = new ArrayList<>();
-            rows(readable, metadata, (row, cells) -> rows.add(row));
-            return new TableRows(rows, names, found);
+            rows(readable, metadata, consumer);
+            return new TableRows(List.of(), names, found);
         }
         finally
         {
@@ -243,17 +261,39 @@ final class DseTableReader
 
     /**
      * Passes every live row of one sstable, described by its own serialization header, to {@code consumer} with its
-     * live cells, one at a time.
+     * live cells, one at a time; a big one ({@code big}) is read from a scratch copy, as {@link #readBig} reads.
      *
-     * @throws IOException when the sstable cannot be read or is not in a trie format; RuntimeException, not decoded
+     * @throws IOException when the sstable cannot be read or is not in the format; RuntimeException, not decoded
      */
-    static void readSSTable(Descriptor descriptor, List<String> partitionKey, List<String> clustering,
+    static void readSSTable(Descriptor descriptor, boolean big, List<String> partitionKey, List<String> clustering,
                             BiConsumer<UntypedResultSet.Row, Row> consumer) throws IOException
     {
-        checkTrieFormat(descriptor);
-        TableMetadata metadata = metadataFromHeaders(descriptor.ksname, descriptor.cfname, List.of(descriptor),
-                                                     partitionKey, clustering);
-        rows(List.of(descriptor), metadata, consumer);
+        if (!big)
+        {
+            checkTrieFormat(descriptor);
+            rows(List.of(descriptor), metadataFromHeaders(descriptor.ksname, descriptor.cfname, List.of(descriptor),
+                                                          partitionKey, clustering), consumer);
+            return;
+        }
+        checkBigFormat(descriptor);
+        Path scratch = Files.createTempDirectory("dsepreflight-");
+        try
+        {
+            Descriptor copy = scratchCopy(descriptor, scratch.resolve("0"));
+            rows(List.of(copy), metadataFromHeaders(descriptor.ksname, descriptor.cfname, List.of(copy), partitionKey,
+                                                    clustering), consumer);
+        }
+        finally
+        {
+            deleteScratch(scratch);
+        }
+    }
+
+    private static void checkBigFormat(Descriptor descriptor) throws IOException
+    {
+        if (!BigFormat.is(descriptor.version.format))
+            throw new IOException(descriptor.baseFile() + " is in the " + descriptor.version.format.name() +
+                                  " format, which DSE 5.1 does not write");
     }
 
     /** Only trie sstables are opened in place: opening a big one may delete its Summary.db or rewrite its TOC.txt. */

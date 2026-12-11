@@ -42,12 +42,15 @@ public final class NodeReport
     /** The {@link #kind} of a node report; an aggregate report has {@link #AGGREGATE}. */
     public static final String NODE = "node";
     public static final String AGGREGATE = "aggregate";
+    /** The {@link #kind} of the rollback check of a node going back to DSE 5.1, which the aggregate does not take. */
+    public static final String ROLLBACK_CHECK = "rollback_check";
+    public static final String DSE_51 = "DSE 5.1";
 
     @JsonProperty("tool")
     public String tool = TOOL;
     @JsonProperty("format_version")
     public int formatVersion = FORMAT_VERSION;
-    /** {@link #NODE}: what this report describes */
+    /** {@link #NODE} or {@link #ROLLBACK_CHECK}: what this report describes */
     @JsonProperty("kind")
     public String kind = NODE;
     /** the release of the software the tool came with */
