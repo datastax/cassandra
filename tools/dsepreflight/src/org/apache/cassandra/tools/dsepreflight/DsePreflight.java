@@ -26,6 +26,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 import com.google.common.annotations.VisibleForTesting;
 import org.apache.commons.cli.CommandLine;
@@ -37,6 +39,7 @@ import org.apache.commons.cli.ParseException;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.io.sstable.metadata.StatsMetadata;
+import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.JsonUtils;
 import org.apache.cassandra.utils.logging.LoggingSupportFactory;
 
@@ -44,10 +47,10 @@ import org.apache.cassandra.utils.logging.LoggingSupportFactory;
  * {@code dsepreflight}: the preflight inspection of a DataStax Enterprise 6.8/6.9 node before its in-place upgrade to
  * HCD 2.0. Run on every DSE node, DSE running or stopped, from the unpacked HCD 2.0 tarball; it reads the node's files
  * and never writes to them. It reports whether the node can be upgraded, and exits with {@value #EXIT_BLOCKED}
- * when it finds a feature that forbids the upgrade.
+ * when it finds a feature that forbids the upgrade. The aggregate mode checks the reports of every node together.
  * <p>
- * Exit codes: {@value #EXIT_READY} ready (warnings allowed), {@value #EXIT_BLOCKED} blocking findings, {@value #EXIT_ERROR}
- * wrong usage or an error that stopped the inspection.
+ * Exit codes: {@value #EXIT_READY} ready (warnings allowed), {@value #EXIT_BLOCKED} blocking findings or a cluster not
+ * ready, {@value #EXIT_ERROR} wrong usage or an error that stopped the inspection.
  */
 public final class DsePreflight
 {
@@ -55,7 +58,11 @@ public final class DsePreflight
     public static final int EXIT_BLOCKED = 1;
     public static final int EXIT_ERROR = 2;
 
-    static final String USAGE = "dsepreflight [options]   inspect this DSE node";
+    static final String USAGE = "dsepreflight [options]   inspect this DSE node\n" +
+                                "       dsepreflight --aggregate <directory> [--json <file>]   " +
+                                "check the reports of a cluster";
+    /** The options the aggregate mode takes; it refuses every other, so that none is silently ignored. */
+    static final Set<String> AGGREGATE_OPTIONS = Set.of("aggregate", "json");
 
     private DsePreflight()
     {
@@ -127,14 +134,23 @@ public final class DsePreflight
             err.println("cannot initialise the tool: " + e);
             return EXIT_ERROR;
         }
+        String misuse = misuse(options, cmd);
+        if (misuse != null)
+        {
+            err.println(misuse);
+            printUsage(options, err);
+            return EXIT_ERROR;
+        }
         try
         {
+            if (cmd.hasOption("aggregate"))
+                return aggregate(cmd, out, err);
             return inspect(cmd, out);
         }
         catch (Throwable e)
         {
             // an error too, so that the exit code is never that of blocking findings
-            err.println("the inspection failed: " + e);
+            err.println((cmd.hasOption("aggregate") ? "the aggregate failed: " : "the inspection failed: ") + e);
             return EXIT_ERROR;
         }
     }
@@ -170,6 +186,55 @@ public final class DsePreflight
     static int exitCode(NodeReport report)
     {
         return NodeReport.READY.equals(report.result) ? EXIT_READY : EXIT_BLOCKED;
+    }
+
+    /** Why the options given do not go together; null when they do. */
+    private static String misuse(Options options, CommandLine cmd)
+    {
+        if (cmd.hasOption("aggregate"))
+            for (Option option : options.getOptions())
+                if (!AGGREGATE_OPTIONS.contains(option.getLongOpt()) && cmd.hasOption(option.getLongOpt()))
+                    return "--" + option.getLongOpt() + " does not apply to --aggregate";
+        return null;
+    }
+
+    private static int aggregate(CommandLine cmd, PrintStream out, PrintStream err) throws IOException
+    {
+        Path directory = Path.of(cmd.getOptionValue("aggregate"));
+        if (!Files.isDirectory(directory))
+        {
+            err.println("--aggregate needs a directory of JSON reports: " + directory);
+            return EXIT_ERROR;
+        }
+        ClusterAggregate.AggregateReport aggregate = ClusterAggregate.aggregate(directory);
+        aggregate.softwareVersion = FBUtilities.getReleaseVersionString();
+        aggregate.generatedAt = FBUtilities.now().toString();
+        // printed first, so that a report that cannot be written as JSON still leaves the findings with the operator
+        printAggregate(aggregate, out);
+        if (cmd.hasOption("json"))
+            writeAtomically(Path.of(cmd.getOptionValue("json")),
+                            JsonUtils.JSON_OBJECT_PRETTY_WRITER.writeValueAsBytes(aggregate));
+        return NodeReport.READY.equals(aggregate.result) ? EXIT_READY : EXIT_BLOCKED;
+    }
+
+    static void printAggregate(ClusterAggregate.AggregateReport aggregate, PrintStream out)
+    {
+        out.println("DSE 6 preflight inspection, cluster aggregate (" + NodeReport.TOOL + ' ' +
+                    aggregate.softwareVersion + ')');
+        out.println("Reports read: " + aggregate.reportsRead);
+        for (Map<String, Object> node : aggregate.nodes)
+            out.println("  " + node.get("node") + " (" + node.get("file") + "): " + node.get("result") + ", " +
+                        node.get("blocking") + " blocking, " + node.get("warnings") + " warnings");
+        out.println();
+        out.println("Result: " + aggregate.result);
+        printFindings(aggregate.findings, out);
+        if (!aggregate.warningsByCode.isEmpty())
+        {
+            out.println();
+            out.println("Warnings of the node reports, by code:");
+            for (Map.Entry<String, List<String>> entry : aggregate.warningsByCode.entrySet())
+                out.println("  " + entry.getKey() + ": " + NodeInspector.list(entry.getValue()));
+        }
     }
 
     static void printNodeReport(NodeReport report, PrintStream out)
@@ -295,6 +360,9 @@ public final class DsePreflight
         options.addOption(Option.builder().longOpt("commitlog-dir").hasArg().argName("dir").desc("instead of commitlog_directory of cassandra.yaml").build());
         options.addOption(Option.builder().longOpt("hints-dir").hasArg().argName("dir").desc("instead of hints_directory of cassandra.yaml").build());
         options.addOption(Option.builder().longOpt("json").hasArg().argName("file").desc("also write the report as JSON to this file").build());
+        options.addOption(Option.builder().longOpt("aggregate").hasArg().argName("directory")
+                                .desc("check the JSON reports (*.json) of the nodes of a cluster in this directory, " +
+                                      "instead of inspecting this node").build());
         options.addOption(Option.builder("h").longOpt("help").desc("print this help").build());
         return options;
     }
@@ -303,9 +371,12 @@ public final class DsePreflight
     {
         PrintWriter writer = new PrintWriter(new OutputStreamWriter(stream, StandardCharsets.UTF_8));
         new HelpFormatter().printHelp(writer, 120, USAGE,
-                                      "\nInspects a DSE 6.8/6.9 node, read-only, before its upgrade to HCD 2.0.\n\n",
+                                      "\nInspects a DSE 6.8/6.9 node, read-only, before its upgrade to HCD 2.0. " +
+                                      "With --aggregate, checks the JSON reports of the nodes of a cluster " +
+                                      "together.\n\n",
                                       options, 2, 2,
-                                      "\nExit codes: 0 ready (warnings allowed), 1 blocking findings, " +
+                                      "\nExit codes: 0 ready (warnings allowed), " +
+                                      "1 blocking findings or cluster not ready, " +
                                       "2 usage or inspection error.");
         writer.flush();
     }
