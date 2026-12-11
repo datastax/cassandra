@@ -542,6 +542,16 @@ public class Columns extends AbstractCollection<ColumnMetadata> implements Colle
 
         public Columns deserialize(DataInputPlus in, TableMetadata metadata) throws IOException
         {
+            return deserialize(in, metadata, false);
+        }
+
+        /**
+         * @param pre40 whether the columns are read at a messaging version below 4.0, as from the commit log segments
+         * DSE 5.1 wrote: the columns DSE 5.1 adds to {@code system.local} and {@code system.peers} are then read as
+         * dropped columns ({@link Dse51SystemTables#droppedColumn}); otherwise they are unknown columns
+         */
+        public Columns deserialize(DataInputPlus in, TableMetadata metadata, boolean pre40) throws IOException
+        {
             try (BTree.FastBuilder<ColumnMetadata> builder = BTree.fastBuilder())
             {
                 long packedCount = in.readUnsignedVInt() ;
@@ -580,6 +590,9 @@ public class Columns extends AbstractCollection<ColumnMetadata> implements Colle
                     {
                         // If we don't find the definition, it could be we have data for a dropped column
                         column = metadata.getDroppedColumn(name);
+                        // the columns DSE 5.1 adds to system.local and system.peers, in its commit log segments
+                        if (column == null && pre40)
+                            column = Dse51SystemTables.droppedColumn(metadata, name);
                         if (column == null)
                             throw new RuntimeException("Unknown column " + UTF8Type.instance.getString(name) + " during deserialization of " + metadata.keyspace + '.' + metadata.name);
                     }
