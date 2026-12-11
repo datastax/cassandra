@@ -2,8 +2,9 @@
 
 Instructions for agents and contributors.
 
-If they exist, also read `.bob/AGENTS.md` and `AGENTS.local.md` (at the repository root) for custom instructions of the
-current user. Both files are git-ignored: never commit them.
+Also read (from the repository root):
+- [`.bob/AGENTS.md`](.bob/AGENTS.md): it holds shared custom instructions.
+- `AGENTS.local.md` (if exists): it holds the personal instructions of the current user (git-ignored: never commit it).
 
 The build tool is Apache Ant (`build.xml` at the repository root).
 Run every command from the root of the checkout (or of the git worktree) you are working in: build output goes to `build/`

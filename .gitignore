@@ -101,6 +101,5 @@ cassandra-dtest/
 
 conf/triggers/trigger-example.jar
 
-# Custom user instructions for agents
-/.bob/AGENTS.md
+# Personal instructions of the current user for agents
 /AGENTS.local.md
