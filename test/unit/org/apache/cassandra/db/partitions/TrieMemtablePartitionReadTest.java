@@ -445,7 +445,8 @@ public class TrieMemtablePartitionReadTest extends CQLTester
                                       new int[]{ 1, 4, 99 },
                                       new int[]{ 99 },
                                       new int[]{ EXTRA_ROW },
-                                      new int[]{ OLDER_CELL_ROW });
+                                      new int[]{ OLDER_CELL_ROW },
+                                      new int[0]);
 
         List<Read> reads = new ArrayList<>();
         for (ColumnFilter columnFilter : columnFilters)
