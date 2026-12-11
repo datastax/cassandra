@@ -533,6 +533,64 @@ public class Dse51PreflightTest
         assertThat(assertReady(run(same)).findings("NATIVE_PORTS")).isEmpty();
     }
 
+    /** -Dcassandra.native_transport_port of jvm.options is DSE's main native port, native_transport_port_ssl is not. */
+    @Test
+    public void theNativePortOfJvmOptionsIsTheMainPort() throws IOException
+    {
+        Dse51NodeFixture one = thriftOff();
+        one.append(NodeLayout.JVM_OPTIONS, "-Dcassandra.native_transport_port=9142");
+        one.append(NodeLayout.CASSANDRA_YAML, "native_transport_port_ssl: 9142");
+        assertThat(assertReady(run(one)).findings("NATIVE_PORTS")).isEmpty();
+
+        Dse51NodeFixture unset = thriftOff();
+        unset.append(NodeLayout.JVM_OPTIONS, "-Dcassandra.native_transport_port=9142");
+        assertThat(assertReady(run(unset)).findings("NATIVE_PORTS")).isEmpty();
+
+        Dse51NodeFixture two = thriftOff();
+        two.append(NodeLayout.JVM_OPTIONS, "-Dcassandra.native_transport_port=9142");
+        two.append(NodeLayout.CASSANDRA_YAML, "native_transport_port_ssl: 9042");
+        DsePreflightTest.Run run = assertBlocked(run(two), "NATIVE_PORTS");
+        assertThat(run.messages("NATIVE_PORTS"))
+        .isEqualTo("-Dcassandra.native_transport_port=9142 in " + two.conf.resolve("jvm.options") +
+                   " sets the native port, and DSE's cassandra.yaml sets native_transport_port_ssl 9042");
+
+        Dse51NodeFixture malformed = thriftOff();
+        malformed.append(NodeLayout.JVM_OPTIONS, "-Dcassandra.native_transport_port=port");
+        DsePreflightTest.Run bad = assertBlocked(run(malformed), "NATIVE_PORTS");
+        assertThat(bad.messages("NATIVE_PORTS"))
+        .isEqualTo("-Dcassandra.native_transport_port=port in " + malformed.conf.resolve("jvm.options") +
+                   " is not a port number");
+
+        Dse51NodeFixture bare = thriftOff();
+        bare.append(NodeLayout.JVM_OPTIONS, "-Dcassandra.native_transport_port");
+        assertThat(assertBlocked(run(bare), "NATIVE_PORTS").messages("NATIVE_PORTS"))
+        .isEqualTo("-Dcassandra.native_transport_port in " + bare.conf.resolve("jvm.options") +
+                   " is not a port number");
+
+        // the last option of a name wins
+        Dse51NodeFixture twice = thriftOff();
+        twice.append(NodeLayout.JVM_OPTIONS, "-Dcassandra.native_transport_port=9242",
+                     "-Dcassandra.native_transport_port=9142");
+        twice.append(NodeLayout.CASSANDRA_YAML, "native_transport_port_ssl: 9142");
+        assertThat(assertReady(run(twice)).findings("NATIVE_PORTS")).isEmpty();
+
+        Dse51NodeFixture sameAsYaml = thriftOff();
+        sameAsYaml.append(NodeLayout.JVM_OPTIONS, "-Dcassandra.native_transport_port=9042");
+        sameAsYaml.append(NodeLayout.CASSANDRA_YAML, "native_transport_port_ssl: 9142");
+        assertThat(assertBlocked(run(sameAsYaml), "NATIVE_PORTS").messages("NATIVE_PORTS"))
+        .isEqualTo("-Dcassandra.native_transport_port=9042 in " + sameAsYaml.conf.resolve("jvm.options") +
+                   " sets the native port, and DSE's cassandra.yaml sets native_transport_port_ssl 9142");
+
+        // jvm.options unreadable: cassandra.yaml's port, and the file blocks
+        Dse51NodeFixture missing = thriftOff();
+        missing.append(NodeLayout.CASSANDRA_YAML, "native_transport_port_ssl: 9142");
+        Files.delete(missing.conf.resolve(NodeLayout.JVM_OPTIONS));
+        DsePreflightTest.Run unreadable = assertBlocked(run(missing), "UNREADABLE_INPUT");
+        assertThat(unreadable.findings("NATIVE_PORTS")).hasSize(1);
+        assertThat(unreadable.messages("NATIVE_PORTS"))
+        .isEqualTo("DSE's cassandra.yaml sets native_transport_port 9042 and native_transport_port_ssl 9142");
+    }
+
     /** The checks shared with DSE 6: authentication schemes, dse.yaml features, encryption, a DSE Search directory. */
     @Test
     public void theChecksSharedWithDse6Apply() throws IOException

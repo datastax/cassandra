@@ -844,15 +844,55 @@ final class NodeInspector
                                                       " but " + localSource + " records " + tokens + " tokens"));
     }
 
-    /** DSE 5.1 publishes no native port of a node: drivers use one port for every node, so two ports block. */
+    /**
+     * DSE 5.1 publishes no native port of a node: drivers use one port for every node, so two ports block. DSE's main
+     * port is {@code -Dcassandra.native_transport_port} of {@code jvm.options} when set, else cassandra.yaml's; DSE
+     * opens a second one when {@code native_transport_port_ssl} differs from it.
+     */
     private void checkNativePorts(Map<String, Object> yaml)
     {
+        String option = null;
+        try
+        {
+            option = layout.readJvmProperties().get("cassandra.native_transport_port");
+        }
+        catch (IOException | RuntimeException e)
+        {
+            // reported by the inspection of jvm.options
+        }
+        String where = "-Dcassandra.native_transport_port" + (option == null || option.isEmpty() ? "" : "=" + option) +
+                       " in " + layout.jvmOptions;
+        Integer optionPort = option == null ? null : port(option);
+        if (option != null && optionPort == null)
+        {
+            findings.add(blocking("NATIVE_PORTS", where + " is not a port number"));
+            return;
+        }
         Object port = yaml.get("native_transport_port");
         Object sslPort = yaml.get("native_transport_port_ssl");
-        String plain = port == null ? "9042" : port.toString().trim();
-        if (sslPort != null && !sslPort.toString().trim().equals(plain))
-            findings.add(blocking("NATIVE_PORTS", "DSE's cassandra.yaml sets native_transport_port " + plain +
-                                                  " and native_transport_port_ssl " + sslPort.toString().trim()));
+        String plain = optionPort != null ? optionPort.toString() : port == null ? "9042" : port.toString().trim();
+        if (sslPort == null || sslPort.toString().trim().equals(plain))
+            return;
+        String ssl = "native_transport_port_ssl " + sslPort.toString().trim();
+        findings.add(blocking("NATIVE_PORTS", optionPort == null ? "DSE's cassandra.yaml sets native_transport_port " +
+                                                                   plain + " and " + ssl
+                                                                 : where + " sets the native port, and DSE's " +
+                                                                   "cassandra.yaml sets " + ssl));
+    }
+
+    /** A TCP port number, null for any other value. */
+    @Nullable
+    private static Integer port(String value)
+    {
+        try
+        {
+            int port = Integer.parseInt(value.trim());
+            return port >= 0 && port <= 65535 ? port : null;
+        }
+        catch (NumberFormatException e)
+        {
+            return null;
+        }
     }
 
     /** DSE 5.1's {@code jvm.options}: Thrift, the options HCD 2.0 refuses, a DSE Search data directory. */
