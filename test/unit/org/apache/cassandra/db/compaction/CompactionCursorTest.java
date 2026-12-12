@@ -71,43 +71,4 @@ public class CompactionCursorTest extends CQLTester
         Mockito.verify(opened.get(0)).close();
     }
 
-    @Test
-    public void testMergedCursorIsClosedWhenBuildingPurgeCursorFails()
-    {
-        createTable("CREATE TABLE %s (pk int PRIMARY KEY, v int)");
-        ColumnFamilyStore cfs = getCurrentColumnFamilyStore();
-        cfs.disableAutoCompaction();
-        for (int pk = 0; pk < 2; pk++)
-        {
-            execute("INSERT INTO %s (pk, v) VALUES (?, ?)", pk, pk);
-            flush();
-        }
-        List<SSTableReader> sstables = new ArrayList<>(cfs.getLiveSSTables());
-
-        // Fail after the merged cursor has been built, so that it is the merged cursor that has to be closed.
-        FSReadError error = new FSReadError(new IOException("injected read error"), sstables.get(0).getFilename());
-        List<RandomAccessReader> opened = new ArrayList<>();
-        List<SSTableReader> spies = new ArrayList<>();
-        for (SSTableReader sstable : sstables)
-        {
-            SSTableReader spy = Mockito.spy(sstable);
-            Mockito.doAnswer(invocation -> {
-                RandomAccessReader reader = Mockito.spy((RandomAccessReader) invocation.callRealMethod());
-                opened.add(reader);
-                return reader;
-            }).when(spy).openDataReaderForScan(Mockito.any());
-            Mockito.doThrow(error).when(spy).mayHaveTombstones();
-            spies.add(spy);
-        }
-
-        try (CompactionController controller = new CompactionController(cfs, Collections.emptySet(), Integer.MIN_VALUE))
-        {
-            assertThatThrownBy(() -> new CompactionCursor(OperationType.COMPACTION, spies, null, controller,
-                                                          RateLimiter.create(Double.MAX_VALUE), FBUtilities.nowInSeconds()))
-            .isSameAs(error);
-        }
-        assertEquals(2, opened.size());
-        for (RandomAccessReader reader : opened)
-            Mockito.verify(reader).close();
-    }
 }

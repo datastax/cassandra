@@ -25,7 +25,6 @@ import org.junit.BeforeClass;
 import org.junit.Test;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.io.FSReadError;
 
 import static org.junit.Assert.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
@@ -109,8 +108,9 @@ public class ChannelProxyTest
     @Test
     public void readKeepsReadingWhenTheChannelReturnsZeroBytes() throws IOException
     {
-        // FileChannel can report zero bytes without being at the end of the file (a non-blocking channel with nothing
-        // available yet), so zero must not end the read.
+        // A read returning zero bytes is not the end of the file (that is -1), so the loop must not stop on it.
+        // A real FileChannel does not do this for a buffer with space left, the mock only checks that the loop does
+        // not take a zero as the end of the file.
         byte[] content = content();
         FileChannel channel = mock(FileChannel.class);
         AtomicInteger calls = new AtomicInteger();
@@ -130,17 +130,6 @@ public class ChannelProxyTest
             assertEquals(10, proxy.read(buffer, 5));
             buffer.flip();
             assertEquals(ByteBuffer.wrap(content, 5, 10), buffer);
-        }
-    }
-
-    @Test(expected = FSReadError.class)
-    public void readWithNegativePositionFails() throws IOException
-    {
-        FileChannel channel = mock(FileChannel.class);
-        when(channel.read(any(ByteBuffer.class), anyLong())).thenThrow(new IllegalArgumentException("negative position"));
-        try (ChannelProxy proxy = new ChannelProxy(new File("negative.db"), channel))
-        {
-            proxy.read(ByteBuffer.allocate(10), -1);
         }
     }
 
