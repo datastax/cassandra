@@ -23,7 +23,10 @@ import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.utils.FBUtilities;
 
+import static org.apache.cassandra.config.CassandraRelevantProperties.SAI_ENCODE_AND_WRITE_VECTOR_GRAPH_IN_PARALLEL_ENABLED;
+import static org.apache.cassandra.config.CassandraRelevantProperties.SAI_ENCODE_AND_WRITE_VECTOR_GRAPH_IN_PARALLEL_NUM_THREADS;
 import static org.apache.cassandra.config.CassandraRelevantProperties.SAI_ENCODE_AND_WRITE_VECTOR_GRAPH_IN_PARALLEL_USE_DIRECT_BUFFERS;
+import static org.apache.cassandra.config.CassandraRelevantProperties.SAI_VECTOR_COMPACTION_ENCODE_AND_WRITE_GRAPH_IN_PARALLEL_ENABLED;
 import static org.apache.cassandra.config.CassandraRelevantProperties.SAI_VECTOR_COMPACTION_ENCODE_AND_WRITE_GRAPH_IN_PARALLEL_NUM_THREADS;
 import static org.apache.cassandra.config.CassandraRelevantProperties.SAI_VECTOR_COMPACTION_ENCODE_AND_WRITE_GRAPH_IN_PARALLEL_USE_DIRECT_BUFFERS;
 import static org.apache.cassandra.config.CassandraRelevantProperties.SAI_VECTOR_FLUSH_ENCODE_AND_WRITE_GRAPH_IN_PARALLEL_NUM_THREADS;
@@ -33,9 +36,10 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 /**
- * A memtable's graph uses the flush settings and a graph built from sstables uses compaction's. At memtable flush, the
- * parallel graph writer's node-wide thread total is shared evenly by the flushes that can run at once, and its buffer
- * type comes from the flush setting when set, otherwise from compaction's.
+ * At memtable flush, the parallel graph writer's node-wide thread total is shared evenly by the flushes that can run at
+ * once, and its buffer type comes from the flush setting when set, otherwise from compaction's. Compaction's settings come
+ * from the cassandra.sai.vector.compaction.* properties when set, otherwise from the deprecated names. Which writer a flush,
+ * an index build or a compaction uses is checked by VectorParallelFlushTest.
  */
 public class ParallelFlushWriterSettingsTest
 {
@@ -49,38 +53,28 @@ public class ParallelFlushWriterSettingsTest
     }
 
     @Test
-    public void testWriterFollowsGraphSource()
-    {
-        boolean flush = CassandraOnHeapGraph.PARALLEL_FLUSH_WRITING;
-        boolean compaction = CompactionGraph.PARALLEL_ENCODING_WRITING;
-        try
-        {
-            for (boolean enabled : new boolean[]{ false, true })
-            {
-                CassandraOnHeapGraph.PARALLEL_FLUSH_WRITING = enabled;
-                CompactionGraph.PARALLEL_ENCODING_WRITING = !enabled;
-                assertEquals(enabled, CassandraOnHeapGraph.useParallelWriter(true));
-                assertEquals(!enabled, CassandraOnHeapGraph.useParallelWriter(false));
-            }
-        }
-        finally
-        {
-            CassandraOnHeapGraph.PARALLEL_FLUSH_WRITING = flush;
-            CompactionGraph.PARALLEL_ENCODING_WRITING = compaction;
-        }
-    }
-
-    @Test
     public void testDefaults()
     {
+        int defaultThreads;
         try (WithProperties properties = new WithProperties().clear(SAI_VECTOR_FLUSH_ENCODE_AND_WRITE_GRAPH_IN_PARALLEL_NUM_THREADS)
                                                              .clear(SAI_VECTOR_FLUSH_ENCODE_AND_WRITE_GRAPH_IN_PARALLEL_USE_DIRECT_BUFFERS)
+                                                             .clear(SAI_VECTOR_COMPACTION_ENCODE_AND_WRITE_GRAPH_IN_PARALLEL_ENABLED)
                                                              .clear(SAI_VECTOR_COMPACTION_ENCODE_AND_WRITE_GRAPH_IN_PARALLEL_NUM_THREADS)
                                                              .clear(SAI_VECTOR_COMPACTION_ENCODE_AND_WRITE_GRAPH_IN_PARALLEL_USE_DIRECT_BUFFERS)
+                                                             .clear(SAI_ENCODE_AND_WRITE_VECTOR_GRAPH_IN_PARALLEL_ENABLED)
+                                                             .clear(SAI_ENCODE_AND_WRITE_VECTOR_GRAPH_IN_PARALLEL_NUM_THREADS)
                                                              .clear(SAI_ENCODE_AND_WRITE_VECTOR_GRAPH_IN_PARALLEL_USE_DIRECT_BUFFERS))
         {
-            assertEquals(Math.max(1, FBUtilities.getAvailableProcessors() / 2 / concurrentFlushes), CassandraOnHeapGraph.parallelFlushWorkerThreads());
+            defaultThreads = CassandraOnHeapGraph.parallelFlushWorkerThreads();
             assertFalse(CassandraOnHeapGraph.parallelFlushDirectBuffers());
+            assertFalse(CompactionGraph.parallelEncodingWritingEnabled());
+            assertEquals(0, CompactionGraph.parallelEncodingWritingNumThreads());
+            assertFalse(CompactionGraph.parallelEncodingWritingDirectBuffers());
+        }
+        // the flush thread total defaults to half the available processors
+        try (WithProperties properties = new WithProperties().set(SAI_VECTOR_FLUSH_ENCODE_AND_WRITE_GRAPH_IN_PARALLEL_NUM_THREADS, FBUtilities.getAvailableProcessors() / 2))
+        {
+            assertEquals(defaultThreads, CassandraOnHeapGraph.parallelFlushWorkerThreads());
         }
     }
 
@@ -100,10 +94,20 @@ public class ParallelFlushWriterSettingsTest
     @Test
     public void testCompactionThreadsAreNotUsed()
     {
+        int threads;
         try (WithProperties properties = new WithProperties().clear(SAI_VECTOR_FLUSH_ENCODE_AND_WRITE_GRAPH_IN_PARALLEL_NUM_THREADS)
-                                                             .set(SAI_VECTOR_COMPACTION_ENCODE_AND_WRITE_GRAPH_IN_PARALLEL_NUM_THREADS, 3 * concurrentFlushes))
+                                                             .clear(SAI_VECTOR_COMPACTION_ENCODE_AND_WRITE_GRAPH_IN_PARALLEL_NUM_THREADS)
+                                                             .clear(SAI_ENCODE_AND_WRITE_VECTOR_GRAPH_IN_PARALLEL_NUM_THREADS))
         {
-            assertEquals(Math.max(1, FBUtilities.getAvailableProcessors() / 2 / concurrentFlushes), CassandraOnHeapGraph.parallelFlushWorkerThreads());
+            threads = CassandraOnHeapGraph.parallelFlushWorkerThreads();
+        }
+        // a compaction thread count that would give each flush one more thread if the flush setting used it
+        int compactionThreads = (threads + 1) * concurrentFlushes;
+        try (WithProperties properties = new WithProperties().clear(SAI_VECTOR_FLUSH_ENCODE_AND_WRITE_GRAPH_IN_PARALLEL_NUM_THREADS)
+                                                             .set(SAI_VECTOR_COMPACTION_ENCODE_AND_WRITE_GRAPH_IN_PARALLEL_NUM_THREADS, compactionThreads)
+                                                             .set(SAI_ENCODE_AND_WRITE_VECTOR_GRAPH_IN_PARALLEL_NUM_THREADS, compactionThreads))
+        {
+            assertEquals(threads, CassandraOnHeapGraph.parallelFlushWorkerThreads());
         }
     }
 
@@ -141,6 +145,38 @@ public class ParallelFlushWriterSettingsTest
                                                              .set(SAI_VECTOR_FLUSH_ENCODE_AND_WRITE_GRAPH_IN_PARALLEL_USE_DIRECT_BUFFERS, false))
         {
             assertFalse(CassandraOnHeapGraph.parallelFlushDirectBuffers());
+        }
+    }
+
+    @Test
+    public void testCompactionSettingsFallBackToDeprecatedNames()
+    {
+        try (WithProperties properties = new WithProperties().clear(SAI_VECTOR_COMPACTION_ENCODE_AND_WRITE_GRAPH_IN_PARALLEL_ENABLED)
+                                                             .clear(SAI_VECTOR_COMPACTION_ENCODE_AND_WRITE_GRAPH_IN_PARALLEL_NUM_THREADS)
+                                                             .clear(SAI_VECTOR_COMPACTION_ENCODE_AND_WRITE_GRAPH_IN_PARALLEL_USE_DIRECT_BUFFERS)
+                                                             .set(SAI_ENCODE_AND_WRITE_VECTOR_GRAPH_IN_PARALLEL_ENABLED, true)
+                                                             .set(SAI_ENCODE_AND_WRITE_VECTOR_GRAPH_IN_PARALLEL_NUM_THREADS, 5)
+                                                             .set(SAI_ENCODE_AND_WRITE_VECTOR_GRAPH_IN_PARALLEL_USE_DIRECT_BUFFERS, true))
+        {
+            assertTrue(CompactionGraph.parallelEncodingWritingEnabled());
+            assertEquals(5, CompactionGraph.parallelEncodingWritingNumThreads());
+            assertTrue(CompactionGraph.parallelEncodingWritingDirectBuffers());
+        }
+    }
+
+    @Test
+    public void testCompactionSettingsOverrideDeprecatedNames()
+    {
+        try (WithProperties properties = new WithProperties().set(SAI_VECTOR_COMPACTION_ENCODE_AND_WRITE_GRAPH_IN_PARALLEL_ENABLED, false)
+                                                             .set(SAI_VECTOR_COMPACTION_ENCODE_AND_WRITE_GRAPH_IN_PARALLEL_NUM_THREADS, 3)
+                                                             .set(SAI_VECTOR_COMPACTION_ENCODE_AND_WRITE_GRAPH_IN_PARALLEL_USE_DIRECT_BUFFERS, false)
+                                                             .set(SAI_ENCODE_AND_WRITE_VECTOR_GRAPH_IN_PARALLEL_ENABLED, true)
+                                                             .set(SAI_ENCODE_AND_WRITE_VECTOR_GRAPH_IN_PARALLEL_NUM_THREADS, 5)
+                                                             .set(SAI_ENCODE_AND_WRITE_VECTOR_GRAPH_IN_PARALLEL_USE_DIRECT_BUFFERS, true))
+        {
+            assertFalse(CompactionGraph.parallelEncodingWritingEnabled());
+            assertEquals(3, CompactionGraph.parallelEncodingWritingNumThreads());
+            assertFalse(CompactionGraph.parallelEncodingWritingDirectBuffers());
         }
     }
 }
