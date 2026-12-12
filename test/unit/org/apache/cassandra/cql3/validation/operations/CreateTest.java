@@ -651,22 +651,17 @@ public class CreateTest extends CQLTester
             assertMemtableOptionVersion4(null, null);
 
             testMemtableConfigVersion4("skiplist", map("class", "SkipListMemtable"), SkipListMemtable.FACTORY, SkipListMemtable.class);
-            // Note: trie config in test/conf/cassandra.yaml has shards: 4 parameter
-            testMemtableConfigVersion4("trie", map("class", "TrieMemtable", "shards", "4"), MemtableParams.get("trie").factory(), TrieMemtable.class);
+            // DataStax 4.0's TrieMemtable takes no parameters, so the map leaves out the shards of the trie config
+            testMemtableConfigVersion4("trie", map("class", "TrieMemtable"), MemtableParams.get("trie").factory(), TrieMemtable.class);
             testMemtableConfigVersion4("skiplist_remapped", map("class", "SkipListMemtable"), SkipListMemtable.FACTORY, SkipListMemtable.class);
-            testMemtableConfigVersion4("test_fullname", map("class", "TestMemtable"), TestMemtable.FACTORY, SkipListMemtable.class);
-            testMemtableConfigVersion4("test_shortname", map("class", "TestMemtable", "skiplist", "true"), SkipListMemtable.FACTORY, SkipListMemtable.class);
             testMemtableConfigVersion4("default", null, MemtableParams.DEFAULT.factory(), defaultClass);
 
             // Handle CC 4.0 memtable configuration given as a map
             // Note: empty map defaults to default memtable, which is stored as null in schema
             testMapMemtableConfigVersion4("", null, MemtableParams.DEFAULT.factory(), defaultClass);
             testMapMemtableConfigVersion4("SkipListMemtable", map("class", "SkipListMemtable"), MemtableParams.get("skiplist").factory(), SkipListMemtable.class);
-            // Note: trie config in test/conf/cassandra.yaml has shards: 4 parameter
-            testMapMemtableConfigVersion4("TrieMemtable", map("class", "TrieMemtable", "shards", "4"), MemtableParams.get("trie").factory(), TrieMemtable.class);
+            testMapMemtableConfigVersion4("TrieMemtable", map("class", "TrieMemtable"), MemtableParams.get("trie").factory(), TrieMemtable.class);
             testMapMemtableConfigVersion4("TrieMemtableStage1", map("class", "TrieMemtableStage1"), MemtableParams.get("trie_stage1").factory(), TrieMemtableStage1.class);
-            testMapMemtableConfigVersion4("TrieMemtableStage2", map("class", "TrieMemtableStage2"), MemtableParams.get("trie_stage2").factory(), TrieMemtableStage2.class);
-            testMapMemtableConfigVersion4("TrieMemtableStage3", map("class", "TrieMemtableStage3"), MemtableParams.get("trie_stage3").factory(), TrieMemtableStage3.class);
             testMapMemtableConfigVersion4("PersistentMemoryMemtable", map("class", "PersistentMemoryMemtable"), MemtableParams.get("persistent_memory").factory(), PersistentMemoryMemtable.class);
         }
         else
@@ -686,6 +681,8 @@ public class CreateTest extends CQLTester
             testMapMemtableConfig("SkipListMemtable", "skiplist", MemtableParams.get("skiplist").factory(), SkipListMemtable.class);
             testMapMemtableConfig("TrieMemtable","trie", MemtableParams.get("trie").factory(), TrieMemtable.class);
             testMapMemtableConfig("TrieMemtableStage1", "trie_stage1", MemtableParams.get("trie_stage1").factory(), TrieMemtableStage1.class);
+            testMapMemtableConfig("TrieMemtableStage2", "trie_stage2", MemtableParams.get("trie_stage2").factory(), TrieMemtableStage2.class);
+            testMapMemtableConfig("TrieMemtableStage3", "trie_stage3", MemtableParams.get("trie_stage3").factory(), TrieMemtableStage3.class);
             testMapMemtableConfig("PersistentMemoryMemtable", "persistent_memory", MemtableParams.get("persistent_memory").factory(), PersistentMemoryMemtable.class);
         }
 
@@ -720,6 +717,31 @@ public class CreateTest extends CQLTester
         assertThrowsConfigurationException("Memtable configuration \"unknown\" not found.",
                                            "CREATE TABLE %s (a text, b int, c int, primary key (a, b))"
                                            + " WITH memtable = 'unknown';");
+    }
+
+    @Test
+    public void testMemtableClassesMissingInCC4Refused() throws Throwable
+    {
+        StorageCompatibilityMode mode = DatabaseDescriptor.getStorageCompatibilityMode();
+        try
+        {
+            for (StorageCompatibilityMode cc4Mode : new StorageCompatibilityMode[]{ StorageCompatibilityMode.HCD_1, StorageCompatibilityMode.CASSANDRA_4 })
+            {
+                DatabaseDescriptor.setStorageCompatibilityMode(cc4Mode);
+                createTable("CREATE TABLE %s (k int PRIMARY KEY, v int) WITH memtable = 'trie_stage1'");
+                String message = "Memtable configuration 'trie_stage2' is not compatible with CC4, which has no memtable class TrieMemtableStage2. " +
+                                 "Please use 'skiplist' or 'trie' when storage_compatibility_mode is " + cc4Mode;
+                assertInvalidThrowMessage(message, ConfigurationException.class,
+                                          "CREATE TABLE " + KEYSPACE + ".refused (k int PRIMARY KEY, v int) WITH memtable = 'trie_stage2'");
+                assertInvalidThrowMessage(message, ConfigurationException.class, "ALTER TABLE %s WITH memtable = 'trie_stage2'");
+                assertInvalidThrowMessage("Memtable configuration 'skiplist_sharded' is not compatible with CC4, which has no memtable class ShardedSkipListMemtable",
+                                          ConfigurationException.class, "ALTER TABLE %s WITH memtable = 'skiplist_sharded'");
+            }
+        }
+        finally
+        {
+            DatabaseDescriptor.setStorageCompatibilityMode(mode);
+        }
     }
 
     private void testMemtableConfig(String memtableConfig, Memtable.Factory factoryInstance, Class<? extends Memtable> memtableClass) throws Throwable

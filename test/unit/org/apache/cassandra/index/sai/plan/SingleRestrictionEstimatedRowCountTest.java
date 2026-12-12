@@ -28,6 +28,7 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.junit.runners.Parameterized;
 
+import java.util.List;
 import org.apache.cassandra.Util;
 import org.apache.cassandra.cql3.CQL3Type;
 import org.apache.cassandra.cql3.Operator;
@@ -57,9 +58,9 @@ public class SingleRestrictionEstimatedRowCountTest extends SAITester
     public String memtableDef;
 
     @Parameterized.Parameters(name = "{0}")
-    public static String[] memtableClasses()
+    public static List<String> memtableClasses()
     {
-        return new String[]{ "trie", "trie_stage2", "trie_stage1" };
+        return writableMemtables("trie", "trie_stage2", "trie_stage1");
     }
 
     static protected Map<Map.Entry<Version, CQL3Type.Native>, ColumnFamilyStore> tables = new HashMap<>();
