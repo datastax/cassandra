@@ -1,4 +1,5 @@
 5.0.9
+ * Make HCD_1 and CASSANDRA_4 storage compatibility modes compatible with DataStax 4.0 nodes during upgrades and rollbacks: gossip state ordinals, message param ids, GROUP BY functions, allow_auto_snapshot, incremental_backups and memtable configurations (CNDB-20625)
  * Fix the cqlsh tests' venv setup and the deb/rpm packages for the db-all artifact name (CNDB-20668)
  * Fix flaky SAI primary key map tests by waiting for the index builds before writing (CNDB-17084)
  * Report cancelled read command execution to coordinator as a RequestFailure.TIMEOUT (CASSANDRA-21468)
