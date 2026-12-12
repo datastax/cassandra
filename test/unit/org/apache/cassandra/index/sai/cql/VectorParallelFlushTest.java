@@ -26,9 +26,12 @@ import java.util.stream.Collectors;
 import org.junit.Test;
 import org.junit.runners.Parameterized;
 
+import io.github.jbellis.jvector.graph.disk.OnDiskGraphIndexWriter;
+import io.github.jbellis.jvector.graph.disk.OnDiskParallelGraphIndexWriter;
 import io.github.jbellis.jvector.vector.VectorSimilarityFunction;
 import io.github.jbellis.jvector.vector.VectorizationProvider;
 import io.github.jbellis.jvector.vector.types.VectorTypeSupport;
+import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.db.Keyspace;
 import org.apache.cassandra.db.RegularAndStaticColumns;
 import org.apache.cassandra.db.Slices;
@@ -40,6 +43,7 @@ import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.index.sai.SAIUtil;
 import org.apache.cassandra.index.sai.StorageAttachedIndex;
 import org.apache.cassandra.index.sai.disk.v2.V2VectorIndexSearcher;
+import org.apache.cassandra.index.sai.disk.vector.CassandraOnHeapGraph;
 import org.apache.cassandra.index.sai.disk.vector.JVectorVersionUtil;
 import org.apache.cassandra.index.sai.disk.vector.VectorCompression;
 import org.apache.cassandra.io.sstable.SSTableReadsListener;
@@ -54,11 +58,12 @@ import static org.junit.Assert.assertTrue;
 
 /**
  * Writes vector indexes at memtable flush ({@code cassandra.sai.vector.flush.encode_and_write_graph_in_parallel.enabled})
- * and at index build from sstables ({@code cassandra.sai.vector.compaction.encode_and_write_graph_in_parallel.enabled})
- * with both the sequential and the parallel graph writer, the other setting set the opposite way, and checks that each writer's
- * segment holds every row's vector at its ordinal, has the expected features and reaches a reasonable recall. The
- * "with holes" tests add rows without a vector, rows sharing a vector, overwrites and deletes, which leave new ordinals
- * with no vector (holes) that both writers must write as placeholders.
+ * and at index build and compaction from sstables
+ * ({@code cassandra.sai.vector.compaction.encode_and_write_graph_in_parallel.enabled}) with both the sequential and the
+ * parallel graph writer, the other setting set the opposite way, and checks that the setting chose the writer and that
+ * each writer's segment holds every row's vector at its ordinal, has the expected features and reaches a reasonable
+ * recall. The "with holes" tests add rows without a vector, rows sharing a vector, overwrites and deletes, which leave
+ * new ordinals with no vector (holes) that both writers must write as placeholders.
  */
 public class VectorParallelFlushTest extends VectorTester.Versioned
 {
@@ -66,6 +71,9 @@ public class VectorParallelFlushTest extends VectorTester.Versioned
     private static final int DIMENSION = 16;
     private static final int ROWS = MIN_PQ_ROWS + 500; // enough for the flush to train PQ
     private static final int ROWS_WITH_HOLES = 2 * MIN_PQ_ROWS; // still enough distinct vectors to train PQ
+    private static final int FLUSH_SPECIFIC_THREADS = 2;
+    // compaction's settings are not set in tests: 0 threads (all available processors) and heap buffers
+    private static final int COMPACTION_THREADS = 0;
 
     @Parameterized.Parameter(3)
     public boolean enableHierarchy;
@@ -109,14 +117,47 @@ public class VectorParallelFlushTest extends VectorTester.Versioned
     }
 
     /**
-     * The "with holes" flush case also covers the flush-specific writer settings (2 threads in total, direct buffers);
-     * the others use the defaults.
+     * A compaction writes a graph built from sstables, so it uses compaction's setting, not the flush setting.
+     */
+    @Test
+    public void testCompaction()
+    {
+        for (boolean parallel : new boolean[]{ false, true })
+        {
+            SAIUtil.setParallelEncodingWriting(parallel);
+            SAIUtil.setParallelFlushWriting(!parallel);
+            createTable("CREATE TABLE %s (pk int PRIMARY KEY, v vector<float, " + DIMENSION + ">)");
+            String indexName = createVectorIndex("%s", "v", Map.of(), enableHierarchy);
+            disableCompaction();
+            var vectors = new ArrayList<float[]>(2 * ROWS);
+            for (int sstable = 0; sstable < 2; sstable++)
+            {
+                for (int pk = sstable * ROWS; pk < (sstable + 1) * ROWS; pk++)
+                {
+                    float[] v = randomVector(DIMENSION);
+                    vectors.add(v);
+                    execute("INSERT INTO %s (pk, v) VALUES (?, ?)", pk, vector(v));
+                }
+                flush();
+            }
+            CassandraOnHeapGraph.lastGraphWriterClass = null;
+            compact();
+            assertWriter(parallel, COMPACTION_THREADS, false);
+
+            validateSegment(indexName, JVectorVersionUtil.shouldWriteNVQ(DIMENSION, version), parallel, false);
+            validateRecall(vectors, parallel);
+        }
+    }
+
+    /**
+     * The "with holes" flush case also covers the flush-specific writer settings (2 threads for each flush, direct
+     * buffers); the others use the defaults.
      */
     private static WithProperties flushWriterSettings(boolean flushSpecific)
     {
         WithProperties properties = new WithProperties();
         return flushSpecific
-               ? properties.set(SAI_VECTOR_FLUSH_ENCODE_AND_WRITE_GRAPH_IN_PARALLEL_NUM_THREADS, 2)
+               ? properties.set(SAI_VECTOR_FLUSH_ENCODE_AND_WRITE_GRAPH_IN_PARALLEL_NUM_THREADS, FLUSH_SPECIFIC_THREADS * concurrentFlushes())
                            .set(SAI_VECTOR_FLUSH_ENCODE_AND_WRITE_GRAPH_IN_PARALLEL_USE_DIRECT_BUFFERS, true)
                : properties.clear(SAI_VECTOR_FLUSH_ENCODE_AND_WRITE_GRAPH_IN_PARALLEL_NUM_THREADS)
                            .clear(SAI_VECTOR_FLUSH_ENCODE_AND_WRITE_GRAPH_IN_PARALLEL_USE_DIRECT_BUFFERS);
@@ -134,7 +175,12 @@ public class VectorParallelFlushTest extends VectorTester.Versioned
                 String indexName = createVectorIndex("%s", "v", Map.of(), enableHierarchy);
                 disableCompaction();
                 List<float[]> vectors = withHoles ? insertRowsWithHoles() : insertRows();
+                CassandraOnHeapGraph.lastGraphWriterClass = null;
                 flush();
+                if (withHoles)
+                    assertWriter(parallel, FLUSH_SPECIFIC_THREADS, true);
+                else
+                    assertWriter(parallel, null, false);
 
                 // the memtable's index is built for searching, which never writes NVQ
                 validateSegment(indexName, false, parallel, withHoles);
@@ -156,11 +202,33 @@ public class VectorParallelFlushTest extends VectorTester.Versioned
             disableCompaction();
             List<float[]> vectors = withHoles ? insertRowsWithHoles() : insertRows();
             flush();
+            CassandraOnHeapGraph.lastGraphWriterClass = null;
             String indexName = createVectorIndex("%s", "v", Map.of(), enableHierarchy);
+            assertWriter(parallel, COMPACTION_THREADS, false);
 
             validateSegment(indexName, JVectorVersionUtil.shouldWriteNVQ(DIMENSION, version), parallel, withHoles);
             validateRecall(vectors, parallel);
         }
+    }
+
+    /**
+     * Checks that the last segment was written with the parallel writer if {@code parallel}, else the sequential one,
+     * and that the parallel writer got the given thread count (unless null) and buffer type.
+     */
+    private static void assertWriter(boolean parallel, Integer threads, boolean directBuffers)
+    {
+        assertEquals(parallel ? OnDiskParallelGraphIndexWriter.class : OnDiskGraphIndexWriter.class, CassandraOnHeapGraph.lastGraphWriterClass);
+        if (!parallel)
+            return;
+        if (threads != null)
+            assertEquals(threads.intValue(), CassandraOnHeapGraph.lastParallelWriterThreads);
+        assertEquals(directBuffers, CassandraOnHeapGraph.lastParallelWriterDirectBuffers);
+    }
+
+    /** The number of memtable flushes that can run at once, which share the flush thread total. */
+    private static int concurrentFlushes()
+    {
+        return DatabaseDescriptor.getFlushWriters() * DatabaseDescriptor.getNonLocalSystemKeyspacesDataFileLocations().length;
     }
 
     private List<float[]> insertRows()

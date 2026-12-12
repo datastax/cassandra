@@ -125,6 +125,12 @@ public class CassandraOnHeapGraph<T> implements Accountable
     @VisibleForTesting
     public static boolean PARALLEL_FLUSH_WRITING = CassandraRelevantProperties.SAI_VECTOR_FLUSH_ENCODE_AND_WRITE_GRAPH_IN_PARALLEL_ENABLED.getBoolean();
 
+    // The graph writer SAI created last and the parallel writer settings it was given (used only by the parallel
+    // writer), set by recordGraphWriter, so tests can check what a flush, an index build or a compaction used.
+    public static volatile Class<?> lastGraphWriterClass;
+    public static volatile int lastParallelWriterThreads;
+    public static volatile boolean lastParallelWriterDirectBuffers;
+
     // We use the metable reference for easier tracing.
     private final String source;
     private final ColumnQueryMetrics.VectorIndexMetrics columnQueryMetrics;
@@ -537,11 +543,13 @@ public class CassandraOnHeapGraph<T> implements Accountable
         // As in CompactionGraph, JVector gets the local file: the parallel writer opens an AsynchronousFileChannel on
         // this path, which a non-local file system provider may not support for writes.
         var path = indexFile.toJavaIOFile().toPath();
+        int parallelThreads = forSearching ? parallelFlushWorkerThreads() : CompactionGraph.PARALLEL_ENCODING_WRITING_NUM_THREADS;
+        boolean parallelDirectBuffers = forSearching ? parallelFlushDirectBuffers() : CompactionGraph.PARALLEL_ENCODING_WRITING_USE_DIRECT_BUFFERS;
         var indexWriterBuilder = (useParallelWriter(forSearching)
                                   ? new OnDiskParallelGraphIndexWriter.Builder(builder.getGraph(), path)
                                     .withStartOffset(termsOffset)
-                                    .withParallelWorkerThreads(forSearching ? parallelFlushWorkerThreads() : CompactionGraph.PARALLEL_ENCODING_WRITING_NUM_THREADS)
-                                    .withParallelDirectBuffers(forSearching ? parallelFlushDirectBuffers() : CompactionGraph.PARALLEL_ENCODING_WRITING_USE_DIRECT_BUFFERS)
+                                    .withParallelWorkerThreads(parallelThreads)
+                                    .withParallelDirectBuffers(parallelDirectBuffers)
                                   : new OnDiskGraphIndexWriter.Builder(builder.getGraph(), path).withStartOffset(termsOffset))
             .withVersion(context.version().onDiskFormat().jvectorFileFormatVersion())
             .withMapper(ordinalMapper)
@@ -550,11 +558,19 @@ public class CassandraOnHeapGraph<T> implements Accountable
         if (compressor instanceof ProductQuantization && JVectorVersionUtil.shouldWriteFused(context.version()))
             indexWriterBuilder.with(new FusedPQ(context.getIndexWriterConfig().getAnnMaxDegree(), (ProductQuantization) compressor));
 
-        return indexWriterBuilder.build();
+        var writer = indexWriterBuilder.build();
+        recordGraphWriter(writer, parallelThreads, parallelDirectBuffers);
+        return writer;
+    }
+
+    static void recordGraphWriter(RandomAccessOnDiskGraphIndexWriter writer, int parallelThreads, boolean parallelDirectBuffers)
+    {
+        lastParallelWriterThreads = parallelThreads;
+        lastParallelWriterDirectBuffers = parallelDirectBuffers;
+        lastGraphWriterClass = writer.getClass();
     }
 
     /** Whether to write with the parallel writer: the flush setting for a memtable's graph, else compaction's. */
-    @VisibleForTesting
     static boolean useParallelWriter(boolean memtableGraph)
     {
         return memtableGraph ? PARALLEL_FLUSH_WRITING : CompactionGraph.PARALLEL_ENCODING_WRITING;
