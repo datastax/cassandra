@@ -133,6 +133,11 @@ Upgrading
       in these modes by an earlier build, can't go back to HCD 1.2: setting it to true removes it from the schema
       row, but the schema sstables still name the column. Set
       the options once every node runs in UPGRADING or NONE.
+    - SELECT queries with a function in GROUP BY, such as GROUP BY k, floor(c, 1h), are rejected with an
+      InvalidRequestException while the query can contact a node that announced a messaging version before 5.0: only
+      this node at NODE_LOCAL, the nodes of this node's datacenter at LOCAL_ONE, LOCAL_QUORUM and LOCAL_SERIAL, every
+      node in the ring otherwise, whether or not it is a replica of the keyspace. DataStax 4.0 (HCD 1.x) replicas
+      can't read such a query and failed it.
 
 5.0.7
 ======

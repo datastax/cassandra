@@ -29,6 +29,8 @@ import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.function.IntPredicate;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
 import com.google.common.annotations.VisibleForTesting;
@@ -43,6 +45,7 @@ import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.db.SystemKeyspace;
 import org.apache.cassandra.exceptions.RequestFailureReason;
+import org.apache.cassandra.locator.InOurDc;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.locator.Replica;
 import org.apache.cassandra.metrics.MessagingMetrics;
@@ -831,6 +834,27 @@ public class MessagingService extends MessagingServiceMBeanImpl implements Messa
         for (InetAddressAndPort node : StorageService.instance.getTokenMetadataForKeyspace(keyspace).getAllEndpoints())
         {
             if (hasConnectionWithVersionBelow(node, version))
+                nodes.add(node);
+        }
+        return nodes;
+    }
+
+    /**
+     * Returns the endpoints of the given keyspace's ring, replicas or not, only those of this node's datacenter if
+     * {@code localDatacenter}, that announced a messaging version {@code accepted} doesn't accept. Endpoints whose
+     * version isn't known yet, as after a restart before the first connection, aren't returned.
+     */
+    public Set<InetAddressAndPort> endpointsOnVersionNotMatching(String keyspace, boolean localDatacenter, IntPredicate accepted)
+    {
+        Set<InetAddressAndPort> nodes = new HashSet<>();
+        Predicate<InetAddressAndPort> inOurDc = InOurDc.endpoints();
+        for (InetAddressAndPort node : StorageService.instance.getTokenMetadataForKeyspace(keyspace).getAllEndpoints())
+        {
+            if (localDatacenter && !inOurDc.test(node))
+                continue;
+
+            Integer version = versions.getRawIfKnown(node);
+            if (version != null && !accepted.test(version))
                 nodes.add(node);
         }
         return nodes;
