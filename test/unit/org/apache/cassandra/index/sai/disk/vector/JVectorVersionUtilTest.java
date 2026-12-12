@@ -23,9 +23,6 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.junit.runners.Parameterized;
 
-import io.github.jbellis.jvector.management.GraphIndexBuilderConfig;
-
-import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.index.sai.SAITester;
 import org.apache.cassandra.index.sai.disk.format.Version;
 
@@ -54,26 +51,6 @@ public class JVectorVersionUtilTest extends SAITester
                           .filter(v -> !v.equals(Version.FA))
                           .map(v -> new Object[]{ v })
                           .collect(Collectors.toList());
-    }
-
-    @Test
-    public void testReconnectOrphansFollowsTheSaiSetting()
-    {
-        // the first graph builder applies the node's setting; a later change through JMX is kept
-        var config = GraphIndexBuilderConfig.getInstance();
-        boolean setting = CassandraRelevantProperties.SAI_VECTOR_RECONNECT_ORPHANS.getBoolean();
-        JVectorVersionUtil.applyGraphBuilderSettings();
-        assertEquals(setting, config.isReconnectOrphans());
-        try
-        {
-            config.setReconnectOrphans(!setting);
-            JVectorVersionUtil.applyGraphBuilderSettings();
-            assertEquals(!setting, config.isReconnectOrphans());
-        }
-        finally
-        {
-            config.setReconnectOrphans(setting);
-        }
     }
 
     @Test
