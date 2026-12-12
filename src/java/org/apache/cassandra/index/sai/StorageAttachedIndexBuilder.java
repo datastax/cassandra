@@ -31,7 +31,7 @@ import java.util.stream.Collectors;
 
 import com.google.common.collect.Maps;
 
-import org.apache.cassandra.io.sstable.KeyIterator;
+import org.apache.cassandra.io.sstable.KeyReader;
 import org.apache.cassandra.utils.Clock;
 import org.apache.cassandra.utils.TimeUUID;
 import org.slf4j.Logger;
@@ -170,9 +170,12 @@ public class StorageAttachedIndexBuilder extends SecondaryIndexBuilder
 
             long previousBytesRead = 0;
 
-            try (KeyIterator keys = sstable.keyIterator())
+            // The key reader already knows the data position of each partition. Looking it up with
+            // sstable#getPosition would read the key of partitions without a row index entry (BTI) from the
+            // data file through the chunk cache, which a scan must not populate.
+            try (KeyReader keys = sstable.keyReader())
             {
-                while (keys.hasNext())
+                while (!keys.isExhausted())
                 {
                     if (isStopRequested())
                     {
@@ -180,8 +183,8 @@ public class StorageAttachedIndexBuilder extends SecondaryIndexBuilder
                         throw new CompactionInterruptedException(getProgress(), trigger());
                     }
 
-                    DecoratedKey key = keys.next();
-                    long position = sstable.getPosition(key, SSTableReader.Operator.EQ);
+                    DecoratedKey key = sstable.decorateKey(keys.key());
+                    long position = keys.dataPosition();
 
                     indexWriter.startPartition(key, position, position);
 
@@ -197,9 +200,10 @@ public class StorageAttachedIndexBuilder extends SecondaryIndexBuilder
                         while (partition.hasNext())
                             indexWriter.nextUnfilteredCluster(partition.next());
                     }
-                    long bytesRead = keys.getBytesRead();
-                    bytesProcessed += bytesRead - previousBytesRead;
-                    previousBytesRead = bytesRead;
+                    bytesProcessed += position - previousBytesRead;
+                    previousBytesRead = position;
+
+                    keys.advance();
                 }
 
                 completeSSTable(txn, indexWriter, indexDescriptor, sstable, indexes, perSSTableFileLock, replacedComponents);
