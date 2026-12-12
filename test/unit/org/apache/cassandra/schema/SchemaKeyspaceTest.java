@@ -237,6 +237,16 @@ public class SchemaKeyspaceTest
     }
 
     @Test
+    public void testMemtableClassConversionsInverses() throws Exception
+    {
+        TableMetadata table = Schema.instance.getTableMetadata(KEYSPACE1, CF_STANDARD1);
+        runWithAllCompatibilityModes(mode -> {
+            for (String memtable : new String[]{ "trie_stage1", "trie_stage2", "trie_stage3", "persistent_memory" })
+                checkInverses(table.unbuild().memtable(MemtableParams.get(memtable)).build());
+        }, false);
+    }
+
+    @Test
     public void testExtensions() throws Exception
     {
         runWithAllCompatibilityModes(mode -> {
