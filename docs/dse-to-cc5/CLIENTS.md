@@ -14,9 +14,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-# <a id="header"></a>Client applications: the in-place upgrade from DSE 5.1, 6.8 and 6.9 to HCD 2.0 (version 1.4)
+# <a id="header"></a>Client applications: the in-place upgrade from DSE 5.1, 6.8 and 6.9 to HCD 2.0 (version 1.5)
 
-> **Version 1.4, not for production.** For the teams that develop and run the applications of a cluster that is
+> **Version 1.5, not for production.** For the teams that develop and run the applications of a cluster that is
 > upgraded in place from DataStax Enterprise (DSE) 5.1.51, 6.8 or 6.9 to HCD 2.0: what to change before the upgrade,
 > what the applications see while it runs, and what changes after it. The cluster's operator follows a runbook of their
 > own and asks each application team to confirm, before the first node is upgraded, that everything under "Before the
@@ -28,7 +28,7 @@ The operator upgrades one node at a time: each node stops DSE and starts HCD 2.0
 serve the clients. The cluster goes through these phases, and the operator announces the start and end of each:
 
 1. **Preparation, on DSE.** The changes of section 3 are made. From the operator's first inspection of the nodes (the
-   *preflight*) a freeze starts: no schema, grant or role change, no `TRUNCATE` (section 4.2).
+   *preflight*) a freeze starts: no schema, grant or role change, and, from DSE 5.1, no `TRUNCATE` (section 4.2).
 2. **The mixed phase.** Some nodes run DSE, the others HCD 2.0 in a DSE compatibility mode. Every node restarts once.
    Either kind of node can coordinate a request.
 3. **The switch to `UPGRADING`.** Every node runs HCD 2.0; one more rolling restart takes the nodes out of the
@@ -52,7 +52,7 @@ Everything in this document applies to both source releases, except what this ta
 | Storage-attached indexes (SAI) during the upgrade | they work; some query features are refused until the switch to `UPGRADING` (section 4.3) | none: DSE 5.1 has no SAI; SASI indexes are dropped before the upgrade, and SAI indexes can be created after the switch to `UPGRADING` |
 | DSE release an upgraded node advertises (`dse_version` in `system.peers` of DSE nodes) | 6.8.1 | 5.1.51 |
 | Grants that stop working after the upgrade | proxy login and execution, a lone `UPDATE` or `TRUNCATE`, `AUTHORIZE FOR` delegations (after the switch to `UPGRADING`, grant the delegate `AUTHORIZE` and the permissions it grants, which it can then use and grant or revoke as it likes on the resource; for a limited delegation, have a superuser grant them), other DSE-only permissions | proxy login and execution, other DSE-only permissions |
-| Writes at consistency `ANY` | as on DSE | can time out on an upgraded coordinator (section 4.5) |
+| Writes at consistency `ANY` | can time out on an upgraded coordinator (section 4.5) | the same |
 
 ## <a id="before"></a>3. Before the upgrade
 
@@ -176,8 +176,8 @@ Before the first node is upgraded, confirm for each application:
 5. no use of the schema of section 3.6 (materialized views, the hidden columns of `COMPACT STORAGE`, non-Java functions,
    SASI or Search indexes, `VECTOR` columns and ANN queries, columns of a custom type, Thrift);
 6. the handling of the errors of sections 4.3, 4.4 and 4.6, and the consistency levels of section 4.5;
-7. no schema, grant or role change, no `TRUNCATE` and no bulk load, from the start of the freeze until the operator
-   ends it (sections 4.2 and 4.7);
+7. no schema, grant or role change, no bulk load and, from DSE 5.1, no `TRUNCATE`, from the start of the freeze until
+   the operator ends it (sections 4.2 and 4.7);
 8. no TTL that expires after 2038-01-19T03:14:06Z until every node runs `NONE` (section 5.2).
 
 ## <a id="during"></a>4. During the upgrade
@@ -190,27 +190,33 @@ port and waits 15 s: a request refused then with `Server is shutting down` was n
 node (section 3.4). While a node is down, requests that need it as a replica can fail with `Unavailable` or time out, as
 at any rolling restart.
 
-### <a id="during-freeze"></a>4.2 No schema, grant or role change, no `TRUNCATE`
+### <a id="during-freeze"></a>4.2 No schema, grant or role change; no `TRUNCATE` from DSE 5.1
 
 From the start of the freeze until the operator announces that every node runs `UPGRADING`, run no DDL (`CREATE`,
-`ALTER`, `DROP` of keyspaces, tables, types, indexes, functions), no `TRUNCATE`, no `GRANT` or `REVOKE` and no role
-statement. Turn off schema migrations run at application start for that time. An upgraded node refuses them:
+`ALTER`, `DROP` of keyspaces, tables, types, indexes, functions), no `GRANT` or `REVOKE` and no role statement, and, in
+an upgrade from DSE 5.1, no `TRUNCATE`. Turn off schema migrations run at application start for that time. An upgraded
+node refuses them:
 ```
 storage_compatibility_mode <mode> refuses schema change: it is not available while the upgrade from DSE is in progress
 storage_compatibility_mode <mode> refuses role or permission change: it is not available while the upgrade from DSE is in progress
 storage_compatibility_mode <mode> refuses TRUNCATE: it is not available while the upgrade from DSE is in progress
 ```
-(`<mode>` is `DSE_6_8`, `DSE_6_9` or `DSE_5_1`). A schema statement that changes nothing runs: a `CREATE … IF NOT
-EXISTS` of an existing object or a `DROP … IF EXISTS` of a missing one; a role or permission statement is refused even
-with `IF [NOT] EXISTS`. A DSE node does not refuse them, and a schema change run through a DSE node does not reach the
-upgraded nodes: reads and writes of a new table then fail through upgraded coordinators (`table <table> does not exist`,
-or `keyspace <keyspace> does not exist`) and, through DSE, at `ALL` (`ReadFailure`/`WriteFailure`); at `QUORUM` they
-fail whenever DSE needs an upgraded replica; and the operator has to stop the upgrade. A `TRUNCATE` through a DSE node
-runs, but its rows can come back on a node the operator rolls back to DSE. An upgraded node refuses `CREATE MATERIALIZED
-VIEW` with `Materialized views are disabled. Enable in cassandra.yaml to use.` or, where the operator enabled views, a
-new view with `storage_compatibility_mode <mode> refuses CREATE MATERIALIZED VIEW: it is not available while the upgrade
-from DSE is in progress` (an `IF NOT EXISTS` of an existing view then runs and changes nothing); a DSE node does not
-refuse it.
+(`<mode>` is `DSE_6_8`, `DSE_6_9` or `DSE_5_1`; the `TRUNCATE` refusal comes only with `DSE_5_1`). In an upgrade from
+DSE 6.8 or 6.9, `TRUNCATE` runs through any node, as on DSE. A schema statement that changes nothing runs: a `CREATE …
+IF NOT EXISTS` of an existing object or a `DROP … IF EXISTS` of a missing one; a role or permission statement is refused
+even with `IF [NOT] EXISTS`. A DSE node does not refuse them, and a schema change run through a DSE node does not reach
+the upgraded nodes: reads and writes of a new table then fail through upgraded coordinators (`table <table> does not
+exist`, or `keyspace <keyspace> does not exist`) and, through DSE, at `ALL` (`ReadFailure`/`WriteFailure`); at `QUORUM`
+they fail whenever DSE needs an upgraded replica; and the operator has to stop the upgrade. In an upgrade from DSE 5.1,
+a `TRUNCATE` through a DSE node runs, but its rows can come back on a node the operator rolls back to DSE. An upgraded
+node refuses `CREATE MATERIALIZED VIEW` with `Materialized views are disabled. Enable in cassandra.yaml to use.` or,
+where the operator enabled views, a new view with `storage_compatibility_mode <mode> refuses CREATE MATERIALIZED VIEW:
+it is not available while the upgrade from DSE is in progress` (an `IF NOT EXISTS` of an existing view then runs and
+changes nothing); a DSE node does not refuse it.
+
+Through an upgraded node in the DSE 6 mode, the schema of the `system` and `system_schema` keyspaces is DSE's:
+`DESCRIBE` and the drivers' schema metadata show DSE's definitions of those tables and do not list the tables HCD 2.0
+adds to `system`. This is deliberate, so that a node can go back to DSE; it ends with the switch to `UPGRADING`.
 
 ### <a id="during-reads"></a>4.3 Reads refused by an upgraded coordinator
 
@@ -247,9 +253,8 @@ stays after the upgrade as long as the cluster runs Paxos v1, which the operator
 * With several data centers: the data-center-aware policy with the local data center set, `LOCAL_QUORUM` and
   `LOCAL_SERIAL` in a data center being upgraded, not `LOCAL_ONE`. `EACH_QUORUM` and `QUORUM` work too, through DSE and
   upgraded coordinators alike.
-* From DSE 5.1, a write at consistency `ANY` can time out on an upgraded coordinator when the only hint it would write
-  is one DSE 5.1 cannot read (a mutation close to the maximum mutation size): write such mutations at another
-  consistency level.
+* A write at consistency `ANY` can time out on an upgraded coordinator when the only hint it would write is one DSE
+  cannot read (a mutation close to the maximum mutation size): write such mutations at another consistency level.
 
 ### <a id="during-prepared"></a>4.6 Prepared statements and counters during the switch to `UPGRADING`
 
@@ -276,9 +281,9 @@ application that still uses proxy login, or a role that relies on a grant of sec
 
 ### <a id="after-freeze"></a>5.1 When the freeze ends
 
-Once the operator announces that every node runs `UPGRADING`, schema changes, `TRUNCATE`, grants and role changes are
-allowed again, with one exception: no `DROP` of a table, keyspace, function or role until the operator says so (the
-nodes first rebuild an index of the permissions and the cluster is repaired). Then also:
+Once the operator announces that every node runs `UPGRADING`, schema changes, grants, role changes and, from DSE 5.1,
+`TRUNCATE` are allowed again, with one exception: no `DROP` of a table, keyspace, function or role until the operator
+says so (the nodes first rebuild an index of the permissions and the cluster is repaired). Then also:
 
 * SAI indexes can be created (from DSE 5.1, the first time). Name the class `StorageAttachedIndex` (or `USING 'sai'`):
   DSE's class name is refused with `Index class '<class>' is the DataStax Enterprise name of the storage-attached index,
