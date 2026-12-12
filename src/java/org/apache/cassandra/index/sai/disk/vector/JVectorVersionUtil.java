@@ -18,6 +18,8 @@ package org.apache.cassandra.index.sai.disk.vector;
 
 import java.util.concurrent.atomic.AtomicBoolean;
 
+import com.google.common.annotations.VisibleForTesting;
+
 import io.github.jbellis.jvector.management.GraphIndexBuilderConfig;
 
 import org.apache.cassandra.config.CassandraRelevantProperties;
@@ -45,7 +47,18 @@ public class JVectorVersionUtil
     public static void applyGraphBuilderSettings()
     {
         if (graphBuilderSettingsApplied.compareAndSet(false, true))
-            GraphIndexBuilderConfig.getInstance().setReconnectOrphans(CassandraRelevantProperties.SAI_VECTOR_RECONNECT_ORPHANS.getBoolean());
+            applyGraphBuilderSettings(GraphIndexBuilderConfig.getInstance());
+    }
+
+    /**
+     * Sets JVector's orphan repair only when {@code cassandra.sai.vector.reconnect_orphans} is set, so that otherwise
+     * JVector's own setting ({@code -Djvector.reconnectOrphans} or JMX) applies.
+     */
+    @VisibleForTesting
+    static void applyGraphBuilderSettings(GraphIndexBuilderConfig config)
+    {
+        if (CassandraRelevantProperties.SAI_VECTOR_RECONNECT_ORPHANS.isPresent())
+            config.setReconnectOrphans(CassandraRelevantProperties.SAI_VECTOR_RECONNECT_ORPHANS.getBoolean());
     }
 
     /**
