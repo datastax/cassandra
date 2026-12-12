@@ -303,23 +303,28 @@ public class V2VectorIndexSearcher extends IndexSearcher
         var approximateScores = new NodeQueue(new BoundedLongHeap(segmentOrdinalPairs.size()), NodeQueue.Order.MAX_HEAP);
         var similarityFunction = indexContext.getIndexWriterConfig().getSimilarityFunction();
         var scoreFunction = cv.precomputedScoreFunctionFor(queryVector, similarityFunction);
-        columnQueryMetrics.onBruteForceNodesVisited(segmentOrdinalPairs.size());
-
-        if (rerankK <= 0)
+        try
         {
-            // Rerankless search, so we go straight to the NodeQueueRowIdIterator.
-            var iter = segmentOrdinalPairs.mapToSegmentRowIdScoreIterator(scoreFunction);
-            approximateScores.pushMany(iter, segmentOrdinalPairs.size());
-            scoreFunction.release();
-            return new NodeQueueRowIdIterator(approximateScores, true);
-        }
+            columnQueryMetrics.onBruteForceNodesVisited(segmentOrdinalPairs.size());
 
-        // Store the index of the (rowId, ordinal) pair from the segmentOrdinalPairs in the NodeQueue so that we can
-        // retrieve both values with O(1) lookup when we need to resolve the full resolution score in the
-        // BruteForceRowIdIterator.
-        var iter = segmentOrdinalPairs.mapToIndexScoreIterator(scoreFunction);
-        approximateScores.pushMany(iter, segmentOrdinalPairs.size());
-        scoreFunction.release();
+            if (rerankK <= 0)
+            {
+                // Rerankless search, so we go straight to the NodeQueueRowIdIterator.
+                var iter = segmentOrdinalPairs.mapToSegmentRowIdScoreIterator(scoreFunction);
+                approximateScores.pushMany(iter, segmentOrdinalPairs.size());
+                return new NodeQueueRowIdIterator(approximateScores, true);
+            }
+
+            // Store the index of the (rowId, ordinal) pair from the segmentOrdinalPairs in the NodeQueue so that we can
+            // retrieve both values with O(1) lookup when we need to resolve the full resolution score in the
+            // BruteForceRowIdIterator.
+            var iter = segmentOrdinalPairs.mapToIndexScoreIterator(scoreFunction);
+            approximateScores.pushMany(iter, segmentOrdinalPairs.size());
+        }
+        finally
+        {
+            scoreFunction.release();
+        }
         var reranker = new CloseableReranker(similarityFunction, queryVector, graph.getView());
         return new BruteForceRowIdIterator(approximateScores, segmentOrdinalPairs, reranker, limit, rerankK, graph.usesNVQ(), columnQueryMetrics);
     }

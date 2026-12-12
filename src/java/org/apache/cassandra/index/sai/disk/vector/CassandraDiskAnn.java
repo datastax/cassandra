@@ -244,14 +244,14 @@ public class CassandraDiskAnn
         // This searcher is reused across searches. We set here every time to ensure it is configured correctly
         // for this search. Note that resume search in AutoResumingNodeScoreIterator will continue to use this setting.
         searcher.usePruning(usePruning);
+        SearchScoreProvider ssp = null;
         try
         {
             var view = (ImmutableGraphIndex.ScoringView) searcher.getView();
-            SearchScoreProvider ssp;
             if (features.contains(FeatureId.FUSED_PQ))
             {
-                var asf = view.approximateScoreFunctionFor(queryVector, similarityFunction);
                 var rr = isRerankless ? null : view.rerankerFor(queryVector, similarityFunction);
+                var asf = view.approximateScoreFunctionFor(queryVector, similarityFunction);
                 ssp = new DefaultSearchScoreProvider(asf, rr);
             }
             else if (compressedVectors == null)
@@ -266,8 +266,8 @@ public class CassandraDiskAnn
                 var sf = pqUnitVectors && similarityFunction == VectorSimilarityFunction.DOT_PRODUCT
                          ? VectorSimilarityFunction.COSINE
                          : similarityFunction;
-                var asf = compressedVectors.precomputedScoreFunctionFor(queryVector, sf);
                 var rr = isRerankless ? null : view.rerankerFor(queryVector, similarityFunction);
+                var asf = compressedVectors.precomputedScoreFunctionFor(queryVector, sf);
                 ssp = new DefaultSearchScoreProvider(asf, rr);
             }
             long start = nanoTime();
@@ -298,6 +298,9 @@ public class CassandraDiskAnn
         {
             // If we don't release it, we'll never be able to aquire it, so catch and rethrow Throwable.
             graphAccessManager.forceRelease();
+            // the search may have failed before taking ownership of the score functions
+            if (ssp != null)
+                ssp.release();
             throw t;
         }
     }
