@@ -505,7 +505,7 @@ class EndpointStateSerializer implements IVersionedSerializer<EndpointState>
         out.writeInt(states.size());
         for (Map.Entry<ApplicationState, VersionedValue> state : states)
         {
-            out.writeInt(state.getKey().ordinal());
+            out.writeInt(onWire(state.getKey(), version).ordinal());
             VersionedValue.serializer.serialize(state.getValue(), out, version);
         }
     }
@@ -523,7 +523,7 @@ class EndpointStateSerializer implements IVersionedSerializer<EndpointState>
             // an ordinal unknown here (DSE has one more padding state, 31) is dropped without a log, not the message
             if ((key < 0 || key >= Gossiper.STATES.length) && dseOrdinals(version))
                 continue;
-            states.put(Gossiper.STATES[key], value);
+            states.put(onWire(Gossiper.STATES[key], version), value);
         }
 
         return new EndpointState(hbState, dseOrdinals(version) ? DseGossipStates.fromDse(states) : states);
@@ -540,6 +540,26 @@ class EndpointStateSerializer implements IVersionedSerializer<EndpointState>
             size += VersionedValue.serializer.serializedSize(state.getValue(), version);
         }
         return size;
+    }
+
+    /**
+     * DataStax 4.0 ({@link MessagingService#VERSION_DS_10} to {@link MessagingService#VERSION_DS_12}) has
+     * {@link ApplicationState#DISK_USAGE} and {@link ApplicationState#SSTABLE_VERSIONS} in the opposite order, so the
+     * two are swapped both ways for its nodes.
+     */
+    private static ApplicationState onWire(ApplicationState state, int version)
+    {
+        if (!MessagingService.isDataStax40(version))
+            return state;
+        switch (state)
+        {
+            case DISK_USAGE:
+                return ApplicationState.SSTABLE_VERSIONS;
+            case SSTABLE_VERSIONS:
+                return ApplicationState.DISK_USAGE;
+            default:
+                return state;
+        }
     }
 
     @VisibleForTesting
