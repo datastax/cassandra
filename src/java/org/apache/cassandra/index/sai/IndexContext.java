@@ -142,8 +142,9 @@ public class IndexContext
     private final VectorSimilarityFunction vectorSimilarityFunction;
 
     private final ConcurrentMap<Memtable, MemtableIndex> liveMemtables = new ConcurrentHashMap<>();
-    // the model of the last flushed memtable index (StreamingAffineInt8Index.Model or StreamingPQIndex.Model), which the
-    // next memtable index of the same kind starts from; null until a memtable index has one (so after a restart)
+    // the model of the last flushed memtable index (StreamingAffineInt8Index.Model, AsymmetricHashing or
+    // StreamingPQIndex.Model), which the next memtable index of the same kind starts from; null until a memtable index
+    // has one (so after a restart)
     private final AtomicReference<Object> liveIndexModel = new AtomicReference<>();
 
     private final IndexViewManager viewManager;
@@ -664,8 +665,8 @@ public class IndexContext
     }
 
     /**
-     * The model the next memtable index starts from (a {@code StreamingAffineInt8Index.Model} or a
-     * {@code StreamingPQIndex.Model}), or null to start cold.
+     * The model the next memtable index starts from (a {@code StreamingAffineInt8Index.Model}, an
+     * {@code AsymmetricHashing} or a {@code StreamingPQIndex.Model}), or null to start cold.
      */
     @Nullable
     public Object getLiveIndexModel()

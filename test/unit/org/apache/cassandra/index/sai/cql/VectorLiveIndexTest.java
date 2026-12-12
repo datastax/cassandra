@@ -36,6 +36,7 @@ import java.util.stream.Collectors;
 
 import io.github.jbellis.jvector.graph.StreamingAffineInt8Index;
 import io.github.jbellis.jvector.graph.StreamingPQIndex;
+import io.github.jbellis.jvector.quantization.AsymmetricHashing;
 import io.github.jbellis.jvector.quantization.PQVectors;
 import io.github.jbellis.jvector.vector.VectorizationProvider;
 import io.github.jbellis.jvector.vector.types.VectorFloat;
@@ -65,7 +66,8 @@ import static org.junit.Assert.assertTrue;
  * index is still cold, or whose rows are all deleted) and truncation, with searches running while memtables flush and
  * are discarded. Each case runs with today's full-precision live index, with the Affine INT8 (AINT8) live index, which
  * builds its graph with 8-bit codes and reranks with the full-precision vectors that a trie memtable stores (other
- * memtables keep their own copies), and with the PQ live index, which does the same with PQ codes.
+ * memtables keep their own copies), with the PQ live index, and with the experimental ASH live index, which do the same
+ * with PQ and ASH codes.
  * <p>
  * Every search asks for the whole live graph ({@code rerank_k} at least the number of distinct vectors, brute force
  * off), so its results must be the exact nearest rows of a model of the table.
@@ -77,7 +79,7 @@ public class VectorLiveIndexTest extends VectorTester
 
     @Parameterized.Parameter
     public String liveIndex;
-    /** The live index setting: fp or aint8. */
+    /** The live index setting: fp, aint8 or ash. */
     @Parameterized.Parameter(1)
     public String kind;
     @Parameterized.Parameter(2)
@@ -92,6 +94,7 @@ public class VectorLiveIndexTest extends VectorTester
                        new Object[]{ "aint8-trie", "aint8", 16, "trie" },
                        new Object[]{ "aint8-cold-trie", "aint8", 100_000, "trie" },
                        new Object[]{ "aint8-skiplist", "aint8", 16, "skiplist" },
+                       new Object[]{ "ash-trie", "ash", 16, "trie" },
                        // PQ trains after at least its 256 clusters' worth of vectors
                        new Object[]{ "pq-trie", "pq", 256, "trie" });
     }
@@ -472,6 +475,20 @@ public class VectorLiveIndexTest extends VectorTester
         {
             CassandraRelevantProperties.SAI_VECTOR_LIVE_INDEX_FINISH_MODEL_AT_FLUSH.setBoolean(false);
         }
+    }
+
+    /** The next memtable's experimental ASH index starts from the ASH model of the memtable flushed before it. */
+    @Test
+    public void testAshModelCarriesAcrossMemtables()
+    {
+        Assume.assumeTrue(kind.equals("ash"));
+        createVectorTable("euclidean");
+        load(10, 10);
+        assertNull(memtableIndex().liveIndexStartModel()); // the first memtable index starts cold
+        flush();
+        write(10, 0, randomVector());
+        assertTrue(memtableIndex().liveIndexStartModel() instanceof AsymmetricHashing);
+        assertExact("euclidean", 10);
     }
 
     /** The next memtable's PQ index starts from the PQ of the newest flushed segment, as flushes reuse it. */

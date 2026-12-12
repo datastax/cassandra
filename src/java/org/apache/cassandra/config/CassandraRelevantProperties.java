@@ -1001,7 +1001,8 @@ public enum CassandraRelevantProperties
      * See: <a href="https://github.com/riptano/cndb/issues/17471">CNDB-17471</a>
      * <p>
      * Note: for indexes using version FA (jvector file format version 6), FusedPQ is always enabled regardless
-     * of this property. For version FB and later, this property controls whether FusedPQ is used.
+     * of this property. For version FB and later, this property controls whether FusedPQ is used, and for indexes
+     * with ASH quantization (version HA and later), whether their ASH codes are fused (FusedASH).
      */
     SAI_VECTOR_ENABLE_FUSED("cassandra.sai.vector.enable_fused", "false"),
 
@@ -1025,9 +1026,10 @@ public enum CassandraRelevantProperties
     SAI_VECTOR_FLUSH_THRESHOLD_MAX_ROWS("cassandra.sai.vector_flush_threshold_max_rows", "-1"),
 
     // How memtable vector indexes build and search their graphs: aint8 (Affine INT8 codes), pq (PQ codes, for columns
-    // that use PQ; others use aint8) or fp (full-precision vectors). aint8 and pq rerank with the full-precision vectors,
-    // read from the memtable's stored cells on trie memtables. Read when each memtable index is created, so a change
-    // applies from the next memtable. Flushed segments are written the same way whatever the memtable index used.
+    // that use PQ; others use aint8), ash (ASH codes, experimental) or fp (full-precision vectors). aint8, pq and ash
+    // rerank with the full-precision vectors, read from the memtable's stored cells on trie memtables. Read when each
+    // memtable index is created, so a change applies from the next memtable. Flushed segments are written the same way
+    // whatever the memtable index used.
     SAI_VECTOR_LIVE_INDEX("cassandra.sai.vector.live_index", "aint8"),
     // Whether a compressed memtable index that never fixed its model fixes it at flush from the vectors it has, so the
     // next memtable index starts from it; off by default (a flush trains no live index model)
