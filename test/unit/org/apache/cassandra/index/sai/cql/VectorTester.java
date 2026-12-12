@@ -80,6 +80,7 @@ public class VectorTester extends SAITester
         // Some tests enable parallel graph writing together with FusedPQ. Restore the default (disabled) so the
         // static flag does not leak into other test classes running in the same JVM.
         SAIUtil.setParallelEncodingWriting(false);
+        SAIUtil.setParallelFlushWriting(false);
     }
 
     @After
@@ -322,6 +323,7 @@ public class VectorTester extends SAITester
         {
             // Enable parallel graph writing when running with FusedPQ (FB+ with ENABLE_FUSED=true)
             SAIUtil.setParallelEncodingWriting(ENABLE_FUSED);
+            SAIUtil.setParallelFlushWriting(ENABLE_FUSED);
         }
 
         /**

@@ -119,10 +119,10 @@ public class CompactionGraph implements Closeable, Accountable
     @VisibleForTesting
     public static int PQ_TRAINING_SIZE = ProductQuantization.MAX_PQ_TRAINING_SET_SIZE;
 
-    @VisibleForTesting
-    public static boolean PARALLEL_ENCODING_WRITING = CassandraRelevantProperties.SAI_ENCODE_AND_WRITE_VECTOR_GRAPH_IN_PARALLEL_ENABLED.getBoolean();
-    private static int PARALLEL_ENCODING_WRITING_NUM_THREADS = CassandraRelevantProperties.SAI_ENCODE_AND_WRITE_VECTOR_GRAPH_IN_PARALLEL_NUM_THREADS.getInt();
-    private static boolean PARALLEL_ENCODING_WRITING_USE_DIRECT_BUFFERS = CassandraRelevantProperties.SAI_ENCODE_AND_WRITE_VECTOR_GRAPH_IN_PARALLEL_USE_DIRECT_BUFFERS.getBoolean();
+    // Read by CassandraOnHeapGraph too, for graphs it builds from sstables; tests set it directly.
+    public static boolean PARALLEL_ENCODING_WRITING = parallelEncodingWritingEnabled();
+    static int PARALLEL_ENCODING_WRITING_NUM_THREADS = parallelEncodingWritingNumThreads();
+    static boolean PARALLEL_ENCODING_WRITING_USE_DIRECT_BUFFERS = parallelEncodingWritingDirectBuffers();
 
     private final VectorType.VectorSerializer serializer;
     private final VectorSimilarityFunction similarityFunction;
@@ -242,6 +242,30 @@ public class CompactionGraph implements Closeable, Accountable
                                                                                      : null;
     }
 
+    // The parallel writer settings for graphs built from sstables: the cassandra.sai.vector.compaction.* property if set,
+    // else the deprecated name it replaces.
+
+    @VisibleForTesting
+    static boolean parallelEncodingWritingEnabled()
+    {
+        return CassandraRelevantProperties.SAI_VECTOR_COMPACTION_ENCODE_AND_WRITE_GRAPH_IN_PARALLEL_ENABLED
+               .getBoolean(CassandraRelevantProperties.SAI_ENCODE_AND_WRITE_VECTOR_GRAPH_IN_PARALLEL_ENABLED.getBoolean());
+    }
+
+    @VisibleForTesting
+    static int parallelEncodingWritingNumThreads()
+    {
+        return CassandraRelevantProperties.SAI_VECTOR_COMPACTION_ENCODE_AND_WRITE_GRAPH_IN_PARALLEL_NUM_THREADS
+               .getInt(CassandraRelevantProperties.SAI_ENCODE_AND_WRITE_VECTOR_GRAPH_IN_PARALLEL_NUM_THREADS.getInt());
+    }
+
+    @VisibleForTesting
+    static boolean parallelEncodingWritingDirectBuffers()
+    {
+        return CassandraRelevantProperties.SAI_VECTOR_COMPACTION_ENCODE_AND_WRITE_GRAPH_IN_PARALLEL_USE_DIRECT_BUFFERS
+               .getBoolean(CassandraRelevantProperties.SAI_ENCODE_AND_WRITE_VECTOR_GRAPH_IN_PARALLEL_USE_DIRECT_BUFFERS.getBoolean());
+    }
+
     private RandomAccessOnDiskGraphIndexWriter createTermsWriter(OrdinalMapper ordinalMapper, NVQuantization nvq) throws IOException
     {
         // We call termsFile.toJavaIOFile().toPath() to get a local file.
@@ -260,7 +284,9 @@ public class CompactionGraph implements Closeable, Accountable
                      .withMapper(ordinalMapper);
         if (compressor instanceof ProductQuantization && JVectorVersionUtil.shouldWriteFused(context.version()))
             writerBuilder.with(new FusedPQ(context.getIndexWriterConfig().getAnnMaxDegree(), (ProductQuantization) compressor));
-        return writerBuilder.build();
+        var writer = writerBuilder.build();
+        CassandraOnHeapGraph.recordGraphWriter(writer, PARALLEL_ENCODING_WRITING_NUM_THREADS, PARALLEL_ENCODING_WRITING_USE_DIRECT_BUFFERS);
+        return writer;
     }
 
     @Override

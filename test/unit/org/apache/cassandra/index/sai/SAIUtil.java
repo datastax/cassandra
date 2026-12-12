@@ -29,6 +29,7 @@ import org.apache.cassandra.db.Keyspace;
 import org.apache.cassandra.index.Index;
 import org.apache.cassandra.index.SecondaryIndexManager;
 import org.apache.cassandra.index.sai.disk.format.Version;
+import org.apache.cassandra.index.sai.disk.vector.CassandraOnHeapGraph;
 import org.apache.cassandra.index.sai.disk.vector.CompactionGraph;
 import org.apache.cassandra.index.sai.disk.vector.JVectorVersionUtil;
 import org.apache.cassandra.schema.Schema;
@@ -154,6 +155,11 @@ public class SAIUtil
     public static void setParallelEncodingWriting(boolean enabled)
     {
         CompactionGraph.PARALLEL_ENCODING_WRITING = enabled;
+    }
+
+    public static void setParallelFlushWriting(boolean enabled)
+    {
+        CassandraOnHeapGraph.PARALLEL_FLUSH_WRITING = enabled;
     }
 
     public static class CustomVersionSelector implements Version.Selector
