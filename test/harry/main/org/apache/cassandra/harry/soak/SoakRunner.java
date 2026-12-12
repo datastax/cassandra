@@ -552,6 +552,8 @@ public class SoakRunner
             System.out.flush();
             logger.error("Run ended with {}", outcome, failure);
         }
+        else
+            logger.info("Run ended with {}", outcome);
         System.out.flush();
         return outcome;
     }
@@ -616,6 +618,8 @@ public class SoakRunner
             {
                 for (int i = 0; i < schema.clusteringKeys.size(); i++)
                 {
+                    // A clustering column can be a ReversedType (DESC): unwrapped to query it like the ASC one, as
+                    // CreateIndexDDL.SAI.supportedQueries does. Regular and static columns are never reversed.
                     if (CreateIndexDDL.isSAIEqOnlyType(schema.clusteringKeys.get(i).type.asServerType().unwrap()))
                         eqOnlyClusteringColumns.add(i);
                 }

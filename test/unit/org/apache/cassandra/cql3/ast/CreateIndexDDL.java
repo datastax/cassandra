@@ -112,9 +112,11 @@ public class CreateIndexDDL implements Element
                                                                             UUIDType.instance);
 
     /**
-     * Whether SAI only supports equality, not range, queries on values of the given type. Mirrors
-     * {@code org.apache.cassandra.index.sai.IndexContext#supports}, which matches {@code SAI_EQ_ONLY} without
-     * unwrapping {@code ReversedType}, but unwraps it when checking for literal types.
+     * Whether the generated queries restrict a column of the given type with equality only, not ranges. This is a
+     * conservative restriction, not a mirror of {@code org.apache.cassandra.index.sai.IndexContext#supports}: that
+     * rejects ranges on a literal type only when its index cannot serve them (frozen and composite values, analyzed
+     * strings), so it also serves them on {@code text}, {@code ascii}, {@code boolean} and {@code uuid}.
+     * {@code SAI_EQ_ONLY} matches the exact type; only the literal check unwraps {@code ReversedType}.
      */
     public static boolean isSAIEqOnlyType(AbstractType<?> type)
     {
