@@ -149,7 +149,7 @@ public class SSTableAndMemTableDigestMatchTest extends CQLTester
     @Test
     public void testSelectColumnOfRowWithOlderComplexCellsInDse6Modes() throws Throwable
     {
-        for (String memtable : new String[]{ "skiplist", "trie", "trie_stage1", "trie_stage2", "trie_stage3" })
+        for (String memtable : writableMemtables("skiplist", "trie", "trie_stage1", "trie_stage2", "trie_stage3"))
         {
             createTable("CREATE TABLE %s (k int, c int, v1 int, m map<int, int>, PRIMARY KEY (k, c)) " +
                         "WITH memtable = '" + memtable + '\'');

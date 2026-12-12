@@ -31,6 +31,7 @@ import javax.annotation.Nullable;
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Objects;
 import com.google.common.collect.ImmutableMap;
+import com.google.common.collect.ImmutableSet;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -109,7 +110,7 @@ public final class MemtableParams
             }
 
             map.put("class", className);
-            if (definition.parameters != null)
+            if (definition.parameters != null && writesCC4Parameters(className))
                 map.putAll(definition.parameters);
             return map;
         }
@@ -149,7 +150,21 @@ public final class MemtableParams
     private static final Map<String, ParameterizedClass>
         CONFIGURATION_DEFINITIONS = expandDefinitions(DatabaseDescriptor.getMemtableConfigurations());
     private static final Map<String, MemtableParams> CONFIGURATIONS = new HashMap<>();
+    // db/memtable on DataStax 4.0
+    private static final Set<String> CC4_MEMTABLE_CLASSES = ImmutableSet.of("SkipListMemtable",
+                                                                            "TrieMemtable",
+                                                                            "TrieMemtableStage1",
+                                                                            "PersistentMemoryMemtable");
     public static final MemtableParams DEFAULT = get(null);
+
+    /**
+     * Whether the CC4 map form of a memtable class carries the parameters of its configuration: the memtables of
+     * DataStax 4.0 take none, apart from PersistentMemoryMemtable's skipCommitLog.
+     */
+    private static boolean writesCC4Parameters(String className)
+    {
+        return !CC4_MEMTABLE_CLASSES.contains(className) || className.equals("PersistentMemoryMemtable");
+    }
 
     public static Set<String> knownDefinitions()
     {
@@ -470,7 +485,7 @@ public final class MemtableParams
             return ImmutableMap.of();
 
         // Validate and map the configuration key to CC4 class name
-        // This also validates CC4 compatibility (rejects sharded types, unknown configs)
+        // This also validates CC4 compatibility (rejects classes CC4 doesn't have, unknown configs)
         String className = mapCC5KeyToCC4ClassName(configurationKey, mode);
 
         // Get the configuration definition to access parameters
@@ -479,7 +494,7 @@ public final class MemtableParams
         // Build the map with class name and any additional parameters
         Map<String, String> map = new HashMap<>();
         map.put("class", className);
-        if (definition != null && definition.parameters != null)
+        if (definition != null && definition.parameters != null && writesCC4Parameters(className))
             map.putAll(definition.parameters);
 
         return map;
@@ -518,7 +533,7 @@ public final class MemtableParams
      * This method combines validation and mapping for use in CC4 compatibility mode.
      *
      * @param configKey The CC5 configuration key (e.g., "trie", "skiplist")
-     * @param mode The storage compatibility mode the refusal of a sharded type names
+     * @param mode The storage compatibility mode the schema is written in
      * @return The corresponding CC4 class name (e.g., "TrieMemtable")
      * @throws ConfigurationException if the configuration is not compatible with CC4
      */
@@ -526,20 +541,6 @@ public final class MemtableParams
     {
         if (configKey == null || configKey.isEmpty())
             throw new ConfigurationException("Configuration key cannot be null or empty");
-
-        // Check if this is a CC5-only memtable type
-        // ShardedSkipListMemtable and related sharded types don't exist in CC4
-        String lowerKey = configKey.toLowerCase();
-        if (lowerKey.contains("sharded"))
-        {
-            throw new ConfigurationException(
-                String.format("Memtable configuration '%s' is not compatible with CC4. " +
-                             "Sharded memtable types were introduced in CC5. " +
-                             "Please use 'skiplist' or 'trie' when storage_compatibility_mode is %s.",
-                             configKey,
-                             mode == StorageCompatibilityMode.HCD_1 || mode == StorageCompatibilityMode.CASSANDRA_4
-                             ? "HCD_1 or CASSANDRA_4" : mode.name()));
-        }
 
         // Check if the configuration key exists in CONFIGURATION_DEFINITIONS
         // This ensures we're not trying to write an unknown/invalid configuration
@@ -563,10 +564,23 @@ public final class MemtableParams
                              configKey));
         }
 
+        boolean standardPackage = !className.contains(".") || className.startsWith("org.apache.cassandra.db.memtable.");
+
         // Strip the standard Cassandra memtable package prefix
         if (className.startsWith("org.apache.cassandra.db.memtable."))
         {
             className = className.substring("org.apache.cassandra.db.memtable.".length());
+        }
+
+        if (standardPackage && !CC4_MEMTABLE_CLASSES.contains(className))
+        {
+            throw new ConfigurationException(
+                String.format("Memtable configuration '%s' is not compatible with CC4, which has no memtable class %s. " +
+                             "Please use 'skiplist' or 'trie' when storage_compatibility_mode is %s.",
+                             configKey,
+                             className,
+                             mode == StorageCompatibilityMode.HCD_1 || mode == StorageCompatibilityMode.CASSANDRA_4
+                             ? "HCD_1 or CASSANDRA_4" : mode.name()));
         }
 
         return className;

@@ -178,6 +178,7 @@ public class MemtableThreadedTest extends CQLTester
     {
         Assume.assumeFalse("Cannot use skiplist_sharded in CC4 compatibility mode.",
                            DatabaseDescriptor.getStorageCompatibilityMode().isBefore(5) && memtableClass.contains("sharded"));
+        Assume.assumeTrue(isMemtableWritable(memtableClass));
         keyspace = createKeyspace("CREATE KEYSPACE %s with replication = { 'class' : 'SimpleStrategy', 'replication_factor' : 1 } and durable_writes = false");
         table = createTable(keyspace, "CREATE TABLE %s ( pk bigint, ck bigint, value bigint, seq bigint, PRIMARY KEY(pk, ck))" +
                                       " with compression = {'enabled': false}" +
