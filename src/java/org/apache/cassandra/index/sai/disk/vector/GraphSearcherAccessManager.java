@@ -56,9 +56,15 @@ public class GraphSearcherAccessManager
      */
     public void release()
     {
-        searcher.endSearch();
-        if (!locked.compareAndSet(true, false))
-            throw new IllegalStateException("GraphAccessManager is already unlocked");
+        try
+        {
+            searcher.endSearch();
+        }
+        finally
+        {
+            if (!locked.compareAndSet(true, false))
+                throw new IllegalStateException("GraphAccessManager is already unlocked");
+        }
     }
 
     /**
@@ -67,8 +73,14 @@ public class GraphSearcherAccessManager
      */
     public void forceRelease()
     {
-        searcher.endSearch();
-        locked.set(false);
+        try
+        {
+            searcher.endSearch();
+        }
+        finally
+        {
+            locked.set(false);
+        }
     }
 
     /**
