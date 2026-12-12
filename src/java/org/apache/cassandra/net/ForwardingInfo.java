@@ -18,6 +18,9 @@
 package org.apache.cassandra.net;
 
 import com.google.common.base.Preconditions;
+import com.google.common.primitives.Ints;
+import com.google.common.primitives.Longs;
+import org.apache.cassandra.db.TypeSizes;
 import org.apache.cassandra.io.IVersionedSerializer;
 import org.apache.cassandra.io.util.DataInputPlus;
 import org.apache.cassandra.io.util.DataOutputPlus;
@@ -51,6 +54,18 @@ public final class ForwardingInfo implements Serializable
     }
 
     /**
+     * @return {@code true} if all the targets get the message under {@code id} (never from a DSE 6 coordinator)
+     */
+    public boolean useSameMessageID(long id)
+    {
+        for (int i = 0; i < messageIds.length; i++)
+            if (id != messageIds[i])
+                return false;
+
+        return true;
+    }
+
+    /**
      * Apply the provided consumer to all (host, message_id) pairs.
      */
     public void forEach(BiConsumer<Long, InetAddressAndPort> biConsumer)
@@ -59,37 +74,46 @@ public final class ForwardingInfo implements Serializable
             biConsumer.accept(messageIds[i], targets.get(i));
     }
 
+    /** Below 4.0 (DSE 6 mode), the Cassandra 3.0 {@code FWD_TO} layout: int count and ids, addresses without port. */
     static final IVersionedSerializer<ForwardingInfo> serializer = new IVersionedSerializer<ForwardingInfo>()
     {
         public void serialize(ForwardingInfo forwardTo, DataOutputPlus out, int version) throws IOException
         {
-            assert version >= VERSION_40;
+            boolean pre40 = DseCompat.isPre40Layout(version);
+            assert pre40 || version >= VERSION_40;
             long[] ids = forwardTo.messageIds;
             List<InetAddressAndPort> targets = forwardTo.targets;
 
             int count = ids.length;
-            out.writeUnsignedVInt32(count);
+            if (pre40)
+                out.writeInt(count);
+            else
+                out.writeUnsignedVInt32(count);
 
             for (int i = 0; i < count; i++)
             {
                 inetAddressAndPortSerializer.serialize(targets.get(i), out, version);
-                out.writeUnsignedVInt(ids[i]);
+                if (pre40)
+                    out.writeInt(Ints.checkedCast(ids[i]));
+                else
+                    out.writeUnsignedVInt(ids[i]);
             }
         }
 
         public long serializedSize(ForwardingInfo forwardTo, int version)
         {
-            assert version >= VERSION_40;
+            boolean pre40 = DseCompat.isPre40Layout(version);
+            assert pre40 || version >= VERSION_40;
             long[] ids = forwardTo.messageIds;
             List<InetAddressAndPort> targets = forwardTo.targets;
 
             int count = ids.length;
-            long size = computeUnsignedVIntSize(count);
+            long size = pre40 ? TypeSizes.sizeof(count) : computeUnsignedVIntSize(count);
 
             for (int i = 0; i < count; i++)
             {
                 size += inetAddressAndPortSerializer.serializedSize(targets.get(i), version);
-                size += computeUnsignedVIntSize(ids[i]);
+                size += pre40 ? TypeSizes.INT_SIZE : computeUnsignedVIntSize(ids[i]);
             }
 
             return size;
@@ -97,6 +121,8 @@ public final class ForwardingInfo implements Serializable
 
         public ForwardingInfo deserialize(DataInputPlus in, int version) throws IOException
         {
+            if (DseCompat.isPre40Layout(version))
+                return deserializePre40(in, version);
             assert version >= VERSION_40;
             int count = in.readUnsignedVInt32();
 
@@ -110,6 +136,28 @@ public final class ForwardingInfo implements Serializable
             }
 
             return new ForwardingInfo(targets, ids);
+        }
+
+        /**
+         * Nothing is sized from the count the peer sent: a count larger than the targets that follow fails at the end
+         * of the value, which the reader of pre-4.0 params bounds by its declared length.
+         */
+        private ForwardingInfo deserializePre40(DataInputPlus in, int version) throws IOException
+        {
+            int count = in.readInt();
+            if (count < 0)
+                throw new IOException("The pre-4.0 param FWD_TO has a negative count of targets: " + count);
+
+            List<Long> ids = new ArrayList<>();
+            List<InetAddressAndPort> targets = new ArrayList<>();
+
+            for (int i = 0; i < count; i++)
+            {
+                targets.add(inetAddressAndPortSerializer.deserialize(in, version));
+                ids.add((long) in.readInt());
+            }
+
+            return new ForwardingInfo(targets, Longs.toArray(ids));
         }
     };
 }

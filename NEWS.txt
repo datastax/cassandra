@@ -113,11 +113,12 @@ Upgrading
     - memtable_offheap_space: 0 is now rejected at startup when memtable_allocation_type is
     offheap_buffers or offheap_objects. Set a positive memtable_offheap_space, or an allocation
     type that does not allocate off-heap. See CASSANDRA-21019.
-    - In storage_compatibility_mode UPGRADING, expirations stay limited to 2038-01-19T03:14:06Z, as in HCD_1 and
-      CASSANDRA_4; only a node in NONE accepts them up to 2106. Earlier releases lifted the limit in UPGRADING once
-      every node ran 5.0, although the nodes still in HCD_1 or CASSANDRA_4 stored such expirations in formats that read
-      them back as invalid, expiring on 2106-02-07. Clients such as CQLSSTableWriter and the offline tools run as in
-      NONE in every mode and accept them.
+    - In storage_compatibility_mode UPGRADING, expirations stay limited to 2038-01-19T03:14:06Z, as in HCD_1,
+      CASSANDRA_4, DSE_6_8 and DSE_6_9; only a node in NONE accepts them up to 2106. Earlier releases lifted the limit
+      in UPGRADING once every node ran 5.0, although the nodes still in HCD_1 or CASSANDRA_4 stored such expirations in
+      formats that read them back as invalid, expiring on 2106-02-07. Clients such as CQLSSTableWriter and the offline
+      tools run as in NONE in every mode and accept them, except when the configured mode is DSE_6_8 or DSE_6_9: their
+      sstables (bti bb) store 32-bit deletion times, so the 2038 limit applies.
 
 5.0.7
 ======

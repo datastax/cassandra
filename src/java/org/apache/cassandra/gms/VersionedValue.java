@@ -22,6 +22,8 @@ import java.io.DataOutputStream;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.util.Collection;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
@@ -32,6 +34,7 @@ import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Iterables;
 import org.apache.commons.lang3.StringUtils;
 
+import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.db.TypeSizes;
 import org.apache.cassandra.dht.IPartitioner;
 import org.apache.cassandra.dht.Token;
@@ -40,8 +43,10 @@ import org.apache.cassandra.io.sstable.format.Version;
 import org.apache.cassandra.io.util.DataInputPlus;
 import org.apache.cassandra.io.util.DataOutputPlus;
 import org.apache.cassandra.locator.InetAddressAndPort;
+import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.utils.FBUtilities;
+import org.apache.cassandra.utils.JsonUtils;
 
 import static java.nio.charset.StandardCharsets.ISO_8859_1;
 
@@ -328,9 +333,36 @@ public class VersionedValue implements Comparable<VersionedValue>
             return new VersionedValue(String.valueOf(version));
         }
 
+        /**
+         * The {@code NET_VERSION} this node gossips. In DSE 6 compatibility mode it is
+         * {@link DseCompat#NET_VERSION_PUBLISHED}: DSE cannot parse this software's messaging version, and the
+         * peers of this software negotiate the real version in the handshake anyway.
+         */
         public VersionedValue networkVersion()
         {
-            return new VersionedValue(String.valueOf(MessagingService.current_version));
+            int version = DseCompat.isDse6() ? DseCompat.NET_VERSION_PUBLISHED : MessagingService.current_version;
+            return new VersionedValue(String.valueOf(version));
+        }
+
+        /**
+         * DSE's {@code DSE_GOSSIP_STATE} for this node. In the DSE 6 mode a {@code dse_version} below 6.8.2 keeps DSE
+         * nodes from sending this node index range reads as {@code READS.MULTI_RANGE_READ}, which it cannot receive;
+         * the other entries are those DSE writes, without server id and node health; DSE 5.1 writes no cluster and
+         * partitioner names.
+         */
+        public VersionedValue dseState(String dseVersion)
+        {
+            Map<String, Object> state = new LinkedHashMap<>();
+            if (DseCompat.isDse6())
+                state.put("cluster_name", DatabaseDescriptor.getClusterName());
+            state.put("dse_version", dseVersion);
+            state.put("graph", false);
+            state.put("workload", DseGossipStates.DSE_WORKLOAD);
+            state.put("workloads", DseGossipStates.DSE_WORKLOAD);
+            state.put("active", "true");
+            if (DseCompat.isDse6())
+                state.put("partitioner_name", DatabaseDescriptor.getPartitionerName());
+            return new VersionedValue(JsonUtils.writeAsJsonString(state));
         }
 
         public VersionedValue internalIP(InetAddress private_ip)

@@ -24,8 +24,11 @@ import java.util.Collections;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 import java.util.function.BiConsumer;
 import java.util.stream.Collectors;
+
+import javax.annotation.Nullable;
 
 import com.google.common.annotations.VisibleForTesting;
 import org.slf4j.Logger;
@@ -36,16 +39,21 @@ import org.apache.cassandra.concurrent.Stage;
 import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.db.Mutation;
+import org.apache.cassandra.exceptions.RequestFailureReason;
 import org.apache.cassandra.gms.ApplicationState;
 import org.apache.cassandra.gms.EndpointState;
 import org.apache.cassandra.gms.Gossiper;
 import org.apache.cassandra.gms.IEndpointStateChangeSubscriber;
 import org.apache.cassandra.gms.VersionedValue;
 import org.apache.cassandra.locator.InetAddressAndPort;
+import org.apache.cassandra.net.DseCompat;
+import org.apache.cassandra.net.DseCompatRefusals;
+import org.apache.cassandra.net.DseDialectVersions;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.schema.SchemaTransformation.SchemaTransformationResult;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.utils.FBUtilities;
+import org.apache.cassandra.utils.NoSpamLogger;
 import org.apache.cassandra.utils.Pair;
 import org.apache.cassandra.utils.concurrent.AsyncPromise;
 import org.apache.cassandra.utils.concurrent.Awaitable;
@@ -56,8 +64,17 @@ public class DefaultSchemaUpdateHandler implements SchemaUpdateHandler, IEndpoin
 {
     private static final Logger logger = LoggerFactory.getLogger(DefaultSchemaUpdateHandler.class);
 
+    /** The key under which the DSE 6 mode counts the schema pulls answered with no schema. */
+    public static final String SCHEMA_PULL_WITHOUT_SCHEMA = "schema pull (answered with no schema)";
+
+    /** The key under which the DSE 6 mode counts the ignored schema pushes. */
+    public static final String SCHEMA_PUSH_IGNORED = "schema push (ignored)";
+
     @VisibleForTesting
     final MigrationCoordinator migrationCoordinator;
+
+    /** Its peer versions tell a DSE 6 peer in the DSE 6 mode. */
+    private final MessagingService messagingService;
 
     private final boolean requireSchemas;
     private final BiConsumer<SchemaTransformationResult, Boolean> updateCallback;
@@ -86,11 +103,17 @@ public class DefaultSchemaUpdateHandler implements SchemaUpdateHandler, IEndpoin
                                       boolean requireSchemas,
                                       BiConsumer<SchemaTransformationResult, Boolean> updateCallback)
     {
+        this.messagingService = messagingService;
         this.requireSchemas = requireSchemas;
         this.updateCallback = updateCallback;
         this.migrationCoordinator = migrationCoordinator == null ? createMigrationCoordinator(messagingService) : migrationCoordinator;
         Gossiper.instance.register(this);
         SchemaPushVerbHandler.instance.register(msg -> {
+            if (DseCompat.enabled() && !this.migrationCoordinator.exchangesSchemaWith(msg.from()))
+            {
+                ignoreSchemaPush(msg.from());
+                return;
+            }
             synchronized (this)
             {
                 if (requestedReset == null)
@@ -100,7 +123,11 @@ public class DefaultSchemaUpdateHandler implements SchemaUpdateHandler, IEndpoin
         SchemaPullVerbHandler.instance.register(msg -> {
             try
             {
-                messagingService.send(msg.responseWith(getSchemaMutations()), msg.from());
+                Collection<Mutation> answer = schemaMutationsForPull(msg.from());
+                if (answer == null)
+                    messagingService.send(msg.failureResponse(RequestFailureReason.UNKNOWN), msg.from());
+                else
+                    messagingService.send(msg.responseWith(answer), msg.from());
             }
             catch (RuntimeException ex)
             {
@@ -340,6 +367,44 @@ public class DefaultSchemaUpdateHandler implements SchemaUpdateHandler, IEndpoin
             requestedReset = null;
         }
         applyMutations(mutations);
+    }
+
+    /**
+     * This node's schema; in the DSE 6 mode, for a peer it does not exchange its schema with, none for a DSE 6 peer
+     * (counted), and null, to be answered with a failure so the peer retries, for any other.
+     */
+    @VisibleForTesting
+    @Nullable
+    Collection<Mutation> schemaMutationsForPull(InetAddressAndPort from)
+    {
+        if (DseCompat.enabled() && !migrationCoordinator.exchangesSchemaWith(from))
+        {
+            if (!DseDialectVersions.isPre40(messagingService.versions, from))
+            {
+                NoSpamLogger.log(logger, NoSpamLogger.Level.INFO, 10, TimeUnit.MINUTES,
+                                 "Answering with a failure the schema pulls of peers not at this node's messaging " +
+                                 "version (first: {}): the DSE modes send the schema only at that version", from);
+                return null;
+            }
+            DseCompatRefusals.refused(SCHEMA_PULL_WITHOUT_SCHEMA);
+            NoSpamLogger.log(logger, NoSpamLogger.Level.INFO, 10, TimeUnit.MINUTES,
+                             "Answering with no schema the schema pulls of DSE nodes (first: {}): in the DSE " +
+                             "modes no schema crosses between this node and DSE nodes", from);
+            return Collections.emptyList();
+        }
+        return getSchemaMutations();
+    }
+
+    /**
+     * In the DSE 6 mode, drops a push from a peer not at this node's messaging version (counted). A node of this
+     * software not known yet reaches this node by the pull that follows its gossiped schema version.
+     */
+    private static void ignoreSchemaPush(InetAddressAndPort from)
+    {
+        DseCompatRefusals.refused(SCHEMA_PUSH_IGNORED);
+        NoSpamLogger.log(logger, NoSpamLogger.Level.WARN, 10, TimeUnit.MINUTES,
+                         "Ignoring the schema pushes of peers not at this node's messaging version (first: {}): in " +
+                         "the DSE modes a DSE node's schema change does not reach this node", from);
     }
 
     private synchronized Collection<Mutation> getSchemaMutations()

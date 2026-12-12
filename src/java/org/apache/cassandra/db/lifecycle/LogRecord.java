@@ -49,6 +49,7 @@ import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.io.util.FileUtils;
 import org.apache.cassandra.io.util.PathUtils;
+import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.utils.FBUtilities;
 
 import static org.apache.cassandra.io.sstable.Descriptor.TMP_EXT;
@@ -178,7 +179,7 @@ final class LogRecord
     public static LogRecord make(Type type, SSTable table)
     {
         String absoluteTablePath = table.descriptor.baseFileUri() + Component.SEPARATOR;
-        return make(type, getExistingFiles(absoluteTablePath), table.getComponentSize(), absoluteTablePath);
+        return makeForSSTable(type, getExistingFiles(absoluteTablePath), table.getComponentSize(), absoluteTablePath);
     }
 
     public static Map<SSTable, LogRecord> make(Type type, Iterable<SSTableReader> tables)
@@ -196,9 +197,26 @@ final class LogRecord
             List<File> filesOnDisk = entry.getValue();
             String baseFileName = entry.getKey();
             SSTable sstable = absolutePaths.get(baseFileName);
-            records.put(sstable, make(type, filesOnDisk, sstable.getComponentSize(), baseFileName));
+            records.put(sstable, makeForSSTable(type, filesOnDisk, sstable.getComponentSize(), baseFileName));
         }
         return records;
+    }
+
+    /** The record of an sstable; in a DSE mode a remove record includes the stats file ({@link DseTransactionLogs}). */
+    private static LogRecord makeForSSTable(Type type, List<File> files, int minFiles, String uri)
+    {
+        String absolutePath = DseTransactionLogs.recordPath(uri);
+        if (type == Type.REMOVE && DseCompat.writesForDse() && !INCLUDE_STATS_FOR_TESTS)
+        {
+            List<File> withoutTemporaryFiles = new ArrayList<>(files.size());
+            for (File file : files)
+            {
+                if (!file.name().endsWith(TMP_EXT))
+                    withoutTemporaryFiles.add(file);
+            }
+            return make(type, withoutTemporaryFiles, minFiles, absolutePath, true);
+        }
+        return make(type, files, minFiles, absolutePath);
     }
 
     public LogRecord withExistingFiles(List<File> existingFiles)
@@ -213,7 +231,8 @@ final class LogRecord
      * We create a LogRecord based on the files on disk; there's some subtlety around how we handle stats files as the
      * timestamp can be mutated by the async completion of compaction if things race with node shutdown. To work around this,
      * we don't take the stats file timestamp into account when calculating nor using the timestamps for all the components
-     * as we build the LogRecord.
+     * as we build the LogRecord (except for the remove records written in a DSE mode, see
+     * {@link #makeForSSTable}).
      */
     public static LogRecord make(Type type, List<File> files, int minFiles, String absolutePath)
     {
@@ -224,7 +243,8 @@ final class LogRecord
      * In most cases we skip including the stats file timestamp entirely as it can be mutated during anticompaction
      * and thus "invalidate" the LogRecord. There is an edge case where we have a LogRecord that was written w/the wrong
      * timestamp (i.e. included a mutated stats file) and we need the node to come up, so we need to expose the selective
-     * ability to either include the stats file timestamp or not.
+     * ability to either include the stats file timestamp or not. In a DSE mode the remove records are
+     * written with it (see {@link #makeForSSTable}).
      *
      * See {@link LogFile#verifyRecord}
      */

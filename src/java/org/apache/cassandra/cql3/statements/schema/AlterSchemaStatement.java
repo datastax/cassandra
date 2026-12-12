@@ -18,6 +18,7 @@
 package org.apache.cassandra.cql3.statements.schema;
 
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
 
@@ -31,10 +32,12 @@ import org.apache.cassandra.cql3.QueryOptions;
 import org.apache.cassandra.db.compaction.TimeWindowCompactionStrategy;
 import org.apache.cassandra.db.guardrails.Guardrails;
 import org.apache.cassandra.exceptions.InvalidRequestException;
+import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.schema.*;
 import org.apache.cassandra.schema.Keyspaces.KeyspacesDiff;
 import org.apache.cassandra.service.ClientState;
 import org.apache.cassandra.service.ClientWarn;
+import org.apache.cassandra.service.DseUpgradeGuards;
 import org.apache.cassandra.service.QueryState;
 import org.apache.cassandra.transport.Dispatcher;
 import org.apache.cassandra.transport.Event.SchemaChange;
@@ -130,7 +133,9 @@ public abstract class AlterSchemaStatement implements CQLStatement.SingleKeyspac
 
         validateKeyspaceName(keyspaceName, AlterSchemaStatement::ire);
 
-        SchemaTransformationResult result = Schema.instance.transform(this, locally);
+        SchemaTransformation transformation = DseUpgradeGuards.schemaChangesFrozen() || DseCompat.isDse51()
+                                              ? new DseSchemaStatement(this) : this;
+        SchemaTransformationResult result = Schema.instance.transform(transformation, locally);
 
         clientWarnings(result.diff).forEach(ClientWarn.instance::warn);
 
@@ -149,6 +154,50 @@ public abstract class AlterSchemaStatement implements CQLStatement.SingleKeyspac
             createdResources(result.diff).forEach(r -> grantPermissionsOnResource(r, user));
 
         return new ResultMessage.SchemaChange(schemaChangeEvent(result.diff));
+    }
+
+    /**
+     * A schema statement under the schema freeze of a DSE mode, or in the DSE 5.1 mode, client or internal: applied
+     * like the statement, by the same handler under the same lock, it refuses a frozen result that differs from the
+     * schema, so a statement that changes nothing runs, and a compressor or column type DSE 5.1 does not read. The
+     * statement is applied in full first, so one that fails to apply fails with its own error. It holds no state: a
+     * handler may apply it more than once, and each application counts its refusal.
+     */
+    private static final class DseSchemaStatement implements SchemaTransformation
+    {
+        private final AlterSchemaStatement statement;
+
+        private DseSchemaStatement(AlterSchemaStatement statement)
+        {
+            this.statement = statement;
+        }
+
+        @Override
+        public Keyspaces apply(Keyspaces schema)
+        {
+            Keyspaces after = statement.apply(schema);
+            // a frozen schema refuses every change: compressors and column types are checked only under allow_ddl
+            if (!DseUpgradeGuards.schemaChangesFrozen())
+            {
+                Dse51Compressors.checkSchemaChange(after);
+                Dse51ColumnTypes.checkSchemaChange(after);
+            }
+            else if (!Keyspaces.diff(schema, after).isEmpty())
+                DseUpgradeGuards.refuseSchemaChange();
+            return after;
+        }
+
+        @Override
+        public Optional<Long> fixedTimestampMicros()
+        {
+            return statement.fixedTimestampMicros();
+        }
+
+        @Override
+        public String toString()
+        {
+            return statement.toString();
+        }
     }
 
     protected void validateDefaultTimeToLive(TableParams params)

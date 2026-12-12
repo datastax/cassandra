@@ -42,6 +42,7 @@ import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.TableId;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.service.ClientState;
+import org.apache.cassandra.service.DseUpgradeGuards;
 import org.apache.cassandra.service.QueryState;
 import org.apache.cassandra.service.StorageProxy;
 import org.apache.cassandra.transport.Dispatcher;
@@ -93,6 +94,8 @@ public class TruncateStatement implements CQLStatement, CQLStatement.SingleKeysp
     @Override
     public ResultMessage execute(QueryState state, QueryOptions options, Dispatcher.RequestTime requestTime) throws InvalidRequestException, TruncateException
     {
+        // before the try, which would wrap the refusal into a TruncateException
+        DseUpgradeGuards.refuseTruncate(keyspace(), name());
         try
         {
             TableMetadata metaData = Schema.instance.getTableMetadata(keyspace(), name());
@@ -120,6 +123,8 @@ public class TruncateStatement implements CQLStatement, CQLStatement.SingleKeysp
 
     public ResultMessage executeLocally(QueryState state, QueryOptions options)
     {
+        // before the try, which would wrap the refusal into a TruncateException
+        DseUpgradeGuards.refuseTruncate(keyspace(), name());
         try
         {
             TableMetadata metaData = Schema.instance.getTableMetadata(keyspace(), name());

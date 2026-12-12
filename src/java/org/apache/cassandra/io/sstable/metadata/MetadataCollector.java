@@ -41,6 +41,7 @@ import org.apache.cassandra.db.rows.Cell;
 import org.apache.cassandra.db.rows.Unfiltered;
 import org.apache.cassandra.io.sstable.SSTable;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
+import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.service.ActiveRepairService;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.utils.ByteBufferUtil;
@@ -57,8 +58,30 @@ public class MetadataCollector implements PartitionStatisticsCollector
 
     private long currentPartitionCells = 0;
 
+    /**
+     * The bucket count of the cell count histogram DSE 6 writes, the count before CASSANDRA-15164: DSE's
+     * {@code MetadataCollector.defaultCellPerPartitionCountHistogram} asks for 114 buckets, 115 entries (114 bucket
+     * offsets and the overflow bucket) in {@code Statistics.db}, in each of the 94 releases DSE 6.8.0 to 6.8.66 and
+     * 6.9.0 to 6.9.26, and CASSANDRA-15164's 118 is in none of them (the sstables DSE 6.8.65 and 6.9.26 wrote under
+     * {@code test/data/dse-compat} agree), and in DSE 5.1; outside the DSE modes this software writes 118 buckets, 119
+     * entries. DSE adds the histograms of a table's sstables up in {@code TableMetrics.combineHistograms}, the code
+     * before CASSANDRA-16259, with no check that they have the same length: when a shorter histogram
+     * follows a longer one it fails, as DSE 6.8.65's {@code nodetool tablehistograms} and insights reporting did after
+     * a rollback with {@code Index 115 out of bounds for length 115} on a table holding sstables of both lengths; in the
+     * other order it does not fail, but the counts of the sstables between the first one and the first longer histogram
+     * are lost.
+     */
+    static final int DSE_CELL_COUNT_BUCKETS = 114;
+
+    /**
+     * The cell count histogram of a new sstable: in a DSE mode, for the node and for tools
+     * ({@link DseCompat#writesForDse()}), with the {@link #DSE_CELL_COUNT_BUCKETS} buckets DSE uses, whose largest
+     * offset is 1996099046 cells, just under the documented limit of 2 billion cells per partition; otherwise 118.
+     */
     static EstimatedHistogram defaultCellPerPartitionCountHistogram()
     {
+        if (DseCompat.writesForDse())
+            return new EstimatedHistogram(DSE_CELL_COUNT_BUCKETS);
         // EH of 118 can track a max value of 4139110981, i.e., > 4B cells
         return new EstimatedHistogram(118);
     }

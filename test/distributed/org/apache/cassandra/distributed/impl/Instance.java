@@ -98,6 +98,7 @@ import org.apache.cassandra.distributed.mock.nodetool.InternalNodeProbe;
 import org.apache.cassandra.distributed.mock.nodetool.InternalNodeProbeFactory;
 import org.apache.cassandra.distributed.shared.Metrics;
 import org.apache.cassandra.distributed.shared.ThrowingRunnable;
+import org.apache.cassandra.exceptions.StartupException;
 import org.apache.cassandra.gms.Gossiper;
 import org.apache.cassandra.hints.DTestSerializer;
 import org.apache.cassandra.hints.HintsService;
@@ -637,6 +638,7 @@ public class Instance extends IsolatedExecutor implements IInvokableInstance
                 FileUtils.setFSErrorHandler(new DefaultFSErrorHandler());
                 CassandraDaemon.getInstanceForTesting().migrateSystemDataIfNeeded();
                 CassandraDaemon.logSystemInfo(inInstancelogger);
+                CassandraDaemon.getInstanceForTesting().runStartupChecksBeforeCommitLogStart();
                 CommitLog.instance.start();
 
                 // MessagingService setup needs to be configured before any interaction with Schema because Schema
@@ -676,6 +678,15 @@ public class Instance extends IsolatedExecutor implements IInvokableInstance
                     throw e;
                 }
 
+                try
+                {
+                    CassandraDaemon.getInstanceForTesting().verifyDseSchemaAtStartup();
+                }
+                catch (StartupException e)
+                {
+                    throw new RuntimeException(e.getMessage(), e);
+                }
+
                 // Start up virtual table support
                 CassandraDaemon.getInstanceForTesting().setupVirtualKeyspaces();
 
@@ -709,6 +720,16 @@ public class Instance extends IsolatedExecutor implements IInvokableInstance
                 }
 
                 Verb.HINT_REQ.unsafeSetSerializer(DTestSerializer::new);
+
+                // as CassandraDaemon.setup, before the node joins the ring
+                try
+                {
+                    CassandraDaemon.getInstanceForTesting().verifyDseAccessControlAtStartup();
+                }
+                catch (StartupException e)
+                {
+                    throw new RuntimeException(e.getMessage(), e);
+                }
 
                 if (config.has(NETWORK))
                     MessagingService.instance().listen();
@@ -941,13 +962,13 @@ public class Instance extends IsolatedExecutor implements IInvokableInstance
                                 () -> SharedExecutorPool.SHARED.shutdownAndWait(1L, MINUTES)
             );
 
-            // The deletions of the sstables a compaction made obsolete run on the non-periodic tasks executor, queued when
-            // the last reference to each goes, and SSTableReader.GlobalTidy deletes nothing for a descriptor that is no
-            // longer in its lookup, which SSTableReader.shutdownBlocking clears. Compactions can finish during this stop
-            // (for instance one triggered by the flush of the schema tables at the start of the stop), and the stages and
-            // the shared executor pool can hold the last reference to an input until they are down: only then let the
-            // queued deletions run, and clear the lookup after them, or the inputs and the compaction's committed
-            // transaction log stay on disk after the stop.
+            // The deletions of the sstables a compaction made obsolete run on the non-periodic tasks executor, queued
+            // when the last reference to each goes, and SSTableReader.GlobalTidy deletes nothing for a descriptor that
+            // is no longer in its lookup, which SSTableReader.shutdownBlocking clears. Compactions can finish during
+            // this stop (for instance one triggered by the flush of the schema tables at the start of the stop), and
+            // the stages and the shared executor pool can hold the last reference to an input until they are down:
+            // only then let the queued deletions run, and clear the lookup after them, or the inputs and the
+            // compaction's committed transaction log stay on disk after the stop.
             error = parallelRun(error, executor, () -> waitForDeletions(1L, MINUTES));
             error = parallelRun(error, executor, () -> SSTableReader.shutdownBlocking(1L, MINUTES));
 
@@ -1191,11 +1212,13 @@ public class Instance extends IsolatedExecutor implements IInvokableInstance
      * tasks executor run. After a drain that executor is already shut down and its queued tasks were dropped, so there
      * is nothing to wait for.
      */
-    private static void waitForDeletions(long timeout, TimeUnit unit) throws InterruptedException, ExecutionException, TimeoutException
+    private static void waitForDeletions(long timeout, TimeUnit unit)
+    throws InterruptedException, ExecutionException, TimeoutException
     {
         if (ScheduledExecutors.nonPeriodicTasks.isShutdown())
             return;
-        Future<?> barrier = ScheduledExecutors.nonPeriodicTasks.schedule(Runnables.doNothing(), 0, TimeUnit.MILLISECONDS);
+        Future<?> barrier = ScheduledExecutors.nonPeriodicTasks.schedule(Runnables.doNothing(), 0,
+                                                                        TimeUnit.MILLISECONDS);
         try
         {
             barrier.get(timeout, unit);
@@ -1203,7 +1226,8 @@ public class Instance extends IsolatedExecutor implements IInvokableInstance
         catch (TimeoutException e)
         {
             barrier.cancel(false);
-            TimeoutException failure = new TimeoutException("Timed out after " + unit.toMillis(timeout) + " ms waiting for the queued sstable deletions");
+            TimeoutException failure = new TimeoutException("Timed out after " + unit.toMillis(timeout) +
+                                                            " ms waiting for the queued sstable deletions");
             failure.initCause(e);
             throw failure;
         }

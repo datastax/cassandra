@@ -79,6 +79,9 @@ public class CompressedSequentialWriter extends SequentialWriter
 
     private final int maxCompressedLength;
 
+    /** Written as Cassandra 3.x writes the data of its sstables, see the constructor. */
+    private final boolean pre40Layout;
+
     /**
      * When corruption is found, the file writer is reset to previous data point but we can't reset the CRC checksum.
      * So we have to recompute digest value.
@@ -102,6 +105,19 @@ public class CompressedSequentialWriter extends SequentialWriter
                                       SequentialWriterOption option,
                                       CompressionParams parameters,
                                       MetadataCollector sstableMetadataCollector)
+    {
+        this(file, offsetsFile, digestFile, checksumType, option, parameters, sstableMetadataCollector, false);
+    }
+
+    /** @param pre40Layout big {@code m*}: every chunk compressed and 3.x's compression ratio */
+    public CompressedSequentialWriter(File file,
+                                      File offsetsFile,
+                                      File digestFile,
+                                      ChecksumType checksumType,
+                                      SequentialWriterOption option,
+                                      CompressionParams parameters,
+                                      MetadataCollector sstableMetadataCollector,
+                                      boolean pre40Layout)
     {
         super(file, SequentialWriterOption.newBuilder()
                                           .bufferSize(option.bufferSize())
@@ -128,7 +144,8 @@ public class CompressedSequentialWriter extends SequentialWriter
         }
 
         /* Index File (-CompressionInfo.db component) and it's header */
-        metadataWriter = CompressionMetadata.Writer.open(parameters, offsetsFile);
+        metadataWriter = CompressionMetadata.Writer.open(parameters, offsetsFile, !pre40Layout);
+        this.pre40Layout = pre40Layout;
 
         this.sstableMetadataCollector = sstableMetadataCollector;
         crcMetadata = new ChecksumWriter(new DataOutputStream(Channels.newOutputStream(channel)), checksumType);
@@ -456,7 +473,9 @@ public class CompressedSequentialWriter extends SequentialWriter
             syncInternal();
             maybeWriteChecksum();
 
-            sstableMetadataCollector.addCompressionRatio(chunkOffset, lastFlushOffset);
+            // 3.x leaves the int checksum that follows each chunk out of the ratio
+            long compressedLength = pre40Layout ? chunkOffset - 4L * chunkCount : chunkOffset;
+            sstableMetadataCollector.addCompressionRatio(compressedLength, lastFlushOffset);
             metadataWriter.finalizeLength(current(), chunkCount).prepareToCommit();
         }
 

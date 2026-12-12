@@ -19,6 +19,7 @@
 package org.apache.cassandra.io.sstable.format;
 
 import org.apache.cassandra.config.CassandraRelevantProperties;
+import org.apache.cassandra.config.DseCompatibilityConfig;
 import org.apache.cassandra.db.compaction.OperationType;
 import org.apache.cassandra.io.compress.CompressedSequentialWriter;
 import org.apache.cassandra.io.sstable.Component;
@@ -58,16 +59,22 @@ public class DataComponent
                                                MetadataCollector metadataCollector,
                                                OperationType operationType)
     {
+        DseCompatibilityConfig.checkToolSSTableOutput();
         if (metadata.params.compression.isEnabled())
         {
-            final CompressionParams compressionParams = buildCompressionParams(metadata, operationType);
+            CompressionParams compressionParams = buildCompressionParams(metadata, operationType);
+            boolean pre40Layout = descriptor.version.hasPre40Encoding();
+            // 3.x readers decompress every chunk: a table's min_compress_ratio does not apply
+            if (pre40Layout)
+                compressionParams = compressionParams.withEveryChunkCompressed();
             return new CompressedSequentialWriter(descriptor.fileFor(Components.DATA),
                                                   descriptor.fileFor(Components.COMPRESSION_INFO),
                                                   descriptor.fileFor(digestComponent),
                                                       checksumType,
                                                   options,
                                                   compressionParams,
-                                                  metadataCollector);
+                                                  metadataCollector,
+                                                  pre40Layout);
         }
         else
         {

@@ -1615,7 +1615,8 @@ server_encryption_options:
   # optional defaults to true if internode_encryption is none
   # optional: true
   # If enabled, will open up an encrypted listening socket on ssl_storage_port. Should only be used
-  # during upgrade to 4.0; otherwise, set to false.
+  # during upgrade to 4.0; otherwise, set to false. In a DSE compatibility mode the node also
+  # listens there for DSE nodes when internode_encryption is not none: leave this false.
   legacy_ssl_storage_port_enabled: false
   # Set to a valid keystore if internode_encryption is dc, rack or all
   keystore: conf/.keystore
@@ -2242,6 +2243,10 @@ default_secondary_index_enabled: true
 # Possible values are:
 #
 # ** CASSANDRA_4: Stays compatible with the 4.x line in features, formats and component versions.
+# ** HCD_1: As CASSANDRA_4, with the schema tables of HCD 1.x; it also accepts the bti sstable format.
+# ** DSE_6_8, DSE_6_9: Transitional, for a cluster upgraded in place from DataStax Enterprise 6.8 or 6.9:
+#                the DSE 6 compatibility mode (see below).
+# ** DSE_5_1:     Transitional, for a cluster upgraded in place from DataStax Enterprise 5.1.51 (see below).
 # ** UPGRADING:   The cluster monitors the version of each node during this interim stage. This has a cost but ensures
 #                all new features, formats, versions, etc. are enabled safely.
 # ** NONE:        Start with all the new features and formats enabled.
@@ -2257,3 +2262,20 @@ default_secondary_index_enabled: true
 #   compatibility mode would no longer toggle behaviors as when it was running in the UPGRADING mode.
 #
 storage_compatibility_mode: NONE
+
+# DSE 6 compatibility mode: set storage_compatibility_mode to DSE_6_8 or DSE_6_9, the DSE release the cluster runs, on
+# every node of a cluster upgraded in place from DataStax Enterprise 6. The node keeps its on-disk output readable by
+# DSE, for a rollback, and speaks the pre-4.0 internode dialect with DSE peers. It requires sstable format bti,
+# paxos_variant v1 and compressors DSE reads for flushes and compactions (a table's own is not checked), and refuses
+# CassandraNetworkAuthorizer, CassandraCIDRAuthorizer and client mTLS authenticators, which read system_auth tables
+# DSE does not have; offline tools that read this file inherit the on-disk half. Once every node runs this software,
+# delete <metadata_directory>/dse-upgrade-in-progress on every node, set UPGRADING with a rolling restart, then NONE
+# with another one. A node refuses to start in this mode when sstable format, paxos_variant, flush_compression,
+# network_authorizer, cidr_authorizer, authenticator or a JVM property (such as the compression selector,
+# -Dcassandra.sstable.compression.selector.class) break these requirements, and the error names the setting to change.
+
+# DSE 5.1 compatibility mode: set storage_compatibility_mode to DSE_5_1 on every node of a cluster upgraded in place
+# from DataStax Enterprise 5.1.51. The node speaks the pre-4.0 internode dialect with DSE 5.1 peers and writes big
+# sstables of version me and hints files of version 1, which DSE 5.1 reads. It requires sstable format big,
+# paxos_variant v1, checksum type CRC32, no transient replication, and compressors (hints_compression included) and
+# column types DSE 5.1 reads. Once every node runs this software, end the upgrade as for DSE 6 above.

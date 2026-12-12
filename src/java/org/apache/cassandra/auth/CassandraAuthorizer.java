@@ -17,7 +17,12 @@
  */
 package org.apache.cassandra.auth;
 
+import java.nio.ByteBuffer;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.EnumSet;
 import java.util.HashMap;
@@ -25,25 +30,32 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiConsumer;
 import java.util.function.Supplier;
-import java.util.stream.Collectors;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.HashBasedTable;
+import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Iterables;
 import com.google.common.collect.Lists;
+import com.google.common.collect.Maps;
 import com.google.common.collect.Sets;
 import com.google.common.collect.Table;
 import org.apache.commons.lang3.StringUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import org.apache.cassandra.concurrent.ScheduledExecutorPlus;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.Attributes;
 import org.apache.cassandra.cql3.BatchQueryOptions;
 import org.apache.cassandra.cql3.CQLStatement;
+import org.apache.cassandra.cql3.ColumnIdentifier;
+import org.apache.cassandra.cql3.PageSize;
 import org.apache.cassandra.cql3.QueryOptions;
 import org.apache.cassandra.cql3.QueryProcessor;
 import org.apache.cassandra.cql3.UntypedResultSet;
@@ -53,18 +65,32 @@ import org.apache.cassandra.cql3.statements.BatchStatement;
 import org.apache.cassandra.cql3.statements.ModificationStatement;
 import org.apache.cassandra.cql3.statements.SelectStatement;
 import org.apache.cassandra.db.ConsistencyLevel;
+import org.apache.cassandra.db.SystemKeyspace;
 import org.apache.cassandra.db.marshal.UTF8Type;
 import org.apache.cassandra.exceptions.ConfigurationException;
 import org.apache.cassandra.exceptions.RequestExecutionException;
 import org.apache.cassandra.exceptions.RequestValidationException;
 import org.apache.cassandra.exceptions.UnauthorizedException;
+import org.apache.cassandra.gms.Gossiper;
+import org.apache.cassandra.net.DseCompat;
+import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.SchemaConstants;
+import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.service.ClientState;
+import org.apache.cassandra.service.ClientWarn;
 import org.apache.cassandra.service.QueryState;
+import org.apache.cassandra.service.StorageProxy;
+import org.apache.cassandra.service.StorageService;
+import org.apache.cassandra.service.pager.QueryPager;
 import org.apache.cassandra.transport.Dispatcher;
+import org.apache.cassandra.transport.ProtocolVersion;
 import org.apache.cassandra.transport.messages.ResultMessage;
 import org.apache.cassandra.utils.ByteBufferUtil;
+import org.apache.cassandra.utils.FBUtilities;
+import org.apache.cassandra.utils.NoSpamLogger;
 import org.apache.cassandra.utils.Pair;
+
+import static org.apache.cassandra.concurrent.ExecutorFactory.Global.executorFactory;
 
 /**
  * CassandraAuthorizer is an IAuthorizer implementation that keeps
@@ -75,6 +101,34 @@ public class CassandraAuthorizer implements IAuthorizer
 {
     private static final Logger logger = LoggerFactory.getLogger(CassandraAuthorizer.class);
 
+    // Permission.valueOf without the exception (and its stack trace) for every unknown name on the authorization path
+    private static final Map<String, Permission> PERMISSIONS_BY_NAME = Maps.uniqueIndex(EnumSet.allOf(Permission.class),
+                                                                                       Permission::name);
+    // names of role_permissions unknown here, logged once each
+    private static final Set<String> unknownPermissionsLogged = ConcurrentHashMap.newKeySet();
+    private static final Set<String> unknownResourcePrefixesLogged = ConcurrentHashMap.newKeySet();
+    private static final Set<String> unparseableResourcesLogged = ConcurrentHashMap.newKeySet();
+
+    // DSE 6's GRANT ALL writes UPDATE + TRUNCATE on a data resource: read together as MODIFY, one alone dropped
+    private static final String DSE_UPDATE = "UPDATE";
+    private static final String DSE_TRUNCATE = "TRUNCATE";
+    private static final List<String> DSE_MODIFY = ImmutableList.of(DSE_UPDATE, DSE_TRUNCATE);
+    // permissions DSE does not have on data resources, not written there in a DSE mode: DSE reads the same rows
+    private static final Set<Permission> UNKNOWN_TO_DSE =
+        Sets.immutableEnumSet(EnumSet.complementOf(EnumSet.of(Permission.CREATE, Permission.ALTER, Permission.DROP,
+                                                              Permission.SELECT, Permission.MODIFY,
+                                                              Permission.AUTHORIZE, Permission.DESCRIBE,
+                                                              Permission.EXECUTE)));
+    private static final AtomicBoolean dseModifyPairLogged = new AtomicBoolean();
+    // (role, resource) of the DSE names granted alone that were logged
+    private static final Set<Pair<String, String>> loneDseWriteGrantsLogged = ConcurrentHashMap.newKeySet();
+    // DSE-only column of role_permissions (AUTHORIZE FOR), kept by the update of system_auth
+    private static final ColumnIdentifier DSE_GRANTABLES = ColumnIdentifier.getInterned("grantables", true);
+    private static final PageSize RESOURCE_INDEX_FILL_PAGE_SIZE = PageSize.inRows(1000);
+    /** The name of {@link #resourceIndexFillOwed()} in the metadata directory. */
+    public static final String RESOURCE_INDEX_FILL_OWED = "dse51-resource-index-fill-owed";
+    private static final NoSpamLogger noSpamLogger = NoSpamLogger.getLogger(logger, 1L, TimeUnit.MINUTES);
+
     private static final String ROLE = "role";
     private static final String RESOURCE = "resource";
     private static final String PERMISSIONS = "permissions";
@@ -83,6 +137,132 @@ public class CassandraAuthorizer implements IAuthorizer
 
     public CassandraAuthorizer()
     {
+    }
+
+    // whether the reverse index is kept up to date: always outside the DSE modes, in them while the table exists
+    private static boolean maintainsResourceIndex()
+    {
+        return !DseCompat.enabled() ||
+               Schema.instance.getTableMetadata(SchemaConstants.AUTH_KEYSPACE_NAME,
+                                                AuthKeyspace.RESOURCE_ROLE_INDEX) != null;
+    }
+
+    /**
+     * Whether this node has yet to fill the reverse index of a {@code system_auth} that came from DSE (its
+     * role_permissions has DSE 6's {@code grantables} column, or {@link #resourceIndexFillOwed()} exists); until then
+     * a dropped resource's roles are found by filtering the permissions.
+     */
+    @VisibleForTesting
+    static boolean resourceIndexFillPending()
+    {
+        TableMetadata permissions = Schema.instance.getTableMetadata(SchemaConstants.AUTH_KEYSPACE_NAME,
+                                                                     AuthKeyspace.ROLE_PERMISSIONS);
+        return permissions != null &&
+               (permissions.getColumn(DSE_GRANTABLES) != null ||
+                DatabaseDescriptor.getMetadataDirectory() != null && Files.exists(resourceIndexFillOwed())) &&
+               !SystemKeyspace.isIndexBuilt(SchemaConstants.AUTH_KEYSPACE_NAME, AuthKeyspace.RESOURCE_ROLE_INDEX);
+    }
+
+    /**
+     * The file a node writes in the DSE 5.1 mode, whatever its authorizer: DSE 5.1 has no reverse index, so the
+     * grants it made are in none until the index is filled once the mode ends. Kept after the fill, which then counts.
+     */
+    public static Path resourceIndexFillOwed()
+    {
+        return DatabaseDescriptor.getMetadataDirectory().toPath().resolve(RESOURCE_INDEX_FILL_OWED);
+    }
+
+    /** Whether {@link #setup()} fills the reverse index: not in a DSE mode, where DSE may lack the table. */
+    @VisibleForTesting
+    static boolean fillsResourceIndex()
+    {
+        return !DseCompat.enabled() && resourceIndexFillPending();
+    }
+
+    /**
+     * Fills the reverse index with an entry for every row of role_permissions once the live nodes agree on the schema,
+     * and records it in this node's built indexes; false if it did not, to be tried again. The writes are idempotent.
+     */
+    @VisibleForTesting
+    static boolean fillResourceIndex()
+    {
+        return fillResourceIndex(RESOURCE_INDEX_FILL_PAGE_SIZE);
+    }
+
+    @VisibleForTesting
+    static boolean fillResourceIndex(PageSize pageSize)
+    {
+        if (Gossiper.instance.isEnabled() &&
+            !Gossiper.instance.waitForSchemaAgreement(0, TimeUnit.MILLISECONDS, () -> true))
+        {
+            noSpamLogger.info("Filling {}.{} waits for the live nodes to agree on the schema, rescheduling",
+                              SchemaConstants.AUTH_KEYSPACE_NAME, AuthKeyspace.RESOURCE_ROLE_INDEX);
+            return false;
+        }
+
+        ClientState state = ClientState.forInternalCalls();
+        String selectQuery = String.format("SELECT role, resource FROM %s.%s",
+                                           SchemaConstants.AUTH_KEYSPACE_NAME, AuthKeyspace.ROLE_PERMISSIONS);
+        String insertQuery = String.format("INSERT INTO %s.%s (resource, role) VALUES (?, ?)",
+                                           SchemaConstants.AUTH_KEYSPACE_NAME, AuthKeyspace.RESOURCE_ROLE_INDEX);
+        SelectStatement select = (SelectStatement) QueryProcessor.getStatement(selectQuery, state);
+        CQLStatement insert = QueryProcessor.getStatement(insertQuery, state);
+        ConsistencyLevel readLevel = authReadConsistencyLevel();
+        ConsistencyLevel writeLevel = authWriteConsistencyLevel();
+        QueryOptions readOptions = QueryOptions.forInternalCalls(readLevel, Collections.emptyList());
+        QueryPager pager = select.getQuery(readOptions, FBUtilities.nowInSeconds())
+                                 .getPager(null, ProtocolVersion.CURRENT);
+        int rows = 0;
+        for (Row row : UntypedResultSet.create(select, readLevel, state, pager, pageSize))
+        {
+            List<ByteBuffer> values = Arrays.asList(row.getBytes(RESOURCE), row.getBytes(ROLE));
+            insert.execute(QueryState.forInternalCalls(), QueryOptions.forInternalCalls(writeLevel, values),
+                           Dispatcher.RequestTime.forImmediateExecution());
+            rows++;
+        }
+        SystemKeyspace.setIndexBuilt(SchemaConstants.AUTH_KEYSPACE_NAME, AuthKeyspace.RESOURCE_ROLE_INDEX);
+        logger.info("Filled {}.{} with an entry for each of the {} rows of {}", SchemaConstants.AUTH_KEYSPACE_NAME,
+                    AuthKeyspace.RESOURCE_ROLE_INDEX, rows, AuthKeyspace.ROLE_PERMISSIONS);
+        return true;
+    }
+
+    private static void scheduleResourceIndexFill()
+    {
+        // a thread of its own, shut down once filled: the fill waits for one write per grant
+        scheduleResourceIndexFill(executorFactory().scheduled(false, "ResourceIndexFill"));
+    }
+
+    @VisibleForTesting
+    static void scheduleResourceIndexFill(ScheduledExecutorPlus executor)
+    {
+        // as CassandraRoleManager#scheduleSetupTask: the delay gives the node a chance to see its peers
+        executor.scheduleSelfRecurring(() -> {
+            // drain shuts down the shared executors, not this one
+            if (StorageService.instance.isShutdown())
+            {
+                executor.shutdown();
+                return;
+            }
+            try
+            {
+                if (!StorageProxy.isSafeToPerformRead())
+                {
+                    logger.trace("Filling {}.{} may not run as it is not safe to perform reads, rescheduling",
+                                 SchemaConstants.AUTH_KEYSPACE_NAME, AuthKeyspace.RESOURCE_ROLE_INDEX);
+                }
+                else if (fillResourceIndex())
+                {
+                    executor.shutdown();
+                    return;
+                }
+            }
+            catch (Exception e)
+            {
+                logger.info("Filling {}.{} failed, rescheduling", SchemaConstants.AUTH_KEYSPACE_NAME,
+                            AuthKeyspace.RESOURCE_ROLE_INDEX, e);
+            }
+            scheduleResourceIndexFill(executor);
+        }, AuthKeyspace.SUPERUSER_SETUP_DELAY, TimeUnit.MILLISECONDS);
     }
 
     // Returns every permission on the resource granted to the user either directly
@@ -109,37 +289,109 @@ public class CassandraAuthorizer implements IAuthorizer
         }
     }
 
+    /**
+     * Grants the permissions the role does not have yet; DSE's {@code UPDATE} + {@code TRUNCATE} count as
+     * {@code MODIFY}. In a DSE mode (GRANT needs allow_ddl there) the permissions DSE does not have are left out
+     * of data resources with a client warning, and returned as granted.
+     */
     public Set<Permission> grant(AuthenticatedUser performer, Set<Permission> permissions, IResource resource, RoleResource grantee)
     throws RequestValidationException, RequestExecutionException
     {
-        String roleName = escape(grantee.getRoleName());
-        String resourceName = escape(resource.getName());
-        Set<Permission> existingPermissions = getExistingPermissions(roleName, resourceName, permissions);
+        Set<Permission> unknownToDse = readByDse(resource) ? Sets.intersection(permissions, UNKNOWN_TO_DSE)
+                                                           : Collections.emptySet();
+        Set<String> storedNames = storedPermissionNames(grantee, resource);
+        Set<Permission> existingPermissions = existingPermissions(grantee, resource, storedNames, permissions);
         Set<Permission> nonExistingPermissions = Sets.difference(permissions, existingPermissions);
 
-        if (!nonExistingPermissions.isEmpty())
+        List<String> names = new ArrayList<>(nonExistingPermissions.size());
+        Set<Permission> notGranted = EnumSet.noneOf(Permission.class);
+        for (Permission permission : nonExistingPermissions)
         {
-            modifyRolePermissions(nonExistingPermissions, resource, grantee, "+");
-            addLookupEntry(resource, grantee);
+            if (unknownToDse.contains(permission))
+                notGranted.add(permission);
+            else
+                names.add(permission.name());
+        }
+        if (!notGranted.isEmpty())
+        {
+            String message = String.format("%s not granted to role '%s' on %s: storage_compatibility_mode %s writes " +
+                                           "only the permissions DSE has",
+                                           joined(notGranted), grantee.getRoleName(), resource.getName(),
+                                           DatabaseDescriptor.getStorageCompatibilityMode());
+            logger.info(message);
+            ClientWarn.instance.warn(message);
+        }
+
+        if (!names.isEmpty())
+        {
+            modifyRolePermissions(names, resource, grantee, "+");
+            if (maintainsResourceIndex())
+                addLookupEntry(resource, grantee);
         }
 
         return nonExistingPermissions;
     }
 
+    /**
+     * Revokes the permissions the role has. {@code REVOKE MODIFY} on a data resource also removes DSE's {@code UPDATE}
+     * and {@code TRUNCATE}, so that DSE nodes and a rollback do not keep granting them: in a DSE mode always (the
+     * row is read at {@code LOCAL_ONE}), otherwise those read. DSE names held alone are named in a client warning.
+     */
     public Set<Permission> revoke(AuthenticatedUser performer, Set<Permission> permissions, IResource resource, RoleResource revokee)
     throws RequestValidationException, RequestExecutionException
     {
-        String roleName = escape(revokee.getRoleName());
-        String resourceName = escape(resource.getName());
-        Set<Permission> existingPermissions = getExistingPermissions(roleName, resourceName, permissions);
+        Set<String> storedNames = storedPermissionNames(revokee, resource);
+        Set<Permission> existingPermissions = existingPermissions(revokee, resource, storedNames, permissions);
 
-        if (!existingPermissions.isEmpty())
+        List<String> names = names(existingPermissions);
+        List<String> unhonouredDseNames = new ArrayList<>(DSE_MODIFY.size());
+        if (permissions.contains(Permission.MODIFY) && resource instanceof DataResource)
         {
-            modifyRolePermissions(existingPermissions, resource, revokee, "-");
-            removeLookupEntry(resource, revokee);
+            boolean always = readByDse(resource);
+            if (always && !existingPermissions.contains(Permission.MODIFY))
+                names.add(Permission.MODIFY.name());
+            for (String dseName : DSE_MODIFY)
+            {
+                boolean stored = storedNames.contains(dseName);
+                if (always || stored)
+                    names.add(dseName);
+                if (stored && !existingPermissions.contains(Permission.MODIFY))
+                    unhonouredDseNames.add(dseName);
+            }
+        }
+
+        if (!names.isEmpty())
+        {
+            modifyRolePermissions(names, resource, revokee, "-");
+            // also when only DSE names held alone were revoked and nothing is left
+            if ((!existingPermissions.isEmpty() || (!unhonouredDseNames.isEmpty() && names.containsAll(storedNames)))
+                && maintainsResourceIndex())
+                removeLookupEntry(resource, revokee);
+        }
+
+        // at most one name: UPDATE and TRUNCATE stored together are read as MODIFY, which the role then holds
+        if (!unhonouredDseNames.isEmpty())
+        {
+            String message = String.format("Revoked %s (a DSE permission), granted alone to role '%s' on %s and not " +
+                                           "honoured here", String.join(" and ", unhonouredDseNames),
+                                           revokee.getRoleName(), resource.getName());
+            logger.info(message);
+            ClientWarn.instance.warn(message);
         }
 
         return existingPermissions;
+    }
+
+    // in their declaration order: "UNMASK and SELECT_MASKED"
+    private static String joined(Set<Permission> permissions)
+    {
+        return StringUtils.join(EnumSet.copyOf(permissions), " and ");
+    }
+
+    // DSE nodes read the permissions of data resources in a DSE mode
+    private static boolean readByDse(IResource resource)
+    {
+        return DseCompat.enabled() && resource instanceof DataResource;
     }
 
     // Called when deleting a role with DROP ROLE query.
@@ -151,23 +403,27 @@ public class CassandraAuthorizer implements IAuthorizer
     {
         try
         {
-            UntypedResultSet rows = process(String.format("SELECT resource FROM %s.%s WHERE role = '%s'",
-                                                          SchemaConstants.AUTH_KEYSPACE_NAME,
-                                                          AuthKeyspace.ROLE_PERMISSIONS,
-                                                          escape(revokee.getRoleName())),
-                                            authReadConsistencyLevel());
-
             List<CQLStatement> statements = new ArrayList<>();
-            for (UntypedResultSet.Row row : rows)
+            // without the reverse index (a DSE system_auth in a DSE mode) only the permissions are deleted
+            if (maintainsResourceIndex())
             {
-                statements.add(
-                    QueryProcessor.getStatement(String.format("DELETE FROM %s.%s WHERE resource = '%s' AND role = '%s'",
+                UntypedResultSet rows = process(String.format("SELECT resource FROM %s.%s WHERE role = '%s'",
                                                               SchemaConstants.AUTH_KEYSPACE_NAME,
-                                                              AuthKeyspace.RESOURCE_ROLE_INDEX,
-                                                              escape(row.getString("resource")),
+                                                              AuthKeyspace.ROLE_PERMISSIONS,
                                                               escape(revokee.getRoleName())),
-                                                ClientState.forInternalCalls()));
+                                                authReadConsistencyLevel());
 
+                for (UntypedResultSet.Row row : rows)
+                {
+                    statements.add(
+                        QueryProcessor.getStatement(String.format("DELETE FROM %s.%s WHERE resource = '%s' AND role = '%s'",
+                                                                  SchemaConstants.AUTH_KEYSPACE_NAME,
+                                                                  AuthKeyspace.RESOURCE_ROLE_INDEX,
+                                                                  escape(row.getString("resource")),
+                                                                  escape(revokee.getRoleName())),
+                                                    ClientState.forInternalCalls()));
+
+                }
             }
 
             statements.add(QueryProcessor.getStatement(String.format("DELETE FROM %s.%s WHERE role = '%s'",
@@ -193,11 +449,19 @@ public class CassandraAuthorizer implements IAuthorizer
         Set<RoleResource> affectedRoles = new HashSet<>();
         try
         {
-            UntypedResultSet rows = process(String.format("SELECT role FROM %s.%s WHERE resource = '%s'",
-                                                          SchemaConstants.AUTH_KEYSPACE_NAME,
-                                                          AuthKeyspace.RESOURCE_ROLE_INDEX,
-                                                          escape(droppedResource.getName())),
-                                            authReadConsistencyLevel());
+            // without the reverse index, or before it is filled, the roles are found in the permissions
+            boolean resourceIndex = maintainsResourceIndex();
+            UntypedResultSet rows = resourceIndex && !resourceIndexFillPending()
+                                    ? process(String.format("SELECT role FROM %s.%s WHERE resource = '%s'",
+                                                            SchemaConstants.AUTH_KEYSPACE_NAME,
+                                                            AuthKeyspace.RESOURCE_ROLE_INDEX,
+                                                            escape(droppedResource.getName())),
+                                              authReadConsistencyLevel())
+                                    : process(String.format("SELECT role FROM %s.%s WHERE resource = '%s' ALLOW FILTERING",
+                                                            SchemaConstants.AUTH_KEYSPACE_NAME,
+                                                            AuthKeyspace.ROLE_PERMISSIONS,
+                                                            escape(droppedResource.getName())),
+                                              authReadConsistencyLevel());
 
             List<CQLStatement> statements = new ArrayList<>();
             for (UntypedResultSet.Row row : rows)
@@ -212,13 +476,15 @@ public class CassandraAuthorizer implements IAuthorizer
                                                            ClientState.forInternalCalls()));
             }
 
-            statements.add(QueryProcessor.getStatement(String.format("DELETE FROM %s.%s WHERE resource = '%s'",
-                                                                     SchemaConstants.AUTH_KEYSPACE_NAME,
-                                                                     AuthKeyspace.RESOURCE_ROLE_INDEX,
-                                                                     escape(droppedResource.getName())),
-                                                      ClientState.forInternalCalls()));
+            if (resourceIndex)
+                statements.add(QueryProcessor.getStatement(String.format("DELETE FROM %s.%s WHERE resource = '%s'",
+                                                                         SchemaConstants.AUTH_KEYSPACE_NAME,
+                                                                         AuthKeyspace.RESOURCE_ROLE_INDEX,
+                                                                         escape(droppedResource.getName())),
+                                                           ClientState.forInternalCalls()));
 
-            executeLoggedBatch(statements);
+            if (!statements.isEmpty())
+                executeLoggedBatch(statements);
         }
         catch (RequestExecutionException | RequestValidationException e)
         {
@@ -228,41 +494,56 @@ public class CassandraAuthorizer implements IAuthorizer
         return affectedRoles;
     }
 
-    /**
-     * Checks that the specified role has at least one of the expected permissions on the resource.
-     *
-     * @param roleName the role name
-     * @param resourceName the resource name
-     * @param expectedPermissions the permissions to check for
-     * @return The existing permissions
-     */
-    private Set<Permission> getExistingPermissions(String roleName,
-                                                   String resourceName,
-                                                   Set<Permission> expectedPermissions)
+    // the stored names, DSE's included; empty without a row or with a null set (a row written with INSERT)
+    private Set<String> storedPermissionNames(RoleResource role, IResource resource)
     {
         UntypedResultSet rs = process(String.format("SELECT permissions FROM %s.%s WHERE role = '%s' AND resource = '%s'",
                                                     SchemaConstants.AUTH_KEYSPACE_NAME,
                                                     AuthKeyspace.ROLE_PERMISSIONS,
-                                                    roleName,
-                                                    resourceName),
+                                                    escape(role.getRoleName()),
+                                                    escape(resource.getName())),
                                       ConsistencyLevel.LOCAL_ONE);
 
         if (rs.isEmpty())
             return Collections.emptySet();
 
         Row one = rs.one();
-        // a row written with INSERT outlives its permissions
-        if (!one.has(PERMISSIONS))
+        return one.has(PERMISSIONS) ? one.getSet(PERMISSIONS, UTF8Type.instance) : Collections.emptySet();
+    }
+
+    /**
+     * The expected permissions that the role has on the resource.
+     *
+     * @param role the role
+     * @param resource the resource
+     * @param storedNames the permission names stored for the role on the resource, see {@link #storedPermissionNames}
+     * @param expectedPermissions the permissions to check for
+     * @return The existing permissions
+     */
+    private static Set<Permission> existingPermissions(RoleResource role,
+                                                       IResource resource,
+                                                       Set<String> storedNames,
+                                                       Set<Permission> expectedPermissions)
+    {
+        if (storedNames.isEmpty())
             return Collections.emptySet();
 
         Set<Permission> existingPermissions = Sets.newHashSetWithExpectedSize(expectedPermissions.size());
-        for (String permissionName : one.getSet("permissions", UTF8Type.instance))
+        for (Permission permission : permissions(role.getRoleName(), resource.getName(), storedNames, false))
         {
-            Permission permission = Permission.valueOf(permissionName);
             if (expectedPermissions.contains(permission))
                 existingPermissions.add(permission);
         }
         return existingPermissions;
+    }
+
+    // the names of the permissions, in their iteration order, in a list the caller can extend
+    private static List<String> names(Set<Permission> permissions)
+    {
+        List<String> names = new ArrayList<>(permissions.size() + DSE_MODIFY.size());
+        for (Permission permission : permissions)
+            names.add(permission.name());
+        return names;
     }
 
     private void executeLoggedBatch(List<CQLStatement> statements)
@@ -289,16 +570,12 @@ public class CassandraAuthorizer implements IAuthorizer
         UntypedResultSet result = UntypedResultSet.create(rows.result);
 
         if (!result.isEmpty() && result.one().has(PERMISSIONS))
-        {
-            for (String perm : result.one().getSet(PERMISSIONS, UTF8Type.instance))
-            {
-                permissions.add(Permission.valueOf(perm));
-            }
-        }
+            permissions.addAll(permissions(role.getRoleName(), resource.getName(),
+                                           result.one().getSet(PERMISSIONS, UTF8Type.instance), true));
     }
 
-    // Adds or removes permissions from a role_permissions table (adds if op is "+", removes if op is "-")
-    private void modifyRolePermissions(Set<Permission> permissions, IResource resource, RoleResource role, String op)
+    // Adds or removes permissions, by name, from a role_permissions table (adds if op is "+", removes if op is "-")
+    private void modifyRolePermissions(Collection<String> permissions, IResource resource, RoleResource role, String op)
             throws RequestExecutionException
     {
         process(String.format("UPDATE %s.%s SET permissions = permissions %s {%s} WHERE role = '%s' AND resource = '%s'",
@@ -372,13 +649,16 @@ public class CassandraAuthorizer implements IAuthorizer
         {
             if (row.has(PERMISSIONS))
             {
-                for (String p : row.getSet(PERMISSIONS, UTF8Type.instance))
+                String rowRole = row.getString(ROLE);
+                String rowResourceName = row.getString(RESOURCE);
+                IResource rowResource = knownResource(rowRole, rowResourceName);
+                if (rowResource == null)
+                    continue;
+                Set<String> names = row.getSet(PERMISSIONS, UTF8Type.instance);
+                for (Permission permission : permissions(rowRole, rowResourceName, names, true))
                 {
-                    Permission permission = Permission.valueOf(p);
                     if (permissions.contains(permission))
-                        details.add(new PermissionDetails(row.getString(ROLE),
-                                                          Resources.fromName(row.getString(RESOURCE)),
-                                                          permission));
+                        details.add(new PermissionDetails(rowRole, rowResource, permission));
                 }
             }
         }
@@ -426,6 +706,15 @@ public class CassandraAuthorizer implements IAuthorizer
     public void setup()
     {
         authorizeRoleStatement = prepare(ROLE, AuthKeyspace.ROLE_PERMISSIONS);
+        if (fillsResourceIndex())
+            scheduleResourceIndexFill();
+    }
+
+    @VisibleForTesting
+    public static void resetLoggedDseWriteGrants()
+    {
+        loneDseWriteGrantsLogged.clear();
+        dseModifyPairLogged.set(false);
     }
 
     private SelectStatement prepare(String entityname, String permissionsTable)
@@ -498,9 +787,13 @@ public class CassandraAuthorizer implements IAuthorizer
             results.forEach(row -> {
                 if (row.has(PERMISSIONS))
                 {
-                    individualRolePermissions.put(row.getString(ROLE),
-                                                  Resources.fromName(row.getString(RESOURCE)),
-                                                  permissions(row.getSet(PERMISSIONS, UTF8Type.instance)));
+                    String role = row.getString(ROLE);
+                    String resourceName = row.getString(RESOURCE);
+                    IResource resource = knownResource(role, resourceName);
+                    if (resource != null)
+                        individualRolePermissions.put(role,
+                                                      resource,
+                                                      permissions(role, resourceName, row.getSet(PERMISSIONS, UTF8Type.instance), true));
                 }
             });
 
@@ -541,9 +834,137 @@ public class CassandraAuthorizer implements IAuthorizer
         return (resource, permissions) -> accumulator.computeIfAbsent(resource, k -> new ImmutableSet.Builder<>()).addAll(permissions);
     }
 
-    private static Set<Permission> permissions(Set<String> permissionNames)
+    // the known permissions of a row, in every mode: unknown (DSE) names are skipped, UPDATE + TRUNCATE read as MODIFY;
+    // DSE's RESTRICT (column restricted) is not read, so the role's other grants apply in full
+    private static Set<Permission> permissions(String role, String resource, Set<String> permissionNames,
+                                               boolean logDseWriteGrants)
     {
-        return permissionNames.stream().map(Permission::valueOf).collect(Collectors.toSet());
+        Set<Permission> permissions = EnumSet.noneOf(Permission.class);
+        boolean dseUpdate = false;
+        boolean dseTruncate = false;
+        boolean dataResource = isDataResourceName(resource);
+        for (String name : permissionNames)
+        {
+            Permission permission = PERMISSIONS_BY_NAME.get(name);
+            if (permission != null)
+                permissions.add(permission);
+            else if (dataResource && DSE_UPDATE.equals(name))
+                dseUpdate = true;
+            else if (dataResource && DSE_TRUNCATE.equals(name))
+                dseTruncate = true;
+            else if (unknownPermissionsLogged.add(name))
+                logger.warn("Ignoring the unknown permission '{}' granted to role '{}' on '{}' in {}.{}; grant an " +
+                            "equivalent if one exists (logged once per permission name)",
+                            name, role, resource, SchemaConstants.AUTH_KEYSPACE_NAME, AuthKeyspace.ROLE_PERMISSIONS);
+        }
+        if (dseUpdate || dseTruncate)
+            mapDseWriteGrants(role, resource, permissions, dseUpdate, dseTruncate, logDseWriteGrants);
+        return permissions;
+    }
+
+    /**
+     * The DSE name, {@code UPDATE} or {@code TRUNCATE}, that a {@code role_permissions} row grants alone on a data
+     * resource and that is dropped when read; null otherwise. Logs nothing.
+     */
+    public static String dseLoneWriteGrantName(String resource, Set<String> permissionNames)
+    {
+        if (!isDataResourceName(resource) || permissionNames.contains(Permission.MODIFY.name()))
+            return null;
+        boolean update = permissionNames.contains(DSE_UPDATE);
+        boolean truncate = permissionNames.contains(DSE_TRUNCATE);
+        if (update == truncate)
+            return null;
+        return update ? DSE_UPDATE : DSE_TRUNCATE;
+    }
+
+    /**
+     * The names of a {@code role_permissions} row skipped as unknown when read: all but this software's permissions
+     * and, on a data resource, DSE's {@code UPDATE} and {@code TRUNCATE}; sorted. Logs nothing.
+     */
+    public static List<String> unknownPermissionNames(String resource, Set<String> permissionNames)
+    {
+        boolean dataResource = isDataResourceName(resource);
+        List<String> unknown = new ArrayList<>();
+        for (String name : permissionNames)
+        {
+            if (!PERMISSIONS_BY_NAME.containsKey(name) && !(dataResource && DSE_MODIFY.contains(name)))
+                unknown.add(name);
+        }
+        Collections.sort(unknown);
+        return unknown;
+    }
+
+    /** Whether this software parses the resource name of a {@code role_permissions} row. Logs nothing. */
+    public static boolean isKnownResourceName(String resourceName)
+    {
+        try
+        {
+            return Resources.tryFromName(resourceName) != null;
+        }
+        catch (RuntimeException e)
+        {
+            // any failure to parse a foreign name, IllegalArgumentException and RequestValidationException included
+            return false;
+        }
+    }
+
+    // the names DataResource gives: "data", "data/<keyspace>", "data/<keyspace>/*", "data/<keyspace>/<table>"
+    private static boolean isDataResourceName(String resource)
+    {
+        return resource.equals("data") || resource.startsWith("data/");
+    }
+
+    private static void mapDseWriteGrants(String role, String resource, Set<Permission> permissions,
+                                          boolean dseUpdate, boolean dseTruncate, boolean log)
+    {
+        if (dseUpdate && dseTruncate)
+        {
+            // logged only when the pair is what grants MODIFY
+            if (permissions.add(Permission.MODIFY) && log && dseModifyPairLogged.compareAndSet(false, true))
+                logger.info("Reading UPDATE and TRUNCATE granted together to role '{}' on '{}' in {}.{} as MODIFY " +
+                            "(logged once)",
+                            role, resource, SchemaConstants.AUTH_KEYSPACE_NAME, AuthKeyspace.ROLE_PERMISSIONS);
+            return;
+        }
+
+        if (log && !permissions.contains(Permission.MODIFY)
+            && loneDseWriteGrantsLogged.add(Pair.create(role, resource)))
+        {
+            String name = dseUpdate ? DSE_UPDATE : DSE_TRUNCATE;
+            logger.warn("Ignoring the permission '{}' granted alone to role '{}' on '{}' in {}.{}: MODIFY would also " +
+                        "grant {}; GRANT MODIFY if both are needed (logged once per role and resource)",
+                        name, role, resource, SchemaConstants.AUTH_KEYSPACE_NAME, AuthKeyspace.ROLE_PERMISSIONS,
+                        dseUpdate ? DSE_TRUNCATE : DSE_UPDATE);
+        }
+    }
+
+    // the resource of a row, or null for a type unknown here (logged once per type) or a name that cannot be parsed
+    private static IResource knownResource(String role, String resourceName)
+    {
+        IResource resource;
+        try
+        {
+            resource = Resources.tryFromName(resourceName);
+        }
+        catch (RuntimeException e)
+        {
+            // any failure to parse a foreign name: the row grants nothing rather than failing the read of the others
+            if (unparseableResourcesLogged.add(resourceName))
+                logger.warn("Ignoring the grants to role '{}' on '{}' in {}.{}: the name cannot be parsed ({}) " +
+                            "(logged once per resource name)", role, resourceName, SchemaConstants.AUTH_KEYSPACE_NAME,
+                            AuthKeyspace.ROLE_PERMISSIONS, e.getMessage());
+            return null;
+        }
+        if (resource == null)
+        {
+            int slash = resourceName.indexOf('/');
+            String prefix = slash < 0 ? resourceName : resourceName.substring(0, slash);
+            if (unknownResourcePrefixesLogged.add(prefix))
+                logger.warn("Ignoring the grants to role '{}' on '{}' in {}.{}: resources of type '{}' do not exist " +
+                            "here (logged once per resource type)", role, resourceName,
+                            SchemaConstants.AUTH_KEYSPACE_NAME, AuthKeyspace.ROLE_PERMISSIONS, prefix);
+        }
+        return resource;
     }
 
     private static Pair<AuthenticatedUser, IResource> cacheKey(RoleResource role, IResource resource)

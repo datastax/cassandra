@@ -54,6 +54,7 @@ public class DeserializationHelper
 
     private final boolean hasDroppedColumns;
     private final Map<ByteBuffer, DroppedColumn> droppedColumns;
+    private final boolean hasDse51Columns;
     private DroppedColumn currentDroppedComplex;
 
 
@@ -64,6 +65,7 @@ public class DeserializationHelper
         this.columnsToFetch = columnsToFetch;
         this.droppedColumns = metadata.droppedColumns;
         this.hasDroppedColumns = droppedColumns.size() > 0;
+        this.hasDse51Columns = Dse51SystemTables.hasDse51Columns(metadata);
     }
 
     public DeserializationHelper(TableMetadata metadata, int version, Flag flag)
@@ -129,11 +131,15 @@ public class DeserializationHelper
 
     public boolean isDropped(Cell<?> cell, boolean isComplex)
     {
-        if (!hasDroppedColumns)
-            return false;
-
-        DroppedColumn dropped = isComplex ? currentDroppedComplex : droppedColumns.get(cell.column().name.bytes);
-        return dropped != null && cell.timestamp() <= dropped.droppedTime;
+        if (hasDroppedColumns)
+        {
+            DroppedColumn dropped = isComplex ? currentDroppedComplex : droppedColumns.get(cell.column().name.bytes);
+            if (dropped != null)
+                return cell.timestamp() <= dropped.droppedTime;
+        }
+        // a column of system.local or system.peers dropped without a record of the table is one of the columns DSE 5.1
+        // adds to those tables (Dse51SystemTables#droppedColumn), dropped after any timestamp
+        return hasDse51Columns && cell.column().isDropped();
     }
 
     public boolean isDroppedComplexDeletion(DeletionTime complexDeletion)

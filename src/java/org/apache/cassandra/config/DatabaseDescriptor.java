@@ -525,6 +525,8 @@ public class DatabaseDescriptor
 
         applySSTableFormats();
 
+        DseCompatibilityConfig.verifySSTableFormat();
+
         applyCryptoProvider();
 
         applySimpleConfig();
@@ -1717,6 +1719,8 @@ public class DatabaseDescriptor
             storageCompatibilityMode = StorageCompatibilityMode.NONE;
         else if (conf != null && conf.storage_compatibility_mode != null)
             storageCompatibilityMode = conf.storage_compatibility_mode;
+
+        DseCompatibilityConfig.apply(conf);
     }
 
     private static void applySSTableFormats()
@@ -5506,6 +5510,18 @@ public class DatabaseDescriptor
     public static void setStorageCompatibilityMode(StorageCompatibilityMode mode)
     {
         storageCompatibilityMode = mode;
+    }
+
+    /**
+     * The storage compatibility mode whose on-disk output is written (the SAI on-disk version included): the node's
+     * mode, or the configured one for tools and clients, which run with the storage mode {@code NONE} but must write
+     * what the node writes (a client takes it from {@code cassandra.client.storage_compatibility_mode}).
+     */
+    public static StorageCompatibilityMode getConfiguredStorageCompatibilityMode()
+    {
+        if (isClientOrToolInitialized() && conf != null && conf.storage_compatibility_mode != null)
+            return conf.storage_compatibility_mode;
+        return storageCompatibilityMode;
     }
 
     public static ParameterizedClass getDefaultCompaction()

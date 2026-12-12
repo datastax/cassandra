@@ -61,8 +61,11 @@ import org.apache.cassandra.io.util.FileUtils;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.metrics.CassandraMetricsRegistry;
 import org.apache.cassandra.metrics.DefaultNameFactory;
+import org.apache.cassandra.net.DsePeers;
 import org.apache.cassandra.net.StartupClusterConnectivityChecker;
 import org.apache.cassandra.nodes.Nodes;
+import org.apache.cassandra.schema.Dse51ColumnTypes;
+import org.apache.cassandra.schema.Dse51Compressors;
 import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.SchemaConstants;
 import org.apache.cassandra.schema.TableMetadata;
@@ -265,6 +268,8 @@ public class CassandraDaemon
 
         INativeLibrary.instance.tryMlockall();
 
+        runStartupChecksBeforeCommitLogStart();
+
         CommitLog.instance.start();
 
         runStartupChecks();
@@ -298,6 +303,16 @@ public class CassandraDaemon
         {
             logger.error("Error while loading schema: ", e);
             throw e;
+        }
+
+        // before the keyspaces are opened, so that nothing DSE cannot read or does not support is read or written
+        try
+        {
+            verifyDseSchemaAtStartup();
+        }
+        catch (StartupException e)
+        {
+            exitOrFail(e.returnCode, e.getMessage(), e.getCause());
         }
 
         setupVirtualKeyspaces();
@@ -390,6 +405,16 @@ public class CassandraDaemon
         // Prepared statements
         QueryProcessor.instance.preloadPreparedStatements();
 
+        // reads system_auth: after the schema load and the commit log replay, before the node joins the ring
+        try
+        {
+            verifyDseAccessControlAtStartup();
+        }
+        catch (StartupException e)
+        {
+            exitOrFail(e.returnCode, e.getMessage(), e.getCause());
+        }
+
         // Server-side half of the nodetool extensions (see NodeToolServerExtension): typically registers the MBeans
         // that the commands contributed through NodeToolExtension talk to. Runs before the node joins the ring, so
         // that those commands are available while it bootstraps, like the built-in ones.
@@ -421,6 +446,8 @@ public class CassandraDaemon
 
         if (!FBUtilities.getBroadcastAddressAndPort().equals(InetAddressAndPort.getLoopbackAddress()))
             Gossiper.waitToSettle();
+        // DSE 6 mode: warns when no DSE peer is left (a no-op otherwise)
+        DsePeers.warnIfNoneKnownAtStartup();
 
         StorageService.instance.doAuthSetup(false);
 
@@ -471,6 +498,27 @@ public class CassandraDaemon
         PaxosState.startAutoRepairs();
 
         completeSetup();
+    }
+
+    /**
+     * Runs {@link DseStartupChecks#beforeCommitLogStart}; a refusal exits, or throws when the daemon runs managed,
+     * as with {@link #runStartupChecks}.
+     * <p>
+     * DSE compatibility: the refusal of a start while DSE peers may remain comes before the commit log starts and
+     * creates its first segments, which, written with {@code storage_compatibility_mode} {@code NONE} or
+     * {@code UPGRADING}, the start in the mode of the DSE upgrade would then refuse
+     * ({@link DseStartupChecks#beforeCommitLogStart}).
+     */
+    public void runStartupChecksBeforeCommitLogStart()
+    {
+        try
+        {
+            DseStartupChecks.beforeCommitLogStart(DatabaseDescriptor.getStartupChecksOptions());
+        }
+        catch (StartupException e)
+        {
+            exitOrFail(e.returnCode, e.getMessage(), e.getCause());
+        }
     }
 
     public void runStartupChecks()
@@ -544,6 +592,26 @@ public class CassandraDaemon
                 }
             }
         }
+    }
+
+    /**
+     * The checks of the loaded schema of the DSE compatibility modes, after the schema is loaded and before the
+     * keyspaces are opened.
+     */
+    public void verifyDseSchemaAtStartup() throws StartupException
+    {
+        DseNonCoreTraces.verifyAtStartup();
+        Dse51Compressors.verifyAtStartup();
+        Dse51ColumnTypes.verifyAtStartup();
+    }
+
+    /**
+     * The check of the access controls of the DSE compatibility modes, which reads {@code system_auth}: after the
+     * commit log replay, before the node joins the ring.
+     */
+    public void verifyDseAccessControlAtStartup() throws StartupException
+    {
+        DseAccessControlCheck.verifyAtStartup();
     }
 
     public void setupVirtualKeyspaces()

@@ -1,0 +1,495 @@
+/*
+ * Copyright IBM Corp.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.cassandra.batchlog;
+
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import org.junit.After;
+import org.junit.Before;
+import org.junit.Test;
+import org.junit.experimental.categories.Category;
+
+import org.apache.cassandra.Util;
+import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.cql3.CQLTester;
+import org.apache.cassandra.cql3.UntypedResultSet;
+import org.apache.cassandra.db.ColumnFamilyStore;
+import org.apache.cassandra.db.Keyspace;
+import org.apache.cassandra.db.Mutation;
+import org.apache.cassandra.db.SystemKeyspace;
+import org.apache.cassandra.db.marshal.BytesType;
+import org.apache.cassandra.dsecompat.Dse51Fixtures;
+import org.apache.cassandra.dsecompat.DseFixtures;
+import org.apache.cassandra.dsecompat.DseFixtures.DseVersion;
+import org.apache.cassandra.dsecompat.SlowDseUpgradeTests;
+import org.apache.cassandra.io.util.DataInputBuffer;
+import org.apache.cassandra.io.util.DataOutputBuffer;
+import org.apache.cassandra.io.util.File;
+import org.apache.cassandra.io.util.FileUtils;
+import org.apache.cassandra.locator.TokenMetadata;
+import org.apache.cassandra.metrics.StorageMetrics;
+import org.apache.cassandra.net.DseCompat;
+import org.apache.cassandra.net.MessagingService;
+import org.apache.cassandra.schema.Schema;
+import org.apache.cassandra.schema.SchemaConstants;
+import org.apache.cassandra.service.StorageService;
+import org.apache.cassandra.utils.FBUtilities;
+import org.apache.cassandra.utils.Pair;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
+import org.apache.cassandra.utils.TimeUUID;
+
+import static java.util.concurrent.TimeUnit.MILLISECONDS;
+import static org.apache.cassandra.utils.TimeUUID.Generator.atUnixMillis;
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
+
+/**
+ * The batches DSE 6 left in {@code system.batches} of a node before its upgrade are replayed by this software, with
+ * and without the DSE 6 compatibility mode (the rows outlive the mode): DSE stores its own messaging version in the
+ * {@code version} column (1024 on 6.8.1+, 1536 on 6.9.7+) and the mutations in the layout of its WRITES version DSE_68,
+ * here the mutations of the DSE 6.8.65 and 6.9.26 hints fixtures.
+ */
+@Category(SlowDseUpgradeTests.class)
+public class DseBatchlogReplayTest extends CQLTester
+{
+    private static final String KS = DseFixtures.FIXTURE_KEYSPACE;
+    /** The table of the 6.8.65 fixture (its id), the one of the 6.9.26 fixture, and the two the expected rows go to. */
+    private static final String T68 = "t";
+    private static final String T69 = "t69";
+    private static final String EXPECTED68 = "expected68";
+    private static final String EXPECTED69 = "expected69";
+    private static final String COLUMNS = "(id int, ck text, fu frozen<addr>, l list<int>, m map<text, int>, " +
+                                          "n bigint, s int static, tp frozen<tuple<int, text>>, u addr, v text, " +
+                                          "PRIMARY KEY (id, ck))";
+    /** A messaging version of DSE's range that none of DSE 6 stores. */
+    private static final int OTHER_DSE_VERSION = 7 << 8;
+
+    private StorageCompatibilityMode modeBefore;
+
+    @Before
+    public void createFixtureTables() throws Throwable
+    {
+        modeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
+        // the replay needs a ring: this node, owning every token
+        TokenMetadata tokens = StorageService.instance.getTokenMetadata();
+        if (tokens.getSizeOfAllEndpoints() == 0)
+        {
+            tokens.updateNormalToken(Util.token("A"), FBUtilities.getBroadcastAddressAndPort());
+            tokens.updateHostId(UUID.randomUUID(), FBUtilities.getBroadcastAddressAndPort());
+        }
+        // a fresh keyspace for every test: a truncation would make the replay skip the mutations of the older batches
+        schemaChange("DROP KEYSPACE IF EXISTS " + KS);
+        for (String statement : DseFixtures.fixtureSchema(DseVersion.DSE_6_8_65))
+            schemaChange(statement);
+        schemaChange("CREATE TABLE " + KS + '.' + T69 + ' ' + COLUMNS + " WITH ID = " +
+                     DseFixtures.fixtureTableId(DseVersion.DSE_6_9_26));
+        schemaChange("CREATE TABLE " + KS + '.' + EXPECTED68 + ' ' + COLUMNS);
+        schemaChange("CREATE TABLE " + KS + '.' + EXPECTED69 + ' ' + COLUMNS);
+        Keyspace.open(SchemaConstants.SYSTEM_KEYSPACE_NAME).getColumnFamilyStore(SystemKeyspace.BATCHES)
+                .truncateBlocking();
+        // the batches of a test are an hour old: an earlier test's replay moved the start of the scan past them
+        BatchlogManager.instance.resetLastReplayedUuid();
+    }
+
+    @After
+    public void restoreMode()
+    {
+        DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
+    }
+
+    @Test
+    public void replaysDseBatchesInNoneMode() throws Throwable
+    {
+        replaysDseBatches(StorageCompatibilityMode.NONE);
+    }
+
+    @Test
+    public void replaysDseBatchesInDse6Mode() throws Throwable
+    {
+        replaysDseBatches(StorageCompatibilityMode.DSE_6_8);
+    }
+
+    /**
+     * A batch DSE 6.8.65 stored (version 1024) and one DSE 6.9.26 stored (version 1536) are replayed: their mutations
+     * are applied with the values DSE wrote, the batches are removed from the batchlog and counted as replayed.
+     */
+    private void replaysDseBatches(StorageCompatibilityMode mode) throws Throwable
+    {
+        DatabaseDescriptor.setStorageCompatibilityMode(mode);
+        assertEquals(DseCompat.DSE_681_VERSION, storedVersion(DseVersion.DSE_6_8_65));
+        assertEquals(DseCompat.DSE_697_VERSION, storedVersion(DseVersion.DSE_6_9_26));
+
+        long replayedBefore = BatchlogManager.instance.getTotalBatchesReplayed();
+        long replaysBefore = StorageMetrics.batchlogReplays.getCount();
+        long hintedReplaysBefore = StorageMetrics.hintedBatchlogReplays.getCount();
+        storeBatch(batchId(0), storedVersion(DseVersion.DSE_6_8_65),
+                   DseFixtures.fixtureHintMutations(DseVersion.DSE_6_8_65));
+        storeBatch(batchId(1), storedVersion(DseVersion.DSE_6_9_26),
+                   DseFixtures.fixtureHintMutations(DseVersion.DSE_6_9_26));
+
+        BatchlogManager.instance.forceBatchlogReplay();
+
+        assertEquals(Collections.emptySet(), storedBatchIds());
+        assertEquals(2, BatchlogManager.instance.getTotalBatchesReplayed() - replayedBefore);
+        // each replayed DSE batch is marked once, in the meter of the batches that wrote no hint (the replica is up)
+        assertEquals(2, StorageMetrics.batchlogReplays.getCount() - replaysBefore);
+        assertEquals(0, StorageMetrics.hintedBatchlogReplays.getCount() - hintedReplaysBefore);
+        assertReplayed(DseVersion.DSE_6_8_65);
+        assertReplayed(DseVersion.DSE_6_9_26);
+    }
+
+    /**
+     * A DSE batch writing to a table this software does not have (DSE's {@code system_distributed.nodesync_status}) is
+     * dropped with the warning the replay logs for a batch of a dropped table; the batch after it is replayed.
+     */
+    @Test
+    public void dseBatchOfAnUnknownTableIsDropped() throws Throwable
+    {
+        TimeUUID unknownTable = batchId(0);
+        storeBatch(unknownTable, storedVersion(DseVersion.DSE_6_8_65), nodesyncMutations());
+        storeBatch(batchId(1), storedVersion(DseVersion.DSE_6_8_65),
+                   DseFixtures.fixtureHintMutations(DseVersion.DSE_6_8_65));
+
+        withLogAppender(BatchlogManager.class, appender -> {
+            BatchlogManager.instance.forceBatchlogReplay();
+
+            assertEquals(Collections.emptySet(), storedBatchIds());
+            assertReplayed(DseVersion.DSE_6_8_65);
+            String skipped = "Skipped batch replay of " + unknownTable + " due to Couldn't find table with id " +
+                             DseFixtures.NODESYNC_STATUS_TABLE_ID + '.';
+            int found = 0;
+            for (ILoggingEvent event : appender.list)
+                if (event.getLevel() == Level.WARN && event.getFormattedMessage().startsWith(skipped))
+                    found++;
+            assertEquals(appender.list.toString(), 1, found);
+        });
+    }
+
+    /** The versions DSE 6 stored are supported in every mode; the rest of DSE's range is not. */
+    @Test
+    public void supportsTheVersionsDse6Stored()
+    {
+        for (int version : new int[]{ DseCompat.DSE_60_VERSION, DseCompat.DSE_603_VERSION, DseCompat.DSE_68_VERSION,
+                                      DseCompat.DSE_681_VERSION, DseCompat.DSE_69_VERSION, DseCompat.DSE_697_VERSION })
+            assertTrue(Integer.toString(version), BatchlogManager.isSupportedVersion(version));
+        for (int version : new int[]{ DseCompat.DSE_60_VERSION + 1, OTHER_DSE_VERSION, Integer.MAX_VALUE })
+            assertFalse(Integer.toString(version), BatchlogManager.isSupportedVersion(version));
+    }
+
+    /**
+     * A batch at a version of DSE's range that none of DSE 6 stored is kept without being decoded, and a forced replay
+     * and a decommission fail while it is there; the DSE 6.8.65 batch next to it is replayed, and a DSE 6 batch does
+     * not make a decommission fail.
+     */
+    @Test
+    public void keepsABatchOfAnotherDseVersion() throws Throwable
+    {
+        TimeUUID other = batchId(0);
+        storeBatch(other, OTHER_DSE_VERSION, DseFixtures.fixtureHintMutations(DseVersion.DSE_6_8_65));
+        storeBatch(batchId(1), storedVersion(DseVersion.DSE_6_8_65),
+                   DseFixtures.fixtureHintMutations(DseVersion.DSE_6_8_65));
+
+        try
+        {
+            BatchlogManager.instance.forceBatchlogReplay();
+            fail("Expected the forced replay to fail while the batch is kept");
+        }
+        catch (ExecutionException e)
+        {
+            assertKeptBatchFailure(e.getCause(), other);
+        }
+        assertEquals(Collections.singleton(other), storedBatchIds());
+        assertReplayed(DseVersion.DSE_6_8_65);
+        try
+        {
+            BatchlogManager.instance.checkNoKeptBatches();
+            fail("Expected the decommission check to fail while the batch is kept");
+        }
+        catch (IllegalStateException e)
+        {
+            assertKeptBatchFailure(e, other);
+        }
+
+        execute("DELETE FROM system.batches WHERE id = ?", other);
+        TimeUUID dse68 = batchId(2);
+        storeBatch(dse68, storedVersion(DseVersion.DSE_6_8_65),
+                   DseFixtures.fixtureHintMutations(DseVersion.DSE_6_8_65));
+        BatchlogManager.instance.checkNoKeptBatches();
+        assertEquals(Collections.singleton(dse68), storedBatchIds());
+    }
+
+    private static void assertKeptBatchFailure(Throwable failure, TimeUUID id)
+    {
+        assertTrue(failure.toString(), failure instanceof IllegalStateException);
+        assertTrue(failure.getMessage(), failure.getMessage().startsWith("1 batch of system.batches"));
+        assertTrue(failure.getMessage(), failure.getMessage().contains(id.toString()));
+    }
+
+    /**
+     * DSE 6.0 and 6.0.3 store 256 and 512 and write their mutations at OSS_30, the layout of DSE_68 without the maximum
+     * timestamp after the table id: the 6.8.65 mutations without it stand for theirs, and are replayed.
+     */
+    @Test
+    public void replaysDse60TaggedBatches() throws Throwable
+    {
+        List<ByteBuffer> oss30 = new ArrayList<>();
+        for (ByteBuffer dse68 : DseFixtures.fixtureHintMutations(DseVersion.DSE_6_8_65))
+            oss30.add(withoutMaxTimestamp(dse68));
+        long replayedBefore = BatchlogManager.instance.getTotalBatchesReplayed();
+        storeBatch(batchId(0), DseCompat.DSE_60_VERSION, oss30);
+        storeBatch(batchId(1), DseCompat.DSE_603_VERSION, oss30);
+
+        BatchlogManager.instance.forceBatchlogReplay();
+
+        assertEquals(Collections.emptySet(), storedBatchIds());
+        assertEquals(2, BatchlogManager.instance.getTotalBatchesReplayed() - replayedBefore);
+        assertReplayed(DseVersion.DSE_6_8_65);
+    }
+
+    @Test
+    public void replaysDse5151BatchesInDse51Mode() throws Throwable
+    {
+        replaysDse5151Batches(StorageCompatibilityMode.DSE_5_1);
+    }
+
+    @Test
+    public void replaysDse5151BatchesAfterTheFlagDrop() throws Throwable
+    {
+        replaysDse5151Batches(StorageCompatibilityMode.NONE);
+    }
+
+    @Test
+    public void replaysDse5151BatchesInDse6Mode() throws Throwable
+    {
+        replaysDse5151Batches(StorageCompatibilityMode.DSE_6_8);
+    }
+
+    /** The versions DSE 5.1 stored, 10 and 11, are supported in every mode; 9 and an unknown version are not. */
+    @Test
+    public void supportsTheVersionsDse51Stored()
+    {
+        for (StorageCompatibilityMode mode : new StorageCompatibilityMode[]{ StorageCompatibilityMode.NONE,
+                                                                            StorageCompatibilityMode.DSE_5_1,
+                                                                            StorageCompatibilityMode.DSE_6_8 })
+        {
+            DatabaseDescriptor.setStorageCompatibilityMode(mode);
+            assertTrue(mode.toString(), BatchlogManager.isSupportedVersion(MessagingService.VERSION_30));
+            assertTrue(mode.toString(), BatchlogManager.isSupportedVersion(MessagingService.VERSION_3014));
+            assertFalse(mode.toString(), BatchlogManager.isSupportedVersion(MessagingService.VERSION_30 - 1));
+            assertFalse(mode.toString(), BatchlogManager.isSupportedVersion(MessagingService.maximum_version + 1));
+            assertFalse(mode.toString(), BatchlogManager.isSupportedVersion(OTHER_DSE_VERSION));
+        }
+    }
+
+    /**
+     * The two batches DSE 5.1.51 left in {@code system.batches} of a node of its test cluster
+     * ({@link Dse51Fixtures#batchesSSTableDirectory()}), stored at version 11 with the mutations of
+     * {@code test_ks.bt} in the 3.0 layout, are replayed in {@code DSE_5_1}, where their mutations decode at 4.0, and
+     * after the flag drop, where they decode at 11 with the layout of 4.0. They are stored again under ids of this
+     * test, so that their age does not depend on the day the test runs (the replay skips a batch older than the
+     * gc_grace_seconds of its tables).
+     */
+    private void replaysDse5151Batches(StorageCompatibilityMode mode) throws Throwable
+    {
+        schemaChange("DROP KEYSPACE IF EXISTS test_ks");
+        schemaChange("CREATE KEYSPACE test_ks WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 1}");
+        schemaChange("CREATE TABLE test_ks.bt (id int PRIMARY KEY, v text) WITH ID = " + Dse51Fixtures.BATCH_TABLE_ID);
+        ColumnFamilyStore batches = Keyspace.open(SchemaConstants.SYSTEM_KEYSPACE_NAME)
+                                            .getColumnFamilyStore(SystemKeyspace.BATCHES);
+        List<Pair<List<ByteBuffer>, Integer>> stored = new ArrayList<>();
+        batches.disableAutoCompaction();
+        try
+        {
+            Dse51Fixtures dse51 = DseFixtures.dse51();
+            importSSTable(batches, dse51.sstableComponents(dse51.batchesSSTableDirectory()));
+            for (UntypedResultSet.Row row : execute("SELECT mutations, version FROM system.batches"))
+                stored.add(Pair.create(row.getList("mutations", BytesType.instance), row.getInt("version")));
+            batches.truncateBlocking();
+        }
+        finally
+        {
+            batches.enableAutoCompaction();
+        }
+        assertEquals(2, stored.size());
+        DatabaseDescriptor.setStorageCompatibilityMode(mode);
+        long replayedBefore = BatchlogManager.instance.getTotalBatchesReplayed();
+        for (int n = 0; n < stored.size(); n++)
+        {
+            assertEquals(Dse51Fixtures.MESSAGING_VERSION, (int) stored.get(n).right);
+            storeBatch(batchId(n), stored.get(n).right, stored.get(n).left);
+        }
+
+        BatchlogManager.instance.forceBatchlogReplay();
+
+        assertEquals(Collections.emptySet(), storedBatchIds());
+        assertEquals(2, BatchlogManager.instance.getTotalBatchesReplayed() - replayedBefore);
+        // the batch of the capture: INSERT INTO test_ks.bt (id, v) VALUES (1, 'b1'); ... (2, 'b2'), stored twice
+        assertRowsIgnoringOrder(execute("SELECT id, v FROM test_ks.bt"), row(1, "b1"), row(2, "b2"));
+    }
+
+    /** Imports the sstable of {@code components}, a copy, into {@code table}. */
+    private static void importSSTable(ColumnFamilyStore table, List<Path> components) throws IOException
+    {
+        Path root = Files.createTempDirectory("dse-5.1.51-" + table.name);
+        try
+        {
+            Path directory = root.resolve(table.keyspace.getName())
+                                 .resolve(table.name + '-' + table.metadata.id.toHexString());
+            Files.createDirectories(directory);
+            for (Path component : components)
+                Files.copy(component, directory.resolve(component.getFileName()));
+            List<String> failed = table.importNewSSTables(Collections.singleton(directory.toString()), false, false,
+                                                          false, false, false, false, false);
+            assertEquals(Collections.emptyList(), failed);
+        }
+        finally
+        {
+            FileUtils.deleteRecursive(new File(root));
+        }
+    }
+
+    /**
+     * The messaging version a DSE node of {@code version} stores in {@code system.batches}: its relative version
+     * shifted by 8.
+     */
+    private static int storedVersion(DseVersion version)
+    {
+        return version.relativeMessagingVersion << 8;
+    }
+
+    /**
+     * The id of the {@code n}-th batch of a test, old enough for the replay to take it (older than the batchlog
+     * timeout) and young enough not to be expired by the gc grace seconds of the fixture table; the ids sort in
+     * {@code n} order.
+     */
+    private static TimeUUID batchId(int n)
+    {
+        long millis = FBUtilities.now().toEpochMilli() - BatchlogManager.getBatchlogTimeout()
+                      - TimeUnit.HOURS.toMillis(1);
+        return atUnixMillis(millis + n, 0);
+    }
+
+    /**
+     * Writes a batch into {@code system.batches} as the node of {@code version} wrote it: the version next to the
+     * mutations.
+     */
+    private void storeBatch(TimeUUID id, int version, List<ByteBuffer> mutations) throws Throwable
+    {
+        execute("INSERT INTO system.batches (id, mutations, version) VALUES (?, ?, ?) USING TIMESTAMP ?",
+                id, mutations, version, id.unix(MILLISECONDS) * 1000);
+    }
+
+    private Set<TimeUUID> storedBatchIds() throws Throwable
+    {
+        Set<TimeUUID> ids = new HashSet<>();
+        execute("SELECT id FROM system.batches").forEach(row -> ids.add(row.getTimeUUID("id")));
+        return ids;
+    }
+
+    /** The mutations of the DSE 6.8.65 hints fixture that write to DSE's {@code system_distributed.nodesync_status}. */
+    private static List<ByteBuffer> nodesyncMutations() throws IOException
+    {
+        List<ByteBuffer> nodesync = new ArrayList<>();
+        for (byte[] hint : DseFixtures.hintsRecords(DseVersion.DSE_6_8_65))
+            if (DseFixtures.hintTableId(hint).equals(DseFixtures.NODESYNC_STATUS_TABLE_ID))
+                nodesync.add(DseFixtures.hintMutation(hint));
+        assertFalse("nodesync hints in the 6.8.65 fixture", nodesync.isEmpty());
+        return nodesync;
+    }
+
+    /**
+     * A mutation of the fixture in DSE's DSE_68 layout, without the maximum timestamp after its table id: the OSS_30
+     * layout.
+     */
+    private static ByteBuffer withoutMaxTimestamp(ByteBuffer dse68)
+    {
+        byte[] bytes = new byte[dse68.remaining()];
+        dse68.duplicate().get(bytes);
+        assertEquals("partition updates of a fixture mutation", 1, bytes[0]);
+        // one partition update (1 byte) and its table id (16 bytes), then the maximum timestamp (8 bytes) only DSE_68
+        // writes
+        byte[] oss30 = new byte[bytes.length - 8];
+        System.arraycopy(bytes, 0, oss30, 0, 1 + 16);
+        System.arraycopy(bytes, 1 + 16 + 8, oss30, 1 + 16, bytes.length - (1 + 16 + 8));
+        return ByteBuffer.wrap(oss30);
+    }
+
+    /**
+     * The table of the fixture of {@code version} holds what its mutations write: the rows of the same mutations,
+     * decoded here and applied to a table of the same columns without the batchlog.
+     */
+    private void assertReplayed(DseVersion version) throws Throwable
+    {
+        String table = version == DseVersion.DSE_6_8_65 ? T68 : T69;
+        String expected = version == DseVersion.DSE_6_8_65 ? EXPECTED68 : EXPECTED69;
+        UUID expectedId = Schema.instance.getTableMetadata(KS, expected).id.asUUID();
+        for (ByteBuffer dse : DseFixtures.fixtureHintMutations(version))
+            retarget(dse, expectedId).apply();
+
+        Object[][] rows = getRows(execute("SELECT * FROM " + KS + '.' + expected));
+        assertTrue("rows of the fixture of " + version, rows.length > 0);
+        assertRows(execute("SELECT * FROM " + KS + '.' + table), rows);
+
+        // what the fixture data set wrote (test/data/dse-compat/README.md): the 200 inserts and the three deletions
+        assertRows(execute("SELECT count(*) FROM " + KS + '.' + table),
+                   row((long) DseFixtures.COLLECTION_TABLE_COUNT_STAR));
+        assertRows(execute("SELECT l, m, n, s, tp, v FROM " + KS + '.' + table + " WHERE id = 25 AND ck = 'ck2'"),
+                   row(list(25, 26, 27), map("m", 25), 5000L, 250, tuple(25, "tuple25"), "val50"));
+        assertRows(execute("SELECT fu.street, u.street FROM " + KS + '.' + table + " WHERE id = 25 AND ck = 'ck2'"),
+                   row("Street25", "Avenue25"));
+        assertRows(execute("SELECT v FROM " + KS + '.' + table + " WHERE id = 2 AND ck = 'ck1'"), row((String) null));
+        assertEmpty(execute("SELECT * FROM " + KS + '.' + table + " WHERE id = 1"));
+        assertRows(execute("SELECT ck, s FROM " + KS + '.' + table + " WHERE id = 3"), row(null, 30));
+    }
+
+    /** A mutation of the fixture, decoded with DSE's layout, as a mutation of the table {@code tableId}. */
+    private static Mutation retarget(ByteBuffer dse, UUID tableId) throws IOException
+    {
+        Mutation decoded;
+        try (DataInputBuffer in = new DataInputBuffer(dse.duplicate(), true))
+        {
+            decoded = Mutation.serializer.deserialize(in, MessagingService.VERSION_DSE_68);
+        }
+        try (DataOutputBuffer out = new DataOutputBuffer())
+        {
+            Mutation.serializer.serialize(decoded, out, MessagingService.current_version);
+            byte[] bytes = out.toByteArray();
+            assertEquals("partition updates of a fixture mutation", 1, bytes[0]);
+            ByteBuffer.wrap(bytes, 1, 16).putLong(tableId.getMostSignificantBits())
+                                         .putLong(tableId.getLeastSignificantBits());
+            try (DataInputBuffer in = new DataInputBuffer(bytes))
+            {
+                return Mutation.serializer.deserialize(in, MessagingService.current_version);
+            }
+        }
+    }
+}

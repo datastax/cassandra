@@ -49,6 +49,7 @@ import org.apache.cassandra.io.IVersionedSerializer;
 import org.apache.cassandra.io.util.DataInputPlus;
 import org.apache.cassandra.io.util.DataOutputPlus;
 import org.apache.cassandra.locator.InetAddressAndPort;
+import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.nodes.LocalInfo;
 import org.apache.cassandra.nodes.NodeInfo;
@@ -487,6 +488,12 @@ class EndpointStateSerializer implements IVersionedSerializer<EndpointState>
 {
     private static final Logger logger = LoggerFactory.getLogger(EndpointStateSerializer.class);
 
+    /** True when states are written and read with DSE's ordinals: in the DSE 6 mode below 4.0 (only DSE 6 peers). */
+    static boolean dseOrdinals(int version)
+    {
+        return version < MessagingService.VERSION_40 && DseCompat.isDse6();
+    }
+
     public void serialize(EndpointState epState, DataOutputPlus out, int version) throws IOException
     {
         /* serialize the HeartBeatState */
@@ -513,10 +520,13 @@ class EndpointStateSerializer implements IVersionedSerializer<EndpointState>
         {
             int key = in.readInt();
             VersionedValue value = VersionedValue.serializer.deserialize(in, version);
+            // an ordinal unknown here (DSE has one more padding state, 31) is dropped without a log, not the message
+            if ((key < 0 || key >= Gossiper.STATES.length) && dseOrdinals(version))
+                continue;
             states.put(Gossiper.STATES[key], value);
         }
 
-        return new EndpointState(hbState, filterIncomingStates(states, version));
+        return new EndpointState(hbState, dseOrdinals(version) ? DseGossipStates.fromDse(states) : states);
     }
 
     public long serializedSize(EndpointState epState, int version)
@@ -544,15 +554,32 @@ class EndpointStateSerializer implements IVersionedSerializer<EndpointState>
     @VisibleForTesting
     static Set<Map.Entry<ApplicationState, VersionedValue>> filterOutgoingStates(Set<Map.Entry<ApplicationState, VersionedValue>> states, int version)
     {
-        if (version < MessagingService.VERSION_40)
+        if (dseOrdinals(version))
+            return DseGossipStates.toDse(states).entrySet();
+        if (version >= MessagingService.VERSION_DS_20)
+            return states;
+        Set<Map.Entry<ApplicationState, VersionedValue>> legacy = withLegacyIndexStatus(states);
+        return version < MessagingService.VERSION_40 ? withoutBuildSuffix(legacy, version) : legacy;
+    }
+
+    /** Pre-4.0 peers (DSE 5.1) cannot parse the build suffix of {@link ApplicationState#RELEASE_VERSION}. */
+    private static Set<Map.Entry<ApplicationState, VersionedValue>> withoutBuildSuffix(
+        Set<Map.Entry<ApplicationState, VersionedValue>> states, int version)
+    {
+        for (Map.Entry<ApplicationState, VersionedValue> state : states)
         {
-            Set<Map.Entry<ApplicationState, VersionedValue>> filteredStates = new HashSet<>();
-            for (Map.Entry<ApplicationState, VersionedValue> state : states)
-                filteredStates.addAll(filterOutgoingState(state, version).entrySet());
+            if (state.getKey() != ApplicationState.RELEASE_VERSION)
+                continue;
+
+            VersionedValue filtered = filterValue(state.getKey(), state.getValue(), version);
+            if (filtered.value.equals(state.getValue().value))
+                return states;
+
+            Set<Map.Entry<ApplicationState, VersionedValue>> filteredStates = new HashSet<>(states);
+            filteredStates.remove(state);
+            filteredStates.add(new AbstractMap.SimpleImmutableEntry<>(ApplicationState.RELEASE_VERSION, filtered));
             return filteredStates;
         }
-        if (version < MessagingService.VERSION_DS_20)
-            return withLegacyIndexStatus(states);
         return states;
     }
 
@@ -584,94 +611,6 @@ class EndpointStateSerializer implements IVersionedSerializer<EndpointState>
             filteredStates.remove(state);
             filteredStates.add(new AbstractMap.SimpleImmutableEntry<>(ApplicationState.INDEX_STATUS,
                                                                       VersionedValue.unsafeMakeVersionedValue(legacy, vv.version)));
-            return filteredStates;
-        }
-        return states;
-    }
-
-    private static Map<ApplicationState, VersionedValue> filterOutgoingState(Map.Entry<ApplicationState, VersionedValue> state, int version)
-    {
-        assert version < MessagingService.VERSION_40;
-        VersionedValue vv = state.getValue();
-        if (logger.isTraceEnabled())
-            logger.trace("Fetching the key from state {}({}) with value of {}", state.getKey(), state.getKey().ordinal(), vv);
-        String[] values;
-        switch (state.getKey())
-        {
-            case INTERNAL_ADDRESS_AND_PORT:
-                values = splitAddressAndPort(vv);
-                if (values.length > 1)
-                    return Map.of(ApplicationState.values()[7], VersionedValue.unsafeMakeVersionedValue(values[0], vv.version),
-                                  ApplicationState.values()[17], VersionedValue.unsafeMakeVersionedValue(values[1], vv.version));
-                else
-                    return Map.of(ApplicationState.values()[17], VersionedValue.unsafeMakeVersionedValue(vv.value, vv.version));
-            case NATIVE_ADDRESS_AND_PORT:
-                values = splitAddressAndPort(vv);
-                if (values.length > 1)
-                    return Map.of(ApplicationState.values()[15], VersionedValue.unsafeMakeVersionedValue(values[1], vv.version));
-                else
-                    return Map.of(ApplicationState.values()[15], VersionedValue.unsafeMakeVersionedValue(vv.value, vv.version));
-            case STATUS_WITH_PORT:
-                values = splitStatusAndPort(vv);
-                if (values.length > 1)
-                    return Map.of(ApplicationState.values()[0], VersionedValue.unsafeMakeVersionedValue(values[0], vv.version));
-                else
-                    return Map.of(ApplicationState.values()[0], VersionedValue.unsafeMakeVersionedValue(vv.value, vv.version));
-            case DISK_USAGE:
-                return Map.of(ApplicationState.values()[21], state.getValue());
-            case SSTABLE_VERSIONS:
-                return Map.of();
-            case INDEX_STATUS:
-                return Map.of();
-            case RELEASE_VERSION:
-                return Map.of(ApplicationState.RELEASE_VERSION, filterValue(state.getKey(), vv, version));
-            default:
-                return Map.of(state.getKey(), state.getValue());
-        }
-    }
-
-    private static String[] splitStatusAndPort(VersionedValue vv)
-    {
-        return vv.value.split("[:,]");
-    }
-
-    private static String[] splitAddressAndPort(VersionedValue vv)
-    {
-        return vv.value.split(":");
-    }
-
-    @VisibleForTesting
-    static Map<ApplicationState, VersionedValue> filterIncomingStates(Map<ApplicationState, VersionedValue> states, int version)
-    {
-        if (version < MessagingService.VERSION_40)
-        {
-            Map<ApplicationState, VersionedValue> filteredStates = new EnumMap<>(ApplicationState.class);
-            for (Map.Entry<ApplicationState, VersionedValue> state : states.entrySet())
-            {
-                VersionedValue vv = state.getValue();
-                if (logger.isTraceEnabled())
-                    logger.trace("Storing the key to state {}({}) with value of {}", state.getKey(), state.getKey().ordinal(), vv);
-                switch (state.getKey().ordinal())
-                {
-                    case 15:
-                        filteredStates.put(ApplicationState.NATIVE_ADDRESS_AND_PORT, vv);
-                        break;
-                    case 16:
-                        break;
-                    case 17:
-                        filteredStates.put(ApplicationState.INTERNAL_ADDRESS_AND_PORT, vv);
-                        break;
-                    case 18:
-                    case 19:
-                    case 20:
-                        break;
-                    case 21:
-                        filteredStates.put(ApplicationState.DISK_USAGE, vv);
-                        break;
-                    default:
-                        filteredStates.put(state.getKey(), vv);
-                }
-            }
             return filteredStates;
         }
         return states;

@@ -91,6 +91,9 @@ public class Schema implements SchemaProvider
     public static final Schema instance = new Schema();
 
     private volatile Keyspaces distributedKeyspaces = Keyspaces.none();
+    // distributedKeyspaces without LocalStrategy, returned by distributedKeyspaces(); written only by
+    // setDistributedKeyspaces, under the Schema monitor
+    private volatile Keyspaces nonLocalStrategyKeyspaces = Keyspaces.none();
 
     private final Keyspaces localKeyspaces;
 
@@ -172,7 +175,7 @@ public class Schema implements SchemaProvider
         else
             reload(previous, ksm);
 
-        distributedKeyspaces = distributedKeyspaces.withAddedOrUpdated(ksm);
+        setDistributedKeyspaces(distributedKeyspaces.withAddedOrUpdated(ksm));
     }
 
     private synchronized void loadNew(KeyspaceMetadata ksm)
@@ -261,9 +264,35 @@ public class Schema implements SchemaProvider
         }
     }
 
+    /**
+     * The distributed keyspaces that own token ranges: all but those with {@link LocalStrategy}, outside tests only
+     * {@link SchemaConstants#DSE_LOCAL_STRATEGY_KEYSPACE_NAMES}. {@link #distributedKeyspacesWithLocalStrategy()}
+     * includes them.
+     */
     public Keyspaces distributedKeyspaces()
     {
+        return nonLocalStrategyKeyspaces;
+    }
+
+    /** Every distributed keyspace, those with {@link LocalStrategy} included. */
+    public Keyspaces distributedKeyspacesWithLocalStrategy()
+    {
         return distributedKeyspaces;
+    }
+
+    private synchronized void setDistributedKeyspaces(Keyspaces keyspaces)
+    {
+        // distributedKeyspaces first, so that a keyspace found in the filtered list has its metadata
+        distributedKeyspaces = keyspaces;
+        nonLocalStrategyKeyspaces = keyspaces;
+        for (KeyspaceMetadata ksm : keyspaces)
+        {
+            if (ksm.params.replication.klass == LocalStrategy.class)
+            {
+                nonLocalStrategyKeyspaces = keyspaces.filter(k -> k.params.replication.klass != LocalStrategy.class);
+                break;
+            }
+        }
     }
 
     /**
@@ -286,7 +315,7 @@ public class Schema implements SchemaProvider
      */
     private synchronized void unload(KeyspaceMetadata ksm)
     {
-        distributedKeyspaces = distributedKeyspaces.without(ksm.name);
+        setDistributedKeyspaces(distributedKeyspaces.without(ksm.name));
 
         this.tableMetadataRefCache = tableMetadataRefCache.withRemovedRefs(ksm);
 
@@ -605,7 +634,7 @@ public class Schema implements SchemaProvider
     {
         result = localDiff(result);
         assert CassandraRelevantProperties.TEST_ALLOW_LOCAL_STRATEGY.getBoolean()
-               || result.after.getKeyspaces().stream().noneMatch(ksm -> ksm.params.replication.klass == LocalStrategy.class) : "LocalStrategy should not be used";
+               || !hasRefusedLocalStrategyKeyspace(result.after.getKeyspaces()) : "LocalStrategy should not be used";
         schemaChangeNotifier.notifyPreChanges(result);
         merge(result.diff, dropData);
         updateVersion(result.after.getVersion());
@@ -797,6 +826,18 @@ public class Schema implements SchemaProvider
         return updateHandler instanceof DefaultSchemaUpdateHandler
                ? ((DefaultSchemaUpdateHandler) updateHandler).getOutstandingSchemaVersions()
                : Collections.emptyMap();
+    }
+
+    /** Whether a distributed keyspace uses {@link LocalStrategy}, refused but for the DSE 6 local keyspaces. */
+    private static boolean hasRefusedLocalStrategyKeyspace(Keyspaces keyspaces)
+    {
+        for (KeyspaceMetadata ksm : keyspaces)
+        {
+            if (ksm.params.replication.klass == LocalStrategy.class
+                && !SchemaConstants.isDseLocalStrategyKeyspace(ksm.name))
+                return true;
+        }
+        return false;
     }
 
     /**

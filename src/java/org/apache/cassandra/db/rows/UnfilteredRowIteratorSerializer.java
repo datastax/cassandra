@@ -91,10 +91,8 @@ public class UnfilteredRowIteratorSerializer
     public void serialize(UnfilteredRowIterator iterator, ColumnFilter selection, DataOutputPlus out, int version, int rowEstimate) throws IOException
     {
 
-        SerializationHeader header = new SerializationHeader(false,
-                                                             iterator.metadata(),
-                                                             iterator.columns(),
-                                                             iterator.stats());
+        SerializationHeader header = SerializationHeader.forMessaging(iterator.metadata(), iterator.columns(),
+                                                                      iterator.stats(), version);
 
         try
         {
@@ -209,7 +207,7 @@ public class UnfilteredRowIteratorSerializer
         boolean hasStatic = (flags & HAS_STATIC_ROW) != 0;
         boolean hasRowEstimate = (flags & HAS_ROW_ESTIMATE) != 0;
 
-        SerializationHeader header = SerializationHeader.serializer.deserializeForMessaging(in, metadata, selection, hasStatic);
+        SerializationHeader header = SerializationHeader.serializer.deserializeForMessaging(in, metadata, selection, hasStatic, version);
 
         DeletionTime partitionDeletion = hasPartitionDeletion ? header.readDeletionTime(in) : DeletionTime.LIVE;
 

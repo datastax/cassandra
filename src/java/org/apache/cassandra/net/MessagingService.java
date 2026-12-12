@@ -781,6 +781,8 @@ public class MessagingService extends MessagingServiceMBeanImpl implements Messa
 
     public void listen()
     {
+        // before any connection: the DSE 6 peers are not sent the 4.0-style first message DSE fails to parse
+        DseDialectVersions.seedFromSavedPeers(versions);
         inboundSockets.open();
     }
 

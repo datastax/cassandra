@@ -44,6 +44,9 @@ public class StorageCompatibilityModeTest
             switch (mode)
             {
                 case HCD_1:
+                case DSE_6_8:
+                case DSE_6_9:
+                case DSE_5_1:
                 case UPGRADING:
                 case NONE:
                     mode.validateSstableFormat(big);
@@ -87,6 +90,9 @@ public class StorageCompatibilityModeTest
         // CASSANDRA_4 and HCD_1 should use VERSION_40 for storage compatibility
         assertEquals(MessagingService.VERSION_40, StorageCompatibilityMode.CASSANDRA_4.storageMessagingVersion());
         assertEquals(MessagingService.VERSION_40, StorageCompatibilityMode.HCD_1.storageMessagingVersion());
+        assertEquals(MessagingService.VERSION_40, StorageCompatibilityMode.DSE_6_8.storageMessagingVersion());
+        assertEquals(MessagingService.VERSION_40, StorageCompatibilityMode.DSE_6_9.storageMessagingVersion());
+        assertEquals(MessagingService.VERSION_40, StorageCompatibilityMode.DSE_5_1.storageMessagingVersion());
 
         // UPGRADING and NONE should use the current messaging version
         assertEquals(MessagingService.current_version, StorageCompatibilityMode.UPGRADING.storageMessagingVersion());
@@ -104,6 +110,9 @@ public class StorageCompatibilityModeTest
             {
                 case CASSANDRA_4:
                 case HCD_1:
+                case DSE_6_8:
+                case DSE_6_9:
+                case DSE_5_1:
                     assertEquals("Mode " + mode + " should use VERSION_40 for storage",
                                  MessagingService.VERSION_40, version);
                     break;
@@ -114,6 +123,24 @@ public class StorageCompatibilityModeTest
                     break;
                 default:
                     throw new AssertionError("Undefined storage messaging version behaviour for mode " + mode);
+            }
+        }
+    }
+
+    @Test
+    public void testDse6Modes()
+    {
+        for (StorageCompatibilityMode mode : StorageCompatibilityMode.values())
+        {
+            switch (mode)
+            {
+                case DSE_6_8:
+                case DSE_6_9:
+                    assertEquals(StorageCompatibilityMode.HCD_1.major, mode.major);
+                    Assertions.assertThat(mode.isDse6()).isTrue();
+                    break;
+                default:
+                    Assertions.assertThat(mode.isDse6()).isFalse();
             }
         }
     }

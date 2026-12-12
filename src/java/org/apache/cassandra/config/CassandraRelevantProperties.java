@@ -175,6 +175,8 @@ public enum CassandraRelevantProperties
      * CompletableFuture fetched from the cache to complete. This is part of a migitation for DBPE-13261.
      */
     CHUNK_CACHE_REBUFFER_WAIT_TIMEOUT_MS("cassandra.chunk_cache_rebuffer_wait_timeout_ms", "30000"),
+    /** The storage mode a client without cassandra.yaml writes for; wins over the mode of a supplied {@code Config}. */
+    CLIENT_STORAGE_COMPATIBILITY_MODE("cassandra.client.storage_compatibility_mode"),
     CLOCK_GLOBAL("cassandra.clock"),
     CLOCK_MONOTONIC_APPROX("cassandra.monotonic_clock.approx"),
     CLOCK_MONOTONIC_PRECISE("cassandra.monotonic_clock.precise"),
@@ -1103,6 +1105,15 @@ public enum CassandraRelevantProperties
     SSTABLE_UUID_IMPL("cassandra.sstable.id.uuid_impl", "uuid"),
     START_GOSSIP("cassandra.start_gossip", "true"),
     START_NATIVE_TRANSPORT("cassandra.start_native_transport"),
+    /** Lifts the freeze of the DSE modes: schema, role and permission changes and TRUNCATE run; default false. */
+    STORAGE_COMPATIBILITY_MODE_ALLOW_DDL("cassandra.storage_compatibility_mode.allow_ddl", "false"),
+    /** The {@code dse_version} a node in the DSE 6 mode gossips: 6.8.1 (default) or none; refused in DSE_5_1. */
+    STORAGE_COMPATIBILITY_MODE_DSE_VERSION("cassandra.storage_compatibility_mode.dse_version", "6.8.1"),
+    /** Let a node start outside the DSE 6 compatibility mode while the DSE 6 upgrade marker exists; default false. */
+    STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS("cassandra.storage_compatibility_mode.ignore_dse_peers", "false"),
+    /** Lets a node in a DSE mode start with the DSE access controls it does not enforce, dropped; default false. */
+    STORAGE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS("cassandra.storage_compatibility_mode.ignore_dse_restrictions",
+                                                       "false"),
     STORAGE_DIR("cassandra.storagedir"),
     STORAGE_HOOK("cassandra.storage_hook"),
     STORAGE_PORT("cassandra.storage_port"),

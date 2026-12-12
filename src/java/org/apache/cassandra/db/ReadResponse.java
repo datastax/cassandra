@@ -20,16 +20,20 @@ package org.apache.cassandra.db;
 import java.io.*;
 import java.nio.ByteBuffer;
 
+import javax.annotation.Nullable;
+
 import com.google.common.annotations.VisibleForTesting;
 
 import org.apache.cassandra.db.filter.ColumnFilter;
 import org.apache.cassandra.db.partitions.*;
 import org.apache.cassandra.db.rows.*;
+import org.apache.cassandra.db.transform.Transformation;
 import org.apache.cassandra.io.IVersionedSerializer;
 import org.apache.cassandra.io.util.DataInputBuffer;
 import org.apache.cassandra.io.util.DataInputPlus;
 import org.apache.cassandra.io.util.DataOutputBuffer;
 import org.apache.cassandra.io.util.DataOutputPlus;
+import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.utils.ByteBufferUtil;
@@ -45,7 +49,61 @@ public abstract class ReadResponse
 
     public static ReadResponse createDataResponse(UnfilteredPartitionIterator data, ReadCommand command, RepairedDataInfo rdi)
     {
-        return new LocalDataResponse(data, command, rdi);
+        return createDataResponse(data, command, rdi, MessagingService.current_version);
+    }
+
+    static ReadResponse createDataResponse(UnfilteredPartitionIterator data,
+                                           ReadCommand command,
+                                           RepairedDataInfo rdi,
+                                           int version)
+    {
+        return new LocalDataResponse(data, command, rdi, version);
+    }
+
+    /**
+     * The data response of a coordinator's own single partition read, which keeps the digest of its data as read.
+     * DSE 6.8 and 6.9 digest a coordinator's own data with the type each cell was read with (see
+     * SerializationHeader#columnAsWritten), which the data built from it doesn't keep.
+     */
+    static ReadResponse createLocalDataResponse(UnfilteredPartitionIterator data, ReadCommand command,
+                                                RepairedDataInfo rdi)
+    {
+        Digest digest = Digest.forReadResponse();
+        return new LocalDataResponse(digesting(data, digest), command, rdi, MessagingService.current_version, digest);
+    }
+
+    /**
+     * {@code iterator}, digesting its partitions into {@code digest} as they are read, as
+     * {@link UnfilteredPartitionIterators#digest} does in the DSE 6 modes; Dse6FrozenUdtDigestTest
+     * (testOwnDataDigestMatchesReplicaDigest) checks that the two give the same digest.
+     */
+    private static UnfilteredPartitionIterator digesting(UnfilteredPartitionIterator iterator, Digest digest)
+    {
+        return Transformation.apply(iterator, new Transformation<UnfilteredRowIterator>()
+        {
+            @Override
+            protected UnfilteredRowIterator applyToPartition(UnfilteredRowIterator partition)
+            {
+                if (partition.isEmpty())
+                    return partition;
+                UnfilteredRowIterators.digestBeforeRows(partition, digest);
+                return Transformation.apply(partition, this);
+            }
+
+            @Override
+            protected Row applyToRow(Row row)
+            {
+                row.digest(digest);
+                return row;
+            }
+
+            @Override
+            protected RangeTombstoneMarker applyToMarker(RangeTombstoneMarker marker)
+            {
+                marker.digest(digest);
+                return marker;
+            }
+        });
     }
 
     public static ReadResponse createSimpleDataResponse(UnfilteredPartitionIterator data, ColumnFilter selection)
@@ -79,6 +137,12 @@ public abstract class ReadResponse
     public abstract boolean mayIncludeRepairedDigest();
 
     public abstract boolean isDigestResponse();
+
+    @VisibleForTesting
+    boolean keepsDigestAsRead()
+    {
+        return false;
+    }
 
     /**
      * Indicates whether this response type supports response size tracking for metrics.
@@ -193,25 +257,150 @@ public abstract class ReadResponse
     // built on the owning node responding to a query
     private static class LocalDataResponse extends DataResponse
     {
-        private LocalDataResponse(UnfilteredPartitionIterator iter, ReadCommand command, RepairedDataInfo rdi)
+        /**
+         * In DSE 6 compatibility mode only, null without it and for data built at a pre-4.0 version: serializes the
+         * data again for a pre-4.0 peer.
+         */
+        private final Pre40Data pre40;
+
+        // the digest of the data as read, if made then
+        @Nullable
+        private final ByteBuffer digest;
+
+        private LocalDataResponse(UnfilteredPartitionIterator iter,
+                                  ReadCommand command,
+                                  RepairedDataInfo rdi,
+                                  int version)
         {
-            super(build(iter, command.columnFilter()),
+            this(iter, command, rdi, version, null);
+        }
+
+        private LocalDataResponse(UnfilteredPartitionIterator iter,
+                                  ReadCommand command,
+                                  RepairedDataInfo rdi,
+                                  int version,
+                                  @Nullable Digest digest)
+        {
+            // the repaired data digest and the digest are complete only once build() has consumed the iterator
+            super(build(iter, command.columnFilter(), version),
                   rdi.getDigest(), rdi.isConclusive(),
-                  MessagingService.current_version,
+                  version,
                   DeserializationHelper.Flag.LOCAL);
+            // data built at a pre-4.0 version is sent as built at every version: readDeletionTime reads LIVE from the
+            // timestamp alone
+            pre40 = version < MessagingService.VERSION_40 ? null : newPre40Data(iter, command.columnFilter());
+            this.digest = digest == null ? null : ByteBuffer.wrap(digest.digest());
         }
 
         private LocalDataResponse(UnfilteredPartitionIterator iter, ColumnFilter selection)
         {
-            super(build(iter, selection), null, false, MessagingService.current_version, DeserializationHelper.Flag.LOCAL);
+            super(build(iter, selection), null, false, MessagingService.current_version,
+                  DeserializationHelper.Flag.LOCAL);
+            pre40 = newPre40Data(iter, selection);
+            digest = null;
+        }
+
+        @Override
+        public ByteBuffer digest(ReadCommand command)
+        {
+            return digest == null ? super.digest(command) : digest;
+        }
+
+        @Override
+        boolean keepsDigestAsRead()
+        {
+            return digest != null;
+        }
+
+        private static Pre40Data newPre40Data(UnfilteredPartitionIterator iter, ColumnFilter selection)
+        {
+            // the data is read again with the very table and filter it was built with (the table of the iterator,
+            // which build() has consumed, is still at hand)
+            return DseCompat.enabled() ? new Pre40Data(iter.metadata(), selection) : null;
+        }
+
+        @Override
+        ByteBuffer pre40Data(int version)
+        {
+            return pre40 == null ? super.pre40Data(version) : pre40.at(version, super.pre40Data(version));
         }
 
         private static ByteBuffer build(UnfilteredPartitionIterator iter, ColumnFilter selection)
         {
+            return build(iter, selection, MessagingService.current_version);
+        }
+
+        private static ByteBuffer build(UnfilteredPartitionIterator iter, ColumnFilter selection, int version)
+        {
             try (DataOutputBuffer buffer = new DataOutputBuffer())
             {
-                UnfilteredPartitionIterators.serializerForIntraNode().serialize(iter, selection, buffer, MessagingService.current_version);
+                UnfilteredPartitionIterators.serializerForIntraNode().serialize(iter, selection, buffer, version);
                 return buffer.buffer();
+            }
+            catch (IOException e)
+            {
+                // We're serializing in memory so this shouldn't happen
+                throw new RuntimeException(e);
+            }
+        }
+    }
+
+    /**
+     * The data of a local response serialized again at a pre-4.0 version, for a DSE 6 peer. It is built at the current
+     * version, whose layout of the partitions is that of 3.0 but for the encoding of a LIVE deletion time, which a
+     * 32-bit reader takes for a deletion
+     * ({@link SerializationHeader#writeDeletionTime(DeletionTime, DataOutputPlus, int)}). The message is sized, then
+     * written: the last serialization is kept for the second call. The data is read again with the column filter it
+     * was built with, so that it is serialized again as built. The cost, in DSE 6 compatibility mode only: one more
+     * small object per local data response not built at a pre-4.0 version, and for such a response sent to a DSE 6
+     * peer (one whose version was not known when it was built) one more deserialization and serialization of its data,
+     * and a second copy of it, kept as long as the response.
+     */
+    private static final class Pre40Data
+    {
+        private final TableMetadata metadata;
+        private final ColumnFilter selection;
+        private volatile Serialized last;
+
+        /** The data serialized at {@link #version}. */
+        private static final class Serialized
+        {
+            private final int version;
+            private final ByteBuffer data;
+
+            private Serialized(int version, ByteBuffer data)
+            {
+                this.version = version;
+                this.data = data;
+            }
+        }
+
+        private Pre40Data(TableMetadata metadata, ColumnFilter selection)
+        {
+            this.metadata = metadata;
+            this.selection = selection;
+        }
+
+        /** {@code data}, serialized at the current version, serialized at {@code version}. */
+        private ByteBuffer at(int version, ByteBuffer data)
+        {
+            Serialized serialized = last;
+            if (serialized != null && serialized.version == version)
+                return serialized.data;
+
+            try (DataInputBuffer in = new DataInputBuffer(data, true);
+                 UnfilteredPartitionIterator iterator =
+                     UnfilteredPartitionIterators.serializerForIntraNode().deserialize(in,
+                                                                                      MessagingService.current_version,
+                                                                                      metadata,
+                                                                                      selection,
+                                                                                      DeserializationHelper.Flag.LOCAL);
+                 DataOutputBuffer out = new DataOutputBuffer())
+            {
+                UnfilteredPartitionIterators.serializerForIntraNode().serialize(iterator, selection, out, version);
+                ByteBuffer atVersion = out.buffer();
+                last = new Serialized(version, atVersion);
+                return atVersion;
             }
             catch (IOException e)
             {
@@ -236,7 +425,8 @@ public abstract class ReadResponse
     static abstract class DataResponse extends ReadResponse
     {
         // TODO: can the digest be calculated over the raw bytes now?
-        // The response, serialized in the current messaging version
+        // The response, serialized in the current messaging version (in DSE 6 compatibility mode, at a pre-4.0 one when
+        // built for such a coordinator)
         private final ByteBuffer data;
         private final ByteBuffer repairedDataDigest;
         private final boolean isRepairedDigestConclusive;
@@ -277,6 +467,15 @@ public abstract class ReadResponse
             }
         }
 
+        /**
+         * The data as sent at {@code version}, a pre-4.0 version (DSE 6 compatibility mode): that of a local response
+         * serialized again at that version, as built otherwise.
+         */
+        ByteBuffer pre40Data(int version)
+        {
+            return data;
+        }
+
         public boolean mayIncludeRepairedDigest()
         {
             return dataSerializationVersion >= MessagingService.VERSION_40;
@@ -310,7 +509,8 @@ public abstract class ReadResponse
     {
         public void serialize(ReadResponse response, DataOutputPlus out, int version) throws IOException
         {
-            assert version >= MessagingService.VERSION_40;
+            boolean pre40 = DseCompat.isPre40Layout(version);
+            assert pre40 || version >= MessagingService.VERSION_40;
             boolean isDigest = response instanceof DigestResponse;
             ByteBuffer digest = isDigest ? ((DigestResponse)response).digest : ByteBufferUtil.EMPTY_BYTE_BUFFER;
             ByteBufferUtil.writeWithVIntLength(digest, out);
@@ -325,17 +525,23 @@ public abstract class ReadResponse
                 // repaired sstables were read (but they might be on other replicas).
                 // If the coordinator did not request this info, the response contains an empty digest
                 // and a true for the isConclusive flag.
-                ByteBufferUtil.writeWithVIntLength(response.repairedDataDigest(), out);
-                out.writeBoolean(response.isRepairedDigestConclusive());
+                // The pre-4.0 layout (the DSE 6 dialect, which has no repaired-data tracking) omits them altogether.
+                if (!pre40)
+                {
+                    ByteBufferUtil.writeWithVIntLength(response.repairedDataDigest(), out);
+                    out.writeBoolean(response.isRepairedDigestConclusive());
+                }
 
-                ByteBuffer data = ((DataResponse)response).data;
+                // a pre-4.0 peer (DSE 6) gets the data serialized at its version (see DataResponse#pre40Data)
+                ByteBuffer data = pre40 ? ((DataResponse) response).pre40Data(version) : ((DataResponse) response).data;
                 ByteBufferUtil.writeWithVIntLength(data, out);
             }
         }
 
         public ReadResponse deserialize(DataInputPlus in, int version) throws IOException
         {
-            assert version >= MessagingService.VERSION_40;
+            boolean pre40 = DseCompat.isPre40Layout(version);
+            assert pre40 || version >= MessagingService.VERSION_40;
             ByteBuffer digest = ByteBufferUtil.readWithVIntLength(in);
             if (digest.hasRemaining())
                 return new DigestResponse(digest);
@@ -343,9 +549,18 @@ public abstract class ReadResponse
             // A data response may also contain a digest of the portion of its payload
             // that comes from the replica's repaired set, along with a flag indicating
             // whether or not the digest may be influenced by unrepaired/pending
-            // repaired data
-            digest = ByteBufferUtil.readWithVIntLength(in);
-            boolean repairedDigestConclusive = in.readBoolean();
+            // repaired data; a pre-4.0 peer (DSE 6) sends neither
+            boolean repairedDigestConclusive;
+            if (!pre40)
+            {
+                digest = ByteBufferUtil.readWithVIntLength(in);
+                repairedDigestConclusive = in.readBoolean();
+            }
+            else
+            {
+                digest = ByteBufferUtil.EMPTY_BYTE_BUFFER;
+                repairedDigestConclusive = true;
+            }
 
             ByteBuffer data = ByteBufferUtil.readWithVIntLength(in);
             return new RemoteDataResponse(data, digest, repairedDigestConclusive, version);
@@ -353,7 +568,8 @@ public abstract class ReadResponse
 
         public long serializedSize(ReadResponse response, int version)
         {
-            assert version >= MessagingService.VERSION_40;
+            boolean pre40 = DseCompat.isPre40Layout(version);
+            assert pre40 || version >= MessagingService.VERSION_40;
             boolean isDigest = response instanceof DigestResponse;
             ByteBuffer digest = isDigest ? ((DigestResponse)response).digest : ByteBufferUtil.EMPTY_BYTE_BUFFER;
             long size = ByteBufferUtil.serializedSizeWithVIntLength(digest);
@@ -362,13 +578,16 @@ public abstract class ReadResponse
             {
                 // From 4.0, a coordinator may request an additional info about the repaired data
                 // that makes up the response.
-                size += ByteBufferUtil.serializedSizeWithVIntLength(response.repairedDataDigest());
-                size += 1;
+                if (!pre40)
+                {
+                    size += ByteBufferUtil.serializedSizeWithVIntLength(response.repairedDataDigest());
+                    size += 1;
+                }
 
                 // In theory, we should deserialize/re-serialize if the version asked is different from the current
                 // version as the content could have a different serialization format. So far though, we haven't made
-                // change to partition iterators serialization since 3.0 so we skip this.
-                ByteBuffer data = ((DataResponse)response).data;
+                // change to partition iterators serialization since 3.0 so we skip this, except for a pre-4.0 peer.
+                ByteBuffer data = pre40 ? ((DataResponse) response).pre40Data(version) : ((DataResponse) response).data;
                 size += ByteBufferUtil.serializedSizeWithVIntLength(data);
             }
             return size;

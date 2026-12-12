@@ -18,6 +18,7 @@
  */
 package org.apache.cassandra.hints;
 
+import java.util.Collections;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
@@ -27,6 +28,7 @@ import org.slf4j.LoggerFactory;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.db.WriteOrigin;
 import org.apache.cassandra.db.partitions.PartitionUpdate;
+import org.apache.cassandra.exceptions.RequestFailureReason;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.net.IVerbHandler;
 import org.apache.cassandra.net.Message;
@@ -92,14 +94,16 @@ public final class HintVerbHandler implements IVerbHandler<HintMessage>
         {
             // the node is not the final destination of the hint (must have gotten it from a decommissioning node),
             // so just store it locally, to be delivered later.
-            HintsService.instance.write(hostId, hint);
-            respond(message);
+            if (HintsService.instance.tryWrite(Collections.singleton(hostId), hint))
+                respond(message);
+            else
+                respondRefused(message);
         }
         else if (!StorageProxy.instance.appliesLocally(hint.mutation))
         {
             // the topology has changed, and we are no longer a replica of the mutation - since we don't know which node(s)
             // it has been handed over to, re-address the hint to all replicas; see CASSANDRA-5902.
-            HintsService.instance.writeForAllReplicas(hint);
+            boolean stored = HintsService.instance.writeForAllReplicas(hint);
 
             HintsService.instance.metrics.incrHintsReceivedForUnownedRanges();
             if (DatabaseDescriptor.getLogOutOfTokenRangeRequests())
@@ -116,7 +120,10 @@ public final class HintVerbHandler implements IVerbHandler<HintMessage>
                                  hint.mutation.getPartitionUpdates().iterator().next().metadata().name);
             }
 
-            respond(message);
+            if (stored)
+                respond(message);
+            else
+                respondRefused(message);
         }
         else
         {
@@ -132,5 +139,11 @@ public final class HintVerbHandler implements IVerbHandler<HintMessage>
     private static void respond(Message<HintMessage> respondTo)
     {
         MessagingService.instance().send(respondTo.emptyResponse(), respondTo.from());
+    }
+
+    /** A hint the DSE 5.1 mode refused to store: the failure keeps it at the sender. */
+    private static void respondRefused(Message<HintMessage> respondTo)
+    {
+        MessagingService.instance().send(respondTo.failureResponse(RequestFailureReason.UNKNOWN), respondTo.from());
     }
 }

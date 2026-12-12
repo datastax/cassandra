@@ -30,6 +30,7 @@
             <sourceFolder url="file://$MODULE_DIR$/tools/stress/test/unit" isTestSource="true" />
             <sourceFolder url="file://$MODULE_DIR$/tools/fqltool/src" isTestSource="false" />
             <sourceFolder url="file://$MODULE_DIR$/tools/fqltool/test/unit" isTestSource="true" />
+            <sourceFolder url="file://$MODULE_DIR$/tools/dsepreflight/src" isTestSource="false" />
             <sourceFolder url="file://$MODULE_DIR$/test/unit" isTestSource="true" />
             <sourceFolder url="file://$MODULE_DIR$/test/long" isTestSource="true" />
             <sourceFolder url="file://$MODULE_DIR$/test/memory" isTestSource="true" />
@@ -45,6 +46,7 @@
             <excludeFolder url="file://$MODULE_DIR$/.idea" />
             <excludeFolder url="file://$MODULE_DIR$/.settings" />
             <excludeFolder url="file://$MODULE_DIR$/build" />
+            <excludeFolder url="file://$MODULE_DIR$/build-hcd12" />
             <excludeFolder url="file://$MODULE_DIR$/data"/>
             <excludeFolder url="file://$MODULE_DIR$/logs"/>
         </content>
