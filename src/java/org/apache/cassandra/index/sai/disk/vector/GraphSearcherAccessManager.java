@@ -18,6 +18,7 @@
 
 package org.apache.cassandra.index.sai.disk.vector;
 
+import java.io.Closeable;
 import java.io.IOException;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -27,10 +28,11 @@ import io.github.jbellis.jvector.graph.GraphSearcher;
 
 /**
  * Manages access to a {@link GraphSearcher} instance, validating that we respect the contract of GraphSearcher
- * to only use it in a single search at a time.
+ * to only use it in a single search at a time. Closeable, so that closing the per-thread map that holds these
+ * (an ExplicitThreadLocal) closes their searchers.
  */
 @NotThreadSafe
-public class GraphSearcherAccessManager
+public class GraphSearcherAccessManager implements Closeable
 {
     private final GraphSearcher searcher;
     private final AtomicBoolean locked;
@@ -86,6 +88,7 @@ public class GraphSearcherAccessManager
     /**
      * Close the {@link GraphSearcher} instance.  It cannot be used again after being closed.
      */
+    @Override
     public void close() throws IOException
     {
         searcher.close();
