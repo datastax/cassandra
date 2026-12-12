@@ -27,6 +27,7 @@ import org.apache.cassandra.io.sstable.KeyReader;
 import org.apache.cassandra.io.sstable.format.Version;
 import org.apache.cassandra.io.util.FileDataInput;
 import org.apache.cassandra.io.util.FileHandle;
+import org.apache.cassandra.io.util.ReadPattern;
 import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.Throwables;
 
@@ -49,6 +50,7 @@ class PartitionIterator extends PartitionIndex.IndexPosIterator implements KeyRe
     private final FileHandle dataFile;
     private final FileHandle rowIndexFile;
     private final Version version;
+    private final boolean forScan;
 
     private FileDataInput dataInput;
     private FileDataInput indexInput;
@@ -59,7 +61,8 @@ class PartitionIterator extends PartitionIndex.IndexPosIterator implements KeyRe
     private TrieIndexEntry nextEntry;
 
     static PartitionIterator create(PartitionIndex partitionIndex, IPartitioner partitioner, FileHandle rowIndexFile, FileHandle dataFile,
-                                    PartitionPosition left, int inclusiveLeft, PartitionPosition right, int exclusiveRight, Version version) throws IOException
+                                    PartitionPosition left, int inclusiveLeft, PartitionPosition right, int exclusiveRight, Version version,
+                                    boolean forScan) throws IOException
     {
         PartitionIterator partitionIterator = null;
         PartitionIndex partitionIndexCopy = null;
@@ -72,7 +75,7 @@ class PartitionIterator extends PartitionIndex.IndexPosIterator implements KeyRe
             dataFileCopy = dataFile.sharedCopy();
             rowIndexFileCopy = rowIndexFile.sharedCopy();
 
-            partitionIterator = new PartitionIterator(partitionIndexCopy, partitioner, rowIndexFileCopy, dataFileCopy, left, right, exclusiveRight, version);
+            partitionIterator = new PartitionIterator(partitionIndexCopy, partitioner, rowIndexFileCopy, dataFileCopy, left, right, exclusiveRight, version, forScan);
 
             partitionIterator.readNext();
             // Because the index stores prefixes, the first value can be in any relationship with the left bound.
@@ -99,7 +102,7 @@ class PartitionIterator extends PartitionIndex.IndexPosIterator implements KeyRe
 
     static PartitionIterator create(PartitionIndex partitionIndex, IPartitioner partitioner, FileHandle rowIndexFile, FileHandle dataFile, Version version) throws IOException
     {
-        return create(partitionIndex, partitioner, rowIndexFile, dataFile, partitionIndex.firstKey(), -1, partitionIndex.lastKey(), 0, version);
+        return create(partitionIndex, partitioner, rowIndexFile, dataFile, partitionIndex.firstKey(), -1, partitionIndex.lastKey(), 0, version, true);
     }
 
     static PartitionIterator empty(PartitionIndex partitionIndex)
@@ -108,7 +111,7 @@ class PartitionIterator extends PartitionIndex.IndexPosIterator implements KeyRe
     }
 
     private PartitionIterator(PartitionIndex partitionIndex, IPartitioner partitioner, FileHandle rowIndexFile, FileHandle dataFile,
-                              PartitionPosition left, PartitionPosition right, int exclusiveRight, Version version)
+                              PartitionPosition left, PartitionPosition right, int exclusiveRight, Version version, boolean forScan)
     {
         super(partitionIndex, left, right);
         this.partitionIndex = partitionIndex;
@@ -118,6 +121,7 @@ class PartitionIterator extends PartitionIndex.IndexPosIterator implements KeyRe
         this.rowIndexFile = rowIndexFile;
         this.dataFile = dataFile;
         this.version = version;
+        this.forScan = forScan;
     }
 
     private PartitionIterator(PartitionIndex partitionIndex, Version version)
@@ -129,6 +133,7 @@ class PartitionIterator extends PartitionIndex.IndexPosIterator implements KeyRe
         this.exclusiveLimit = -1;
         this.rowIndexFile = null;
         this.dataFile = null;
+        this.forScan = false;
 
         this.currentEntry = null;
         this.currentKey = null;
@@ -232,7 +237,7 @@ class PartitionIterator extends PartitionIndex.IndexPosIterator implements KeyRe
     private void seekDataInput(long pos) throws IOException
     {
         if (dataInput == null)
-            dataInput = dataFile.createReader(pos);
+            dataInput = dataFile.createReader(null, forScan, pos, ReadPattern.RANDOM);
         else
             dataInput.seek(pos);
     }
