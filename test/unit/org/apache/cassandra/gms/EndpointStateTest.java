@@ -23,6 +23,7 @@ import java.net.InetAddress;
 import java.net.UnknownHostException;
 import java.util.Collections;
 import java.util.EnumMap;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -215,5 +216,51 @@ public class EndpointStateTest
         {
             DatabaseDescriptor.setStorageCompatibilityMode(mode);
         }
+    }
+
+    @Test
+    public void testDiskUsageAndSSTableVersionsAtDataStax40() throws IOException
+    {
+        // DataStax 4.0 has DISK_USAGE at ordinal 18 and SSTABLE_VERSIONS at 19
+        Map<Integer, String> ds40States = Map.of(18, "FULL", 19, "big-nb");
+        for (int version : new int[]{ MessagingService.VERSION_DS_10, MessagingService.VERSION_DS_11, MessagingService.VERSION_DS_12 })
+        {
+            DataOutputBuffer ds40 = new DataOutputBuffer();
+            HeartBeatState.serializer.serialize(new HeartBeatState(0), ds40, version);
+            ds40.writeInt(ds40States.size());
+            for (Map.Entry<Integer, String> state : ds40States.entrySet())
+            {
+                ds40.writeInt(state.getKey());
+                VersionedValue.serializer.serialize(VersionedValue.unsafeMakeVersionedValue(state.getValue(), 1), ds40, version);
+            }
+
+            EndpointState received = EndpointState.serializer.deserialize(new DataInputBuffer(ds40.buffer(), false), version);
+            assertEquals("FULL", received.getApplicationState(ApplicationState.DISK_USAGE).value);
+            assertEquals("big-nb", received.getApplicationState(ApplicationState.SSTABLE_VERSIONS).value);
+
+            assertEquals(ds40States, statesAsWritten(received, version));
+        }
+
+        // DataStax 5.0 has the ordinals of this version
+        EndpointState state = new EndpointState(new HeartBeatState(0));
+        state.addApplicationState(ApplicationState.DISK_USAGE, VersionedValue.unsafeMakeVersionedValue("FULL", 1));
+        state.addApplicationState(ApplicationState.SSTABLE_VERSIONS, VersionedValue.unsafeMakeVersionedValue("big-nb", 1));
+        assertEquals(Map.of(ApplicationState.DISK_USAGE.ordinal(), "FULL", ApplicationState.SSTABLE_VERSIONS.ordinal(), "big-nb"),
+                     statesAsWritten(state, MessagingService.VERSION_DS_20));
+    }
+
+    /**
+     * The values of the states of the given endpoint state as written at the given version, by ordinal.
+     */
+    private static Map<Integer, String> statesAsWritten(EndpointState state, int version) throws IOException
+    {
+        DataOutputBuffer out = new DataOutputBuffer();
+        EndpointState.serializer.serialize(state, out, version);
+        DataInputBuffer in = new DataInputBuffer(out.buffer(), false);
+        HeartBeatState.serializer.deserialize(in, version);
+        Map<Integer, String> written = new HashMap<>();
+        for (int i = in.readInt(); i > 0; i--)
+            written.put(in.readInt(), VersionedValue.serializer.deserialize(in, version).value);
+        return written;
     }
 }
