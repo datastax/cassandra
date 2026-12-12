@@ -26,6 +26,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.IntUnaryOperator;
 import java.util.stream.Collectors;
 
 import com.google.common.base.Preconditions;
@@ -43,6 +44,7 @@ import org.apache.cassandra.index.sai.iterators.LongIterator;
 import org.apache.cassandra.index.sai.utils.PrimaryKey;
 import org.apache.cassandra.index.sai.utils.PrimaryKeyWithSortKey;
 import org.assertj.core.api.Assertions;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 
 import static java.lang.Math.ceil;
@@ -378,7 +380,80 @@ public class PlanTest
         // because we're getting top of the rows already prefiltered by the index:
         Plan.Executor executor = Mockito.mock(Plan.Executor.class);
         Objects.requireNonNull(plan.firstNodeOfType(Plan.KeysIteration.class)).execute(executor);
-        Mockito.verify(executor, Mockito.times(1)).getTopKRows((KeyRangeIterator) Mockito.any(), Mockito.eq(limit));
+        Mockito.verify(executor, Mockito.times(1)).getTopKRows((KeyRangeIterator) Mockito.any(), Mockito.eq(limit), Mockito.isNull(), Mockito.any());
+    }
+
+    @Test
+    public void annSortFilterLimitAboveKeyLimit()
+    {
+        int limit = 10;
+        double selectivity = 0.2;
+
+        long expectedKeys = (long) (selectivity * factory.tableMetrics.rows);
+
+        // The ANN search over the whole table is post-filtered, so its limit is divided by the selectivity when the
+        // planner expects more keys than the cap:
+        IntUnaryOperator softLimit = annSortThenFilterSoftLimit(annOrderer, expectedKeys, selectivity, limit);
+        assertEquals((int) round(limit / selectivity), softLimit.applyAsInt(1000));
+        assertEquals(limit, softLimit.applyAsInt((int) expectedKeys));
+        assertEquals(limit, softLimit.applyAsInt((int) (2 * expectedKeys)));
+
+        // but not above an explicit rerank_k
+        Orderer rerankOrderer = annOrderer();
+        Mockito.when(rerankOrderer.explicitRerankK()).thenReturn(20);
+        softLimit = annSortThenFilterSoftLimit(rerankOrderer, expectedKeys, selectivity, limit);
+        assertEquals(20, softLimit.applyAsInt(1000));
+        assertEquals(limit, softLimit.applyAsInt((int) (2 * expectedKeys)));
+    }
+
+    private IntUnaryOperator annSortThenFilterSoftLimit(Orderer orderer, long expectedKeys, double selectivity, int limit)
+    {
+        Plan.KeysIteration i = factory.indexScan(saiPred1, expectedKeys);
+        Plan.KeysIteration s = factory.sort(i, orderer);
+        Plan.RowsIteration fetch = factory.fetch(s);
+        Plan.RowsIteration f = factory.filter(rowFilter1, fetch, selectivity);
+        Plan.RowsIteration plan = factory.limit(f, limit);
+
+        Plan.Executor executor = Mockito.mock(Plan.Executor.class);
+        Objects.requireNonNull(plan.firstNodeOfType(Plan.KeysIteration.class)).execute(executor);
+        ArgumentCaptor<IntUnaryOperator> sortThenFilterSoftLimit = ArgumentCaptor.forClass(IntUnaryOperator.class);
+        Mockito.verify(executor).getTopKRows((KeyRangeIterator) Mockito.any(), Mockito.eq(limit), Mockito.isNull(), sortThenFilterSoftLimit.capture());
+        return sortThenFilterSoftLimit.getValue();
+    }
+
+    @Test
+    public void sortPassesRestrictionOnOrderingColumn()
+    {
+        Orderer orderer = Mockito.mock(Orderer.class);
+        Mockito.when(orderer.getIndexName()).thenReturn("pred2_idx");
+
+        Plan.KeysIteration i1 = factory.indexScan(saiPred1, (long) (0.2 * factory.tableMetrics.rows));
+        Plan.KeysIteration i2 = factory.indexScan(saiPred2, (long) (0.5 * factory.tableMetrics.rows));
+        Plan.KeysIteration s = factory.sort(factory.intersection(Lists.newArrayList(i1, i2)), orderer);
+        Plan.Executor executor = keysExecutor();
+        s.execute(executor);
+        Mockito.verify(executor).getTopKRows((KeyRangeIterator) Mockito.any(), Mockito.anyInt(), Mockito.eq(saiPred2), Mockito.any());
+
+        // a restriction that doesn't apply to every key
+        s = factory.sort(factory.union(Lists.newArrayList(i1, i2)), orderer);
+        executor = keysExecutor();
+        s.execute(executor);
+        Mockito.verify(executor).getTopKRows((KeyRangeIterator) Mockito.any(), Mockito.anyInt(), Mockito.isNull(), Mockito.any());
+
+        // a restriction the ordered scan would apply term by term
+        Expression prefix = saiPred("pred2", Expression.Op.PREFIX, true);
+        Plan.KeysIteration i4 = factory.indexScan(prefix, (long) (0.1 * factory.tableMetrics.rows));
+        s = factory.sort(factory.intersection(Lists.newArrayList(i1, i4)), orderer);
+        executor = keysExecutor();
+        s.execute(executor);
+        Mockito.verify(executor).getTopKRows((KeyRangeIterator) Mockito.any(), Mockito.anyInt(), Mockito.isNull(), Mockito.any());
+    }
+
+    private static Plan.Executor keysExecutor()
+    {
+        Plan.Executor executor = Mockito.mock(Plan.Executor.class);
+        Mockito.doAnswer(invocation -> new LongIterator(new long[] { 1L, 2L })).when(executor).getKeysFromIndex(Mockito.any());
+        return executor;
     }
 
     @Test
@@ -597,7 +672,10 @@ public class PlanTest
             }
 
             @Override
-            public Iterator<PrimaryKeyWithSortKey> getTopKRows(KeyRangeIterator keys, int softLimit)
+            public Iterator<PrimaryKeyWithSortKey> getTopKRows(KeyRangeIterator keys,
+                                                               int softLimit,
+                                                               Expression orderingRestriction,
+                                                               IntUnaryOperator sortThenFilterSoftLimit)
             {
                 throw new UnsupportedOperationException();
             }
