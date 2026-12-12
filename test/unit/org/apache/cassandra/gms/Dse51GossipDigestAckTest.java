@@ -16,7 +16,11 @@
 
 package org.apache.cassandra.gms;
 
+import java.util.EnumMap;
+import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 import org.junit.After;
@@ -28,6 +32,7 @@ import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.dsecompat.Dse51Fixtures;
 import org.apache.cassandra.dsecompat.DseFixtures;
 import org.apache.cassandra.io.util.DataInputBuffer;
+import org.apache.cassandra.io.util.DataOutputBuffer;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.net.DsePeers;
 import org.apache.cassandra.net.Message;
@@ -39,10 +44,11 @@ import org.apache.cassandra.utils.StorageCompatibilityMode;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * The {@code GOSSIP_DIGEST_ACK} a DSE 5.1.51 node sent ({@link Dse51Fixtures#messages}), decoded at version 11 in the
- * DSE 5.1 compatibility mode: the states of the three nodes come out with this software's ordinals, as DSE 5.1 has
- * Apache Cassandra 3.11's, each with the release {@code 3.11.3.5151}, the {@code NET_VERSION} 11 and DSE's state, at
- * the ordinal of {@code X_11_PADDING}, naming {@code dse_version} 5.1.51.
+ * {@code GOSSIP_DIGEST_ACK} at version 11 in the DSE 5.1 compatibility mode. The one a DSE 5.1.51 node sent
+ * ({@link Dse51Fixtures#messages}) decodes with this software's ordinals, as DSE 5.1 has Apache Cassandra 3.11's: the
+ * states of the three nodes each have the release {@code 3.11.3.5151}, the {@code NET_VERSION} 11 and DSE's state, at
+ * the ordinal of {@code X_11_PADDING}, naming {@code dse_version} 5.1.51. The states this node sends are in the form
+ * DSE 5.1 reads.
  */
 public class Dse51GossipDigestAckTest
 {
@@ -123,6 +129,40 @@ public class Dse51GossipDigestAckTest
             dseState.remove("health");
             dseState.put("active", "true"); // "false" for the node that had just restarted
             assertThat(published).isEqualTo(dseState);
+        }
+    }
+
+    /** Every release version this node sends to DSE 5.1 parses as on pre-4.0 nodes, which only strip -SNAPSHOT. */
+    @Test
+    public void releaseVersionsSentAtVersion11ParseOnPre40Nodes() throws Exception
+    {
+        // the pattern of CassandraVersion in Apache Cassandra 3.x
+        Pattern pre40 = Pattern.compile("(\\d+)\\.(\\d+)(?:\\.(\\w+))?(\\-[.\\w]+)?([.+][.\\w]+)?");
+        Map<InetAddressAndPort, EndpointState> sent = new HashMap<>();
+        String[] releases = { "5.0.7.0-b403a0a6069c", "5.0.7.0-SNAPSHOT", Dse51Fixtures.RELEASE_VERSION };
+        for (int i = 0; i < releases.length; i++)
+        {
+            Map<ApplicationState, VersionedValue> states = new EnumMap<>(ApplicationState.class);
+            states.put(ApplicationState.RELEASE_VERSION, VersionedValue.unsafeMakeVersionedValue(releases[i], 1));
+            sent.put(InetAddressAndPort.getByName("127.0.51." + (21 + i)),
+                     new EndpointState(new HeartBeatState(1, 2), states));
+        }
+        GossipDigestAck ack = new GossipDigestAck(List.of(), sent);
+
+        GossipDigestAck received;
+        try (DataOutputBuffer out = new DataOutputBuffer())
+        {
+            GossipDigestAck.serializer.serialize(ack, out, MessagingService.VERSION_3014);
+            try (DataInputBuffer in = new DataInputBuffer(out.getData()))
+            {
+                received = GossipDigestAck.serializer.deserialize(in, MessagingService.VERSION_3014);
+            }
+        }
+        assertThat(received.getEndpointStateMap()).hasSize(releases.length);
+        for (EndpointState state : received.getEndpointStateMap().values())
+        {
+            String release = value(state, ApplicationState.RELEASE_VERSION);
+            assertThat(release.replace("-SNAPSHOT", "")).as(release).matches(pre40);
         }
     }
 

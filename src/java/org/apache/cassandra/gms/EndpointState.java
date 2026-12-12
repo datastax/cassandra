@@ -556,7 +556,31 @@ class EndpointStateSerializer implements IVersionedSerializer<EndpointState>
     {
         if (dseOrdinals(version))
             return DseGossipStates.toDse(states).entrySet();
-        return version < MessagingService.VERSION_DS_20 ? withLegacyIndexStatus(states) : states;
+        if (version >= MessagingService.VERSION_DS_20)
+            return states;
+        Set<Map.Entry<ApplicationState, VersionedValue>> legacy = withLegacyIndexStatus(states);
+        return version < MessagingService.VERSION_40 ? withoutBuildSuffix(legacy, version) : legacy;
+    }
+
+    /** Pre-4.0 peers (DSE 5.1) cannot parse the build suffix of {@link ApplicationState#RELEASE_VERSION}. */
+    private static Set<Map.Entry<ApplicationState, VersionedValue>> withoutBuildSuffix(
+        Set<Map.Entry<ApplicationState, VersionedValue>> states, int version)
+    {
+        for (Map.Entry<ApplicationState, VersionedValue> state : states)
+        {
+            if (state.getKey() != ApplicationState.RELEASE_VERSION)
+                continue;
+
+            VersionedValue filtered = filterValue(state.getKey(), state.getValue(), version);
+            if (filtered.value.equals(state.getValue().value))
+                return states;
+
+            Set<Map.Entry<ApplicationState, VersionedValue>> filteredStates = new HashSet<>(states);
+            filteredStates.remove(state);
+            filteredStates.add(new AbstractMap.SimpleImmutableEntry<>(ApplicationState.RELEASE_VERSION, filtered));
+            return filteredStates;
+        }
+        return states;
     }
 
     /**
