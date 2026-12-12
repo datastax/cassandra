@@ -18,6 +18,7 @@ package org.apache.cassandra.batchlog;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -28,6 +29,8 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.spi.ILoggingEvent;
@@ -60,6 +63,7 @@ import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.SchemaConstants;
 import org.apache.cassandra.service.StorageService;
+import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.Pair;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
@@ -165,6 +169,57 @@ public class DseBatchlogReplayTest extends CQLTester
         assertEquals(0, StorageMetrics.hintedBatchlogReplays.getCount() - hintedReplaysBefore);
         assertReplayed(DseVersion.DSE_6_8_65);
         assertReplayed(DseVersion.DSE_6_9_26);
+    }
+
+    /**
+     * The batch DSE 6.9.26 stored in its batchlog (version 1536, a two-table batch) is replayed in the DSE 6 mode; a
+     * batch this node stores there is at version 12, with mutations that decode to those DSE stored.
+     */
+    @Test
+    public void theBatchDse69StoredIsReplayedAndTheDse6ModeStoresItAtVersion12() throws Throwable
+    {
+        schemaChange("DROP KEYSPACE IF EXISTS rl");
+        schemaChange("CREATE KEYSPACE rl WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 1}");
+        schemaChange("CREATE TABLE rl.bt (k int PRIMARY KEY, v text) WITH ID = d37f3ed0-f659-11f1-9890-e15409b3256b");
+        schemaChange("CREATE TABLE rl.kv (k int PRIMARY KEY, v text, src text) " +
+                     "WITH ID = d1b9c110-f659-11f1-9890-e15409b3256b");
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_9);
+        String select = new String(Files.readAllBytes(DseFixtures.dse6926BatchesSelect()), StandardCharsets.UTF_8);
+        Matcher version = Pattern.compile("\\|\\s+(\\d+)\\s+\\|").matcher(select);
+        assertTrue(version.find());
+        assertEquals(DseCompat.DSE_697_VERSION, Integer.parseInt(version.group(1)));
+        List<ByteBuffer> dse = new ArrayList<>();
+        Matcher blob = Pattern.compile("0x([0-9a-f]+)").matcher(select);
+        while (blob.find())
+            dse.add(ByteBufferUtil.hexToBytes(blob.group(1)));
+        assertEquals(2, dse.size());
+
+        storeBatch(batchId(0), DseCompat.DSE_697_VERSION, dse);
+        BatchlogManager.instance.forceBatchlogReplay();
+        assertEquals(Collections.emptySet(), storedBatchIds());
+        assertRows(execute("SELECT k, v FROM rl.bt"), row(500, "dse-batch"));
+        assertRows(execute("SELECT k, v, src FROM rl.kv"), row(501, "b", "dse-batch"));
+
+        List<Mutation> decoded = new ArrayList<>();
+        for (ByteBuffer mutation : dse)
+            decoded.add(decode(mutation, MessagingService.VERSION_DSE_68));
+        TimeUUID id = batchId(1);
+        BatchlogManager.store(Batch.createLocal(id, id.unix(MILLISECONDS) * 1000, decoded));
+        UntypedResultSet.Row stored = execute("SELECT version, mutations FROM system.batches WHERE id = ?", id).one();
+        assertEquals(MessagingService.VERSION_40, stored.getInt("version"));
+        List<ByteBuffer> mutations = stored.getList("mutations", BytesType.instance);
+        assertEquals(decoded.size(), mutations.size());
+        for (int n = 0; n < decoded.size(); n++)
+            assertEquals(decoded.get(n).getPartitionUpdates().toString(),
+                         decode(mutations.get(n), MessagingService.VERSION_40).getPartitionUpdates().toString());
+    }
+
+    private static Mutation decode(ByteBuffer mutation, int version) throws IOException
+    {
+        try (DataInputBuffer in = new DataInputBuffer(mutation.duplicate(), true))
+        {
+            return Mutation.serializer.deserialize(in, version);
+        }
     }
 
     /**

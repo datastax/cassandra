@@ -24,6 +24,7 @@ import java.io.PrintStream;
 import java.io.PrintWriter;
 import java.io.Writer;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -43,6 +44,7 @@ import org.apache.commons.cli.Options;
 import org.apache.commons.cli.ParseException;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.io.FSError;
 import org.apache.cassandra.io.sstable.format.big.BigSSTableReaderLoadingBuilder;
 import org.apache.cassandra.io.sstable.metadata.StatsMetadata;
 import org.apache.cassandra.io.util.File;
@@ -55,7 +57,9 @@ import org.apache.cassandra.utils.logging.LoggingSupportFactory;
  * upgrade to HCD 2.0. Run on every DSE node, DSE running or stopped, from the unpacked HCD 2.0 tarball; it reads the
  * node's files and never writes to them. It reports whether the node can be upgraded, and exits with
  * {@value #EXIT_BLOCKED} when it finds a feature that forbids the upgrade. Other modes: the aggregate of the reports,
- * the Paxos rollback, the rollback check of a node going back to DSE 5.1 ({@link Dse51RollbackInspection}).
+ * the Paxos rollback, the rollback check of a node going back to DSE 5.1 ({@link Dse51RollbackInspection}), and the
+ * copy of the truncation records of a node going back to DSE 6 ({@link TruncationRecordsRepair}), the only mode that
+ * writes to a node file: DSE's {@code nodes/local}.
  * <p>
  * Exit codes: {@value #EXIT_READY} ready (warnings allowed), {@value #EXIT_BLOCKED} blocking findings or a cluster not
  * ready, {@value #EXIT_ERROR} wrong usage or an error that stopped the inspection.
@@ -72,18 +76,25 @@ public final class DsePreflight
                                 "       dsepreflight --paxos-rollback [options]   " +
                                 "list the open Paxos rounds and lost commits of a node to roll back to DSE\n" +
                                 "       dsepreflight --rollback-check [options]   " +
-                                "check a node to roll back to DSE 5.1";
+                                "check a node to roll back to DSE 5.1\n" +
+                                "       dsepreflight --truncation-records [options]   " +
+                                "copy the truncation records of a node to roll back to DSE 6";
     /** The options of the Paxos rollback mode only. */
     static final List<String> PAXOS_ROLLBACK_ONLY = List.of("snapshot", "dc", "serial-consistency", "cql");
     /** The options the Paxos rollback mode does not take. */
     static final List<String> PAXOS_ROLLBACK_EXCLUDED = List.of("aggregate", "commitlog-dir", "hints-dir",
-                                                                "jvm-options", "rollback-check", "saved-caches-dir");
+                                                                "jvm-options", "rollback-check", "saved-caches-dir",
+                                                                "truncation-records");
     /** The options the aggregate mode takes; it refuses every other, so that none is silently ignored. */
     static final Set<String> AGGREGATE_OPTIONS = Set.of("aggregate", "json");
     /** The options the rollback check takes; it refuses every other, so that none is silently ignored. */
     static final Set<String> ROLLBACK_CHECK_OPTIONS = Set.of("rollback-check", "dse-home", "conf-dir", "cassandra-yaml",
                                                              "data-dir", "metadata-dir", "commitlog-dir", "hints-dir",
                                                              "saved-caches-dir", "snapshot", "json");
+    /** The options the copy of the truncation records takes; it refuses every other. */
+    static final Set<String> TRUNCATION_RECORDS_OPTIONS = Set.of("truncation-records", "dse-home", "conf-dir",
+                                                                 "cassandra-yaml", "dse-yaml", "data-dir",
+                                                                 "metadata-dir", "commitlog-dir");
 
     private DsePreflight()
     {
@@ -168,6 +179,8 @@ public final class DsePreflight
                 return paxosRollback(cmd, out, err);
             if (cmd.hasOption("rollback-check"))
                 return rollbackCheck(cmd, out, err);
+            if (cmd.hasOption("truncation-records"))
+                return truncationRecords(cmd, out, err);
             return inspect(cmd, out, err);
         }
         catch (OutOfMemoryError e)
@@ -182,6 +195,7 @@ public final class DsePreflight
             err.println((cmd.hasOption("paxos-rollback") ? "the listing of the open Paxos rounds failed: "
                          : cmd.hasOption("aggregate") ? "the aggregate failed: "
                          : cmd.hasOption("rollback-check") ? "the rollback check failed: "
+                         : cmd.hasOption("truncation-records") ? "the truncation records were not copied: "
                          : "the inspection failed: ") + e);
             return EXIT_ERROR;
         }
@@ -286,6 +300,13 @@ public final class DsePreflight
             for (Option option : options.getOptions())
                 if (!ROLLBACK_CHECK_OPTIONS.contains(option.getLongOpt()) && cmd.hasOption(option.getLongOpt()))
                     return "--" + option.getLongOpt() + " does not apply to --rollback-check";
+            return null;
+        }
+        if (cmd.hasOption("truncation-records"))
+        {
+            for (Option option : options.getOptions())
+                if (!TRUNCATION_RECORDS_OPTIONS.contains(option.getLongOpt()) && cmd.hasOption(option.getLongOpt()))
+                    return "--" + option.getLongOpt() + " does not apply to --truncation-records";
             return null;
         }
         if (cmd.hasOption("saved-caches-dir"))
@@ -405,6 +426,46 @@ public final class DsePreflight
             writeAtomically(Path.of(cmd.getOptionValue("json")),
                             JsonUtils.JSON_OBJECT_PRETTY_WRITER.writeValueAsBytes(report));
         return exitCode(report);
+    }
+
+    /** The copy of the truncation records of {@code system.local} into DSE's {@code nodes/local}, node stopped. */
+    private static int truncationRecords(CommandLine cmd, PrintStream out, PrintStream err) throws IOException
+    {
+        NodeLayout layout = layout(cmd);
+        if (isDse51Node(layout))
+        {
+            err.println("--truncation-records applies to nodes rolled back to DSE 6 only, and this node is " +
+                        "inspected as a DSE 5.1 node");
+            return EXIT_ERROR;
+        }
+        // the node writes nodes/local and local.txn too: a copy made while it runs can be lost
+        InetSocketAddress running = TruncationRecordsRepair.running(layout.cassandraConf);
+        if (running != null)
+        {
+            err.println("the truncation records were not copied: " + running + " accepts connections, so HCD 2.0 or " +
+                        "DSE runs on this node: stop it first");
+            return EXIT_ERROR;
+        }
+        try
+        {
+            TruncationRecordsRepair.repair(layout.dataDirectories, layout.metadataDirectory, out);
+        }
+        catch (IllegalStateException e)
+        {
+            err.println("the truncation records were not copied: " + e.getMessage());
+            return EXIT_ERROR;
+        }
+        catch (IOException | RuntimeException | FSError e)
+        {
+            err.println("the truncation records were not copied: " + NodeInspector.rootCause(e));
+            return EXIT_ERROR;
+        }
+        int segments = TruncationRecordsRepair.hcdSegments(layout.commitLogDirectory);
+        if (segments > 0)
+            out.println("Note: " + layout.commitLogDirectory + " holds " + segments + " commit log segment(s) of " +
+                        "HCD 2.0, which this copy does not read: a TRUNCATE HCD 2.0 had not acknowledged when it " +
+                        "stopped may be only there; run such a TRUNCATE again on DSE after the rollback");
+        return EXIT_READY;
     }
 
     private static int aggregate(CommandLine cmd, PrintStream out, PrintStream err) throws IOException
@@ -644,6 +705,10 @@ public final class DsePreflight
                                       "stopped after its drain, system and system_schema not restored and DSE 5.1 " +
                                       "not started, check that DSE 5.1 can start on the files HCD 2.0 left, and list " +
                                       "those the rollback removes and keeps").build());
+        options.addOption(Option.builder().longOpt("truncation-records")
+                                .desc("instead of inspecting a DSE node: on a node to roll back to DSE 6, HCD 2.0 " +
+                                      "and DSE stopped and system not restored, copy the truncation records of " +
+                                      "system.local that nodes/local lacks into nodes/local").build());
         options.addOption(Option.builder("h").longOpt("help").desc("print this help").build());
         return options;
     }
@@ -658,7 +723,8 @@ public final class DsePreflight
                                       "together. With --paxos-rollback, lists the open Paxos rounds of a node to " +
                                       "roll back to DSE and the commits its restore drops, and writes their serial " +
                                       "reads. With --rollback-check, checks a node of HCD 2.0 to roll back to DSE " +
-                                      "5.1.\n\n",
+                                      "5.1. With --truncation-records, copies the truncation records of a node of " +
+                                      "HCD 2.0 to roll back to DSE 6 into nodes/local.\n\n",
                                       options, 2, 2,
                                       "\nExit codes: 0 ready (warnings allowed), " +
                                       "1 blocking findings or cluster not ready, " +
@@ -666,7 +732,8 @@ public final class DsePreflight
                                       "listed is covered by the reads listed or needs none, 1 the report needs " +
                                       "attention, 2 usage or inspection error. With --rollback-check: 0 the node can " +
                                       "go back to DSE 5.1 (warnings allowed), 1 blocking findings, 2 usage or " +
-                                      "inspection error.");
+                                      "inspection error. With --truncation-records: 0 nodes/local holds every " +
+                                      "record, 2 usage error or records not copied.");
         writer.flush();
     }
 }

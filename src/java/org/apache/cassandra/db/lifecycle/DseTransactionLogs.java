@@ -37,9 +37,9 @@ import org.apache.cassandra.utils.TimeUUID;
  * unfinished. DSE reads a log only with the name {@code <version>_txn_<type>_<id>.log} and refuses to start on a type
  * it does not know, so the type is always {@code compaction}: the records alone say which files a start deletes. The
  * time of a remove record includes the stats file, as DSE requires. After the mode such a record is accepted only
- * while its time is still the latest of the sstable's files: leave the mode on a drained node. In {@code DSE_5_1} a
- * record names the sstable by its absolute path, as DSE 5.1 does ({@link #recordPath}); in every mode the files of such
- * a record are found by the URI of that path ({@link #uriOfRecordPath}).
+ * while its time is still the latest of the sstable's files: leave the mode on a drained node. In a DSE mode a record
+ * names the sstable by its absolute path, as DSE does ({@link #recordPath}); in every mode the files of such a record
+ * are found by the URI of that path ({@link #uriOfRecordPath}).
  */
 final class DseTransactionLogs
 {
@@ -96,25 +96,25 @@ final class DseTransactionLogs
     }
 
     /**
-     * The name a record gives an sstable of URI {@code uri}: in {@code DSE_5_1} its absolute path without the trailing
-     * separator, as DSE 5.1 writes it; otherwise the URI. The name still prefixes the files of that sstable only.
+     * The name a record gives an sstable of URI {@code uri}: in a DSE mode its absolute path, as DSE writes it (DSE
+     * finds no file by a URI, so a start after a rollback would delete the log of an unfinished transaction and keep
+     * its partial sstables): with the trailing separator in the DSE 6 modes, without it in {@code DSE_5_1}; otherwise
+     * the URI. The name still prefixes the files of that sstable only.
      */
     static String recordPath(String uri)
     {
-        if (!DseCompat.writesForDse51() || !uri.startsWith("file:"))
+        if (!DseCompat.writesForDse() || !uri.startsWith("file:"))
             return uri;
         String path = PathUtils.getPath(uri).toString();
-        return path.endsWith(String.valueOf(Component.SEPARATOR)) ? path.substring(0, path.length() - 1) : path;
+        if (DseCompat.writesForDse51() && path.endsWith(String.valueOf(Component.SEPARATOR)))
+            return path.substring(0, path.length() - 1);
+        return path;
     }
 
-    /**
-     * Whether a record names its sstable by a path as DSE 5.1 and {@code DSE_5_1} write it ({@link #recordPath}):
-     * without the trailing component separator, with which the URIs of this software and the paths of Apache Cassandra
-     * end.
-     */
-    static boolean isDse51RecordPath(String path)
+    /** Whether a record names its sstable by a path, as DSE and the DSE modes write it ({@link #recordPath}). */
+    static boolean isPathRecord(String path)
     {
-        return !path.isEmpty() && path.charAt(path.length() - 1) != Component.SEPARATOR;
+        return !path.isEmpty() && !path.startsWith("file:");
     }
 
     /** The URI by which {@link LogRecord#getExistingFiles(java.util.Set)} finds the files of a record path. */

@@ -39,9 +39,10 @@ import static org.apache.cassandra.net.DseCompatRefusals.Reason.UPGRADE_IN_PROGR
  * bootstrap, replace, bootstrap resume, join, decommission, removenode, move, rebuild, repair, refresh, import, an
  * incoming bulk load, resetlocalschema and a change to a Paxos v2 {@code paxos_variant} are refused and counted for
  * {@code nodetool compatstatus}; {@code assassinate} and {@code removenode force}, which stream nothing, are allowed
- * with a WARN. In a DSE mode schema, role and permission changes and {@code TRUNCATE} of a table of a keyspace without
- * LocalStrategy are refused too, unless {@code -Dcassandra.storage_compatibility_mode.allow_ddl=true}. A new node
- * also refuses to join when its shadow round shows DSE nodes ({@link #refuseJoinWithDsePeersInGossip}).
+ * with a WARN. In a DSE mode schema, role and permission changes are refused too, and in {@code DSE_5_1}
+ * {@code TRUNCATE} of a table of a keyspace without LocalStrategy, unless
+ * {@code -Dcassandra.storage_compatibility_mode.allow_ddl=true}. A new node also refuses to join when its shadow
+ * round shows DSE nodes ({@link #refuseJoinWithDsePeersInGossip}).
  */
 public final class DseUpgradeGuards
 {
@@ -138,9 +139,10 @@ public final class DseUpgradeGuards
     }
 
     /**
-     * Refuses {@code TRUNCATE} of a table of a replicated keyspace while the schema is frozen: a node rolled back to
-     * DSE has its truncation records of before the upgrade again, so it applies the hints and batch replays from
-     * before the truncation that others held for it.
+     * Refuses {@code TRUNCATE} of a table of a replicated keyspace while the schema is frozen in the DSE 5.1 mode: a
+     * node rolled back to DSE 5.1 has its truncation records of before the upgrade again, so it applies the hints and
+     * batch replays from before the truncation that others held for it. The DSE 6 modes allow it: they keep DSE 6's
+     * truncation records ({@link org.apache.cassandra.nodes.Dse6TruncationRecords}).
      */
     public static void refuseTruncate(String keyspace, String table) throws InvalidRequestException
     {
@@ -155,7 +157,7 @@ public final class DseUpgradeGuards
      */
     public static String truncateRefusal(String keyspace, String table)
     {
-        if (!schemaChangesFrozen() || Schema.isKeyspaceWithLocalStrategy(keyspace))
+        if (!schemaChangesFrozen() || !DseCompat.isDse51() || Schema.isKeyspaceWithLocalStrategy(keyspace))
             return null;
         TableMetadata metadata = Schema.instance.getTableMetadata(keyspace, table);
         if (metadata == null || metadata.isView() || metadata.isVirtual())

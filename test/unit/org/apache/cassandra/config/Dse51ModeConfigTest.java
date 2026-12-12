@@ -452,11 +452,12 @@ public class Dse51ModeConfigTest
         assertHintsCompressionRefused("LZ4Compressor", noName, "an option has no name");
     }
 
-    /** The other modes keep {@code hints_compression} as they had it. */
+    /** The modes outside DSE's keep {@code hints_compression} as they had it. */
     @Test
     public void theOtherModesStartWithAnyHintsCompression()
     {
-        for (StorageCompatibilityMode mode : List.of(StorageCompatibilityMode.HCD_1, DSE_6_8))
+        for (StorageCompatibilityMode mode : List.of(StorageCompatibilityMode.HCD_1,
+                                                     StorageCompatibilityMode.UPGRADING))
         {
             DatabaseDescriptor.setStorageCompatibilityMode(mode);
             Config config = new Config();

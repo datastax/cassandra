@@ -56,6 +56,7 @@ import org.apache.cassandra.db.commitlog.CommitLogDescriptor;
 import org.apache.cassandra.db.lifecycle.LifecycleTransaction;
 import org.apache.cassandra.dht.IPartitioner;
 import org.apache.cassandra.dht.Murmur3Partitioner;
+import org.apache.cassandra.io.FSError;
 import org.apache.cassandra.io.sstable.SSTableId;
 import org.apache.cassandra.io.sstable.SSTableIdFactory;
 import org.apache.cassandra.io.sstable.SequenceBasedSSTableId;
@@ -94,6 +95,10 @@ final class NodeInspector
     static final int LISTED = 100;
     /** DSE's commit log version, the one an upgraded node replays (6.8 and 6.9 write the same). */
     static final int DSE_COMMITLOG_VERSION = CommitLogDescriptor.VERSION_DSE_68;
+    /** The commit log version HCD 2.0 writes in the DSE 6 modes, which DSE 6 replays after a rollback. */
+    static final int DSE6_MODE_COMMITLOG_VERSION = CommitLogDescriptor.VERSION_30;
+    /** The version in the name of the hints files HCD 2.0 writes in the DSE modes, which DSE delivers. */
+    static final String DSE_MODE_HINTS_VERSION = "1";
     /** A hints file: {@code <host id>-<timestamp>-<version>.hints}; DSE writes {@code v1}, this software a number. */
     static final Pattern HINTS_FILE = Pattern.compile("([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})" +
                                                       "-(\\d+)-(v?)(\\d+)\\.hints");
@@ -1511,6 +1516,8 @@ final class NodeInspector
         List<String> notDse = new ArrayList<>();
         List<String> compressed = new ArrayList<>();
         List<String> unreadableHeaders = new ArrayList<>();
+        List<String> damaged = new ArrayList<>();
+        List<String> truncated = new ArrayList<>();
         try
         {
             for (File file : directory.listUnchecked(File::isFile))
@@ -1519,25 +1526,33 @@ final class NodeInspector
                 if (!matcher.matches())
                     continue;
                 String hostId = matcher.group(1);
-                // DSE 6 names its files v<version>, DSE 5.1 with its version 1 alone
+                // DSE 6 names its files v<version>, DSE 5.1 and HCD 2.0 in the DSE modes with their version 1 alone
                 boolean dseFile = dse51 ? matcher.group(3).isEmpty() && DSE51_HINTS_VERSION.equals(matcher.group(4))
                                         : !matcher.group(3).isEmpty();
-                if (!dseFile)
+                boolean dse6ModeFile = !dse51 && !dseFile && DSE_MODE_HINTS_VERSION.equals(matcher.group(4));
+                if (!dseFile && !dse6ModeFile)
                 {
                     notDse.add(file.name());
                     continue;
                 }
-                try
+                // a file of HCD 2.0 in the mode has a compression DSE 6 builds (its start refuses any other), but a
+                // crash may have cut it: it is read to its end
+                if (dse6ModeFile)
+                    checkHintsFile(file, damaged, truncated);
+                if (dseFile)
                 {
-                    // the names of the parameters only: the values of an encryption may hold key material
-                    HintsFileHeader header = hintsFileHeader(file.toPath());
-                    if (header != null && !header.parameters.isEmpty())
-                        compressed.add(file.name() + " (" +
-                                       String.join(", ", new TreeSet<>(header.parameters.keySet())) + ')');
-                }
-                catch (IOException | RuntimeException e)
-                {
-                    unreadableHeaders.add(file.name() + " (" + rootCause(e) + ')');
+                    try
+                    {
+                        // the names of the parameters only: the values of an encryption may hold key material
+                        HintsFileHeader header = hintsFileHeader(file.toPath());
+                        if (header != null && !header.parameters.isEmpty())
+                            compressed.add(file.name() + " (" +
+                                           String.join(", ", new TreeSet<>(header.parameters.keySet())) + ')');
+                    }
+                    catch (IOException | RuntimeException e)
+                    {
+                        unreadableHeaders.add(file.name() + " (" + rootCause(e) + ')');
+                    }
                 }
                 String target = targets.get(hostId);
                 if (target == null)
@@ -1580,10 +1595,38 @@ final class NodeInspector
         if (!unreadableHeaders.isEmpty())
             findings.add(warning("HINTS_UNREADABLE", "DSE hints files whose header cannot be read: " +
                                                      list(unreadableHeaders)));
-        // DSE 5.1 never delivers another version and blocks the later files of the target
+        if (!damaged.isEmpty())
+            findings.add(warning("HINTS_DAMAGED", "hints files of HCD 2.0 that cannot be read to their end, which " +
+                                                  "DSE does not deliver whole: " + list(damaged)));
+        if (!truncated.isEmpty())
+            findings.add(warning("HINTS_TRUNCATED", "hints files of HCD 2.0 of which DSE drops some hints: " +
+                                                    list(truncated)));
+        // DSE 5.1 never delivers another version and blocks the later files of the target; DSE 6 delivers its own
+        // and those of version 1 HCD 2.0 writes in the DSE 6 modes, never another version
         String notDseFiles = "hints files DSE did not write: " + list(notDse);
         if (!notDse.isEmpty())
             findings.add(dse51 ? blocking("NON_DSE_HINTS", notDseFiles) : warning("NON_DSE_HINTS", notDseFiles));
+    }
+
+    /** Reads a version-1 hints file of HCD 2.0 to its end; adds it to {@code damaged} or {@code truncated}. */
+    private static void checkHintsFile(File file, List<String> damaged, List<String> truncated)
+    {
+        Dse51HintsFileCheck.Outcome outcome;
+        try
+        {
+            outcome = Dse51HintsFileCheck.check(file.toPath(), "DSE 6");
+        }
+        catch (IOException | RuntimeException | LinkageError e)
+        {
+            damaged.add(file.name() + " (" + rootCause(e) + ')');
+            return;
+        }
+        if (outcome.damaged != null)
+            damaged.add(file.name() + " (" + outcome.damaged + ')');
+        else if (outcome.unverified != null)
+            damaged.add(file.name() + " (" + outcome.unverified + ')');
+        else if (outcome.truncated != null)
+            truncated.add(file.name() + " (" + outcome.truncated + ')');
     }
 
     /** The descriptor of a hints file: its version, its target and its parameters (compression or encryption). */
@@ -1718,11 +1761,22 @@ final class NodeInspector
             return;
         }
         report.inputs.put("commitlog_segments_by_version", versions);
-        int dseVersion = dse51 ? DSE51_COMMITLOG_VERSION : DSE_COMMITLOG_VERSION;
         Map<Integer, Integer> others = new TreeMap<>(versions);
-        others.remove(dseVersion);
-        String message = "commit log segments of versions other than DSE's " + dseVersion + " (version: count): " +
-                         others;
+        String message;
+        if (dse51)
+        {
+            others.remove(DSE51_COMMITLOG_VERSION);
+            message = "commit log segments of versions other than DSE's " + DSE51_COMMITLOG_VERSION;
+        }
+        else
+        {
+            // DSE 6 also replays the segments HCD 2.0 writes in the DSE 6 modes
+            others.remove(DSE_COMMITLOG_VERSION);
+            others.remove(DSE6_MODE_COMMITLOG_VERSION);
+            message = "commit log segments of versions other than " + DSE_COMMITLOG_VERSION + " and " +
+                      DSE6_MODE_COMMITLOG_VERSION + ", which DSE replays";
+        }
+        message += " (version: count): " + others;
         // DSE 5.1 refuses to replay them
         if (!others.isEmpty())
             findings.add(dse51 ? blocking("COMMITLOG_VERSION", message) : warning("COMMITLOG_VERSION", message));
@@ -1738,8 +1792,35 @@ final class NodeInspector
         File nodes = new File(directory, "nodes");
         Path importMarker = nodes.toPath().resolve(Dse6UpgradeNodesPersistence.IMPORT_MARKER_NAME);
         if (nodes.isDirectory() && isImportMarker(importMarker))
+        {
             findings.add(info("NODE_RAN_HCD", "the metadata directory " + directory +
                                               " holds files of an earlier run of HCD 2.0"));
+            if (!dse51)
+                checkTruncationRecords();
+        }
+    }
+
+    /** On a DSE 6 node that ran HCD 2.0: the truncation records of system.local that nodes/local lacks. */
+    private void checkTruncationRecords()
+    {
+        TruncationRecordsRepair.Comparison comparison;
+        try
+        {
+            comparison = TruncationRecordsRepair.compare(layout.dataDirectories, layout.metadataDirectory);
+        }
+        catch (IOException | RuntimeException | FSError e)
+        {
+            findings.add(blocking("TRUNCATION_RECORDS", "cannot compare the truncation records of system.local " +
+                                                        "and nodes/local: " + rootCause(e)));
+            return;
+        }
+        if (comparison.missing.isEmpty())
+            return;
+        List<String> tables = new ArrayList<>();
+        comparison.missing.keySet().forEach(table -> tables.add(table.toString()));
+        findings.add(blocking("TRUNCATION_RECORDS", "truncation records of system.local that nodes/local lacks, " +
+                                                    "by table id: " + list(tables) + "; with the node stopped, " +
+                                                    "dsepreflight --truncation-records copies them"));
     }
 
     /** Whether {@code marker} is a regular file, as HCD 2.0 reads the import marker. */

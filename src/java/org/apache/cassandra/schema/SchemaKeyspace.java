@@ -54,6 +54,7 @@ import org.apache.cassandra.db.marshal.*;
 import org.apache.cassandra.db.partitions.*;
 import org.apache.cassandra.db.rows.*;
 import org.apache.cassandra.exceptions.InvalidRequestException;
+import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.service.reads.SpeculativeRetryPolicy;
 import org.apache.cassandra.schema.ColumnMetadata.ClusteringOrder;
 import org.apache.cassandra.schema.Keyspaces.KeyspacesDiff;
@@ -464,6 +465,13 @@ public final class SchemaKeyspace
     @Simulate(with = GLOBAL_CLOCK)
     static void saveSystemKeyspacesSchema()
     {
+        // the rows of this software's schema tables carry columns DSE 6 lacks: keep DSE's rows for a rollback
+        if (DseCompat.isDse6())
+        {
+            logger.info("storage_compatibility_mode {}: the schema rows of the local system keyspaces stay as DSE " +
+                        "wrote them", DatabaseDescriptor.getStorageCompatibilityMode());
+            return;
+        }
         KeyspaceMetadata system = Schema.instance.getKeyspaceMetadata(SchemaConstants.SYSTEM_KEYSPACE_NAME);
         KeyspaceMetadata schema = Schema.instance.getKeyspaceMetadata(SchemaConstants.SCHEMA_KEYSPACE_NAME);
 

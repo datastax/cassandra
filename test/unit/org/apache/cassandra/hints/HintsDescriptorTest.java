@@ -297,8 +297,8 @@ public class HintsDescriptorTest
 
     /**
      * With {@code storage_compatibility_mode: DSE_5_1} new files are of hints version 1, the one DSE 5.1 reads, their
-     * mutations written and read at messaging version 11; every other mode keeps the version of its storage messaging
-     * version, and reads version 1 at 10.
+     * mutations written and read at messaging version 11; the DSE 6 mode writes version 1 at 11 too, and reads it at
+     * 10; every other mode keeps the version of its storage messaging version, and reads version 1 at 10.
      */
     @Test
     public void dse51WritesVersion1AtMessagingVersion11AndTheOtherModesAreUnchanged()
@@ -319,6 +319,14 @@ public class HintsDescriptorTest
                     .isEqualTo(MessagingService.VERSION_3014);
                     assertThat(descriptor.fileName()).isEqualTo(hostId + "-" + descriptor.timestamp + "-1.hints");
                 }
+                else if (mode.isDse6())
+                {
+                    assertThat(HintsDescriptor.currentStorageVersion()).isEqualTo(HintsDescriptor.VERSION_30);
+                    assertThat(HintsDescriptor.currentWriteMessagingVersion()).isEqualTo(MessagingService.VERSION_3014);
+                    assertThat(HintsDescriptor.messagingVersion(HintsDescriptor.VERSION_30))
+                    .isEqualTo(MessagingService.VERSION_30);
+                    assertThat(descriptor.fileName()).isEqualTo(hostId + "-" + descriptor.timestamp + "-1.hints");
+                }
                 else
                 {
                     int storage = mode.storageMessagingVersion();
@@ -330,7 +338,8 @@ public class HintsDescriptorTest
                 }
                 assertThat(descriptor.version).isEqualTo(HintsDescriptor.currentStorageVersion());
                 assertThat(descriptor.messagingVersion()).as(mode.toString())
-                .isEqualTo(HintsDescriptor.currentWriteMessagingVersion());
+                .isEqualTo(mode.isDse6() ? MessagingService.VERSION_30
+                                         : HintsDescriptor.currentWriteMessagingVersion());
                 // the other versions are read at their own messaging version in every mode
                 assertThat(HintsDescriptor.messagingVersion(HintsDescriptor.VERSION_40))
                 .isEqualTo(MessagingService.VERSION_40);

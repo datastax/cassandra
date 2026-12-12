@@ -121,8 +121,8 @@ public class Dse6UpgradeNodesPersistence extends NodesPersistence
         if (migrated != null)
         {
             logger.info("Migrating local node metadata from DSE6 file-based store (host_id={})", migrated.getHostId());
-            if (state == ImportState.STALE)
-                keepLaterTruncationRecords(migrated, super.loadLocal());
+            // a re-import, or an import after a rollback in place (the marker removed) that left the tables
+            keepLaterTruncationRecords(migrated, super.loadLocal());
             saveLocal(migrated);
             // outside the mode never flushed (as by the CC4 import); in the DSE 6 mode flushed by the completion
             // scheduled by loadPeers, never here (see the class javadoc)
@@ -154,9 +154,9 @@ public class Dse6UpgradeNodesPersistence extends NodesPersistence
         List<PeerInfo> migrated = new ArrayList<>();
         CC4NodesFileReader.tryReadPeers().forEachOrdered(migrated::add);
         // DSE always keeps a peers file once it wrote one (an empty map without peers): an absent file was
-        // removed by someone else and says nothing about which peers are gone
-        boolean written = state == ImportState.STALE
-                          && Files.exists(markerDirectory().resolve("peers"))
+        // removed by someone else and says nothing about which peers are gone. Without a marker the tables can still
+        // hold peers: those of an import before a rollback in place, which DSE may have removed or replaced since.
+        boolean written = Files.exists(markerDirectory().resolve("peers"))
                           && deletePeersMissingFrom(migrated);
         if (!migrated.isEmpty())
         {
@@ -212,7 +212,7 @@ public class Dse6UpgradeNodesPersistence extends NodesPersistence
                 try
                 {
                     flushImported(flushLocal, flushPeers);
-                    writeImportMarker(nodes, marker, content);
+                    writeImportMarker(nodes, marker, content, false);
                 }
                 catch (RuntimeException e)
                 {
@@ -259,6 +259,17 @@ public class Dse6UpgradeNodesPersistence extends NodesPersistence
     }
 
     /**
+     * Waits for the completion of the last import, as {@link #awaitPendingCompletion()}, but leaves it pending: its
+     * failure is thrown here and again by the next load of the node metadata.
+     */
+    static void awaitPendingCompletionKeepingFailure()
+    {
+        Future<?> pending = pendingCompletion.get();
+        if (pending != null)
+            FBUtilities.waitOnFuture(pending);
+    }
+
+    /**
      * The DSE workload fields of {@code nodes/local}, read without recovering an interrupted DSE write.
      * @return the fields, or null if there is no {@code nodes/local}
      * @throws RuntimeException if the file exists but cannot be read or parsed
@@ -268,7 +279,10 @@ public class Dse6UpgradeNodesPersistence extends NodesPersistence
         return CC4NodesFileReader.readLocalWorkloads();
     }
 
-    /** On a re-import, keeps per table the later truncation record of DSE's file and of the tables (same host id). */
+    /**
+     * On an import over tables of the same host id, keeps per table the later truncation record of the two (at the
+     * same time, the later position), as {@link Dse6TruncationRecords} does.
+     */
     private static void keepLaterTruncationRecords(LocalInfo migrated, LocalInfo fromTables)
     {
         if (fromTables == null || fromTables.getTruncationRecords().isEmpty())
@@ -279,15 +293,16 @@ public class Dse6UpgradeNodesPersistence extends NodesPersistence
         for (Map.Entry<UUID, TruncationRecord> entry : fromTables.getTruncationRecords().entrySet())
         {
             TruncationRecord fromFile = merged.get(entry.getKey());
-            if (fromFile == null || fromFile.truncatedAt < entry.getValue().truncatedAt)
+            if (fromFile == null || !Dse6TruncationRecords.isLaterOrSame(fromFile, entry.getValue()))
                 merged.put(entry.getKey(), entry.getValue());
         }
         migrated.setTruncationRecords(merged);
     }
 
     /**
-     * On a re-import, the system tables still hold the peers of the previous import and of what this node learnt
-     * afterwards; DSE's file is authoritative, so the peers it does not list are removed.
+     * On a re-import, or an import after a rollback in place, the system tables still hold the peers of the previous
+     * import and of what this node learnt afterwards; DSE's file is authoritative, so the peers it does not list are
+     * removed.
      *
      * @return true if a peer was removed
      */
@@ -425,6 +440,16 @@ public class Dse6UpgradeNodesPersistence extends NodesPersistence
         }
     }
 
+    /**
+     * Rewrites the marker for the files as they are now: after this node changed {@code nodes/local} itself
+     * ({@link Dse6TruncationRecords}), which leaves the import done.
+     */
+    static void refreshImportMarker()
+    {
+        Path nodes = markerDirectory();
+        writeImportMarker(nodes, nodes.resolve(IMPORT_MARKER_NAME), markerContent(nodes), true);
+    }
+
     private static String markerContent(Path nodes)
     {
         return "# DSE node metadata imported into the system tables at " + FBUtilities.now() + '\n' +
@@ -434,9 +459,10 @@ public class Dse6UpgradeNodesPersistence extends NodesPersistence
 
     /**
      * Writes the marker durably after the flush; a failure fails the start, as without the marker the next start would
-     * import DSE's files again over what this node learnt since.
+     * import DSE's files again over what this node learnt since. A refresh after a copy of the truncation records
+     * ({@code refresh}) is logged at DEBUG.
      */
-    private static void writeImportMarker(Path nodes, Path marker, String content)
+    private static void writeImportMarker(Path nodes, Path marker, String content, boolean refresh)
     {
         Path temp = nodes.resolve(MARKER_TEMP_NAME);
         try
@@ -452,7 +478,10 @@ public class Dse6UpgradeNodesPersistence extends NodesPersistence
             }
             Files.move(temp, marker, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
             SyncUtil.trySyncDir(new File(nodes));
-            logger.info("Wrote the DSE node metadata import marker {}; the nodes/ files stay in place for a rollback", marker);
+            if (refresh)
+                logger.debug("Rewrote the DSE node metadata import marker {} for the new nodes/local", marker);
+            else
+                logger.info("Wrote the DSE node metadata import marker {}; the nodes/ files stay in place for a rollback", marker);
         }
         catch (IOException e)
         {

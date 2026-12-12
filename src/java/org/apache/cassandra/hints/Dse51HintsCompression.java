@@ -26,7 +26,9 @@ import javax.annotation.Nullable;
  * {@code org.apache.cassandra.io.compress}, and never delivers a file whose compressor it cannot build (an unknown
  * class, an unsupported option or value). It builds {@code LZ4Compressor} with {@code lz4_compressor_type} fast or
  * high and {@code lz4_high_compressor_level} 1 to 17, {@code SnappyCompressor} and {@code DeflateCompressor} with no
- * option. Callers remove {@code crc_check_chance} first: DSE 5.1.51 removes it with a warning.
+ * option. Callers remove {@code crc_check_chance} first: DSE 5.1.51 removes it with a warning. DSE 6.8 and 6.9 have
+ * the same compressors, for their hints files and commit log segments ({@link #refusal(String, Map, String)}): the
+ * class serves the DSE 6 modes too, despite its name.
  */
 public final class Dse51HintsCompression
 {
@@ -52,11 +54,18 @@ public final class Dse51HintsCompression
     @Nullable
     public static String refusal(@Nullable String className, @Nullable Map<String, ?> options)
     {
+        return refusal(className, options, "DSE 5.1");
+    }
+
+    /** As {@link #refusal(String, Map)}, for the DSE release {@code release} names in the text. */
+    @Nullable
+    public static String refusal(@Nullable String className, @Nullable Map<String, ?> options, String release)
+    {
         if (className == null || className.isEmpty())
             return "it names no class";
         String simpleName = simpleName(className);
         if (!LZ4.equals(simpleName) && !SNAPPY.equals(simpleName) && !DEFLATE.equals(simpleName))
-            return "the class " + className + " is not one DSE 5.1 builds";
+            return "the class " + className + " is not one " + release + " builds";
         if (options == null)
             return null;
         for (String name : options.keySet()) // not containsKey(null): immutable maps throw on it
@@ -67,7 +76,7 @@ public final class Dse51HintsCompression
             String name = option.getKey();
             boolean lz4Option = LZ4_COMPRESSOR_TYPE.equals(name) || LZ4_HIGH_COMPRESSOR_LEVEL.equals(name);
             if (!LZ4.equals(simpleName) || !lz4Option)
-                return "the option " + name + " is not one " + simpleName + " supports in DSE 5.1";
+                return "the option " + name + " is not one " + simpleName + " supports in " + release;
             String value = option.getValue() == null ? null : String.valueOf(option.getValue());
             if (value == null)
                 continue;
@@ -80,7 +89,7 @@ public final class Dse51HintsCompression
         return null;
     }
 
-    /** The class name as DSE 5.1.51 resolves it in its compressor package; null for a class of another package. */
+    /** The class name as DSE resolves it in its compressor package; null for a class of another package. */
     @Nullable
     public static String simpleName(String className)
     {

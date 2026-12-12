@@ -20,6 +20,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.Writer;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -31,6 +32,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.UUID;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -46,6 +48,11 @@ import org.yaml.snakeyaml.Yaml;
 import org.yaml.snakeyaml.constructor.SafeConstructor;
 
 import org.apache.cassandra.db.SerializationHeader;
+import org.apache.cassandra.dht.Murmur3Partitioner;
+import org.apache.cassandra.db.marshal.BytesType;
+import org.apache.cassandra.db.marshal.MapType;
+import org.apache.cassandra.db.marshal.UTF8Type;
+import org.apache.cassandra.db.marshal.UUIDType;
 import org.apache.cassandra.db.partitions.PartitionUpdate;
 import org.apache.cassandra.db.rows.EncodingStats;
 import org.apache.cassandra.db.rows.Row;
@@ -327,6 +334,27 @@ final class DseNodeFixture
         List<PartitionUpdate> updates = new ArrayList<>();
         partitions.values().forEach(p -> updates.add(p.build()));
         write(format, keyspace, table, metadata, updates);
+    }
+
+    /**
+     * Writes the row of {@code system.local} of HCD 2.0 with {@code hostId} and the {@code truncated_at} map given, as
+     * one more sstable of its directory, created if needed.
+     */
+    void writeSystemLocal(UUID hostId, Map<UUID, ByteBuffer> truncatedAt) throws IOException
+    {
+        Files.createDirectories(data.resolve("system").resolve("local-7ad54392bcdd35a684174e047860b377"));
+        TableMetadata metadata = TableMetadata.builder("system", "local")
+                                              .partitioner(Murmur3Partitioner.instance)
+                                              .addPartitionKeyColumn("key", UTF8Type.instance)
+                                              .addRegularColumn("host_id", UUIDType.instance)
+                                              .addRegularColumn("truncated_at",
+                                                                MapType.getInstance(UUIDType.instance,
+                                                                                    BytesType.instance, true))
+                                              .build();
+        PartitionUpdate.SimpleBuilder partition = PartitionUpdate.simpleBuilder(metadata, "local")
+                                                                 .timestamp(FBUtilities.timestampMicros());
+        partition.row().add("host_id", hostId).add("truncated_at", truncatedAt);
+        write(BtiFormat.getInstance(), "system", "local", metadata, new ArrayList<>(List.of(partition.build())));
     }
 
     /** Deletes the partitions of {@code keyspace.table} with the keys given, in one more sstable. */

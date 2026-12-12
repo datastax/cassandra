@@ -77,14 +77,16 @@ usage: dsepreflight [options]   inspect this DSE 6 or DSE 5.1 node
        dsepreflight --aggregate <directory> [--json <file>]   check the reports of a cluster
        dsepreflight --paxos-rollback [options]   list the open Paxos rounds and lost commits of a node to roll back to DSE
        dsepreflight --rollback-check [options]   check a node to roll back to DSE 5.1
+       dsepreflight --truncation-records [options]   copy the truncation records of a node to roll back to DSE 6
 ```
 
 | Mode | When |
 |---|---|
-| Node | On every DSE node before the first upgrade (section 1 item 0), and on the next node before each upgrade (P0) |
+| Node | On every DSE node before the first upgrade (section 1 item 0), on the next node before each upgrade (P0), and on a node rolled back to DSE 6 before DSE starts (the file check of section 4) |
 | Aggregate | Once the JSON report of every node is in one directory (section 1 item 0); it reads only the reports |
-| Paxos rollback | On a node rolled back to DSE, HCD 2.0 drained and stopped, `system` not restored (section 4) |
+| Paxos rollback | On a node rolled back to DSE from the snapshot, HCD 2.0 drained and stopped, `system` not restored yet (section 4) |
 | Rollback check | DSE 5.1 only: 7.4 below |
+| Truncation records | On a node rolled back to DSE 6, HCD 2.0 stopped, DSE not started, `system` not restored (section 4): 5a below |
 
 Typical command lines:
 
@@ -102,12 +104,12 @@ Typical command lines:
 |---|---|---|
 | `--dse-home <dir>` | all but aggregate | DSE's installation (`ds_version.txt`); the launcher passes `DSE_HOME`, but not to `--aggregate` |
 | `--conf-dir <dir>`, `--cassandra-yaml <file>` | all but aggregate | Where DSE's `cassandra.yaml` is |
-| `--aggregate <directory>`, `--paxos-rollback`, `--rollback-check` | mode | Select the mode (above) |
-| `--dse-yaml <file>` | node | DSE's `dse.yaml` (accepted and ignored by `--paxos-rollback`) |
+| `--aggregate <directory>`, `--paxos-rollback`, `--rollback-check`, `--truncation-records` | mode | Select the mode (above) |
+| `--dse-yaml <file>` | node | DSE's `dse.yaml` (accepted and ignored by `--paxos-rollback` and `--truncation-records`) |
 | `--rackdc <file>` | node, Paxos rollback | DSE's `cassandra-rackdc.properties` |
 | `--data-dir <dir>` (repeatable), `--metadata-dir <dir>` | all but aggregate | Instead of those of `cassandra.yaml` |
 | `--commitlog-dir <dir>`, `--hints-dir <dir>` | node, rollback check | Instead of those of `cassandra.yaml` |
-| `--json <file>` | all | Also write the report as JSON |
+| `--json <file>` | all but truncation records | Also write the report as JSON |
 | `--snapshot <tag>` | both rollback modes | The snapshot the rollback restores; default: the only `pre-hcd-*` |
 | `--dc <name>`, `--serial-consistency <ks>=<level>`, `--cql <file>` | Paxos rollback | Section 5 |
 | `--jvm-options <file>` | node, DSE 5.1 nodes only | "7. DSE 5.1 nodes" |
@@ -125,6 +127,7 @@ An option a mode does not take is a usage error (exit 2), and so is an option th
 | Aggregate | `READY` | the cluster is not ready (any blocking finding) | usage error, not a directory, error |
 | Paxos rollback | every partition listed covered by the reads, or needing none | `NEEDS_ATTENTION` | usage or error |
 | Rollback check | the node can go back to DSE 5.1 (warnings allowed) | a blocking finding | usage or error |
+| Truncation records | `nodes/local` holds every record of `system.local` (copied now, or already) | never | usage error, or records not copied |
 
 **The JSON report.** A node report is one JSON object with `tool` (`dsepreflight`), `format_version` (2), `kind`
 (`node`), `software_version` (the HCD 2.0 release of the tool), `generated_at`, `hostname`, `source` (`DSE 6` or `DSE
@@ -186,6 +189,13 @@ blocking finding of that kind, upgrade no further node and report to the upgrade
   without the DSE mode (appendix A.2). DSE does not read it.
 - **`NODE_RAN_HCD`**, info: `the metadata directory <dir> holds files of an earlier run of HCD 2.0` (the import marker
   of DSE's node metadata in `nodes/`): the node was rolled back to DSE. Nothing to do.
+- **`TRUNCATION_RECORDS`**, blocking, with `NODE_RAN_HCD` only: `truncation records of system.local that nodes/local
+  lacks, by table id: <list>; with the node stopped, dsepreflight --truncation-records copies them`, or `cannot compare
+  the truncation records of system.local and nodes/local: <reason>`. HCD 2.0 saved a `TRUNCATE` that DSE's file does
+  not have (a crash right after it, or a failed copy): DSE would apply writes from before it. With HCD 2.0 and DSE
+  stopped, run the truncation records mode (5a) and the check again. The other message: fix what it names (an
+  unreadable sstable of `system.local`, a missing host id) or report it; a `nodes/local.old` DSE left is compared in
+  place of `nodes/local`, as DSE reads it at its start.
 
 ### DSE features outside DSE core
 
@@ -462,15 +472,30 @@ settings is checked by the aggregate (section 4).
   and the wait of "Required DSE release"); the files written before keep their compression or encryption: with every
   node up (and for encrypted files the key directory of `TDE_TABLE` still in place), wait until DSE has delivered them
   and they are gone, before the first node of the cluster is upgraded, then run the tool again.
+- **`HINTS_DAMAGED`**, warning: `hints files of HCD 2.0 that cannot be read to their end, which DSE does not deliver
+  whole: <file> (<reason>)`, and **`HINTS_TRUNCATED`**, warning: `hints files of HCD 2.0 of which DSE drops some hints:
+  <file> (<reason>)`, on a node that ran HCD 2.0: each version-1 file of HCD 2.0 is read to its end. A file a crash cut
+  (`a partial entry at byte <n> of its entries`) is `HINTS_TRUNCATED`: DSE delivers the hints before the cut, logs WARN
+  `Unexpected EOF replaying hints (<file>), likely due to unflushed hint file on shutdown; continuing` and deletes the
+  file; the writes of the hints after the cut come back with the repair. `HINTS_DAMAGED`: in the file check of a
+  rollback, report it; with the upgrade owner's go-ahead, move the file, its `.crc32` and its `-Statistics.hints` out
+  of the hints directory (its writes that reached another replica come back with the repair, those acknowledged at
+  consistency `ANY` only by the hint are lost), otherwise roll back from the snapshot (section 4).
 - **`HINTS_UNREADABLE`**, warning: `DSE hints files whose header cannot be read: <list>`. Run the tool again (DSE may
   have been writing them); if a file stays unreadable, find out why before the first node is upgraded: HCD 2.0 leaves
   a damaged DSE hints file in place undelivered.
 - **`PENDING_HINTS`**, warning: `DSE hints files not delivered yet: <targets>`, or `cannot list the hints directory
-  <dir>: <error>`. Before the node is upgraded, wait until the files for DSE nodes are delivered and gone (section 3b
-  step 0); the files for upgraded nodes are delivered by HCD 2.0 in place. A hints directory that cannot be listed: make
-  it readable by the user running the tool and run the tool again before the upgrade; until then the hints files are not
-  checked for `HINTS_COMPRESSION`. Warning: `DSE hints files for host ids neither in nodes/local nor in nodes/peers:
-  <list>[; nodes/peers is missing (NO_PEERS_FILE)]`: find out which nodes they were for and report to the upgrade owner;
+  <dir>: <error>`. The files counted are DSE's own (`<host id>-<timestamp>-v1.hints`) and, on a node that ran HCD 2.0
+  in the DSE 6 mode, those of version 1 HCD 2.0 wrote there (`<host id>-<timestamp>-1.hints`), which DSE delivers after
+  a rollback to the nodes that run DSE; the header of these is not checked for `HINTS_COMPRESSION`: HCD 2.0 refuses to
+  start in the DSE 6 mode with a `hints_compression` DSE cannot build (appendix A.1), so their compression is one DSE
+  reads. Before the node is upgraded, wait until the files for DSE nodes are delivered and gone (section 3b step 0); the
+  files for upgraded nodes are delivered by HCD 2.0 in place. In the file check of a rollback (section 4), nothing to
+  do: those for DSE nodes are delivered by DSE, those for nodes on HCD 2.0 once these run DSE again. A
+  hints directory that cannot be listed: make it readable by the user running the tool and run the tool again before the
+  upgrade; until then the hints files are not checked for `HINTS_COMPRESSION`. Warning: `DSE hints files for host ids
+  neither in nodes/local nor in nodes/peers: <list>[; nodes/peers is missing (NO_PEERS_FILE)]`: find out which nodes
+  they were for and report to the upgrade owner;
   section 3b step 0 stops on them unless the upgrade owner approves keeping them (with `NO_PEERS_FILE`, the peers file
   was probably lost). HCD 2.0 keeps such files undelivered (`nodetool listpendinghints` lists their host ids with
   `Unknown` as address, rack, DC and status). `nodetool truncatehints` cannot name a host that is not in the ring, and
@@ -480,12 +505,15 @@ settings is checked by the aggregate (section 4).
   with their `.crc32` and `-Statistics.hints` companions) out of the hints directory; a write acknowledged at
   consistency `ANY` only by such a hint is lost with it. Info: `DSE hints files for host ids not checked, nodes/local or
   nodes/peers not read: <list>`: fix what keeps those files from being read, then run the tool again.
-- **`NON_DSE_HINTS`**, warning: `hints files DSE did not write: <list>` (left by an earlier run of HCD 2.0). Remove
-  them as the rollback procedure says (section 4).
+- **`NON_DSE_HINTS`**, warning: `hints files DSE did not write: <list>`: hints files of a version DSE never delivers
+  (version 2, `<host id>-<timestamp>-2.hints`), left by a run of HCD 2.0 outside the DSE 6 mode. The files of version 1
+  that HCD 2.0 writes in the DSE 6 mode are not listed. Section 4 of the runbook says what to do.
 - **`HINTS`**, info: `no hints directory at <dir>`. Nothing to do.
-- **`COMMITLOG_VERSION`**, warning: `commit log segments of versions other than DSE's 680 (version: count): {...}`, or
-  `cannot list the commit log directory <dir>: <error>`. Find out what wrote them; drain DSE before the upgrade
-  (section 3b step 2).
+- **`COMMITLOG_VERSION`**, warning: `commit log segments of versions other than 680 and 6, which DSE replays (version:
+  count): {...}`, or `cannot list the commit log directory <dir>: <error>`. DSE writes version 680; HCD 2.0 writes
+  version 6 in the DSE 6 mode, which DSE replays after a rollback (and then deletes). Another version (7 or later) comes
+  from a run of HCD 2.0 outside the DSE 6 mode, and DSE fails at its start on it: find out what wrote them; before the
+  upgrade, drain DSE (section 3b step 2); in the file check of a rollback, section 4 says what to do.
 - **`COMMITLOG`**, info: `no commit log directory at <dir>`. Nothing to do.
 
 ### Inputs and the run itself
@@ -532,7 +560,7 @@ can take days. What matters instead:
   JSON report records it as `software_version` (the screen report names it in its first line); `grep -ho
   '"software_version" *: *"[^"]*"' <directory>/*.json | sort | uniq -c` must print one line.
 - The reports are taken once the change freeze has begun: from the first report to the end of the upgrade, no schema,
-  role or permission, topology or configuration change, and no `TRUNCATE`.
+  role or permission, topology or configuration change, and, from DSE 5.1, no `TRUNCATE`.
 - A node's report is taken again if the node was restarted with a changed configuration, or if the schema, the
   permissions or the topology changed after its report (the freeze was broken: take the reports again).
 - One file per node in one directory, named by the node's address or host id (for example
@@ -589,8 +617,9 @@ and `INTERNODE_TLS` comparisons.
 
 ## 5. Paxos rollback mode (`--paxos-rollback`)
 
-The restore of a node rolled back to DSE replaces `system.paxos` with the pre-upgrade snapshot (section 4, steps 5 and
-6), so its open Paxos rounds must be completed, and its commits since the upgrade kept on the other replicas that hold
+The rollback in place (section 4) keeps `system.paxos` as HCD 2.0 left it, which DSE reads: it needs no run of this
+mode. The rollback from the snapshot replaces `system.paxos` with the pre-upgrade snapshot (section 4, steps 5 and 6),
+so its open Paxos rounds must be completed, and its commits since the upgrade kept on the other replicas that hold
 them, by the serial reads this mode lists: the reads of the first two cqlsh files run through another node before DSE
 starts; those of the after-start file, and the manual reads that need this node, run through this node once DSE runs on
 it and before another replica of the keyspace is rolled back (below). Run the tool after the drain of HCD 2.0, before
@@ -736,6 +765,39 @@ consistency needs attention.` The JSON report (`kind` `paxos_rollback`, `format_
 source, the snapshot, `valid_until`, the directories and sstables read, the `partitions` with their reads, the
 `problems` and the cqlsh files written; each partition and sstable gives the rows listed as `rows_listed`.
 
+## 5a. Truncation records mode (`--truncation-records`)
+
+On a node rolled back to DSE 6, with HCD 2.0 stopped and DSE not started, before any restore of `system` (section 4):
+the tool refuses to run while something accepts connections on the node's `storage_port` (on `listen_address`) or
+`native_transport_port` (on `native_transport_address` or `rpc_address`) of the `cassandra.yaml` it reads. When an
+interrupted write of DSE left `nodes/local.old`, it first does what DSE does at its start: `local.old` takes the place
+of `local`, and `local.txn` is deleted. Then it reads the truncation records of `system.local` from the sstables of the
+data directories and those of DSE's `<metadata_directory>/nodes/local`, and writes into `nodes/local` those the file
+lacks or holds at an earlier time (a record of the file at a later time stays), keeping every other key of the file; the
+file is written to `local.txn`, synced and renamed over `local`, with the owner and the mode of `local`. It is the only
+mode that writes to a node file. It takes `--dse-home`, `--conf-dir`, `--cassandra-yaml`, `--dse-yaml`, `--data-dir`,
+`--metadata-dir` and `--commitlog-dir`, and prints:
+
+```
+An interrupted write of DSE left <file>.old: put back in place of <file>, <file>.txn deleted, as DSE does at its start
+Truncation records: <n> in system.local, <m> in <metadata_directory>/nodes/local
+Copied <k> record(s) into <metadata_directory>/nodes/local:
+  table id <id>, truncated at <time>, position CommitLogPosition(segmentId=<id>, position=<n>)
+```
+
+(the first line only after such a recovery) or, the second time, `Nothing to copy: <file> holds every record of
+system.local`. Exit 0 then; `ls -l <file>` shows the owner and the mode it had. The records are read from the sstables
+only: when the commit log directory holds segments of HCD 2.0 (`CommitLog-6-<id>.log`, after a stop without a drain),
+it also prints `Note: <dir> holds <n> commit log segment(s) of HCD 2.0, which this copy does not read: a TRUNCATE HCD
+2.0 had not acknowledged when it stopped may be only there; run such a TRUNCATE again on DSE after the rollback`. Exit
+2 with `the truncation records were not copied: <reason>`, the file unchanged: `<address> accepts connections, so HCD
+2.0 or DSE runs on this node: stop it first`, `no <metadata_directory>/nodes/local` (the node's rollback is the
+rollback from the snapshot, whose step 5 puts the file back first), `system.local holds host id <id> and <file> <id>:
+the files of two nodes` (check `--data-dir` and `--metadata-dir`), `system.local holds no host id: …` or `<file> holds
+no host id: …` (report it), `no directory of system.local in <dirs>` (check `--data-dir`; after the restore of section
+4 it is too late: report it), or an sstable or a file that cannot be read or written. A DSE 5.1 node is refused (exit
+2).
+
 ## 6. What the tool does not check
 
 The tool sees DSE's files, not the running process, and only one node at a time. Check these by hand:
@@ -756,12 +818,13 @@ The tool sees DSE's files, not the running process, and only one node at a time.
 | Driver settings: native protocol V4 (and every `cqlsh` that runs `COPY`), no continuous paging | P8; appendix C |
 | Batches left in `system.batches` | Section 3b, "Batches, before step 0" |
 | In the mixed phase, the other DSE nodes; the upgraded nodes (`nodetool compatstatus`) | P1 to P4, P7, P9 |
-| No DDL, `TRUNCATE`, grant or repair through a DSE node in the mixed phase | Section 1 item 5 |
+| No DDL, grant or repair through a DSE node in the mixed phase | Section 1 item 5 |
 | HCD 2.0's configuration once written | Section 3b step 3 |
 | Changes not flushed to sstables (`SSTABLES_ONLY`) | Section 1 item 0 |
 | That the data center and rack of each node are the ones `nodetool status` shows | Section 1 item 0 |
 | No grant change after the preflight | "Security first" |
 | In the Paxos rollback mode: that HCD 2.0 was drained and stopped, and DSE not started | Section 4 step 5 |
+| In the file check of a rollback and the truncation records mode: that HCD 2.0 is stopped and DSE not started | Section 4 |
 
 ## 7. DSE 5.1 nodes
 
