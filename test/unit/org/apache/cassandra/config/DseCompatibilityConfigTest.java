@@ -142,6 +142,84 @@ public class DseCompatibilityConfigTest
                     "DSE 6 only reads its own trie format");
     }
 
+    /**
+     * {@code commitlog_compression} and {@code hints_compression} in the DSE 6 mode: the compressors DSE 6 builds,
+     * with the options it supports, are accepted; another class, option or value, and {@code crc_check_chance}, are
+     * refused at startup, each key with its own text.
+     */
+    @Test
+    public void dse6RefusesACompressionDse6CannotBuild()
+    {
+        for (StorageCompatibilityMode mode : new StorageCompatibilityMode[]{ StorageCompatibilityMode.DSE_6_8,
+                                                                             StorageCompatibilityMode.DSE_6_9 })
+        {
+            DatabaseDescriptor.setStorageCompatibilityMode(mode);
+            for (String key : new String[]{ "commitlog_compression", "hints_compression" })
+            {
+                for (ParameterizedClass accepted : new ParameterizedClass[]{
+                new ParameterizedClass("LZ4Compressor", null),
+                new ParameterizedClass("org.apache.cassandra.io.compress.LZ4Compressor",
+                                       Map.of("lz4_compressor_type", "high", "lz4_high_compressor_level", "17")),
+                new ParameterizedClass("SnappyCompressor", Map.of()),
+                new ParameterizedClass("DeflateCompressor", null) })
+                    DseCompatibilityConfig.apply(dse6ConfigWith(mode, key, accepted));
+
+                String file = key.startsWith("commitlog") ? "a commit log segment" : "a hints file";
+                assertCompressionRefused(mode, key, "ZstdCompressor", Map.of(),
+                                         "the class ZstdCompressor is not one DSE 6 builds");
+                assertCompressionRefused(mode, key, "NoopCompressor", Map.of(),
+                                         "the class NoopCompressor is not one DSE 6 builds");
+                assertCompressionRefused(mode, key, "LZ4Compressor", Map.of("chunk_length_in_kb", "64"),
+                                         "the option chunk_length_in_kb is not one LZ4Compressor supports in DSE 6");
+                assertCompressionRefused(mode, key, "LZ4Compressor", Map.of("lz4_high_compressor_level", "18"),
+                                         "the value 18 of lz4_high_compressor_level is not a number from 1 to 17");
+                assertCompressionRefused(mode, key, "LZ4Compressor", Map.of("crc_check_chance", "1.0"),
+                                         "the option crc_check_chance has no use in " + file);
+            }
+        }
+    }
+
+    /** Outside the DSE modes, and in DSE 5.1's for the commit log, which a rollback to DSE 5.1 does not replay. */
+    @Test
+    public void theOtherModesKeepAnyCommitLogCompression()
+    {
+        for (StorageCompatibilityMode mode : new StorageCompatibilityMode[]{ StorageCompatibilityMode.HCD_1,
+                                                                             StorageCompatibilityMode.UPGRADING,
+                                                                             StorageCompatibilityMode.NONE,
+                                                                             StorageCompatibilityMode.DSE_5_1 })
+        {
+            DatabaseDescriptor.setStorageCompatibilityMode(mode);
+            ParameterizedClass zstd = new ParameterizedClass("ZstdCompressor", Map.of());
+            Config config = dse6ConfigWith(mode, "commitlog_compression", zstd);
+            if (mode.isDse51())
+                config.sstable.selected_format = "big";
+            DseCompatibilityConfig.apply(config);
+        }
+    }
+
+    private static Config dse6ConfigWith(StorageCompatibilityMode mode, String key, ParameterizedClass compression)
+    {
+        Config config = dse6Config();
+        config.storage_compatibility_mode = mode;
+        if (key.equals("commitlog_compression"))
+            config.commitlog_compression = compression;
+        else
+            config.hints_compression = compression;
+        return config;
+    }
+
+    private static void assertCompressionRefused(StorageCompatibilityMode mode, String key, String className,
+                                                 Map<String, String> options, String problem)
+    {
+        String shown = className + (options.isEmpty() ? "" : " " + options);
+        Config config = dse6ConfigWith(mode, key, new ParameterizedClass(className, options));
+        assertThatThrownBy(() -> DseCompatibilityConfig.apply(config))
+        .as(key + ": " + problem)
+        .isInstanceOf(ConfigurationException.class)
+        .hasMessage("storage_compatibility_mode " + mode + " refuses " + key + ": DSE could not read what it writes " +
+                    "after a rollback; found: " + shown + ": " + problem);
+    }
+
     private static String paxosVariantRefusal(StorageCompatibilityMode mode, Config.PaxosVariant variant)
     {
         String reason = variant == Config.PaxosVariant.v1_without_linearizable_reads_or_rejected_writes

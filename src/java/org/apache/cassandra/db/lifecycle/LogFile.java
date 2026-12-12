@@ -213,9 +213,9 @@ final class LogFile implements AutoCloseable
             {
                 String key = record.absolutePath.get();
                 existingFiles = recordFiles.getOrDefault(key, Collections.emptyList());
-                // DSE 5.1 compatibility: a record naming a path finds its files by the URI, in every mode
+                // DSE compatibility: a record naming a path finds its files by the URI, in every mode
                 // (DseTransactionLogs)
-                if (existingFiles.isEmpty() && DseTransactionLogs.isDse51RecordPath(key))
+                if (existingFiles.isEmpty() && DseTransactionLogs.isPathRecord(key))
                     existingFiles = recordFiles.getOrDefault(DseTransactionLogs.uriOfRecordPath(key),
                                                              Collections.emptyList());
             }

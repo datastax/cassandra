@@ -194,6 +194,24 @@ primary key liveness; rows whose hidden cell differs (base rows written by `UPDA
 or expiring `v`) are not in it. The upgrade from DSE does not support materialized views (they are
 dropped on DSE before it): these files record what DSE writes for one.
 
+## `system/dse-6.9.26/local-7ad54392bcdd35a684174e047860b377/`
+
+`bb-17-bti-Statistics.db`: the statistics component, alone, of the `system.local` sstable a DSE 6.9.26 node wrote by
+compacting, after a rollback in place, the `system.local` sstables HCD 2.0 had written in the DSE 6 mode with DSE's
+own: its serialization header names HCD 2.0's columns and the twelve DSE 6 adds to the table (`dse_version`,
+`graph`, `jmx_port`, `last_nodesync_checkpoint_time`, `native_transport_address`, `native_transport_port`,
+`native_transport_port_ssl`, `server_id`, `storage_port`, `storage_port_ssl`, `workload`, `workloads`). Taken on a
+three-node cluster on the loopback interface; the other components are not kept.
+
+## `batches/dse-6.9.26/`
+
+`select-batches.txt`: `SELECT id, version, mutations FROM system.batches` on node 2 of a three-node DSE 6.9.26 cluster
+(keyspace `rl`, replication 3; `rl.bt`: `k int PRIMARY KEY, v text`, id `d37f3ed0-f659-11f1-9890-e15409b3256b`;
+`rl.kv`: `k int PRIMARY KEY, v text, src text`, id `d1b9c110-f659-11f1-9890-e15409b3256b`), after node 3 was
+killed and `CONSISTENCY ALL; BEGIN BATCH INSERT INTO rl.bt (k, v) VALUES (500, 'dse-batch'); INSERT INTO rl.kv (k, v,
+src) VALUES (501, 'b', 'dse-batch'); APPLY BATCH;` ran through node 1 and timed out: the batch DSE stored, version
+1536, with its two mutations.
+
 ## `handshake/<version>.txt`
 
 The first bytes of storage-port connections between two DSE nodes of the same version (three-node

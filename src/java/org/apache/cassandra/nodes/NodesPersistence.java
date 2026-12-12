@@ -56,6 +56,7 @@ import org.apache.cassandra.io.util.DataInputBuffer;
 import org.apache.cassandra.io.util.DataOutputBuffer;
 import org.apache.cassandra.io.util.RebufferingInputStream;
 import org.apache.cassandra.locator.InetAddressAndPort;
+import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.transport.ProtocolVersion;
 import org.apache.cassandra.utils.CassandraVersion;
 import org.apache.cassandra.utils.Throwables;
@@ -95,6 +96,27 @@ public class NodesPersistence implements INodesPersistence
                                                            "VALUES (%s)", LOCAL,
                                                            StringUtils.join(COMMON_COLUMNS, ", "),
                                                            StringUtils.repeat("?", ", ", 13 + COMMON_COLUMNS.size()));
+
+    // without broadcast_port, listen_port and rpc_port, which DSE 6's system.local lacks: DSE 6 fails to compact
+    // sstables of the table that have them; they are read back as the configured ports
+    private static final String INSERT_LOCAL_DSE6_STMT = format("INSERT INTO system.%s (" +
+                                                                "     key, " +
+                                                                "     bootstrapped, " +
+                                                                "     broadcast_address, " +
+                                                                "     cluster_name, " +
+                                                                "     cql_version, " +
+                                                                "     listen_address, " +
+                                                                "     native_protocol_version, " +
+                                                                "     partitioner, " +
+                                                                "     rpc_address, " +
+                                                                "     truncated_at, " +
+                                                                "     %s) " +
+                                                                "VALUES (%s)", LOCAL,
+                                                                StringUtils.join(COMMON_COLUMNS, ", "),
+                                                                StringUtils.repeat("?", ", ",
+                                                                                   10 + COMMON_COLUMNS.size()));
+    // broadcast_port, listen_port and rpc_port in the values of INSERT_LOCAL_STMT
+    private static final int[] LOCAL_PORT_INDEXES = { 3, 7, 11 };
 
     private static final String INSERT_PEER_STMT = format("INSERT INTO system.%s (" +
                                                           "     peer, " +
@@ -161,7 +183,10 @@ public class NodesPersistence implements INodesPersistence
                                                           serializePort(info.getNativeTransportAddressAndPort()),
                                                           serializeTruncationRecords(info.getTruncationRecords()) }, serializeCommonInfo(info));
 
-        QueryProcessor.executeInternal(INSERT_LOCAL_STMT, values);
+        if (DseCompat.isDse6())
+            QueryProcessor.executeInternal(INSERT_LOCAL_DSE6_STMT, ArrayUtils.removeAll(values, LOCAL_PORT_INDEXES));
+        else
+            QueryProcessor.executeInternal(INSERT_LOCAL_STMT, values);
     }
 
     private String serializeProtocolVersion(ProtocolVersion protocolVersion)
@@ -319,7 +344,8 @@ public class NodesPersistence implements INodesPersistence
         return raw.entrySet().stream().collect(Collectors.toMap(Map.Entry::getKey, e -> truncationRecordFromBlob(e.getValue())));
     }
 
-    private TruncationRecord truncationRecordFromBlob(ByteBuffer bytes)
+    /** The record of a {@code truncated_at} blob of {@code system.local}. */
+    public static TruncationRecord truncationRecordFromBlob(ByteBuffer bytes)
     {
         try (RebufferingInputStream in = new DataInputBuffer(bytes, true))
         {

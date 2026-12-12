@@ -86,6 +86,7 @@ import org.apache.cassandra.io.util.FileUtils;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.metrics.RestorableMeter;
 import org.apache.cassandra.metrics.TopPartitionTracker;
+import org.apache.cassandra.nodes.Dse6TruncationRecords;
 import org.apache.cassandra.nodes.INodeInfo;
 import org.apache.cassandra.nodes.IPeerInfo;
 import org.apache.cassandra.nodes.Nodes;
@@ -358,6 +359,22 @@ public final class SystemKeyspace
                 .defaultTimeToLive((int) TimeUnit.DAYS.toSeconds(7))
                 .build();
 
+    // DSE 6's definition, id of type uuid: DSE 6 refuses sstables of the table with another partition key type
+    private static final TableMetadata CompactionHistoryDse6 =
+        parse(COMPACTION_HISTORY,
+                "week-long compaction history",
+                "CREATE TABLE %s ("
+                + "id uuid,"
+                + "bytes_in bigint,"
+                + "bytes_out bigint,"
+                + "columnfamily_name text,"
+                + "compacted_at timestamp,"
+                + "keyspace_name text,"
+                + "rows_merged map<int, bigint>,"
+                + "PRIMARY KEY ((id)))")
+                .defaultTimeToLive((int) TimeUnit.DAYS.toSeconds(7))
+                .build();
+
     private static final TableMetadata LegacySSTableActivity =
         parse(LEGACY_SSTABLE_ACTIVITY,
                 "historic sstable read rates",
@@ -526,6 +543,16 @@ public final class SystemKeyspace
             + "PRIMARY KEY ((peer)))")
             .build();
 
+    // DSE 6's definition, hints_dropped keyed by uuid
+    private static final TableMetadata LegacyPeerEventsDse6 =
+        parse(LEGACY_PEER_EVENTS,
+            "events related to peers",
+            "CREATE TABLE %s ("
+            + "peer inet,"
+            + "hints_dropped map<uuid, int>,"
+            + "PRIMARY KEY ((peer)))")
+            .build();
+
     /** @deprecated See CASSANDRA-7544 */
     @Deprecated(since = "4.0")
     private static final TableMetadata LegacyTransferredRanges =
@@ -564,8 +591,17 @@ public final class SystemKeyspace
         return KeyspaceMetadata.create(SchemaConstants.SYSTEM_KEYSPACE_NAME, KeyspaceParams.local(), tables(), Views.none(), Types.none(), UserFunctions.none());
     }
 
+    /**
+     * In the DSE 6 mode {@code compaction_history} and {@code peer_events} have DSE 6's definitions, so that DSE 6
+     * reads what this node flushes after a rollback; the sstables they leave are read with the other definitions
+     * afterwards.
+     */
     private static Tables tables()
     {
+        StorageCompatibilityMode mode = DatabaseDescriptor.getStorageCompatibilityMode();
+        TableMetadata compactionHistory = mode.isDse6() ? CompactionHistoryDse6
+                                                        : mode.isBefore(CassandraVersion.CASSANDRA_5_0.major)
+                                                          ? CompactionHistoryLegacy : CompactionHistory;
         return Tables.of(BuiltIndexes,
                          Batches,
                          Paxos,
@@ -574,8 +610,8 @@ public final class SystemKeyspace
                          PeersV2,
                          LegacyPeers,
                          PeerEventsV2,
-                         LegacyPeerEvents,
-                         DatabaseDescriptor.getStorageCompatibilityMode().isBefore(CassandraVersion.CASSANDRA_5_0.major) ? CompactionHistoryLegacy : CompactionHistory,
+                         mode.isDse6() ? LegacyPeerEventsDse6 : LegacyPeerEvents,
+                         compactionHistory,
                          LegacySSTableActivity,
                          SSTableActivity,
                          LegacySizeEstimates,
@@ -646,8 +682,9 @@ public final class SystemKeyspace
         if (DatabaseDescriptor.getStorageCompatibilityMode().isBefore(CassandraVersion.CASSANDRA_5_0.major))
         {
             String req = "INSERT INTO system.%s (id, keyspace_name, columnfamily_name, compacted_at, bytes_in, bytes_out, rows_merged) VALUES (?, ?, ?, ?, ?, ?, ?)";
+            // as bytes, which the id of type uuid of the DSE 6 definition takes too
             executeInternal(format(req, COMPACTION_HISTORY),
-                            taskId,
+                            taskId.toBytes(),
                             ksname,
                             cfname,
                             ByteBufferUtil.bytes(compactedAt),
@@ -771,6 +808,7 @@ public final class SystemKeyspace
     public static void saveTruncationRecord(TableId tableId, long truncatedAt, CommitLogPosition position)
     {
         Nodes.local().update(info -> info.addTruncationRecord(tableId.asUUID(), new TruncationRecord(position, truncatedAt)), true);
+        Dse6TruncationRecords.tryMirror();
     }
 
     /**
@@ -826,7 +864,8 @@ public final class SystemKeyspace
     {
         // with 30 day TTL
         String req = "UPDATE system.%s USING TTL 2592000 SET hints_dropped[ ? ] = ? WHERE peer = ?";
-        executeInternal(String.format(req, LEGACY_PEER_EVENTS), timePeriod, value, ep.getAddress());
+        // as bytes, which the uuid keys of the DSE 6 definition take too
+        executeInternal(String.format(req, LEGACY_PEER_EVENTS), timePeriod.toBytes(), value, ep.getAddress());
         req = "UPDATE system.%s USING TTL 2592000 SET hints_dropped[ ? ] = ? WHERE peer = ? AND peer_port = ?";
         executeInternal(String.format(req, PEER_EVENTS_V2), timePeriod, value, ep.getAddress(), ep.getPort());
     }

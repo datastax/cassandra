@@ -900,6 +900,55 @@ public class BatchlogManagerTest
         }
     }
 
+    /**
+     * In the DSE 6 storage modes, whose hints files are of version 1 too, a replayed batch whose only replica is down
+     * and whose hint those files cannot hold (a deletion time past 2038) is kept, with no hint written. The replica is
+     * not this node: in these modes its commit log, of version 6, refuses such a mutation too.
+     */
+    @Test
+    public void testReplayWithARefusedHintInTheDse6Modes() throws Exception
+    {
+        TokenMetadata metadata = StorageService.instance.getTokenMetadata();
+        InetAddressAndPort peer = InetAddressAndPort.getByName("127.0.0.8");
+        UUID peerHostId = UUID.randomUUID();
+        ColumnFamilyStore cfs = Keyspace.open(KEYSPACE1).getColumnFamilyStore(CF_STANDARD1);
+        StorageCompatibilityMode storageBefore = DatabaseDescriptor.getStorageCompatibilityMode();
+        long initialHints = StorageMetrics.totalHints.getCount();
+        try
+        {
+            for (StorageCompatibilityMode mode : new StorageCompatibilityMode[]{ StorageCompatibilityMode.DSE_6_8,
+                                                                                 StorageCompatibilityMode.DSE_6_9 })
+            {
+                Mutation mutation = deletionPast2038(cfs.metadata(), "refused in " + mode);
+                metadata.updateNormalToken(mutation.key().getToken(), peer);
+                metadata.updateHostId(peerHostId, peer);
+                assertFalse(IFailureDetector.instance.isAlive(peer));
+                DatabaseDescriptor.setStorageCompatibilityMode(mode);
+                long replayedBefore = BatchlogManager.instance.getTotalBatchesReplayed();
+                long refusedBefore = DseCompatRefusals.count(Dse51Hints.REFUSED_HINT_DSE6);
+
+                storeOldBatch(mutation);
+                long writesBefore = localWrites(cfs);
+                BatchlogManager.instance.startBatchlogReplay().get();
+                assertEquals(mode.name(), writesBefore, localWrites(cfs));
+                assertEquals(replayedBefore, BatchlogManager.instance.getTotalBatchesReplayed());
+                assertEquals(initialHints, StorageMetrics.totalHints.getCount());
+                assertEquals(0, HintsService.instance.getTotalHintsSize(peerHostId));
+                assertEquals(1, executeInternal(ALL_BATCHES).size());
+                assertEquals(refusedBefore, DseCompatRefusals.count(Dse51Hints.REFUSED_HINT_DSE6));
+
+                metadata.removeEndpoint(peer);
+                Keyspace.open(SchemaConstants.SYSTEM_KEYSPACE_NAME).getColumnFamilyStore(SystemKeyspace.BATCHES)
+                        .truncateBlocking();
+            }
+        }
+        finally
+        {
+            DatabaseDescriptor.setStorageCompatibilityMode(storageBefore);
+            metadata.removeEndpoint(peer);
+        }
+    }
+
     /** The batch of {@link #testReplayWithARefusedHintInTheDse51Mode} outside the mode: hinted and deleted. */
     @Test
     public void testReplayWithAHintTheDse51ModeWouldRefuseOutsideTheMode() throws Exception

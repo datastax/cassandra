@@ -413,7 +413,7 @@ public class CommitLog implements CommitLogMBean
     {
         assert mutation != null;
 
-        int storageVersion = StorageCompatibilityMode.current().storageMessagingVersion();
+        int storageVersion = StorageCompatibilityMode.current().commitLogMessagingVersion();
         mutation.validateSize(storageVersion, ENTRY_OVERHEAD_SIZE);
 
         if (shouldRejectMutations())

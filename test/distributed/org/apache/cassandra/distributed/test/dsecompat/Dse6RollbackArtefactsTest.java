@@ -23,18 +23,23 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.Test;
 import org.junit.experimental.categories.Category;
 
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.DecoratedKey;
 import org.apache.cassandra.db.Keyspace;
+import org.apache.cassandra.db.commitlog.CommitLogPosition;
 import org.apache.cassandra.db.marshal.Int32Type;
 import org.apache.cassandra.db.rows.UnfilteredRowIterator;
 import org.apache.cassandra.distributed.UpgradeableCluster;
@@ -46,6 +51,10 @@ import org.apache.cassandra.dsecompat.DseFixtures.DseVersion;
 import org.apache.cassandra.dsecompat.SlowDseUpgradeTests;
 import org.apache.cassandra.io.sstable.ISSTableScanner;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
+import org.apache.cassandra.nodes.CC4NodesFileReader;
+import org.apache.cassandra.nodes.Dse6TruncationRecords;
+import org.apache.cassandra.nodes.Nodes;
+import org.apache.cassandra.nodes.TruncationRecord;
 import org.apache.cassandra.service.CacheService;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -61,36 +70,37 @@ import static org.assertj.core.api.Assertions.assertThat;
  * <ul>
  * <li>data directories: only {@code bb} sstable components with numeric generations, in every keyspace (system
  *     keyspaces included), and new ones written by this software; DSE reads them: keep; plus this software's paxos
- *     repair state {@code system/_paxos_repair_state/ballot.meta}: delete; a transaction log that a drain or a crash
- *     leaves, {@code bb_txn_<type>_<id>.log} with the remove records DSE 6 checks (the stop here leaves none): keep,
- *     DSE 6 completes it at its start ({@code DseTransactionLogs});</li>
- * <li>commit log: only this software's {@code CommitLog-7-*.log} segments (the 4.0 layout of {@code HCD_1}), which
- *     DSE cannot read: delete them after the drain. Every DSE segment found at the start (one here) is replayed (its
- *     rows are in the data) and deleted, so that it is not replayed again (a later deletion stays deleted after a
- *     restart, tested); the writes it held to the tables this software does not know (in the fixture NodeSync's
- *     status and checkpoints, which NodeSync rebuilds; those of any other DSE-only table, which nothing rebuilds) are
- *     lost with it;</li>
- * <li>hints: only this software's {@code <host id>-<ts>-2.hints}, {@code .crc32} and {@code -2-Statistics.hints}
- *     (version 2 of {@code HCD_1}), which DSE does not read: delete. While this software runs it delivers them to
- *     a DSE peer that is up (at 11, each hint counted as delivered once DSE acknowledges it); the writes of the hints
- *     still pending at the rollback reach the peer only by a repair once every node runs the same product again.
- *     DSE's own {@code <host id>-<ts>-v1.hints} files and their companions are delivered in place and stay byte for
- *     byte as DSE wrote them until delivered: keep. Here every hint stays pending: the peer stays down, and the
- *     in-JVM instances never start the hints dispatch (no gossip, see {@link #startHintsDispatch});</li>
- * <li>metadata: {@code nodes/local} and {@code nodes/peers} byte-for-byte unchanged by the upgrade: keep; the import
- *     marker {@code nodes/.imported-by-hcd}: delete. A later upgrade of the node already imports again when DSE
- *     rewrote {@code nodes/local} or {@code nodes/peers} after the rollback (the marker records their size,
- *     modification time and CRC32); deleting it makes that upgrade a first import whatever DSE did, without relying
- *     on the fingerprint or on the host id check. Its temporary file {@code nodes/.hcd-import-marker.tmp},
- *     left only by a crash while the marker is written: delete too; the upgrade marker {@code dse-upgrade-in-progress}:
- *     keep while the cluster is mixed (it is what refuses a start of this software without the mode);</li>
+ *     repair state {@code system/_paxos_repair_state/ballot.meta}: keep, DSE does not load the directories of this
+ *     software's own system tables (the rollback from the snapshot moves it aside with the other files the snapshot
+ *     lacks); a transaction log that a drain or a crash leaves, {@code bb_txn_<type>_<id>.log} with the remove
+ *     records DSE 6 checks (the stop here leaves none): keep, DSE 6 completes it at its start
+ *     ({@code DseTransactionLogs});</li>
+ * <li>commit log: only this software's {@code CommitLog-6-*.log} segments (version 6, which DSE 6 replays): keep.
+ *     Every DSE segment found at the start (one here) is replayed (its rows are in the data) and deleted, so that it
+ *     is not replayed again (a later deletion stays deleted after a restart, tested); the writes it held to the
+ *     tables this software does not know (in the fixture NodeSync's status and checkpoints, which NodeSync rebuilds;
+ *     those of any other DSE-only table, which nothing rebuilds) are lost with it;</li>
+ * <li>hints: only this software's {@code <host id>-<ts>-1.hints}, {@code .crc32} and {@code -1-Statistics.hints}
+ *     (version 1, which DSE 6 delivers): keep. DSE's own {@code <host id>-<ts>-v1.hints} files and their companions
+ *     are delivered in place and stay byte for byte as DSE wrote them until delivered: keep. Here every hint stays
+ *     pending: the peer stays down, and the in-JVM instances never start the hints dispatch (no gossip, see
+ *     {@link #startHintsDispatch});</li>
+ * <li>metadata: {@code nodes/peers} byte-for-byte unchanged, {@code nodes/local} unchanged but for the truncation
+ *     records of the tables this software truncated (here at its start), added to DSE's: keep; the import marker
+ *     {@code nodes/.imported-by-hcd}: delete. A later upgrade of the node already imports again when DSE rewrote
+ *     {@code nodes/local} or {@code nodes/peers} after the rollback (the marker records their size, modification time
+ *     and CRC32); deleting it makes that upgrade a first import whatever DSE did, without relying on the fingerprint or
+ *     on the host id check. Its temporary file {@code nodes/.hcd-import-marker.tmp}, left only by a crash while the
+ *     marker is written: delete too; the upgrade marker {@code dse-upgrade-in-progress}: keep while the cluster is
+ *     mixed (it is what refuses a start of this software without the mode);</li>
  * <li>saved caches: only cache files of this software, if any (none after a forced save here): delete.</li>
  * </ul>
  * A real first start also snapshots the local system keyspaces ({@code snapshots/upgrade-<old>-<new>-<ts>}, from
  * {@code SystemKeyspace.snapshotOnVersionChange}), which the in-JVM start skips; the snapshot is the restore point of
  * the system tables for a rollback: keep.
  * The content of the system tables and of {@code system_schema} written by this software cannot be checked by
- * a directory walk, and is not checked here.
+ * a directory walk, and is not checked here. Last, a truncation record saved without its copy into DSE's
+ * {@code nodes/local}, as a crash between the two leaves it, is copied by the next start.
  */
 @Category(SlowDseUpgradeTests.class)
 public class Dse6RollbackArtefactsTest extends DseDialectTestBase
@@ -99,14 +109,16 @@ public class Dse6RollbackArtefactsTest extends DseDialectTestBase
 
     /** {@code bb-<generation>-bti-<component>}, optionally below a keyspace/table directory. */
     private static final Pattern BB_COMPONENT = Pattern.compile("(?:.*/)?bb-([0-9]+)-bti-[A-Za-z+0-9_.-]+");
-    private static final Pattern COMMIT_LOG_SEGMENT_V7 = Pattern.compile("CommitLog-7-[0-9]+\\.log");
-    private static final Pattern HINTS_FILE_V2 =
-        Pattern.compile("[0-9a-f-]{36}-[0-9]+-2(\\.hints|\\.crc32|-Statistics\\.hints)");
+    private static final Pattern COMMIT_LOG_SEGMENT_V6 = Pattern.compile("CommitLog-6-[0-9]+\\.log");
+    private static final Pattern HINTS_FILE_V1 =
+        Pattern.compile("[0-9a-f-]{36}-[0-9]+-1(\\.hints|\\.crc32|-Statistics\\.hints)");
     private static final String PAXOS_REPAIR_STATE = "system/_paxos_repair_state/ballot.meta";
+    /** DSE's key of the truncation records in {@code nodes/local}. */
+    private static final String TRUNCATED_AT = "truncated_at";
     private static final Pattern SAVED_CACHE = Pattern.compile(".*(KeyCache|RowCache|CounterCache).*\\.(db|crc)");
 
     @Test
-    public void rollbackDeletesCommitLogHintsCachesAndTheImportMarkerOnly() throws Throwable
+    public void rollbackKeepsCommitLogAndHintsAndDeletesCachesAndTheImportMarkerOnly() throws Throwable
     {
         AtomicInteger highestGenerationBeforeUpgrade = new AtomicInteger(-1);
         Map<String, byte[]> nodeFilesBeforeUpgrade = new HashMap<>();
@@ -217,14 +229,14 @@ public class Dse6RollbackArtefactsTest extends DseDialectTestBase
             assertThat(data).anyMatch(n -> n.startsWith(FIXTURE_KEYSPACE + "/") && n.endsWith("-Data.db"));
 
             List<String> commitLog = walk(config.getString("commitlog_directory"));
-            assertThat(commitLog).anyMatch(n -> COMMIT_LOG_SEGMENT_V7.matcher(n).matches());
-            assertThat(commitLog).allMatch(n -> COMMIT_LOG_SEGMENT_V7.matcher(n).matches(),
-                                           "commit log version 7 only: " + commitLog);
+            assertThat(commitLog).anyMatch(n -> COMMIT_LOG_SEGMENT_V6.matcher(n).matches());
+            assertThat(commitLog).allMatch(n -> COMMIT_LOG_SEGMENT_V6.matcher(n).matches(),
+                                           "commit log version 6 only: " + commitLog);
 
             List<String> hints = walk(config.getString("hints_directory"));
-            assertThat(hints).anyMatch(n -> n.startsWith(downPeer) && n.endsWith("-2.hints"));
-            assertThat(hints).allMatch(n -> HINTS_FILE_V2.matcher(n).matches() || dseHintsBeforeUpgrade.containsKey(n),
-                                       "hints version 2 and the DSE file: " + hints);
+            assertThat(hints).anyMatch(n -> n.startsWith(downPeer) && n.endsWith("-1.hints"));
+            assertThat(hints).allMatch(n -> HINTS_FILE_V1.matcher(n).matches() || dseHintsBeforeUpgrade.containsKey(n),
+                                       "hints version 1 and the DSE file: " + hints);
             Path hintsDir = Path.of(config.getString("hints_directory"));
             for (Map.Entry<String, byte[]> file : dseHintsBeforeUpgrade.entrySet())
                 assertThat(read(hintsDir.resolve(file.getKey()))).as(file.getKey() + " untouched")
@@ -235,10 +247,10 @@ public class Dse6RollbackArtefactsTest extends DseDialectTestBase
                                                                                "nodes/local",
                                                                                "nodes/peers",
                                                                                "nodes/.imported-by-hcd");
-            for (Map.Entry<String, byte[]> file : nodeFilesBeforeUpgrade.entrySet())
-                assertThat(read(metadataDir.resolve("nodes").resolve(file.getKey())))
-                .as("nodes/" + file.getKey() + " untouched")
-                .isEqualTo(file.getValue());
+            Path nodesDir = metadataDir.resolve("nodes");
+            assertThat(read(nodesDir.resolve("peers"))).as("nodes/peers untouched")
+                                                      .isEqualTo(nodeFilesBeforeUpgrade.get("peers"));
+            assertOnlyTruncationRecordsAdded(nodeFilesBeforeUpgrade.get("local"), nodesDir.resolve("local"));
 
             // even after a forced save no cache file is written here (trie tables do not use the key cache, the row and
             // counter caches are empty); whatever a real node saves is a cache file of this software
@@ -254,8 +266,28 @@ public class Dse6RollbackArtefactsTest extends DseDialectTestBase
             .isEqualTo((long) DseFixtures.COLLECTION_TABLE_COUNT_STAR - 2);
             assertThat(cluster.get(node).executeInternal("SELECT * FROM " + FIXTURE_KEYSPACE + ".t WHERE id = 25"))
             .isEmpty();
+
+            // a truncation record saved without its copy into nodes/local, as a crash between the two leaves it: the
+            // next start copies it
+            Path local = metadataDir.resolve("nodes").resolve("local");
+            UUID savedBeforeTheStart = UUID.randomUUID();
+            saveWithoutCopy(cluster, node, savedBeforeTheStart, 1790300000100L);
+            assertThat(Dse6TruncationRecords.read(local)).doesNotContainKey(savedBeforeTheStart);
+            cluster.get(node).shutdown().get();
+            cluster.get(node).startup();
+            assertThat(Dse6TruncationRecords.read(local)).containsKey(savedBeforeTheStart);
+            assertThat(local.resolveSibling("local.txn")).doesNotExist();
         })
         .run();
+    }
+
+    /** Saves a truncation record in the system tables of {@code node} only, as a crash right after the save. */
+    private static void saveWithoutCopy(UpgradeableCluster cluster, int node, UUID table, long truncatedAt)
+    {
+        invokable(cluster, node).runOnInstance(() -> {
+            TruncationRecord record = new TruncationRecord(new CommitLogPosition(truncatedAt, 1), truncatedAt);
+            Nodes.local().update(info -> info.addTruncationRecord(table, record), true);
+        });
     }
 
     /**
@@ -347,5 +379,23 @@ public class Dse6RollbackArtefactsTest extends DseDialectTestBase
         {
             throw new RuntimeException(e);
         }
+    }
+
+    /**
+     * {@code local} holds what DSE wrote ({@code before}) but for its {@code truncated_at} map, which keeps DSE's
+     * entries and may add others.
+     */
+    private static void assertOnlyTruncationRecordsAdded(byte[] before, Path local) throws IOException
+    {
+        ObjectMapper mapper = CC4NodesFileReader.createCC4ObjectMapper();
+        ObjectNode dse = (ObjectNode) mapper.readTree(before);
+        ObjectNode now = (ObjectNode) mapper.readTree(read(local));
+        JsonNode dseRecords = dse.remove(TRUNCATED_AT);
+        JsonNode records = now.remove(TRUNCATED_AT);
+        assertThat(now).as("nodes/local but its truncation records").isEqualTo(dse);
+        if (dseRecords != null)
+            dseRecords.fields().forEachRemaining(entry -> assertThat(records.get(entry.getKey()))
+                                                          .as("DSE's truncation record of " + entry.getKey())
+                                                          .isEqualTo(entry.getValue()));
     }
 }

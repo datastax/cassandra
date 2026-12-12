@@ -906,6 +906,48 @@ public class HintsServiceTest
     }
 
     /**
+     * In the DSE 6 storage modes, whose hints files are of version 1 too, a hint those files cannot hold (a deletion
+     * time past 2038) is refused and counted under its own name, for all its targets; DSE 5.1's counter is not.
+     */
+    @Test
+    public void testWriteForAllReplicasRefusedInTheDse6Modes() throws Exception
+    {
+        TokenMetadata tokens = StorageService.instance.getTokenMetadata();
+        InetAddressAndPort peer = InetAddressAndPort.getByName("127.0.0.7");
+        UUID peerHostId = UUID.randomUUID();
+        Mutation mutation = RowUpdateBuilder.deleteRowAt(metadata, FBUtilities.timestampMicros(),
+                                                         CellData.MAX_DELETION_TIME_2038_LEGACY_CAP + 1000L,
+                                                         "refused in DSE 6", "name");
+        StorageCompatibilityMode storageBefore = DatabaseDescriptor.getStorageCompatibilityMode();
+        long dse51Before = DseCompatRefusals.count(Dse51Hints.REFUSED_HINT);
+        long initialHints = StorageMetrics.totalHints.getCount();
+        HintsService.instance.pauseDispatch();
+        try
+        {
+            tokens.updateNormalToken(mutation.key().getToken(), peer);
+            tokens.updateHostId(peerHostId, peer);
+            for (StorageCompatibilityMode mode : new StorageCompatibilityMode[]{ StorageCompatibilityMode.DSE_6_8,
+                                                                                 StorageCompatibilityMode.DSE_6_9 })
+            {
+                long dse6Before = DseCompatRefusals.count(Dse51Hints.REFUSED_HINT_DSE6);
+                DatabaseDescriptor.setStorageCompatibilityMode(mode);
+                assertNotNull(HintsService.instance.refusal(mutation));
+                HintsService.instance.writeForAllReplicas(Hint.create(mutation, FBUtilities.now().toEpochMilli()));
+                assertEquals(mode.name(), dse6Before + 1, DseCompatRefusals.count(Dse51Hints.REFUSED_HINT_DSE6));
+            }
+            assertEquals(dse51Before, DseCompatRefusals.count(Dse51Hints.REFUSED_HINT));
+            assertEquals(initialHints, StorageMetrics.totalHints.getCount());
+            assertEquals(0, HintsService.instance.getTotalHintsSize(peerHostId));
+        }
+        finally
+        {
+            DatabaseDescriptor.setStorageCompatibilityMode(storageBefore);
+            HintsService.instance.deleteAllHintsForEndpoint(peer);
+            tokens.removeEndpoint(peer);
+        }
+    }
+
+    /**
      * In the DSE 5.1 storage mode a write at ANY whose hint the mode's hints files cannot hold (a deletion time past
      * 2038) is not answered by the hint: the hint is refused and counted, neither counted as created nor taken as the
      * write, which then times out as no write took place; outside the mode the same hint is taken as the write.
@@ -952,12 +994,12 @@ public class HintsServiceTest
     }
 
     /**
-     * In the DSE 5.1 storage mode a write at ANY to a replica that is down, whose hint the mode's hints files cannot
-     * hold, times out: the coordinator's fallback for a write at ANY that timed out does not take the refused hint as
-     * the write either; outside the mode the same write succeeds with its hint stored.
+     * In the DSE storage modes a write at ANY to a replica that is down, whose hint the mode's hints files cannot hold,
+     * times out: the coordinator's fallback for a write at ANY that timed out does not take the refused hint as the
+     * write either; outside the modes the same write succeeds with its hint stored.
      */
     @Test
-    public void testMutateAtAnyWithARefusedHintTimesOutInTheDse51Mode() throws Exception
+    public void testMutateAtAnyWithARefusedHintTimesOutInTheDseModes() throws Exception
     {
         TokenMetadata tokens = StorageService.instance.getTokenMetadata();
         InetAddressAndPort peer = InetAddressAndPort.getByName("127.0.0.7");
@@ -973,12 +1015,19 @@ public class HintsServiceTest
             tokens.updateNormalToken(mutation.key().getToken(), peer);
             tokens.updateHostId(peerHostId, peer);
             DatabaseDescriptor.setWriteRpcTimeout(1000);
-            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
-            long hintsBefore = StorageMetrics.totalHints.getCount();
-            assertThatThrownBy(() -> mutateAtAny(mutation)).isInstanceOf(WriteTimeoutException.class);
-            assertEquals(hintsBefore, StorageMetrics.totalHints.getCount());
+            for (StorageCompatibilityMode mode : new StorageCompatibilityMode[]{ StorageCompatibilityMode.DSE_5_1,
+                                                                                 StorageCompatibilityMode.DSE_6_8,
+                                                                                 StorageCompatibilityMode.DSE_6_9 })
+            {
+                DatabaseDescriptor.setStorageCompatibilityMode(mode);
+                long hintsBefore = StorageMetrics.totalHints.getCount();
+                assertThatThrownBy(() -> mutateAtAny(mutation)).as(mode.name())
+                                                               .isInstanceOf(WriteTimeoutException.class);
+                assertEquals(mode.name(), hintsBefore, StorageMetrics.totalHints.getCount());
+            }
 
             DatabaseDescriptor.setStorageCompatibilityMode(storageBefore);
+            long hintsBefore = StorageMetrics.totalHints.getCount();
             mutateAtAny(mutation);
             assertEquals(hintsBefore + 1, StorageMetrics.totalHints.getCount());
         }

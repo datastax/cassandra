@@ -22,8 +22,10 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.Callable;
@@ -57,6 +59,7 @@ import org.apache.cassandra.db.rows.Cell;
 import org.apache.cassandra.db.rows.EncodingStats;
 import org.apache.cassandra.db.rows.Row;
 import org.apache.cassandra.db.rows.UnfilteredRowIterator;
+import org.apache.cassandra.dsecompat.DseFixtures;
 import org.apache.cassandra.exceptions.UnknownColumnException;
 import org.apache.cassandra.io.sstable.Descriptor;
 import org.apache.cassandra.io.sstable.ISSTableScanner;
@@ -68,6 +71,7 @@ import org.apache.cassandra.io.sstable.format.Version;
 import org.apache.cassandra.io.sstable.format.big.BigFormat;
 import org.apache.cassandra.io.sstable.format.bti.BtiFormat;
 import org.apache.cassandra.io.sstable.metadata.MetadataCollector;
+import org.apache.cassandra.io.sstable.metadata.MetadataType;
 import org.apache.cassandra.io.util.DataInputBuffer;
 import org.apache.cassandra.io.util.DataOutputBuffer;
 import org.apache.cassandra.io.util.File;
@@ -689,6 +693,79 @@ public class SerializationHeaderTest
                 .isInstanceOf(UnknownColumnException.class)
                 .hasMessage("Unknown column " + name + " during deserialization");
             }
+        }
+    }
+
+    /**
+     * The header of a bb sstable of {@code system.peers} or {@code system.local} that DSE 6 rewrote, after a rollback,
+     * with all the columns of its definitions is read, the columns DSE 6 has and this node does not as dropped regular
+     * columns; one of them with another type is refused.
+     */
+    @Test
+    public void theColumnsDse6DefinesInTheLocalAndPeersTablesAreReadAsDropped() throws UnknownColumnException
+    {
+        Version bb = BtiFormat.getInstance().getVersion("bb");
+        for (TableMetadata table : Arrays.asList(SystemKeyspace.LegacyPeers, SystemKeyspace.Local))
+        {
+            TableMetadata.Builder builder = withDse51Columns(table).unbuild();
+            for (Map.Entry<String, AbstractType<?>> column : Dse51SystemTables.DSE6_COLUMNS.entrySet())
+                builder.addRegularColumn(column.getKey(), column.getValue());
+            TableMetadata dse6 = builder.build();
+            SerializationHeader read = SerializationHeader.makeWithoutStats(dse6).toComponent()
+                                                          .toHeader("dse6", table, bb, false);
+            for (Map.Entry<String, AbstractType<?>> column : Dse51SystemTables.DSE6_COLUMNS.entrySet())
+            {
+                ColumnMetadata dropped = named(read.columns().regulars, column.getKey());
+                assertThat(dropped).as("%s in %s", column.getKey(), table).isNotNull();
+                assertThat(dropped.isDropped()).isTrue();
+                assertThat(dropped.type).isEqualTo(column.getValue());
+            }
+            assertThat(read.columns().regulars.size()).isEqualTo(dse6.regularColumns().size());
+
+            TableMetadata withOtherType = table.unbuild().addRegularColumn("jmx_port", UTF8Type.instance).build();
+            SerializationHeader.Component otherType = SerializationHeader.makeWithoutStats(withOtherType)
+                                                                         .toComponent();
+            assertThatThrownBy(() -> otherType.toHeader("other type", table, bb, false))
+            .isInstanceOf(UnknownColumnException.class)
+            .hasMessage("Unknown column jmx_port during deserialization");
+        }
+    }
+
+    /**
+     * The serialization header of the {@code system.local} sstable DSE 6.9.26 wrote by compacting those of HCD 2.0: the
+     * twelve columns DSE 6 adds to the table are read as dropped, with DSE's types, the others as the table's.
+     */
+    @Test
+    public void theHeaderOfTheLocalTableDse6WroteIsRead() throws Exception
+    {
+        Path directory = java.nio.file.Files.createTempDirectory("dse6-local-header");
+        try
+        {
+            Path statistics = DseFixtures.dse6926SystemLocalStatistics();
+            java.nio.file.Files.copy(statistics, directory.resolve(statistics.getFileName()));
+            File copy = new File(directory.resolve(statistics.getFileName()));
+            Descriptor descriptor = Descriptor.fromFileWithComponent(copy, false).left;
+            SerializationHeader.Component component =
+                (SerializationHeader.Component) descriptor.getMetadataSerializer()
+                                                          .deserialize(descriptor, MetadataType.HEADER);
+            SerializationHeader read = component.toHeader("fixture", SystemKeyspace.Local, descriptor.version, false);
+            Map<String, AbstractType<?>> dse = new HashMap<>(Dse51SystemTables.COLUMNS);
+            dse.putAll(Dse51SystemTables.DSE6_COLUMNS);
+            assertThat(dse).hasSize(12);
+            for (Map.Entry<String, AbstractType<?>> column : dse.entrySet())
+            {
+                ColumnMetadata dropped = named(read.columns().regulars, column.getKey());
+                assertThat(dropped).as(column.getKey()).isNotNull();
+                assertThat(dropped.isDropped()).as(column.getKey()).isTrue();
+                assertThat(dropped.type).as(column.getKey()).isEqualTo(column.getValue());
+            }
+            for (ColumnMetadata column : read.columns().regulars)
+                if (!dse.containsKey(column.name.toString()))
+                    assertThat(column).isEqualTo(SystemKeyspace.Local.getColumn(column.name));
+        }
+        finally
+        {
+            new File(directory).deleteRecursive();
         }
     }
 

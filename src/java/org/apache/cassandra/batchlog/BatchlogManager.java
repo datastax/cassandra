@@ -121,7 +121,7 @@ public class BatchlogManager implements BatchlogManagerMBean
     // the restart) is replayed from scratch, which the at-least-once contract already tolerates.
     private final Map<TimeUUID, Set<UUID>> batchesAwaitingInterceptor = new HashMap<>();
 
-    // In the DSE 5.1 mode, the batches kept for the next replay (ReplayingBatch#isKept), mapped to the replicas they
+    // In a DSE mode, the batches kept for the next replay (ReplayingBatch#isKept), mapped to the replicas they
     // missed. Replaced by each replay cycle, which keeps those it did not reach when a batch that fails to decode
     // stops it; only accessed by the replay thread. Lost on restart: a kept batch is then replayed at the first
     // cycle, and one that expires before is removed without the WARN and counted as replayed.
@@ -585,9 +585,9 @@ public class BatchlogManager implements BatchlogManagerMBean
                 {
                     remove(id); // no write mutations were sent (either expired or all CFs involved truncated).
                     if (missed != null && batch.isExpired())
-                        logger.warn("DSE 5.1 compatibility mode: batch {} kept in the batchlog is removed at the end " +
+                        logger.warn("{} compatibility mode: batch {} kept in the batchlog is removed at the end " +
                                     "of its gc grace before its mutations reached {}; repair the tables {}",
-                                    id, missed, batch.tables());
+                                    dseRelease(), id, missed, batch.tables());
                     else
                         ++totalBatchesReplayed;
                 }
@@ -722,6 +722,12 @@ public class BatchlogManager implements BatchlogManagerMBean
         }
     }
 
+    /** The DSE release of the current DSE mode, as the log lines name it. */
+    private static String dseRelease()
+    {
+        return StorageCompatibilityMode.current().isDse51() ? "DSE 5.1" : "DSE 6";
+    }
+
     private void finishAndClearBatches(ArrayList<ReplayingBatch> batches,
                                        Set<UUID> hintedNodes,
                                        Set<TimeUUID> replayedBatches)
@@ -733,10 +739,10 @@ public class BatchlogManager implements BatchlogManagerMBean
             if (batch.isKept())
             {
                 NoSpamLogger.log(logger, NoSpamLogger.Level.WARN, 1, TimeUnit.MINUTES,
-                                 "DSE 5.1 compatibility mode: batch {} is kept in the batchlog and replayed again " +
+                                 "{} compatibility mode: batch {} is kept in the batchlog and replayed again " +
                                  "until its mutations reach their replicas or it expires: a replica was not reached " +
                                  "and no hint of the batch is written, as one of them would not be stored: {}",
-                                 batch.id, batch.hintRefusal);
+                                 dseRelease(), batch.id, batch.hintRefusal);
                 keptForHints.put(batch.id, batch.missed);
                 continue;
             }
@@ -971,11 +977,11 @@ public class BatchlogManager implements BatchlogManagerMBean
             }
         }
 
-        /** In the DSE 5.1 mode, why a hint of one of {@code mutations} would not be stored, null when none would. */
+        /** In a DSE mode, why a hint of one of {@code mutations} would not be stored, null when none would. */
         @Nullable
         private static String hintRefusal(List<Mutation> mutations)
         {
-            if (StorageCompatibilityMode.current() != StorageCompatibilityMode.DSE_5_1)
+            if (!StorageCompatibilityMode.current().isDse())
                 return null;
             for (Mutation mutation : mutations)
             {

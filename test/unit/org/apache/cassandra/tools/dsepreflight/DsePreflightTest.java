@@ -1166,6 +1166,33 @@ public class DsePreflightTest
     }
 
     /**
+     * After a rollback a DSE 6 node replays the commit log segments of version 6 and delivers the hints files of
+     * version 1 that HCD 2.0 writes in the DSE 6 modes, compressed or not; other versions still warn.
+     */
+    @Test
+    public void filesHcdWritesInTheDse6ModesAreDeliveredByDse() throws IOException
+    {
+        DseNodeFixture node = node();
+        String peer = "ed39c7b2-7f97-4a0a-91fc-71398afe1d12";
+        String mode = peer + "-1790335633208-1.hints";
+        writeHintsHeader(node.hints.resolve(mode), 1, 1790335633208L, UUID.fromString(peer),
+                         "{\"compression\":{\"class_name\":\"LZ4Compressor\"}}");
+        String later = peer + "-1790335633209-2.hints";
+        Files.write(node.hints.resolve(later), new byte[0]);
+        DseFixtures.unpackCommitLogSegment(DseVersion.DSE_6_8_65, node.commitLog);
+        Files.write(node.commitLog.resolve("CommitLog-6-1790335633208.log"), new byte[0]);
+        Run run = assertReady(run(node));
+        assertThat(run.messages("PENDING_HINTS")).contains(peer + " (192.168.57.13, DSE): 1 file(s)");
+        assertThat(run.messages("NON_DSE_HINTS")).isEqualTo("hints files DSE did not write: " + later);
+        assertThat(run.codes(Finding.Severity.BLOCKING)).doesNotContain("HINTS_COMPRESSION");
+        assertThat(run.codes(Finding.Severity.WARNING)).doesNotContain("COMMITLOG_VERSION", "HINTS_UNREADABLE");
+
+        Files.write(node.commitLog.resolve("CommitLog-7-1790335633209.log"), new byte[0]);
+        assertThat(run(node).messages("COMMITLOG_VERSION"))
+        .isEqualTo("commit log segments of versions other than 680 and 6, which DSE replays (version: count): {7=1}");
+    }
+
+    /**
      * A hints path that is a file, or that the tool may not look at, warns as a hints directory that cannot be listed;
      * only a path known not to exist is a note.
      */
@@ -1701,15 +1728,22 @@ public class DsePreflightTest
     /** The header of a DSE hints file, as DSE writes it: version -1, a timestamp, a host id and the parameters given as JSON. */
     private static void writeDseHintsHeader(Path file, String parametersJson) throws IOException
     {
+        writeHintsHeader(file, -1, 1790335633208L, UUID.randomUUID(), parametersJson);
+    }
+
+    /** The header of a hints file: its version, timestamp, host id and the parameters given as JSON. */
+    private static void writeHintsHeader(Path file, int version, long timestamp, UUID hostId, String parametersJson)
+    throws IOException
+    {
         byte[] parameters = parametersJson.getBytes(StandardCharsets.UTF_8);
-        UUID hostId = UUID.randomUUID();
         CRC32 crc = new CRC32();
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         try (DataOutputStream out = new DataOutputStream(bytes))
         {
-            out.writeInt(-1);
-            FBUtilities.updateChecksumInt(crc, -1);
-            for (long value : new long[]{ 1790335633208L, hostId.getMostSignificantBits(), hostId.getLeastSignificantBits() })
+            out.writeInt(version);
+            FBUtilities.updateChecksumInt(crc, version);
+            long[] values = { timestamp, hostId.getMostSignificantBits(), hostId.getLeastSignificantBits() };
+            for (long value : values)
             {
                 out.writeLong(value);
                 FBUtilities.updateChecksumInt(crc, (int) (value & 0xFFFFFFFFL));
