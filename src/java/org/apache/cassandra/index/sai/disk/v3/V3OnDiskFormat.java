@@ -23,6 +23,7 @@ import java.lang.invoke.MethodHandles;
 import java.util.EnumSet;
 import java.util.Set;
 
+import com.google.common.annotations.VisibleForTesting;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -56,7 +57,24 @@ public class V3OnDiskFormat extends V2OnDiskFormat
     // We allow the version to be configured via a system property because of some legacy use cases, but it is
     // generally not recommended to change this directly. Instead, use the cassandra.sai.latest.version system property
     // to control the on-disk format version.
-    private final static int JVECTOR_VERSION = SAI_JVECTOR_VERSION.getInt();
+    private final static int JVECTOR_VERSION = legacyJVectorVersion(SAI_JVECTOR_VERSION.getInt());
+
+    /**
+     * The highest JVector file format that JVector 4.0 reads. SAI versions using this format (ca to eb) are capped at it,
+     * so a node rolled back to JVector 4.0 can still read what they write.
+     */
+    @VisibleForTesting
+    static final int MAX_LEGACY_JVECTOR_VERSION = 6;
+
+    @VisibleForTesting
+    static int legacyJVectorVersion(int configured)
+    {
+        if (configured <= MAX_LEGACY_JVECTOR_VERSION)
+            return configured;
+        LoggerFactory.getLogger(V3OnDiskFormat.class).warn("{} is {}, above {}, the highest JVector file format that JVector 4.0 reads; using {}",
+                                                           SAI_JVECTOR_VERSION.getKey(), configured, MAX_LEGACY_JVECTOR_VERSION, MAX_LEGACY_JVECTOR_VERSION);
+        return MAX_LEGACY_JVECTOR_VERSION;
+    }
     static
     {
         // JVector 3 is not compatible with the latest jvector changes, so we fail fast if the config is enabled.
