@@ -59,6 +59,7 @@ import org.apache.cassandra.dsecompat.DseFixtures;
 import org.apache.cassandra.dsecompat.DseFixtures.DseVersion;
 import org.apache.cassandra.dsecompat.SlowDseUpgradeTests;
 import org.apache.cassandra.exceptions.ConfigurationException;
+import org.apache.cassandra.hints.Dse6HintsFiles;
 import org.apache.cassandra.hints.HintsDescriptorBytes;
 import org.apache.cassandra.index.StubIndex;
 import org.apache.cassandra.io.sstable.SSTableTxnWriter;
@@ -1190,6 +1191,32 @@ public class DsePreflightTest
         Files.write(node.commitLog.resolve("CommitLog-7-1790335633209.log"), new byte[0]);
         assertThat(run(node).messages("COMMITLOG_VERSION"))
         .isEqualTo("commit log segments of versions other than 680 and 6, which DSE replays (version: count): {7=1}");
+    }
+
+    /**
+     * A version-1 hints file HCD 2.0 wrote in the DSE 6.9 mode is read to its end: one a crash cut warns that DSE drops
+     * the hints after the cut, one that cannot be read warns that DSE does not deliver it whole.
+     */
+    @Test
+    public void hintsFilesOfHcdThatDseDeliversInPartWarn() throws IOException
+    {
+        DseNodeFixture node = node();
+        Path file = Dse6HintsFiles.write(node.hints, UUID.randomUUID(), 3);
+        String name = file.getFileName().toString();
+        byte[] whole = Files.readAllBytes(file);
+        assertThat(run(node).codes(Finding.Severity.WARNING)).doesNotContain("HINTS_TRUNCATED", "HINTS_DAMAGED");
+
+        Files.write(file, Arrays.copyOf(whole, whole.length - 10));
+        Run cut = assertReady(run(node));
+        assertThat(cut.messages("HINTS_TRUNCATED"))
+        .startsWith("hints files of HCD 2.0 of which DSE drops some hints: " + name + " (a partial entry at byte ");
+        assertThat(cut.codes(Finding.Severity.WARNING)).doesNotContain("HINTS_DAMAGED");
+
+        Path renamed = node.hints.resolve(name.replaceFirst("-\\d+-1\\.hints$", "-1-1.hints"));
+        Files.move(file, renamed);
+        assertThat(assertReady(run(node)).messages("HINTS_DAMAGED"))
+        .isEqualTo("hints files of HCD 2.0 that cannot be read to their end, which DSE does not deliver whole: " +
+                   renamed.getFileName() + " (its descriptor names it " + name + ')');
     }
 
     /**

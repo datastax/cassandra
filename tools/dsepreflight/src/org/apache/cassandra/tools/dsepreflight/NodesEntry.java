@@ -85,7 +85,14 @@ final class NodesEntry
     @Nullable
     static NodesEntry readLocal(Path nodes)
     {
-        List<NodesEntry> entries = read(nodes.resolve("local"), false);
+        return readLocalFile(nodes.resolve("local"));
+    }
+
+    /** The node entry of {@code file}, laid out as {@code nodes/local}, or null when the file does not exist. */
+    @Nullable
+    static NodesEntry readLocalFile(Path file)
+    {
+        List<NodesEntry> entries = read(file, false);
         return entries.isEmpty() ? null : entries.get(0);
     }
 

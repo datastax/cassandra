@@ -59,7 +59,8 @@ import org.apache.cassandra.utils.SyncUtil;
  * Each record is copied when it is saved ({@link #tryMirror()}, which logs a failure), at the start once the commit log
  * is replayed and at the drain ({@link #mirror()}, whose failure fails the start or leaves the drain short of
  * {@code DRAINED}). A crash between the save and the copy, or a failed copy, leaves DSE's file without the record until
- * the next start or drain.
+ * the next start or drain; {@code dsepreflight --truncation-records} copies them offline from the {@code system.local}
+ * sstables ({@link #write(Path, Map)}).
  * <p>
  * DSE's entry is {@code [truncated at in ms, segment id, position]} under the table id as a string. An entry is
  * replaced only by a later record; records this node removes (a dropped table) stay. The other keys keep their values.
@@ -175,6 +176,21 @@ public final class Dse6TruncationRecords
         if (!merge(tree, records, local))
             return false;
         write(nodes, local, mapper, tree);
+        return true;
+    }
+
+    /**
+     * Completes, as DSE does at its start, a write of {@code nodes/local} that DSE did not finish: {@code local.old}
+     * replaces {@code local}, and {@code local.txn} is deleted.
+     * @return whether there was such a write
+     * @throws RuntimeException if the files cannot be moved or deleted
+     */
+    public static boolean recoverInterruptedDseWrite(Path nodes)
+    {
+        if (!Files.exists(nodes.resolve("local.old")))
+            return false;
+        CC4NodesFileReader.maybeRecoverTransaction(nodes.resolve("local"), nodes.resolve("local.old"),
+                                                   nodes.resolve("local.txn"));
         return true;
     }
 

@@ -294,7 +294,7 @@ public final class CC4NodesFileReader
      * Handle CC4's transactional file recovery: if a .old backup exists,
      * it means a transaction was interrupted. Restore from .old, as DSE 6 does with its own files.
      */
-    private static void maybeRecoverTransaction(Path originalPath, Path backupPath, Path tempPath)
+    static void maybeRecoverTransaction(Path originalPath, Path backupPath, Path tempPath)
     {
         try
         {
