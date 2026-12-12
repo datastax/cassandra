@@ -178,6 +178,13 @@ Upgrading
       The new new_feature_peer_version_check setting in cassandra.yaml (messaging, the default, or none, also set at
       runtime through the StorageService MBean) turns these checks off with none: a read with these options then fails
       on an older node.
+    - In storage_compatibility_mode HCD_1 and CASSANDRA_4, CREATE TABLE, ALTER TABLE, CREATE MATERIALIZED VIEW and
+      ALTER MATERIALIZED VIEW refuse allow_auto_snapshot = false and incremental_backups = false: HCD 1.2 and
+      Cassandra 4.x have neither column in system_schema.tables and system_schema.views and can't load a schema that
+      has them, and the schema has them only for false. A table or view that already has either option false, set
+      in these modes by an earlier build, can't go back to HCD 1.2: setting it to true removes it from the schema
+      row, but the schema sstables still name the column. Set
+      the options once every node runs in UPGRADING or NONE.
 
 5.0.7
 ======
