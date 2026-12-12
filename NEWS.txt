@@ -138,6 +138,8 @@ Upgrading
       this node at NODE_LOCAL, the nodes of this node's datacenter at LOCAL_ONE, LOCAL_QUORUM and LOCAL_SERIAL, every
       node in the ring otherwise, whether or not it is a replica of the keyspace. DataStax 4.0 (HCD 1.x) replicas
       can't read such a query and failed it.
+    - During an upgrade from DataStax 4.0 (HCD 1.x), its nodes must announce their default messaging version: 5.0
+      recognizes them by it. Lowering it with -Dds.current_messaging_version is not supported.
 
 5.0.7
 ======

@@ -21,6 +21,9 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 
@@ -45,6 +48,10 @@ import org.apache.cassandra.utils.TimeUUID;
 
 import static org.apache.cassandra.net.Message.serializer;
 import static org.apache.cassandra.net.MessagingService.VERSION_40;
+import static org.apache.cassandra.net.MessagingService.VERSION_DS_10;
+import static org.apache.cassandra.net.MessagingService.VERSION_DS_11;
+import static org.apache.cassandra.net.MessagingService.VERSION_DS_12;
+import static org.apache.cassandra.net.MessagingService.VERSION_DS_20;
 import static org.apache.cassandra.net.NoPayload.noPayload;
 import static org.apache.cassandra.net.ParamType.RESPOND_TO;
 import static org.apache.cassandra.net.ParamType.TRACE_SESSION;
@@ -214,6 +221,58 @@ public class MessageTest
         assertTrue(msg.isFailureResponse());
 
         testCycle(msg);
+    }
+
+    @Test
+    public void testParamIdsAtDataStax40() throws IOException
+    {
+        // DataStax 4.0 has TRACE_KEYSPACE at id 8 and REQUEST_VERB_NAME at 9, both strings, and no tombstone params
+        Message<RequestFailureReason> sent = Message.failureResponse(1, approxTime.now() + TimeUnit.SECONDS.toNanos(1), RequestFailureReason.READ_TOO_MANY_TOMBSTONES, Verb.READ_REQ)
+                                                    .withParams(Map.of(ParamType.TRACE_KEYSPACE, "ks", ParamType.TOMBSTONE_FAIL, 7, ParamType.TOMBSTONE_WARNING, 42));
+        for (int version : new int[]{ VERSION_DS_10, VERSION_DS_11, VERSION_DS_12 })
+        {
+            DataOutputBuffer out = new DataOutputBuffer();
+            serializer.serialize(sent, out, version);
+            assertEquals(sent.serializedSize(version), out.getLength());
+
+            Map<Integer, ByteBuffer> written = paramsAsWritten(out);
+            assertEquals(Set.of(8, 9), written.keySet());
+            assertEquals("ks", new DataInputBuffer(written.get(8), false).readUTF());
+            assertEquals(Verb.READ_REQ.name(), new DataInputBuffer(written.get(9), false).readUTF());
+
+            Message<RequestFailureReason> received = serializer.deserialize(new DataInputBuffer(out.buffer(), false), FBUtilities.getBroadcastAddressAndPort(), version);
+            assertEquals(Map.of(ParamType.TRACE_KEYSPACE, "ks", ParamType.REQUEST_VERB_NAME, Verb.READ_REQ.name()), received.header.params());
+        }
+
+        // DataStax 5.0 has the ids of this version and the tombstone params
+        DataOutputBuffer out = new DataOutputBuffer();
+        serializer.serialize(sent, out, VERSION_DS_20);
+        Message<RequestFailureReason> received = serializer.deserialize(new DataInputBuffer(out.buffer(), false), FBUtilities.getBroadcastAddressAndPort(), VERSION_DS_20);
+        assertEquals(sent.header.params(), received.header.params());
+    }
+
+    /**
+     * The params of the given serialized message, by id, failing on a repeated id.
+     */
+    private static Map<Integer, ByteBuffer> paramsAsWritten(DataOutputBuffer message) throws IOException
+    {
+        try (DataInputBuffer in = new DataInputBuffer(message.buffer(), false))
+        {
+            in.readUnsignedVInt(); // id
+            in.readInt(); // created at
+            in.readUnsignedVInt(); // expires in
+            in.readUnsignedVInt32(); // verb
+            in.readUnsignedVInt32(); // flags
+            Map<Integer, ByteBuffer> params = new HashMap<>();
+            for (int i = in.readUnsignedVInt32(); i > 0; i--)
+            {
+                int id = in.readUnsignedVInt32();
+                byte[] value = new byte[in.readUnsignedVInt32()];
+                in.readFully(value);
+                assertNull("repeated param id " + id, params.put(id, ByteBuffer.wrap(value)));
+            }
+            return params;
+        }
     }
 
     @Test
