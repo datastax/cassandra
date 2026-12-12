@@ -24,10 +24,10 @@ import java.util.Map;
 import org.junit.Test;
 
 import org.apache.cassandra.db.marshal.FloatType;
+import org.apache.cassandra.db.marshal.Int32Type;
 import org.apache.cassandra.db.marshal.VectorType;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.index.sai.disk.vector.VectorCompression;
-import org.apache.cassandra.index.sai.disk.vector.VectorSourceModel;
 import io.github.jbellis.jvector.vector.VectorSimilarityFunction;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -197,7 +197,8 @@ public class IndexWriterConfigTest
         Map<String, String> options = new HashMap<>();
         // the source model's PQ size unless set
         IndexWriterConfig config = IndexWriterConfig.fromOptions("test", VectorType.getInstance(FloatType.instance, 768), options);
-        assertThat(config.getPreferredCompression(768)).isEqualTo(VectorSourceModel.OTHER.compressionProvider.apply(768));
+        assertThat(config.getPreferredCompression(768))
+        .isEqualTo(new VectorCompression(VectorCompression.CompressionType.PRODUCT_QUANTIZATION, 768 * Float.BYTES, 192));
 
         // Provide a valid quantized_bytes
         options.put(IndexWriterConfig.QUANTIZED_BYTES, "96");
@@ -220,5 +221,28 @@ public class IndexWriterConfigTest
         assertThatThrownBy(() -> IndexWriterConfig.fromOptions("test", VectorType.getInstance(FloatType.instance, 768), options))
         .isInstanceOf(InvalidRequestException.class)
         .hasMessageContaining("quantized_bytes must be an integer for index test, was 'foo'");
+
+        // CREATE INDEX validation doesn't know the index name
+        options.put(IndexWriterConfig.QUANTIZED_BYTES, "769");
+        assertThatThrownBy(() -> IndexWriterConfig.fromOptions(null, VectorType.getInstance(FloatType.instance, 768), options))
+        .isInstanceOf(InvalidRequestException.class)
+        .hasMessage("quantized_bytes must be between 1 and 768, was 769");
+    }
+
+    @Test
+    public void quantizationOnNonVectorTest()
+    {
+        Map<String, String> options = new HashMap<>();
+        options.put(IndexWriterConfig.POSTING_LIST_LVL_SKIP_OPTION, "3");
+        options.put(IndexWriterConfig.QUANTIZATION, "pq");
+        assertThatThrownBy(() -> IndexWriterConfig.fromOptions("test", Int32Type.instance, options))
+        .isInstanceOf(InvalidRequestException.class)
+        .hasMessageContaining("CQL type int cannot have vector options");
+
+        options.remove(IndexWriterConfig.QUANTIZATION);
+        options.put(IndexWriterConfig.QUANTIZED_BYTES, "8");
+        assertThatThrownBy(() -> IndexWriterConfig.fromOptions("test", Int32Type.instance, options))
+        .isInstanceOf(InvalidRequestException.class)
+        .hasMessageContaining("CQL type int cannot have vector options");
     }
 }

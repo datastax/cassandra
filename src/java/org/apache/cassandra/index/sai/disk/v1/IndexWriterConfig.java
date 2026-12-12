@@ -18,6 +18,7 @@
 package org.apache.cassandra.index.sai.disk.v1;
 
 import java.util.Arrays;
+import java.util.Locale;
 import java.util.Map;
 import java.util.stream.Collectors;
 
@@ -70,7 +71,7 @@ public class IndexWriterConfig
                                                                 .collect(Collectors.joining(", "));
 
     private static final String validQuantizations = Arrays.stream(Quantization.values())
-                                                           .map(q -> "'" + q.name().toLowerCase() + "'")
+                                                           .map(q -> "'" + q.name().toLowerCase(Locale.ROOT) + "'")
                                                            .collect(Collectors.joining(" or "));
 
     private static final VectorSourceModel DEFAULT_SOURCE_MODEL = VectorSourceModel.OTHER;
@@ -257,6 +258,16 @@ public class IndexWriterConfig
         return new VectorCompression(VectorCompression.CompressionType.PRODUCT_QUANTIZATION, dimension * Float.BYTES, quantizedBytes);
     }
 
+    /**
+     * Whether compaction can refine an existing PQ of compression {@code vc}: any PQ, or only one of
+     * {@code quantized_bytes} code bytes if set.
+     */
+    public boolean canRefinePq(VectorCompression vc)
+    {
+        return vc.type == VectorCompression.CompressionType.PRODUCT_QUANTIZATION
+               && (quantizedBytes == null || vc.getCompressedSize() == quantizedBytes);
+    }
+
     public static IndexWriterConfig fromOptions(String indexName, AbstractType<?> type, Map<String, String> options)
     {
         int minLeaves = DEFAULT_POSTING_LIST_MIN_LEAVES;
@@ -271,6 +282,10 @@ public class IndexWriterConfig
         boolean enableHierarchy = DEFAULT_ENABLE_HIERARCHY;
         Quantization quantization = DEFAULT_QUANTIZATION;
         Integer quantizedBytes = null;
+
+        // the BKD options below skip the vector option checks
+        if (!type.isVector() && (options.get(QUANTIZATION) != null || options.get(QUANTIZED_BYTES) != null))
+            throw new InvalidRequestException(String.format("CQL type %s cannot have vector options", type.asCQL3Type()));
 
         if (options.get(POSTING_LIST_LVL_MIN_LEAVES) != null || options.get(POSTING_LIST_LVL_SKIP_OPTION) != null)
         {
@@ -426,17 +441,17 @@ public class IndexWriterConfig
                 enableHierarchy = Boolean.parseBoolean(value);
             }
 
-            if (options.containsKey(QUANTIZATION))
+            String value = options.get(QUANTIZATION);
+            if (value != null)
             {
-                String value = options.get(QUANTIZATION);
                 try
                 {
-                    quantization = Quantization.valueOf(value.toUpperCase());
+                    quantization = Quantization.valueOf(value.toUpperCase(Locale.ROOT));
                 }
                 catch (IllegalArgumentException e)
                 {
-                    throw new InvalidRequestException(String.format("Quantization must be %s for index %s, was '%s'",
-                                                                  validQuantizations, indexName, value));
+                    throw new InvalidRequestException(String.format("Quantization must be %s%s, was '%s'",
+                                                                  validQuantizations, forIndex(indexName), value));
                 }
             }
 
@@ -457,8 +472,8 @@ public class IndexWriterConfig
         if (value == null)
             return null;
         if (quantization != required)
-            throw new InvalidRequestException(String.format("%s requires quantization '%s' for index %s",
-                                                          name, required.name().toLowerCase(), indexName));
+            throw new InvalidRequestException(String.format("%s requires quantization '%s'%s",
+                                                          name, required.name().toLowerCase(Locale.ROOT), forIndex(indexName)));
         int parsed;
         try
         {
@@ -466,12 +481,18 @@ public class IndexWriterConfig
         }
         catch (NumberFormatException e)
         {
-            throw new InvalidRequestException(String.format("%s must be an integer for index %s, was '%s'", name, indexName, value));
+            throw new InvalidRequestException(String.format("%s must be an integer%s, was '%s'", name, forIndex(indexName), value));
         }
         if (parsed < min || parsed > max)
-            throw new InvalidRequestException(String.format("%s must be between %d and %d for index %s, was %d",
-                                                          name, min, max, indexName, parsed));
+            throw new InvalidRequestException(String.format("%s must be between %d and %d%s, was %d",
+                                                          name, min, max, forIndex(indexName), parsed));
         return parsed;
+    }
+
+    /** Names the index in a message; CREATE INDEX validation doesn't know the name. */
+    private static String forIndex(String indexName)
+    {
+        return indexName == null ? "" : " for index " + indexName;
     }
 
     public static IndexWriterConfig defaultConfig(String indexName)
