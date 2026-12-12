@@ -328,6 +328,7 @@ public class SchemaKeyspaceTest
     public void testAutoSnapshotDisabledOnTable()
     {
         Assume.assumeTrue(DatabaseDescriptor.isAutoSnapshot());
+        Assume.assumeFalse(DatabaseDescriptor.getStorageCompatibilityMode().isBefore(5));
         String keyspaceName = "AutoSnapshot";
         String tableName = "table2";
 
