@@ -1410,14 +1410,31 @@ public class Message<T>
             return count;
         }
 
+        /**
+         * The params sent at the given messaging version: DataStax 4.0 reads the ids of {@link ParamType#TOMBSTONE_FAIL}
+         * and {@link ParamType#TOMBSTONE_WARNING} as other params, so they aren't sent to it.
+         */
+        private static Map<ParamType, Object> paramsAt(Map<ParamType, Object> params, int version)
+        {
+            if (!MessagingService.isDataStax40(version)
+                || !(params.containsKey(ParamType.TOMBSTONE_FAIL) || params.containsKey(ParamType.TOMBSTONE_WARNING)))
+                return params;
+
+            Map<ParamType, Object> sent = new EnumMap<>(params);
+            sent.remove(ParamType.TOMBSTONE_FAIL);
+            sent.remove(ParamType.TOMBSTONE_WARNING);
+            return sent;
+        }
+
         private void serializeParams(Map<ParamType, Object> params, DataOutputPlus out, int version) throws IOException
         {
+            params = paramsAt(params, version);
             out.writeUnsignedVInt32(params.size());
 
             for (Map.Entry<ParamType, Object> kv : params.entrySet())
             {
                 ParamType type = kv.getKey();
-                out.writeUnsignedVInt32(type.id);
+                out.writeUnsignedVInt32(type.id(version));
 
                 IVersionedSerializer serializer = type.serializer;
                 Object value = kv.getValue();
@@ -1440,7 +1457,7 @@ public class Message<T>
 
             for (int i = 0; i < count; i++)
             {
-                ParamType type = ParamType.lookUpById(in.readUnsignedVInt32());
+                ParamType type = ParamType.lookUpById(in.readUnsignedVInt32(), version);
 
                 int length = in.readUnsignedVInt32();
 
@@ -1639,6 +1656,7 @@ public class Message<T>
 
         private long serializedParamsSize(Map<ParamType, Object> params, int version)
         {
+            params = paramsAt(params, version);
             long size = computeUnsignedVIntSize(params.size());
 
             for (Map.Entry<ParamType, Object> kv : params.entrySet())
@@ -1648,7 +1666,7 @@ public class Message<T>
 
                 long valueLength = type.serializer.serializedSize(value, version);
 
-                size += sizeofUnsignedVInt(type.id) + sizeofUnsignedVInt(valueLength);
+                size += sizeofUnsignedVInt(type.id(version)) + sizeofUnsignedVInt(valueLength);
 
                 size += valueLength;
             }

@@ -194,6 +194,8 @@ Upgrading
       failed it. new_feature_peer_version_check: none turns the check off; a read that then reaches such a node fails
       for that replica. In the DSE compatibility modes, the DSE read guard refuses such a query read through the
       cluster instead, whatever the peers; a NODE_LOCAL read, which only reads this node, isn't checked.
+    - During an upgrade from DataStax 4.0 (HCD 1.x), its nodes must announce their default messaging version: 5.0
+      recognizes them by it. Lowering it with -Dds.current_messaging_version is not supported.
 
 5.0.7
 ======
