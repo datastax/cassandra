@@ -51,11 +51,47 @@ final class SEPWorker extends AtomicReference<SEPWorker.Work> implements Runnabl
 
     private final AtomicReference<Runnable> currentTask = new AtomicReference<>();
 
+    /**
+     * A thread of a {@link SEPWorker}, which gives access to the {@link ImmediateTaskHolder} of the worker,
+     * so tasks executed via {@link SEPExecutor#maybeExecuteImmediately(Runnable)} can be tracked.
+     */
+    static final class WorkerThread extends FastThreadLocalThread
+    {
+        private final ImmediateTaskHolder immediateTaskHolder;
+
+        private WorkerThread(ThreadGroup group, Runnable target, String name, ImmediateTaskHolder immediateTaskHolder)
+        {
+            super(group, target, name);
+            this.immediateTaskHolder = immediateTaskHolder;
+        }
+
+        ImmediateTaskHolder immediateTaskHolder()
+        {
+            return immediateTaskHolder;
+        }
+    }
+
+    private static class ImmediateDebuggableTask implements ImmediateTaskHolder
+    {
+        private final AtomicReference<Runnable> immediateCurrentTask = new AtomicReference<>();
+
+        @Override
+        public Runnable setImmediateTask(Runnable currentTask)
+        {
+            // plain is used to reduce overheads, the method is expected to be invoked only by a single thread
+            Runnable previousTask = immediateCurrentTask.getPlain();
+            immediateCurrentTask.lazySet(currentTask);
+            return previousTask;
+        }
+    }
+
+    private final ImmediateDebuggableTask immediateTask = new ImmediateDebuggableTask();
+
     SEPWorker(ThreadGroup threadGroup, Long workerId, Work initialState, SharedExecutorPool pool)
     {
         this.pool = pool;
         this.workerId = workerId;
-        thread = new FastThreadLocalThread(threadGroup, this, threadGroup.getName() + "-Worker-" + workerId);
+        thread = new WorkerThread(threadGroup, this, threadGroup.getName() + "-Worker-" + workerId, immediateTask);
         thread.setDaemon(true);
         set(initialState);
         thread.start();
@@ -67,8 +103,21 @@ final class SEPWorker extends AtomicReference<SEPWorker.Work> implements Runnabl
     public DebuggableTask currentDebuggableTask()
     {
         // can change after null check so go off local reference
-        Runnable task = currentTask.get();
+        return toDebuggableTask(currentTask.get());
+    }
 
+    /**
+     * @return the {@link DebuggableTask} currently executed immediately by this worker via
+     * {@link SEPExecutor#maybeExecuteImmediately(Runnable)}, nested within the task returned by
+     * {@link #currentDebuggableTask()}, if one exists
+     */
+    public DebuggableTask currentImmediateDebuggableTask()
+    {
+        return toDebuggableTask(immediateTask.immediateCurrentTask.get());
+    }
+
+    private static DebuggableTask toDebuggableTask(Runnable task)
+    {
         // Local read and mutation Runnables are themselves debuggable
         if (task instanceof DebuggableTask)
             return (DebuggableTask) task;

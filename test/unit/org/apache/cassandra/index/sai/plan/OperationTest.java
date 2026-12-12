@@ -30,6 +30,8 @@ import com.google.common.base.Preconditions;
 import com.google.common.collect.ListMultimap;
 import com.google.common.collect.Multimap;
 import com.google.common.collect.Sets;
+
+import org.apache.cassandra.db.marshal.Redaction;
 import org.apache.cassandra.utils.ByteBufferUtil;
 import org.junit.After;
 import org.junit.Assert;
@@ -227,12 +229,10 @@ public class OperationTest extends IndexingSchemaLoader
 
         List<Expression> expectedExpressions = new ArrayList<Expression>(2)
         {{
+                // LIKE_MATCHES is automaton-served; building through add() sets the operation (Op.AUTOMATON)
+                // and the pattern operator consistently
                 add(new Expression(SAITester.createIndexContext("comment", UTF8Type.instance))
-                {{
-                        operation = Op.MATCH;
-                        lower = new Bound(UTF8Type.instance.decompose("soft eng"), UTF8Type.instance, true);
-                        upper = lower;
-                }});
+                    .add(Operator.LIKE_MATCHES, UTF8Type.instance.decompose("soft eng")));
 
                 add(new Expression(SAITester.createIndexContext("comment", UTF8Type.instance))
                 {{
@@ -646,7 +646,7 @@ public class OperationTest extends IndexingSchemaLoader
         }
 
         @Override
-        public String toCQLString(boolean redact)
+        public String toCQLString(Redaction redaction)
         {
             return String.format("%s %s %s",
                     column.name.toCQLString(),

@@ -25,5 +25,13 @@ package org.apache.cassandra.db.marshal;
  */
 public enum Redaction
 {
-    NONE, REDACT
+    NONE, REDACT;
+
+    /**
+     * @return {@code true} if sensistive data should be redacted, {@code false} otherwise.
+     */
+    public boolean shouldRedact()
+    {
+        return this == REDACT;
+    }
 }

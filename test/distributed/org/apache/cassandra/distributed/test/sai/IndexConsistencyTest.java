@@ -18,6 +18,8 @@
 
 package org.apache.cassandra.distributed.test.sai;
 
+import java.util.Arrays;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -625,6 +627,159 @@ public class IndexConsistencyTest extends TestBaseImpl
     }
 
     @Test
+    public void testPerPartitionLimitWithUpdatesOnFirstReplica() throws Exception
+    {
+        testPerPartitionLimitWithUpdates(1);
+    }
+
+    @Test
+    public void testPerPartitionLimitWithUpdatesOnSecondReplica() throws Exception
+    {
+        testPerPartitionLimitWithUpdates(2);
+    }
+
+    /**
+     * The updated replica doesn't return the rows that it has updated when querying for the old value, and the other
+     * replica does. The first rows of the partitions that each replica returns are therefore different, and the
+     * outdated ones have to be discarded and replaced by rows that are beyond the per-partition limit of the replica
+     * that returned the outdated rows.
+     */
+    private void testPerPartitionLimitWithUpdates(int updatedNode) throws Exception
+    {
+        cluster.schemaChange(formatQuery("CREATE TABLE %s (k int, c int, v text, PRIMARY KEY(k, c))"));
+        cluster.schemaChange(formatQuery(createIndexQuery("v")));
+        SAIUtil.waitForIndexQueryableOnFirstNode(cluster, KEYSPACE);
+        execute("INSERT INTO %s(k, c, v) VALUES (0, 1, 'old')", // updated to 'new'
+                "INSERT INTO %s(k, c, v) VALUES (0, 2, 'old')",
+                "INSERT INTO %s(k, c, v) VALUES (0, 3, 'old')",
+                "INSERT INTO %s(k, c, v) VALUES (1, 1, 'old')", // updated to 'new'
+                "INSERT INTO %s(k, c, v) VALUES (1, 2, 'old')", // updated to 'new'
+                "INSERT INTO %s(k, c, v) VALUES (1, 3, 'old')",
+                "INSERT INTO %s(k, c, v) VALUES (2, 1, 'old')", // not updated
+                "INSERT INTO %s(k, c, v) VALUES (2, 2, 'old')");
+
+        executeIsolated(updatedNode,
+                        "UPDATE %s SET v = 'new' WHERE k = 0 AND c = 1",
+                        "UPDATE %s SET v = 'new' WHERE k = 1 AND c = 1",
+                        "UPDATE %s SET v = 'new' WHERE k = 1 AND c = 2");
+
+        assertRowsInAnyOrder("SELECT * FROM %s WHERE v = 'old' PER PARTITION LIMIT 1",
+                             row(0, 2, "old"), row(1, 3, "old"), row(2, 1, "old"));
+        assertRowsInAnyOrder("SELECT * FROM %s WHERE v = 'old' PER PARTITION LIMIT 2",
+                             row(0, 2, "old"), row(0, 3, "old"), row(1, 3, "old"), row(2, 1, "old"), row(2, 2, "old"));
+        assertRowsInAnyOrder("SELECT * FROM %s WHERE v = 'old' PER PARTITION LIMIT 3",
+                             row(0, 2, "old"), row(0, 3, "old"), row(1, 3, "old"), row(2, 1, "old"), row(2, 2, "old"));
+
+        assertRowsInAnyOrder("SELECT * FROM %s WHERE v = 'new' PER PARTITION LIMIT 1",
+                             row(0, 1, "new"), row(1, 1, "new"));
+        assertRowsInAnyOrder("SELECT * FROM %s WHERE v = 'new' PER PARTITION LIMIT 2",
+                             row(0, 1, "new"), row(1, 1, "new"), row(1, 2, "new"));
+
+        // with a row limit that doesn't restrict the results, the query has both kinds of limits
+        assertRowsInAnyOrder("SELECT * FROM %s WHERE v = 'old' PER PARTITION LIMIT 1 LIMIT 10",
+                             row(0, 2, "old"), row(1, 3, "old"), row(2, 1, "old"));
+        assertRowsInAnyOrder("SELECT * FROM %s WHERE v = 'old' PER PARTITION LIMIT 2 LIMIT 10",
+                             row(0, 2, "old"), row(0, 3, "old"), row(1, 3, "old"), row(2, 1, "old"), row(2, 2, "old"));
+        assertEquals(2, execute("SELECT * FROM %s WHERE v = 'old' PER PARTITION LIMIT 1 LIMIT 2").length);
+    }
+
+    @Test
+    public void testPerPartitionLimitWithDeletionsOnFirstReplica() throws Exception
+    {
+        testPerPartitionLimitWithDeletions(1);
+    }
+
+    @Test
+    public void testPerPartitionLimitWithDeletionsOnSecondReplica() throws Exception
+    {
+        testPerPartitionLimitWithDeletions(2);
+    }
+
+    /**
+     * Rows and partitions deleted in only one replica have to be discarded, and replaced by other rows of the same
+     * partition when they are within the per-partition limit.
+     */
+    private void testPerPartitionLimitWithDeletions(int deletedNode) throws Exception
+    {
+        cluster.schemaChange(formatQuery("CREATE TABLE %s (k int, c int, v text, PRIMARY KEY(k, c))"));
+        cluster.schemaChange(formatQuery(createIndexQuery("v")));
+        SAIUtil.waitForIndexQueryableOnFirstNode(cluster, KEYSPACE);
+        execute("INSERT INTO %s(k, c, v) VALUES (0, 1, 'old')", // deleted row
+                "INSERT INTO %s(k, c, v) VALUES (0, 2, 'old')",
+                "INSERT INTO %s(k, c, v) VALUES (0, 3, 'old')",
+                "INSERT INTO %s(k, c, v) VALUES (1, 1, 'old')", // deleted partition
+                "INSERT INTO %s(k, c, v) VALUES (1, 2, 'old')", // deleted partition
+                "INSERT INTO %s(k, c, v) VALUES (2, 1, 'old')",
+                "INSERT INTO %s(k, c, v) VALUES (2, 2, 'old')");
+
+        executeIsolated(deletedNode,
+                        "DELETE FROM %s WHERE k = 0 AND c = 1",
+                        "DELETE FROM %s WHERE k = 1");
+
+        assertRowsInAnyOrder("SELECT * FROM %s WHERE v = 'old' PER PARTITION LIMIT 1",
+                             row(0, 2, "old"), row(2, 1, "old"));
+        assertRowsInAnyOrder("SELECT * FROM %s WHERE v = 'old' PER PARTITION LIMIT 2",
+                             row(0, 2, "old"), row(0, 3, "old"), row(2, 1, "old"), row(2, 2, "old"));
+        assertRowsInAnyOrder("SELECT * FROM %s WHERE v = 'old' PER PARTITION LIMIT 1 LIMIT 10",
+                             row(0, 2, "old"), row(2, 1, "old"));
+    }
+
+    /**
+     * Each replica has a different version of the first row of the partition, with the most recent version not
+     * matching the query. The first row of the replica that has the old version has to be discarded and replaced
+     * with the next one, which is beyond the per-partition limit, and that the other replica doesn't have.
+     */
+    @Test
+    public void testPerPartitionLimitWithMismatchingInsertions() throws Exception
+    {
+        cluster.schemaChange(formatQuery("CREATE TABLE %s (k int, c int, v text, PRIMARY KEY(k, c))"));
+        cluster.schemaChange(formatQuery(createIndexQuery("v")));
+        SAIUtil.waitForIndexQueryableOnFirstNode(cluster, KEYSPACE);
+
+        executeIsolated(1,
+                        "INSERT INTO %s (k, c, v) VALUES (0, 1, 'old') USING TIMESTAMP 1",
+                        "INSERT INTO %s (k, c, v) VALUES (0, 2, 'old') USING TIMESTAMP 1",
+                        "INSERT INTO %s (k, c, v) VALUES (1, 1, 'old') USING TIMESTAMP 1");
+        executeIsolated(2,
+                        "INSERT INTO %s (k, c, v) VALUES (0, 1, 'new') USING TIMESTAMP 2",
+                        "INSERT INTO %s (k, c, v) VALUES (1, 1, 'new') USING TIMESTAMP 2",
+                        "INSERT INTO %s (k, c, v) VALUES (1, 2, 'new') USING TIMESTAMP 2");
+
+        assertRowsInAnyOrder("SELECT * FROM %s WHERE v = 'old' PER PARTITION LIMIT 1", row(0, 2, "old"));
+        assertRowsInAnyOrder("SELECT * FROM %s WHERE v = 'old' PER PARTITION LIMIT 2", row(0, 2, "old"));
+        assertRowsInAnyOrder("SELECT * FROM %s WHERE v = 'new' PER PARTITION LIMIT 1", row(0, 1, "new"), row(1, 1, "new"));
+        assertRowsInAnyOrder("SELECT * FROM %s WHERE v = 'new' PER PARTITION LIMIT 2",
+                             row(0, 1, "new"), row(1, 1, "new"), row(1, 2, "new"));
+    }
+
+    /**
+     * When the replicas agree the per-partition limit has to be respected, and the results don't change if only some
+     * of the partitions have different versions in the replicas.
+     */
+    @Test
+    public void testPerPartitionLimitWithPartialDisagreement() throws Exception
+    {
+        cluster.schemaChange(formatQuery("CREATE TABLE %s (k int, c int, v text, PRIMARY KEY(k, c))"));
+        cluster.schemaChange(formatQuery(createIndexQuery("v")));
+        SAIUtil.waitForIndexQueryableOnFirstNode(cluster, KEYSPACE);
+        execute("INSERT INTO %s(k, c, v) VALUES (0, 1, 'old')", // consistent partition
+                "INSERT INTO %s(k, c, v) VALUES (0, 2, 'old')",
+                "INSERT INTO %s(k, c, v) VALUES (1, 1, 'old')", // updated to 'new'
+                "INSERT INTO %s(k, c, v) VALUES (1, 2, 'old')",
+                "INSERT INTO %s(k, c, v) VALUES (2, 1, 'old')", // consistent partition
+                "INSERT INTO %s(k, c, v) VALUES (2, 2, 'old')");
+
+        executeIsolated(1, "UPDATE %s SET v = 'new' WHERE k = 1 AND c = 1");
+
+        assertRowsInAnyOrder("SELECT * FROM %s WHERE v = 'old' PER PARTITION LIMIT 1",
+                             row(0, 1, "old"), row(1, 2, "old"), row(2, 1, "old"));
+        assertRowsInAnyOrder("SELECT * FROM %s WHERE v = 'old' PER PARTITION LIMIT 2",
+                             row(0, 1, "old"), row(0, 2, "old"), row(1, 2, "old"), row(2, 1, "old"), row(2, 2, "old"));
+        assertRowsInAnyOrder("SELECT * FROM %s WHERE v = 'old' PER PARTITION LIMIT 1 LIMIT 10",
+                             row(0, 1, "old"), row(1, 2, "old"), row(2, 1, "old"));
+    }
+
+    @Test
     public void testConsistentSkinnyTable()
     {
         cluster.schemaChange(formatQuery("CREATE TABLE %s (k int PRIMARY KEY, v text)"));
@@ -774,6 +929,18 @@ public class IndexConsistencyTest extends TestBaseImpl
     private static void assertRows(String query, Object[]... expected)
     {
         AssertUtils.assertRows(execute(query), expected);
+    }
+
+    private static void assertRowsInAnyOrder(String query, Object[]... expected)
+    {
+        AssertUtils.assertRows(sorted(execute(query)), sorted(expected));
+    }
+
+    private static Object[][] sorted(Object[][] rows)
+    {
+        Object[][] copy = rows.clone();
+        Arrays.sort(copy, Comparator.comparing(Arrays::toString));
+        return copy;
     }
 
     private static String formatQuery(String query)

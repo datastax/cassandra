@@ -23,6 +23,7 @@ import java.lang.management.ManagementFactory;
 import java.lang.management.MemoryMXBean;
 import java.lang.management.MemoryUsage;
 import java.lang.management.RuntimeMXBean;
+import java.lang.reflect.UndeclaredThrowableException;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
 import java.rmi.ConnectException;
@@ -43,6 +44,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
 import javax.annotation.Nullable;
+import javax.management.InstanceNotFoundException;
 import javax.management.JMX;
 import javax.management.MBeanServerConnection;
 import javax.management.MalformedObjectNameException;
@@ -80,6 +82,7 @@ import org.apache.cassandra.batchlog.BatchlogManagerMBean;
 import org.apache.cassandra.db.ColumnFamilyStoreMBean;
 import org.apache.cassandra.db.compaction.CompactionManager;
 import org.apache.cassandra.db.compaction.CompactionManagerMBean;
+import org.apache.cassandra.io.sstable.IScrubber;
 import org.apache.cassandra.db.virtual.CIDRFilteringMetricsTable;
 import org.apache.cassandra.db.virtual.CIDRFilteringMetricsTableMBean;
 import org.apache.cassandra.db.guardrails.Guardrails;
@@ -368,6 +371,20 @@ public class NodeProbe implements AutoCloseable
         return ssProxy.scrub(disableSnapshot, skipCorrupted, checkData, reinsertOverflowedTTL, jobs, keyspaceName, tables);
     }
 
+    public int scrub(boolean disableSnapshot, boolean skipCorrupted, boolean checkData, IScrubber.OverwriteTTLMode overwriteTTLMode, int jobs, String keyspaceName, String... tables) throws IOException, ExecutionException, InterruptedException
+    {
+        return scrub(disableSnapshot, skipCorrupted, checkData, overwriteTTLMode, false, jobs, keyspaceName, tables);
+    }
+
+    public int scrub(boolean disableSnapshot, boolean skipCorrupted, boolean checkData, IScrubber.OverwriteTTLMode overwriteTTLMode, boolean bumpTTLTimestamp, int jobs, String keyspaceName, String... tables) throws IOException, ExecutionException, InterruptedException
+    {
+        // Route through boolean method unless NO_TTL is requested to preserve compatibility with older nodes during rolling upgrades
+        if (overwriteTTLMode == IScrubber.OverwriteTTLMode.NO_TTL)
+            return ssProxy.scrub(disableSnapshot, skipCorrupted, checkData, overwriteTTLMode.name(), bumpTTLTimestamp, jobs, keyspaceName, tables);
+        else
+            return ssProxy.scrub(disableSnapshot, skipCorrupted, checkData, overwriteTTLMode == IScrubber.OverwriteTTLMode.REINSERT_OVERFLOWED_TTL, jobs, keyspaceName, tables);
+    }
+
     public int verify(boolean extendedVerify, boolean validateAllRows, boolean checkVersion, boolean diskFailurePolicy, boolean mutateRepairStatus, boolean checkOwnsTokens, boolean quick, String keyspaceName, String... tableNames) throws IOException, ExecutionException, InterruptedException
     {
         return ssProxy.verify(extendedVerify, validateAllRows, checkVersion, diskFailurePolicy, mutateRepairStatus, checkOwnsTokens, quick, keyspaceName, tableNames);
@@ -405,9 +422,21 @@ public class NodeProbe implements AutoCloseable
 
     public void scrub(PrintStream out, boolean disableSnapshot, boolean skipCorrupted, boolean checkData, boolean reinsertOverflowedTTL, int jobs, String keyspaceName, String... tables) throws IOException, ExecutionException, InterruptedException
     {
+        scrub(out, disableSnapshot, skipCorrupted, checkData,
+              reinsertOverflowedTTL ? IScrubber.OverwriteTTLMode.REINSERT_OVERFLOWED_TTL : IScrubber.OverwriteTTLMode.NONE,
+              jobs, keyspaceName, tables);
+    }
+
+    public void scrub(PrintStream out, boolean disableSnapshot, boolean skipCorrupted, boolean checkData, IScrubber.OverwriteTTLMode overwriteTTLMode, int jobs, String keyspaceName, String... tables) throws IOException, ExecutionException, InterruptedException
+    {
+        scrub(out, disableSnapshot, skipCorrupted, checkData, overwriteTTLMode, false, jobs, keyspaceName, tables);
+    }
+
+    public void scrub(PrintStream out, boolean disableSnapshot, boolean skipCorrupted, boolean checkData, IScrubber.OverwriteTTLMode overwriteTTLMode, boolean bumpTTLTimestamp, int jobs, String keyspaceName, String... tables) throws IOException, ExecutionException, InterruptedException
+    {
         checkJobs(out, jobs);
         perform(out, keyspaceName,
-                () -> scrub(disableSnapshot, skipCorrupted, checkData, reinsertOverflowedTTL, jobs, keyspaceName, tables),
+                () -> scrub(disableSnapshot, skipCorrupted, checkData, overwriteTTLMode, bumpTTLTimestamp, jobs, keyspaceName, tables),
                 "scrubbing");
     }
 
@@ -1886,19 +1915,62 @@ public class NodeProbe implements AutoCloseable
       }
     }
 
+    /**
+     * Returns whether the table has SAI indexes, that is whether the server exposes the metrics of its SAI index group.
+     */
+    public boolean hasSaiIndexes(String ks, String cf)
+    {
+        return findSaiMBean(ks, cf, IndexGroupMetrics.INDEX_GROUP_METRICS_TYPE, "OpenIndexFiles") != null;
+    }
+
+    /**
+     * Returns the SAI metric of a table that nodetool knows as {@code metricName}, or {@code null} if the server does
+     * not expose it, e.g. because the table has no SAI index or the metric is disabled. Gauges and counters are
+     * returned as their value, while timers and histograms are returned as MBean proxies, which read their attributes
+     * from the server on every call, and fail with an {@link UndeclaredThrowableException} caused by an
+     * {@link InstanceNotFoundException} if the metric has been unregistered since, e.g. because the index was dropped.
+     */
     public Object getSaiMetric(String ks, String cf, String metricName)
     {
         try
         {
-            String scope = getSaiMetricScope(metricName);
-            String objectNameStr = String.format("org.apache.cassandra.metrics:type=StorageAttachedIndex,keyspace=%s,table=%s,scope=%s,name=%s",ks, cf, scope, metricName);
+            for (String scope : getSaiMetricScopes(metricName))
+            {
+                for (String name : getSaiMBeanNames(metricName))
+                {
+                    ObjectName oName = findSaiMBean(ks, cf, scope, name);
+                    if (oName == null)
+                        continue;
+
+                    try
+                    {
+                        return getSaiMetricValue(metricName, oName);
+                    }
+                    catch (UndeclaredThrowableException e)
+                    {
+                        // the metric has been unregistered after we found it
+                        if (e.getCause() instanceof InstanceNotFoundException)
+                            return null;
+                        throw e;
+                    }
+                }
+            }
+            return null;
+        }
+        catch (IOException e)
+        {
+            throw new RuntimeException("Error accessing MBean server: " + e.getMessage(), e);
+        }
+    }
+
+    @Nullable
+    private ObjectName findSaiMBean(String ks, String cf, String scope, String name)
+    {
+        try
+        {
+            String objectNameStr = String.format("org.apache.cassandra.metrics:type=StorageAttachedIndex,keyspace=%s,table=%s,scope=%s,name=%s", ks, cf, scope, name);
             ObjectName oName = new ObjectName(objectNameStr);
-
-            Set<ObjectName> matchingMBeans = mbeanServerConn.queryNames(oName, null);
-            if (matchingMBeans.isEmpty())
-                return null;
-
-            return getSaiMetricValue(metricName, oName);
+            return mbeanServerConn.isRegistered(oName) ? oName : null;
         }
         catch (MalformedObjectNameException e)
         {
@@ -1915,8 +1987,8 @@ public class NodeProbe implements AutoCloseable
         switch (metricName)
         {
             case "QueryLatency":
-                return JMX.newMBeanProxy(mbeanServerConn, oName, CassandraMetricsRegistry.JmxTimerMBean.class);
             case "PostFilteringReadLatency":
+                return JMX.newMBeanProxy(mbeanServerConn, oName, CassandraMetricsRegistry.JmxTimerMBean.class);
             case "SSTableIndexesHit":
             case "IndexSegmentsHit":
             case "RowsFiltered":
@@ -1932,7 +2004,22 @@ public class NodeProbe implements AutoCloseable
         }
     }
 
-    private String getSaiMetricScope(String metricName)
+    /**
+     * Returns the names the server may register the SAI metric that nodetool knows as {@code metricName} under, in
+     * order of preference. The per query histogram of the rows read from the storage engine before post-filtering is
+     * registered as {@code RowsFetched}, while older servers, like upstream 5.0, HCD 1.2 and builds of this branch
+     * before CNDB-15946, register it as {@code RowsFiltered}.
+     */
+    private static List<String> getSaiMBeanNames(String metricName)
+    {
+        return "RowsFiltered".equals(metricName) ? List.of("RowsFetched", "RowsFiltered") : List.of(metricName);
+    }
+
+    /**
+     * Returns the scopes the server may register the SAI metric that nodetool knows as {@code metricName} in, in
+     * order of preference.
+     */
+    private static List<String> getSaiMetricScopes(String metricName)
     {
         switch (metricName)
         {
@@ -1940,15 +2027,20 @@ public class NodeProbe implements AutoCloseable
             case "SSTableIndexesHit":
             case "IndexSegmentsHit":
             case "RowsFiltered":
-                return TableQueryMetrics.PerQuery.METRIC_TYPE;
+                return List.of(TableQueryMetrics.PerQuery.METRIC_TYPE);
             case "PostFilteringReadLatency":
+                // older servers, like upstream 5.0 and builds of this branch before CNDB-15432, register it with the
+                // per table metrics, and record it once per partition read instead of once per query
+                return List.of(TableQueryMetrics.PerQuery.METRIC_TYPE, TableQueryMetrics.PerTable.METRIC_TYPE);
             case "TotalQueryTimeouts":
-                return TableQueryMetrics.PerTable.METRIC_TYPE;
+                return List.of(TableQueryMetrics.PerTable.METRIC_TYPE);
             case "DiskUsedBytes":
-                return IndexGroupMetrics.INDEX_GROUP_METRICS_TYPE;
+                // the table state metrics count both the per-sstable and the per-column index components, but they
+                // can be disabled, while the index group metrics only count the per-sstable components
+                return List.of(TableStateMetrics.TABLE_STATE_METRIC_TYPE, IndexGroupMetrics.INDEX_GROUP_METRICS_TYPE);
             case "TotalIndexCount":
             case "TotalQueryableIndexCount":
-                return TableStateMetrics.TABLE_STATE_METRIC_TYPE;
+                return List.of(TableStateMetrics.TABLE_STATE_METRIC_TYPE);
             default:
                 throw new IllegalArgumentException("Unknown metric name: " + metricName);
         }

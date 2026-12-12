@@ -50,6 +50,8 @@ import org.apache.cassandra.db.lifecycle.LifecycleTransaction;
 import org.apache.cassandra.db.partitions.ImmutableBTreePartition;
 import org.apache.cassandra.db.partitions.Partition;
 import org.apache.cassandra.db.rows.AbstractCell;
+import org.apache.cassandra.db.rows.BTreeRow;
+import org.apache.cassandra.db.rows.BufferCell;
 import org.apache.cassandra.db.rows.Cell;
 import org.apache.cassandra.db.rows.CellData;
 import org.apache.cassandra.db.rows.ColumnData;
@@ -60,6 +62,7 @@ import org.apache.cassandra.db.rows.Unfiltered;
 import org.apache.cassandra.db.rows.UnfilteredRowIterator;
 import org.apache.cassandra.db.rows.UnfilteredRowIterators;
 import org.apache.cassandra.db.rows.WrappingUnfilteredRowIterator;
+import org.apache.cassandra.db.transform.Transformation;
 import org.apache.cassandra.exceptions.ConfigurationException;
 import org.apache.cassandra.io.sstable.Component;
 import org.apache.cassandra.io.sstable.Descriptor;
@@ -71,6 +74,8 @@ import org.apache.cassandra.io.sstable.metadata.StatsMetadata;
 import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.io.util.RandomAccessReader;
 import org.apache.cassandra.io.util.ReadPattern;
+import org.apache.cassandra.net.MessagingService;
+import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.service.ActiveRepairService;
 import org.apache.cassandra.utils.AbstractIterator;
 import org.apache.cassandra.utils.ByteBufferUtil;
@@ -100,6 +105,7 @@ public abstract class SortedTableScrubber<R extends SSTableReaderWithFilter> imp
     protected final ScrubInfo scrubInfo;
 
     protected final NegativeLocalDeletionInfoMetrics negativeLocalDeletionInfoMetrics = new NegativeLocalDeletionInfoMetrics();
+    protected final OverwrittenTTLInfoMetrics overwrittenTTLInfoMetrics = new OverwrittenTTLInfoMetrics();
 
     private static final Comparator<Partition> partitionComparator = Comparator.comparing(Partition::partitionKey);
     protected final SortedSet<Partition> outOfOrder = new TreeSet<>(partitionComparator);
@@ -162,8 +168,10 @@ public abstract class SortedTableScrubber<R extends SSTableReaderWithFilter> imp
 
         this.scrubInfo = new ScrubInfo(dataFile, sstable, fileAccessLock.readLock());
 
-        if (options.reinsertOverflowedTTLRows)
+        if (options.overwriteTTLMode == IScrubber.OverwriteTTLMode.REINSERT_OVERFLOWED_TTL)
             outputHandler.output("Starting scrub with reinsert overflowed TTL option");
+        else if (options.overwriteTTLMode != IScrubber.OverwriteTTLMode.NONE)
+            outputHandler.output("Starting scrub with option: " + options.overwriteTTLMode);
     }
 
     public static void deleteOrphanedComponents(Descriptor descriptor, Set<Component> components)
@@ -188,8 +196,11 @@ public abstract class SortedTableScrubber<R extends SSTableReaderWithFilter> imp
     {
         List<SSTableReader> finished = new ArrayList<>();
         outputHandler.output("Scrubbing %s (%s)", sstable, FBUtilities.prettyPrintMemory(dataFile.length()));
-        // Do not use early opening with scrub as it is unsafe (scrub may move rows to a different sstable that is not
-        // written until the whole operation completes).
+        // Do not use early opening with scrub as it is unsafe: out-of-order partitions, and the out-of-order rows of
+        // in-order partitions, are collected in memory and written to a separate sstable only at the end
+        // (writeOutOfOrderPartitions). Early opening moves the start of the source sstable (moveStarts) past the
+        // last key K written so far; a partition with a key before K that goes to that separate sstable, whether or
+        // not scrub has reached it yet, is then readable from neither until the operation completes.
         try (SSTableRewriter writer = SSTableRewriter.constructWithoutEarlyOpening(transaction, false, sstable.maxDataAge);
              Refs<SSTableReader> refs = Refs.ref(Collections.singleton(sstable)))
         {
@@ -230,6 +241,8 @@ public abstract class SortedTableScrubber<R extends SSTableReaderWithFilter> imp
             outputHandler.output("Scrub of %s complete: %d partitions in new sstable and %d empty (tombstoned) partitions dropped", sstable, goodPartitions, emptyPartitions);
             if (negativeLocalDeletionInfoMetrics.fixedRows > 0)
                 outputHandler.output("Fixed %d rows with overflowed local deletion time.", negativeLocalDeletionInfoMetrics.fixedRows);
+            if (overwrittenTTLInfoMetrics.getNoTTLOverwrittenRows() > 0)
+                outputHandler.output("Overwrote %d rows with NO_TTL.", overwrittenTTLInfoMetrics.getNoTTLOverwrittenRows());
             if (badPartitions > 0)
                 outputHandler.warn("Unable to recover %d partitions that were skipped.  You can attempt manual recovery from the pre-scrub snapshot.  You can also run nodetool repair to transfer the data from a healthy replica, if any", badPartitions);
         }
@@ -237,9 +250,14 @@ public abstract class SortedTableScrubber<R extends SSTableReaderWithFilter> imp
         {
             if (badPartitions > 0)
                 outputHandler.warn("No valid partitions found while scrubbing %s; it is marked for deletion now. If you want to attempt manual recovery, you can find a copy in the pre-scrub snapshot", sstable);
+            else if (negativeLocalDeletionInfoMetrics.droppedRows > 0)
+                outputHandler.output("Scrub of %s complete; all %d partitions were empty (tombstoned, or only holding rows with overflowed local expiration time)", sstable, emptyPartitions);
             else
                 outputHandler.output("Scrub of %s complete; looks like all %d partitions were tombstoned", sstable, emptyPartitions);
         }
+
+        if (negativeLocalDeletionInfoMetrics.droppedRows > 0)
+            outputHandler.warn("Dropped %d rows with overflowed local expiration time (CASSANDRA-14092); restore the original sstables (e.g. from the pre-scrub snapshot, if one was taken) and re-run scrub with --reinsert-overflowed-ttl to keep them", negativeLocalDeletionInfoMetrics.droppedRows);
     }
 
     private SSTableReader writeOutOfOrderPartitions(StatsMetadata metadata)
@@ -268,7 +286,7 @@ public abstract class SortedTableScrubber<R extends SSTableReaderWithFilter> imp
     public ScrubResult scrubWithResult()
     {
         List<SSTableReader> scrubbed = scrub();
-        return new ScrubResult(goodPartitions, badPartitions, emptyPartitions, scrubbed);
+        return new ScrubResult(goodPartitions, badPartitions, emptyPartitions, overwrittenTTLInfoMetrics.getNoTTLOverwrittenRows(), scrubbed);
     }
 
     @Override
@@ -279,12 +297,17 @@ public abstract class SortedTableScrubber<R extends SSTableReaderWithFilter> imp
 
     protected String keyString(DecoratedKey key)
     {
+        return keyString(realm.metadata(), key);
+    }
+
+    private static String keyString(TableMetadata metadata, DecoratedKey key)
+    {
         if (key == null)
             return "(unknown)";
 
         try
         {
-            return realm.metadata().partitionKeyType.getString(key.getKey());
+            return metadata.partitionKeyType.getString(key.getKey());
         }
         catch (Exception e)
         {
@@ -297,12 +320,14 @@ public abstract class SortedTableScrubber<R extends SSTableReaderWithFilter> imp
         // OrderCheckerIterator will check, at iteration time, that the rows are in the proper order. If it detects
         // that one row is out of order, it will stop returning them. The remaining rows will be sorted and added
         // to the outOfOrder set that will be later written to a new SSTable.
-        try (OrderCheckerIterator sstableIterator = new OrderCheckerIterator(getIterator(key), realm.metadata().comparator);
+        RowMergingSSTableIterator rowMergingIterator = getRowMergingIterator(key);
+        try (OrderCheckerIterator sstableIterator = new OrderCheckerIterator(getIterator(rowMergingIterator), realm.metadata().comparator);
              UnfilteredRowIterator iterator = withValidation(sstableIterator, dataFile.getFile()))
         {
             if (prevKey != null && prevKey.compareTo(key) > 0)
             {
                 saveOutOfOrderPartition(prevKey, key, iterator);
+                negativeLocalDeletionInfoMetrics.droppedRows += rowMergingIterator.droppedRows();
                 return false;
             }
 
@@ -310,6 +335,8 @@ public abstract class SortedTableScrubber<R extends SSTableReaderWithFilter> imp
                 emptyPartitions++;
             else
                 goodPartitions++;
+            // only count the rows of the partitions that were written, as a partition can fail and be retried
+            negativeLocalDeletionInfoMetrics.droppedRows += rowMergingIterator.droppedRows();
 
             if (sstableIterator.hasRowsOutOfOrder())
             {
@@ -321,22 +348,32 @@ public abstract class SortedTableScrubber<R extends SSTableReaderWithFilter> imp
         return true;
     }
 
-    /**
-     * Only wrap with {@link FixNegativeLocalDeletionTimeIterator} if {@link IScrubber.Options#reinsertOverflowedTTLRows} option
-     * is specified
-     */
-    private UnfilteredRowIterator getIterator(DecoratedKey key)
+    private RowMergingSSTableIterator getRowMergingIterator(DecoratedKey key)
     {
-        RowMergingSSTableIterator rowMergingIterator = new RowMergingSSTableIterator(SSTableIdentityIterator.create(sstable,
-                                                                                                                    dataFile,
-                                                                                                                    key),
-                                                                                     outputHandler,
-                                                                                     sstable.descriptor.version,
-                                                                                     options.reinsertOverflowedTTLRows);
-        if (options.reinsertOverflowedTTLRows)
-            return new FixNegativeLocalDeletionTimeIterator(rowMergingIterator, outputHandler, negativeLocalDeletionInfoMetrics);
-        else
-            return rowMergingIterator;
+        // Pass preserveRows=true whenever rows must not be silently dropped by RowMergingSSTableIterator.
+        // For NO_TTL mode, rows must reach NoTTLTransformer; for REINSERT_OVERFLOWED_TTL, they must reach
+        // FixNegativeLocalDeletionTimeIterator.
+        boolean preserveRows = options.overwriteTTLMode != IScrubber.OverwriteTTLMode.NONE;
+        return new RowMergingSSTableIterator(SSTableIdentityIterator.create(sstable, dataFile, key),
+                                             outputHandler,
+                                             sstable.descriptor.version,
+                                             preserveRows);
+    }
+
+    /**
+     * Wrap with the appropriate iterator based on {@link IScrubber.Options#overwriteTTLMode}.
+     */
+    private UnfilteredRowIterator getIterator(RowMergingSSTableIterator rowMergingIterator)
+    {
+        switch (options.overwriteTTLMode)
+        {
+            case REINSERT_OVERFLOWED_TTL:
+                return new FixNegativeLocalDeletionTimeIterator(rowMergingIterator, outputHandler, negativeLocalDeletionInfoMetrics);
+            case NO_TTL:
+                return Transformation.apply(rowMergingIterator, new NoTTLTransformer(outputHandler, realm.metadata(), overwrittenTTLInfoMetrics, options.bumpTTLTimestamp));
+            default:
+                return rowMergingIterator;
+        }
     }
 
     private void saveOutOfOrderPartition(DecoratedKey prevKey, DecoratedKey key, UnfilteredRowIterator iterator)
@@ -474,14 +511,21 @@ public abstract class SortedTableScrubber<R extends SSTableReaderWithFilter> imp
      * Merging iterator merges rows with same clustering.
      * <p>
      * For more details, refer to CASSANDRA-12144.
+     * <p>
+     * Non-row unfiltereds (range tombstone markers) are returned unchanged. Rows with an overflowed local expiration
+     * time are rebuilt or dropped (see {@link #computeFinalRow(Row)}); a dropped row is skipped, so this iterator never
+     * returns {@code null}.
      */
-    private static class RowMergingSSTableIterator implements WrappingUnfilteredRowIterator
+    @VisibleForTesting
+    static class RowMergingSSTableIterator extends AbstractIterator<Unfiltered> implements WrappingUnfilteredRowIterator
     {
-        Unfiltered nextToOffer = null;
+        private Unfiltered nextToOffer = null;
         private final OutputHandler output;
         private final UnfilteredRowIterator wrapped;
         private final Version sstableVersion;
         private final boolean reinsertOverflowedTTLRows;
+        private final boolean sstableSupportsExtendedDeletionTime;
+        private int droppedRows = 0;
 
         RowMergingSSTableIterator(UnfilteredRowIterator source, OutputHandler output, Version sstableVersion, boolean reinsertOverflowedTTLRows)
         {
@@ -489,6 +533,7 @@ public abstract class SortedTableScrubber<R extends SSTableReaderWithFilter> imp
             this.output = output;
             this.sstableVersion = sstableVersion;
             this.reinsertOverflowedTTLRows = reinsertOverflowedTTLRows;
+            this.sstableSupportsExtendedDeletionTime = MessagingService.Version.supportsExtendedDeletionTime(sstableVersion.correspondingMessagingVersion());
         }
 
         @Override
@@ -498,49 +543,67 @@ public abstract class SortedTableScrubber<R extends SSTableReaderWithFilter> imp
         }
 
         @Override
-        public boolean hasNext()
+        public void close()
         {
-            return nextToOffer != null || wrapped.hasNext();
+            wrapped.close();
         }
 
         @Override
-        public Unfiltered next()
+        protected Unfiltered computeNext()
         {
-            Unfiltered next = nextToOffer != null ? nextToOffer : wrapped.next();
-
-            if (next.isRow())
+            while (nextToOffer != null || wrapped.hasNext())
             {
-                boolean logged = false;
-                while (wrapped.hasNext())
+                Unfiltered next = nextToOffer != null ? nextToOffer : wrapped.next();
+                nextToOffer = null;
+
+                if (!next.isRow())
+                    return next;
+
+                Row row = computeFinalRow(mergeDuplicates((Row) next));
+                if (row != null)
+                    return row;
+            }
+            return endOfData();
+        }
+
+        /**
+         * Merges into {@code row} the rows that follow it with the same clustering; the first unfiltered that is not
+         * such a duplicate is kept in {@link #nextToOffer}.
+         */
+        private Row mergeDuplicates(Row row)
+        {
+            boolean logged = false;
+            while (wrapped.hasNext())
+            {
+                Unfiltered peek = wrapped.next();
+                if (!peek.isRow() || !row.clustering().equals(peek.clustering()))
                 {
-                    Unfiltered peek = wrapped.next();
-                    if (!peek.isRow() || !next.clustering().equals(peek.clustering()))
-                    {
-                        nextToOffer = peek; // Offer peek in next call
-                        return computeFinalRow((Row) next);
-                    }
+                    nextToOffer = peek; // Offer peek in next call
+                    return row;
+                }
 
-                    // Duplicate row, merge it.
-                    next = Rows.merge((Row) next, (Row) peek);
+                // Duplicate row, merge it.
+                row = Rows.merge(row, (Row) peek);
 
-                    if (!logged)
-                    {
-                        String partitionKey = metadata().partitionKeyType.getString(partitionKey().getKey());
-                        output.warn("Duplicate row detected in %s.%s: %s %s", metadata().keyspace, metadata().name, partitionKey, next.clustering().toString(metadata()));
-                        logged = true;
-                    }
+                if (!logged)
+                {
+                    output.warn("Duplicate row detected in %s.%s: %s %s", metadata().keyspace, metadata().name, keyString(metadata(), partitionKey()), row.clustering().toString(metadata()));
+                    logged = true;
                 }
             }
-
-            nextToOffer = null;
-            return computeFinalRow((Row) next);
-         }
+            return row;
+        }
 
          private Row computeFinalRow(Row next)
          {
              // If the row has overflowed let rows skip them unless we need to keep them for the overflow policy
              if (hasOverflowedLocalExpirationTimeRow(next) && !reinsertOverflowedTTLRows)
+             {
+                 output.debug("Dropping row with overflowed local expiration time in %s.%s: %s %s",
+                              metadata().keyspace, metadata().name, keyString(metadata(), partitionKey()), next.clustering().toString(metadata()));
+                 droppedRows++;
                  return null;
+             }
              else if (reinsertOverflowedTTLRows)
                  return rebuildTimestamptsForOverflowedRows(next);
              else
@@ -557,21 +620,21 @@ public abstract class SortedTableScrubber<R extends SSTableReaderWithFilter> imp
              if (sstableVersion.hasUIntDeletionTime())
                  return row;
 
-             return row.transformAndFilter(RowMergingSSTableIterator::rebuildTimestampsForOverflowedLivenessInfo,
-                                           RowMergingSSTableIterator::rebuildTimestampsForOverflowedCells)
+             return row.transformAndFilter(this::rebuildTimestampsForOverflowedLivenessInfo,
+                                           this::rebuildTimestampsForOverflowedCells)
                        .clone(HeapCloner.instance);
          }
 
-        private static LivenessInfo rebuildTimestampsForOverflowedLivenessInfo(LivenessInfo livenessInfo)
+        private LivenessInfo rebuildTimestampsForOverflowedLivenessInfo(LivenessInfo livenessInfo)
         {
-            return (livenessInfo.isExpiring() && livenessInfo.localExpirationTime() >= 0)
+            return (livenessInfo.isExpiring() && isOverflowed(livenessInfo.localExpirationTime()))
                    ? livenessInfo.withUpdatedTimestampAndLocalDeletionTime(livenessInfo.timestamp(), livenessInfo.localExpirationTime(), false)
                    : livenessInfo;
         }
 
-        private static <C extends CellData<?, C>> C rebuildTimestampsForOverflowedCells(C cell)
+        private <C extends CellData<?, C>> C rebuildTimestampsForOverflowedCells(C cell)
          {
-             return cell.isExpiring() && cell.localDeletionTime() >= 0
+             return cell.isExpiring() && isOverflowed(cell.localDeletionTime())
                     ? cell.withUpdatedTimestampAndLocalDeletionTime(cell.timestamp(), cell.localDeletionTime())
                     : cell;
          }
@@ -582,7 +645,7 @@ public abstract class SortedTableScrubber<R extends SSTableReaderWithFilter> imp
              if (sstableVersion.hasUIntDeletionTime())
                  return false;
 
-             if (next.primaryKeyLivenessInfo().isExpiring() && next.primaryKeyLivenessInfo().localExpirationTime() >= 0)
+             if (next.primaryKeyLivenessInfo().isExpiring() && isOverflowed(next.primaryKeyLivenessInfo().localExpirationTime()))
              {
                  return true;
              }
@@ -592,7 +655,7 @@ public abstract class SortedTableScrubber<R extends SSTableReaderWithFilter> imp
                  if (cd.column().isSimple())
                  {
                      Cell<?> cell = (Cell<?>)cd;
-                     if (cell.isExpiring() && cell.localDeletionTime() >= 0)
+                     if (cell.isExpiring() && isOverflowed(cell.localDeletionTime()))
                          return true;
                  }
                  else
@@ -600,7 +663,7 @@ public abstract class SortedTableScrubber<R extends SSTableReaderWithFilter> imp
                      ComplexColumnData complexData = (ComplexColumnData)cd;
                      for (Cell<?> cell : complexData)
                      {
-                         if (cell.isExpiring() && cell.localDeletionTime() >= 0)
+                         if (cell.isExpiring() && isOverflowed(cell.localDeletionTime()))
                              return true;
                      }
                  }
@@ -608,6 +671,31 @@ public abstract class SortedTableScrubber<R extends SSTableReaderWithFilter> imp
 
              return false;
          }
+
+        /**
+         * Whether a local expiration time read from an sstable without unsigned int deletion times has overflowed
+         * (CASSANDRA-14092), see {@link Cell#decodeLocalDeletionTime}. This only depends on the sstable version:
+         * <ul>
+         * <li>{@link CellData#INVALID_DELETION_TIME} has always overflowed;</li>
+         * <li>sstables written with a messaging version without extended deletion times (BIG versions before
+         * {@code oa}) were always written with the 2038 cap, so a value above
+         * {@link CellData#MAX_DELETION_TIME_2038_LEGACY_CAP} has overflowed;</li>
+         * <li>sstables written with a messaging version with extended deletion times (legacy BTI versions such as
+         * {@code bb} and {@code cc}) can legitimately hold an expiration time after 2038, so any other value is
+         * valid. A pre-CASSANDRA-14092 overflow read back from such an sstable is kept, with the expiration time
+         * that was intended when the row was written.</li>
+         * </ul>
+         */
+        private boolean isOverflowed(long localExpirationTime)
+        {
+            return localExpirationTime == CellData.INVALID_DELETION_TIME
+                   || (!sstableSupportsExtendedDeletionTime && localExpirationTime > CellData.MAX_DELETION_TIME_2038_LEGACY_CAP);
+        }
+
+        int droppedRows()
+        {
+            return droppedRows;
+        }
      }
 
     /**
@@ -711,8 +799,137 @@ public abstract class SortedTableScrubber<R extends SSTableReaderWithFilter> imp
         }
     }
 
-    private static class NegativeLocalDeletionInfoMetrics
+    @VisibleForTesting
+    static class NegativeLocalDeletionInfoMetrics
     {
         public volatile int fixedRows = 0;
+        public volatile int droppedRows = 0;
+    }
+
+    protected static class OverwrittenTTLInfoMetrics
+    {
+        private volatile int noTTLOverwrittenRows = 0;
+
+        public int getNoTTLOverwrittenRows()
+        {
+            return noTTLOverwrittenRows;
+        }
+
+        public void incrementNoTTLOverwrittenRows()
+        {
+            noTTLOverwrittenRows++;
+        }
+    }
+
+    @VisibleForTesting
+    public static class NoTTLTransformer extends Transformation<UnfilteredRowIterator>
+    {
+        private final TableMetadata metadata;
+        private final OutputHandler outputHandler;
+        private final OverwrittenTTLInfoMetrics overwrittenTTLInfoMetrics;
+        private final long timestampBump;
+
+        public NoTTLTransformer(OutputHandler outputHandler, TableMetadata metadata, OverwrittenTTLInfoMetrics overwrittenTTLInfoMetrics, boolean bumpTimestamp)
+        {
+            this.metadata = metadata;
+            this.outputHandler = outputHandler;
+            this.overwrittenTTLInfoMetrics = overwrittenTTLInfoMetrics;
+            this.timestampBump = bumpTimestamp ? 1 : 0;
+        }
+
+        @Override
+        public Row applyToStatic(Row row)
+        {
+            return removeTTL(row);
+        }
+
+        @Override
+        protected Row applyToRow(Row row)
+        {
+            return removeTTL(row);
+        }
+
+        // Rewrites the row replacing expiring liveness/cells with permanent equivalents, preserving the value.
+        // By default the rewritten liveness/cells keep the original timestamp. At that timestamp they lose the
+        // equal-timestamp tie against any un-scrubbed expiring copy of the same cell (another sstable, the memtable,
+        // another replica) and against the tombstone compaction produces when such a copy expires
+        // (Cells.reconcile, CASSANDRA-14592), so the permanent copy would be deleted once the TTL elapses anywhere.
+        // That is only safe when every copy is scrubbed before anything reads or compacts it. When bumping is
+        // requested (--bump-ttl-timestamp) the rewritten liveness/cells get the original timestamp incremented by one
+        // to supersede those copies, at the risk of overriding a genuine write or delete at timestamp + 1.
+        protected Row removeTTL(Row row)
+        {
+            if (!hasAnyTTL(row))
+                return row;
+
+            boolean ttlWasOverwritten = false;
+            Row.Builder builder = BTreeRow.sortedBuilder();
+            builder.newRow(row.clustering());
+
+            // Handle primary key liveness info — remove TTL if present
+            LivenessInfo livenessInfo = row.primaryKeyLivenessInfo();
+            if (livenessInfo.isExpiring())
+            {
+                builder.addPrimaryKeyLivenessInfo(LivenessInfo.create(livenessInfo.timestamp() + timestampBump, LivenessInfo.NO_TTL, FBUtilities.nowInSeconds()));
+                ttlWasOverwritten = true;
+            }
+            else
+                builder.addPrimaryKeyLivenessInfo(livenessInfo);
+
+            // Preserve row deletion
+            builder.addRowDeletion(row.deletion());
+
+            // Process all columns as there can be cell level TTL
+            for (ColumnData cd : row)
+            {
+                if (cd.column().isSimple())
+                    ttlWasOverwritten |= stripCellTTL(builder, (Cell<?>) cd);
+                else
+                    ttlWasOverwritten |= stripComplexColumnTTL(builder, (ComplexColumnData) cd);
+            }
+
+            if (ttlWasOverwritten)
+            {
+                outputHandler.debug(String.format("Found row with TTL to remove: %s", row.toString(metadata, false)));
+                overwrittenTTLInfoMetrics.incrementNoTTLOverwrittenRows();
+            }
+
+            return builder.build();
+        }
+
+        // Returns true if the cell's TTL was stripped.
+        private boolean stripCellTTL(Row.Builder builder, Cell<?> cell)
+        {
+            if (cell.isExpiring())
+            {
+                builder.addCell(BufferCell.live(cell.column(), cell.timestamp() + timestampBump, cell.buffer(), cell.path()));
+                return true;
+            }
+            builder.addCell(cell);
+            return false;
+        }
+
+        // Returns true if any cell in the complex column had its TTL stripped.
+        private boolean stripComplexColumnTTL(Row.Builder builder, ComplexColumnData complexData)
+        {
+            boolean stripped = false;
+            builder.addComplexDeletion(complexData.column(), complexData.complexDeletion());
+            for (Cell<?> cell : complexData)
+                stripped |= stripCellTTL(builder, cell);
+            return stripped;
+        }
+
+        // Checks if the row has any TTL columns
+        @VisibleForTesting
+        public static boolean hasAnyTTL(Row row)
+        {
+            if (row.primaryKeyLivenessInfo().isExpiring()) return true;
+            for (ColumnData cd : row)
+            {
+                if (cd.column().isSimple()) { if (((Cell<?>) cd).isExpiring()) return true; }
+                else { for (Cell<?> c : (ComplexColumnData) cd) if (c.isExpiring()) return true; }
+            }
+            return false;
+        }
     }
 }
