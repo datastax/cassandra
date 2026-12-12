@@ -194,16 +194,22 @@ public class EndpointStateTest
         EndpointState deserializedCurrent = EndpointState.serializer.deserialize(input, MessagingService.VERSION_40);
         assertEquals(versionString, deserializedCurrent.getApplicationState(ApplicationState.RELEASE_VERSION).value);
 
-        // pre-4.0 versions are spoken only in the DSE 6 mode
+        // pre-4.0 versions are spoken only in the DSE modes
         StorageCompatibilityMode mode = DatabaseDescriptor.getStorageCompatibilityMode();
-        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         try
         {
-            buffer = new DataOutputBuffer();
-            EndpointState.serializer.serialize(state, buffer, MessagingService.VERSION_3014);
-            input = new DataInputBuffer(buffer.buffer(), false);
-            EndpointState deserializedOld = EndpointState.serializer.deserialize(input, MessagingService.VERSION_3014);
-            assertEquals(c3safeVersionString, deserializedOld.getApplicationState(ApplicationState.RELEASE_VERSION).value);
+            for (StorageCompatibilityMode dseMode : List.of(StorageCompatibilityMode.DSE_6_8,
+                                                            StorageCompatibilityMode.DSE_5_1))
+            {
+                DatabaseDescriptor.setStorageCompatibilityMode(dseMode);
+                buffer = new DataOutputBuffer();
+                EndpointState.serializer.serialize(state, buffer, MessagingService.VERSION_3014);
+                input = new DataInputBuffer(buffer.buffer(), false);
+                EndpointState deserializedOld = EndpointState.serializer.deserialize(input,
+                                                                                     MessagingService.VERSION_3014);
+                assertEquals(dseMode.toString(), c3safeVersionString,
+                             deserializedOld.getApplicationState(ApplicationState.RELEASE_VERSION).value);
+            }
         }
         finally
         {
