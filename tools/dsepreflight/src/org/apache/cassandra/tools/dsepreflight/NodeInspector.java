@@ -142,6 +142,12 @@ final class NodeInspector
     private boolean peersFileMissing;
     @Nullable
     private CassandraVersion localRelease;
+    /** the {@code -D} options of DSE 5.1's {@code jvm.options}, null when it could not be read */
+    @Nullable
+    private Map<String, String> jvmProperties;
+    /** why {@code jvm.options} could not be read */
+    @Nullable
+    private String jvmOptionsUnreadable;
     private final Map<String, Long> liveBytesByDataDirectory = new LinkedHashMap<>();
     /** the listings of the table directories of {@link #SYSTEM_INFO_ENCRYPTED_TABLES} the data directory scan made */
     private final List<TableListing> systemInfoEncryptedListings = new ArrayList<>();
@@ -205,6 +211,8 @@ final class NodeInspector
                                                   "defaults are assumed: " + list(assumed)));
 
         guarded(localSource + " and " + peersSource, this::inspectNodesFiles);
+        if (dse51)
+            readJvmOptions();
         guarded("cassandra.yaml and dse.yaml", this::inspectConfiguration);
         if (dse51)
             guarded(NodeLayout.JVM_OPTIONS, this::inspectJvmOptions);
@@ -844,29 +852,118 @@ final class NodeInspector
                                                       " but " + localSource + " records " + tokens + " tokens"));
     }
 
-    /** DSE 5.1 publishes no native port of a node: drivers use one port for every node, so two ports block. */
+    /**
+     * DSE 5.1 publishes no native port of a node: drivers use one port for every node, so two ports block. DSE's main
+     * port is {@code -Dcassandra.native_transport_port} of {@code jvm.options} when set, else cassandra.yaml's; with
+     * client encryption enabled, DSE opens a second one when {@code native_transport_port_ssl} differs from it.
+     * Without, DSE refuses to start when the yaml's two ports differ, and HCD 2.0 opens both, or refuses to start, when
+     * the JVM option's port differs from {@code native_transport_port_ssl}.
+     */
     private void checkNativePorts(Map<String, Object> yaml)
     {
+        // an unreadable jvm.options is reported by its inspection
+        String option = jvmProperties == null ? null : jvmProperties.get("cassandra.native_transport_port");
+        String where = "-Dcassandra.native_transport_port" + (option == null || option.isEmpty() ? "" : "=" + option) +
+                       " in " + layout.jvmOptions;
+        Integer optionPort = option == null ? null : port(option);
+        if (option != null && optionPort == null)
+        {
+            findings.add(blocking("NATIVE_PORTS", where + " is not a port number"));
+            return;
+        }
         Object port = yaml.get("native_transport_port");
         Object sslPort = yaml.get("native_transport_port_ssl");
-        String plain = port == null ? "9042" : port.toString().trim();
-        if (sslPort != null && !sslPort.toString().trim().equals(plain))
-            findings.add(blocking("NATIVE_PORTS", "DSE's cassandra.yaml sets native_transport_port " + plain +
-                                                  " and native_transport_port_ssl " + sslPort.toString().trim()));
+        if (sslPort == null)
+            return;
+        boolean encrypted = isTrue(get(yaml, "client_encryption_options", "enabled"));
+        // without client encryption DSE compares the yaml's values at start
+        Integer yamlMain = port == null ? Integer.valueOf(9042) : yamlPort(port);
+        Integer mainPort = encrypted && optionPort != null ? optionPort : yamlMain;
+        if (mainPort == null)
+        {
+            findings.add(blocking("NATIVE_PORTS", notAPort("native_transport_port", port)));
+            return;
+        }
+        Integer sslNumber = yamlPort(sslPort);
+        if (sslNumber == null)
+        {
+            findings.add(blocking("NATIVE_PORTS", notAPort("native_transport_port_ssl", sslPort)));
+            return;
+        }
+        if (mainPort.equals(sslNumber) && (optionPort == null || optionPort.equals(sslNumber)))
+            return;
+        String ssl = "native_transport_port_ssl " + sslNumber;
+        if (!encrypted && !mainPort.equals(sslNumber))
+            findings.add(blocking("NATIVE_PORTS", "DSE's cassandra.yaml sets " + ssl + ", different from " +
+                                                  "native_transport_port " + mainPort + ", without client " +
+                                                  "encryption, which DSE refuses at start"));
+        else if (optionPort == null)
+            findings.add(blocking("NATIVE_PORTS", "DSE's cassandra.yaml sets native_transport_port " + mainPort +
+                                                  " and " + ssl));
+        else
+            findings.add(blocking("NATIVE_PORTS", where + " sets the native port, and DSE's cassandra.yaml sets " +
+                                                  ssl));
+    }
+
+    /** The finding text of a port setting of cassandra.yaml {@link #yamlPort} does not read. */
+    private static String notAPort(String setting, Object value)
+    {
+        String text = value.toString();
+        if (value instanceof Number)
+            return "DSE's cassandra.yaml sets " + setting + ' ' + text + ", which is not a port number";
+        return "DSE's cassandra.yaml sets " + setting + ' ' + (text.isEmpty() ? "empty" : '\'' + text + '\'') +
+               ", not a plain port number";
+    }
+
+    /** A TCP port number, null for any other value. */
+    @Nullable
+    private static Integer port(String value)
+    {
+        try
+        {
+            int port = Integer.parseInt(value.trim());
+            return port >= 0 && port <= 65535 ? port : null;
+        }
+        catch (NumberFormatException e)
+        {
+            return null;
+        }
+    }
+
+    /**
+     * A port of cassandra.yaml: an integer number, or a string of plain decimal digits; a quoted value with a sign, a
+     * leading zero, {@code 0x} or {@code _}, which DSE's loader converts, is null, as is any other value.
+     */
+    @Nullable
+    private static Integer yamlPort(Object value)
+    {
+        if (value instanceof Integer)
+            return port(value.toString());
+        String text = value.toString().trim();
+        return text.matches("0|[1-9][0-9]*") ? port(text) : null;
+    }
+
+    /** Reads {@code jvm.options} once, for the native port check and its own inspection. */
+    private void readJvmOptions()
+    {
+        try
+        {
+            jvmProperties = layout.readJvmProperties();
+        }
+        catch (IOException | RuntimeException e)
+        {
+            jvmOptionsUnreadable = NodeLayout.reason(e);
+        }
     }
 
     /** DSE 5.1's {@code jvm.options}: Thrift, the options HCD 2.0 refuses, a DSE Search data directory. */
     private void inspectJvmOptions()
     {
-        Map<String, String> properties;
-        try
-        {
-            properties = layout.readJvmProperties();
-        }
-        catch (IOException | RuntimeException e)
+        Map<String, String> properties = jvmProperties;
+        if (properties == null)
         {
             findings.add(blocking("UNREADABLE_INPUT", cannotRead(NodeLayout.JVM_OPTIONS) + layout.jvmOptions + " (" +
-                                                      NodeLayout.reason(e) + ')'));
+                                                      jvmOptionsUnreadable + ')'));
             return;
         }
         // the JVM option decides alone when it is set (Boolean.parseBoolean, as DSE reads it), else cassandra.yaml
