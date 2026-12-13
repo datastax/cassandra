@@ -16,6 +16,7 @@
 
 package org.apache.cassandra.index.sai.disk.vector;
 
+import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import com.google.common.annotations.VisibleForTesting;
@@ -40,6 +41,9 @@ public class JVectorVersionUtil
 
     private static final AtomicBoolean graphBuilderSettingsApplied = new AtomicBoolean();
 
+    /** The memtable vector index kinds {@code cassandra.sai.vector.live_index} accepts. */
+    private static final List<String> LIVE_INDEX_KINDS = List.of("fp", "aint8", "pq");
+
     /** Clusters per subspace that a PQ memtable index trains, as flushes do. */
     public static final int LIVE_PQ_CLUSTERS = 256;
 
@@ -49,11 +53,13 @@ public class JVectorVersionUtil
      */
     public static String liveIndexSettingsError()
     {
+        var kind = CassandraRelevantProperties.SAI_VECTOR_LIVE_INDEX;
+        if (LIVE_INDEX_KINDS.stream().noneMatch(kind.getString()::equalsIgnoreCase))
+            return kind.getKey() + " must be one of " + String.join(", ", LIVE_INDEX_KINDS) + ", got " + kind.getString();
         var training = CassandraRelevantProperties.SAI_VECTOR_LIVE_INDEX_TRAINING_VECTORS;
         int trainingVectors = training.getInt();
         if (trainingVectors < 0)
             return training.getKey() + " must not be negative, got " + trainingVectors;
-        var kind = CassandraRelevantProperties.SAI_VECTOR_LIVE_INDEX;
         if ("pq".equalsIgnoreCase(kind.getString()) && trainingVectors > 0 && trainingVectors < LIVE_PQ_CLUSTERS)
             return training.getKey() + " must be 0 (the default) or at least " + LIVE_PQ_CLUSTERS + " with " +
                    kind.getKey() + "=pq, got " + trainingVectors;
