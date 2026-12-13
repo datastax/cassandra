@@ -39,6 +39,7 @@ import io.github.jbellis.jvector.graph.StreamingPQIndex;
 import io.github.jbellis.jvector.quantization.PQVectors;
 import io.github.jbellis.jvector.vector.VectorizationProvider;
 import io.github.jbellis.jvector.vector.types.VectorFloat;
+import org.apache.lucene.util.SloppyMath;
 import org.junit.After;
 import org.junit.Assume;
 import org.junit.Before;
@@ -53,6 +54,7 @@ import org.apache.cassandra.index.sai.SAIUtil;
 import org.apache.cassandra.index.sai.StorageAttachedIndex;
 import org.apache.cassandra.index.sai.disk.v2.V2VectorIndexSearcher;
 import org.apache.cassandra.index.sai.disk.vector.VectorMemtableIndex;
+import org.apache.cassandra.index.sai.metrics.ColumnQueryMetrics;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
@@ -726,5 +728,54 @@ public class VectorLiveIndexTest extends VectorTester
         }
         assertNull(failure.get());
         assertExact("cosine", 20);
+    }
+
+    /**
+     * A cold index is a graph searched with exact scores: a search visits part of it, and radius searches find their
+     * rows.
+     */
+    @Test
+    public void testColdIndexSearch()
+    {
+        Assume.assumeTrue(liveIndex.equals("aint8-cold-trie"));
+        createVectorTable("cosine");
+        load(100, 20);
+        var sai = (StorageAttachedIndex) getCurrentColumnFamilyStore().indexManager.listIndexes().iterator().next();
+        var metrics = (ColumnQueryMetrics.VectorIndexMetrics) sai.getIndexContext().getColumnQueryMetrics();
+        long searches = metrics.annGraphSearches.getCount();
+        long visited = metrics.annNodesVisited.getCount();
+        assertEquals(5, execute("SELECT pk FROM %s ORDER BY v ANN OF ? LIMIT 5", vector(randomVector())).size());
+        assertEquals(1, metrics.annGraphSearches.getCount() - searches);
+        long nodes = metrics.annNodesVisited.getCount() - visited;
+        assertTrue("visited " + nodes, nodes > 0 && nodes < rows.size());
+        assertExact("cosine", 10);
+
+        // radius searches on a cold index: no row outside the radius, by the distance SAI filters with, and recall at
+        // GeoDistanceAccuracyTest's bar
+        createTable("CREATE TABLE %s (pk int PRIMARY KEY, v vector<float, 2>) WITH memtable = '" + memtable + "'");
+        createVectorIndex("%s", "v", Map.of("similarity_function", "euclidean"), false);
+        List<float[]> points = new ArrayList<>();
+        for (int pk = 0; pk < 2000; pk++)
+        {
+            points.add(new float[]{ 39 + 2 * random.nextFloat(), -75 + 2 * random.nextFloat() });
+            execute("INSERT INTO %s (pk, v) VALUES (?, ?)", pk, vector(points.get(pk)));
+        }
+        int queries = 100;
+        double recall = 0;
+        for (int q = 0; q < queries; q++)
+        {
+            float[] center = { 39 + 2 * random.nextFloat(), -75 + 2 * random.nextFloat() };
+            int meters = 20_000 + random.nextInt(30_000);
+            Set<Integer> expected = new HashSet<>();
+            for (int pk = 0; pk < points.size(); pk++)
+                if (SloppyMath.haversinMeters(points.get(pk)[0], points.get(pk)[1], center[0], center[1]) < meters)
+                    expected.add(pk);
+            Set<Integer> found = new HashSet<>();
+            for (var row : execute("SELECT pk FROM %s WHERE GEO_DISTANCE(v, ?) < " + meters, vector(center)))
+                found.add(row.getInt("pk"));
+            assertTrue("query " + q + " returned rows outside the radius", expected.containsAll(found));
+            recall += expected.isEmpty() ? 1 : found.size() / (double) expected.size();
+        }
+        assertTrue("recall " + recall / queries, recall / queries > 0.85);
     }
 }
