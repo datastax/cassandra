@@ -116,9 +116,8 @@ public class V5VectorPostingsWriter<T>
      * disk as they are added to the graph, so there is no opportunity to reorder the way there is in a Memtable
      * index.
      * <p>
-     * For ZERO_OR_ONE_TO_MANY, dense ordinal remapping is performed (via {@link #remapForMemtable}) for V5+
-     * index formats so that holes left by deleted vectors are eliminated.  Legacy formats use an identity mapping
-     * via {@link #createGenericIdentityMapping(ChronicleMap, int, int)} because they do not support V5 postings.
+     * For ZERO_OR_ONE_TO_MANY with V5 postings, live ordinals are renumbered without gaps when rows without vectors
+     * or duplicate vectors left gaps in the ordinals.  Otherwise the mapping is the identity.
      */
     public static RemappedPostings describeForCompaction(Structure structure, int graphSize, int maxRowId, int maxOrdinal, ChronicleMap<VectorFloat<?>, VectorPostings.CompactionVectorPostings> postingsMap, Version version)
     {
@@ -150,7 +149,7 @@ public class V5VectorPostingsWriter<T>
         }
 
         assert structure == Structure.ZERO_OR_ONE_TO_MANY : structure;
-        return (V5OnDiskFormat.writeV5VectorPostings(version))
+        return V5OnDiskFormat.writeV5VectorPostings(version) && maxOrdinal + 1 > graphSize
                ? createGenericRenumberedMapping(postingsMap, maxRowId, maxOrdinal)
                : createGenericIdentityMapping(postingsMap, maxRowId, maxOrdinal);
     }
@@ -344,7 +343,8 @@ public class V5VectorPostingsWriter<T>
 
     /**
      * RemappedPostings is a
-     *   - BiMap of original vector ordinal to the first row id it is associated with
+     *   - OrdinalMapper of original vector ordinal to new ordinal, which for ONE_TO_ONE and ONE_TO_MANY memtable
+     *     postings is the first row id it is associated with
      *   - Map of row id to original vector ordinal for rows that are NOT the first row associated with their vector
      * <p>
      * Example, using digits as ordianls and letters as row ids.  Postings map contains
@@ -352,7 +352,7 @@ public class V5VectorPostingsWriter<T>
      * 1 -> A
      * 2 -> D
      * <p>
-     * The returned ordinalMap would be {0 <-> B, 1 <-> A, 2 <-> D} and the extraPostings would be {C -> 0}
+     * The ordinalMapper would map {0 -> B, 1 -> A, 2 -> D} and the extraPostings would be {C -> 0}
      */
     public static class RemappedPostings
     {
@@ -487,17 +487,21 @@ public class V5VectorPostingsWriter<T>
      */
     private static RemappedPostings createGenericRenumberedMapping(IntPredicate isLive, int maxRow, int maxOldOrdinal)
     {
-        var oldToNew = new Int2IntHashMap(maxOldOrdinal, 0.65f, Integer.MIN_VALUE);
+        int[] oldToNew = new int[maxOldOrdinal + 1];
         int nextOrdinal = 0;
-        for (int i = 0; i <= maxOldOrdinal; i++) {
-            if (isLive.test(i))
-                oldToNew.put(i, nextOrdinal++);
+        for (int i = 0; i <= maxOldOrdinal; i++)
+            oldToNew[i] = isLive.test(i) ? nextOrdinal++ : OrdinalMapper.OMITTED;
+        int[] newToOld = new int[nextOrdinal];
+        for (int i = 0; i <= maxOldOrdinal; i++)
+        {
+            if (oldToNew[i] != OrdinalMapper.OMITTED)
+                newToOld[oldToNew[i]] = i;
         }
         return new RemappedPostings(Structure.ZERO_OR_ONE_TO_MANY,
                                     nextOrdinal - 1,
                                     maxRow,
                                     null,
-                                    new OrdinalMapper.MapMapper(oldToNew));
+                                    new RenumberingMapper(oldToNew, newToOld));
     }
 
     /**
@@ -563,6 +567,45 @@ public class V5VectorPostingsWriter<T>
         public int newToOld(int i)
         {
             return ordinalMap.inverse().getOrDefault(i, OMITTED);
+        }
+    }
+
+    /**
+     * Maps the live ordinals, in ascending order, to new ordinals without gaps.
+     */
+    public static class RenumberingMapper implements OrdinalMapper
+    {
+        private final int[] oldToNew;
+        private final int[] newToOld;
+
+        private RenumberingMapper(int[] oldToNew, int[] newToOld)
+        {
+            this.oldToNew = oldToNew;
+            this.newToOld = newToOld;
+        }
+
+        @Override
+        public int maxOrdinal()
+        {
+            return newToOld.length - 1;
+        }
+
+        @Override
+        public int oldToNew(int i)
+        {
+            return oldToNew[i];
+        }
+
+        @Override
+        public int newToOld(int i)
+        {
+            return newToOld[i];
+        }
+
+        /** the old ordinal of each new ordinal; not to be modified */
+        public int[] newToOld()
+        {
+            return newToOld;
         }
     }
 

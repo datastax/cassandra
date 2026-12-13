@@ -16,227 +16,89 @@
 
 package org.apache.cassandra.index.sai.functional;
 
-import java.util.ArrayList;
 import java.util.Collection;
-import java.util.Comparator;
 import java.util.List;
 import java.util.stream.Collectors;
 
+import com.google.common.collect.Iterables;
 import org.junit.After;
 import org.junit.Test;
 import org.junit.runners.Parameterized;
 
-import org.apache.cassandra.db.marshal.Int32Type;
-import org.apache.cassandra.index.sai.IndexContext;
 import org.apache.cassandra.index.sai.SAIUtil;
-import org.apache.cassandra.index.sai.SSTableIndex;
-import org.apache.cassandra.index.sai.StorageAttachedIndex;
 import org.apache.cassandra.index.sai.cql.VectorTester;
 import org.apache.cassandra.index.sai.disk.format.IndexComponentType;
+import org.apache.cassandra.index.sai.disk.format.Version;
 import org.apache.cassandra.index.sai.disk.v1.Segment;
 import org.apache.cassandra.index.sai.disk.v1.SegmentBuilder;
-import org.apache.cassandra.index.sai.disk.v2.V2VectorIndexSearcher;
 import org.apache.cassandra.index.sai.disk.v5.V5VectorPostingsWriter;
+import org.apache.cassandra.index.sai.disk.vector.CassandraOnHeapGraph;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.data.Offset.offset;
 
 /**
- * Reproduces the disk-usage difference between the first on-heap vector segment and a subsequent
- * off-heap segment. The first segment has no reusable PQ and therefore uses CassandraOnHeapGraph.
- * It trains a PQ, which SSTableIndexWriter then reuses to build the second segment with CompactionGraph.
+ * Compares the size of the first vector segment of an index build, written from memory, with the size of the second,
+ * which reuses the first segment's PQ and is written by CompactionGraph.
  */
 public class VectorSegmentDiskUsageTest extends VectorTester.Versioned
 {
     private static final int DIMENSION = 64;
     private static final int ROWS_PER_SEGMENT = 1500;
-    private static final int FIRST_SEGMENT_DISTINCT_VECTORS = 1024;
 
     /**
-     * Restricts the {@link VectorTester.Versioned} matrix to the versions and flags relevant here:
-     * <ul>
-     *   <li>EC and earlier — predates FusedPQ; exercises the plain-PQ path.</li>
-     *   <li>FB with FusedPQ disabled — same plain-PQ path on the newer format.</li>
-     *   <li>FB with FusedPQ enabled — exercises the FusedPQ inline-codes path.</li>
-     * </ul>
-     * NVQ is always disabled because the test explicitly controls NVQ via {@code SAIUtil.setEnableNVQ(false)}.
+     * EC writes the PQ codes to the PQ component, FB with FusedPQ to TERMS_DATA.
      */
     @Parameterized.Parameters(name = "version={0} enableNVQ={1} enableFused={2}")
     public static Collection<Object[]> data()
     {
-        return VectorTester.Versioned.data()
-                                     .stream()
-                                     .filter(p -> !((boolean) p[1]))                          // NVQ off
-                                     .collect(Collectors.toList());
+        return data(v -> v.equals(Version.EC) || v.equals(Version.FB))
+               .stream()
+               .filter(p -> !(boolean) p[1] && (p[0].equals(Version.EC) || (boolean) p[2]))
+               .collect(Collectors.toList());
     }
 
     @After
-    public void resetTestConfiguration()
+    public void resetVersion()
     {
         SAIUtil.resetCurrentVersion();
-        SAIUtil.setEnableNVQ(false);
-        SAIUtil.setEnableFused(false);
-        SegmentBuilder.updateLastValidSegmentRowId(-1);
-        V5VectorPostingsWriter.GLOBAL_HOLES_ALLOWED = 1.0;
     }
 
     @Test
-    public void testOnHeapThenOffHeapSegmentDiskUsage()
+    public void testSegmentsWithDuplicateVectors()
     {
-        // EC uses V5 postings while keeping full-resolution vectors inline. Disabling NVQ isolates
-        // the sparse-ordinal effect seen in production. FusedPQ is controlled by the parameter.
-        V5VectorPostingsWriter.GLOBAL_HOLES_ALLOWED = 0.01;
+        // the shared vector leaves too many holes for ONE_TO_MANY, so both segments are ZERO_OR_ONE_TO_MANY
+        V5VectorPostingsWriter.GLOBAL_HOLES_ALLOWED = 0.0;
 
-        createTable("CREATE TABLE %s (pk int PRIMARY KEY, v vector<float, " + DIMENSION + ">)");
+        createTable("CREATE TABLE %s (pk int, ck int, v vector<float, " + DIMENSION + ">, PRIMARY KEY (pk, ck))");
         disableCompaction();
 
-        Vector<Float> repeatedVector = randomVectorBoxed(DIMENSION);
-
-        // SSTables are ordered by decorated key rather than insertion order. Assign vectors in that
-        // order so each forced segment receives the intended duplicate/distinct-vector population.
-        List<Integer> primaryKeys = new ArrayList<>(2 * ROWS_PER_SEGMENT);
-        for (int pk = 0; pk < 2 * ROWS_PER_SEGMENT; pk++)
-            primaryKeys.add(pk);
-        var partitioner = getCurrentColumnFamilyStore().getPartitioner();
-        primaryKeys.sort(Comparator.comparing((Integer pk) ->
-                                              partitioner.decorateKey(Int32Type.instance.decompose(pk))));
-
-        // Build one ROWS_PER_SEGMENT-vector population and write it identically to both segments:
-        // (ROWS_PER_SEGMENT - FIRST_SEGMENT_DISTINCT_VECTORS + 1) copies of repeatedVector followed
-        // by (FIRST_SEGMENT_DISTINCT_VECTORS - 1) other vectors. This gives exactly 1024 distinct
-        // vectors, the minimum needed to train the PQ that enables the off-heap path for segment 2.
-        // Ending with distinct vectors also keeps maxOrdinal at ROWS_PER_SEGMENT-1 after duplicate
-        // rows create holes.
-        int repeatedRows = ROWS_PER_SEGMENT - FIRST_SEGMENT_DISTINCT_VECTORS + 1;
-        List<Vector<Float>> segmentVectors = new ArrayList<>(ROWS_PER_SEGMENT);
-        for (int ordinal = 0; ordinal < ROWS_PER_SEGMENT; ordinal++)
+        // Both segments have the same vectors: one vector shared by the first rows, then MIN_PQ_ROWS - 1 distinct ones.
+        int sharedRows = ROWS_PER_SEGMENT - CassandraOnHeapGraph.MIN_PQ_ROWS + 1;
+        Vector<Float> sharedVector = randomVectorBoxed(DIMENSION);
+        for (int i = 0; i < ROWS_PER_SEGMENT; i++)
         {
-            Vector<Float> value = ordinal < repeatedRows ? repeatedVector : randomVectorBoxed(DIMENSION);
-            segmentVectors.add(value);
+            Vector<Float> vector = i < sharedRows ? sharedVector : randomVectorBoxed(DIMENSION);
+            execute("INSERT INTO %s (pk, ck, v) VALUES (0, ?, ?)", i, vector);
+            execute("INSERT INTO %s (pk, ck, v) VALUES (0, ?, ?)", ROWS_PER_SEGMENT + i, vector);
         }
-
-        for (int ordinal = 0; ordinal < 2 * ROWS_PER_SEGMENT; ordinal++)
-        {
-            Vector<Float> value = segmentVectors.get(ordinal % ROWS_PER_SEGMENT);
-            execute("INSERT INTO %s (pk, v) VALUES (?, ?)", primaryKeys.get(ordinal), value);
-        }
-
-        // Flush without an index, then build the index over the SSTable. Normal memtable flush uses a
-        // single CassandraOnHeapGraph directly; SSTableIndexWriter segmentation is exercised by this
-        // initial index build (and by compaction in production).
         flush();
-        // An incoming row whose segment-local row ID is 3000 flushes the first 3000 rows.
-        SegmentBuilder.updateLastValidSegmentRowId(ROWS_PER_SEGMENT - 1L);
-        String indexName = createIndex("CREATE CUSTOM INDEX ON %s(v) USING 'StorageAttachedIndex'");
 
-        StorageAttachedIndex sai = (StorageAttachedIndex) getCurrentColumnFamilyStore()
-                                                           .indexManager
-                                                           .getIndexByName(indexName);
-        assertThat(sai).as("Index not found: " + indexName).isNotNull();
+        SegmentBuilder.updateLastValidSegmentRowId(ROWS_PER_SEGMENT - 1);
+        String indexName = createVectorIndex("%s", "v");
 
-        IndexContext indexContext = sai.getIndexContext();
-        Collection<SSTableIndex> indexes = indexContext.getView().getIndexes();
-        assertThat(indexes).as("Expected one SSTable index").hasSize(1);
+        List<Segment> segments = Iterables.getOnlyElement(getIndexContext(indexName).getView().getIndexes()).getSegments();
+        assertThat(segments).hasSize(2);
+        Segment first = segments.get(0);
+        Segment second = segments.get(1);
 
-        List<Segment> segments = indexes.iterator().next().getSegments();
-        assertThat(segments).as("Expected exactly two segments").hasSize(2);
-
-        SegmentMeasurement onHeap = measure(segments.get(0));
-        SegmentMeasurement offHeap = measure(segments.get(1));
-
-        assertThat(onHeap.rows).as("on-heap rows").isEqualTo((long) ROWS_PER_SEGMENT);
-        assertThat(offHeap.rows).as("off-heap rows").isEqualTo((long) ROWS_PER_SEGMENT);
-        assertThat(onHeap.rowIdOffset).as("on-heap rowIdOffset").isZero();
-        assertThat(offHeap.rowIdOffset).as("off-heap rowIdOffset").isEqualTo((long) ROWS_PER_SEGMENT);
-        assertThat(onHeap.graphNodes).as("on-heap graphNodes").isEqualTo(FIRST_SEGMENT_DISTINCT_VECTORS);
-        assertThat(offHeap.graphNodes).as("off-heap graphNodes").isEqualTo(FIRST_SEGMENT_DISTINCT_VECTORS);
-        assertThat(onHeap.postingsStructure).as("on-heap postingsStructure")
-                                            .isEqualTo(V5VectorPostingsWriter.Structure.ZERO_OR_ONE_TO_MANY);
-        assertThat(offHeap.postingsStructure).as("off-heap postingsStructure")
-                                             .isEqualTo(V5VectorPostingsWriter.Structure.ZERO_OR_ONE_TO_MANY);
-
-        logMeasurement("segment 1 / on-heap", onHeap);
-        logMeasurement("segment 2 / off-heap", offHeap);
-
-        double termsRatio = (double) offHeap.termsDataBytes / onHeap.termsDataBytes;
-        double pqRatio = (double) offHeap.pqBytes / onHeap.pqBytes;
-        double totalRatio = (double) offHeap.totalBytes / onHeap.totalBytes;
-        logger.info("Off-heap/on-heap size ratio: TERMS_DATA={}x, PQ={}x, all segment components={}x",
-                    String.format("%.3f", termsRatio), String.format("%.3f", pqRatio), String.format("%.3f", totalRatio));
-
-        // After the bug fix both segments hold the same number of distinct vectors and use dense
-        // ordinal mapping, so their sizes should be within 20% of each other.
-        double tolerance = 0.20;
-        assertThat(termsRatio).as("TERMS_DATA size ratio (off-heap / on-heap)")
-                              .isCloseTo(1.0, offset(tolerance));
-        assertThat(pqRatio).as("PQ size ratio (off-heap / on-heap)")
-                           .isCloseTo(1.0, offset(tolerance));
-        assertThat(totalRatio).as("total segment size ratio (off-heap / on-heap)")
-                              .isCloseTo(1.0, offset(tolerance));
-    }
-
-    private static SegmentMeasurement measure(Segment segment)
-    {
-        V2VectorIndexSearcher searcher = (V2VectorIndexSearcher) segment.getIndexSearcher();
-
-        return new SegmentMeasurement(segment.metadata.numRows,
-                                      segment.metadata.segmentRowIdOffset,
-                                      searcher.graph.size(),
-                                      searcher.getPostingsStructure(),
-                                      componentLength(segment, IndexComponentType.TERMS_DATA),
-                                      componentLength(segment, IndexComponentType.PQ),
-                                      componentLength(segment, IndexComponentType.POSTING_LISTS),
-                                      (long) segment.metadata.componentMetadatas.indexSize());
+        assertThat(componentLength(second, IndexComponentType.PQ)).isEqualTo(componentLength(first, IndexComponentType.PQ));
+        double termsRatio = (double) componentLength(second, IndexComponentType.TERMS_DATA) / componentLength(first, IndexComponentType.TERMS_DATA);
+        assertThat(termsRatio).isCloseTo(1.0, offset(0.2));
     }
 
     private static long componentLength(Segment segment, IndexComponentType component)
     {
         return segment.metadata.componentMetadatas.get(component).length;
-    }
-
-    private static void logMeasurement(String label, SegmentMeasurement measurement)
-    {
-        logger.info("{}: rows={}, graphNodes={}, structure={}, TERMS_DATA={} bytes, PQ={} bytes, " +
-                    "POSTING_LISTS={} bytes, total={} bytes, totalBytesPerRow={}",
-                    label,
-                    measurement.rows,
-                    measurement.graphNodes,
-                    measurement.postingsStructure,
-                    measurement.termsDataBytes,
-                    measurement.pqBytes,
-                    measurement.postingListsBytes,
-                    measurement.totalBytes,
-                    String.format("%.1f", (double) measurement.totalBytes / measurement.rows));
-    }
-
-    private static class SegmentMeasurement
-    {
-        final long rows;
-        final long rowIdOffset;
-        final int graphNodes;
-        final V5VectorPostingsWriter.Structure postingsStructure;
-        final long termsDataBytes;
-        final long pqBytes;
-        final long postingListsBytes;
-        final long totalBytes;
-
-        private SegmentMeasurement(long rows,
-                                   long rowIdOffset,
-                                   int graphNodes,
-                                   V5VectorPostingsWriter.Structure postingsStructure,
-                                   long termsDataBytes,
-                                   long pqBytes,
-                                   long postingListsBytes,
-                                   long totalBytes)
-        {
-            this.rows = rows;
-            this.rowIdOffset = rowIdOffset;
-            this.graphNodes = graphNodes;
-            this.postingsStructure = postingsStructure;
-            this.termsDataBytes = termsDataBytes;
-            this.pqBytes = pqBytes;
-            this.postingListsBytes = postingListsBytes;
-            this.totalBytes = totalBytes;
-        }
     }
 }

@@ -185,11 +185,9 @@ public class CompactionGraph implements Closeable, Accountable
         this.compressor = (ProductQuantization) compressor;
         // `allRowsHaveVectors` only tells us about data for which we have already built indexes; if we
         // are adding previously unindexed data then we could still encounter rows with null vectors,
-        // so this is just a best guess.  If the guess is wrong then the penalty is that we end up
-        // with "holes" in the ordinal sequence (and pq and data files) which we would prefer to avoid
-        // (hence the effort to predict `allRowsHaveVectors`) but will not cause correctness issues,
-        // and the next compaction will fill in the holes. JVector file formats before 4 cannot store holes, so
-        // they always use synthetic ordinals.
+        // so this is just a best guess.  If the guess is wrong then we end up with "holes" in the ordinal
+        // sequence, which are renumbered away when the segment is written. JVector file formats before 4 cannot
+        // store holes, so they always use synthetic ordinals.
         this.useSyntheticOrdinals = !V5OnDiskFormat.writeV5VectorPostings(context.version())
                                     || !V5VectorPostingsWriter.storesOrdinalGaps(context.version())
                                     || !allRowsHaveVectors;
@@ -506,7 +504,7 @@ public class CompactionGraph implements Closeable, Accountable
                                                                       lastRowId,
                                                                       maxOrdinal,
                                                                       postingsMap,
-                                                                      perIndexComponents.version());
+                                                                      version);
                 ordinalMapper.set(rp.ordinalMapper);
                 try (var vectorValues = new OnDiskVectorValues(vectorsByOrdinalTmpFile, dimension))
                 {
@@ -534,13 +532,9 @@ public class CompactionGraph implements Closeable, Accountable
                 // encoded at search time. Writing full PQVectors here would duplicate the codes on disk.
                 compressor.write(pqOutput.asSequentialWriter(), version.onDiskFormat().jvectorFileFormatVersion());
             }
-            else if (rp.structure == Structure.ZERO_OR_ONE_TO_MANY)
+            else if (rp.ordinalMapper instanceof V5VectorPostingsWriter.RenumberingMapper)
             {
-                // For arbitrary mapping, we expect vector ordinals to be dense
-                // so we need to renumber them according to the ordinal mapper
-                int[] newToOld = new int[rp.ordinalMapper.maxOrdinal() + 1];
-                for (int i = 0; i < newToOld.length; i++)
-                    newToOld[i] = rp.ordinalMapper.newToOld(i);
+                int[] newToOld = ((V5VectorPostingsWriter.RenumberingMapper) rp.ordinalMapper).newToOld();
                 compressedVectors.write(pqOutput.asSequentialWriter(), version.onDiskFormat().jvectorFileFormatVersion(), newToOld);
             }
             else
