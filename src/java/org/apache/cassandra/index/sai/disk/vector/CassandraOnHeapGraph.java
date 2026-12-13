@@ -196,6 +196,12 @@ public class CassandraOnHeapGraph<T> implements Accountable
         return vectorValues.size();
     }
 
+    /** The graph builder. */
+    GraphIndexBuilder builder()
+    {
+        return builder;
+    }
+
     public boolean isEmpty()
     {
         return postingsMap.values().stream().allMatch(VectorPostings::isEmpty);

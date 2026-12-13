@@ -19,7 +19,6 @@
 package org.apache.cassandra.index.sai.memory;
 
 import java.lang.ref.WeakReference;
-import java.lang.reflect.Field;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -40,13 +39,10 @@ import org.junit.Before;
 import org.junit.BeforeClass;
 import org.junit.Test;
 
-import io.github.jbellis.jvector.graph.GraphIndexBuilder;
-import io.github.jbellis.jvector.util.Bits;
-import io.github.jbellis.jvector.vector.VectorizationProvider;
-
 import org.apache.cassandra.cql3.Operator;
 import org.apache.cassandra.db.Clustering;
 import org.apache.cassandra.db.ColumnFamilyStore;
+import org.apache.cassandra.db.DataRange;
 import org.apache.cassandra.db.DecoratedKey;
 import org.apache.cassandra.db.PartitionPosition;
 import org.apache.cassandra.db.filter.ANNOptions;
@@ -64,7 +60,6 @@ import org.apache.cassandra.index.sai.IndexContext;
 import org.apache.cassandra.index.sai.QueryContext;
 import org.apache.cassandra.index.sai.SAITester;
 import org.apache.cassandra.index.sai.cql.VectorTester;
-import org.apache.cassandra.index.sai.disk.vector.CassandraOnHeapGraph;
 import org.apache.cassandra.index.sai.disk.vector.VectorMemtableIndex;
 import org.apache.cassandra.index.sai.plan.Orderer;
 import org.apache.cassandra.index.sai.utils.PrimaryKeyWithScore;
@@ -242,26 +237,16 @@ public class VectorMemtableIndexTest extends SAITester
         memtableIndex = new VectorMemtableIndex(indexContext, cfs.getCurrentMemtable());
         for (int pk = 0; pk < 200; pk++)
             addRow(pk, randomVectorSerialized());
-        CassandraOnHeapGraph<?> graph = (CassandraOnHeapGraph<?>) field(VectorMemtableIndex.class, "graph").get(memtableIndex);
-        GraphIndexBuilder builder = (GraphIndexBuilder) field(CassandraOnHeapGraph.class, "builder").get(graph);
-
-        float[] query = new float[dimensionCount];
-        randomVectorSerialized().asFloatBuffer().get(query);
-        var queryVector = VectorizationProvider.getInstance().getVectorTypeSupport().createFloatVector(query);
+        // a full-ring search goes to the graph, not brute force, so it takes the thread's searcher
+        var fullRing = DataRange.allData(cfs.getPartitioner()).keyRange();
         searchThread.submit(() -> {
-            try (var results = graph.search(new QueryContext(), queryVector, 10, 10, 0, false, Bits.ALL))
+            var iterators = memtableIndex.orderBy(new QueryContext(), randomVectorOrderer(), null, fullRing, 10);
+            try (var results = iterators.get(0))
             {
                 assertTrue(results.hasNext());
             }
         }).get();
-        return new WeakReference<>(builder.getGraph());
-    }
-
-    private static Field field(Class<?> type, String name) throws NoSuchFieldException
-    {
-        Field field = type.getDeclaredField(name);
-        field.setAccessible(true);
-        return field;
+        return new WeakReference<>(memtableIndex.searchedGraph());
     }
 
     @Test
