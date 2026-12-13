@@ -21,7 +21,6 @@ package org.apache.cassandra.index.sai.disk.v5;
 import java.io.IOException;
 import java.util.Arrays;
 import java.util.Map;
-import java.util.Set;
 import java.util.function.IntPredicate;
 import java.util.function.IntUnaryOperator;
 import java.util.stream.IntStream;
@@ -140,12 +139,11 @@ public class V5VectorPostingsWriter<T>
                 VectorPostings.CompactionVectorPostings.Marshaller.recordExtraOrdinals(entry, extraOrdinals);
             });
 
-            Set<Integer> skippedOrdinals = extraOrdinals.keySet();
             return new RemappedPostings(Structure.ONE_TO_MANY,
                                         maxOrdinal,
                                         maxRowId,
                                         extraOrdinals,
-                                        new OmissionAwareIdentityMapper(maxOrdinal, skippedOrdinals::contains));
+                                        new OmissionAwareIdentityMapper(maxOrdinal, extraOrdinals::containsKey));
         }
 
         assert structure == Structure.ZERO_OR_ONE_TO_MANY : structure;
