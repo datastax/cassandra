@@ -40,6 +40,7 @@ import java.util.stream.Collectors;
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Predicates;
 import com.google.common.collect.ImmutableSet;
+import com.google.common.collect.Maps;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -366,7 +367,10 @@ public class StorageAttachedIndex implements Index
                 throw new InvalidRequestException(vectorUnsupportedByCurrentVersionError(Version.current(metadata.keyspace)));
             }
 
-            if (config.getQuantization() == IndexWriterConfig.Quantization.ASH && !Version.current(metadata.keyspace).onOrAfter(Version.ASH_EARLIEST))
+            // checked only for a new index: existing ASH indexes stay valid after a return to an older version
+            if (config.getQuantization() == IndexWriterConfig.Quantization.ASH
+                && !Version.current(metadata.keyspace).onOrAfter(Version.ASH_EARLIEST)
+                && !isExistingIndex(options, metadata))
                 throw new InvalidRequestException(ashUnsupportedByCurrentVersionError(Version.current(metadata.keyspace)));
 
             // Also, any pre-existing indexes must be in a version compatible with vectors.
@@ -549,15 +553,26 @@ public class StorageAttachedIndex implements Index
                              CassandraRelevantProperties.SAI_CURRENT_VERSION.name());
     }
 
+    /** Whether the table's current schema already has a storage-attached index with exactly these options. */
+    private static boolean isExistingIndex(Map<String, String> options, TableMetadata metadata)
+    {
+        TableMetadata current = Schema.instance.getTableMetadata(metadata.id);
+        return current != null && current.indexes.stream()
+                                                 .filter(index -> index.getIndexClassName().equals(StorageAttachedIndex.class.getName()))
+                                                 .anyMatch(index -> Maps.filterKeys(index.options, key -> !key.equals(IndexTarget.CUSTOM_INDEX_OPTION_NAME))
+                                                                        .equals(options));
+    }
+
     @VisibleForTesting
     public static String ashUnsupportedByCurrentVersionError(Version currentVersion)
     {
         return String.format("The current configured on-disk format version %s does not support quantization 'ash'. " +
                              "The minimum version that supports ASH is %s. " +
-                             "The on-disk format version can be set via the -D%s system property.",
+                             "The on-disk format version can be set via the -D%s=%s system property.",
                              currentVersion,
                              Version.ASH_EARLIEST,
-                             CassandraRelevantProperties.SAI_CURRENT_VERSION.name());
+                             CassandraRelevantProperties.SAI_CURRENT_VERSION.getKey(),
+                             Version.ASH_EARLIEST);
     }
 
     @VisibleForTesting

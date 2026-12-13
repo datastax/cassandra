@@ -78,8 +78,8 @@ public class SAICodecUtils
         }
         else
         {
-            // For other DataOutput types, use LATEST version for backward compatibility
-            writeHeader(out, Version.LATEST);
+            // For other DataOutput types, use GA, the latest version before HA, so that older releases can parse it
+            writeHeader(out, Version.GA);
         }
     }
 

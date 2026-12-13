@@ -380,7 +380,7 @@ public class SSTableIndexWriter implements PerIndexWriter
     {
         SegmentBuilder builder;
 
-        if (CassandraOnHeapGraph.writesAshCodes(indexContext))
+        if (CassandraOnHeapGraph.writesAshCodes(indexContext, perIndexComponents.version()))
         {
             // build a CompactionGraph with the newest ASH model, or, without one, with a model it trains on a sample of
             // the segment's vectors; otherwise build on heap

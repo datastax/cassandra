@@ -156,7 +156,8 @@ public class VectorFormatDiskUsageTest extends VectorTester
 
     /// Regression guard: for every vector-capable version from [Version#JVECTOR_EARLIEST] (CA)
     /// up to but not including [Version#LATEST], asserts that [Version#LATEST] uses less than
-    /// 5% more disk than that older version. Catches accidental large regressions introduced
+    /// 5% more disk than that older version, plus page alignment's padding when only [Version#LATEST]
+    /// aligns graph records to pages. Catches accidental large regressions introduced
     /// by a new format version. [Version#FA] is skipped: it always has FusedPQ on and is superseded by FB.
     @Test
     public void testDiskGrowthAcrossVersions()
@@ -169,6 +170,9 @@ public class VectorFormatDiskUsageTest extends VectorTester
                 continue;
 
             DiskMeasurement[] older = measurePostFlushAndPostCompaction(version, version.toString(), null);
+            // Page-aligned graph records (JVector file format 7) pack this test's 648-byte records 6 to a 4096-byte
+            // page, 5.3% padding on top of what the other format changes may add
+            double maxGrowthPercent = pageAligned(Version.LATEST) && !pageAligned(version) ? 10.5 : 5.0;
 
             for (int i = 0; i < 2; i++)
             {
@@ -179,7 +183,7 @@ public class VectorFormatDiskUsageTest extends VectorTester
                              version, Version.LATEST, phase, older[i].totalBytes, latest[i].totalBytes,
                              String.format("%.4f", diskGrowthPercent));
 
-                verifyTotalDiskGrowthUnder5Percent(diskGrowthPercent, version + " → " + Version.LATEST + ' ' + phase);
+                verifyTotalDiskGrowth(diskGrowthPercent, maxGrowthPercent, version + " → " + Version.LATEST + ' ' + phase);
             }
         }
     }
@@ -233,9 +237,19 @@ public class VectorFormatDiskUsageTest extends VectorTester
     /// the graph node data for any realistic dataset.
     private static void verifyTotalDiskGrowthUnder5Percent(double diskGrowthPercent, String phase)
     {
-        assertTrue(String.format("Total disk usage growth %s must be < 5%% but was %.4f%%",
-                                 phase, diskGrowthPercent),
-                   diskGrowthPercent < 5.0);
+        verifyTotalDiskGrowth(diskGrowthPercent, 5.0, phase);
+    }
+
+    private static void verifyTotalDiskGrowth(double diskGrowthPercent, double maxGrowthPercent, String phase)
+    {
+        assertTrue(String.format("Total disk usage growth %s must be < %.1f%% but was %.4f%%",
+                                 phase, maxGrowthPercent, diskGrowthPercent),
+                   diskGrowthPercent < maxGrowthPercent);
+    }
+
+    private static boolean pageAligned(Version version)
+    {
+        return version.onDiskFormat().jvectorFileFormatVersion() >= 7;
     }
 
     private static class DiskMeasurement

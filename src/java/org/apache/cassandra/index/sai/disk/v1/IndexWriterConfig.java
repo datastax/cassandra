@@ -208,12 +208,21 @@ public class IndexWriterConfig
         return bkdPostingsSkip;
     }
 
+    /** The graph degree of segments that write PQ codes; see {@link #getAnnMaxDegree(boolean)}. */
     public int getAnnMaxDegree()
     {
+        return getAnnMaxDegree(false);
+    }
+
+    /**
+     * The graph degree of segments that write ASH codes, or PQ codes if {@code ashCodes} is false.
+     */
+    public int getAnnMaxDegree(boolean ashCodes)
+    {
         // For historical reasons (Lucene doubled the maximum node connections for its HNSW),
-        // maximumNodeConnections represents half of the graph degree, so double it. ASH indexes are new and use
+        // maximumNodeConnections represents half of the graph degree, so double it. ASH segments are new and use
         // JVector's meaning, the graph degree itself, so the same setting builds the same graph as JVector.
-        return quantization == Quantization.ASH ? maximumNodeConnections : 2 * maximumNodeConnections;
+        return ashCodes ? maximumNodeConnections : 2 * maximumNodeConnections;
     }
 
     /** you should probably use getAnnMaxDegree instead */
@@ -304,6 +313,11 @@ public class IndexWriterConfig
         Integer quantizedBytes = null;
         Integer quantizedDims = null;
         Integer bitsPerDim = null;
+
+        // the BKD options below skip the vector option checks
+        if (!type.isVector() && (options.get(QUANTIZATION) != null || options.get(QUANTIZED_BYTES) != null
+                                 || options.get(QUANTIZED_DIMS) != null || options.get(BITS_PER_DIM) != null))
+            throw new InvalidRequestException(String.format("CQL type %s cannot have vector options", type.asCQL3Type()));
 
         if (options.get(POSTING_LIST_LVL_MIN_LEAVES) != null || options.get(POSTING_LIST_LVL_SKIP_OPTION) != null)
         {
@@ -470,12 +484,12 @@ public class IndexWriterConfig
                 }
                 catch (IllegalArgumentException e)
                 {
-                    throw new InvalidRequestException(String.format("Quantization must be %s for index %s, was '%s'",
-                                                                  validQuantizations, indexName, value));
+                    throw new InvalidRequestException(String.format("Quantization must be %s%s, was '%s'",
+                                                                  validQuantizations, forIndex(indexName), value));
                 }
                 if (quantization == Quantization.ASH && ((VectorType<?>) type).dimension < 2)
-                    throw new InvalidRequestException(String.format("ASH quantization requires vectors of at least 2 dimensions for index %s",
-                                                                  indexName));
+                    throw new InvalidRequestException(String.format("ASH quantization requires vectors of at least 2 dimensions%s",
+                                                                  forIndex(indexName)));
             }
 
             quantizedBytes = quantizationOption(options, QUANTIZED_BYTES, Quantization.PQ, quantization, 1, ((VectorType<?>) type).dimension, indexName);
@@ -497,8 +511,8 @@ public class IndexWriterConfig
         if (value == null)
             return null;
         if (quantization != required)
-            throw new InvalidRequestException(String.format("%s requires quantization '%s' for index %s",
-                                                          name, required.name().toLowerCase(), indexName));
+            throw new InvalidRequestException(String.format("%s requires quantization '%s'%s",
+                                                          name, required.name().toLowerCase(), forIndex(indexName)));
         int parsed;
         try
         {
@@ -506,12 +520,18 @@ public class IndexWriterConfig
         }
         catch (NumberFormatException e)
         {
-            throw new InvalidRequestException(String.format("%s must be an integer for index %s, was '%s'", name, indexName, value));
+            throw new InvalidRequestException(String.format("%s must be an integer%s, was '%s'", name, forIndex(indexName), value));
         }
         if (parsed < min || parsed > max)
-            throw new InvalidRequestException(String.format("%s must be between %d and %d for index %s, was %d",
-                                                          name, min, max, indexName, parsed));
+            throw new InvalidRequestException(String.format("%s must be between %d and %d%s, was %d",
+                                                          name, min, max, forIndex(indexName), parsed));
         return parsed;
+    }
+
+    /** Names the index in a message; CREATE INDEX validation doesn't know the name. */
+    private static String forIndex(String indexName)
+    {
+        return indexName == null ? "" : " for index " + indexName;
     }
 
     public static IndexWriterConfig defaultConfig(String indexName)

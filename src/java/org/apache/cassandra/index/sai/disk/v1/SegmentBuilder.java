@@ -264,7 +264,7 @@ public abstract class SegmentBuilder
             super(components, rowIdOffset, limiter);
             try
             {
-                graphIndex = new CompactionGraph(components, compressor, unitVectors, keyCount, allRowsHaveVectors);
+                graphIndex = new CompactionGraph(components, compressor, unitVectors, keyCount, allRowsHaveVectors, limiter.limitBytes());
             }
             catch (IOException e)
             {
@@ -335,10 +335,15 @@ public abstract class SegmentBuilder
         }
 
         @Override
+        public SegmentMetadata flush() throws IOException
+        {
+            // rows whose vectors were all invalid leave nothing to write
+            return graphIndex.isEmpty() ? null : super.flush();
+        }
+
+        @Override
         protected void flushInternal(SegmentMetadataBuilder metadataBuilder) throws IOException
         {
-            if (graphIndex.isEmpty())
-                return;
             var componentsMetadata = graphIndex.flush();
             metadataBuilder.setComponentsMetadata(componentsMetadata);
         }
@@ -353,6 +358,12 @@ public abstract class SegmentBuilder
         public boolean requiresFlush()
         {
             return graphIndex.requiresFlush();
+        }
+
+        @Override
+        boolean exceedsSegmentLimit(long ssTableRowId)
+        {
+            return super.exceedsSegmentLimit(ssTableRowId) || graphIndex.exceedsCodeStore(ssTableRowId - super.segmentRowIdOffset);
         }
 
         @Override
@@ -377,7 +388,7 @@ public abstract class SegmentBuilder
         public VectorOnHeapSegmentBuilder(IndexComponents.ForWrite components, long rowIdOffset, long keyCount, NamedMemoryLimiter limiter)
         {
             super(components, rowIdOffset, limiter);
-            graphIndex = new CassandraOnHeapGraph<>(components.context(), false, null);
+            graphIndex = new CassandraOnHeapGraph<>(components.context(), false, null, components.version());
             totalBytesAllocated = graphIndex.ramBytesUsed();
             totalBytesAllocatedConcurrent.add(totalBytesAllocated);
         }
@@ -441,6 +452,13 @@ public abstract class SegmentBuilder
         public boolean supportsAsyncAdd()
         {
             return true;
+        }
+
+        @Override
+        long release(IndexContext indexContext)
+        {
+            graphIndex.closeLiveIndex();
+            return super.release(indexContext);
         }
     }
 

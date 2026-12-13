@@ -67,6 +67,7 @@ import io.github.jbellis.jvector.graph.similarity.BuildScoreProvider;
 import io.github.jbellis.jvector.graph.similarity.DefaultSearchScoreProvider;
 import io.github.jbellis.jvector.quantization.AsymmetricHashing;
 import io.github.jbellis.jvector.quantization.CompressedVectors;
+import io.github.jbellis.jvector.quantization.MutableASHVectors;
 import io.github.jbellis.jvector.quantization.PQVectors;
 import io.github.jbellis.jvector.quantization.NVQuantization;
 import io.github.jbellis.jvector.quantization.ProductQuantization;
@@ -178,13 +179,23 @@ public class CassandraOnHeapGraph<T> implements Accountable
     // we don't need to explicitly close these since only on-heap resources are involved
     private final ThreadLocal<GraphSearcherAccessManager> searchers;
 
-    private final boolean writeNvq;
     private final boolean forSearching;
 
     /**
+     * A graph expected to be written with the version new sstables get now, as a memtable's is.
+     *
      * @param forSearching if true, vectorsByKey will be initialized and populated with vectors as they are added
      */
     public CassandraOnHeapGraph(IndexContext context, boolean forSearching, Memtable memtable)
+    {
+        this(context, forSearching, memtable, Version.current(context.getKeyspace()));
+    }
+
+    /**
+     * @param version the version the graph is expected to be written with; a flush writes the version of the
+     *                components it is given
+     */
+    public CassandraOnHeapGraph(IndexContext context, boolean forSearching, Memtable memtable, Version version)
     {
         this.source = memtable == null
                       ? "null"
@@ -205,8 +216,8 @@ public class CassandraOnHeapGraph<T> implements Accountable
         // An index with ASH quantization on a version that writes ASH codes builds with ASH, so its flushes and index
         // builds write the codes the index kept; under the fp setting its memtable index keeps full precision instead
         // and encodes ASH at flush, as PQ indexes do.
-        boolean ashCodes = writesAshCodes(context);
-        boolean memtableLive = forSearching && memtable != null && usesCompressedLiveIndex(context.version());
+        boolean ashCodes = writesAshCodes(context, version);
+        boolean memtableLive = forSearching && memtable != null && usesCompressedLiveIndex(version);
         boolean ashLive = ashCodes && (memtableLive || !forSearching || memtable == null);
         String liveKind = ashLive ? "ash" : CassandraRelevantProperties.SAI_VECTOR_LIVE_INDEX.getString();
         boolean compressedLive = ashLive || memtableLive;
@@ -231,20 +242,16 @@ public class CassandraOnHeapGraph<T> implements Accountable
         vectorsByKey = forSearching ? new NonBlockingHashMap<>() : null;
         invalidVectorBehavior = forSearching ? InvalidVectorBehavior.FAIL : InvalidVectorBehavior.IGNORE;
 
-        int jvectorVersion = context.version().onDiskFormat().jvectorFileFormatVersion();
+        int jvectorVersion = version.onDiskFormat().jvectorFileFormatVersion();
         // Assume true until we observe otherwise.
         allVectorsAreUnitLength = true;
-
-        // NVQ is written during compaction, and at the flush of a compressed memtable index, which kept the mean NVQ
-        // centers on; other memtable flushes skip it to save on compute costs
-        writeNvq = JVectorVersionUtil.shouldWriteNVQ(dimension, context.version()) && (!forSearching || compressedLive);
 
         // This is only a warning since it's not a fatal error to write without hierarchy
         if (indexConfig.isHierarchyEnabled() && jvectorVersion < 4)
             logger.warn("Hierarchical graphs configured but node configured with V3OnDiskFormat.JVECTOR_VERSION {}. " +
                         "Skipping setting for {}", jvectorVersion, indexConfig.getIndexName());
 
-        int maxDegree = indexConfig.getAnnMaxDegree();
+        int maxDegree = indexConfig.getAnnMaxDegree(ashCodes);
         int beamWidth = indexConfig.getConstructionBeamWidth();
         float overflow = indexConfig.getNeighborhoodOverflow(1.0f); // no overflow means add will be a bit slower but flush will be faster
         float alpha = indexConfig.getAlpha(dimension > 3 ? 1.2f : 2.0f);
@@ -788,8 +795,9 @@ public class CassandraOnHeapGraph<T> implements Accountable
 
         // compute the remapping of old ordinals to new (to fill in holes from deletion and/or to create a
         // closer correspondance to rowids, simplifying postings lookups later)
+        Version version = perIndexComponents.version();
         V5VectorPostingsWriter.RemappedPostings remappedPostings;
-        if (V5OnDiskFormat.writeV5VectorPostings(perIndexComponents.version()))
+        if (V5OnDiskFormat.writeV5VectorPostings(version))
         {
             // remove postings corresponding to marked-deleted vectors
             var it = postingsMap.entrySet().iterator();
@@ -808,7 +816,7 @@ public class CassandraOnHeapGraph<T> implements Accountable
             deletedOrdinals.stream().parallel().forEach(builder::markNodeDeleted);
             deletedOrdinals.clear();
             builder.cleanup();
-            remappedPostings = V5VectorPostingsWriter.remapForMemtable(postingsMap, perIndexComponents.version());
+            remappedPostings = V5VectorPostingsWriter.remapForMemtable(postingsMap, version);
         }
         else
         {
@@ -825,7 +833,7 @@ public class CassandraOnHeapGraph<T> implements Accountable
         long termsOffset = SAICodecUtils.headerSize();
         if (indexFile.exists())
             termsOffset += indexFile.length();
-        var codesComponent = writesAshCodes(perIndexComponents.context()) ? IndexComponentType.ASH : IndexComponentType.PQ;
+        var codesComponent = writesAshCodes(context, version) ? IndexComponentType.ASH : IndexComponentType.PQ;
         try (var pqOutput = perIndexComponents.addOrGet(codesComponent).openOutput(true);
              var postingsOutput = perIndexComponents.addOrGet(IndexComponentType.POSTING_LISTS).openOutput(true))
         {
@@ -833,21 +841,21 @@ public class CassandraOnHeapGraph<T> implements Accountable
             SAICodecUtils.writeHeader(postingsOutput);
 
             // Write fused unless we don't meet some criteria (will be determined in the writePQ method)
-            boolean writeFusedPQ = JVectorVersionUtil.shouldWriteFused(perIndexComponents.version());
+            boolean writeFusedPQ = JVectorVersionUtil.shouldWriteFused(version);
 
             // compute and write PQ, or write the ASH codes the index kept
             long pqOffset = pqOutput.getFilePointer();
             VectorCompressor<?> compressor = null;
             if (codesComponent == IndexComponentType.ASH)
-                compressor = writeAsh(pqOutput.asSequentialWriter(), remappedPostings, perIndexComponents.version());
+                compressor = writeAsh(pqOutput.asSequentialWriter(), remappedPostings, version);
             else
-                compressor = writePQ(pqOutput.asSequentialWriter(), remappedPostings, perIndexComponents.context(), writeFusedPQ);
+                compressor = writePQ(pqOutput.asSequentialWriter(), remappedPostings, version, writeFusedPQ);
             long pqLength = pqOutput.getFilePointer() - pqOffset;
 
             // write postings
             long postingsOffset = postingsOutput.getFilePointer();
             long postingsPosition;
-            if (V5OnDiskFormat.writeV5VectorPostings(perIndexComponents.version()))
+            if (V5OnDiskFormat.writeV5VectorPostings(version))
             {
                 assert deletedOrdinals.isEmpty(); // V5 format does not support recording deleted ordinals
                 // an index keyed by MemtableVector looks its postings up through the memtable vectors themselves
@@ -860,9 +868,17 @@ public class CassandraOnHeapGraph<T> implements Accountable
             {
                 IntUnaryOperator newToOldMapper = remappedPostings.ordinalMapper::newToOld;
                 postingsPosition = new V2VectorPostingsWriter<T>(remappedPostings.structure == Structure.ONE_TO_ONE, builder.getGraph().size(), newToOldMapper)
-                                   .writePostings(postingsOutput.asSequentialWriter(), vectorValues, postingsMap, deletedOrdinals);
+                                   .writePostings(postingsOutput.asSequentialWriter(),
+                                                  memtableVectors != null ? memtableVectors.mapKeys() : vectorValues,
+                                                  postingsMap, deletedOrdinals);
             }
             long postingsLength = postingsPosition - postingsOffset;
+
+            // NVQ is written during compaction, at the flush of a compressed memtable index, which kept the mean NVQ
+            // centers on, and at the flush of an index with ASH codes, which encodes at flush anyway; other memtable
+            // flushes skip it to save on compute costs
+            boolean writeNvq = JVectorVersionUtil.shouldWriteNVQ(vectorValues.dimension(), version)
+                               && (!forSearching || liveIndex != null || codesComponent == IndexComponentType.ASH);
 
             // Write the NVQ feature. We could compute this at insert time, but because the graph allows for parallel
             // insertions, it would be a bit more complicated. All vectors are in memory, so the computation to build the
@@ -874,11 +890,11 @@ public class CassandraOnHeapGraph<T> implements Accountable
                                  : liveMean != null ? NVQuantization.create(liveMean, NUM_SUB_VECTORS)
                                  : NVQuantization.compute(vectorValues, NUM_SUB_VECTORS);
 
-            try (var indexWriter = createIndexWriter(indexFile, termsOffset, perIndexComponents.context(), ordinalMapper, compressor, nvq);
+            try (var indexWriter = createIndexWriter(indexFile, termsOffset, version, ordinalMapper, compressor, nvq);
                  var view = builder.getGraph().getView())
             {
                 indexWriter.getOutput().seek(indexFile.length()); // position at the end of the previous segment before writing our own header
-                SAICodecUtils.writeHeader(SAICodecUtils.toLuceneOutput(indexWriter.getOutput()), perIndexComponents.version());
+                SAICodecUtils.writeHeader(SAICodecUtils.toLuceneOutput(indexWriter.getOutput()), version);
                 assert indexWriter.getOutput().position() == termsOffset : "termsOffset " + termsOffset + " != " + indexWriter.getOutput().position();
 
                 // write the graph
@@ -904,7 +920,7 @@ public class CassandraOnHeapGraph<T> implements Accountable
      */
     static final int GRAPH_PAGE_BYTES = 4096;
 
-    private RandomAccessOnDiskGraphIndexWriter createIndexWriter(File indexFile, long termsOffset, IndexContext context, OrdinalMapper ordinalMapper, VectorCompressor<?> compressor, NVQuantization nvq) throws IOException
+    private RandomAccessOnDiskGraphIndexWriter createIndexWriter(File indexFile, long termsOffset, Version version, OrdinalMapper ordinalMapper, VectorCompressor<?> compressor, NVQuantization nvq) throws IOException
     {
         // A graph built for searching is a memtable's, written at memtable flush with the flush settings. The others are
         // built from sstables (compaction, index build, streaming) and use compaction's settings, as CompactionGraph does.
@@ -920,16 +936,18 @@ public class CassandraOnHeapGraph<T> implements Accountable
                                     .withExecutor(forSearching ? parallelFlushWriterPool() : null)
                                     .withParallelDirectBuffers(parallelDirectBuffers)
                                   : new OnDiskGraphIndexWriter.Builder(builder().getGraph(), path).withStartOffset(termsOffset))
-            .withVersion(context.version().onDiskFormat().jvectorFileFormatVersion())
+            .withVersion(version.onDiskFormat().jvectorFileFormatVersion())
             .withMapper(ordinalMapper)
             .with(nvq != null ? new NVQ(nvq) : new InlineVectors(vectorValues.dimension()));
-        if (context.version().onDiskFormat().jvectorFileFormatVersion() >= 7)
+        if (version.onDiskFormat().jvectorFileFormatVersion() >= 7)
             indexWriterBuilder.withPageAlignment(GRAPH_PAGE_BYTES);
 
-        if (compressor instanceof ProductQuantization && JVectorVersionUtil.shouldWriteFused(context.version()))
-            indexWriterBuilder.with(new FusedPQ(context.getIndexWriterConfig().getAnnMaxDegree(), (ProductQuantization) compressor));
-        else if (compressor instanceof AsymmetricHashing && JVectorVersionUtil.shouldWriteFused(context.version()))
-            indexWriterBuilder.with(new FusedASH(context.getIndexWriterConfig().getAnnMaxDegree(), (AsymmetricHashing) compressor));
+        // the fused codes are laid out for the degree the graph was built with
+        int maxDegree = builder().getGraph().getDegree(0);
+        if (compressor instanceof ProductQuantization && JVectorVersionUtil.shouldWriteFused(version))
+            indexWriterBuilder.with(new FusedPQ(maxDegree, (ProductQuantization) compressor));
+        else if (compressor instanceof AsymmetricHashing && JVectorVersionUtil.shouldWriteFused(version))
+            indexWriterBuilder.with(new FusedASH(maxDegree, (AsymmetricHashing) compressor));
 
         var writer = indexWriterBuilder.build();
         recordGraphWriter(writer, parallelThreads, parallelDirectBuffers);
@@ -1029,12 +1047,13 @@ public class CassandraOnHeapGraph<T> implements Accountable
         }
         else if (compressor instanceof AsymmetricHashing)
         {
-            // writeAsh returns the model only for fused codes. A live ASH index holds every node's code at its ordinal;
-            // a full-precision one (the fp setting) encodes them now, as PQ does above.
-            if (liveIndex instanceof StreamingASHIndex)
+            // writeAsh returns the model only for fused codes. A live ASH index with a model holds every node's code at
+            // its ordinal; otherwise (the fp setting, an experimental live index without a model) they are encoded now,
+            // as PQ does above.
+            var liveCodes = liveAshCodes();
+            if (liveCodes != null)
             {
-                var codes = ((StreamingASHIndex) liveIndex).codes();
-                features.put(FeatureId.FUSED_ASH, nodeId -> new FusedASH.State(view, codes::get, nodeId));
+                features.put(FeatureId.FUSED_ASH, nodeId -> new FusedASH.State(view, liveCodes::get, nodeId));
             }
             else
             {
@@ -1047,18 +1066,13 @@ public class CassandraOnHeapGraph<T> implements Accountable
     }
 
     /**
-     * Return the best previous CompressedVectors for this column that matches the `matcher` predicate.
-     * "Best" means the most recent one that hits the row count target of {@link ProductQuantization#MAX_PQ_TRAINING_SET_SIZE},
-     * or the one with the most rows if none are larger than that.
+     * Whether the index writes ASH codes to components of {@code version}, in their own component in place of PQ: it
+     * has ASH quantization and the version writes the ASH component.
      */
-    /**
-     * Whether the index writes ASH codes, in their own component in place of PQ: it has ASH quantization and its
-     * version writes the ASH component.
-     */
-    public static boolean writesAshCodes(IndexContext context)
+    public static boolean writesAshCodes(IndexContext context, Version version)
     {
         return context.isVector()
-               && context.version().onDiskFormat().perIndexComponentTypes(context).contains(IndexComponentType.ASH);
+               && version.onDiskFormat().perIndexComponentTypes(context).contains(IndexComponentType.ASH);
     }
 
     /** The size of the ASH codes of an index of vectors of {@code dimension} dimensions, header included. */
@@ -1107,26 +1121,16 @@ public class CassandraOnHeapGraph<T> implements Accountable
     }
 
     /**
-     * Writes the ASH model and codes the index kept, in new-ordinal order. {@link #preFlush} left every vector encoded
-     * with one model, trained then if the index had none. With fused codes, which the graph holds with each node's
+     * Writes the ASH model and codes, in new-ordinal order: those a live ASH index kept ({@link #preFlush} left every
+     * vector encoded with one model, trained then if the index had none), else ones encoded with the flush model
+     * ({@link #ashModelForFlush}). With fused codes, which the graph holds with each node's
      * neighbors, only the model is written, and it is returned for the graph writer; otherwise returns null.
      */
     private AsymmetricHashing writeAsh(SequentialWriter writer, V5VectorPostingsWriter.RemappedPostings remapped, Version version) throws IOException
     {
-        CompressedVectors codes = null;
-        AsymmetricHashing ash;
-        if (liveIndex instanceof StreamingASHIndex)
-        {
-            var liveCodes = ((StreamingASHIndex) liveIndex).codes();
-            if (liveCodes == null)
-                throw new IllegalStateException("ASH index has no model at flush for " + source);
-            codes = liveCodes;
-            ash = liveCodes.getCompressor();
-        }
-        else
-        {
-            ash = ashModelForFlush();
-        }
+        MutableASHVectors liveCodes = liveAshCodes();
+        CompressedVectors codes = liveCodes;
+        AsymmetricHashing ash = liveCodes != null ? liveCodes.getCompressor() : ashModelForFlush();
         writePqHeader(writer, allVectorsAreUnitLength, CompressionType.ASH, version);
         int format = version.onDiskFormat().jvectorFileFormatVersion();
         if (JVectorVersionUtil.shouldWriteFused(version))
@@ -1138,6 +1142,12 @@ public class CassandraOnHeapGraph<T> implements Accountable
             codes = CompactionGraph.encodeAsh(ash, vectorValues);
         codes.write(writer, format, newToOld(remapped));
         return null;
+    }
+
+    /** The codes of a live ASH index, or null if there is none or it has no model. */
+    private MutableASHVectors liveAshCodes()
+    {
+        return liveIndex instanceof StreamingASHIndex ? ((StreamingASHIndex) liveIndex).codes() : null;
     }
 
     /**
@@ -1152,6 +1162,11 @@ public class CassandraOnHeapGraph<T> implements Accountable
         return CompactionGraph.trainAsh(vectorValues, context, similarityFunction);
     }
 
+    /**
+     * Return the best previous CompressedVectors for this column that matches the `matcher` predicate.
+     * "Best" means the most recent one that hits the row count target of {@link ProductQuantization#MAX_PQ_TRAINING_SET_SIZE},
+     * or the one with the most rows if none are larger than that.
+     */
     public static PqInfo getPqIfPresent(IndexContext indexContext, Function<VectorCompression, Boolean> matcher)
     {
         // Retrieve the first compressed vectors for a segment with at least MAX_PQ_TRAINING_SET_SIZE rows
@@ -1199,9 +1214,9 @@ public class CassandraOnHeapGraph<T> implements Accountable
         }
     }
 
-    private VectorCompressor<?> writePQ(SequentialWriter writer, V5VectorPostingsWriter.RemappedPostings remapped, IndexContext indexContext, boolean writeFusedPQ) throws IOException
+    private VectorCompressor<?> writePQ(SequentialWriter writer, V5VectorPostingsWriter.RemappedPostings remapped, Version version, boolean writeFusedPQ) throws IOException
     {
-        var preferredCompression = indexContext.getIndexWriterConfig().getPreferredCompression(vectorValues.dimension());
+        var preferredCompression = context.getIndexWriterConfig().getPreferredCompression(vectorValues.dimension());
 
         // Build encoder and compress vectors
         VectorCompressor<?> compressor = null; // will be null if we can't compress
@@ -1214,7 +1229,7 @@ public class CassandraOnHeapGraph<T> implements Accountable
             // build encoder (expensive for PQ)
             if (preferredCompression.type == CompressionType.PRODUCT_QUANTIZATION)
             {
-                var pqi = getPqIfPresent(indexContext, preferredCompression::equals);
+                var pqi = getPqIfPresent(context, preferredCompression::equals);
                 compressor = computeOrRefineFrom(pqi, preferredCompression);
             }
             assert !vectorValues.isValueShared();
@@ -1228,22 +1243,22 @@ public class CassandraOnHeapGraph<T> implements Accountable
         }
 
         var actualType = compressor == null ? CompressionType.NONE : preferredCompression.type;
-        writePqHeader(writer, allVectorsAreUnitLength, actualType, indexContext.version());
+        writePqHeader(writer, allVectorsAreUnitLength, actualType, version);
         if (actualType == CompressionType.NONE)
             return null;
 
+        int format = version.onDiskFormat().jvectorFileFormatVersion();
         if (writeFusedPQ)
         {
-            compressor.write(writer, indexContext.version().onDiskFormat().jvectorFileFormatVersion());
+            compressor.write(writer, format);
             return compressor;
         }
 
         // save (outside the synchronized block, this is io-bound not CPU)
-        int version = indexContext.version().onDiskFormat().jvectorFileFormatVersion();
         if (liveCodes != null)
-            liveCodes.write(writer, version, newToOld(remapped));
+            liveCodes.write(writer, format, newToOld(remapped));
         else
-            cv.write(writer, version);
+            cv.write(writer, format);
         return null; // Don't need compressor in this case
     }
 

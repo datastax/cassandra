@@ -99,9 +99,27 @@ New features
       and uuid columns. Strings are ordered by their bytes (code points, no collation). Indexes with an analyzer
       ('case_sensitive': false, 'normalize', 'ascii', 'index_analyzer', 'query_analyzer') don't serve these
       restrictions. No index rebuild, new index version or messaging change is needed.
+    - SAI on-disk version `ha`, selected with -Dcassandra.sai.latest.version=ha (the default version is unchanged),
+      writes vector graphs in JVector file format 7, with graph records aligned to 4 KiB pages where that saves page
+      reads. The padding takes disk space: records of up to a page are packed whole into pages, so records just over
+      half a page (for example 512-dimension vectors stored in full) take up to twice the space in the graph.
+    - Vector indexes accept 'quantization': 'ash' on SAI version `ha`: ASH codes of 'quantized_dims' projected
+      dimensions (by default half the vector dimension from 256 dimensions, all of them below) of 'bits_per_dim'
+      bits each (1 to 9, default 2), for vectors of 2 dimensions or more. For these indexes 'maximum_node_connections'
+      is the graph degree itself (default 16) rather than half of it, and queries rerank 24 + 2 x LIMIT candidates
+      from flushed segments unless 'rerank_k' is set.
+    - Experimental: -Dcassandra.sai.vector.live_index=ash builds the memtable indexes of vector indexes without ASH
+      quantization with ASH codes of a random projection. Flushed segments are written as before.
 
 Upgrading
 ---------
+    - Select SAI version `ha` only once every node and every other reader of the SSTables (such as CNDB services) runs
+      a release that reads it. Older releases can't read any index written at `ha`, scalar or vector, so they also
+      fail whole-SSTable streaming (repair, bootstrap, decommission) of SSTables that have such indexes. A node set
+      back to an older version still reads `ha` indexes and writes PQ codes for ASH indexes in new SSTables; an index
+      rebuild keeps the version of existing SSTables, so it still writes ASH codes for `ha` ones. Before rolling back
+      to a release without `ha`, set the version back, drop the ASH indexes and rewrite the SSTables that have `ha`
+      index files, for example with nodetool upgradesstables -a.
     - Breaking change in CQL LIKE patterns: every '%' is now a wildcard wherever it appears (previously only the
       leading and trailing ones), '_' is now a single-character wildcard (previously a literal character), and a
       pattern without wildcards matches only equal values. Queries whose pattern contains '_' or an inner '%' may

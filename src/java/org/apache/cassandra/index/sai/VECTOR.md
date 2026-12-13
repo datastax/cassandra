@@ -23,14 +23,14 @@ The following options can be specified when creating a SAI vector index:
 
 | Option                   | Default                                                              | Valid Range                               | Description                                                                                                                                                                                      |
 |--------------------------|----------------------------------------------------------------------|-------------------------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| maximum_node_connections | 16                                                                   | 1-512                                     | Controls the maximum number of connections per node in the graph. The actual graph degree will be 2x this value. Higher values increase graph quality but also increase storage and query costs. |
+| maximum_node_connections | 16                                                                   | 1-512                                     | Controls the maximum number of connections per node in the graph. The graph degree is 2x this value (1x for ASH). Higher values increase graph quality but also increase storage and query cost. |
 | construction_beam_width  | 100                                                                  | 1-3200                                    | Controls how many candidates to evaluate during graph construction. Higher values increase graph quality but also increase build time.                                                           |
 | neighborhood_overflow    | 1.0 in memtable, 1.2 in compaction                                   | > 0                                       | Controls graph pruning during construction. Higher values result in denser graphs.                                                                                                               |
 | alpha                    | dimesion > 3 gets 1.2. Otherwise, 2.0 in memtable, 1.4 in compaction | > 0                                       | Controls how aggressively to explore the graph during search. Higher values increase recall at the cost of latency.                                                                              |
 | enable_hierarchy         | false                                                                | true/false                                | When true, enables hierarchical graph construction.                                                                                                                                              |
 | source_model             | `OTHER`                                                              | enum (see [below](#vector-source-models)) | Preset configurations optimized for specific vector embedding models.                                                                                                                            |
 | similarity_function      | (from `source_model`)                                                | `COSINE`, `DOT_PRODUCT`, `EUCLIDEAN`      | Defines how vector similarity is computed.                                                                                                                                                       |
-| quantization             | `pq`                                                                 | `pq`, `ash`                               | How vectors are quantized on disk: `pq` (product quantization) or `ash` (ASH codes). `ash` requires SAI on-disk version `ha` or later.                                                           |
+| quantization             | `pq`                                                                 | `pq`, `ash`                               | How vectors are quantized on disk: `pq` (product quantization) or `ash` (ASH codes). `ash` requires SAI version `ha` and 2+ dimensions.                                                          |
 | quantized_bytes          | (from `source_model`)                                                | 1 to the vector dimension                 | With `quantization: 'pq'`, the PQ code size in bytes per vector, one byte per subspace.                                                                                                          |
 | quantized_dims           | half the vector dimension from 256 dimensions, all of them below     | 1 to the vector dimension                 | With `quantization: 'ash'`, the projected dimensions of each ASH code.                                                                                                                           |
 | bits_per_dim             | 2                                                                    | 1-9                                       | With `quantization: 'ash'`, the stored bits per projected dimension. 1, 2 and 4 bits score fastest.                                                                                              |
@@ -38,9 +38,11 @@ The following options can be specified when creating a SAI vector index:
 `source_model` sets a PQ code size per model (see [below](#vector-source-models)); `quantized_bytes` overrides it. A
 model's overquery factor applies to its own code size; other sizes use the `OTHER` model's.
 
-With `quantization: 'ash'`, `maximum_node_connections` is the graph degree itself rather than half of it, and each code
-takes `quantized_dims × bits_per_dim` bits plus a small header. With `cassandra.sai.vector.enable_fused`, ASH codes are
-fused into the graph, as PQ codes are.
+With `quantization: 'ash'`, `maximum_node_connections` is the graph degree itself rather than half of it (16 by
+default), each code takes `quantized_dims × bits_per_dim` bits plus a small header, and queries rerank 24 + 2 × `LIMIT`
+candidates from flushed segments unless `rerank_k` is set. With `cassandra.sai.vector.enable_fused`, ASH codes are fused
+into the graph, as PQ codes are. Segments of SSTables whose SAI components predate `ha` keep PQ codes and the PQ graph
+degree; an index rebuild keeps each SSTable's version, so it writes ASH codes again in `ha` SSTables.
 
 ### Example Usage
 

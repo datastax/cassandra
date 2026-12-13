@@ -20,10 +20,11 @@ package org.apache.cassandra.index.sai.disk.vector;
 
 import java.io.Closeable;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
-import java.nio.file.StandardOpenOption;
 import java.nio.file.Files;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.BitSet;
@@ -140,6 +141,8 @@ public class CompactionGraph implements Closeable, Accountable
     private final ChronicleMap<VectorFloat<?>, CompactionVectorPostings> postingsMap;
     private final IndexComponents.ForWrite perIndexComponents;
     private final IndexContext context;
+    // the version of the components written, which decides what is written
+    private final Version version;
     private boolean unitVectors;
     // with no ASH model given, whether the vectors are all unit length so far (the model is trained at flush)
     private final boolean checkUnitLength;
@@ -147,10 +150,8 @@ public class CompactionGraph implements Closeable, Accountable
     private final File postingsFile;
     private final File vectorsByOrdinalTmpFile;
     private final OnDiskVectorValuesWriter onDiskVectorValuesWriter;
-    private final File termsFile;
     private final int dimension;
     private Structure postingsStructure;
-    private final long termsOffset;
     private int lastRowId = -1;
     private int rowsAdded = 0;
     private int maxOrdinal = -1; // Inclusive
@@ -177,6 +178,8 @@ public class CompactionGraph implements Closeable, Accountable
     // the number of ordinals in ashOrdinals, so size() costs nothing (it is called for every row)
     private int ashNodeCount;
     private final long ashBytesPerNode;
+    // the part of ashBytesPerNode that is the node's code
+    private final long ashCodeBytes;
     private ASHVectors ashVectors;
     // With NVQ and V5 postings, the ASH graph is built during the merge from codes, with no full-precision copy of the
     // vectors (see StreamingAsh); null otherwise, when the vectors are collected in the temporary file
@@ -185,10 +188,16 @@ public class CompactionGraph implements Closeable, Accountable
 
     private final VectorFloat<?> globalMean;
 
-    public CompactionGraph(IndexComponents.ForWrite perIndexComponents, VectorCompressor<?> compressor, boolean unitVectors, long keyCount, boolean allRowsHaveVectors) throws IOException
+    /**
+     * @param memoryLimitBytes the memory limit of segment builders, which bounds the codes a streaming ASH graph
+     *                         allocates ahead
+     */
+    public CompactionGraph(IndexComponents.ForWrite perIndexComponents, VectorCompressor<?> compressor, boolean unitVectors, long keyCount,
+                           boolean allRowsHaveVectors, long memoryLimitBytes) throws IOException
     {
         this.perIndexComponents = perIndexComponents;
         this.context = perIndexComponents.context();
+        this.version = perIndexComponents.version();
         this.unitVectors = unitVectors;
         // an ASH segment reports whether its own vectors are unit length, as a memtable flush does
         boolean ashCodes = compressor == null || compressor instanceof AsymmetricHashing;
@@ -221,8 +230,8 @@ public class CompactionGraph implements Closeable, Accountable
         // so this is just a best guess.  If the guess is wrong then we end up with "holes" in the ordinal
         // sequence, which are renumbered away when the segment is written. JVector file formats before 4 cannot
         // store holes, so they always use synthetic ordinals.
-        this.useSyntheticOrdinals = !V5OnDiskFormat.writeV5VectorPostings(context.version())
-                                    || !V5VectorPostingsWriter.storesOrdinalGaps(context.version())
+        this.useSyntheticOrdinals = !V5OnDiskFormat.writeV5VectorPostings(version)
+                                    || !V5VectorPostingsWriter.storesOrdinalGaps(version)
                                     || !allRowsHaveVectors;
 
         // the extension here is important to signal to CFS.scrubDataDirectories that it should be removed if present at restart
@@ -236,15 +245,15 @@ public class CompactionGraph implements Closeable, Accountable
                                          .entries(postingsEntriesAllocated)
                                          .createPersistedTo(postingsFile.toJavaIOFile());
 
-        boolean ashCompressor = compressor instanceof AsymmetricHashing || (compressor == null && CassandraOnHeapGraph.writesAshCodes(context));
-        boolean streaming = ashCompressor && JVectorVersionUtil.shouldWriteNVQ(dimension, context.version())
-                            && V5OnDiskFormat.writeV5VectorPostings(context.version());
+        boolean ashCompressor = compressor instanceof AsymmetricHashing || (compressor == null && CassandraOnHeapGraph.writesAshCodes(context, version));
+        boolean streaming = ashCompressor && JVectorVersionUtil.shouldWriteNVQ(dimension, version)
+                            && V5OnDiskFormat.writeV5VectorPostings(version);
         // Formatted so that the full resolution vector is written at the ordinal * vector dimension offset; a
         // streaming ASH graph needs no such copy
         vectorsByOrdinalTmpFile = perIndexComponents.tmpFileFor("vectors_by_ordinal");
         onDiskVectorValuesWriter = streaming ? null : new OnDiskVectorValuesWriter(vectorsByOrdinalTmpFile, dimension);
 
-        int jvectorVersion = context.version().onDiskFormat().jvectorFileFormatVersion();
+        int jvectorVersion = version.onDiskFormat().jvectorFileFormatVersion();
         if (indexConfig.isHierarchyEnabled() && jvectorVersion < 4)
             logger.warn("Hierarchical graphs configured but node configured with V3OnDiskFormat.JVECTOR_VERSION {}. " +
                         "Skipping setting for {}", jvectorVersion, indexConfig.getIndexName());
@@ -256,11 +265,12 @@ public class CompactionGraph implements Closeable, Accountable
             ash = null;
             ashOrdinals = null;
             ashBytesPerNode = 0;
+            ashCodeBytes = 0;
             compressedVectors = new MutablePQVectors((ProductQuantization) compressor);
             compressedVectorsBytes = new CompressedPQVectorsBytesTracker(compressedVectors);
             builder = newGraphBuilder(BuildScoreProvider.pqBuildScoreProvider(similarityFunction, compressedVectors));
         }
-        else if (compressor instanceof AsymmetricHashing || (compressor == null && CassandraOnHeapGraph.writesAshCodes(context)))
+        else if (ashCompressor)
         {
             // An inherited model is kept, not refined; see ashVectors
             ashEnabled = true;
@@ -268,20 +278,17 @@ public class CompactionGraph implements Closeable, Accountable
             ashOrdinals = new BitSet();
             // a node's code, plus its base-layer neighbors (ids and scores, with overflow), which the graph
             // allocates at flush
-            ashBytesPerNode = (CassandraOnHeapGraph.ashEncodedBits(indexConfig, dimension) + Byte.SIZE - 1) / Byte.SIZE
-                              + (long) (indexConfig.getAnnMaxDegree() * indexConfig.getNeighborhoodOverflow(1.2f)) * (Integer.BYTES + Float.BYTES);
-            streamingAsh = streaming ? new StreamingAsh(postingsEntriesAllocated) : null;
+            ashCodeBytes = (CassandraOnHeapGraph.ashEncodedBits(indexConfig, dimension) + Byte.SIZE - 1) / Byte.SIZE;
+            ashBytesPerNode = ashCodeBytes
+                              + (long) (indexConfig.getAnnMaxDegree(true) * indexConfig.getNeighborhoodOverflow(1.2f)) * (Integer.BYTES + Float.BYTES);
+            streamingAsh = streaming ? new StreamingAsh(memoryLimitBytes) : null;
         }
         else
         {
             throw new IllegalArgumentException("Unsupported compressor: " + compressor);
         }
 
-        termsFile = perIndexComponents.addOrGet(IndexComponentType.TERMS_DATA).file();
-        termsOffset = (termsFile.exists() ? termsFile.length() : 0)
-                      + SAICodecUtils.headerSize();
-
-        globalMean = JVectorVersionUtil.shouldWriteNVQ(dimension, context.version()) && streamingAsh == null
+        globalMean = JVectorVersionUtil.shouldWriteNVQ(dimension, version) && streamingAsh == null
                      ? vts.createFloatVector(new float[dimension])
                      : null;
     }
@@ -292,11 +299,11 @@ public class CompactionGraph implements Closeable, Accountable
         JVectorVersionUtil.applyGraphBuilderSettings();
         return new GraphIndexBuilder(bsp,
                                      dimension,
-                                     indexConfig.getAnnMaxDegree(),
+                                     indexConfig.getAnnMaxDegree(ashEnabled),
                                      indexConfig.getConstructionBeamWidth(),
                                      indexConfig.getNeighborhoodOverflow(1.2f),
                                      indexConfig.getAlpha(dimension > 3 ? 1.2f : 1.4f),
-                                     indexConfig.isHierarchyEnabled() && context.version().onDiskFormat().jvectorFileFormatVersion() >= 4,
+                                     indexConfig.isHierarchyEnabled() && version.onDiskFormat().jvectorFileFormatVersion() >= 4,
                                      true, // We always refine during compaction
                                      compactionSimdPool,
                                      compactionFjp);
@@ -340,8 +347,8 @@ public class CompactionGraph implements Closeable, Accountable
                 logger.info("Training the ASH model on a sample of {} vectors took {}ms", nodes.length, (nanoTime() - start) / 1_000_000);
                 start = nanoTime();
             }
-            // the temporary file holds zeros at ordinal holes; their codes are written but no node uses them
-            ashVectors = ash.encodeAll(vectorValues, compactionSimdPool);
+            // the temporary file holds zeros at ordinal holes, which get the missing vector's code
+            ashVectors = ash.encodeAll(new CollectedVectorValues(vectorValues), compactionSimdPool);
             long encoded = nanoTime();
             var bsp = BuildScoreProvider.ashBuildScoreProvider(ashVectors);
             builder = newGraphBuilder(bsp);
@@ -378,7 +385,48 @@ public class CompactionGraph implements Closeable, Accountable
                .getBoolean(CassandraRelevantProperties.SAI_ENCODE_AND_WRITE_VECTOR_GRAPH_IN_PARALLEL_USE_DIRECT_BUFFERS.getBoolean());
     }
 
-    private RandomAccessOnDiskGraphIndexWriter createTermsWriter(OrdinalMapper ordinalMapper, NVQuantization nvq) throws IOException
+    /** The collected vectors by ordinal, null at ordinals never collected. */
+    private final class CollectedVectorValues implements RandomAccessVectorValues
+    {
+        private final RandomAccessVectorValues vectors;
+
+        CollectedVectorValues(RandomAccessVectorValues vectors)
+        {
+            this.vectors = vectors;
+        }
+
+        @Override
+        public int size()
+        {
+            return vectors.size();
+        }
+
+        @Override
+        public int dimension()
+        {
+            return vectors.dimension();
+        }
+
+        @Override
+        public VectorFloat<?> getVector(int ordinal)
+        {
+            return ashOrdinals.get(ordinal) ? vectors.getVector(ordinal) : null;
+        }
+
+        @Override
+        public boolean isValueShared()
+        {
+            return vectors.isValueShared();
+        }
+
+        @Override
+        public RandomAccessVectorValues copy()
+        {
+            return new CollectedVectorValues(vectors.copy());
+        }
+    }
+
+    private RandomAccessOnDiskGraphIndexWriter createTermsWriter(File termsFile, long termsOffset, OrdinalMapper ordinalMapper, NVQuantization nvq) throws IOException
     {
         // We call termsFile.toJavaIOFile().toPath() to get a local file.
         var path = termsFile.toJavaIOFile().toPath();
@@ -392,14 +440,14 @@ public class CompactionGraph implements Closeable, Accountable
                             : new OnDiskGraphIndexWriter.Builder(graph, path).withStartOffset(termsOffset);
 
         writerBuilder.with(nvq != null ? new NVQ(nvq) : new InlineVectors(dimension))
-                     .withVersion(context.version().onDiskFormat().jvectorFileFormatVersion())
+                     .withVersion(version.onDiskFormat().jvectorFileFormatVersion())
                      .withMapper(ordinalMapper);
-        if (context.version().onDiskFormat().jvectorFileFormatVersion() >= 7)
+        if (version.onDiskFormat().jvectorFileFormatVersion() >= 7)
             writerBuilder.withPageAlignment(CassandraOnHeapGraph.GRAPH_PAGE_BYTES);
-        if (compressor instanceof ProductQuantization && JVectorVersionUtil.shouldWriteFused(context.version()))
-            writerBuilder.with(new FusedPQ(context.getIndexWriterConfig().getAnnMaxDegree(), (ProductQuantization) compressor));
-        else if (compressor instanceof AsymmetricHashing && JVectorVersionUtil.shouldWriteFused(context.version()))
-            writerBuilder.with(new FusedASH(context.getIndexWriterConfig().getAnnMaxDegree(), (AsymmetricHashing) compressor));
+        if (compressor instanceof ProductQuantization && JVectorVersionUtil.shouldWriteFused(version))
+            writerBuilder.with(new FusedPQ(graph.getDegree(0), (ProductQuantization) compressor));
+        else if (compressor instanceof AsymmetricHashing && JVectorVersionUtil.shouldWriteFused(version))
+            writerBuilder.with(new FusedASH(graph.getDegree(0), (AsymmetricHashing) compressor));
         var writer = writerBuilder.build();
         CassandraOnHeapGraph.recordGraphWriter(writer, PARALLEL_ENCODING_WRITING_NUM_THREADS, PARALLEL_ENCODING_WRITING_USE_DIRECT_BUFFERS);
         return writer;
@@ -411,8 +459,7 @@ public class CompactionGraph implements Closeable, Accountable
         // this gets called in `finally` blocks, so use closeQuietly to avoid generating additional exceptions
         FileUtils.closeQuietly(postingsMap);
         FileUtils.closeQuietly(onDiskVectorValuesWriter);
-        if (streamingAsh != null)
-            streamingAsh.close();
+        FileUtils.closeQuietly(streamingAsh);
         Files.delete(postingsFile.toJavaIOFile().toPath());
         Files.deleteIfExists(vectorsByOrdinalTmpFile.toJavaIOFile().toPath());
     }
@@ -543,14 +590,13 @@ public class CompactionGraph implements Closeable, Accountable
 
                 if (ashEnabled)
                 {
-                    // collected only; encoded and inserted at flush (see ashVectors)
+                    // collected, and encoded and inserted at flush (see ashVectors), or as the merge goes by streamingAsh
                     ashOrdinals.set(ordinal);
                     ashNodeCount++;
-                    if (streamingAsh != null)
-                        streamingAsh.add(ordinal, vector);
+                    long nodeBytes = streamingAsh != null ? streamingAsh.add(ordinal, vector) : ashBytesPerNode;
                     if (checkUnitLength && unitVectors && !(Math.abs(VectorUtil.dotProduct(vector, vector) - 1.0f) < 0.01))
                         unitVectors = false;
-                    return new InsertionResult(bytesUsed + postings.ramBytesUsed() + ashBytesPerNode);
+                    return new InsertionResult(bytesUsed + postings.ramBytesUsed() + nodeBytes);
                 }
 
                 // Fill in any holes in the pqVectors (setZero has the side effect of increasing the count)
@@ -625,8 +671,6 @@ public class CompactionGraph implements Closeable, Accountable
         {
             SAICodecUtils.writeHeader(postingsOutput);
             SAICodecUtils.writeHeader(codesOutput);
-
-            Version version = context.version();
 
             // write postings asynchronously while we run cleanup()
             var ordinalMapper = new AtomicReference<OrdinalMapper>();
@@ -712,11 +756,14 @@ public class CompactionGraph implements Closeable, Accountable
 
             // Null if we not using nvq
             NVQuantization nvq = streamingAsh != null ? streamingAsh.nvq : createNVQ();
+            // registered only now, so that an index whose vectors are all invalid has no graph component
+            File termsFile = perIndexComponents.addOrGet(IndexComponentType.TERMS_DATA).file();
+            long termsOffset = (termsFile.exists() ? termsFile.length() : 0) + SAICodecUtils.headerSize();
             long termsLength;
-            try(var writer = createTermsWriter(ordinalMapper.get(), nvq))
+            try(var writer = createTermsWriter(termsFile, termsOffset, ordinalMapper.get(), nvq))
             {
                 writer.getOutput().seek(termsFile.length()); // position at the end of the previous segment before writing our own header
-                SAICodecUtils.writeHeader(SAICodecUtils.toLuceneOutput(writer.getOutput()), perIndexComponents.version());
+                SAICodecUtils.writeHeader(SAICodecUtils.toLuceneOutput(writer.getOutput()), version);
                 // OnDiskVectorValues is thread safe, making it safe to close over it. A streaming ASH graph reads the NVQ
                 // codes it encoded during the merge instead.
                 try (var vectorValues = streamingAsh != null ? null : new OnDiskVectorValues(vectorsByOrdinalTmpFile, dimension))
@@ -810,7 +857,7 @@ public class CompactionGraph implements Closeable, Accountable
     public long ramBytesUsed()
     {
         if (builder == null)
-            return ashBytesPerNode * ashNodeCount;
+            return streamingAsh == null ? ashBytesPerNode * ashNodeCount : streamingAsh.ramBytesUsed(ashNodeCount);
         return codes().ramBytesUsed() + builder.getGraph().ramBytesUsed();
     }
 
@@ -827,6 +874,15 @@ public class CompactionGraph implements Closeable, Accountable
         // a streaming ASH graph also flushes before its ordinals outgrow its code store
         return size() >= postingsEntriesAllocated
                || (streamingAsh != null && maxOrdinal + 1 >= streamingAsh.capacity);
+    }
+
+    /**
+     * Whether a vector at {@code segmentRowId} could get an ordinal past a streaming ASH graph's code store, whose
+     * ordinals are row ids unless they are synthetic.
+     */
+    public boolean exceedsCodeStore(long segmentRowId)
+    {
+        return streamingAsh != null && !useSyntheticOrdinals && segmentRowId >= streamingAsh.capacity;
     }
 
     /**
@@ -863,11 +919,17 @@ public class CompactionGraph implements Closeable, Accountable
         private VectorFloat<?>[] batchVectors = new VectorFloat<?>[BATCH];
         private int[] batchOrdinals = new int[BATCH];
         private int batchCount;
-        private final int maxInFlight = 4 * compactionFjp.getParallelism();
-        private final Semaphore inFlight = newSemaphore(maxInFlight);
+        private final long vectorBytes = (long) dimension * Float.BYTES;
+        // a slot of the code store: its sign words or body, scale, offset, landmark and symmetric offset
+        private final long slotBytes;
+        // a node's other memory: its base-layer neighbors
+        private final long edgeBytes = ashBytesPerNode - ashCodeBytes;
+        // the code slots charged while sampling: those up to the highest sampled ordinal, which a store fixed then holds
+        private long spanBytes;
+        private final int maxInFlight;
+        private final Semaphore inFlight;
         private final AtomicReference<Throwable> failure = new AtomicReference<>();
         private final File nvqFile;
-        private final ThreadLocal<ByteBuffer> nvqBuffers;
         private FileChannel nvqChannel;
         private int nvqBytes;
         private NVQuantization nvq;
@@ -875,17 +937,34 @@ public class CompactionGraph implements Closeable, Accountable
         private BuildScoreProvider scores;
         private long startNanos;
 
-        StreamingAsh(int capacity) throws IOException
+        StreamingAsh(long memoryLimitBytes) throws IOException
         {
-            this.capacity = capacity;
-            // the sample ASH training draws: 20 vectors per dimension
-            this.sampleSize = 20 * dimension;
+            // the batches in flight hold their vectors: 4 per compaction thread, within an eighth of the memory limit
+            long batchBytes = BATCH * vectorBytes;
+            this.maxInFlight = (int) max(1, min(4L * compactionFjp.getParallelism(), memoryLimitBytes / 8 / batchBytes));
+            this.inFlight = newSemaphore(maxInFlight);
+            var config = context.getIndexWriterConfig();
+            int projected = config.getQuantizedDims(dimension);
+            int bits = config.getBitsPerDim();
+            this.slotBytes = (long) Long.BYTES * AsymmetricHashing.QuantizedVector.signWordsForDims(projected, bits)
+                             + AsymmetricHashing.QuantizedVector.bodyBytesForDims(projected, bits) + 3L * Float.BYTES + Byte.BYTES;
+            // the model: the inherited one, or about what a trained one holds, two double and one float projections
+            long modelBytes = ash != null ? ash.ramBytesUsed() : (long) projected * dimension * (2 * Double.BYTES + Float.BYTES);
+            // the code store is allocated whole, so it holds no more nodes than the rest of the memory limit allows
+            this.capacity = (int) min(postingsEntriesAllocated,
+                                      max(1000, (memoryLimitBytes - maxInFlight * batchBytes - modelBytes) / (slotBytes + edgeBytes)));
+            // the sample ASH training draws, 20 vectors per dimension; with an inherited model, only the NVQ mean
+            this.sampleSize = ash == null ? 20 * dimension : dimension;
             this.nvqFile = perIndexComponents.tmpFileFor("nvq_by_ordinal");
-            this.nvqBuffers = ThreadLocal.withInitial(() -> ByteBuffer.allocate(nvqBytes));
         }
 
-        /** Takes the vector of a new ordinal, which this keeps until it is encoded. */
-        void add(int ordinal, VectorFloat<?> vector) throws IOException
+        /**
+         * Takes the vector of a new ordinal, which this keeps until it is encoded, and returns the memory the node
+         * adds: until the model is fixed, its vector and the code slots up to its ordinal; then, once, the code store
+         * and the vectors of the batches in flight, less what the sample was charged, which is freed; and the graph's
+         * per-node memory.
+         */
+        long add(int ordinal, VectorFloat<?> vector) throws IOException
         {
             checkFailure();
             if (ordinal >= capacity)
@@ -894,21 +973,41 @@ public class CompactionGraph implements Closeable, Accountable
             {
                 sample.add(vector);
                 sampleOrdinals.add(ordinal);
+                long span = (ordinal + 1L) * slotBytes;
+                long bytes = edgeBytes + vectorBytes + span - spanBytes;
+                spanBytes = span;
                 if (sample.size() >= sampleSize)
-                    start();
-                return;
+                {
+                    int sampled = sample.size();
+                    start(capacity);
+                    bytes += codes.live().ramBytesUsed() - spanBytes - sampled * vectorBytes + maxInFlight * BATCH * vectorBytes;
+                }
+                return bytes;
             }
             batchVectors[batchCount] = vector;
             batchOrdinals[batchCount] = ordinal;
             if (++batchCount == BATCH)
                 submitBatch();
+            return edgeBytes;
+        }
+
+        /** The memory of the vectors held, and the code slots charged, until the model is fixed. */
+        long sampleBytes()
+        {
+            return codes == null ? sample.size() * vectorBytes + spanBytes : 0;
+        }
+
+        /** The memory charged to the limiter for {@code nodes} nodes. */
+        long ramBytesUsed(int nodes)
+        {
+            long bytes = edgeBytes * nodes;
+            return codes == null ? bytes + sampleBytes() : bytes + codes.live().ramBytesUsed() + maxInFlight * BATCH * vectorBytes;
         }
 
         /** Fixes the model and the NVQ mean from the sample, then encodes and inserts the sample. */
-        private void start() throws IOException
+        private void start(int storeCapacity) throws IOException
         {
             startNanos = nanoTime();
-            var indexConfig = context.getIndexWriterConfig();
             if (ash == null)
             {
                 // with no model to inherit, train one on the sample, as JVector does before a build
@@ -924,7 +1023,7 @@ public class CompactionGraph implements Closeable, Accountable
             nvqBytes = nvq.compressedVectorSize();
             nvqChannel = FileChannel.open(nvqFile.toJavaIOFile().toPath(), StandardOpenOption.CREATE, StandardOpenOption.READ,
                                           StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING);
-            codes = ash.vectorsBuilder(capacity);
+            codes = ash.vectorsBuilder(storeCapacity);
             scores = BuildScoreProvider.ashBuildScoreProvider(codes.live());
             builder = newGraphBuilder(scores);
             for (int i = 0; i < sample.size(); i++)
@@ -994,7 +1093,7 @@ public class CompactionGraph implements Closeable, Accountable
         private void encodeAndInsert(VectorFloat<?>[] vectors, int[] ordinals, int count) throws IOException
         {
             codes.encode(vectors, ordinals, count);
-            var buffer = nvqBuffers.get();
+            var buffer = ByteBuffer.allocate(nvqBytes);
             for (int i = 0; i < count; i++)
             {
                 buffer.clear();
@@ -1012,8 +1111,9 @@ public class CompactionGraph implements Closeable, Accountable
         /** Encodes and inserts what is left, waits for every batch, and keeps the codes. */
         void finish() throws IOException
         {
+            // a segment that ends before the model is fixed is given codes for its ordinals only, as charged in add
             if (codes == null)
-                start();
+                start(maxOrdinal + 1);
             if (batchCount > 0)
                 submitBatch();
             long waitStart = nanoTime();
@@ -1030,8 +1130,7 @@ public class CompactionGraph implements Closeable, Accountable
         {
             try
             {
-                var buffer = nvqBuffers.get();
-                buffer.clear();
+                var buffer = ByteBuffer.allocate(nvqBytes);
                 long position = (long) ordinal * nvqBytes;
                 while (buffer.hasRemaining())
                 {
@@ -1045,7 +1144,7 @@ public class CompactionGraph implements Closeable, Accountable
             }
             catch (IOException e)
             {
-                throw new java.io.UncheckedIOException(e);
+                throw new UncheckedIOException(e);
             }
         }
 
@@ -1105,8 +1204,9 @@ public class CompactionGraph implements Closeable, Accountable
      * vector being added to the graph, then `ordinal` and `vector` fields will be populated, otherwise
      * they will be null.
      * <p>
-     * bytesUsed is always populated and always non-negative (it will be smaller, but not zero,
-     * when adding a vector that already exists in the graph to a new row).
+     * bytesUsed is always populated and non-negative (it will be smaller, but not zero,
+     * when adding a vector that already exists in the graph to a new row), except when a streaming ASH graph frees
+     * the sample it held.
      */
     public static class InsertionResult
     {
