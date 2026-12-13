@@ -267,6 +267,12 @@ public class CassandraOnHeapGraph<T> implements Accountable
             sum[d] += scratch.get(d);
     }
 
+    /** The graph builder. */
+    GraphIndexBuilder builder()
+    {
+        return builder;
+    }
+
     public boolean isEmpty()
     {
         return postingsMap.values().stream().allMatch(VectorPostings::isEmpty);
