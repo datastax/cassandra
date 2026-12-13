@@ -62,6 +62,8 @@ import org.apache.cassandra.utils.Clock;
 
 import static java.util.Collections.singletonList;
 
+import static org.apache.cassandra.config.CassandraRelevantProperties.SAI_VECTOR_LIVE_INDEX;
+import static org.apache.cassandra.config.CassandraRelevantProperties.SAI_VECTOR_LIVE_INDEX_TRAINING_VECTORS;
 import static org.apache.cassandra.config.CassandraRelevantProperties.TEST_INVALID_LEGACY_SSTABLE_ROOT;
 import static org.apache.cassandra.config.CassandraRelevantProperties.TEST_CASSANDRA_TESTTAG;
 import static org.apache.cassandra.io.util.FileUtils.createTempFile;
@@ -247,6 +249,35 @@ public class StartupChecksTest
         for (File f : legacySSTableRoot.tryList())
             Files.copy(f.toPath(), targetDir.resolve(f.name()));
 
+    }
+
+    @Test
+    public void testSaiVectorSettings() throws Exception
+    {
+        startupChecks = startupChecks.withTest(StartupChecks.checkSaiVectorSettings);
+        // a PQ memtable index trains 256 clusters, so it needs at least 256 training vectors
+        try (WithProperties properties = new WithProperties().set(SAI_VECTOR_LIVE_INDEX, "pq").set(SAI_VECTOR_LIVE_INDEX_TRAINING_VECTORS, 100))
+        {
+            verifyFailure(startupChecks, "must be 0 (the default) or at least 256");
+        }
+        try (WithProperties properties = new WithProperties().set(SAI_VECTOR_LIVE_INDEX, "pq").set(SAI_VECTOR_LIVE_INDEX_TRAINING_VECTORS, 256))
+        {
+            startupChecks.verify(options);
+        }
+        // fewer than JVector's recommended 64 vectors per cluster start, with a warning
+        try (WithProperties properties = new WithProperties().set(SAI_VECTOR_LIVE_INDEX, "pq").set(SAI_VECTOR_LIVE_INDEX_TRAINING_VECTORS, 1000))
+        {
+            startupChecks.verify(options);
+            assertWarningLogged("trains the PQ memtable index's 256 clusters on fewer than JVector's recommended 16384 vectors");
+        }
+        try (WithProperties properties = new WithProperties().set(SAI_VECTOR_LIVE_INDEX, "aint8").set(SAI_VECTOR_LIVE_INDEX_TRAINING_VECTORS, 100))
+        {
+            startupChecks.verify(options);
+        }
+        try (WithProperties properties = new WithProperties().set(SAI_VECTOR_LIVE_INDEX_TRAINING_VECTORS, -1))
+        {
+            verifyFailure(startupChecks, "must not be negative");
+        }
     }
 
     private void verifyFailure(StartupChecks tests, String message)

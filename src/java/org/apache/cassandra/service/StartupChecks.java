@@ -67,6 +67,7 @@ import org.apache.cassandra.dht.Murmur3Partitioner;
 import org.apache.cassandra.exceptions.ConfigurationException;
 import org.apache.cassandra.exceptions.StartupException;
 import org.apache.cassandra.index.sai.StorageAttachedIndex;
+import org.apache.cassandra.index.sai.disk.vector.JVectorVersionUtil;
 import org.apache.cassandra.io.sstable.Descriptor;
 import org.apache.cassandra.io.sstable.UUIDBasedSSTableId;
 import org.apache.cassandra.io.sstable.format.bti.BtiFormat;
@@ -160,6 +161,7 @@ public class StartupChecks
                                                                       checkLegacyAuthTables,
                                                                       checkYamlConfig,
                                                                       checkTableSettings,
+                                                                      checkSaiVectorSettings,
                                                                       new DataResurrectionCheck());
 
     private final static String WARN_SUFFIX = " This will impact your level of production support.";
@@ -910,6 +912,22 @@ public class StartupChecks
             if (!DatabaseDescriptor.getGuardrailsConfig().getWriteConsistencyLevelsDisallowed().contains(ConsistencyLevel.ANY))
                 logger.warn("Guardrails value \"{}\" for write_consistency_levels_disallowed does not contain \"ANY\". {}",
                             StringUtils.join(DatabaseDescriptor.getGuardrailsConfig().getWriteConsistencyLevelsDisallowed(), ','), WARN_SUFFIX);
+        }
+    };
+
+    public static final StartupCheck checkSaiVectorSettings = new StartupCheck()
+    {
+        @Override
+        public void execute(StartupChecksOptions options) throws StartupException
+        {
+            if (options.isDisabled(getStartupCheckType()))
+                return;
+            String error = JVectorVersionUtil.liveIndexSettingsError();
+            if (error != null)
+                throw new StartupException(StartupException.ERR_WRONG_CONFIG, error);
+            String warning = JVectorVersionUtil.liveIndexSettingsWarning();
+            if (warning != null)
+                logger.warn(warning);
         }
     };
 
