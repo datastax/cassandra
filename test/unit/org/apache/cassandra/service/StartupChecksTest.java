@@ -255,6 +255,10 @@ public class StartupChecksTest
     public void testSaiVectorSettings() throws Exception
     {
         startupChecks = startupChecks.withTest(StartupChecks.checkSaiVectorSettings);
+        try (WithProperties properties = new WithProperties().set(SAI_VECTOR_LIVE_INDEX, "ain8"))
+        {
+            verifyFailure(startupChecks, "must be one of fp, aint8, pq, got ain8");
+        }
         // a PQ memtable index trains 256 clusters, so it needs at least 256 training vectors
         try (WithProperties properties = new WithProperties().set(SAI_VECTOR_LIVE_INDEX, "pq").set(SAI_VECTOR_LIVE_INDEX_TRAINING_VECTORS, 100))
         {
