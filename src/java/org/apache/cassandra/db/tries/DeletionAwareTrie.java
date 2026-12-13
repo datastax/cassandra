@@ -556,6 +556,12 @@ extends BaseTrie<T, DeletionAwareCursor<T, D>, DeletionAwareTrie<T, D>>
         };
     }
 
+    /// Return true iff the trie has a deletion branch at its root.
+    default boolean hasDeletionBranchAtRoot()
+    {
+        return cursor(Direction.FORWARD).deletionBranchCursor(Direction.FORWARD) != null;
+    }
+
     /// Return any deletion started at the root of the deletion trie. This is an
     /// efficient alternative of `applicableDeletion(EMPTY)`, taking advantage of
     /// the fact that the root cannot carry an applicable deletion from a previous
@@ -710,7 +716,7 @@ extends BaseTrie<T, DeletionAwareCursor<T, D>, DeletionAwareTrie<T, D>>
     }
 
     /// Returns a view of this trie where all live content and deletions are processed through the given mapping
-    /// functions.
+    /// functions. The deletion mapper is applied to the deletion branches as described in [RangeTrie#mapValues].
     default <V, E extends RangeState<E>> DeletionAwareTrie<V, E> mapValuesAndDeletions(Function<T, V> mapper, Function<D, E> deletionMapper)
     {
         return dir -> new ContentMappingCursor.DeletionAware<>(mapper, deletionMapper, cursor(dir));

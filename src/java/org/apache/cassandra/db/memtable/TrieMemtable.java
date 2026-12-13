@@ -218,6 +218,15 @@ public class TrieMemtable extends AbstractShardedMemtable
     }
 
     @Override
+    public void writeComplete()
+    {
+        super.writeComplete();
+
+        for (MemtableShard shard : shards)
+            shard.data.stopRecycling();
+    }
+
+    @Override
     public void discard()
     {
         super.discard();
@@ -457,7 +466,9 @@ public class TrieMemtable extends AbstractShardedMemtable
                                                                                : metadata.regularColumns(),
                                     column));
 
-        Object cell = mergedTrie.get(key);
+        // Only one shard can hold the key; go to it directly to use the fast get of the in-memory trie instead of
+        // walking a merge cursor over all shards.
+        Object cell = shards[boundaries.getShardForKey(partitionKey)].data.get(key);
         if (!(cell instanceof CellData))
             return null;
         return ((CellData<?, ?>) cell).toCell(column, null)
@@ -746,6 +757,9 @@ public class TrieMemtable extends AbstractShardedMemtable
             TriePartitionUpdater updater = getAndConfigureUpdater(indexer);
             try
             {
+                // Merge columns before applying the update, because a reader may otherwise miss a column.
+                columns = columns.mergeTo(update.columns());
+
                 try
                 {
                     this.cellDataBufferManager.opOrderGroup = opGroup;
@@ -764,9 +778,9 @@ public class TrieMemtable extends AbstractShardedMemtable
                     updateLiveDataSize(updater.dataSize);
                     updateCurrentOperations(update.operationCount());
 
-                    columns = columns.mergeTo(update.columns());
                     stats = stats.mergeWith(update.stats());
                 }
+                this.cellDataBufferManager.opOrderGroup = null;
             }
             finally
             {
@@ -1324,6 +1338,12 @@ public class TrieMemtable extends AbstractShardedMemtable
         }
 
         @Override
+        public void stopRecycling()
+        {
+            manager.stopRecycling();
+        }
+
+        @Override
         public long usedSizeOnHeap()
         {
             return manager.onHeapSize();
@@ -1388,6 +1408,8 @@ public class TrieMemtable extends AbstractShardedMemtable
         abstract void completeMutation();
         /// See [org.apache.cassandra.db.tries.MemoryManager#abortMutation]
         abstract void abortMutation();
+        /// See [org.apache.cassandra.db.tries.MemoryManager#stopRecycling]
+        abstract void stopRecycling();
 
         /// See [org.apache.cassandra.db.tries.MemoryManager#unusedReservedOnHeapMemory]
         @VisibleForTesting
@@ -1463,6 +1485,12 @@ public class TrieMemtable extends AbstractShardedMemtable
         }
 
         @Override
+        void stopRecycling()
+        {
+            buffers.stopRecycling();
+        }
+
+        @Override
         @VisibleForTesting
         long unusedReservedOnHeapMemory()
         {
@@ -1533,6 +1561,12 @@ public class TrieMemtable extends AbstractShardedMemtable
 
         @Override
         public void abortMutation()
+        {
+            // Nothing needed as we can't recycle allocator memory
+        }
+
+        @Override
+        void stopRecycling()
         {
             // Nothing needed as we can't recycle allocator memory
         }

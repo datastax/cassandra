@@ -32,7 +32,22 @@ public interface BatchlogManagerMBean
     public long getTotalBatchesReplayed();
 
     /**
-     * Forces batchlog replay. Blocks until completion.
+     * @return number of batches replayed since node start for which at least one hint was written, because a
+     *         replica was down, failed, or did not acknowledge the replayed mutations in time. A batch is counted
+     *         once its mutations complete, even while it stays in the batchlog awaiting its interceptor callback,
+     *         so this can transiently exceed {@link #getTotalBatchesReplayed()}; like that counter, it may count a
+     *         batch again if a replay cycle aborts and the batch is later replayed from scratch. Same value as the
+     *         {@code org.apache.cassandra.metrics:type=Storage,name=HintedBatchlogReplays} meter.
+     */
+    public long getHintedBatchesReplayed();
+
+    /**
+     * Forces batchlog replay. Blocks until completion. Fails, after replaying the others, while batches written at a
+     * messaging version this node does not decode are kept in the batchlog (an ExecutionException caused by an
+     * IllegalStateException that lists them). Fails at a batch at a version it decodes that cannot be decoded, after
+     * replaying and deleting the batches before it; the batches after it wait for the next replay (an
+     * IllegalStateException without a cause, whose message names the batch and carries its decoding error and the
+     * kept batches).
      */
     public void forceBatchlogReplay() throws Exception;
 }

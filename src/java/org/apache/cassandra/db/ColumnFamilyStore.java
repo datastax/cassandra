@@ -1473,14 +1473,18 @@ public class ColumnFamilyStore implements ColumnFamilyStoreMBean, Memtable.Owner
             if (logger.isTraceEnabled())
                 logger.trace("Flush task for task {}@{} waited {} ms at the barrier", hashCode(), name, TimeUnit.NANOSECONDS.toMillis(nanoTime() - start));
 
-            // mark all memtables as flushing, removing them from the live memtable list
-            for (Map.Entry<ColumnFamilyStore, Memtable> entry : memtables.entrySet())
-                entry.getKey().data.markFlushing(entry.getValue());
-
-            metric.memtableSwitchCount.inc();
-
             try
             {
+                // mark all memtables as flushing, removing them from the live memtable list, and let them know that all
+                // writes to them have completed
+                for (Map.Entry<ColumnFamilyStore, Memtable> entry : memtables.entrySet())
+                {
+                    entry.getKey().data.markFlushing(entry.getValue());
+                    entry.getValue().writeComplete();
+                }
+
+                metric.memtableSwitchCount.inc();
+
                 boolean first = true;
                 // Flush "data" memtable with non-cf 2i first;
                 for (Map.Entry<ColumnFamilyStore, Memtable> entry : memtables.entrySet())
@@ -1815,11 +1819,7 @@ public class ColumnFamilyStore implements ColumnFamilyStoreMBean, Memtable.Owner
             {
                 RequestSensors sensors = requestTracker.get();
                 if (sensors != null)
-                {
-                    Context puContext = Context.from(this.metadata.get());
-                    sensors.registerSensor(puContext, Type.WRITE_BYTES);
-                    sensors.incrementSensor(puContext, Type.WRITE_BYTES, dataSize);
-                }
+                    sensors.incrementSensor(Context.from(this.metadata.get()), Type.WRITE_BYTES, dataSize);
             }
         }
         catch (RuntimeException e)
@@ -2019,6 +2019,22 @@ public class ColumnFamilyStore implements ColumnFamilyStoreMBean, Memtable.Owner
     public CompactionManager.AllSSTableOpStatus scrub(boolean disableSnapshot, IScrubber.Options options, int jobs) throws ExecutionException, InterruptedException
     {
         return scrub(disableSnapshot, false, options, jobs);
+    }
+
+    public CompactionManager.AllSSTableOpStatus scrub(boolean disableSnapshot, boolean skipCorrupted, IScrubber.OverwriteTTLMode overwriteTTLMode, boolean checkData, int jobs) throws ExecutionException, InterruptedException
+    {
+        return scrub(disableSnapshot, skipCorrupted, overwriteTTLMode, false, checkData, jobs);
+    }
+
+    @VisibleForTesting
+    public CompactionManager.AllSSTableOpStatus scrub(boolean disableSnapshot, boolean skipCorrupted, IScrubber.OverwriteTTLMode overwriteTTLMode, boolean alwaysFail, boolean checkData, int jobs) throws ExecutionException, InterruptedException
+    {
+        IScrubber.Options options = IScrubber.options()
+                                             .skipCorrupted(skipCorrupted)
+                                             .checkData(checkData)
+                                             .overwriteTTLMode(overwriteTTLMode)
+                                             .build();
+        return scrub(disableSnapshot, alwaysFail, options, jobs);
     }
 
     @VisibleForTesting

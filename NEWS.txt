@@ -15,10 +15,9 @@ the node sstables, commitlog, hints and messaging version will stay compatible w
 2038 will still be the limit, and it will be possible to rollback to the previous version. To upgrade:
  - Do a rolling upgrade to 5.0 where 2038 will still be the limit. At this point, the node won't write
  anything incompatible with Cassandra 4.x, and you would still be able to rollback to that version.
- - Do a rolling restart setting storage_compatibility_mode=UPGRADING. Once all nodes
- are in storage version 5, 2106 will become the new limit.
- - Do a rolling restart setting storage_compatibility_mode=NONE. Now mixed
- 2038 and 2106 nodes are no longer possible.
+ - Do a rolling restart setting storage_compatibility_mode=UPGRADING. 2038 is still the limit.
+ - Do a rolling restart setting storage_compatibility_mode=NONE. 2106 becomes the limit on
+ each node started in NONE.
 Notice the yaml property needs to be set all the time for all executables and tools. It
 will be removed in future versions when 2038 nodes are no longer possible.
 
@@ -65,14 +64,60 @@ restore snapshots created with the previous major version using the
 'sstableloader' tool. You can upgrade the file format of your snapshots
 using the provided 'sstableupgrade' tool.
 
+UPGRADING FROM HCD 1.2 (HCD-632)
+================================
+
+An HCD 1.2 cassandra.yaml is accepted with these differences:
+    - `enable_uuid_sstable_identifiers` is a deprecated alias of `uuid_sstable_identifiers_enabled`.
+    - `hints_request_timeout_in_ms` is a deprecated alias of `hints_request_timeout`.
+    - `repair_prepare_message_timeout_in_ms` is a deprecated alias of `repair_prepare_message_timeout`. The alias
+      accepts a number of milliseconds (HCD 1.2) as well as a duration such as `10000ms` (earlier HCD 2.0 builds).
+    - `aggregation_subpage_size_in_kb` is a deprecated alias of `aggregation_subpage_size` (e.g. `2048KiB`).
+    - `sai_options.segment_write_buffer_space_mb` is a deprecated alias of `sai_options.segment_write_buffer_size`
+      (e.g. `1024MiB`), the name used by Apache Cassandra 5.0 and by the cassandra.yaml comments.
+The following HCD 1.2 properties are not accepted and must be removed or translated before the upgrade,
+otherwise the node does not start ("Invalid yaml. Please remove properties [...]"):
+    - the `guardrails:` block (commented out in the HCD 1.2 cassandra.yaml): guardrails are top-level
+      properties with different names, see the `*_warn_threshold`, `*_fail_threshold` and `*_enabled`
+      guardrail properties in cassandra.yaml.
+    - `max_total_hints_size_in_mb`: there is no node-wide limit any more, see `max_hints_size_per_host`.
+    - the HCD 1.2 `memtable:` default options map (e.g. `memtable: {class: TrieMemtable}`): use
+      `memtable.configurations` and its `default` entry instead.
+    - `commitlog_sync_batch_window_in_ms`, `commitlog_periodic_queue_size`, `concurrent_replicates` and
+      `native_transport_max_negotiable_protocol_version`, removed in 5.0.
+
 5.0.9
 =====
 
+New features
+------------
+    - Storage-attached indexes (SAI) on string columns support LIKE restrictions with the '%' and '_' wildcards
+      and optional escaping with ESCAPE, e.g. LIKE 'a!_%' ESCAPE '!'. Indexes with an analyzer ('case_sensitive':
+      false, 'normalize', 'ascii', 'index_analyzer', 'query_analyzer') don't serve these restrictions. No index
+      rebuild, new index version or messaging change is needed.
+    - SAI indexes serve range restrictions (<, <=, >, >=) and the inequalities (!=, NOT IN) on text, ascii, boolean
+      and uuid columns. Strings are ordered by their bytes (code points, no collation). Indexes with an analyzer
+      ('case_sensitive': false, 'normalize', 'ascii', 'index_analyzer', 'query_analyzer') don't serve these
+      restrictions. No index rebuild, new index version or messaging change is needed.
+
 Upgrading
 ---------
+    - Breaking change in CQL LIKE patterns: every '%' is now a wildcard wherever it appears (previously only the
+      leading and trailing ones), '_' is now a single-character wildcard (previously a literal character), and a
+      pattern without wildcards matches only equal values. Queries whose pattern contains '_' or an inner '%' may
+      match more rows; use ESCAPE to match them literally.
+    - Use LIKE on SAI-indexed columns only once all nodes are upgraded: older replicas don't serve it from the index
+      and filter it with the old semantics.
+    - Use range and inequality restrictions on SAI-indexed text, ascii, boolean and uuid columns only once all nodes
+      are upgraded: older replicas don't serve them from the index.
     - memtable_offheap_space: 0 is now rejected at startup when memtable_allocation_type is
     offheap_buffers or offheap_objects. Set a positive memtable_offheap_space, or an allocation
     type that does not allocate off-heap. See CASSANDRA-21019.
+    - In storage_compatibility_mode UPGRADING, expirations stay limited to 2038-01-19T03:14:06Z, as in HCD_1 and
+      CASSANDRA_4; only a node in NONE accepts them up to 2106. Earlier releases lifted the limit in UPGRADING once
+      every node ran 5.0, although the nodes still in HCD_1 or CASSANDRA_4 stored such expirations in formats that read
+      them back as invalid, expiring on 2106-02-07. Clients such as CQLSSTableWriter and the offline tools run as in
+      NONE in every mode and accept them.
 
 5.0.7
 ======
@@ -457,6 +502,7 @@ Upgrading
       being null again. In the JMX MBean `org.apache.cassandra.db:type=StorageService`, the setter method
       `setSSTablePreemptiveOpenIntervalInMB`still takes `intervalInMB` negative numbers for disabled.
     - `enable_uuid_sstable_identifiers` parameter from 4.1 alpha1 was renamed to `uuid_sstable_identifiers_enabled`.
+      The old name is still accepted as a deprecated alias, see "UPGRADING FROM HCD 1.2" (HCD-632).
     - `index_summary_resize_interval_in_minutes = -1` is equivalent to index_summary_resize_interval being set to `null` or
       disabled. In the JMX MBean `org.apache.cassandra.db:type=IndexSummaryManager`, the setter method `setResizeIntervalInMinutes` still takes
       `resizeIntervalInMinutes = -1` for disabled.
