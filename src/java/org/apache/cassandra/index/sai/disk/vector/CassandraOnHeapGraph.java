@@ -302,7 +302,7 @@ public class CassandraOnHeapGraph<T> implements Accountable
         return vectorValues.size();
     }
 
-    /** The graph builder: the live index's, whose graph is empty while it is cold, or this index's own. */
+    /** The graph builder: the live index's or this index's own. */
     private GraphIndexBuilder builder()
     {
         return liveIndex != null ? liveIndex.builder() : builder;
@@ -364,7 +364,7 @@ public class CassandraOnHeapGraph<T> implements Accountable
     public boolean isReachable(VectorFloat<?> vector) throws IOException
     {
         int ordinal = getOrdinal(vector);
-        if (ordinal < 0 || (liveIndex != null && !liveIndex.hasModel()))
+        if (ordinal < 0)
             return true;
         var graph = builder().getGraph();
         try (var view = graph.getView())
@@ -654,19 +654,6 @@ public class CassandraOnHeapGraph<T> implements Accountable
             rerankK = limit;
 
         Bits bits = hasDeletions ? BitsUtil.bitsIgnoringDeleted(toAccept, postingsByOrdinal) : toAccept;
-        if (liveIndex != null && !liveIndex.hasModel())
-        {
-            // A cold live index has no graph yet; it scores every vector it has recorded exactly, a bounded number, so
-            // the results hold every accepted vector in order and need no resuming.
-            long start = nanoTime();
-            // exact scores need no reranking, so every vector is both a candidate and a result
-            int all = Math.max(limit, vectorValues.size());
-            var result = liveIndex.search(queryVector, all, all, bits);
-            long elapsed = nanoTime() - start;
-            context.addAnnGraphSearchLatency(elapsed);
-            // exact scores, so a threshold search keeps exactly the vectors at or above it
-            return CloseableIterator.wrap(Arrays.stream(result.getNodes()).filter(n -> threshold <= 0 || n.score >= threshold).iterator());
-        }
         var graphAccessManager = searchers.get();
         var searcher = graphAccessManager.get();
         searcher.usePruning(usePruning);
@@ -716,7 +703,7 @@ public class CassandraOnHeapGraph<T> implements Accountable
      */
     public boolean preFlush(ToIntFunction<T> postingTransformer)
     {
-        // a cold live index fixes its model and builds its graph now, on the vectors it has
+        // fix the live index's model: finish a training under way, or train now with finishModelAtFlush
         if (liveIndex != null)
             liveIndex.prepareForFlush();
         // no vectors are added from here on, so the model is final: the next memtable index starts from it (for
