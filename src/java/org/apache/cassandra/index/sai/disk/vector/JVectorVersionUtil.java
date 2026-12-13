@@ -20,6 +20,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 import com.google.common.annotations.VisibleForTesting;
 
+import io.github.jbellis.jvector.graph.StreamingPQIndex;
 import io.github.jbellis.jvector.management.GraphIndexBuilderConfig;
 
 import org.apache.cassandra.config.CassandraRelevantProperties;
@@ -38,6 +39,44 @@ public class JVectorVersionUtil
     public static final int NUM_SUB_VECTORS = CassandraRelevantProperties.SAI_VECTOR_NVQ_NUM_SUB_VECTORS.getInt();
 
     private static final AtomicBoolean graphBuilderSettingsApplied = new AtomicBoolean();
+
+    /** Clusters per subspace that a PQ memtable index trains, as flushes do. */
+    public static final int LIVE_PQ_CLUSTERS = 256;
+
+    /**
+     * Why the node's memtable vector index settings are invalid, or null if they are valid. A PQ memtable index trains
+     * {@link #LIVE_PQ_CLUSTERS} clusters per subspace, so it needs at least that many training vectors.
+     */
+    public static String liveIndexSettingsError()
+    {
+        var training = CassandraRelevantProperties.SAI_VECTOR_LIVE_INDEX_TRAINING_VECTORS;
+        int trainingVectors = training.getInt();
+        if (trainingVectors < 0)
+            return training.getKey() + " must not be negative, got " + trainingVectors;
+        var kind = CassandraRelevantProperties.SAI_VECTOR_LIVE_INDEX;
+        if ("pq".equalsIgnoreCase(kind.getString()) && trainingVectors > 0 && trainingVectors < LIVE_PQ_CLUSTERS)
+            return training.getKey() + " must be 0 (the default) or at least " + LIVE_PQ_CLUSTERS + " with " +
+                   kind.getKey() + "=pq, got " + trainingVectors;
+        return null;
+    }
+
+    /**
+     * A warning about the node's memtable vector index settings, or null if there is none: a PQ memtable index trained
+     * on fewer vectors than JVector recommends for its clusters gives less accurate codes.
+     */
+    public static String liveIndexSettingsWarning()
+    {
+        var training = CassandraRelevantProperties.SAI_VECTOR_LIVE_INDEX_TRAINING_VECTORS;
+        int trainingVectors = training.getInt();
+        int recommended = StreamingPQIndex.DEFAULT_POINTS_PER_CLUSTER * LIVE_PQ_CLUSTERS;
+        if ("pq".equalsIgnoreCase(CassandraRelevantProperties.SAI_VECTOR_LIVE_INDEX.getString())
+            && trainingVectors >= LIVE_PQ_CLUSTERS && trainingVectors < recommended)
+            return training.getKey() + '=' + trainingVectors + " trains the PQ memtable index's " + LIVE_PQ_CLUSTERS +
+                   " clusters on fewer than JVector's recommended " + recommended + " vectors (" +
+                   StreamingPQIndex.DEFAULT_POINTS_PER_CLUSTER + " per cluster), so its codes may be less accurate; " +
+                   "0 uses the recommended count.";
+        return null;
+    }
 
     /**
      * Applies the node's graph builder settings to JVector, whose graph builders read them from a process-wide,

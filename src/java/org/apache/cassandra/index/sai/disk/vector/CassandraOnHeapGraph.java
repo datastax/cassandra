@@ -269,7 +269,7 @@ public class CassandraOnHeapGraph<T> implements Accountable
                 liveIndex = model != null
                             ? StreamingPQIndex.withModel(vectorValues, model, builders, options)
                             : StreamingPQIndex.coldStart(vectorValues, similarityFunction, preferredCompression.getCompressedSize(),
-                                                         256, builders, options);
+                                                         JVectorVersionUtil.LIVE_PQ_CLUSTERS, builders, options);
             }
             else
             {
