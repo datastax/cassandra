@@ -684,7 +684,7 @@ commitlog_disk_access_mode: legacy
 
 # Compression to apply to SSTables as they flush for compressed tables.
 # Note that tables without compression enabled, or whose compression includes
-# an encryption component do not respect this flag.
+# an encryption component, do not respect this flag.
 #
 # As high ratio compressors like LZ4HC, Zstd, and Deflate can potentially
 # block flushes for too long, the default is to flush with a known fast
@@ -1398,9 +1398,10 @@ native_transport_timeout: 12000ms
 # internode_tcp_user_timeout: 30000ms
 
 # The amount of time unacknowledged data is allowed on a streaming connection.
-# The default is 5 minutes. Increase it or set it to 0 in order to increase the timeout.
+# The default is 10 minutes. Increase it or set it to 0 in order to increase the timeout.
+# Make sure it is long enough for keep-alives to fit in
 # Min unit: ms
-# internode_streaming_tcp_user_timeout: 300000ms
+# internode_streaming_tcp_user_timeout: 600000ms
 
 # Global, per-endpoint and per-connection limits imposed on messages queued for delivery to other nodes
 # and waiting to be processed on arrival from other nodes in the cluster.  These limits are applied to the on-wire
@@ -1985,7 +1986,7 @@ report_unconfirmed_repaired_data_mismatches: false
 
 # This is the page size used internally by aggregation queries. It aims to limit the memory used by aggregation
 # queries when there is a lot of data to aggregate.
-# aggregation_subpage_size_in_kb: 2048
+# aggregation_subpage_size: 2048KiB
 
 #########################
 # EXPERIMENTAL FEATURES #
@@ -2329,7 +2330,7 @@ drop_compact_storage_enabled: false
 #
 # This will also determine if certain features that depend on newer formats are available. For example, extended TTL
 # (up to 2106) depends on the sstable, commit-log, hints, and messaging versions introduced by Cassandra 5.0, so that
-# feature won't be available if this property is set to HCD_1.
+# feature is only available in NONE.
 #
 # Possible values are:
 #
@@ -2343,7 +2344,7 @@ drop_compact_storage_enabled: false
 # . Do a rolling upgrade, starting all nodes in HCD_1 compatibility mode.
 # . Once the new binary is rendered stable, do a rolling restart with the UPGRADING mode. The cluster will keep new
 #   features disabled until all nodes are started in the UPGRADING mode; when that happens, new features controlled by
-#   the storage compatibility mode are enabled.
+#   the storage compatibility mode are enabled. Expirations after 2038 wait for NONE.
 # . Do a rolling restart with all nodes starting with the NONE mode. This eliminates the cost of checking node versions
 #   and ensures stability. If Cassandra was started at the previous version by accident, a node with disabled
 #   compatibility mode would no longer toggle behaviors as when it was running in the UPGRADING mode.

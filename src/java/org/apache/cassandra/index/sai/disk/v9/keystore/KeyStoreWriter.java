@@ -24,7 +24,6 @@ import java.io.IOException;
 import javax.annotation.Nonnull;
 import javax.annotation.concurrent.NotThreadSafe;
 
-import io.micrometer.core.lang.NonNull;
 import org.apache.cassandra.index.sai.disk.format.IndexComponent;
 import org.apache.cassandra.index.sai.disk.io.IndexOutput;
 import org.apache.cassandra.index.sai.disk.v1.MetadataWriter;
@@ -86,9 +85,9 @@ public class KeyStoreWriter implements Closeable
      * @param blockShift        the block shift that is used to determine the block size
      * @param clustering        determines whether the keys will be written as ordered partitions
      */
-    public KeyStoreWriter(@NonNull IndexComponent.ForWrite keysDataComponent,
-                          @NonNull MetadataWriter metadataWriter,
-                          @NonNull NumericValuesWriter keysBlockOffsets,
+    public KeyStoreWriter(@Nonnull IndexComponent.ForWrite keysDataComponent,
+                          @Nonnull MetadataWriter metadataWriter,
+                          @Nonnull NumericValuesWriter keysBlockOffsets,
                           int blockShift,
                           boolean clustering) throws IOException
     {
@@ -121,7 +120,7 @@ public class KeyStoreWriter implements Closeable
      * Appends a key at the end of the sequence.
      *
      * @throws IOException              if write to disk fails
-     * @throws IllegalArgumentException if the key is not greater than the previous added key
+     * @throws IllegalArgumentException if the key is empty or not greater than the previous added key
      */
     public void add(final @Nonnull ByteComparable key) throws IOException
     {
@@ -129,6 +128,10 @@ public class KeyStoreWriter implements Closeable
         copyBytes(key, tempKey);
 
         BytesRef keyRef = tempKey.get();
+
+        // An empty key would be written as a repeat of the previous key
+        if (keyRef.length == 0)
+            throw new IllegalArgumentException("Keys must not be empty");
 
         if (clustering && inPartition && compareKeys(keyRef, prevKey.get()) <= 0)
                 throw new IllegalArgumentException("Clustering keys must be in ascending lexicographical order");

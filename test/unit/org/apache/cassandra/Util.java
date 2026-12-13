@@ -40,6 +40,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -1088,6 +1089,33 @@ public class Util
         collision.flip();
 
         return collision;
+    }
+
+    /** Generates distinct keys that share a token: {@code prefix} with {@code count} suffixes, in SSTable order. */
+    public static List<DecoratedKey> generateMurmurCollisions(IPartitioner partitioner, String prefix, int count)
+    {
+        List<DecoratedKey> keys = new ArrayList<>();
+        for (int i = 0; i < count; i++)
+            keys.add(partitioner.decorateKey(generateMurmurCollision(ByteBufferUtil.bytes(prefix), (byte) i)));
+        keys.sort(Comparator.naturalOrder());
+        return keys;
+    }
+
+    /**
+     * Generates the first {@code count} keys of {@code ByteBufferUtil.bytes(0), bytes(1), ...} whose tokens are
+     * strictly between the given ones.
+     */
+    public static List<DecoratedKey> generateKeysBetweenTokens(IPartitioner partitioner, Token low, Token high,
+                                                               int count)
+    {
+        List<DecoratedKey> keys = new ArrayList<>();
+        for (int i = 0; keys.size() < count; i++)
+        {
+            DecoratedKey key = partitioner.decorateKey(ByteBufferUtil.bytes(i));
+            if (key.getToken().compareTo(low) > 0 && key.getToken().compareTo(high) < 0)
+                keys.add(key);
+        }
+        return keys;
     }
 
     // Assumes a and b are positive

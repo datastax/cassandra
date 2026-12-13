@@ -496,6 +496,17 @@ abstract public class Plan
     }
 
     /**
+     * Replaces the node with the given {@code id} anywhere in the plan tree with {@code replacement}.
+     * If no node with that id is found the plan is returned unchanged.
+     */
+    final Plan replaceNode(int id, Plan replacement)
+    {
+        if (this.id == id)
+            return replacement;
+        return withUpdatedSubplans(subplan -> subplan.replaceNode(id, replacement));
+    }
+
+    /**
      * Returns the estimated cost of preparation steps
      * that must be done before returning the first row / key
      */
@@ -897,7 +908,14 @@ abstract public class Plan
         }
     }
 
-    abstract static class IndexScan extends Leaf
+    /**
+     * Marker interface for all the plan nodes that scan an index, either {@link IndexScan} or {@link ScoredIndexScan}.
+     */
+    public interface AnyIndexScan
+    {
+    }
+
+    abstract static class IndexScan extends Leaf implements AnyIndexScan
     {
         @Nullable
         protected final Expression predicate;
@@ -935,7 +953,7 @@ abstract public class Plan
             if (predicate != null)
             {
                 sb.append("predicate: ");
-                sb.append(predicate.toString(redaction == Redaction.REDACT));
+                sb.append(predicate.toString(redaction.shouldRedact()));
                 sb.append('\n');
             }
             if (ordering != null)
@@ -993,15 +1011,23 @@ abstract public class Plan
             // In the future we probably will need to take more index metrics into account
             // (e.g. number of distinct values).
 
-            double keysPerSSTable = (double) matchingKeysCount / factory.tableMetrics.sstables;
+            // there are no sstables when all the data is in memtables, avoid dividing by zero and getting NaN costs
+            double keysPerSSTable = factory.tableMetrics.sstables == 0
+                                    ? 0.0
+                                    : (double) matchingKeysCount / factory.tableMetrics.sstables;
 
             double skipCostFactor;
             double postingsCountFactor;
             double postingsCountExponent;
             double skipDistanceFactor;
             double skipDistanceExponent;
-            if (predicate == null || predicate.getOp() == Expression.Op.RANGE)
+            if (predicate == null
+                || predicate.getOp() == Expression.Op.RANGE
+                || predicate.getOp() == Expression.Op.PREFIX
+                || predicate.getOp() == Expression.Op.AUTOMATON)
             {
+                // prefix and pattern (automaton) predicates scan a range of terms and merge their posting lists,
+                // like range predicates
                 skipCostFactor = RANGE_SCAN_SKIP_COST;
                 postingsCountFactor = RANGE_SCAN_SKIP_COST_POSTINGS_COUNT_FACTOR;
                 postingsCountExponent = RANGE_SCAN_SKIP_COST_POSTINGS_COUNT_EXPONENT;
@@ -1543,7 +1569,7 @@ abstract public class Plan
      * Base class for index scans that return results in a computed order (ANN, BM25)
      * rather than the natural index order.
      */
-    abstract static class ScoredIndexScan extends Leaf
+    public abstract static class ScoredIndexScan extends Leaf implements AnyIndexScan
     {
         final Orderer ordering;
 
@@ -2086,6 +2112,24 @@ abstract public class Plan
             return intersection(subplans, nextId++);
         }
 
+        /**
+         * Constructs a plan node representing an intersection of the given plan with some additional subplans.
+         * If the given plan is already an intersection, the additional subplans are added to it.
+         *
+         * @param source a plan, possibly an intersection, to intersect with the additional subplans
+         * @param additional the subplans to be added to the intersection
+         */
+        public KeysIteration intersection(KeysIteration source, List<KeysIteration> additional)
+        {
+            List<KeysIteration> subplans = new ArrayList<>();
+            if (source instanceof Intersection)
+                subplans.addAll(((Intersection) source).subplansSupplier.orig);
+            else
+                subplans.add(source);
+            subplans.addAll(additional);
+            return intersection(subplans);
+        }
+
         private KeysIteration intersection(List<KeysIteration> subplans, int id)
         {
             if (subplans.contains(nothing))
@@ -2117,6 +2161,16 @@ abstract public class Plan
         public KeysIteration sort(@Nonnull KeysIteration source, @Nonnull Orderer ordering)
         {
             return sort(source, ordering, nextId++);
+        }
+
+        /**
+         * Constructs a {@link KeysSort} node unconditionally, without applying the collapsing optimisation
+         * that {@link #sort} uses. Use this when a {@code FILTER_THEN_SORT} override must be enforced even
+         * when the optimiser would otherwise produce a {@link ScoredIndexScan}.
+         */
+        public KeysSort sortForced(@Nonnull KeysIteration source, @Nonnull Orderer ordering)
+        {
+            return new KeysSort(this, nextId++, source, defaultAccess, ordering);
         }
 
         private KeysIteration sort(@Nonnull KeysIteration source, @Nonnull Orderer ordering, int id)

@@ -48,6 +48,7 @@ import org.apache.commons.lang3.builder.ToStringStyle;
 import com.google.common.math.IntMath;
 
 import org.apache.cassandra.cql3.Ordering;
+
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -67,6 +68,7 @@ import org.apache.cassandra.cql3.ResultSet;
 import org.apache.cassandra.cql3.Term;
 import org.apache.cassandra.cql3.VariableSpecifications;
 import org.apache.cassandra.cql3.WhereClause;
+import org.apache.cassandra.cql3.functions.Function;
 import org.apache.cassandra.cql3.restrictions.ExternalRestriction;
 import org.apache.cassandra.cql3.restrictions.Restrictions;
 import org.apache.cassandra.cql3.restrictions.StatementRestrictions;
@@ -79,7 +81,6 @@ import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.SchemaConstants;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.schema.TableMetadataRef;
-import org.apache.cassandra.cql3.functions.Function;
 import org.apache.cassandra.cql3.selection.RawSelector;
 import org.apache.cassandra.cql3.selection.ResultSetBuilder;
 import org.apache.cassandra.cql3.selection.Selectable;
@@ -592,12 +593,8 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
         if (restrictions.isKeyRange() && restrictions.usesSecondaryIndexing() && !SchemaConstants.isLocalSystemKeyspace(table.keyspace))
             Guardrails.nonPartitionRestrictedIndexQueryEnabled.ensureEnabled(state);
 
-        ReadQuery query = restrictions.isKeyRange()
-                        ? getRangeCommand(options, state, columnFilter, rowFilter, dataLimits, nowInSec, indexRegistry)
-                        : getSliceCommands(options, state, columnFilter, rowFilter, dataLimits, nowInSec, indexRegistry);
-
         // Handle additional validation for topK queries
-        if (query.isTopK())
+        if (restrictions.hasIndexBasedOrdering())
         {
             // We aren't going to allow SERIAL at all, so we can error out on those.
             checkFalse(options.getConsistency() == ConsistencyLevel.LOCAL_SERIAL ||
@@ -622,6 +619,15 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
             checkFalse(aggregationSpec != null, TOPK_AGGREGATION_ERROR);
         }
 
+        ReadQuery query;
+
+        if (rowFilter.isUnsatisfiable())
+            query = ReadQuery.empty(table, dataLimits);
+        else if (restrictions.isKeyRange())
+            query = getRangeCommand(options, state, columnFilter, rowFilter, dataLimits, nowInSec);
+        else
+            query = getSliceCommands(options, state, columnFilter, rowFilter, dataLimits, nowInSec);
+
         query.validateSelectOptions(selectOptions, state);
 
         // If there's a secondary index that the command can use, have it validate the request parameters.
@@ -641,10 +647,30 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
                                        Dispatcher.RequestTime requestTime,
                                        boolean unmask)
     {
+        ResultMessage.Rows msg;
         try (PartitionIterator data = query.execute(options.getConsistency(), state, requestTime))
         {
-            return processResults(data, options, selectors, nowInSec, userLimit, userOffset, aggregationSpec, unmask, state);
+            msg = processResults(data, options, selectors, nowInSec, userLimit, userOffset, aggregationSpec, unmask, state);
         }
+        // The iterator is now closed: any doOnClose callbacks (e.g. StorageProxy.getRangeSlice's populateCostSensors)
+        // have fired and sensor values are fully populated before we read them below.
+        RequestSensors sensors = RequestTracker.instance.get();
+        if (sensors != null)
+        {
+            sensors.syncAllSensors();
+
+            Context context = Context.from(this.table);
+            SensorsCustomParams.addSensorToCQLResponse(msg, options.getProtocolVersion(), sensors, context, Type.READ_BYTES);
+            SensorsCustomParams.addSensorToCQLResponse(msg, options.getProtocolVersion(), sensors, context, Type.READ_EXECUTION_TIME);
+            Context requestContext = Context.from(sensors);
+            SensorsCustomParams.addSensorToCQLResponse(msg, options.getProtocolVersion(), sensors, requestContext, Type.READ_COST);
+            SensorsCustomParams.addSensorToCQLResponse(msg, options.getProtocolVersion(), sensors, requestContext, Type.TOTAL_COST);
+            // Non-zero only for SERIAL/LOCAL_SERIAL reads (Paxos Prepare+Propose+optional replay Commit); zero
+            // for regular reads and silently skipped by addSensorToCQLResponse's zero-value guard in that case.
+            SensorsCustomParams.addSensorToCQLResponse(msg, options.getProtocolVersion(), sensors, context, Type.WRITE_EXECUTION_TIME);
+            SensorsCustomParams.addSensorToCQLResponse(msg, options.getProtocolVersion(), sensors, context, Type.WRITE_BYTES);
+        }
+        return msg;
     }
 
     @Override
@@ -784,11 +810,24 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
         {
             msg = processResults(partitions, options, selectors, nowInSec, userLimit, userOffset, aggregationSpec, unmask, state.getClientState());
         }
-
+        // The iterator is now closed: any doOnClose callbacks (e.g. StorageProxy.getRangeSlice's populateCostSensors)
+        // have fired and sensor values are fully populated before we read them below.
         RequestSensors sensors = RequestTracker.instance.get();
-        Context context = Context.from(this.table);
-        Type sensorType = Type.READ_BYTES;
-        SensorsCustomParams.addSensorToCQLResponse(msg, options.getProtocolVersion(), sensors, context, sensorType);
+        if (sensors != null)
+        {
+            sensors.syncAllSensors();
+
+            Context context = Context.from(this.table);
+            SensorsCustomParams.addSensorToCQLResponse(msg, options.getProtocolVersion(), sensors, context, Type.READ_BYTES);
+            SensorsCustomParams.addSensorToCQLResponse(msg, options.getProtocolVersion(), sensors, context, Type.READ_EXECUTION_TIME);
+            Context requestContext = Context.from(sensors);
+            SensorsCustomParams.addSensorToCQLResponse(msg, options.getProtocolVersion(), sensors, requestContext, Type.READ_COST);
+            SensorsCustomParams.addSensorToCQLResponse(msg, options.getProtocolVersion(), sensors, requestContext, Type.TOTAL_COST);
+            // Non-zero only for SERIAL/LOCAL_SERIAL reads (Paxos Prepare+Propose+optional replay Commit); zero
+            // for regular reads and silently skipped by addSensorToCQLResponse's zero-value guard in that case.
+            SensorsCustomParams.addSensorToCQLResponse(msg, options.getProtocolVersion(), sensors, context, Type.WRITE_EXECUTION_TIME);
+            SensorsCustomParams.addSensorToCQLResponse(msg, options.getProtocolVersion(), sensors, context, Type.WRITE_BYTES);
+        }
 
         // Please note that the isExhausted state of the pager only gets updated when we've closed the page, so this
         // shouldn't be moved inside the 'try' above.
@@ -846,6 +885,8 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
                                    userOffset,
                                    aggregationSpec);
 
+        // Sensors are not tracked for internal execution: RequestSensors is only initialised by StorageProxy and the
+        // verb handlers (for internode messages), so RequestTracker.instance.get() always returns null here.
         try (ReadExecutionController executionController = query.executionController())
         {
             if (aggregationSpec == null && canSkipPaging(query.limits(), pageSize, query.isTopK()))
@@ -963,12 +1004,11 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
     }
 
     private ReadQuery getSliceCommands(QueryOptions options, ClientState state, ColumnFilter columnFilter,
-                                       RowFilter rowFilter, DataLimits limit, long nowInSec,
-                                       IndexRegistry indexRegistry)
+                                       RowFilter rowFilter, DataLimits limit, long nowInSec)
     {
         Collection<ByteBuffer> keys = restrictions.getPartitionKeys(options, state);
         if (keys.isEmpty())
-            return ReadQuery.empty(table);
+            return ReadQuery.empty(table, limit);
 
         if (restrictions.keyIsInRelation())
         {
@@ -977,7 +1017,7 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
 
         ClusteringIndexFilter filter = makeClusteringIndexFilter(options, state, columnFilter);
         if (filter == null || filter.isEmpty(table.comparator))
-            return ReadQuery.empty(table);
+            return ReadQuery.empty(table, limit);
 
         List<DecoratedKey> decoratedKeys = new ArrayList<>(keys.size());
         for (ByteBuffer key : keys)
@@ -1040,18 +1080,17 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
     }
 
     private ReadQuery getRangeCommand(QueryOptions options, ClientState state, ColumnFilter columnFilter,
-                                      RowFilter rowFilter, DataLimits limit, long nowInSec,
-                                      IndexRegistry indexRegistry)
+                                      RowFilter rowFilter, DataLimits limit, long nowInSec)
     {
         ClusteringIndexFilter clusteringIndexFilter = makeClusteringIndexFilter(options, state, columnFilter);
         if (clusteringIndexFilter == null)
-            return ReadQuery.empty(table);
+            return ReadQuery.empty(table, limit);
 
         // The LIMIT provided by the user is the number of CQL row he wants returned.
         // We want to have getRangeSlice to count the number of columns, not the number of keys.
         AbstractBounds<PartitionPosition> keyBounds = restrictions.getPartitionKeyBounds(options);
         if (keyBounds == null)
-            return ReadQuery.empty(table);
+            return ReadQuery.empty(table, limit);
 
         return PartitionRangeReadQuery.create(table, nowInSec, columnFilter, rowFilter, limit, new DataRange(keyBounds, clusteringIndexFilter));
     }
@@ -1358,7 +1397,7 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
             String msg = String.format("Read on table %s has exceeded the size warning threshold of %,d bytes", table, options.getCoordinatorReadSizeWarnThresholdBytes());
             ClientState state = ClientState.forInternalCalls();
             ClientWarn.instance.warn(msg + " with " + loggableTokens(options, state));
-            logger.warn("{} with query {}", msg, asCQL(options, state));
+            logger.warn("{} with query {}", msg, asRedactedCQL(options, state));
             if (store != null)
                 store.metric.coordinatorReadSizeWarnings.mark();
         }
@@ -1399,7 +1438,7 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
             ClientState state = ClientState.forInternalCalls();
             String clientMsg = msg + " with " + loggableTokens(options, state);
             ClientWarn.instance.warn(clientMsg);
-            logger.warn("{} with query {}", msg, asCQL(options, state));
+            logger.warn("{} with query {}", msg, asRedactedCQL(options, state));
             ColumnFamilyStore store = cfs();
             if (store != null)
             {
@@ -2027,7 +2066,7 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
         /** If ALLOW FILTERING was not specified, this verifies that it is not needed */
         private void checkNeedsFiltering(TableMetadata table, StatementRestrictions restrictions, ClientState state) throws InvalidRequestException
         {
-            if (parameters.allowFiltering && restrictions.hasIndxBasedOrdering())
+            if (parameters.allowFiltering && restrictions.hasIndexBasedOrdering())
             {
                 // ANN queries do not currently work correctly when filtering is required, so
                 // we fail even though ALLOW FILTERING was passed
@@ -2044,7 +2083,7 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
                     restrictions.throwRequiresAllowFilteringError(table, state);
                 }
                 if (restrictions.hasClusteringColumnsRestrictions()
-                    && restrictions.hasIndxBasedOrdering()
+                    && restrictions.hasIndexBasedOrdering()
                     && restrictions.hasClusterColumnRestrictionWithoutSupportingIndex(table))
                         restrictions.throwRequiresAllowFilteringError(table, state);
             }
@@ -2250,12 +2289,16 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
         }
     }
 
-    private String asCQL(QueryOptions options, ClientState state)
+    /**
+     * @return a CQL representation of this query for the specified options, with the values redacted so it can be
+     * safely written to logs
+     */
+    private String asRedactedCQL(QueryOptions options, ClientState state)
     {
         ColumnFilter columnFilter = selection.newSelectors(options).getColumnFilter();
         StringBuilder sb = new StringBuilder();
 
-        sb.append("SELECT ").append(queriedColumns().toCQLString(Redaction.NONE));
+        sb.append("SELECT ").append(queriedColumns().toCQLString(Redaction.REDACT));
         sb.append(" FROM ").append(table.keyspace).append('.').append(table.name);
         if (restrictions.isKeyRange() || restrictions.usesSecondaryIndexing())
         {
@@ -2280,12 +2323,12 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
                 // We put the row filter first because the data range can end by "ORDER BY"
                 if (!rowFilter.isEmpty())
                 {
-                    sb.append(rowFilter);
+                    sb.append(rowFilter.toCQLString(Redaction.REDACT));
                     if (!dataRange.isUnrestricted(table))
                         sb.append(" AND ");
                 }
                 if (!dataRange.isUnrestricted(table))
-                    sb.append(dataRange.toCQLString(table, rowFilter, Redaction.NONE));
+                    sb.append(dataRange.toCQLString(table, rowFilter, Redaction.REDACT));
             }
         }
         else
@@ -2300,7 +2343,6 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
 
             sb.append(" WHERE ");
 
-
             boolean compoundPk = table.partitionKeyColumns().size() > 1;
             if (compoundPk) sb.append('(');
             sb.append(ColumnMetadata.toCQLString(table.partitionKeyColumns()));
@@ -2309,7 +2351,7 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
             {
                 sb.append(" = ");
                 if (compoundPk) sb.append('(');
-                DataRange.appendKeyString(sb, table.partitionKeyType, Iterables.getOnlyElement(keys), Redaction.NONE);
+                DataRange.appendKeyString(sb, table.partitionKeyType, Iterables.getOnlyElement(keys), Redaction.REDACT);
                 if (compoundPk) sb.append(')');
             }
             else
@@ -2322,7 +2364,7 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
                         sb.append(", ");
 
                     if (compoundPk) sb.append('(');
-                    DataRange.appendKeyString(sb, table.partitionKeyType, key, Redaction.NONE);
+                    DataRange.appendKeyString(sb, table.partitionKeyType, key, Redaction.REDACT);
                     if (compoundPk) sb.append(')');
                     first = false;
                 }
@@ -2332,9 +2374,9 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
 
             RowFilter rowFilter = getRowFilter(options, state);
             if (!rowFilter.isEmpty())
-                sb.append(" AND ").append(rowFilter);
+                sb.append(" AND ").append(rowFilter.toCQLString(Redaction.REDACT));
 
-            String filterString = filter.toCQLString(table, rowFilter, Redaction.NONE);
+            String filterString = filter.toCQLString(table, rowFilter, Redaction.REDACT);
             if (!filterString.isEmpty())
                 sb.append(" AND ").append(filterString);
         }
