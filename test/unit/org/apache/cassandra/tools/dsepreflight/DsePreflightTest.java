@@ -59,6 +59,7 @@ import org.apache.cassandra.dsecompat.DseFixtures;
 import org.apache.cassandra.dsecompat.DseFixtures.DseVersion;
 import org.apache.cassandra.dsecompat.SlowDseUpgradeTests;
 import org.apache.cassandra.exceptions.ConfigurationException;
+import org.apache.cassandra.hints.Dse6HintsFiles;
 import org.apache.cassandra.hints.HintsDescriptorBytes;
 import org.apache.cassandra.index.StubIndex;
 import org.apache.cassandra.io.sstable.SSTableTxnWriter;
@@ -1193,6 +1194,62 @@ public class DsePreflightTest
     }
 
     /**
+     * A version-1 hints file HCD 2.0 wrote in the DSE 6.9 mode is read to its end: one a crash cut warns that DSE drops
+     * the hints after the cut, one that cannot be read warns that DSE does not deliver it whole.
+     */
+    @Test
+    public void hintsFilesOfHcdThatDseDeliversInPartWarn() throws IOException
+    {
+        DseNodeFixture node = node();
+        Path file = Dse6HintsFiles.write(node.hints, UUID.randomUUID(), 3);
+        String name = file.getFileName().toString();
+        byte[] whole = Files.readAllBytes(file);
+        assertThat(run(node).codes(Finding.Severity.WARNING)).doesNotContain("HINTS_TRUNCATED", "HINTS_DAMAGED");
+
+        Files.write(file, Arrays.copyOf(whole, whole.length - 10));
+        Run cut = assertReady(run(node));
+        assertThat(cut.messages("HINTS_TRUNCATED"))
+        .startsWith("hints files of HCD 2.0 of which DSE drops some hints: " + name + " (a partial entry at byte ");
+        assertThat(cut.codes(Finding.Severity.WARNING)).doesNotContain("HINTS_DAMAGED");
+
+        Path renamed = node.hints.resolve(name.replaceFirst("-\\d+-1\\.hints$", "-1-1.hints"));
+        Files.move(file, renamed);
+        assertThat(assertReady(run(node)).messages("HINTS_DAMAGED"))
+        .isEqualTo("hints files of HCD 2.0 that cannot be read to their end, which DSE does not deliver whole: " +
+                   renamed.getFileName() + " (its descriptor names it " + name + ')');
+        Files.delete(renamed);
+
+        // the descriptor is checked first: a byte of its header (the timestamp) or of its parameters changed
+        byte[] header = whole.clone();
+        header[5] ^= 1;
+        Files.write(file, header);
+        assertThat(assertReady(run(node)).messages("HINTS_DAMAGED"))
+        .isEqualTo("hints files of HCD 2.0 that cannot be read to their end, which DSE does not deliver whole: " +
+                   name + " (IOException: the checksum of its header does not match)");
+        byte[] parameters = whole.clone();
+        parameters[36] ^= 1;
+        Files.write(file, parameters);
+        assertThat(assertReady(run(node)).messages("HINTS_DAMAGED"))
+        .isEqualTo("hints files of HCD 2.0 that cannot be read to their end, which DSE does not deliver whole: " +
+                   name + " (IOException: the checksum of its parameters does not match)");
+        // an empty file, a descriptor of another version, and parameters over 64 KiB
+        Files.write(file, new byte[0]);
+        assertThat(assertReady(run(node)).messages("HINTS_DAMAGED"))
+        .isEqualTo("hints files of HCD 2.0 that cannot be read to their end, which DSE does not deliver whole: " +
+                   name + " (empty)");
+        UUID hostId = UUID.fromString(name.substring(0, 36));
+        writeHintsHeader(file, 2, 1790335633208L, hostId, "{}");
+        assertThat(assertReady(run(node)).messages("HINTS_DAMAGED"))
+        .isEqualTo("hints files of HCD 2.0 that cannot be read to their end, which DSE does not deliver whole: " +
+                   name + " (version 2 by its descriptor)");
+        String large = "{\"a\":\"" + "x".repeat(64 * 1024) + "\"}";
+        writeHintsHeader(file, 1, 1790335633208L, hostId, large);
+        assertThat(assertReady(run(node)).messages("HINTS_DAMAGED"))
+        .isEqualTo("hints files of HCD 2.0 that cannot be read to their end, which DSE does not deliver whole: " +
+                   name + " (IOException: its header gives parameters of " + large.length() + " bytes)");
+    }
+
+    /**
      * A hints path that is a file, or that the tool may not look at, warns as a hints directory that cannot be listed;
      * only a path known not to exist is a note.
      */
@@ -1988,6 +2045,8 @@ public class DsePreflightTest
         assertThat(assertReady(run(node)).codes(Finding.Severity.INFO)).doesNotContain("NODE_RAN_HCD");
         Path marker = node.metadata.resolve("nodes").resolve(".imported-by-hcd");
         Files.write(marker, "local=absent\npeers=absent\n".getBytes(StandardCharsets.UTF_8));
+        // the system.local of that run, without truncation records (without it the inspection blocks)
+        node.writeSystemLocal(NodesEntry.readLocal(node.metadata.resolve("nodes")).hostId, Map.of());
         Run run = assertReady(run(node));
         assertThat(run.findings("NODE_RAN_HCD")).hasSize(1).allMatch(f -> f.severity == Finding.Severity.INFO);
         assertThat(run.messages("NODE_RAN_HCD"))
