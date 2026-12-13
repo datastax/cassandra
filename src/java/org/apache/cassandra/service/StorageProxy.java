@@ -1339,7 +1339,7 @@ public class StorageProxy implements StorageProxyMBean
         }
         catch (WriteTimeoutException|WriteFailureException ex)
         {
-            // a hint the DSE 5.1 mode refuses is not stored, so it does not make the write at ANY
+            // a hint a DSE mode refuses is not stored, so it does not make the write at ANY
             List<? extends IMutation> toHint = consistencyLevel == ConsistencyLevel.ANY
                                                ? mutationsToHintAtAny(mutations, responseHandlers)
                                                : null;
@@ -1399,15 +1399,15 @@ public class StorageProxy implements StorageProxyMBean
     }
 
     /**
-     * The mutations to hint for a write at ANY that was not acknowledged: all of them, or in
-     * {@code storage_compatibility_mode: DSE_5_1} those not yet acknowledged by their handler, and null when a hint of
-     * one of these would not be stored ({@link HintsService#refusal}).
+     * The mutations to hint for a write at ANY that was not acknowledged: all of them, or in a DSE storage mode those
+     * not yet acknowledged by their handler, and null when a hint of one of these would not be stored
+     * ({@link HintsService#refusal}).
      */
     @Nullable
     private static List<? extends IMutation> mutationsToHintAtAny(
         List<? extends IMutation> mutations, List<AbstractWriteResponseHandler<IMutation>> responseHandlers)
     {
-        if (StorageCompatibilityMode.current() != StorageCompatibilityMode.DSE_5_1)
+        if (!StorageCompatibilityMode.current().isDse())
             return mutations;
         List<IMutation> toHint = new ArrayList<>(mutations.size());
         for (int i = 0; i < mutations.size(); i++)
@@ -3506,7 +3506,7 @@ public class StorageProxy implements StorageProxyMBean
                     creationTime -= TimeUnit.MILLISECONDS.convert(Math.max(0, approxTime.now() - mutationCreationTimeNanos), NANOSECONDS);
                 }
                 logger.trace("Adding hints for {} with creation time {} ms", validTargets, creationTime);
-                // refused in DSE_5_1 only: not counted, and a write at ANY times out
+                // refused in the DSE modes only: not counted, and a write at ANY times out
                 if (!HintsService.instance.tryWrite(hostIds, Hint.create(mutation,  creationTime)))
                     return;
                 validTargets.forEach(HintsService.instance.metrics::incrCreatedHints);

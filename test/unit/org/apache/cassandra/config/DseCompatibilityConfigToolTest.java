@@ -23,8 +23,13 @@ import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
+import org.apache.cassandra.db.SystemKeyspace;
 import org.apache.cassandra.db.compaction.OperationType;
+import org.apache.cassandra.db.marshal.AbstractType;
 import org.apache.cassandra.db.marshal.Int32Type;
+import org.apache.cassandra.db.marshal.MapType;
+import org.apache.cassandra.db.marshal.TimeUUIDType;
+import org.apache.cassandra.db.marshal.UUIDType;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.exceptions.ConfigurationException;
 import org.apache.cassandra.index.sai.disk.format.Version;
@@ -39,6 +44,7 @@ import org.apache.cassandra.io.util.SequentialWriter;
 import org.apache.cassandra.io.util.SequentialWriterOption;
 import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.schema.TableMetadata;
+import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.CONFIG_ALLOW_SYSTEM_PROPERTIES;
@@ -94,6 +100,10 @@ public class DseCompatibilityConfigToolTest
             // the gate of the on-disk half, which names and writes the transaction logs as DSE 6 completes them
             // (DseTransactionLogsTest covers what follows from it)
             assertThat(DseCompat.writesForDse6()).isTrue();
+            // so a tool that rewrites compaction_history or peer_events writes DSE 6's key types, which DSE 6 opens
+            assertThat(compactionHistoryKeyType()).isEqualTo(UUIDType.instance);
+            assertThat(peerEventsHintsDroppedType()).isEqualTo(MapType.getInstance(UUIDType.instance,
+                                                                                   Int32Type.instance, true));
             // so the sstables a tool writes carry DSE 6's cell count histogram (MetadataCollectorDse6Test covers the rest)
             assertThat(MetadataCollector.defaultStatsMetadata().estimatedCellPerPartitionCount.getBucketOffsets()).hasSize(114);
             assertThat(TRIE_INDEX_FORMAT_VERSION.getString()).isEqualTo(DSE_6_TRIE_INDEX_FORMAT_VERSION);
@@ -118,6 +128,9 @@ public class DseCompatibilityConfigToolTest
                     assertThat(Version.current("ks")).isEqualTo(Version.Selector.DEFAULT_VERSION);
                     // a tool with another storage mode does not write for DSE 6
                     assertThat(DseCompat.writesForDse6()).isFalse();
+                    assertThat(compactionHistoryKeyType()).as(other.name()).isEqualTo(TimeUUIDType.instance);
+                    assertThat(peerEventsHintsDroppedType())
+                    .as(other.name()).isEqualTo(MapType.getInstance(TimeUUIDType.instance, Int32Type.instance, true));
                 }
             }
             finally
@@ -191,5 +204,16 @@ public class DseCompatibilityConfigToolTest
                 }
             }
         }
+    }
+
+    private static AbstractType<?> compactionHistoryKeyType()
+    {
+        return SystemKeyspace.metadata().tables.getNullable(SystemKeyspace.COMPACTION_HISTORY).partitionKeyType;
+    }
+
+    private static AbstractType<?> peerEventsHintsDroppedType()
+    {
+        return SystemKeyspace.metadata().tables.getNullable(SystemKeyspace.LEGACY_PEER_EVENTS)
+                                               .getColumn(ByteBufferUtil.bytes("hints_dropped")).type;
     }
 }
