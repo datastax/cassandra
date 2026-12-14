@@ -1,4 +1,5 @@
 5.0.9
+ * Fix ClassCastException in a generic ORDER BY executed as filter-then-sort over rows covered by a range tombstone (CNDB-20611)
  * Fix rows that get their vector by an update missing from key-restricted ANN searches of a vector memtable (CNDB-20611)
  * Fix ArrayIndexOutOfBoundsException of key-restricted ANN searches of a vector memtable while rows are written to its range (CNDB-20611)
  * Fix the cqlsh tests' venv setup and the deb/rpm packages for the db-all artifact name (CNDB-20668)

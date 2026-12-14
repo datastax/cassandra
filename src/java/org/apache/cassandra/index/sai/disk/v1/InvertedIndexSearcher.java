@@ -34,12 +34,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import org.apache.cassandra.db.PartitionPosition;
-import org.apache.cassandra.db.Slice;
-import org.apache.cassandra.db.Slices;
 import org.apache.cassandra.db.memtable.Memtable;
 import org.apache.cassandra.db.rows.Cell;
-import org.apache.cassandra.db.rows.Row;
-import org.apache.cassandra.db.rows.Unfiltered;
 import org.apache.cassandra.dht.AbstractBounds;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.index.FeatureNeedsIndexRebuildException;
@@ -67,7 +63,6 @@ import org.apache.cassandra.index.sai.utils.RowIdWithByteComparable;
 import org.apache.cassandra.index.sai.utils.SAICodecUtils;
 import org.apache.cassandra.index.sai.utils.SoftLimitUtil;
 import org.apache.cassandra.index.sai.utils.TypeUtil;
-import org.apache.cassandra.io.sstable.SSTableReadsListener;
 import org.apache.cassandra.io.sstable.SSTableId;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.io.util.FileHandle;
@@ -247,26 +242,6 @@ public class InvertedIndexSearcher extends IndexSearcher
 
         QueryEventListener.TrieIndexEventListener listener = MulticastQueryEventListeners.of(context, perColumnEventListener);
         return reader.intersect(automaton, commonPrefix, listener, context, expectedRows);
-    }
-
-    private Cell<?> readColumn(SSTableReader sstable, PrimaryKey primaryKey)
-    {
-        var dk = primaryKey.partitionKey();
-        var slices = Slices.with(indexContext.comparator(), Slice.make(primaryKey.clustering()));
-        try (var rowIterator = sstable.rowIterator(dk, slices, columnFilter, false, SSTableReadsListener.NOOP_LISTENER))
-        {
-            while (rowIterator.hasNext())
-            {
-                Unfiltered unfiltered = rowIterator.next();
-                // A range tombstone marker can precede the requested row, so skip non-row unfiltereds.
-                if (unfiltered.isRow())
-                {
-                    Row row = (Row) unfiltered;
-                    return row.getCell(indexContext.getDefinition());
-                }
-            }
-            return null;
-        }
     }
 
     @Override
