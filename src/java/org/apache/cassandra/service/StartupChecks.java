@@ -925,9 +925,6 @@ public class StartupChecks
             String error = JVectorVersionUtil.liveIndexSettingsError();
             if (error != null)
                 throw new StartupException(StartupException.ERR_WRONG_CONFIG, error);
-            String warning = JVectorVersionUtil.liveIndexSettingsWarning();
-            if (warning != null)
-                logger.warn(warning);
         }
     };
 

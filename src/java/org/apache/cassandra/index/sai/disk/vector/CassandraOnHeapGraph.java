@@ -51,7 +51,6 @@ import io.github.jbellis.jvector.graph.RandomAccessVectorValues;
 import io.github.jbellis.jvector.graph.SearchResult;
 import io.github.jbellis.jvector.graph.StreamingAffineInt8Index;
 import io.github.jbellis.jvector.graph.StreamingIndex;
-import io.github.jbellis.jvector.graph.StreamingPQIndex;
 import io.github.jbellis.jvector.graph.disk.OnDiskGraphIndexWriter;
 import io.github.jbellis.jvector.graph.disk.OnDiskParallelGraphIndexWriter;
 import io.github.jbellis.jvector.graph.disk.OrdinalMapper;
@@ -150,10 +149,10 @@ public class CassandraOnHeapGraph<T> implements Accountable
     private final RamAwareVectorValues vectorValues;
     // the memtable's vectors read in place, when a compressed memtable index's memtable keeps values in place; null otherwise
     private final MemtableVectorValues memtableVectors;
-    // the compressed live index (Affine INT8 or PQ) a memtable index builds and searches its graph with; null for
-    // full-precision memtable indexes and indexes built for writing
+    // the Affine INT8 live index a memtable index builds and searches its graph with; null for full-precision memtable
+    // indexes and indexes built for writing
     private final StreamingIndex<VectorFloat<?>> liveIndex;
-    // the model liveIndex started from (StreamingAffineInt8Index.Model or StreamingPQIndex.Model);
+    // the model liveIndex started from (a StreamingAffineInt8Index.Model);
     // null when it started cold, and for full-precision indexes
     private final Object liveModel;
     // this memtable index's number among the column's memtable indexes, for the model it records at flush
@@ -211,7 +210,6 @@ public class CassandraOnHeapGraph<T> implements Accountable
         // full-precision vectors, read from the memtable's stored cells where the memtable keeps them in place.
         // Indexes built for writing (compaction, index builds), versions without V5 postings and the fp setting (the
         // default) keep the full-precision graph.
-        String liveKind = CassandraRelevantProperties.SAI_VECTOR_LIVE_INDEX.getString();
         boolean compressedLive = forSearching && memtable != null && usesCompressedLiveIndex(context.version());
         memtableVectors = compressedLive ? new MemtableVectorValues(dimension) : null;
         if (memtableVectors != null)
@@ -262,46 +260,19 @@ public class CassandraOnHeapGraph<T> implements Accountable
             // does)
             boolean sharedView = !VectorUtil.supportsInPlaceScoring() && memtable instanceof TrieMemtable;
             RandomAccessVectorValues liveVectors = sharedView ? memtableVectors.sharedView() : memtableVectors;
-            VectorCompression preferredCompression = sourceModel.compressionProvider.apply(dimension);
-            if ("pq".equalsIgnoreCase(liveKind) && preferredCompression.type == CompressionType.PRODUCT_QUANTIZATION)
-            {
-                // PQ codes of the column's configured size, centered as flushes center them. The model is the newest
-                // on-disk PQ (as flushes reuse it), else the previous memtable index's, else trained after the cold start.
-                var options = new StreamingPQIndex.Options();
-                options.trainingCount = Math.max(trainingVectors, 0);
-                options.finishModelAtFlush = finishModelAtFlush;
-                options.globallyCenter = false;
-                StreamingPQIndex.Model model = null;
-                var onDisk = getPqIfPresent(context, preferredCompression::equals);
-                Object previous = context.getLiveIndexModel();
-                if (onDisk != null && onDisk.pq.getOriginalDimension() == dimension)
-                    model = new StreamingPQIndex.Model(onDisk.pq, similarityFunction);
-                else if (previous instanceof StreamingPQIndex.Model
-                         && ((StreamingPQIndex.Model) previous).similarityFunction() == similarityFunction)
-                    model = (StreamingPQIndex.Model) previous;
-                liveModel = model;
-                // a cold start trains 256 clusters per subspace, as flushes do (see computeOrRefineFrom)
-                liveIndex = model != null
-                            ? StreamingPQIndex.withModel(liveVectors, model, builders, options)
-                            : StreamingPQIndex.coldStart(liveVectors, similarityFunction, preferredCompression.getCompressedSize(),
-                                                         JVectorVersionUtil.LIVE_PQ_CLUSTERS, builders, options);
-            }
-            else
-            {
-                // Affine INT8 starts from the model of the column's previous memtable index, when there is one
-                // (none after a restart), and otherwise fixes its mean from its own first vectors
-                var options = new StreamingAffineInt8Index.Options();
-                options.trainingCount = Math.max(trainingVectors, 0);
-                options.finishModelAtFlush = finishModelAtFlush;
-                Object previous = context.getLiveIndexModel();
-                StreamingAffineInt8Index.Model model = previous instanceof StreamingAffineInt8Index.Model
-                                                       && ((StreamingAffineInt8Index.Model) previous).similarityFunction() == similarityFunction
-                                                       ? (StreamingAffineInt8Index.Model) previous : null;
-                liveModel = model;
-                liveIndex = model != null
-                            ? StreamingAffineInt8Index.withModel(liveVectors, model, builders, options)
-                            : StreamingAffineInt8Index.coldStart(liveVectors, similarityFunction, builders, options);
-            }
+            // Affine INT8 starts from the model of the column's previous memtable index, when there is one
+            // (none after a restart), and otherwise fixes its mean from its own first vectors
+            var options = new StreamingAffineInt8Index.Options();
+            options.trainingCount = Math.max(trainingVectors, 0);
+            options.finishModelAtFlush = finishModelAtFlush;
+            Object previous = context.getLiveIndexModel();
+            StreamingAffineInt8Index.Model model = previous instanceof StreamingAffineInt8Index.Model
+                                                   && ((StreamingAffineInt8Index.Model) previous).similarityFunction() == similarityFunction
+                                                   ? (StreamingAffineInt8Index.Model) previous : null;
+            liveModel = model;
+            liveIndex = model != null
+                        ? StreamingAffineInt8Index.withModel(liveVectors, model, builders, options)
+                        : StreamingAffineInt8Index.coldStart(liveVectors, similarityFunction, builders, options);
         }
         else
         {
@@ -388,60 +359,6 @@ public class CassandraOnHeapGraph<T> implements Accountable
     }
 
     /**
-     * The mean of the vectors added to the live index, which it keeps as they arrive, so NVQ needs no pass over the
-     * vectors at flush; null without a live index or vectors.
-     */
-    private VectorFloat<?> liveIndexVectorMean()
-    {
-        if (liveIndex instanceof StreamingAffineInt8Index)
-            return ((StreamingAffineInt8Index) liveIndex).mean();
-        if (liveIndex instanceof StreamingPQIndex)
-            return ((StreamingPQIndex) liveIndex).mean();
-        return null;
-    }
-
-    /**
-     * The mean of the vectors this flush writes, from the live index's mean of every vector it added: the running mean
-     * in reverse takes the removed vectors out, or when they are at least as many as the kept ones, the kept ones are
-     * averaged directly (removing nearly all would leave little but rounding error), so at most half are read.
-     */
-    private VectorFloat<?> writtenMean(VectorFloat<?> addedMean)
-    {
-        int dimension = memtableVectors.dimension();
-        int added = memtableVectors.size();
-        int removed = deletedOrdinals.size();
-        int kept = added - removed;
-        double[] sum = new double[dimension];
-        VectorFloat<?> scratch = vts.createFloatVector(dimension);
-        if (removed < kept)
-        {
-            for (int d = 0; d < dimension; d++)
-                sum[d] = (double) addedMean.get(d) * added;
-            IntHashSet.IntIterator it = deletedOrdinals.iterator();
-            while (it.hasNext())
-                addVector(sum, scratch, it.nextValue(), -1);
-        }
-        else
-        {
-            for (int ordinal = 0; ordinal < added; ordinal++)
-                if (!deletedOrdinals.contains(ordinal))
-                    addVector(sum, scratch, ordinal, 1);
-        }
-        VectorFloat<?> mean = vts.createFloatVector(dimension);
-        for (int d = 0; d < dimension; d++)
-            mean.set(d, (float) (sum[d] / kept));
-        return mean;
-    }
-
-    /** Adds {@code sign} times the memtable's vector at {@code ordinal} to {@code sum}, read through {@code scratch}. */
-    private void addVector(double[] sum, VectorFloat<?> scratch, int ordinal, int sign)
-    {
-        memtableVectors.getVectorInto(ordinal, scratch, 0);
-        for (int d = 0; d < sum.length; d++)
-            sum[d] += sign * scratch.get(d);
-    }
-
-    /**
      * Stops the live index's background work (training, encoding), which reads the memtable's vectors; called before
      * the memtable is discarded and frees them.
      */
@@ -453,9 +370,7 @@ public class CassandraOnHeapGraph<T> implements Accountable
 
     public boolean isLiveIndexTraining()
     {
-        if (liveIndex instanceof StreamingAffineInt8Index)
-            return ((StreamingAffineInt8Index) liveIndex).isTraining();
-        return liveIndex instanceof StreamingPQIndex && ((StreamingPQIndex) liveIndex).isTraining();
+        return liveIndex instanceof StreamingAffineInt8Index && ((StreamingAffineInt8Index) liveIndex).isTraining();
     }
 
     /** Whether this index builds its graph with compressed codes and reranks with full precision. */
@@ -827,9 +742,7 @@ public class CassandraOnHeapGraph<T> implements Accountable
             liveIndex.prepareForFlush();
         // no vectors are added from here on, so the model is final: the next memtable index starts from it (for
         // Affine INT8, the mean this one started from combined with the mean of its own vectors)
-        Object model = liveIndex instanceof StreamingAffineInt8Index ? ((StreamingAffineInt8Index) liveIndex).model()
-                       : liveIndex instanceof StreamingPQIndex ? ((StreamingPQIndex) liveIndex).model()
-                       : null;
+        Object model = liveIndex instanceof StreamingAffineInt8Index ? ((StreamingAffineInt8Index) liveIndex).model() : null;
         if (model != null)
             context.setLiveIndexModel(model, liveIndexSequence);
         var it = postingsMap.entrySet().iterator();
@@ -1093,10 +1006,8 @@ public class CassandraOnHeapGraph<T> implements Accountable
             synchronized (CassandraOnHeapGraph.class)
             {
                 // Note: the features implementation expects the pqVectors to be addressable on their old ordinal
-                // index, so we use the original vectorValues as the source without performing any remapping. A live PQ
-                // index's codes, when they were made with this PQ, are addressed the same way.
-                PQVectors liveCodes = (PQVectors) liveCodesFor(compressor);
-                pqVectors = liveCodes != null ? liveCodes : (PQVectors) compressor.encodeAll(vectorValues);
+                // index, so we use the original vectorValues as the source without performing any remapping.
+                pqVectors = (PQVectors) compressor.encodeAll(vectorValues);
             }
             features.put(FeatureId.FUSED_PQ, nodeId -> new FusedPQ.State(view, pqVectors::get, nodeId));
         }
@@ -1163,7 +1074,6 @@ public class CassandraOnHeapGraph<T> implements Accountable
         // Build encoder and compress vectors
         VectorCompressor<?> compressor = null; // will be null if we can't compress
         CompressedVectors cv = null;
-        CompressedVectors liveCodes = null; // the live PQ index's codes, when they were made with compressor
         // limit the PQ computation and encoding to one index at a time -- goal during flush is to
         // evict from memory ASAP so better to do the PQ build (in parallel) one at a time
         synchronized (CassandraOnHeapGraph.class)
@@ -1175,13 +1085,9 @@ public class CassandraOnHeapGraph<T> implements Accountable
                 compressor = computeOrRefineFrom(pqi, preferredCompression);
             }
             assert !vectorValues.isValueShared();
-            // encode (compress) the vectors to save, unless a live PQ index already holds their codes for this PQ
+            // encode (compress) the vectors to save
             if (compressor != null && !writeFusedPQ)
-            {
-                liveCodes = liveCodesFor(compressor);
-                if (liveCodes == null)
-                    cv = compressor.encodeAll(new RemappedVectorValues(remapped, remapped.maxNewOrdinal, vectorValues));
-            }
+                cv = compressor.encodeAll(new RemappedVectorValues(remapped, remapped.maxNewOrdinal, vectorValues));
         }
 
         var actualType = compressor == null ? CompressionType.NONE : preferredCompression.type;
@@ -1196,30 +1102,8 @@ public class CassandraOnHeapGraph<T> implements Accountable
         }
 
         // save (outside the synchronized block, this is io-bound not CPU)
-        int jvectorVersion = version.onDiskFormat().jvectorFileFormatVersion();
-        if (liveCodes != null)
-            liveCodes.write(writer, jvectorVersion, newToOld(remapped));
-        else
-            cv.write(writer, jvectorVersion);
+        cv.write(writer, version.onDiskFormat().jvectorFileFormatVersion());
         return null; // Don't need compressor in this case
-    }
-
-    /** The live PQ index's codes, if they were made with {@code compressor}, so a flush can write them as they are. */
-    private CompressedVectors liveCodesFor(VectorCompressor<?> compressor)
-    {
-        if (!(liveIndex instanceof StreamingPQIndex))
-            return null;
-        var codes = ((StreamingPQIndex) liveIndex).codes();
-        return codes != null && codes.getCompressor().equals(compressor) ? codes : null;
-    }
-
-    /** Each written ordinal's ordinal in this index, {@link OrdinalMapper#OMITTED} at gaps. */
-    private static int[] newToOld(V5VectorPostingsWriter.RemappedPostings remapped)
-    {
-        int[] newToOld = new int[remapped.maxNewOrdinal + 1];
-        for (int i = 0; i < newToOld.length; i++)
-            newToOld[i] = remapped.ordinalMapper.newToOld(i);
-        return newToOld;
     }
 
     static void writePqHeader(DataOutput writer, boolean unitVectors, CompressionType type, Version version)
