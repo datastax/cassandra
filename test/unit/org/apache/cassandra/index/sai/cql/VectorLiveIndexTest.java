@@ -68,6 +68,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -554,6 +555,57 @@ public class VectorLiveIndexTest extends VectorTester
         assertExact("cosine", 10);
     }
 
+    /**
+     * A flush centers NVQ on the mean of the vectors it writes, also after row deletes, overwrites and a partition
+     * delete took vectors out: none removed, one, a mix (the running mean in reverse), one fewer removed than kept (the
+     * last split computed in reverse), as many removed as kept, a mix removing most, and all but one (averaged directly).
+     */
+    @Test
+    public void testFlushedNvqCentersOnWrittenVectors()
+    {
+        Assume.assumeFalse(kind.equals("fp"));
+        SAIUtil.setEnableNVQ(true);
+        assertFlushedNvqMean(100, 0, 0, 0);
+        assertFlushedNvqMean(100, 1, 0, 0);
+        assertFlushedNvqMean(100, 10, 10, 10);
+        assertFlushedNvqMean(99, 49, 0, 0);
+        assertFlushedNvqMean(100, 50, 0, 0);
+        assertFlushedNvqMean(100, 30, 30, 30);
+        assertFlushedNvqMean(100, 99, 0, 0);
+    }
+
+    /**
+     * Writes {@code count} rows with distinct vectors to a new table, the last {@code partitionRows} in a partition of
+     * their own, then deletes {@code deletes} rows, overwrites {@code overwrites} more and deletes that partition,
+     * flushes, and checks the segment's NVQ mean against the rows written.
+     */
+    private void assertFlushedNvqMean(int count, int deletes, int overwrites, int partitionRows)
+    {
+        rows.clear();
+        createVectorTable("cosine");
+        for (int ck = 0; ck < count; ck++)
+            write(ck < count - partitionRows ? 0 : 1, ck, randomVector());
+        for (int ck = 0; ck < deletes; ck++)
+        {
+            execute("DELETE FROM %s WHERE pk = 0 AND ck = ?", ck);
+            rows.remove(new Key(0, ck));
+        }
+        for (int ck = deletes; ck < deletes + overwrites; ck++)
+            write(0, ck, randomVector());
+        if (partitionRows > 0)
+        {
+            execute("DELETE FROM %s WHERE pk = 1");
+            rows.keySet().removeIf(k -> k.pk == 1);
+        }
+        float[] expected = meanOfRows();
+        flush();
+        var sai = (StorageAttachedIndex) getCurrentColumnFamilyStore().indexManager.listIndexes().iterator().next();
+        var searcher = (V2VectorIndexSearcher) sai.getIndexContext().getView().getIndexes().iterator().next()
+                                                  .getSegments().get(0).getIndexSearcher();
+        assertTrue(searcher.graph.usesNVQ());
+        assertMean(expected, searcher.graph.nvqMean());
+    }
+
     private float[] meanOfRows()
     {
         float[] mean = new float[DIMENSION];
@@ -725,6 +777,58 @@ public class VectorLiveIndexTest extends VectorTester
         }
         assertNull(failure.get());
         assertExact("cosine", 20);
+    }
+
+    /**
+     * A memtable index's flush that finishes after a newer memtable index's flush (concurrent flushes) keeps the newer
+     * index's model for the next memtable index; a newer flush still replaces it, and of many flushes recording at
+     * once, the newest index's model is kept.
+     */
+    @Test
+    public void testOlderFlushKeepsNewerModel() throws Exception
+    {
+        Assume.assumeTrue(liveIndex.equals("aint8-trie"));
+        createVectorTable("cosine");
+        var sai = (StorageAttachedIndex) getCurrentColumnFamilyStore().indexManager.listIndexes().iterator().next();
+        IndexContext context = sai.getIndexContext();
+        long older = context.nextLiveIndexSequence();
+        long newer = context.nextLiveIndexSequence();
+        Object olderModel = new Object(), newerModel = new Object(), newestModel = new Object();
+        context.setLiveIndexModel(newerModel, newer);
+        context.setLiveIndexModel(olderModel, older);
+        assertSame(newerModel, context.getLiveIndexModel());
+        context.setLiveIndexModel(newestModel, context.nextLiveIndexSequence());
+        assertSame(newestModel, context.getLiveIndexModel());
+
+        int flushes = 1000;
+        long[] sequences = new long[flushes];
+        Object[] models = new Object[flushes];
+        for (int i = 0; i < flushes; i++)
+        {
+            sequences[i] = context.nextLiveIndexSequence();
+            models[i] = new Object();
+        }
+        ExecutorService flushers = Executors.newFixedThreadPool(4);
+        try
+        {
+            List<Future<?>> futures = new ArrayList<>();
+            for (int t = 0; t < 4; t++)
+            {
+                int first = t;
+                // each thread records every fourth model, newest first, so older models arrive after newer ones
+                futures.add(flushers.submit(() -> {
+                    for (int i = flushes - 1 - first; i >= 0; i -= 4)
+                        context.setLiveIndexModel(models[i], sequences[i]);
+                }));
+            }
+            for (Future<?> f : futures)
+                f.get(1, TimeUnit.MINUTES);
+        }
+        finally
+        {
+            flushers.shutdownNow();
+        }
+        assertSame(models[flushes - 1], context.getLiveIndexModel());
     }
 
     /**
