@@ -67,6 +67,9 @@ public class BatchlogTest
     private static final String KEYSPACE = "BatchRequestTest";
     private static final String CF_STANDARD = "Standard";
 
+    /** A table with every kind of column: partition key k, clustering c, static s, regular v, list l and map m. */
+    private static TableMetadata CORPUS_TABLE;
+
     @BeforeClass
     public static void defineSchema() throws ConfigurationException
     {
@@ -74,135 +77,214 @@ public class BatchlogTest
         SchemaLoader.createKeyspace(KEYSPACE,
                                     KeyspaceParams.simple(1),
                                     SchemaLoader.standardCFMD(KEYSPACE, CF_STANDARD, 1, BytesType.instance));
+        CORPUS_TABLE = TableMetadata.builder(KEYSPACE, "corpus")
+                                    .addPartitionKeyColumn("k", Int32Type.instance)
+                                    .addClusteringColumn("c", Int32Type.instance)
+                                    .addStaticColumn("s", Int32Type.instance)
+                                    .addRegularColumn("v", Int32Type.instance)
+                                    .addRegularColumn("l", ListType.getInstance(Int32Type.instance, true))
+                                    .addRegularColumn("m", MapType.getInstance(Int32Type.instance,
+                                                                               Int32Type.instance, true))
+                                    .build();
     }
 
+    /** A batch that arrives at the version the batchlog stores at is kept as received, in every mode. */
     @Test
     public void testSerialization() throws Exception
     {
-        // a batch received at the version the batchlog stores at keeps its bytes, in every mode
         for (StorageCompatibilityMode mode : StorageCompatibilityMode.values())
         {
+            // given: a batch sent at the storage version of the mode
             int version = mode.storageMessagingVersion();
-            List<Mutation> mutations = mutations();
-            Batch batch2 = withMode(mode, () -> roundTrip(mutations, version));
+            List<Mutation> sent = mutations();
 
-            assertFalse(mode.name(), batch2.isLocal());
-            assertEquals(mode.name(), mutations.size(), batch2.encodedMutations.size());
-            Iterator<Mutation> it1 = mutations.iterator();
-            Iterator<ByteBuffer> it2 = batch2.encodedMutations.iterator();
-            while (it1.hasNext())
+            // when: the node receives it in that mode
+            Batch received = withMode(mode, () -> roundTrip(sent, version));
+
+            // then: the mutations are still in their encoded form, and decode at that version to the ones sent
+            assertFalse(mode.name(), received.isLocal());
+            assertEquals(mode.name(), sent.size(), received.encodedMutations.size());
+            Iterator<ByteBuffer> encoded = received.encodedMutations.iterator();
+            for (Mutation mutation : sent)
             {
-                try (DataInputBuffer in = new DataInputBuffer(it2.next().array()))
+                try (DataInputBuffer in = new DataInputBuffer(encoded.next().array()))
                 {
-                    assertEquals(mode.name(), it1.next().toString(),
+                    assertEquals(mode.name(), mutation.toString(),
                                  Mutation.serializer.deserialize(in, version).toString());
                 }
             }
         }
     }
 
+    /** A batch that arrives at a version other than the one the batchlog stores at is decoded, in every mode. */
     @Test
     public void testReceivedAtAnotherVersionIsDecoded() throws Exception
     {
-        // at the current version in the modes that store at 12, at 12 in the others
         for (StorageCompatibilityMode mode : StorageCompatibilityMode.values())
         {
+            // given: a batch sent at a version that is not the storage version of the mode: the current version in the
+            // modes that store at 12, and 12 in the modes that store at the current version
             int version = mode.storageMessagingVersion() == MessagingService.current_version
                           ? MessagingService.VERSION_40
                           : MessagingService.current_version;
-            List<Mutation> mutations = mutations();
-            Batch batch2 = withMode(mode, () -> roundTrip(mutations, version));
+            List<Mutation> sent = mutations();
 
-            assertTrue(mode.name(), batch2.isLocal());
-            assertEquals(mode.name(), mutations.toString(), batch2.decodedMutations.toString());
+            // when: the node receives it in that mode
+            Batch received = withMode(mode, () -> roundTrip(sent, version));
+
+            // then: the mutations are decoded, and equal to the ones sent
+            assertTrue(mode.name(), received.isLocal());
+            assertEquals(mode.name(), sent.toString(), received.decodedMutations.toString());
         }
     }
 
+    /** Decoding a received batch fails when the node does not know its table; keeping its bytes does not. */
     @Test
-    public void testUnknownTableOrColumn() throws Exception
+    public void testUnknownTable() throws Exception
     {
-        TableMetadata cfm = Keyspace.open(KEYSPACE).getColumnFamilyStore(CF_STANDARD).metadata();
-        // the sender knows a table or a column this node does not: build the mutation on a copy of the metadata with
-        // a new table id, or with an extra column, since the serializer writes the id and the columns of the update
-        TableMetadata unknownTable = cfm.unbuild().id(TableId.generate()).build();
-        TableMetadata unknownColumn = cfm.unbuild().addRegularColumn("extra", UTF8Type.instance).build();
-        long now = FBUtilities.timestampMicros();
-        byte[] withUnknownTable = batchBytes(new RowUpdateBuilder(unknownTable, now, bytes(1))
-                                             .clustering("name").add("val", "val").build());
-        byte[] withUnknownColumn = batchBytes(new RowUpdateBuilder(unknownColumn, now, bytes(1))
-                                              .clustering("name").add("extra", "extra").build());
+        // given: a batch from a sender that knows a table this node does not. The serializer writes the table id, so
+        // a copy of the metadata with a new id is enough.
+        TableMetadata unknownTable = standardTable().unbuild().id(TableId.generate()).build();
+        byte[] batch = batchBytes(new RowUpdateBuilder(unknownTable, FBUtilities.timestampMicros(), bytes(1))
+                                  .clustering("name").add("val", "val").build());
 
-        // decoded on receipt, in a mode that stores at 12: the batch fails to deserialize
+        // when it arrives at the current version in a mode that stores at 12, it is decoded: then it fails
         withMode(StorageCompatibilityMode.HCD_1, () -> {
-            assertThrows(UnknownTableException.class,
-                         () -> deserialize(withUnknownTable, MessagingService.current_version));
+            assertThrows(UnknownTableException.class, () -> deserialize(batch, MessagingService.current_version));
+            return null;
+        });
+
+        // when it arrives at the storage version of the mode, it is kept as received: then nothing fails
+        assertKeptAsReceived(batch);
+    }
+
+    /** Decoding a received batch fails when the node does not know one of its columns; keeping its bytes does not. */
+    @Test
+    public void testUnknownColumn() throws Exception
+    {
+        // given: a batch from a sender that knows a column this node does not. The serializer writes the columns of
+        // the update, so a copy of the metadata with one more column is enough.
+        TableMetadata unknownColumn = standardTable().unbuild().addRegularColumn("extra", UTF8Type.instance).build();
+        byte[] batch = batchBytes(new RowUpdateBuilder(unknownColumn, FBUtilities.timestampMicros(), bytes(1))
+                                  .clustering("name").add("extra", "extra").build());
+
+        // when it arrives at the current version in a mode that stores at 12, it is decoded: then it fails
+        withMode(StorageCompatibilityMode.HCD_1, () -> {
             RuntimeException e = assertThrows(RuntimeException.class,
-                                              () -> deserialize(withUnknownColumn, MessagingService.current_version));
+                                              () -> deserialize(batch, MessagingService.current_version));
             assertTrue(e.getMessage(), e.getMessage().startsWith("Unknown column extra"));
             return null;
         });
 
-        // kept as received, at the storage version of the mode: not decoded, so no failure (the bytes are the same
-        // at both versions, see testMutationBytesDoNotDependOnTheVersion)
-        for (byte[] bytes : new byte[][]{ withUnknownTable, withUnknownColumn })
-        {
-            assertFalse(withMode(StorageCompatibilityMode.HCD_1,
-                                 () -> deserialize(bytes, MessagingService.VERSION_40)).isLocal());
-            assertFalse(withMode(StorageCompatibilityMode.NONE,
-                                 () -> deserialize(bytes, MessagingService.current_version)).isLocal());
-        }
+        // when it arrives at the storage version of the mode, it is kept as received: then nothing fails
+        assertKeptAsReceived(batch);
     }
 
     /**
-     * The batchlog and this guard depend on each other: a batch received at the current version is stored at the
-     * storage version, and decoding it is a cost only because {@link Mutation#serializer} writes the same bytes at 12.
+     * Asserts that the batch, received at the storage version of the mode, is kept in its encoded form. The same bytes
+     * stand for a batch sent at 12 and at the current version, see {@link #testMutationBytesDoNotDependOnTheVersion}.
+     */
+    private static void assertKeptAsReceived(byte[] batch) throws Exception
+    {
+        assertFalse(withMode(StorageCompatibilityMode.HCD_1,
+                             () -> deserialize(batch, MessagingService.VERSION_40)).isLocal());
+        assertFalse(withMode(StorageCompatibilityMode.NONE,
+                             () -> deserialize(batch, MessagingService.current_version)).isLocal());
+    }
+
+    /**
+     * {@link Mutation#serializer} writes the same bytes at 12 and at the current version, whatever the mutation holds.
+     * The batchlog relies on it: a batch received at the current version and stored at 12 is decoded and encoded again
+     * only to make the stored version right, not because the bytes would differ. If this test fails, the two versions
+     * have diverged and that assumption no longer holds.
      */
     @Test
     public void testMutationBytesDoNotDependOnTheVersion() throws IOException
     {
-        TableMetadata table = TableMetadata.builder(KEYSPACE, "corpus")
-                                           .addPartitionKeyColumn("k", Int32Type.instance)
-                                           .addClusteringColumn("c", Int32Type.instance)
-                                           .addStaticColumn("s", Int32Type.instance)
-                                           .addRegularColumn("v", Int32Type.instance)
-                                           .addRegularColumn("l", ListType.getInstance(Int32Type.instance, true))
-                                           .addRegularColumn("m", MapType.getInstance(Int32Type.instance,
-                                                                                      Int32Type.instance, true))
-                                           .build();
-        long now = FBUtilities.timestampMicros();
-        long past2038 = 3_000_000_000L; // in seconds, above Integer.MAX_VALUE
-
-        List<Mutation> corpus = new ArrayList<>();
-        PartitionUpdate.SimpleBuilder rows = PartitionUpdate.simpleBuilder(table, 1).timestamp(now);
-        rows.row(1).add("v", 1);
-        rows.row(2).add("v", 2).add("l", List.of(1, 2)).add("m", Map.of(1, 2)); // collections, complex deletions
-        corpus.add(rows.buildAsMutation());
-        PartitionUpdate.SimpleBuilder staticRow = PartitionUpdate.simpleBuilder(table, 2).timestamp(now);
-        staticRow.row().add("s", 3);
-        corpus.add(staticRow.buildAsMutation());
-        PartitionUpdate.SimpleBuilder deletions = PartitionUpdate.simpleBuilder(table, 3).timestamp(now);
-        deletions.addRangeTombstone().start(1).end(5);
-        deletions.row(6).delete();
-        deletions.row(7).delete("v").delete("l");
-        corpus.add(deletions.buildAsMutation());
-        corpus.add(PartitionUpdate.simpleBuilder(table, 4).timestamp(now).delete().buildAsMutation());
-        PartitionUpdate.SimpleBuilder ttl = PartitionUpdate.simpleBuilder(table, 5).timestamp(now).ttl(3600);
-        ttl.row(1).add("v", 1).add("l", List.of(1));
-        corpus.add(ttl.buildAsMutation());
-        PartitionUpdate.SimpleBuilder late = PartitionUpdate.simpleBuilder(table, 6).timestamp(now).nowInSec(past2038);
-        late.delete();
-        late.addRangeTombstone().start(1).end(2);
-        late.row(3).delete();
-        late.row(4).delete("v").delete("m");
-        late.ttl(3600).row(5).add("v", 5);
-        corpus.add(late.buildAsMutation());
+        // given: one mutation for each kind of content a mutation can hold
+        long timestamp = FBUtilities.timestampMicros();
+        List<Mutation> corpus = List.of(liveRows(timestamp),
+                                        staticRow(timestamp),
+                                        rangeRowAndColumnDeletions(timestamp),
+                                        partitionDeletion(timestamp),
+                                        expiringCells(timestamp),
+                                        deletionsAfter2038(timestamp));
 
         for (Mutation mutation : corpus)
         {
-            assertArrayEquals(mutation.toString(),
-                              serialized(mutation, MessagingService.VERSION_40),
-                              serialized(mutation, MessagingService.current_version));
+            // when: it is serialized at 12 and at the current version
+            byte[] at12 = serialized(mutation, MessagingService.VERSION_40);
+            byte[] atCurrent = serialized(mutation, MessagingService.current_version);
+
+            // then: the bytes are the same
+            assertArrayEquals(mutation.toString(), at12, atCurrent);
         }
+    }
+
+    /** Partition 1: a row with a simple cell, and a row that also sets a list and a map. */
+    private static Mutation liveRows(long timestamp)
+    {
+        PartitionUpdate.SimpleBuilder partition = PartitionUpdate.simpleBuilder(CORPUS_TABLE, 1).timestamp(timestamp);
+        partition.row(1).add("v", 1);
+        // setting a whole collection also writes a deletion of its previous content (a complex deletion)
+        partition.row(2).add("v", 2).add("l", List.of(1, 2)).add("m", Map.of(1, 2));
+        return partition.buildAsMutation();
+    }
+
+    /** Partition 2: only the static row. */
+    private static Mutation staticRow(long timestamp)
+    {
+        PartitionUpdate.SimpleBuilder partition = PartitionUpdate.simpleBuilder(CORPUS_TABLE, 2).timestamp(timestamp);
+        partition.row().add("s", 3);
+        return partition.buildAsMutation();
+    }
+
+    /** Partition 3: a range tombstone over c in [1, 5], row 6 deleted, and in row 7 a cell and a list deleted. */
+    private static Mutation rangeRowAndColumnDeletions(long timestamp)
+    {
+        PartitionUpdate.SimpleBuilder partition = PartitionUpdate.simpleBuilder(CORPUS_TABLE, 3).timestamp(timestamp);
+        partition.addRangeTombstone().start(1).end(5);
+        partition.row(6).delete();
+        partition.row(7).delete("v").delete("l");
+        return partition.buildAsMutation();
+    }
+
+    /** Partition 4: the whole partition deleted. */
+    private static Mutation partitionDeletion(long timestamp)
+    {
+        return PartitionUpdate.simpleBuilder(CORPUS_TABLE, 4).timestamp(timestamp).delete().buildAsMutation();
+    }
+
+    /** Partition 5: a simple cell and a list written with a TTL of one hour. */
+    private static Mutation expiringCells(long timestamp)
+    {
+        PartitionUpdate.SimpleBuilder partition = PartitionUpdate.simpleBuilder(CORPUS_TABLE, 5).timestamp(timestamp)
+                                                                 .ttl(3600);
+        partition.row(1).add("v", 1).add("l", List.of(1));
+        return partition.buildAsMutation();
+    }
+
+    /**
+     * Partition 6: every kind of deletion and an expiring cell, written as if the clock were after 2038. Their local
+     * deletion times, in seconds, are then above {@link Integer#MAX_VALUE}: the one value that the readers at 12 and at
+     * the current version do not understand the same way, so the one most likely to be written differently.
+     */
+    private static Mutation deletionsAfter2038(long timestamp)
+    {
+        long after2038InSeconds = 3_000_000_000L;
+        PartitionUpdate.SimpleBuilder partition = PartitionUpdate.simpleBuilder(CORPUS_TABLE, 6).timestamp(timestamp)
+                                                                 .nowInSec(after2038InSeconds);
+        partition.delete();                              // partition deletion
+        partition.addRangeTombstone().start(1).end(2);   // range tombstone
+        partition.row(3).delete();                       // row deletion
+        partition.row(4).delete("v").delete("m");        // cell deletion and complex (map) deletion
+        partition.ttl(3600).row(5).add("v", 5);          // expiring cell
+        return partition.buildAsMutation();
+    }
+
+    private static TableMetadata standardTable()
+    {
+        return Keyspace.open(KEYSPACE).getColumnFamilyStore(CF_STANDARD).metadata();
     }
 
     private static byte[] serialized(Mutation mutation, int version) throws IOException
@@ -232,7 +314,7 @@ public class BatchlogTest
 
     private static List<Mutation> mutations()
     {
-        TableMetadata cfm = Keyspace.open(KEYSPACE).getColumnFamilyStore(CF_STANDARD).metadata();
+        TableMetadata cfm = standardTable();
         List<Mutation> mutations = new ArrayList<>(10);
         for (int i = 0; i < 10; i++)
         {

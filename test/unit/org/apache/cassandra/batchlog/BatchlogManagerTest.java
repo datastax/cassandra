@@ -457,32 +457,31 @@ public class BatchlogManagerTest
         BatchlogManager.remove(uuid);
     }
 
+    /**
+     * In every mode, a batch received at 12 or at the current version is stored with the storage version of the mode,
+     * and its row decodes at that version to the mutations sent. This guards the invariant, not the fix in
+     * {@link Batch.Serializer}: it also passes without it, the bytes being the same at both versions.
+     */
     @Test
     public void testReceivedBatchIsStoredAtTheStorageVersion() throws Exception
     {
-        // guards the invariant, not the fix (it also passes without it, the bytes being the same at both versions):
-        // in every mode, a batch received at 12 or at the current version is stored tagged with the storage version,
-        // and its row decodes at that tag to the mutations sent
-        TableMetadata cfm = Keyspace.open(KEYSPACE1).getColumnFamilyStore(CF_STANDARD1).metadata();
         for (StorageCompatibilityMode mode : StorageCompatibilityMode.values())
         {
             for (int version : new int[]{ MessagingService.VERSION_40, MessagingService.current_version })
             {
                 String what = mode + " at " + version;
-                List<Mutation> mutations = new ArrayList<>();
-                for (int i = 0; i < 3; i++)
-                    mutations.add(new RowUpdateBuilder(cfm, FBUtilities.timestampMicros(), ByteBufferUtil.bytes(i))
-                                  .clustering("name" + i)
-                                  .add("val", "val" + i)
-                                  .build());
-                TimeUUID id = nextTimeUUID();
-                Batch sent = Batch.createLocal(id, FBUtilities.timestampMicros(), mutations);
 
-                // switching the mode around store() is safe here only because the bytes do not depend on the version
+                // given: a batch of three mutations
+                List<Mutation> sent = threeMutations();
+                TimeUUID id = nextTimeUUID();
+                Batch batch = Batch.createLocal(id, FBUtilities.timestampMicros(), sent);
+
+                // when: the node receives it at the version, in the mode, and stores it
+                // (switching the mode around store() is safe only because the bytes do not depend on the version)
                 UntypedResultSet.Row row = BatchlogTest.withMode(mode, () -> {
                     try (DataOutputBuffer out = new DataOutputBuffer())
                     {
-                        Batch.serializer.serialize(sent, out, version);
+                        Batch.serializer.serialize(batch, out, version);
                         Batch received = Batch.serializer.deserialize(new DataInputBuffer(out.getData()), version);
                         BatchlogManager.store(received);
                     }
@@ -491,6 +490,7 @@ public class BatchlogManagerTest
                                            id).one();
                 });
 
+                // then: the row has the storage version of the mode, and decodes at it to the mutations sent
                 int storageVersion = mode.storageMessagingVersion();
                 assertEquals(what, storageVersion, row.getInt("version"));
                 List<Mutation> stored = new ArrayList<>();
@@ -501,10 +501,25 @@ public class BatchlogManagerTest
                         stored.add(Mutation.serializer.deserialize(in, storageVersion));
                     }
                 }
-                assertEquals(what, mutations.toString(), stored.toString());
+                assertEquals(what, sent.toString(), stored.toString());
+
                 BatchlogManager.remove(id);
             }
         }
+    }
+
+    private static List<Mutation> threeMutations()
+    {
+        TableMetadata cfm = Keyspace.open(KEYSPACE1).getColumnFamilyStore(CF_STANDARD1).metadata();
+        List<Mutation> mutations = new ArrayList<>();
+        for (int i = 0; i < 3; i++)
+        {
+            mutations.add(new RowUpdateBuilder(cfm, FBUtilities.timestampMicros(), ByteBufferUtil.bytes(i))
+                          .clustering("name" + i)
+                          .add("val", "val" + i)
+                          .build());
+        }
+        return mutations;
     }
 
     @Test
