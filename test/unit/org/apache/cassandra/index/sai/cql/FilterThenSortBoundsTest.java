@@ -16,10 +16,15 @@
 
 package org.apache.cassandra.index.sai.cql;
 
+import java.util.Collection;
+
 import org.junit.After;
 import org.junit.Test;
 
 import org.apache.cassandra.config.CassandraRelevantProperties;
+import org.apache.cassandra.db.ReadCommand;
+import org.apache.cassandra.db.ReadExecutionController;
+import org.apache.cassandra.db.partitions.UnfilteredPartitionIterator;
 import org.apache.cassandra.exceptions.ReadFailureException;
 import org.apache.cassandra.exceptions.ReadTimeoutException;
 import org.apache.cassandra.index.sai.QueryContext;
@@ -45,8 +50,10 @@ import org.apache.cassandra.inject.Expression;
 import org.apache.cassandra.inject.Injections;
 import org.apache.cassandra.inject.InvokePointBuilder;
 
+import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.apache.cassandra.inject.ActionBuilder.newActionBuilder;
 import static org.apache.cassandra.inject.InvokePointBuilder.newInvokePoint;
+import static org.apache.cassandra.utils.MonotonicClock.Global.approxTime;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -67,6 +74,7 @@ public class FilterThenSortBoundsTest extends SAITester
     public void restoreDefaults()
     {
         CassandraRelevantProperties.SAI_MAX_FILTER_THEN_SORT_KEYS.reset();
+        CassandraRelevantProperties.SAI_QUERY_PLAN_METRICS_ENABLED.reset();
         SAIUtil.resetCurrentVersion();
     }
 
@@ -404,6 +412,31 @@ public class FilterThenSortBoundsTest extends SAITester
 
         assertTimesOut("SELECT pk FROM %s ORDER BY vec ANN OF [1, 1] LIMIT 1");
         assertThat(searches.get()).isLessThan(3);
+    }
+
+    @Test
+    public void testSlowQueryLogAfterSwitchReleasesIndexes()
+    {
+        String docIndex = insertDocumentRows();
+        CassandraRelevantProperties.SAI_MAX_FILTER_THEN_SORT_KEYS.setInt(9);
+        CassandraRelevantProperties.SAI_QUERY_PLAN_METRICS_ENABLED.setBoolean(false);
+
+        // a slow query logs its plan once it has completed and released its indexes
+        ReadCommand command = parseReadCommand("SELECT pk FROM %s WHERE val = 0 ORDER BY doc BM25 OF 'apple' LIMIT 3" + FILTER_THEN_SORT);
+        command.setMonitoringTime(approxTime.now() - SECONDS.toNanos(1), false, SECONDS.toNanos(30), 1);
+        try (ReadExecutionController controller = command.executionController();
+             UnfilteredPartitionIterator iterator = command.executeLocally(controller))
+        {
+            command.createResponse(iterator, controller.getRepairedDataInfo());
+        }
+        assertThat(command.isSlow()).isTrue();
+        command.complete();
+
+        Collection<SSTableIndex> indexes = getIndexContext(docIndex).getView().getIndexes();
+        assertThat(indexes).isNotEmpty();
+        dropIndex("DROP INDEX %s." + docIndex);
+        for (SSTableIndex index : indexes)
+            assertThat(index.isReleased()).isTrue();
     }
 
     @Test
