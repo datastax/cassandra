@@ -528,10 +528,12 @@ public abstract class ReadCommand extends AbstractReadQuery
             }
 
             Context context = Context.from(this);
-            var storageTarget = (null == searcher) ? queryStorage(cfs, executionController)
-                                                   : searchStorage(searcher, executionController);
+
             // Prepare the monitorable execution info, which will be null if it's deferred to the index
             ReadCommandExecutionInfo executionInfo = setupExecutionInfo(searcher);
+
+            var storageTarget = (null == searcher) ? queryStorage(cfs, executionController)
+                                                   : searchStorage(searcher, executionController);
 
             UnfilteredPartitionIterator iterator = Transformation.apply(storageTarget, new TrackingRowIterator(context));
             iterator = RTBoundValidator.validate(iterator, Stage.MERGED, false);
@@ -559,6 +561,14 @@ public abstract class ReadCommand extends AbstractReadQuery
                  */
                 iterator = filter.filter(iterator, nowInSec());
 
+                // GROUP BY limits can read a row that they don't return, RTBoundCloser needs to know about it
+                RTBoundCloser.LastReadRow lastReadRow = null;
+                if (limits().isGroupByLimit())
+                {
+                    lastReadRow = new RTBoundCloser.LastReadRow();
+                    iterator = Transformation.apply(iterator, lastReadRow);
+                }
+
                 // apply the limits/row counter; this transformation is stopping and would close the iterator as soon
                 // as the count is observed; if that happens in the middle of an open RT, its end bound will not be included.
                 // If tracking repaired data, the counter is needed for overreading repaired data, otherwise we can
@@ -579,7 +589,7 @@ public abstract class ReadCommand extends AbstractReadQuery
                 }
 
                 // because of the above, we need to append an artifical end bound if the source iterator was stopped short by a counter.
-                iterator = RTBoundCloser.close(iterator);
+                iterator = RTBoundCloser.close(iterator, lastReadRow);
 
                 if (executionInfo != null)
                     iterator = executionInfo.countReturned(iterator, nowInSec());
@@ -904,6 +914,12 @@ public abstract class ReadCommand extends AbstractReadQuery
         return iterator;
     }
 
+    /**
+     * Throws {@link QueryCancelledException} once the read has been aborted, normally because it ran past its timeout.
+     * <p>
+     * This only sees what the merge returns. The merge checks data that merges to nothing itself, see
+     * {@link ReadExecutionController#checkForCancellation}.
+     */
     private class QueryCancellationChecker extends StoppingTransformation<UnfilteredRowIterator>
     {
         long lastCheckedAt = 0;
@@ -1056,7 +1072,7 @@ public abstract class ReadCommand extends AbstractReadQuery
     {
         final BiFunction<List<UnfilteredRowIterator>, RepairedDataInfo, UnfilteredRowIterator> merge =
             (unfilteredRowIterators, repairedDataInfo) -> {
-                UnfilteredRowIterator repaired = UnfilteredRowIterators.merge(unfilteredRowIterators);
+                UnfilteredRowIterator repaired = UnfilteredRowIterators.merge(unfilteredRowIterators, controller::checkForCancellation);
                 return repairedDataInfo.withRepairedDataInfo(repaired);
             };
 
@@ -1073,7 +1089,8 @@ public abstract class ReadCommand extends AbstractReadQuery
         final BiFunction<List<UnfilteredPartitionIterator>, RepairedDataInfo, UnfilteredPartitionIterator> merge =
             (unfilteredPartitionIterators, repairedDataInfo) -> {
                 UnfilteredPartitionIterator repaired = UnfilteredPartitionIterators.merge(unfilteredPartitionIterators,
-                                                                                          NOOP);
+                                                                                          NOOP,
+                                                                                          controller::checkForCancellation);
                 return repairedDataInfo.withRepairedDataInfo(repaired);
             };
 

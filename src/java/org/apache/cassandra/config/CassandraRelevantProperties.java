@@ -33,6 +33,7 @@ import org.apache.cassandra.exceptions.ConfigurationException;
 import org.apache.cassandra.metrics.TableMetrics;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.schema.DefaultCompressionSelector;
+import org.apache.cassandra.sensors.NoOpCostCalculator;
 import org.apache.cassandra.sensors.SensorsFactory;
 import org.apache.cassandra.service.FileSystemOwnershipCheck;
 import org.apache.cassandra.service.context.OperationContext;
@@ -239,7 +240,7 @@ public enum CassandraRelevantProperties
 
     /**
      * Cache size for compression chunk offsets if BLOCK_CACHE is configured. By default, it uses 15% of max direct
-     * memory.
+     * memory. Note that the cache is allocated in native memory and doesn't count towards {@code -XX:MaxDirectMemorySize}.
      *
      * Alternatively, an absolute cache size can be configured, e.g. "10GiB".
      */
@@ -358,6 +359,17 @@ public enum CassandraRelevantProperties
      * custom native library for os access
      */
     CUSTOM_NATIVE_LIBRARY("cassandra.custom_native_library"),
+    /**
+     * Comma-separated list of {@link org.apache.cassandra.tools.NodeToolExtension} implementations that add their
+     * own commands to nodetool. Read by the nodetool JVM.
+     */
+    CUSTOM_NODETOOL_EXTENSION_CLASSES("cassandra.custom_nodetool_extension_classes"),
+    /**
+     * Comma-separated list of {@link org.apache.cassandra.service.NodeToolServerExtension} implementations that the
+     * node sets up at startup: the server-side half of the nodetool extensions, typically registering the MBeans
+     * their commands talk to. Read by the server JVM.
+     */
+    CUSTOM_NODETOOL_SERVER_EXTENSION_CLASSES("cassandra.custom_nodetool_server_extension_classes"),
     CUSTOM_QUERY_HANDLER_CLASS("cassandra.custom_query_handler_class"),
     CUSTOM_READ_OBSERVER_FACTORY("cassandra.custom_read_observer_factory_class"),
     CUSTOM_REPLAY_FILTER_CLASS("cassandra.custom_replay_filter_class"),
@@ -590,6 +602,10 @@ public enum CassandraRelevantProperties
      * files untouched, and create new files (with a different file name) instead.
      */
     IMMUTABLE_SAI_COMPONENTS("cassandra.sai.immutable_components", "false"),
+    /** The class to use for deciding whether to use immutable SAI components on a per-keyspace basis. If unset,
+     * {@link #IMMUTABLE_SAI_COMPONENTS} is used for all keyspaces.
+     */
+    IMMUTABLE_SAI_COMPONENTS_CONFIG_PROVIDER_CLASS("cassandra.sai.immutable_components.config_provider.class", ""),
     /** Minimum SAI index version to which immutable components can apply. If the SAI version used is strictly lower
      * that the version configured here, then immutable components will _not_ be used even if the previous flag is set
      * to `true`. You can set this to `aa` to enable immutable components on every version.
@@ -888,6 +904,14 @@ public enum CassandraRelevantProperties
     SAI_HNSW_VECTOR_CACHE_BYTES("cassandra.sai.vector_search.vector_cache_bytes", String.valueOf(4 * 1024 * 1024)),
 
     /**
+     * If true, a non-initial SAI index build that is stopped always fails by throwing
+     * {@link org.apache.cassandra.db.compaction.CompactionInterruptedException}, instead of possibly returning
+     * normally as if it had completed. Set by processes that rely on a stopped index build failing in order to retry it,
+     * such as CNDB compactors.
+     */
+    SAI_INDEX_BUILD_FAIL_ON_STOP("cassandra.sai.index_build.fail_on_stop", "false"),
+
+    /**
      * Whether to enable SAI index metrics such as memtable flush metrics, compaction metrics, and disk usage metrics.
      * These metrics include timers, histograms, counters, and gauges for index operations.
      */
@@ -900,7 +924,13 @@ public enum CassandraRelevantProperties
      */
     SAI_INDEX_READS_DISABLED("cassandra.sai.disabled_reads", "false"),
 
-    /** Controls the maximum number of index query intersections that will take part in a query */
+    /**
+     * Controls the maximum number of index query intersections that will take part in a query.
+     * <p>
+     * This property is read on every query execution and is therefore dynamically updatable at runtime
+     * without a JVM restart. It can also be overridden per-query via the {@code intersection_clause_limit}
+     * key in the CQL {@code WITH optimizer_options = {...}} clause.
+     */
     SAI_INTERSECTION_CLAUSE_LIMIT("cassandra.sai.intersection_clause_limit", "2"),
 
     SAI_JVECTOR_VERSION("cassandra.sai.jvector_version", "2"),
@@ -948,9 +978,20 @@ public enum CassandraRelevantProperties
      * If enabled, the query optimizer uses, if present, the term statistics stored
      * with the help of histograms in the metadata component of each SSTable index.
      * Using terms statistics is significantly less costly but less precise.
+     * <p>
+     * This property is read on every query execution and is therefore dynamically updatable at runtime
+     * without a JVM restart. It can also be overridden per-query via the {@code use_term_statistics}
+     * key in the CQL {@code WITH optimizer_options = {...}} clause.
      */
     SAI_QUERY_OPTIMIZATION_USE_TERM_STATISTICS("cassandra.sai.query_optimization.use_term_statistics", "false"),
 
+    /**
+     * Controls the SAI query optimizer level: 0 disables the optimizer, 1 enables it.
+     * <p>
+     * This property is read on every query execution and is therefore dynamically updatable at runtime
+     * without a JVM restart. It can also be overridden per-query via the {@code query_optimization_level}
+     * key in the CQL {@code WITH optimizer_options = {...}} clause.
+     */
     SAI_QUERY_OPT_LEVEL("cassandra.sai.query.optimization.level", "1"),
 
     /**
@@ -959,6 +1000,13 @@ public enum CassandraRelevantProperties
      * These metrics are counters and histograms.
      */
     SAI_QUERY_PLAN_METRICS_ENABLED("cassandra.sai.metrics.query_plan.enabled", "true"),
+
+    /**
+     * The largest number of posting lists that a range, prefix or pattern query on a literal index keeps open in a
+     * segment. Increasing this reduces the likelihood of a query rescanning the matching terms range multiple times,
+     * at the expense of more heap memory kept during the query runtime.
+     */
+    SAI_RANGE_QUERY_MAX_LAZY_POSTING_LISTS("cassandra.sai.range_query.max_lazy_posting_lists", "8192"),
 
     SAI_REDUCE_TOPK_ACROSS_SSTABLES("cassandra.sai.reduce_topk_across_sstables", "true"),
 
@@ -1035,6 +1083,13 @@ public enum CassandraRelevantProperties
      * The default used in SimpleSeedProvider is 20.
      */
     SEED_COUNT_WARN_THRESHOLD("cassandra.seed_count_warn_threshold"),
+    /**
+     * Allows plugging a custom {@link org.apache.cassandra.sensors.CostCalculator} implementation
+     * without having to subclass {@link SensorsFactory}.
+     * When set, the named class is instantiated directly via {@link org.apache.cassandra.utils.FBUtilities#construct}.
+     * When absent, {@link NoOpCostCalculator} is used.
+     */
+    SENSORS_COST_CALCULATOR("cassandra.cost_calculator_class"),
     /**
      * Allows custom implementation of {@link SensorsFactory} to optionally create
      * and configure {@link org.apache.cassandra.sensors.RequestSensors} instances.
@@ -1148,6 +1203,8 @@ public enum CassandraRelevantProperties
     TEST_CASSANDRA_TESTTAG("cassandra.testtag", "cassandra.testtag_IS_UNDEFINED"),
     TEST_COMPRESSION("cassandra.test.compression"),
     TEST_COMPRESSION_ALGO("cassandra.test.compression.algo", "lz4"),
+    /** Directory with the DataStax 4.0 dtest jar that upgrade tests run their 4.0 nodes from. */
+    TEST_DATASTAX_40_DTEST_JAR_DIR("cassandra.test.datastax_40_dtest_jar_dir"),
     TEST_DEBUG_REF_COUNT("cassandra.debugrefcount"),
     TEST_DRIVER_CONNECTION_TIMEOUT_MS("cassandra.test.driver.connection_timeout_ms", "5000"),
     TEST_DRIVER_READ_TIMEOUT_MS("cassandra.test.driver.read_timeout_ms", "12000"),

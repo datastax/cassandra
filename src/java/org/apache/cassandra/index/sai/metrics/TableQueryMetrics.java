@@ -126,28 +126,11 @@ public class TableQueryMetrics
         if (Tracing.isTracing())
         {
             final long queryLatencyMicros = TimeUnit.NANOSECONDS.toMicros(snapshot.totalQueryTimeNs);
+            final String metrics = snapshot.toLogString("  ");
 
-            if (snapshot.queryPlanInfo != null && snapshot.queryPlanInfo.searchExecutedBeforeOrder)
-            {
-                Tracing.trace("Index query accessed memtable indexes, {}, and {}, selected {} before ranking, " +
-                              "post-filtered {} in {}, and took {} microseconds.",
-                              pluralize(snapshot.sstablesHit, "SSTable index", "es"),
-                              pluralize(snapshot.segmentsHit, "segment", "s"),
-                              pluralize(snapshot.rowsFetched, "row", "s"),
-                              pluralize(snapshot.rowsReturned, "row", "s"),
-                              pluralize(snapshot.partitionsReturned, "partition", "s"),
-                              queryLatencyMicros);
-            }
-            else
-            {
-                Tracing.trace("Index query accessed memtable indexes, {}, and {}, post-filtered {} in {}, " +
-                              "and took {} microseconds.",
-                              pluralize(snapshot.sstablesHit, "SSTable index", "es"),
-                              pluralize(snapshot.segmentsHit, "segment", "s"),
-                              pluralize(snapshot.rowsReturned, "row", "s"),
-                              pluralize(snapshot.partitionsReturned, "partition", "s"),
-                              queryLatencyMicros);
-            }
+            Tracing.trace("Index query took {} microseconds.\nSAI query metrics:\n{}",
+                          queryLatencyMicros,
+                          metrics);
         }
     }
 
@@ -158,11 +141,6 @@ public class TableQueryMetrics
     {
         perTableMetrics.values().forEach(PerTable::release);
         perQueryMetrics.values().forEach(PerQuery::release);
-    }
-
-    private static String pluralize(long count, String root, String plural)
-    {
-        return count == 1 ? String.format("1 %s", root) : String.format("%d %s%s", count, root, plural);
     }
 
     /**
@@ -394,6 +372,12 @@ public class TableQueryMetrics
         /** Number of times the query has advanced into a trie (literal or key) posting list. */
         public final Histogram postingsDecodes;
 
+        /** Number of trie posting lists opened during the query. */
+        public final Histogram postingListsOpened;
+
+        /** Maximum capacity of the lazy merge posting list queue observed during the query. */
+        public final Histogram maxPostingListMergeQueueCapacity;
+
         /** Number of BKD (numeric) merged posting lists visited by the query. */
         public final Histogram kdTreePostingsNumPostings;
 
@@ -443,6 +427,8 @@ public class TableQueryMetrics
 
             postingsSkips = Metrics.histogram(createMetricName("PostingsSkips"), true);
             postingsDecodes = Metrics.histogram(createMetricName("PostingsDecodes"), false);
+            postingListsOpened = Metrics.histogram(createMetricName("PostingListsOpened"), false);
+            maxPostingListMergeQueueCapacity = Metrics.histogram(createMetricName("MaxPostingListMergeQueueCapacity"), false);
 
             kdTreePostingsSkips = Metrics.histogram(createMetricName("KDTreePostingsSkips"), true);
             kdTreePostingsNumPostings = Metrics.histogram(createMetricName("KDTreePostingsNumPostings"), false);
@@ -476,6 +462,8 @@ public class TableQueryMetrics
             {
                 postingsSkips.update(snapshot.triePostingsSkips);
                 postingsDecodes.update(snapshot.triePostingsDecodes);
+                postingListsOpened.update(snapshot.triePostingListsOpened);
+                maxPostingListMergeQueueCapacity.update(snapshot.maxPostingListMergeQueueCapacity);
             }
 
             // Record numeric index cache metrics.

@@ -31,12 +31,15 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Objects;
 
+import javax.annotation.Nullable;
+
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.Iterators;
 import org.apache.commons.lang3.builder.HashCodeBuilder;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import org.apache.cassandra.cql3.LikePatterns;
 import org.apache.cassandra.cql3.Operator;
 import org.apache.cassandra.db.marshal.AbstractType;
 import org.apache.cassandra.db.marshal.Redaction;
@@ -45,23 +48,28 @@ import org.apache.cassandra.db.marshal.FloatType;
 import org.apache.cassandra.index.sai.IndexContext;
 import org.apache.cassandra.index.sai.analyzer.AbstractAnalyzer;
 import org.apache.cassandra.index.sai.disk.format.Version;
+import org.apache.cassandra.index.sai.utils.AutomatonQueries;
 import org.apache.cassandra.index.sai.utils.GeoUtil;
 import org.apache.cassandra.index.sai.utils.TypeUtil;
 import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.bytecomparable.ByteComparable;
 import org.apache.cassandra.utils.bytecomparable.ByteSource;
 import org.apache.lucene.util.SloppyMath;
+import org.apache.lucene.util.automaton.CompiledAutomaton;
 
 public class Expression
 {
     private static final Logger logger = LoggerFactory.getLogger(Expression.class);
+
+    /** The largest boolean value byte, which is true like any non-zero byte. */
+    private static final ByteBuffer LARGEST_BOOLEAN = ByteBuffer.wrap(new byte[]{ (byte) 0xFF });
 
     public enum Op
     {
         EQ, MATCH, PREFIX, NOT_EQ, RANGE,
         CONTAINS_KEY, CONTAINS_VALUE,
         NOT_CONTAINS_VALUE, NOT_CONTAINS_KEY,
-        IN, ORDER_BY, BOUNDED_ANN;
+        IN, ORDER_BY, BOUNDED_ANN, AUTOMATON;
 
         public static Op valueOf(Operator operator)
         {
@@ -94,7 +102,15 @@ public class Expression
                 case LIKE_PREFIX:
                     return PREFIX;
 
+                // Automaton-served pattern matching: the expression carries the raw pattern (see Expression#add)
+                // and lazily compiles it into a Lucene CompiledAutomaton (see Expression#getAutomaton)
+                // intersected with the terms dictionaries. LIKE_PREFIX stays on its dedicated bounded-range
+                // PREFIX path above.
+                case LIKE_SUFFIX:
+                case LIKE_CONTAINS:
                 case LIKE_MATCHES:
+                    return AUTOMATON;
+
                 case ANALYZER_MATCHES:
                     return MATCH;
 
@@ -148,6 +164,30 @@ public class Expression
     protected Op operation;
 
     public Bound lower, upper;
+
+    /**
+     * For {@link Op#AUTOMATON} expressions, the pattern operator ({@link Operator#LIKE_SUFFIX},
+     * {@link Operator#LIKE_CONTAINS} or {@link Operator#LIKE_MATCHES} with wildcards) the pattern in {@link #lower}
+     * came from; it defines the pattern syntax. {@code null} for all other operations.
+     */
+    private Operator patternOperator;
+
+    /**
+     * The lazily compiled automaton of an {@link Op#AUTOMATON} expression. Plan expressions are not serialized
+     * (only the {@code RowFilter} expression carrying the raw pattern is), so the automaton is compiled here,
+     * at most once per query per index, and shared by all the segments/memtable shards the expression is
+     * intersected with. The searches of a query run on the thread owning its query context, so no synchronization
+     * is needed; the field is volatile only for safe publication, and compilation is idempotent, so a race would
+     * only cost a recompile.
+     */
+    private volatile CompiledAutomaton automaton;
+
+    /**
+     * The byte prefix shared by all the terms accepted by {@link #automaton}, computed together with it (see
+     * {@link #getAutomatonCommonPrefix()}) so that it isn't recomputed for every segment, memtable shard and estimate.
+     */
+    private volatile byte[] automatonCommonPrefix;
+
     private float boundedAnnEuclideanDistanceThreshold = 0;
     private float searchRadiusMeters = 0;
     private float searchRadiusDegreesSquared = 0;
@@ -170,8 +210,70 @@ public class Expression
         return context.isLiteral();
     }
 
+    /**
+     * Whether the index orders its terms in the reverse order of the column values, so that the lower bound of a
+     * range of values is the upper bound of the range of terms, and vice versa.
+     * <p>
+     * That is the case for the non-literal types of the reversed (DESC clustering) columns, whose terms are encoded
+     * by {@code ReversedType}. It is not for the literal types: their terms are the raw bytes of the values at any
+     * clustering order, so the bounds of a range of values are the bounds of the range of terms.
+     */
+    private boolean isReversedTerms()
+    {
+        return context.getDefinition().isReversedType() && !TypeUtil.isLiteral(validator);
+    }
+
+    /**
+     * Whether this is a range over the terms of a non-composite literal index, which are the raw value bytes at
+     * every index version: the raw bounds delimit exactly the terms of the range.
+     */
+    public boolean isLiteralTermRange()
+    {
+        return operation == Op.RANGE && TypeUtil.isLiteral(validator) && !TypeUtil.isComposite(validator);
+    }
+
+    private static boolean isTrue(ByteBuffer value)
+    {
+        return value.hasRemaining() && value.get(value.position()) != 0;
+    }
+
+    /**
+     * Returns the lower bound of a {@link #isLiteralTermRange() literal term range} as the inclusive start of a scan
+     * of the on-disk terms, or {@code null} if the range has no lower bound.
+     * <p>
+     * The bounds of the composite terms select whether the term equal to the bound is part of the range with the
+     * terminator of their byte-comparable encoding (see {@link #getEncodedLowerBoundByteComparable}). The literal
+     * terms are raw bytes without a terminator, so an exclusive lower bound is encoded as the term that immediately
+     * follows it in the unsigned byte order: the bound with a zero byte appended.
+     */
+    @Nullable
+    public ByteComparable getLiteralRangeScanStart(Version version)
+    {
+        assert isLiteralTermRange() : "Not a literal term range: " + this;
+        if (lower == null)
+            return null;
+
+        ByteBuffer bound = lower.value.encoded;
+        if (!lower.inclusive)
+        {
+            ByteBuffer next = ByteBuffer.allocate(bound.remaining() + 1);
+            next.put(bound.duplicate()).put((byte) 0).flip();
+            bound = next;
+        }
+        return version.onDiskFormat().encodeForTrie(bound, validator);
+    }
+
     public Expression add(Operator op, ByteBuffer value)
     {
+        // A boolean is true for any non-zero byte, which the index stores as it is: an inclusive upper bound true
+        // covers all the non-zero bytes, and = true is the range of the non-zero bytes.
+        if (TypeUtil.isBoolean(validator) && (op == Operator.EQ || op == Operator.LTE) && isTrue(value))
+        {
+            if (op == Operator.EQ)
+                return add(Operator.GTE, value).add(Operator.LTE, value);
+            value = LARGEST_BOOLEAN.duplicate();
+        }
+
         boolean lowerInclusive, upperInclusive;
         // If the type supports rounding then we need to make sure that index
         // range search is always inclusive, otherwise we run the risk of
@@ -181,6 +283,8 @@ public class Expression
         switch (op)
         {
             case LIKE_PREFIX:
+            case LIKE_SUFFIX:
+            case LIKE_CONTAINS:
             case LIKE_MATCHES:
             case ANALYZER_MATCHES:
             case EQ:
@@ -188,9 +292,25 @@ public class Expression
             case CONTAINS_KEY:
             case NOT_CONTAINS:
             case NOT_CONTAINS_KEY:
+                // A wildcard-free LIKE '<term>' (LIKE_MATCHES without any wildcard) matches the single term equal
+                // to its unescaped literal, so the index serves it exactly like an equality (term lookup, no
+                // ordering scan): the automaton path is for the patterns with wildcards. The CQL operator stays
+                // LIKE_MATCHES, which is what index selection and post-filtering are about.
+                if (op == Operator.LIKE_MATCHES && !LikePatterns.hasWildcard(value))
+                {
+                    operation = Op.EQ;
+                    value = LikePatterns.unescape(value);
+                }
+                else
+                {
+                    operation = Op.valueOf(op);
+                }
                 lower = new Bound(value, validator, true);
                 upper = lower;
-                operation = Op.valueOf(op);
+                // Automaton-served pattern expressions remember which operator the pattern came from, because
+                // it defines the pattern syntax (see #getAutomaton()).
+                if (operation == Op.AUTOMATON)
+                    patternOperator = op;
                 break;
 
             case NEQ:
@@ -208,7 +328,7 @@ public class Expression
                 break;
 
             case LTE:
-                if (context.getDefinition().isReversedType())
+                if (isReversedTerms())
                 {
                     this.lowerInclusive = true;
                     lowerInclusive = true;
@@ -220,14 +340,14 @@ public class Expression
                 }
             case LT:
                 operation = Op.RANGE;
-                if (context.getDefinition().isReversedType())
+                if (isReversedTerms())
                     lower = new Bound(value, validator, lowerInclusive);
                 else
                     upper = new Bound(value, validator, upperInclusive);
                 break;
 
             case GTE:
-                if (context.getDefinition().isReversedType())
+                if (isReversedTerms())
                 {
                     this.upperInclusive = true;
                     upperInclusive = true;
@@ -239,7 +359,7 @@ public class Expression
                 }
             case GT:
                 operation = Op.RANGE;
-                if (context.getDefinition().isReversedType())
+                if (isReversedTerms())
                     upper = new Bound(value, validator,  upperInclusive);
                 else
                     lower = new Bound(value, validator, lowerInclusive);
@@ -311,10 +431,15 @@ public class Expression
                     return cmp == 0;
 
                 if (operation == Op.NOT_EQ || operation == Op.NOT_CONTAINS_KEY || operation == Op.NOT_CONTAINS_VALUE)
-                    return cmp != 0;
-
-                if (cmp > 0 || (cmp == 0 && !lowerInclusive))
+                {
+                    // the NEQ that follow the first one are exclusions, checked below
+                    if (cmp == 0)
+                        return false;
+                }
+                else if (cmp > 0 || (cmp == 0 && !lowerInclusive))
+                {
                     return false;
+                }
             }
         }
 
@@ -323,7 +448,8 @@ public class Expression
             // string (prefix or suffix) check
             if (TypeUtil.isLiteral(validator))
             {
-                if (!validateStringValue(value.raw, upper.value.raw))
+                // for a range, the check of the lower bound above already tested both bounds
+                if (!(operation == Op.RANGE && lower != null) && !validateStringValue(value.raw, upper.value.raw))
                     return false;
             }
             else
@@ -337,10 +463,10 @@ public class Expression
 
         // as a last step let's check exclusions for the given field,
         // this covers EQ/RANGE with exclusions.
+        // The excluded values are compared with the value itself, never with the terms of an analyzer.
         for (ByteBuffer term : exclusions)
         {
-            if (TypeUtil.isLiteral(validator) && validateStringValue(value.raw, term) ||
-                TypeUtil.comparePostFilter(new Value(term, validator), value, validator) == 0)
+            if (TypeUtil.comparePostFilter(new Value(term, validator), value, validator) == 0)
                 return false;
         }
 
@@ -380,6 +506,63 @@ public class Expression
         // prefix of some other key. This ensures reverse iteration works correctly too.
         var terminator = upper.inclusive ? ByteSource.GT_NEXT_COMPONENT : ByteSource.LT_NEXT_COMPONENT;
         return getBoundByteComparable(bound, version, terminator);
+    }
+
+    /**
+     * For a {@link Op#PREFIX} expression, returns the smallest {@link ByteComparable} that sorts after every term
+     * starting with the prefix, encoded for the trie of the given version, or {@code null} if no such bound exists
+     * (i.e. the prefix is empty or consists solely of {@code 0xFF} bytes). Together with the prefix itself as an
+     * inclusive lower bound, {@code [prefix, nextOf(prefix))} delimits exactly the terms starting with the prefix.
+     * <p>
+     * This is only valid for non-composite literal types, for which
+     * {@link org.apache.cassandra.index.sai.disk.format.OnDiskFormat#encodeForTrie} preserves the raw byte order
+     * of the terms.
+     *
+     * @param version the version of the index
+     * @return the exclusive upper bound of the prefix range, or {@code null} if it is unbounded
+     */
+    public ByteComparable getPrefixUpperBoundByteComparable(Version version)
+    {
+        assert operation == Op.PREFIX : "Prefix upper bound requested for operation " + operation;
+        byte[] upperBytes = AutomatonQueries.prefixUpperBound(ByteBufferUtil.getArray(lower.value.encoded));
+        return upperBytes == null ? null : version.onDiskFormat().encodeForTrie(ByteBuffer.wrap(upperBytes), validator);
+    }
+
+    /**
+     * For {@link Op#AUTOMATON} expressions, returns the pattern operator the expression was built from.
+     */
+    public Operator getPatternOperator()
+    {
+        assert operation == Op.AUTOMATON : "Pattern operator requested for operation " + operation;
+        return patternOperator;
+    }
+
+    /**
+     * For {@link Op#AUTOMATON} expressions, returns the compiled byte-level automaton of the pattern carried by
+     * this expression, compiling it on first use.
+     *
+     * @throws org.apache.cassandra.exceptions.InvalidPatternException if the pattern is invalid or too complex
+     */
+    public CompiledAutomaton getAutomaton()
+    {
+        assert operation == Op.AUTOMATON : "Automaton requested for operation " + operation;
+        CompiledAutomaton compiled = automaton;
+        if (compiled == null)
+            automaton = compiled = LikePatterns.forPatternOperator(patternOperator, lower.value.raw, context.getColumnName());
+        return compiled;
+    }
+
+    /**
+     * For {@link Op#AUTOMATON} expressions, returns the byte prefix shared by all the terms accepted by
+     * {@link #getAutomaton()} (see {@link AutomatonQueries#commonPrefixBytes}), computed on first use. The returned
+     * array is shared and must not be modified.
+     */
+    public byte[] getAutomatonCommonPrefix()
+    {
+        byte[] prefix = automatonCommonPrefix;
+        if (prefix == null)
+            automatonCommonPrefix = prefix = AutomatonQueries.commonPrefixBytes(getAutomaton());
+        return prefix;
     }
 
     // This call encodes the byte buffer into a ByteComparable object based on the version of the index, the validator,
@@ -482,6 +665,12 @@ public class Expression
                     case PREFIX:
                         isMatch = ByteBufferUtil.startsWith(term, requestedValue);
                         break;
+
+                    case AUTOMATON:
+                        // pattern matching over the term, with the exact same automaton
+                        // used by the index searchers
+                        isMatch = LikePatterns.accepts(getAutomaton(), term);
+                        break;
                 }
 
                 if (isMatch)
@@ -515,7 +704,7 @@ public class Expression
         if (!hasLower())
             return true;
 
-        int cmp = validator.compare(value, lower.value.raw);
+        int cmp = compareLiteral(value, lower.value.raw);
         return cmp > 0 || cmp == 0 && lower.inclusive;
     }
 
@@ -524,8 +713,18 @@ public class Expression
         if (!hasUpper())
             return true;
 
-        int cmp = validator.compare(value, upper.value.raw);
+        int cmp = compareLiteral(value, upper.value.raw);
         return cmp < 0 || cmp == 0 && upper.inclusive;
+    }
+
+    /**
+     * Compares two literal terms in the order of the index. The validator of a reversed (DESC clustering) column is
+     * a {@code ReversedType}, which compares in the reverse order, while the terms of the index are in the order of
+     * the base type at any clustering order.
+     */
+    private int compareLiteral(ByteBuffer left, ByteBuffer right)
+    {
+        return validator.unwrap().compare(left, right);
     }
 
     public float getEuclideanSearchThreshold()
@@ -543,7 +742,7 @@ public class Expression
     {
         return String.format("Expression{name: %s, op: %s, lower: (%s, %s), upper: (%s, %s), exclusions: %s}",
                              context.getColumnName(),
-                             operation,
+                             patternOperator == null ? operation : operation + " " + patternOperator,
                              lower == null ? "null" : validator.getString(lower.value.raw, redact ? Redaction.REDACT : Redaction.NONE),
                              lower != null && lower.inclusive,
                              upper == null ? "null" : validator.getString(upper.value.raw, redact ? Redaction.REDACT : Redaction.NONE),
@@ -560,6 +759,7 @@ public class Expression
     {
         return new HashCodeBuilder().append(context.getColumnName())
                                     .append(operation)
+                                    .append(patternOperator)
                                     .append(validator)
                                     .append(lower).append(upper)
                                     .append(exclusions).build();
@@ -578,6 +778,7 @@ public class Expression
         return Objects.equals(context.getColumnName(), o.context.getColumnName())
                 && validator.equals(o.validator)
                 && operation == o.operation
+                && patternOperator == o.patternOperator
                 && Objects.equals(lower, o.lower)
                 && Objects.equals(upper, o.upper)
                 && exclusions.equals(o.exclusions);

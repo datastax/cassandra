@@ -47,7 +47,9 @@ import org.junit.Assert;
 import org.junit.Before;
 import org.junit.BeforeClass;
 import org.junit.Test;
+import io.netty.buffer.Unpooled;
 import io.netty.channel.EventLoop;
+import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.util.concurrent.Future;
 
 import static org.apache.cassandra.net.MessagingService.VERSION_40;
@@ -85,6 +87,19 @@ public class HandshakeTest
     public void setup()
     {
         handshakeEx = null;
+    }
+
+    @Test
+    public void testTimeoutWithoutFirstMessageClosesConnection()
+    {
+        InboundConnectionSettings settings = new InboundConnectionSettings();
+        EmbeddedChannel channel = new EmbeddedChannel(new InboundConnectionInitiator.Handler(settings));
+        // part of a first message
+        channel.writeInbound(Unpooled.wrappedBuffer(new byte[]{ 1, 2, 3 }));
+        assertTrue(channel.isOpen());
+        channel.advanceTimeBy(HandshakeProtocol.TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
+        channel.runScheduledPendingTasks();
+        assertFalse(channel.isOpen());
     }
 
     private Result handshake(int outMin, int outMax) throws ExecutionException, InterruptedException

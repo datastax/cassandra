@@ -113,7 +113,11 @@ public class Operation
                     case CONTAINS_KEY:
                     case NOT_CONTAINS:
                     case NOT_CONTAINS_KEY:
+                    // LIKE is only served by indexes without analyzer, so the no-op analyzer below yields exactly
+                    // one token for the pattern: the pattern itself.
                     case LIKE_PREFIX:
+                    case LIKE_SUFFIX:
+                    case LIKE_CONTAINS:
                     case LIKE_MATCHES:
                     case ANALYZER_MATCHES:
                         isMultiExpression = true;
@@ -157,7 +161,15 @@ public class Operation
                 // not-equals is combined with the range iff operator is AND.
                 {
                     Expression range;
-                    if (perColumn.size() == 0 || op != OperationType.AND || e instanceof RowFilter.MapComparisonExpression)
+                    // An expression is combined with the previous one only if both have the same context. An
+                    // index may serve NEQ but not the ranges (see IndexContext#supports), e.g. on a frozen tuple:
+                    // for x != (1, 2) AND x > (0, 0) the NEQ has the context of the index and the range the context
+                    // of the column without index, so they stay two expressions, the first one searched in the
+                    // index and the second one applied as a filter.
+                    if (perColumn.size() == 0
+                        || op != OperationType.AND
+                        || e instanceof RowFilter.MapComparisonExpression
+                        || !Iterables.getLast(perColumn).context.equals(indexContext))
                     {
                         range = new Expression(indexContext);
                         perColumn.add(range);
@@ -225,6 +237,8 @@ public class Operation
                 return 6;
 
             case LIKE_PREFIX:
+            case LIKE_SUFFIX:
+            case LIKE_CONTAINS:
             case LIKE_MATCHES:
                 return 5;
 
