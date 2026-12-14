@@ -118,9 +118,6 @@ public class QueryController implements Plan.Executor, Plan.CostEstimator
     public static final String INDEX_VERSION_DOES_NOT_SUPPORT_BM25 = "%s does not support BM25 scoring until it is rebuilt";
     private static final Logger logger = LoggerFactory.getLogger(QueryController.class);
 
-    /** How often the query timeout is checked while materializing the keys to sort. Must be a power of two. */
-    private static final int KEYS_PER_CHECKPOINT = 1024;
-
     private final ColumnFamilyStore cfs;
     private final ReadCommand command;
     private final Orderer orderer;
@@ -836,8 +833,7 @@ public class QueryController implements Plan.Executor, Plan.CostEstimator
             if (maxKeys > 0 && primaryKeys.size() >= maxKeys)
                 return null;
             primaryKeys.add(next);
-            if ((primaryKeys.size() & (KEYS_PER_CHECKPOINT - 1)) == 0)
-                queryContext.checkpoint();
+            queryContext.checkpointPeriodically(primaryKeys.size());
         }
         return primaryKeys;
     }
