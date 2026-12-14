@@ -70,4 +70,27 @@ public class VectorMemtableKeyRestrictedSearchTest extends SAITester
             executor.shutdownNow();
         }
     }
+
+    @Test
+    public void testRowThatGetsItsVectorByUpdate()
+    {
+        for (String memtable : new String[]{ "trie", "skiplist" })
+        {
+            createTable("CREATE TABLE %s (k int, ck int, v vector<float, 2>, PRIMARY KEY (k, ck)) WITH memtable = '" + memtable + "'");
+            createIndex("CREATE CUSTOM INDEX ON %s(v) USING 'StorageAttachedIndex' WITH OPTIONS = {'similarity_function': 'euclidean'}");
+            // rows without a vector: inserted without one, with one set to null, and written again after a deletion
+            execute("INSERT INTO %s (k, ck) VALUES (0, 0)");
+            execute("INSERT INTO %s (k, ck, v) VALUES (1, 0, [1.0, 1.0])");
+            execute("UPDATE %s SET v = null WHERE k = 1 AND ck = 0");
+            execute("INSERT INTO %s (k, ck, v) VALUES (2, 0, [1.0, 1.0])");
+            execute("DELETE FROM %s WHERE k = 2 AND ck = 0");
+            execute("INSERT INTO %s (k, ck) VALUES (2, 0)");
+
+            for (int k = 0; k < 3; k++)
+            {
+                execute("UPDATE %s SET v = [2.0, 2.0] WHERE k = ? AND ck = 0", k);
+                assertRows(execute("SELECT ck FROM %s WHERE k = ? ORDER BY v ANN OF [2.0, 2.0] LIMIT 1", k), row(0));
+            }
+        }
+    }
 }
