@@ -35,10 +35,11 @@ import org.apache.cassandra.index.sai.disk.format.Version;
 import org.apache.cassandra.index.sai.plan.QueryController;
 import org.assertj.core.api.Assertions;
 
-import org.apache.cassandra.config.CassandraRelevantProperties;
 import static org.apache.cassandra.distributed.api.ConsistencyLevel.ALL;
 import static org.apache.cassandra.distributed.api.Feature.GOSSIP;
 import static org.apache.cassandra.distributed.api.Feature.NETWORK;
+import static org.apache.cassandra.distributed.shared.AssertUtils.assertRows;
+import static org.apache.cassandra.distributed.shared.AssertUtils.row;
 
 /**
  * Tests the availabilty of features in different versions of the SAI on-disk format in a multinode, multiversion cluster.
@@ -69,15 +70,6 @@ public abstract class FeaturesVersionSupportTester extends TestBaseImpl
         FeaturesVersionSupportTester.version = version;
 
         cluster = init(Cluster.build(2)
-                              .withInstanceInitializer((cl, n) -> {
-                                  // Disable synthetic score to ensure compatibility between ED and older versions.
-                                  // ED enables it by default but older versions don't support it.
-                                  // Note: In 5.0, Ordering.useSyntheticScore() uses CassandraRelevantProperties
-                                  // which caches values at class loading time, so we must set this property before
-                                  // the classes are loaded. In the main branch, Ordering uses System.getProperty() directly,
-                                  // which is why this workaround isn't needed there.
-                                  CassandraRelevantProperties.SAI_ANN_USE_SYNTHETIC_SCORE.setBoolean(false);
-                              })
                               .withConfig(config -> config.with(GOSSIP).with(NETWORK))
                               .start(), 1);
 
@@ -175,14 +167,14 @@ public abstract class FeaturesVersionSupportTester extends TestBaseImpl
     {
         String createIndexQuery = "CREATE CUSTOM INDEX ann_idx ON " + keyspace + ".ann(v) USING 'StorageAttachedIndex' " +
                                   "WITH OPTIONS = {'similarity_function' : 'euclidean'}";
-        String annSelectQuery = "SELECT k FROM " + keyspace + ".ann ORDER BY v ANN OF [2.5, 3.5] LIMIT 3";
+        String annSelectQuery = "SELECT k FROM " + keyspace + ".ann ORDER BY v ANN OF [3.1, 4.1] LIMIT 3";
         String geoSelectQuery = "SELECT k FROM " + keyspace + ".ann WHERE GEO_DISTANCE(v, [2.5, 3.5]) < 157000";
 
         if (version.onOrAfter(Version.JVECTOR_EARLIEST))
         {
             cluster.schemaChange(createIndexQuery);
             SAIUtil.waitForIndexQueryableOnAllNodes(cluster, keyspace);
-            Assertions.assertThat(coordinator.execute(annSelectQuery, ALL)).hasNumberOfRows(3);
+            assertRows(coordinator.execute(annSelectQuery, ALL), row(2), row(3), row(1));
             Assertions.assertThat(coordinator.execute(geoSelectQuery, ALL)).hasNumberOfRows(2);
         }
         else
