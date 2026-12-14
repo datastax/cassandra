@@ -18,6 +18,7 @@ package org.apache.cassandra.batchlog;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -28,6 +29,8 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.spi.ILoggingEvent;
@@ -45,6 +48,7 @@ import org.apache.cassandra.db.Keyspace;
 import org.apache.cassandra.db.Mutation;
 import org.apache.cassandra.db.SystemKeyspace;
 import org.apache.cassandra.db.marshal.BytesType;
+import org.apache.cassandra.db.partitions.PartitionUpdate;
 import org.apache.cassandra.dsecompat.Dse51Fixtures;
 import org.apache.cassandra.dsecompat.DseFixtures;
 import org.apache.cassandra.dsecompat.DseFixtures.DseVersion;
@@ -59,7 +63,9 @@ import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.SchemaConstants;
+import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.service.StorageService;
+import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.Pair;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
@@ -76,7 +82,8 @@ import static org.junit.Assert.fail;
  * The batches DSE 6 left in {@code system.batches} of a node before its upgrade are replayed by this software, with
  * and without the DSE 6 compatibility mode (the rows outlive the mode): DSE stores its own messaging version in the
  * {@code version} column (1024 on 6.8.1+, 1536 on 6.9.7+) and the mutations in the layout of its WRITES version DSE_68,
- * here the mutations of the DSE 6.8.65 and 6.9.26 hints fixtures.
+ * here the mutations of the DSE 6.8.65 and 6.9.26 hints fixtures. The batches this node receives are stored, in every
+ * mode, as the batchlog replays them, also after a switch of the mode.
  */
 @Category(SlowDseUpgradeTests.class)
 public class DseBatchlogReplayTest extends CQLTester
@@ -90,6 +97,22 @@ public class DseBatchlogReplayTest extends CQLTester
     private static final String COLUMNS = "(id int, ck text, fu frozen<addr>, l list<int>, m map<text, int>, " +
                                           "n bigint, s int static, tp frozen<tuple<int, text>>, u addr, v text, " +
                                           "PRIMARY KEY (id, ck))";
+    /** The table of the batches of aReceivedBatchIsStoredAtTheStorageVersionAndReplayedInEveryMode. */
+    private static final String RECEIVED_TABLE_ID = "5c1a0e20-0000-4000-8000-000000000001";
+    /**
+     * The mutation of such a batch as the batchlog stores it, {@code KKKKKKKK} its key: the same at 110 and 12, and at
+     * 12 in a DSE 6 mode with the LIVE complex deletion of {@code s2} in the form a 32-bit reader takes for LIVE
+     * ({@code f01aac0eff}, {@code Integer.MAX_VALUE} less the minimum deletion time, where the others write the zero
+     * delta {@code 00}).
+     */
+    private static final String STORED =
+        "015c1a0e2000004000800000000000000104KKKKKKKK10fffffadfb5522583e7ef535700f017d784" +
+        "00030176027331027332024000000000010100000104010400000001ff7ffffffffffffc19000104" +
+        "0104000000020c00000000020100f017d78400061a017801";
+    private static final String STORED_DSE6 =
+        "015c1a0e2000004000800000000000000104KKKKKKKK10fffffadfb5522583e7ef535700f017d784" +
+        "00030176027331027332024000000000010100000104010400000001ff7ffffffffffffc19f01aac" +
+        "0eff01040104000000020c00000000020100f017d78400061a017801";
     /** A messaging version of DSE's range that none of DSE 6 stores. */
     private static final int OTHER_DSE_VERSION = 7 << 8;
 
@@ -168,6 +191,57 @@ public class DseBatchlogReplayTest extends CQLTester
     }
 
     /**
+     * The batch DSE 6.9.26 stored in its batchlog (version 1536, a two-table batch) is replayed in the DSE 6 mode; a
+     * batch this node stores there is at version 12, with mutations that decode to those DSE stored.
+     */
+    @Test
+    public void theBatchDse69StoredIsReplayedAndTheDse6ModeStoresItAtVersion12() throws Throwable
+    {
+        schemaChange("DROP KEYSPACE IF EXISTS rl");
+        schemaChange("CREATE KEYSPACE rl WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 1}");
+        schemaChange("CREATE TABLE rl.bt (k int PRIMARY KEY, v text) WITH ID = d37f3ed0-f659-11f1-9890-e15409b3256b");
+        schemaChange("CREATE TABLE rl.kv (k int PRIMARY KEY, v text, src text) " +
+                     "WITH ID = d1b9c110-f659-11f1-9890-e15409b3256b");
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_9);
+        String select = new String(Files.readAllBytes(DseFixtures.dse6926BatchesSelect()), StandardCharsets.UTF_8);
+        Matcher version = Pattern.compile("\\|\\s+(\\d+)\\s+\\|").matcher(select);
+        assertTrue(version.find());
+        assertEquals(DseCompat.DSE_697_VERSION, Integer.parseInt(version.group(1)));
+        List<ByteBuffer> dse = new ArrayList<>();
+        Matcher blob = Pattern.compile("0x([0-9a-f]+)").matcher(select);
+        while (blob.find())
+            dse.add(ByteBufferUtil.hexToBytes(blob.group(1)));
+        assertEquals(2, dse.size());
+
+        storeBatch(batchId(0), DseCompat.DSE_697_VERSION, dse);
+        BatchlogManager.instance.forceBatchlogReplay();
+        assertEquals(Collections.emptySet(), storedBatchIds());
+        assertRows(execute("SELECT k, v FROM rl.bt"), row(500, "dse-batch"));
+        assertRows(execute("SELECT k, v, src FROM rl.kv"), row(501, "b", "dse-batch"));
+
+        List<Mutation> decoded = new ArrayList<>();
+        for (ByteBuffer mutation : dse)
+            decoded.add(decode(mutation, MessagingService.VERSION_DSE_68));
+        TimeUUID id = batchId(1);
+        BatchlogManager.store(Batch.createLocal(id, id.unix(MILLISECONDS) * 1000, decoded));
+        UntypedResultSet.Row stored = execute("SELECT version, mutations FROM system.batches WHERE id = ?", id).one();
+        assertEquals(MessagingService.VERSION_40, stored.getInt("version"));
+        List<ByteBuffer> mutations = stored.getList("mutations", BytesType.instance);
+        assertEquals(decoded.size(), mutations.size());
+        for (int n = 0; n < decoded.size(); n++)
+            assertEquals(decoded.get(n).getPartitionUpdates().toString(),
+                         decode(mutations.get(n), MessagingService.VERSION_40).getPartitionUpdates().toString());
+    }
+
+    private static Mutation decode(ByteBuffer mutation, int version) throws IOException
+    {
+        try (DataInputBuffer in = new DataInputBuffer(mutation.duplicate(), true))
+        {
+            return Mutation.serializer.deserialize(in, version);
+        }
+    }
+
+    /**
      * A DSE batch writing to a table this software does not have (DSE's {@code system_distributed.nodesync_status}) is
      * dropped with the warning the replay logs for a batch of a dropped table; the batch after it is replayed.
      */
@@ -192,6 +266,190 @@ public class DseBatchlogReplayTest extends CQLTester
                     found++;
             assertEquals(appender.list.toString(), 1, found);
         });
+    }
+
+    /**
+     * A batch this node receives is stored, under the storage messaging version of the mode, and replayed. Outside the
+     * DSE 6 modes one that arrives at the current version (110) keeps its bytes, also where the storage version is 12
+     * ({@code HCD_1}, {@code CASSANDRA_4}, {@code DSE_5_1}): no fix is needed there, as the layout of a mutation does
+     * not depend on the version between 12 and 110 outside the DSE 6 modes, and those modes cap deletion times at
+     * 2038, so the bytes at 110 are those serialization at 12 gives ({@link #STORED}). A batch at another version (12,
+     * HCD 1.x's 101, DSE's 11 in the DSE modes) is decoded and encoded again. In a DSE 6 mode one received at 12, the
+     * storage version, keeps its bytes (here from a sender in the same mode, so in the LIVE form DSE 6 reads), and
+     * one received at any other version is encoded again in that form ({@link #STORED_DSE6}).
+     */
+    @Test
+    public void aReceivedBatchIsStoredAtTheStorageVersionAndReplayedInEveryMode() throws Throwable
+    {
+        TableMetadata metadata = createReceivedBatchTable();
+        int n = 0;
+        for (StorageCompatibilityMode mode : StorageCompatibilityMode.values())
+        {
+            DatabaseDescriptor.setStorageCompatibilityMode(mode);
+            boolean current = mode == StorageCompatibilityMode.NONE || mode == StorageCompatibilityMode.UPGRADING;
+            int storage = current ? MessagingService.current_version : MessagingService.VERSION_40;
+            assertEquals(mode.name(), storage, mode.storageMessagingVersion());
+            String expected = mode.isDse6() ? STORED_DSE6 : STORED;
+            int k = mode.ordinal();
+            Mutation mutation = receivedBatchMutation(metadata, k);
+            List<Integer> versions = new ArrayList<>(List.of(MessagingService.current_version,
+                                                             MessagingService.VERSION_40,
+                                                             MessagingService.VERSION_DS_11));
+            if (mode.isDse())
+                versions.add(DseCompat.DSE_DIALECT);
+
+            long replayedBefore = BatchlogManager.instance.getTotalBatchesReplayed();
+            for (int version : versions)
+            {
+                TimeUUID id = batchId(n++);
+                Batch received = received(Batch.createLocal(id, id.unix(MILLISECONDS) * 1000, List.of(mutation)),
+                                          version);
+                String what = mode + ", received at " + version;
+                int kept = mode.isDse6() ? storage : MessagingService.current_version;
+                assertEquals(what, version == kept, !received.isLocal());
+                BatchlogManager.store(received);
+                UntypedResultSet.Row row = execute("SELECT version, mutations FROM system.batches WHERE id = ?",
+                                                   id).one();
+                assertEquals(what, storage, row.getInt("version"));
+                List<ByteBuffer> mutations = row.getList("mutations", BytesType.instance);
+                assertEquals(what, 1, mutations.size());
+                assertEquals(what, expected.replace("KKKKKKKK", String.format("%08x", k)),
+                             ByteBufferUtil.bytesToHex(mutations.get(0)));
+            }
+
+            BatchlogManager.instance.resetLastReplayedUuid();
+            BatchlogManager.instance.forceBatchlogReplay();
+            assertEquals(mode.name(), Collections.emptySet(), storedBatchIds());
+            assertEquals(mode.name(), versions.size(),
+                         BatchlogManager.instance.getTotalBatchesReplayed() - replayedBefore);
+            assertReceivedBatchReplayed(k);
+        }
+    }
+
+    /**
+     * In a DSE 6 mode a batch received at 12 is stored as it arrived, also from a sender outside the DSE 6 modes, whose
+     * bytes have the zero delta for LIVE ({@link #STORED}): no peer of a DSE 6 cluster sends at 12, and DSE 6 drops the
+     * deletion it misreads from them, so only the bytes differ from those of a batch encoded in the mode.
+     */
+    @Test
+    public void aBatchReceivedAt12InADse6ModeIsStoredAsItArrived() throws Throwable
+    {
+        TableMetadata metadata = createReceivedBatchTable();
+        int k = 200;
+        int n = 0;
+        for (StorageCompatibilityMode mode : new StorageCompatibilityMode[]{ StorageCompatibilityMode.DSE_6_8,
+                                                                            StorageCompatibilityMode.DSE_6_9 })
+        {
+            TimeUUID id = batchId(n++);
+            byte[] sent;
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.HCD_1);
+            try (DataOutputBuffer out = new DataOutputBuffer())
+            {
+                Batch.serializer.serialize(Batch.createLocal(id, id.unix(MILLISECONDS) * 1000,
+                                                             List.of(receivedBatchMutation(metadata, k))),
+                                           out, MessagingService.VERSION_40);
+                sent = out.toByteArray();
+            }
+            DatabaseDescriptor.setStorageCompatibilityMode(mode);
+            Batch received;
+            try (DataInputBuffer in = new DataInputBuffer(sent))
+            {
+                received = Batch.serializer.deserialize(in, MessagingService.VERSION_40);
+            }
+            assertFalse(mode.name(), received.isLocal());
+            BatchlogManager.store(received);
+            UntypedResultSet.Row row = execute("SELECT version, mutations FROM system.batches WHERE id = ?", id).one();
+            assertEquals(mode.name(), MessagingService.VERSION_40, row.getInt("version"));
+            assertEquals(mode.name(), STORED.replace("KKKKKKKK", String.format("%08x", k)),
+                         ByteBufferUtil.bytesToHex(row.getList("mutations", BytesType.instance).get(0)));
+        }
+    }
+
+    /**
+     * The batches received and stored in {@code HCD_1}, {@code DSE_6_8} and {@code DSE_6_9} (at 12, kept as received
+     * at 110 or encoded again for DSE 6) are replayed after the switch to {@code UPGRADING}, and to {@code NONE}.
+     */
+    @Test
+    public void receivedBatchesAreReplayedAfterTheSwitchOfTheMode() throws Throwable
+    {
+        TableMetadata metadata = createReceivedBatchTable();
+        StorageCompatibilityMode[] stored = { StorageCompatibilityMode.HCD_1, StorageCompatibilityMode.DSE_6_8,
+                                              StorageCompatibilityMode.DSE_6_9 };
+        int n = 0;
+        int k = 100;
+        for (StorageCompatibilityMode after : new StorageCompatibilityMode[]{ StorageCompatibilityMode.UPGRADING,
+                                                                             StorageCompatibilityMode.NONE })
+        {
+            List<Integer> keys = new ArrayList<>();
+            for (StorageCompatibilityMode mode : stored)
+            {
+                DatabaseDescriptor.setStorageCompatibilityMode(mode);
+                TimeUUID id = batchId(n++);
+                Mutation mutation = receivedBatchMutation(metadata, k);
+                BatchlogManager.store(received(Batch.createLocal(id, id.unix(MILLISECONDS) * 1000, List.of(mutation)),
+                                               MessagingService.current_version));
+                assertEquals(mode.name(), MessagingService.VERSION_40,
+                             execute("SELECT version FROM system.batches WHERE id = ?", id).one().getInt("version"));
+                keys.add(k++);
+            }
+
+            DatabaseDescriptor.setStorageCompatibilityMode(after);
+            long replayedBefore = BatchlogManager.instance.getTotalBatchesReplayed();
+            BatchlogManager.instance.resetLastReplayedUuid();
+            BatchlogManager.instance.forceBatchlogReplay();
+            assertEquals(after.name(), Collections.emptySet(), storedBatchIds());
+            assertEquals(after.name(), stored.length,
+                         BatchlogManager.instance.getTotalBatchesReplayed() - replayedBefore);
+            for (int key : keys)
+                assertReceivedBatchReplayed(key);
+        }
+    }
+
+    private TableMetadata createReceivedBatchTable() throws Throwable
+    {
+        schemaChange("DROP KEYSPACE IF EXISTS rb");
+        schemaChange("CREATE KEYSPACE rb WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 1}");
+        schemaChange("CREATE TABLE rb.t (k int, c int, s1 set<int>, s2 set<int>, v text, PRIMARY KEY (k, c)) " +
+                     "WITH ID = " + RECEIVED_TABLE_ID);
+        return Schema.instance.getTableMetadata("rb", "t");
+    }
+
+    /**
+     * The mutation of a received batch for the key {@code k}: a row with a complex deletion of {@code s1} and none of
+     * {@code s2} (LIVE), and a row whose cell expires in 2036 (a fixed time, for the literal bytes).
+     */
+    private static Mutation receivedBatchMutation(TableMetadata metadata, int k)
+    {
+        PartitionUpdate.SimpleBuilder builder = PartitionUpdate.simpleBuilder(metadata, k)
+                                                               .timestamp(1000)
+                                                               .nowInSec(1_700_000_000L);
+        builder.row(1).noPrimaryKeyLivenessInfo()
+               .add("s1", Collections.singleton(1))
+               .appendAll("s2", Collections.singleton(2));
+        builder.row(2).ttl(400_000_000).add("v", "x");
+        return builder.buildAsMutation();
+    }
+
+    /**
+     * The first row of the mutation of the key {@code k} was replayed; the second, whose cell expires in 2036, is
+     * checked by the stored bytes only, so that the test does not depend on the day it runs.
+     */
+    private void assertReceivedBatchReplayed(int k) throws Throwable
+    {
+        assertRows(execute("SELECT s1, s2 FROM rb.t WHERE k = ? AND c = 1", k), row(set(1), set(2)));
+    }
+
+    /** {@code batch} serialized at {@code version} and deserialized as this node receives it. */
+    private static Batch received(Batch batch, int version) throws IOException
+    {
+        try (DataOutputBuffer out = new DataOutputBuffer())
+        {
+            Batch.serializer.serialize(batch, out, version);
+            try (DataInputBuffer in = new DataInputBuffer(out.toByteArray()))
+            {
+                return Batch.serializer.deserialize(in, version);
+            }
+        }
     }
 
     /** The versions DSE 6 stored are supported in every mode; the rest of DSE's range is not. */

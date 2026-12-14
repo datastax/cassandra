@@ -28,6 +28,7 @@ import com.google.common.util.concurrent.Uninterruptibles;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.StartupChecksOptions;
+import org.apache.cassandra.db.SystemKeyspace;
 import org.apache.cassandra.distributed.Cluster;
 import org.apache.cassandra.distributed.api.ConsistencyLevel;
 import org.apache.cassandra.distributed.api.IInvokableInstance;
@@ -35,8 +36,11 @@ import org.apache.cassandra.distributed.api.IIsolatedExecutor.SerializableCallab
 import org.apache.cassandra.distributed.test.TestBaseImpl;
 import org.apache.cassandra.exceptions.StartupException;
 import org.apache.cassandra.schema.Schema;
+import org.apache.cassandra.schema.SchemaConstants;
 import org.apache.cassandra.service.DseStartupChecks;
+import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
+import org.apache.cassandra.utils.TimeUUID;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -46,7 +50,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  * UPGRADING} one at a time, then switch to {@code NONE} one at a time. At every step each node coordinates writes and
  * reads at ALL and lightweight transactions, and each restarted node reads from its own files a row flushed in the
  * DSE mode (from a file written in the DSE mode at the restarts in UPGRADING; by the restarts in NONE a compaction
- * in UPGRADING may have rewritten it). Once every node runs UPGRADING, a table created through one node reaches the
+ * in UPGRADING may have rewritten it), and the rows of {@code compaction_history} and {@code peer_events} it wrote in
+ * the DSE mode, whose tables compact. Once every node runs UPGRADING, a table created through one node reaches the
  * others. Right after the first node starts outside the mode, the startup check of the DSE mode refuses its files:
  * the node cannot enter the mode again. The restarts do not drain, as after a crash (the harness cannot stop an
  * instance after a drain).
@@ -78,7 +83,14 @@ public abstract class DseModeToUpgradingTestBase extends TestBaseImpl
         cluster.coordinator(1).execute(withKeyspace("INSERT INTO %s.t (k, v) VALUES (?, ?)"), ConsistencyLevel.ALL,
                                        FLUSHED_IN_THE_MODE, FLUSHED_IN_THE_MODE);
         for (IInvokableInstance instance : cluster)
+        {
             instance.flush(KEYSPACE);
+            // rows of compaction_history and peer_events written with the mode's definitions of the tables
+            instance.nodetoolResult("compact", KEYSPACE, "t").asserts().success();
+            instance.runOnInstance(() -> SystemKeyspace.updateHintsDropped(FBUtilities.getBroadcastAddressAndPort(),
+                                                                           TimeUUID.Generator.nextTimeUUID(), 1));
+            instance.flush(SchemaConstants.SYSTEM_KEYSPACE_NAME);
+        }
         // check() increments the key before each write: its keys come after the flushed row's
         int[] key = { FLUSHED_IN_THE_MODE };
         check(cluster, key);
@@ -91,6 +103,7 @@ public abstract class DseModeToUpgradingTestBase extends TestBaseImpl
                 Files.deleteIfExists(Paths.get(file));
             restartStopped(instance, "UPGRADING");
             assertFlushedRowRead(instance);
+            assertSystemTablesOfTheModeRead(instance);
             if (node == 1)
                 assertReturnToTheModeRefused(instance, dseMode, systemLocalData);
             check(cluster, key);
@@ -100,6 +113,7 @@ public abstract class DseModeToUpgradingTestBase extends TestBaseImpl
         {
             restart(cluster.get(node), "NONE");
             assertFlushedRowRead(cluster.get(node));
+            assertSystemTablesOfTheModeRead(cluster.get(node));
             check(cluster, key);
         }
     }
@@ -159,6 +173,22 @@ public abstract class DseModeToUpgradingTestBase extends TestBaseImpl
     {
         assertThat(instance.executeInternal(withKeyspace("SELECT v FROM %s.t WHERE k = ?"), FLUSHED_IN_THE_MODE))
         .isDeepEqualTo(new Object[][]{ { FLUSHED_IN_THE_MODE } });
+    }
+
+    /**
+     * The rows of {@code compaction_history} and {@code peer_events} the node wrote in the DSE mode, whose sstables
+     * have that mode's definitions of the tables, are read, and the tables compact.
+     */
+    private static void assertSystemTablesOfTheModeRead(IInvokableInstance instance)
+    {
+        String history = "SELECT count(*) FROM system.compaction_history WHERE keyspace_name = ? ALLOW FILTERING";
+        assertThat((Long) instance.executeInternal(history, KEYSPACE)[0][0]).isPositive();
+        Object[][] events = instance.executeInternal("SELECT hints_dropped FROM system.peer_events");
+        assertThat(events).isNotEmpty();
+        for (String table : new String[]{ "compaction_history", "peer_events" })
+            instance.nodetoolResult("compact", SchemaConstants.SYSTEM_KEYSPACE_NAME, table).asserts().success();
+        assertThat((Long) instance.executeInternal(history, KEYSPACE)[0][0]).isPositive();
+        assertThat(instance.executeInternal("SELECT hints_dropped FROM system.peer_events")).isNotEmpty();
     }
 
     /** Writes and reads at ALL and lightweight transactions through every node, once the schema agrees. */

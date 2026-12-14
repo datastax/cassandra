@@ -124,7 +124,8 @@ public enum StorageCompatibilityMode
     }
 
     /**
-     * Returns the messaging version to use for on-disk storage formats (commit log, hints, batch logs).
+     * Returns the messaging version of the on-disk storage formats ({@link #commitLogMessagingVersion()} and
+     * {@code HintsDescriptor} decide those of the commit log and the hints; batches and Paxos rows keep this one).
      * When a compatibility mode is set (e.g., HCD_1), this ensures that on-disk formats are written
      * in a way that older versions can read.
      *
@@ -145,5 +146,17 @@ public enum StorageCompatibilityMode
             default:
                 return MessagingService.current_version;
         }
+    }
+
+    /**
+     * The messaging version of the mutations of the commit log segments this node writes:
+     * {@link #storageMessagingVersion()}, but {@link MessagingService#VERSION_3014} in the DSE 6 mode, so that the
+     * segments are of commit log version 6, which DSE 6 replays after a rollback. That codec refuses a local deletion
+     * or expiration time past 2038: such a mutation fails in {@code CommitLog.add}, before any memtable takes it (the
+     * coordinator caps or refuses such a TTL, so only an internal write can carry one).
+     */
+    public int commitLogMessagingVersion()
+    {
+        return isDse6() ? MessagingService.VERSION_3014 : storageMessagingVersion();
     }
 }

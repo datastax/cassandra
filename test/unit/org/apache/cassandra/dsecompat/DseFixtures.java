@@ -157,6 +157,22 @@ public final class DseFixtures
         return existing(ROOT.resolve("sstables").resolve(version.dir + "-t"));
     }
 
+    /**
+     * The statistics component of the {@code system.local} sstable DSE 6.9.26 wrote by compacting those HCD 2.0 left
+     * in the DSE 6 mode ({@code test/data/dse-compat/README.md}), in the directory of its table.
+     */
+    public static Path dse6926SystemLocalStatistics()
+    {
+        return existing(ROOT.resolve("system").resolve(DseVersion.DSE_6_9_26.dir)
+                            .resolve("local-7ad54392bcdd35a684174e047860b377").resolve("bb-17-bti-Statistics.db"));
+    }
+
+    /** What cqlsh answered for the batch DSE 6.9.26 stored in {@code system.batches} ({@code README.md}). */
+    public static Path dse6926BatchesSelect()
+    {
+        return existing(ROOT.resolve("batches").resolve(DseVersion.DSE_6_9_26.dir).resolve("select-batches.txt"));
+    }
+
     /** Every component file of {@link #sstableDirectory(DseVersion)}. */
     public static List<Path> sstableComponents(DseVersion version) throws IOException
     {

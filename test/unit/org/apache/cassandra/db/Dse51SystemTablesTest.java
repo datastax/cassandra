@@ -21,6 +21,7 @@ import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
@@ -68,9 +69,14 @@ public class Dse51SystemTablesTest
     {
         assertThat(Dse51SystemTables.COLUMNS.keySet())
         .containsExactly("workload", "workloads", "graph", "dse_version", "server_id");
+        assertThat(Dse51SystemTables.DSE6_COLUMNS.keySet())
+        .containsExactly("jmx_port", "native_transport_address", "native_transport_port", "native_transport_port_ssl",
+                         "storage_port", "storage_port_ssl", "last_nodesync_checkpoint_time");
+        Map<String, AbstractType<?>> all = new LinkedHashMap<>(Dse51SystemTables.COLUMNS);
+        all.putAll(Dse51SystemTables.DSE6_COLUMNS);
         for (TableMetadata table : new TableMetadata[]{ SystemKeyspace.Local, SystemKeyspace.LegacyPeers })
         {
-            for (Map.Entry<String, AbstractType<?>> column : Dse51SystemTables.COLUMNS.entrySet())
+            for (Map.Entry<String, AbstractType<?>> column : all.entrySet())
             {
                 ByteBuffer name = UTF8Type.instance.decompose(column.getKey());
                 assertThat(table.getColumn(name)).as("%s in %s", column.getKey(), table).isNull();
@@ -81,7 +87,9 @@ public class Dse51SystemTablesTest
                 assertThat(dropped.isDropped()).isTrue();
                 assertThat(dropped.type).isEqualTo(column.getValue());
                 assertThat(Dse51SystemTables.droppedColumn(table, name, column.getValue())).isEqualTo(dropped);
-                assertThat(Dse51SystemTables.droppedColumn(table, name, Int32Type.instance)).isNull();
+                AbstractType<?> otherType = column.getValue() == Int32Type.instance ? UTF8Type.instance
+                                                                                    : Int32Type.instance;
+                assertThat(Dse51SystemTables.droppedColumn(table, name, otherType)).isNull();
             }
             assertThat(Dse51SystemTables.droppedColumn(table, UTF8Type.instance.decompose("rpc_address"))).isNull();
         }

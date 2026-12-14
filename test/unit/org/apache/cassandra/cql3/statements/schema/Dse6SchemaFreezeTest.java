@@ -53,8 +53,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * The schema freeze of the DSE 6 upgrade: every kind of schema statement that would change the schema is refused in
  * {@code DSE_6} mode, through the client path and the internal one alike, unless
  * {@code cassandra.storage_compatibility_mode.allow_ddl} is set; one that changes nothing runs. A materialized view is
- * not created in the mode, property or not. TRUNCATE of a replicated table is refused with it, in DSE_5_1 too; the
- * other modes are unchanged.
+ * not created in the mode, property or not. TRUNCATE runs in the DSE 6 modes, as in the modes outside DSE's;
+ * DSE_5_1 refuses TRUNCATE of a replicated table with the freeze.
  */
 public class Dse6SchemaFreezeTest extends CQLTester
 {
@@ -305,17 +305,43 @@ public class Dse6SchemaFreezeTest extends CQLTester
     }
 
     /**
-     * TRUNCATE of a replicated table is refused with the freeze, through CQL and JMX, and the property lifts it; a
-     * local table is not.
+     * The DSE 6 modes run TRUNCATE with the freeze, through CQL and JMX: DSE 6 keeps the truncation records after a
+     * rollback.
      */
     @Test
-    public void truncateIsRefusedWithTheFreeze() throws Throwable
+    public void truncateRunsWithTheFreezeInTheDse6Modes() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, v int)");
+        for (StorageCompatibilityMode mode : new StorageCompatibilityMode[]{ StorageCompatibilityMode.DSE_6_8,
+                                                                             StorageCompatibilityMode.DSE_6_9 })
+        {
+            DatabaseDescriptor.setStorageCompatibilityMode(mode);
+            assertThat(DseUpgradeGuards.schemaChangesFrozen()).isTrue();
+            execute("INSERT INTO %s (k, v) VALUES (1, 1)");
+            executeNet("TRUNCATE %s");
+            assertEmpty(execute("SELECT k, v FROM %s"));
+            execute("INSERT INTO %s (k, v) VALUES (1, 1)");
+            execute("TRUNCATE %s");
+            assertEmpty(execute("SELECT k, v FROM %s"));
+            execute("INSERT INTO %s (k, v) VALUES (1, 1)");
+            StorageService.instance.truncate(KEYSPACE, currentTable());
+            assertEmpty(execute("SELECT k, v FROM %s"));
+        }
+        assertThat(DseCompatRefusals.count(DseUpgradeGuards.TRUNCATE)).isZero();
+    }
+
+    /**
+     * DSE_5_1 refuses TRUNCATE of a replicated table with the freeze, through CQL and JMX, and the property lifts it;
+     * a local table is not refused.
+     */
+    @Test
+    public void truncateIsRefusedWithTheFreezeInTheDse51Mode() throws Throwable
     {
         createTable("CREATE TABLE %s (k int PRIMARY KEY, v int)");
         execute("INSERT INTO %s (k, v) VALUES (1, 1)");
-        String refusal = "storage_compatibility_mode DSE_6_8 refuses TRUNCATE: it is not available while the upgrade " +
+        String refusal = "storage_compatibility_mode DSE_5_1 refuses TRUNCATE: it is not available while the upgrade " +
                          "from DSE is in progress";
-        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
         assertThatThrownBy(() -> execute("TRUNCATE %s")).isInstanceOf(InvalidRequestException.class)
                                                          .hasMessage(refusal);
         // prepared in the mode, refused at execution
@@ -345,8 +371,8 @@ public class Dse6SchemaFreezeTest extends CQLTester
     }
 
     /**
-     * DSE_5_1 refuses TRUNCATE too; a view keeps its own refusal through CQL, and neither a view over JMX nor a
-     * virtual table is counted as a refusal of the freeze.
+     * In DSE_5_1 a view keeps its own refusal of TRUNCATE through CQL, and neither a view over JMX nor a virtual table
+     * is counted as a refusal of the freeze.
      */
     @Test
     public void truncateInDse51ModeOfAViewAndOfAVirtualTable() throws Throwable
