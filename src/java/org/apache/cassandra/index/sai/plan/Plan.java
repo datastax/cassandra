@@ -1554,8 +1554,8 @@ abstract public class Plan
          * than {@code maxKeys} keys match it. If the planner expects more than {@code maxKeys} keys, this is the
          * access of this node divided by the selectivity of the WHERE clause, as for a planned sort-then-filter scan.
          * Otherwise the estimate doesn't describe the query, and the scan gets the soft limit of this node and resumes
-         * as it needs. For ANN, it doesn't exceed an explicit rerank_k, which the graph search needs to be at least
-         * its limit.
+         * as it needs. It doesn't exceed {@code maxKeys}, so that the first search asks for no more rows than the sort
+         * could have collected, nor for ANN an explicit rerank_k, which the graph search needs to be at least its limit.
          */
         private int sortThenFilterSoftLimit(int maxKeys)
         {
@@ -1566,6 +1566,7 @@ abstract public class Plan
                 Access scanAccess = access.scaleCount(1.0 / boundedSelectivity(source.selectivity()));
                 softLimit = max(softLimit, round((float) scanAccess.expectedAccessCount(rows)));
             }
+            softLimit = min(softLimit, maxKeys);
             Integer rerankK = ordering.isANN() ? ordering.explicitRerankK() : null;
             return rerankK != null && rerankK > 0 ? min(softLimit, rerankK) : softLimit;
         }
