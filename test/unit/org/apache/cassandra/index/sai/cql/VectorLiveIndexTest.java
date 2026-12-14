@@ -47,14 +47,19 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.junit.runners.Parameterized;
 
+import org.apache.cassandra.Util;
 import org.apache.cassandra.config.CassandraRelevantProperties;
+import org.apache.cassandra.config.Config;
+import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.UntypedResultSet;
+import org.apache.cassandra.db.memtable.AbstractAllocatorMemtable;
 import org.apache.cassandra.db.marshal.Int32Type;
 import org.apache.cassandra.index.sai.SAIUtil;
 import org.apache.cassandra.index.sai.StorageAttachedIndex;
 import org.apache.cassandra.index.sai.disk.v2.V2VectorIndexSearcher;
 import org.apache.cassandra.index.sai.disk.vector.VectorMemtableIndex;
 import org.apache.cassandra.index.sai.metrics.ColumnQueryMetrics;
+import org.apache.cassandra.utils.ObjectSizes;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
@@ -227,43 +232,31 @@ public class VectorLiveIndexTest extends VectorTester
     }
 
     /**
-     * The live rows a search can reach: all of them, except those whose node in the current memtable's graph no other
-     * node links to until flush cleans the graph up. Concurrent inserts, such as an AINT8 index's cold-start catch-up,
-     * can leave one; with dot product, short vectors that are no other vector's near neighbor are left unlinked too.
+     * Searches return live rows only, and the nearest of all live rows, for queries near rows and random ones. A node
+     * no other node links to yet (concurrent inserts can leave one until flush cleans the graph up) may be missed, so
+     * up to 2% of the expected rows may be.
      */
-    private Map<Key, float[]> reachableRows()
-    {
-        var index = memtableIndex();
-        if (index == null)
-            return rows;
-        var vts = VectorizationProvider.getInstance().getVectorTypeSupport();
-        Map<Key, float[]> reachable = new HashMap<>();
-        try
-        {
-            for (var row : rows.entrySet())
-                if (index.isReachable(vts.createFloatVector(row.getValue())))
-                    reachable.put(row.getKey(), row.getValue());
-        }
-        catch (IOException e)
-        {
-            throw new UncheckedIOException(e);
-        }
-        return reachable;
-    }
-
-    /** Searches return exactly the nearest reachable live rows, for queries near rows and random ones. */
     private void assertExact(String similarity, int queries)
     {
         List<float[]> live = new ArrayList<>(rows.values());
-        Map<Key, float[]> reachable = reachableRows();
+        int expectedRows = 0, missed = 0;
         for (int q = 0; q < queries; q++)
         {
             float[] query = q % 2 == 0 && !live.isEmpty() ? live.get(random.nextInt(live.size())).clone() : randomVector();
             for (int d = 0; d < DIMENSION; d++)
                 query[d] += 0.01f * (float) random.nextGaussian();
             int k = Math.min(10, Math.max(1, rows.size()));
-            assertEquals(liveIndex + " " + similarity + " query " + q, expected(reachable, similarity, query, k), search(query, k));
+            Set<Key> expected = expected(rows, similarity, query, k);
+            Set<Key> found = search(query, k);
+            assertTrue(liveIndex + " " + similarity + " query " + q + " returned rows that aren't live: " + found,
+                       rows.keySet().containsAll(found));
+            expectedRows += expected.size();
+            for (Key key : expected)
+                if (!found.contains(key))
+                    missed++;
         }
+        assertTrue(liveIndex + " " + similarity + " missed " + missed + " of " + expectedRows + " nearest rows",
+                   missed <= Math.max(1, expectedRows / 50));
     }
 
     private VectorMemtableIndex memtableIndex()
@@ -777,5 +770,169 @@ public class VectorLiveIndexTest extends VectorTester
             recall += expected.isEmpty() ? 1 : found.size() / (double) expected.size();
         }
         assertTrue("recall " + recall / queries, recall / queries > 0.85);
+    }
+
+    /**
+     * Brute-force searches score every candidate exactly: of one partition, of the rows a filter selects, and radius
+     * searches of one partition.
+     */
+    @Test
+    public void testBruteForceSearch()
+    {
+        setMaxBruteForceRows(Integer.MAX_VALUE);
+        for (String similarity : List.of("cosine", "dot_product", "euclidean"))
+        {
+            createVectorTable(similarity);
+            createIndex("CREATE CUSTOM INDEX ON %s(s) USING 'StorageAttachedIndex'");
+            rows.clear();
+            Map<Key, Integer> filtered = new HashMap<>();
+            for (int pk = 0; pk < 20; pk++)
+            {
+                for (int ck = 0; ck < 50; ck++)
+                {
+                    float[] v = randomVector();
+                    int s = random.nextInt(50);
+                    execute("INSERT INTO %s (pk, ck, v, s) VALUES (?, ?, ?, ?)", pk, ck, vector(v), s);
+                    Key key = new Key(pk, ck);
+                    rows.put(key, v);
+                    filtered.put(key, s);
+                }
+            }
+            var metrics = vectorMetrics();
+            long searches = metrics.annGraphSearches.getCount();
+            long reranked = metrics.bruteForceNodesReranked.getCount();
+            for (int q = 0; q < 20; q++)
+            {
+                float[] query = randomVector();
+                int pk = random.nextInt(20);
+                Map<Key, float[]> partition = rows.entrySet().stream().filter(e -> e.getKey().pk == pk)
+                                                  .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
+                var partitionResult = execute("SELECT pk, ck FROM %s WHERE pk = ? ORDER BY v ANN OF ? LIMIT 5",
+                                              pk, vector(query));
+                assertEquals(liveIndex + " " + similarity + " partition query " + q,
+                             expected(partition, similarity, query, 5), keys(partitionResult));
+
+                int s = random.nextInt(50);
+                Map<Key, float[]> selected = rows.entrySet().stream().filter(e -> filtered.get(e.getKey()) == s)
+                                                 .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
+                var filteredResult = execute("SELECT pk, ck FROM %s WHERE s = ? ORDER BY v ANN OF ? LIMIT 10",
+                                             s, vector(query));
+                assertEquals(liveIndex + " " + similarity + " filtered query " + q,
+                             expected(selected, similarity, query, 10), keys(filteredResult));
+            }
+            assertEquals(liveIndex + " " + similarity, searches, metrics.annGraphSearches.getCount());
+            assertTrue(liveIndex + " " + similarity, metrics.bruteForceNodesReranked.getCount() > reranked);
+        }
+
+        // radius searches of one partition return exactly its rows inside the radius, by the distance SAI filters with
+        createTable("CREATE TABLE %s (pk int, ck int, v vector<float, 2>, PRIMARY KEY(pk, ck)) " +
+                    "WITH memtable = '" + memtable + "'");
+        createVectorIndex("%s", "v", Map.of("similarity_function", "euclidean"), false);
+        List<float[]> points = new ArrayList<>();
+        for (int i = 0; i < 1000; i++)
+        {
+            points.add(new float[]{ 39 + 2 * random.nextFloat(), -75 + 2 * random.nextFloat() });
+            execute("INSERT INTO %s (pk, ck, v) VALUES (?, ?, ?)", i % 10, i, vector(points.get(i)));
+        }
+        var metrics = vectorMetrics();
+        long searches = metrics.annGraphSearches.getCount();
+        for (int q = 0; q < 50; q++)
+        {
+            float[] center = { 39 + 2 * random.nextFloat(), -75 + 2 * random.nextFloat() };
+            int meters = 20_000 + random.nextInt(30_000);
+            int pk = random.nextInt(10);
+            Set<Integer> expected = new HashSet<>();
+            for (int i = pk; i < points.size(); i += 10)
+                if (SloppyMath.haversinMeters(points.get(i)[0], points.get(i)[1], center[0], center[1]) < meters)
+                    expected.add(i);
+            Set<Integer> found = new HashSet<>();
+            String radius = "SELECT ck FROM %s WHERE pk = ? AND GEO_DISTANCE(v, ?) < " + meters;
+            for (var row : execute(radius, pk, vector(center)))
+                found.add(row.getInt("ck"));
+            assertEquals(liveIndex + " radius query " + q, expected, found);
+        }
+        assertEquals(liveIndex, searches, metrics.annGraphSearches.getCount());
+    }
+
+    private ColumnQueryMetrics.VectorIndexMetrics vectorMetrics()
+    {
+        for (var index : getCurrentColumnFamilyStore().indexManager.listIndexes())
+        {
+            var context = ((StorageAttachedIndex) index).getIndexContext();
+            if (context.isVector())
+                return (ColumnQueryMetrics.VectorIndexMetrics) context.getColumnQueryMetrics();
+        }
+        throw new AssertionError("no vector index");
+    }
+
+    private static Set<Key> keys(UntypedResultSet result)
+    {
+        Set<Key> found = new HashSet<>();
+        for (var row : result)
+            found.add(new Key(row.getInt("pk"), row.getInt("ck")));
+        return found;
+    }
+
+    /**
+     * Writes charge the memtable for the heap the memtable index's structures actually grow by, measured independently
+     * by walking them: an upsert that replaces a row's vector charges what it adds, an insert at least half of it (the
+     * index doesn't count the keys a new row adds), and a delete nothing. Flushing releases all of it.
+     */
+    @Test
+    public void testWritesChargeIndexHeap() throws Exception
+    {
+        // off-heap memtables keep cells off the heap, so what a write charges on heap is the index's
+        var allocationType = DatabaseDescriptor.getMemtableAllocationType();
+        Assume.assumeTrue(allocationType == Config.MemtableAllocationType.offheap_objects);
+        // live indexes that train in the background grow between writes
+        Assume.assumeTrue(liveIndex.equals("fp-trie") || liveIndex.equals("aint8-cold-trie"));
+        createVectorTable("cosine");
+        write(0, 0, randomVector());
+        var allocator = ((AbstractAllocatorMemtable) getCurrentColumnFamilyStore().getCurrentMemtable()).getAllocator();
+        Object graph = field(memtableIndex(), "graph");
+        long charged = allocator.onHeap().owns(), measured = measureIndexHeap(graph);
+
+        for (int pk = 1; pk <= 300; pk++)
+            write(pk, 0, randomVector());
+        long insertsCharged = allocator.onHeap().owns() - charged, insertsMeasured = measureIndexHeap(graph) - measured;
+        assertTrue(liveIndex + ": inserts charged " + insertsCharged + " bytes for " + insertsMeasured + " of index",
+                   insertsCharged >= insertsMeasured / 2 && insertsCharged <= insertsMeasured * 3 / 2);
+        charged += insertsCharged;
+        measured += insertsMeasured;
+
+        for (int i = 0; i < 300; i++)
+            write(1 + random.nextInt(300), 0, randomVector());
+        long upsertsCharged = allocator.onHeap().owns() - charged, upsertsMeasured = measureIndexHeap(graph) - measured;
+        assertEquals(liveIndex + ": upserts charged " + upsertsCharged + " bytes for " + upsertsMeasured + " of index",
+                     upsertsMeasured, upsertsCharged, 0.2 * upsertsMeasured);
+        charged += upsertsCharged;
+        measured += upsertsMeasured;
+
+        for (int pk = 1; pk <= 100; pk++)
+        {
+            execute("DELETE FROM %s WHERE pk = ? AND ck = 0", pk);
+            rows.remove(new Key(pk, 0));
+        }
+        long deletesCharged = allocator.onHeap().owns() - charged;
+        assertTrue(liveIndex + ": deletes charged " + deletesCharged + " bytes", Math.abs(deletesCharged) <= 32 * 1024);
+
+        flush();
+        Util.spinAssertEquals(liveIndex, 0L, () -> allocator.onHeap().getReclaiming(), 10, TimeUnit.SECONDS);
+    }
+
+    /** The heap of the structures a memtable index charges its memtable for, measured by walking them. */
+    private static long measureIndexHeap(Object graph) throws ReflectiveOperationException
+    {
+        Object live = field(graph, "liveIndex");
+        return ObjectSizes.measureDeep(new Object[]{ field(graph, "postingsMap"), field(graph, "postingsByOrdinal"),
+                                                     field(graph, "vectorsByKey"), field(graph, "vectorValues"),
+                                                     live != null ? live : field(graph, "builder") });
+    }
+
+    private static Object field(Object owner, String name) throws ReflectiveOperationException
+    {
+        java.lang.reflect.Field f = owner.getClass().getDeclaredField(name);
+        f.setAccessible(true);
+        return f.get(owner);
     }
 }

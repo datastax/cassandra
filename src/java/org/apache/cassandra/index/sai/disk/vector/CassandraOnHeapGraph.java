@@ -21,10 +21,9 @@ package org.apache.cassandra.index.sai.disk.vector;
 import java.io.DataOutput;
 import java.io.IOException;
 import java.nio.ByteBuffer;
-import java.util.ArrayDeque;
+import java.nio.ByteOrder;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.BitSet;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.EnumMap;
@@ -87,6 +86,7 @@ import org.apache.cassandra.db.Clustering;
 import org.apache.cassandra.db.compaction.CompactionSSTable;
 import org.apache.cassandra.db.marshal.VectorType;
 import org.apache.cassandra.db.memtable.Memtable;
+import org.apache.cassandra.db.memtable.TrieMemtable;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.index.sai.IndexContext;
 import org.apache.cassandra.index.sai.QueryContext;
@@ -245,6 +245,11 @@ public class CassandraOnHeapGraph<T> implements Accountable
                 scores -> new GraphIndexBuilder(scores, dimension, maxDegree, beamWidth, overflow, alpha, hierarchy);
             int trainingVectors = CassandraRelevantProperties.SAI_VECTOR_LIVE_INDEX_TRAINING_VECTORS.getInt();
             boolean finishModelAtFlush = CassandraRelevantProperties.SAI_VECTOR_LIVE_INDEX_FINISH_MODEL_AT_FLUSH.getBoolean();
+            // a value-shared view saves a new vector per read of a stored cell, but JVector copies more from it than
+            // that where the provider scores in place, or where the memtable stores no cells to read (only TrieMemtable
+            // does)
+            boolean sharedView = !VectorUtil.supportsInPlaceScoring() && memtable instanceof TrieMemtable;
+            RandomAccessVectorValues liveVectors = sharedView ? memtableVectors.sharedView() : memtableVectors;
             VectorCompression preferredCompression = sourceModel.compressionProvider.apply(dimension);
             if ("pq".equalsIgnoreCase(liveKind) && preferredCompression.type == CompressionType.PRODUCT_QUANTIZATION)
             {
@@ -265,8 +270,8 @@ public class CassandraOnHeapGraph<T> implements Accountable
                 liveModel = model;
                 // a cold start trains 256 clusters per subspace, as flushes do (see computeOrRefineFrom)
                 liveIndex = model != null
-                            ? StreamingPQIndex.withModel(vectorValues, model, builders, options)
-                            : StreamingPQIndex.coldStart(vectorValues, similarityFunction, preferredCompression.getCompressedSize(),
+                            ? StreamingPQIndex.withModel(liveVectors, model, builders, options)
+                            : StreamingPQIndex.coldStart(liveVectors, similarityFunction, preferredCompression.getCompressedSize(),
                                                          JVectorVersionUtil.LIVE_PQ_CLUSTERS, builders, options);
             }
             else
@@ -282,8 +287,8 @@ public class CassandraOnHeapGraph<T> implements Accountable
                                                        ? (StreamingAffineInt8Index.Model) previous : null;
                 liveModel = model;
                 liveIndex = model != null
-                            ? StreamingAffineInt8Index.withModel(vectorValues, model, builders, options)
-                            : StreamingAffineInt8Index.coldStart(vectorValues, similarityFunction, builders, options);
+                            ? StreamingAffineInt8Index.withModel(liveVectors, model, builders, options)
+                            : StreamingAffineInt8Index.coldStart(liveVectors, similarityFunction, builders, options);
             }
         }
         else
@@ -407,46 +412,6 @@ public class CassandraOnHeapGraph<T> implements Accountable
     public int vectorsHoldingCopies()
     {
         return memtableVectors != null ? memtableVectors.vectorsHoldingCopies() : vectorValues.size();
-    }
-
-    /**
-     * Whether a search of the live graph can reach {@code vector}'s node from the entry node. Concurrent inserts can
-     * leave a node no other node links to until the graph is cleaned up at flush; a cold live index scores every
-     * vector, so all of them are reachable.
-     */
-    @VisibleForTesting
-    public boolean isReachable(VectorFloat<?> vector) throws IOException
-    {
-        int ordinal = getOrdinal(vector);
-        if (ordinal < 0)
-            return true;
-        var graph = builder().getGraph();
-        try (var view = graph.getView())
-        {
-            var entry = view.entryNode();
-            if (entry == null)
-                return false;
-            var seen = new BitSet();
-            var queue = new ArrayDeque<Integer>();
-            seen.set(entry.node);
-            queue.add(entry.node);
-            while (!queue.isEmpty())
-            {
-                int node = queue.poll();
-                if (node == ordinal)
-                    return true;
-                for (var neighbors = view.getNeighborsIterator(0, node); neighbors.hasNext(); )
-                {
-                    int next = neighbors.nextInt();
-                    if (!seen.get(next))
-                    {
-                        seen.set(next);
-                        queue.add(next);
-                    }
-                }
-            }
-            return false;
-        }
     }
 
     public boolean isEmpty()
@@ -592,9 +557,46 @@ public class CassandraOnHeapGraph<T> implements Accountable
     {
         if (vectorsByKey == null)
             throw new IllegalStateException("vectorsByKey is not initialized");
-        VectorFloat<?> vector = vectorsByKey.get(key);
-        // callers score the vector, which needs a vector of the provider's own type
-        return vector instanceof MemtableVector ? ((MemtableVector) vector).vector() : vector;
+        return vectorsByKey.get(key);
+    }
+
+    /**
+     * Exact scores of {@code queryVector} against vectors from {@link #vectorForKey}, for one brute-force search on one
+     * thread. A memtable vector is scored as the live index's reranker scores it: in place where the vector provider
+     * scores stored vectors, directly while it holds its own copy, and otherwise read into one scratch vector, so no
+     * vector is copied out.
+     */
+    public VectorScorer scorerFor(VectorFloat<?> queryVector, VectorSimilarityFunction vsf)
+    {
+        if (memtableVectors == null)
+            return vector -> vsf.compare(queryVector, vector);
+        boolean inPlace = VectorUtil.supportsInPlaceScoring();
+        ByteOrder order = memtableVectors.storedByteOrder();
+        return new VectorScorer()
+        {
+            private VectorFloat<?> scratch;
+
+            @Override
+            public float similarityTo(VectorFloat<?> vector)
+            {
+                MemtableVector stored = (MemtableVector) vector;
+                long address = inPlace ? stored.storedAddress() : 0;
+                if (address > 0)
+                    return vsf.compare(queryVector, address, order);
+                if (stored.holdsCopy())
+                    return vsf.compare(queryVector, stored.vector());
+                if (scratch == null)
+                    scratch = vts.createFloatVector(memtableVectors.dimension());
+                stored.readInto(scratch, 0);
+                return vsf.compare(queryVector, scratch);
+            }
+        };
+    }
+
+    /** Scores vectors for one search; see {@link #scorerFor}. */
+    public interface VectorScorer
+    {
+        float similarityTo(VectorFloat<?> vector);
     }
 
     public void remove(ByteBuffer term, T key)
@@ -861,20 +863,19 @@ public class CassandraOnHeapGraph<T> implements Accountable
             // write postings
             long postingsOffset = postingsOutput.getFilePointer();
             long postingsPosition;
+            // an index keyed by MemtableVector looks its postings up through the memtable vectors themselves
+            RandomAccessVectorValues postingsKeys = memtableVectors != null ? memtableVectors.mapKeys() : vectorValues;
             if (V5OnDiskFormat.writeV5VectorPostings(perIndexComponents.version()))
             {
                 assert deletedOrdinals.isEmpty(); // V5 format does not support recording deleted ordinals
-                // an index keyed by MemtableVector looks its postings up through the memtable vectors themselves
                 postingsPosition = new V5VectorPostingsWriter<T>(remappedPostings)
-                                   .writePostings(postingsOutput.asSequentialWriter(),
-                                                  memtableVectors != null ? memtableVectors.mapKeys() : vectorValues,
-                                                  postingsMap);
+                                   .writePostings(postingsOutput.asSequentialWriter(), postingsKeys, postingsMap);
             }
             else
             {
                 IntUnaryOperator newToOldMapper = remappedPostings.ordinalMapper::newToOld;
                 postingsPosition = new V2VectorPostingsWriter<T>(remappedPostings.structure == Structure.ONE_TO_ONE, builder.getGraph().size(), newToOldMapper)
-                                   .writePostings(postingsOutput.asSequentialWriter(), vectorValues, postingsMap, deletedOrdinals);
+                                   .writePostings(postingsOutput.asSequentialWriter(), postingsKeys, postingsMap, deletedOrdinals);
             }
             long postingsLength = postingsPosition - postingsOffset;
 
