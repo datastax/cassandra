@@ -21,6 +21,7 @@ package org.apache.cassandra.index.sai.disk.v1.postings;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -50,10 +51,9 @@ public class IntersectingPostingList implements PostingList
         this.postingsByTerm = postingsByTerm;
         this.queryContext = queryContext;
         this.postingLists = new ArrayList<>(postingsByTerm.values());
-        this.size = postingLists.stream()
-                                .mapToInt(PostingList::size)
-                                .min()
-                                .orElse(0);
+        // The shortest list sets the next candidate, so that the others skip to its postings
+        this.postingLists.sort(Comparator.comparingInt(PostingList::size));
+        this.size = postingLists.get(0).size();
     }
 
     /**
