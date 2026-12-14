@@ -42,6 +42,9 @@ public class QueryContext
 {
     public static final boolean DISABLE_TIMEOUT = CassandraRelevantProperties.TEST_SAI_DISABLE_TIMEOUT.getBoolean();
 
+    /** How many steps of a loop {@link #checkpointPeriodically} lets pass between checks. Must be a power of two. */
+    private static final int CHECKPOINT_INTERVAL = 1024;
+
     private final ReadCommand command;
 
     /** The thread ID that the query is running on, used to verify single-threaded access. */
@@ -394,6 +397,19 @@ public class QueryContext
     {
         checkThreadOwnership();
         postFilteringReadLatency += val;
+    }
+
+    /**
+     * Calls {@link #checkpoint()} once every {@link #CHECKPOINT_INTERVAL} calls of a loop, for loops whose steps are
+     * too cheap to check each time.
+     *
+     * @param count the number of steps of the loop so far
+     * @throws AbortedOperationException if the query has timed out
+     */
+    public void checkpointPeriodically(int count)
+    {
+        if ((count & (CHECKPOINT_INTERVAL - 1)) == 0)
+            checkpoint();
     }
 
     /**

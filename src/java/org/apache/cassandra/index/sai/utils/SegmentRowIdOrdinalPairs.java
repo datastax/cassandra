@@ -31,9 +31,6 @@ import org.apache.cassandra.index.sai.QueryContext;
  */
 public class SegmentRowIdOrdinalPairs
 {
-    /** How often the query timeout is checked while scoring the pairs. Must be a power of two. */
-    private static final int PAIRS_PER_CHECKPOINT = 1024;
-
     private final int capacity;
     private int size;
     private final int[] array;
@@ -148,8 +145,7 @@ public class SegmentRowIdOrdinalPairs
             @Override
             public int pop()
             {
-                if ((i & (PAIRS_PER_CHECKPOINT - 1)) == 0)
-                    context.checkpoint();
+                context.checkpointPeriodically(i);
                 return mapToIndex ? i++ : array[i++ * 2];
             }
 

@@ -42,9 +42,6 @@ public class BM25Utils
     private static final float K1 = 1.2f;  // BM25 term frequency saturation parameter
     private static final float B = 0.75f;  // BM25 length normalization parameter
 
-    /** How often the query timeout is checked while scoring the documents. Must be a power of two. */
-    private static final int DOCUMENTS_PER_CHECKPOINT = 1024;
-
     /**
      * Term frequencies within a single document.  All instances of a term are counted. Allows us to optimize for
      * the sstable use case, which is able to skip some reads from disk as well as some memory allocations.
@@ -187,8 +184,7 @@ public class BM25Utils
 
             @Override
             public int pop() {
-                if ((current & (DOCUMENTS_PER_CHECKPOINT - 1)) == 0)
-                    queryContext.checkpoint();
+                queryContext.checkpointPeriodically(current);
                 return current++;
             }
 

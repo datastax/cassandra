@@ -18,6 +18,7 @@ package org.apache.cassandra.index.sai.utils;
 
 import io.github.jbellis.jvector.graph.NodeQueue;
 import io.github.jbellis.jvector.graph.similarity.ScoreFunction;
+import io.github.jbellis.jvector.util.BoundedLongHeap;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -223,5 +224,35 @@ public class SegmentRowIdOrdinalPairsTest
 
         NodeQueue.NodeScoreIterator indexIterator = pairs.mapToIndexScoreIterator(scoreFunction, new QueryContext());
         assertFalse(indexIterator.hasNext());
+    }
+
+    @Test
+    public void testScoringStopsAtTimeout()
+    {
+        // more pairs than a timeout check interval
+        int size = 2000;
+        SegmentRowIdOrdinalPairs pairs = new SegmentRowIdOrdinalPairs(size);
+        for (int i = 0; i < size; i++)
+            pairs.add(i, i);
+        AtomicInteger scores = new AtomicInteger();
+        ScoreFunction.ExactScoreFunction scoreFunction = ordinal -> {
+            scores.incrementAndGet();
+            return ordinal;
+        };
+        // the query times out after the second score
+        QueryContext context = new QueryContext()
+        {
+            @Override
+            public void checkpoint()
+            {
+                if (scores.get() >= 2)
+                    throw new AbortedOperationException();
+            }
+        };
+
+        NodeQueue queue = new NodeQueue(new BoundedLongHeap(size), NodeQueue.Order.MAX_HEAP);
+        assertThrows(AbortedOperationException.class,
+                     () -> queue.pushMany(pairs.mapToSegmentRowIdScoreIterator(scoreFunction, context), size));
+        assertTrue(scores.get() <= 2 + 1024);
     }
 }
