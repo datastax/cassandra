@@ -63,6 +63,7 @@ import org.apache.cassandra.metrics.CassandraMetricsRegistry;
 import org.apache.cassandra.metrics.DefaultNameFactory;
 import org.apache.cassandra.net.DsePeers;
 import org.apache.cassandra.net.StartupClusterConnectivityChecker;
+import org.apache.cassandra.nodes.Dse6TruncationRecords;
 import org.apache.cassandra.nodes.Nodes;
 import org.apache.cassandra.schema.Dse51ColumnTypes;
 import org.apache.cassandra.schema.Dse51Compressors;
@@ -376,7 +377,7 @@ public class CassandraDaemon
             throw new RuntimeException(e);
         }
 
-        Nodes.getInstance().reload();
+        reloadNodesAfterCommitLogReplay();
 
         // Re-populate token metadata after commit log recover (new peers might be loaded onto system keyspace #10293)
         StorageService.instance.populateTokenMetadata();
@@ -612,6 +613,18 @@ public class CassandraDaemon
     public void verifyDseAccessControlAtStartup() throws StartupException
     {
         DseAccessControlCheck.verifyAtStartup();
+    }
+
+    /**
+     * Reloads the node metadata the commit log replay may have changed and, in the DSE 6 mode, writes the truncation
+     * records into DSE's {@code nodes/local}: a record saved before a crash may have missed it. A failure fails the
+     * start.
+     */
+    @VisibleForTesting
+    public void reloadNodesAfterCommitLogReplay()
+    {
+        Nodes.getInstance().reload();
+        Dse6TruncationRecords.mirror();
     }
 
     public void setupVirtualKeyspaces()

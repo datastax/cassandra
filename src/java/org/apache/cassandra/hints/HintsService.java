@@ -164,8 +164,8 @@ public final class HintsService implements HintsServiceMBean
     }
 
     /**
-     * As {@link #write(Collection, Hint)}; false when {@code DSE_5_1} refused the hint ({@link Dse51Hints}), which is
-     * not stored.
+     * As {@link #write(Collection, Hint)}; false when a DSE mode refused the hint ({@link Dse51Hints}), which is not
+     * stored.
      */
     public boolean tryWrite(Collection<UUID> hostIds, Hint hint)
     {
@@ -189,7 +189,7 @@ public final class HintsService implements HintsServiceMBean
 
     /**
      * Why {@link #tryWrite(Collection, Hint)} would not store a hint of {@code mutation} ({@link Dse51Hints}), without
-     * counting or logging it; null when it would, and outside {@code DSE_5_1}.
+     * counting or logging it; null when it would, and outside the DSE modes.
      */
     @Nullable
     public String refusal(Mutation mutation)
@@ -211,7 +211,7 @@ public final class HintsService implements HintsServiceMBean
     /**
      * Write a hint for all replicas. Used to re-dispatch hints whose destination is either missing or no longer correct.
      *
-     * @return false when {@code DSE_5_1} refused the hint, as {@link #tryWrite(Collection, Hint)}
+     * @return false when a DSE mode refused the hint, as {@link #tryWrite(Collection, Hint)}
      */
     boolean writeForAllReplicas(Hint hint)
     {

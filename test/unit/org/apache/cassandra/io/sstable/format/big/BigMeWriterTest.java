@@ -471,8 +471,8 @@ public class BigMeWriterTest extends CQLTester
         {
             assertThatThrownBy(() -> ReadResponse.serializer.serialize(response, out, MessagingService.VERSION_3014))
             .isInstanceOf(IllegalStateException.class)
-            .hasMessage("DSE compatibility mode: local deletion time " + time + " is past 2038 and cannot be sent " +
-                        "at messaging version 11, whose deletion times are 32-bit");
+            .hasMessage("DSE compatibility mode: local deletion time " + time + " is past 2038 and cannot be " +
+                        "serialized at messaging version 11, whose deletion times are 32-bit");
         }
     }
 

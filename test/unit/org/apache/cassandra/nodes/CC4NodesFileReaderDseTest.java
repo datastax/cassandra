@@ -589,8 +589,52 @@ public class CC4NodesFileReaderDseTest extends CQLTester
         assertThat(Dse6UpgradeNodesPersistence.importState(false)).isEqualTo(ImportState.DONE);
     }
 
+    /**
+     * A re-upgrade after a rollback in place: the rollback removed the marker and kept the system tables, whose peers
+     * DSE may have removed or replaced since. DSE's peers file is authoritative, and the later truncation records of
+     * the tables stay.
+     */
     @Test
-    public void staleImportKeepsTheLaterTruncationRecord() throws Exception
+    public void anImportAfterARollbackInPlaceRemovesThePeersDseNoLongerLists() throws Exception
+    {
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_9);
+        Path nodes = DseFixtures.installNodesDirectory(tempDir, DseVersion.DSE_6_9_26, false);
+        importBoth();
+        NodesPersistence tables = new NodesPersistence();
+        tables.savePeer(new PeerInfo().setPeerAddressAndPort(address("127.0.0.9", 7000)).setHostId(UUID.randomUUID()));
+        UUID truncated = UUID.randomUUID();
+        TruncationRecord record = new TruncationRecord(new CommitLogPosition(1790300000000L, 42), 1790300000123L);
+        tables.saveLocal(tables.loadLocal().setTruncationRecords(Collections.singletonMap(truncated, record)));
+
+        Files.delete(nodes.resolve(Dse6UpgradeNodesPersistence.IMPORT_MARKER_NAME));
+        assertThat(Dse6UpgradeNodesPersistence.importState(false)).isEqualTo(ImportState.NOT_IMPORTED);
+        assertThat(importBoth().getTruncationRecords()).containsEntry(truncated, record);
+        assertThat(new NodesPersistence().loadPeers().map(PeerInfo::getPeerAddressAndPort))
+        .containsExactly(address("127.0.0.2", 7000));
+        assertThat(new NodesPersistence().loadLocal().getTruncationRecords()).containsEntry(truncated, record);
+        assertThat(Dse6UpgradeNodesPersistence.importState(false)).isEqualTo(ImportState.DONE);
+    }
+
+    /** Without DSE's peers file an import removes no peer of the system tables: the file says nothing then. */
+    @Test
+    public void anImportWithoutThePeersFileRemovesNoPeer() throws Exception
+    {
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_9);
+        Path nodes = DseFixtures.installNodesDirectory(tempDir, DseVersion.DSE_6_9_26, false);
+        importBoth();
+        NodesPersistence tables = new NodesPersistence();
+        tables.savePeer(new PeerInfo().setPeerAddressAndPort(address("127.0.0.9", 7000)).setHostId(UUID.randomUUID()));
+
+        Files.delete(nodes.resolve(Dse6UpgradeNodesPersistence.IMPORT_MARKER_NAME));
+        Files.delete(nodes.resolve("peers"));
+        assertThat(Dse6UpgradeNodesPersistence.importState(false)).isEqualTo(ImportState.NOT_IMPORTED);
+        importBoth();
+        assertThat(new NodesPersistence().loadPeers().map(PeerInfo::getPeerAddressAndPort))
+        .containsExactlyInAnyOrder(address("127.0.0.2", 7000), address("127.0.0.9", 7000));
+    }
+
+    @Test
+    public void staleImportKeepsTheLaterTimeAndPositionOfTheTruncationRecords() throws Exception
     {
         DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         Path nodes = DseFixtures.installNodesDirectory(tempDir, DseVersion.DSE_6_9_26, false);
@@ -618,6 +662,15 @@ public class CC4NodesFileReaderDseTest extends CQLTester
         assertThat(Dse6UpgradeNodesPersistence.importState(false)).isEqualTo(ImportState.STALE);
         assertThat(new Dse6UpgradeNodesPersistence().loadLocal().getTruncationRecords().get(truncatedByDse))
         .isEqualTo(new TruncationRecord(new CommitLogPosition(1790256233261L, 253237), 1790262194516L));
+
+        // a record of the tables at an earlier time but a later position (the clock stepped back): the later time of
+        // DSE's and the later position of the tables'
+        TruncationRecord clockBack = new TruncationRecord(new CommitLogPosition(1790256233261L, 300000),
+                                                          1790262194000L);
+        tables.saveLocal(tables.loadLocal().setTruncationRecords(Collections.singletonMap(truncatedByDse, clockBack)));
+        Files.copy(DseFixtures.nodesLocalAfterTruncate(), nodes.resolve("local"), StandardCopyOption.REPLACE_EXISTING);
+        assertThat(new Dse6UpgradeNodesPersistence().loadLocal().getTruncationRecords().get(truncatedByDse))
+        .isEqualTo(new TruncationRecord(new CommitLogPosition(1790256233261L, 300000), 1790262194516L));
     }
 
     @Test
@@ -965,7 +1018,11 @@ public class CC4NodesFileReaderDseTest extends CQLTester
         NodesPersistence tables = new NodesPersistence();
         LocalInfo local = tables.loadLocal();
         assertThat(local.getHostId()).isEqualTo(hostId);
-        assertThat(local.getBroadcastAddressAndPort()).isEqualTo(address("192.168.57.12", 7000));
+        // the DSE 6 mode writes system.local without ports, read back as the configured ones; the file has its own
+        assertThat(local.getBroadcastAddressAndPort())
+        .isEqualTo(address("192.168.57.12", DatabaseDescriptor.getStoragePort()));
+        assertThat(CC4NodesFileReader.tryReadLocalInfo().getBroadcastAddressAndPort())
+        .isEqualTo(address("192.168.57.12", 7000));
         assertThat(local.getDataCenter()).isEqualTo("dc1");
         assertThat(local.getRack()).isEqualTo("rack2");
         assertThat(local.getReleaseVersion()).isEqualTo(new CassandraVersion(DseVersion.DSE_6_8_65.releaseVersion));

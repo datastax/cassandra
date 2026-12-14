@@ -40,7 +40,7 @@ public class CQLSSTableWriterBadModeClientTest
             .isInstanceOf(ExceptionInInitializerError.class)
             .hasCauseInstanceOf(ConfigurationException.class)
             .hasRootCauseMessage("cassandra.client.storage_compatibility_mode: dse6 is not accepted, expected " +
-                                 "DSE_6_8 or DSE_6_9");
+                                 "DSE_6_8, DSE_6_9 or DSE_5_1");
         }
     }
 }

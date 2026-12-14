@@ -109,7 +109,8 @@ final class SingleTableUpdatesCollector implements UpdatesCollector
                 mutation = new Mutation(builder.build());
 
             mutation.validateIndexedColumns(state);
-            mutation.validateSize(StorageCompatibilityMode.current().storageMessagingVersion(), CommitLogSegment.ENTRY_OVERHEAD_SIZE);
+            mutation.validateSize(StorageCompatibilityMode.current().commitLogMessagingVersion(),
+                                  CommitLogSegment.ENTRY_OVERHEAD_SIZE);
             ms.add(mutation);
         }
 
