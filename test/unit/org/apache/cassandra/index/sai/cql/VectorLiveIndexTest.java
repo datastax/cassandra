@@ -36,8 +36,11 @@ import java.util.stream.Collectors;
 
 import io.github.jbellis.jvector.graph.StreamingAffineInt8Index;
 import io.github.jbellis.jvector.graph.StreamingPQIndex;
+import io.github.jbellis.jvector.graph.disk.OnDiskGraphIndex;
+import io.github.jbellis.jvector.graph.disk.feature.FusedPQ;
 import io.github.jbellis.jvector.quantization.PQVectors;
 import io.github.jbellis.jvector.vector.VectorizationProvider;
+import io.github.jbellis.jvector.vector.types.ByteSequence;
 import io.github.jbellis.jvector.vector.types.VectorFloat;
 import org.apache.lucene.util.SloppyMath;
 import org.junit.After;
@@ -57,7 +60,9 @@ import org.apache.cassandra.db.marshal.Int32Type;
 import org.apache.cassandra.index.sai.IndexContext;
 import org.apache.cassandra.index.sai.SAIUtil;
 import org.apache.cassandra.index.sai.StorageAttachedIndex;
+import org.apache.cassandra.index.sai.disk.format.Version;
 import org.apache.cassandra.index.sai.disk.v2.V2VectorIndexSearcher;
+import org.apache.cassandra.index.sai.disk.vector.JVectorVersionUtil;
 import org.apache.cassandra.index.sai.disk.vector.VectorMemtableIndex;
 import org.apache.cassandra.index.sai.metrics.ColumnQueryMetrics;
 import org.apache.cassandra.inject.Injections;
@@ -529,6 +534,82 @@ public class VectorLiveIndexTest extends VectorTester
             }
         }
         assertEquals(600, checked); // pk 0-11, ck 0-49, row 11:0 included
+    }
+
+    /**
+     * With fused PQ, a flush that keeps the live PQ index's codebook writes the live index's codes as the fused codes:
+     * every node's packed neighbor codes must be the codes of those neighbors' vectors.
+     */
+    @Test
+    public void testPqFusedFlushWritesLiveCodes() throws IOException
+    {
+        Assume.assumeTrue(kind.equals("pq"));
+        boolean previousFused = JVectorVersionUtil.ENABLE_FUSED;
+        SAIUtil.setCurrentVersion(Version.GA);
+        SAIUtil.setEnableFused(true);
+        try
+        {
+            createVectorTable("euclidean");
+            load(11, 100); // enough rows for the flush to write PQ
+            flush();
+            var sai = (StorageAttachedIndex) getCurrentColumnFamilyStore().indexManager.listIndexes().iterator().next();
+            var first = sai.getIndexContext().getView().getIndexes().iterator().next().getSegments().get(0);
+            // the next memtable's PQ index starts from the flushed PQ, which its flush keeps (too few rows to refine)
+            load(12, 50);
+            var model = (StreamingPQIndex.Model) memtableIndex().liveIndexStartModel();
+            assertNotNull(model);
+            flush();
+
+            int maxDegree = sai.getIndexContext().getIndexWriterConfig().getAnnMaxDegree();
+            var vts = VectorizationProvider.getInstance().getVectorTypeSupport();
+            int checked = 0;
+            for (var index : sai.getIndexContext().getView().getIndexes())
+            {
+                var segment = index.getSegments().get(0);
+                if (segment == first)
+                    continue; // its rows were overwritten since
+                var searcher = (V2VectorIndexSearcher) segment.getIndexSearcher();
+                var pq = searcher.getPQ();
+                assertEquals(model.codebooks(), pq);
+                int subspaces = pq.getSubspaceCount();
+                Map<Integer, ByteSequence<?>> expected = new HashMap<>();
+                try (var ordinalsView = searcher.graph.getOrdinalsView();
+                     var pkm = segment.sstableContext.primaryKeyMapFactory().newPerSSTablePrimaryKeyMap())
+                {
+                    for (long i = segment.metadata.minSSTableRowId; i <= segment.metadata.maxSSTableRowId; i++)
+                    {
+                        var primaryKey = pkm.primaryKeyFromRowId(i);
+                        var key = new Key(Int32Type.instance.compose(primaryKey.partitionKey().getKey()),
+                                          Int32Type.instance.compose(primaryKey.clustering().bufferAt(0)));
+                        int ordinal = ordinalsView.getOrdinalForRowId(Math.toIntExact(i - segment.metadata.segmentRowIdOffset));
+                        expected.put(ordinal, pq.encode(vts.createFloatVector(rows.get(key))));
+                    }
+                }
+                try (var view = searcher.graph.getView())
+                {
+                    var packed = new FusedPQ(maxDegree, pq).new PackedNeighbors((OnDiskGraphIndex.View) view);
+                    var codes = vts.createByteSequence(maxDegree * subspaces);
+                    for (int node : expected.keySet())
+                    {
+                        packed.readInto(node, codes);
+                        var neighbors = view.getNeighborsIterator(0, node);
+                        for (int slot = 0; neighbors.hasNext(); slot++)
+                        {
+                            var code = expected.get(neighbors.nextInt());
+                            for (int b = 0; b < subspaces; b++)
+                                assertEquals("node " + node + " slot " + slot + " byte " + b, code.get(b), codes.get(slot * subspaces + b));
+                        }
+                        checked++;
+                    }
+                }
+            }
+            assertEquals(600, checked); // pk 0-11, ck 0-49
+        }
+        finally
+        {
+            SAIUtil.setEnableFused(previousFused);
+            SAIUtil.resetCurrentVersion();
+        }
     }
 
     /**

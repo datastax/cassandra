@@ -45,6 +45,8 @@ public final class MemtableVector implements VectorFloat<float[]>, FloatArray
 
     // a thread's reusable big-endian view of native memory, so reads of stored vectors allocate nothing
     private static final ThreadLocal<ByteBuffer> nativeView = ThreadLocal.withInitial(() -> MemoryUtil.getHollowDirectByteBuffer(ByteOrder.BIG_ENDIAN));
+    // a second view, for compare, where both vectors may read native memory
+    private static final ThreadLocal<ByteBuffer> otherNativeView = ThreadLocal.withInitial(() -> MemoryUtil.getHollowDirectByteBuffer(ByteOrder.BIG_ENDIAN));
 
     private final int dimension;
     // orders vectors in the index's postings map, so that most comparisons read no floats
@@ -78,13 +80,32 @@ public final class MemtableVector implements VectorFloat<float[]>, FloatArray
         int byDimension = Integer.compare(a.dimension, b.dimension);
         if (byDimension != 0)
             return byDimension;
+        // where each vector's floats are is found once, not per float as get does
+        VectorFloat<?> aIncoming = a.incoming, bIncoming = b.incoming;
+        ByteBuffer aStored = aIncoming == null ? a.stored(nativeView) : null;
+        ByteBuffer bStored = bIncoming == null ? b.stored(otherNativeView) : null;
+        int aStart = aIncoming == null && a.address == 0 ? a.heapStart : 0;
+        int bStart = bIncoming == null && b.address == 0 ? b.heapStart : 0;
         for (int i = 0; i < a.dimension; i++)
         {
-            int c = Integer.compare(Float.floatToIntBits(a.get(i)), Float.floatToIntBits(b.get(i)));
+            float x = aIncoming != null ? aIncoming.get(i) : aStored.getFloat(aStart + i * Float.BYTES);
+            float y = bIncoming != null ? bIncoming.get(i) : bStored.getFloat(bStart + i * Float.BYTES);
+            int c = Integer.compare(Float.floatToIntBits(x), Float.floatToIntBits(y));
             if (c != 0)
                 return c;
         }
         return 0;
+    }
+
+    /** The stored copy's floats (big-endian): the heap buffer, or {@code view} pointed at the native copy. */
+    private ByteBuffer stored(ThreadLocal<ByteBuffer> view)
+    {
+        long base = address;
+        if (base == 0)
+            return heap;
+        ByteBuffer v = view.get();
+        MemoryUtil.setDirectByteBuffer(v, base, dimension * Float.BYTES);
+        return v;
     }
 
     /**
