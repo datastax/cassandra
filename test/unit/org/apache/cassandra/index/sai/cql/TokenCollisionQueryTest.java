@@ -63,11 +63,9 @@ public class TokenCollisionQueryTest extends SAITester.Versioned
     @Parameterized.Parameters(name = "{0}")
     public static Collection<Object[]> data()
     {
-        // the default version and the version with the V9 primary key maps; the maps of the versions that aren't row
-        // aware look keys up by token
-        return Stream.of(Version.parse(CassandraRelevantProperties.SAI_CURRENT_VERSION.getString()), Version.GA)
-                     .filter(v -> v.onDiskFormat().indexFeatureSet().isRowAware())
-                     .distinct()
+        // a version with the V2 row-aware primary key maps and one with the V9 maps; the maps of the versions that
+        // aren't row aware look keys up by token
+        return Stream.of(Version.EC, Version.GA)
                      .map(v -> new Object[]{ v })
                      .collect(Collectors.toList());
     }
