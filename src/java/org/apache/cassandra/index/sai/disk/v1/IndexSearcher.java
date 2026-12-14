@@ -126,7 +126,7 @@ public abstract class IndexSearcher implements Closeable, SegmentOrdering
             keys,
             key ->
             {
-                // one sstable read per key: make sure a query past its deadline stops here
+                // Each key costs an SSTable read, so check the query timeout before each one.
                 context.checkpoint();
                 var slices = Slices.with(indexContext.comparator(), Slice.make(key.clustering()));
                 // TODO if we end up needing to read the row still, is it better to store offset and use reader.unfilteredAt?

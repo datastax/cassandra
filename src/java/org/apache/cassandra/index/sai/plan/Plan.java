@@ -1545,14 +1545,22 @@ abstract public class Plan
         }
 
         /**
-         * Returns the soft limit of the ordered scan whose rows are post-filtered with the WHERE clause, when more
-         * than {@code maxKeys} keys match it. If the planner expects more than {@code maxKeys} keys, this is the
-         * access of this node divided by the selectivity of the WHERE clause, as for a planned sort-then-filter scan.
-         * Otherwise the estimate doesn't describe the query, and the scan gets the soft limit of this node and resumes
-         * as it needs. It doesn't exceed {@code maxKeys}, so that the first search asks for no more rows than the sort
-         * could have collected, nor for ANN an explicit rerank_k, which the graph search needs to be at least its limit.
+         * Calculates the soft limit of the ordered scan that replaces this node when the source returns more than
+         * {@code maxKeys} keys. The rows of the scan are post-filtered with the WHERE clause.
+         * <p>
+         * If the planner expected the source to return more than {@code maxKeys} keys, its estimates hold, and the
+         * soft limit is computed as for a planned sort-then-filter: the number of keys this node is expected to read,
+         * divided by the selectivity of the source. Otherwise the planner underestimated the keys of the source, and
+         * the soft limit of this node is kept.
+         * <p>
+         * The result never exceeds {@code maxKeys}, so the scan doesn't ask for more rows than the sort could have
+         * collected, and for ANN it never exceeds a positive rerank_k given by the query, because the graph search
+         * requires {@code rerank_k >= limit}.
+         *
+         * @param softLimit the soft limit of this node
+         * @param maxKeys the cap on the keys collected by filter-then-sort, positive
          */
-        int sortThenFilterSoftLimit(int softLimit, int maxKeys)
+        int calculateSortThenFilterSoftLimit(int softLimit, int maxKeys)
         {
             if (source.expectedKeys() > maxKeys)
             {
@@ -1565,24 +1573,30 @@ abstract public class Plan
         }
 
         /**
-         * Returns the ordered scan of the ordering index that replaces this node when the query switches to
-         * sort-then-filter as it is executed.
+         * Returns the ordered scan of the ordering index that replaces this node when the query execution switches
+         * to sort-then-filter.
          *
-         * @param restriction the {@link #orderingRestriction()} of this node
+         * @param restriction the {@link #getOrderingRestriction()} of this node, or null to scan the whole index
          */
-        KeysIteration sortThenFilterScan(@Nullable IndexScan restriction)
+        KeysIteration getSortThenFilterScan(@Nullable IndexScan restriction)
         {
             return factory.sort(restriction != null ? restriction : factory.everything, ordering);
         }
 
         /**
-         * Returns the scan of the ordering index with a range predicate by which the source restricts every key, or
-         * null if there is none. An ordered scan of that index can use the range to bound what it reads, as when
-         * {@link Factory#sort} collapses the sort into the scan. Other predicates, such as LIKE, are left to the
-         * post-filter, because the ordered scan drops the terms they don't match without checking the timeout.
+         * Returns the index scan of the WHERE clause that is a range predicate on the ordering column, or null if
+         * there is none. The ordered scan that replaces this node after a switch uses that range to read only the
+         * matching part of the ordering index, as when {@link Factory#sort} merges the sort into the index scan.
+         * <p>
+         * Only a range predicate is returned. Other predicates on the ordering column, such as LIKE, are checked by
+         * the post-filter: if the ordered scan applied them, it would skip the index terms they don't match without
+         * checking the query timeout.
+         * <p>
+         * Returns null for ANN and BM25 ordering: their ordered scans (graph search and BM25 scoring) can't be
+         * restricted to a range of the ordering column.
          */
         @Nullable
-        IndexScan orderingRestriction()
+        IndexScan getOrderingRestriction()
         {
             if (ordering.isANN() || ordering.isBM25())
                 return null;

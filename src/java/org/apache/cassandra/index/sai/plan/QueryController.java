@@ -469,8 +469,8 @@ public class QueryController implements Plan.Executor, Plan.CostEstimator
     }
 
     /**
-     * Returns the plan built by {@link #buildPlan()}, with the filter-then-sort replaced by an ordered scan if the
-     * query has switched to sort-then-filter.
+     * Returns the plan being executed: the plan built by {@link #buildPlan()} or, after the execution switched to
+     * sort-then-filter, that plan with its {@link Plan.KeysSort} node replaced by the ordered scan.
      */
     Plan optimizedPlan()
     {
@@ -773,16 +773,23 @@ public class QueryController implements Plan.Executor, Plan.CostEstimator
     }
 
     /**
-     * Use the configured {@link Orderer} to sort the rows from the given source iterator.
-     * If the source has more than {@link CassandraRelevantProperties#SAI_MAX_FILTER_THEN_SORT_KEYS} keys, run the
-     * ordered scan of the ordering index instead. The cap applies to ANN, and to the other orderers only when the
-     * read is a single range covering the whole ring, because their ordered scans read the whole index whatever the
-     * key range.
+     * Sorts the keys of the given source with the configured {@link Orderer} (filter-then-sort).
+     * <p>
+     * If the source has more than {@link CassandraRelevantProperties#SAI_MAX_FILTER_THEN_SORT_KEYS} keys, it runs the
+     * ordered scan of the ordering index, with the rows post-filtered by the WHERE clause, instead of sorting the
+     * keys. The cap applies to ANN, and to the other orderers only when the read is a single range covering the whole
+     * ring, because their ordered scans read the whole index whatever the key range.
+     *
+     * @param source the keys produced/returned by the index; closed by this method or by the returned iterator
+     * @param softLimit the estimated number of rows that the parent node expects from this sort
+     * @return the rows in the order of the {@link Orderer}
+     * @throws AbortedOperationException if the query times out
      */
     public CloseableIterator<PrimaryKeyWithSortKey> getTopKRows(KeyRangeIterator source, int softLimit)
     {
         int maxKeys;
         List<PrimaryKey> primaryKeys;
+        boolean sourceReturned = false;
         try
         {
             maxKeys = orderer.isANN() || (ranges.size() == 1 && RangeUtil.coversFullRing(mergeRange))
@@ -795,17 +802,18 @@ public class QueryController implements Plan.Executor, Plan.CostEstimator
                 // We cannot close the source iterator eagerly because it produces partially loaded PrimaryKeys
                 // that might not be needed until a deeper search into the ordering index, which happens after
                 // we exit this block.
-                return CloseableIterator.withOnClose(result, source);
+                CloseableIterator<PrimaryKeyWithSortKey> sorted = CloseableIterator.withOnClose(result, source);
+                sourceReturned = true;
+                return sorted;
             }
         }
-        catch (Throwable t)
+        finally
         {
-            FileUtils.closeQuietly(source);
-            throw t;
+            if (!sourceReturned)
+                FileUtils.closeQuietly(source);
         }
 
-        // Closed outside the try, so that a failing switch doesn't close the source again.
-        FileUtils.closeQuietly(source);
+        // Outside the try, so that a failing switch doesn't close the source again.
         return primaryKeys == null
                ? switchToSortThenFilter(maxKeys, softLimit)
                : CloseableIterator.emptyIterator();
@@ -834,11 +842,13 @@ public class QueryController implements Plan.Executor, Plan.CostEstimator
 
     /**
      * Materialize the keys from the given source iterator. If there is a meaningful {@link #mergeRange}, the keys
-     * are filtered to only include those within the range. Note: does not close the source iterator.
+     * are filtered to only include those within the range. Stops and returns null as soon as there are more than
+     * {@code maxKeys} keys. Checks the query timeout every 1024 keys. Note: does not close the source iterator.
      * @param source The source iterator to materialize keys from.
      * @param maxKeys The maximum number of keys to materialize, or zero or less for no maximum.
      * @return The list of materialized keys within the {@link #mergeRange}, or null if there are more than
      * {@code maxKeys} of them.
+     * @throws AbortedOperationException if the query times out
      */
     @Nullable
     private List<PrimaryKey> materializeKeys(KeyRangeIterator source, int maxKeys)
@@ -875,14 +885,16 @@ public class QueryController implements Plan.Executor, Plan.CostEstimator
     {
         Tracing.logAndTrace(logger, "SAI predicates produced more than {} keys, switching to sort-then-filter", maxKeys);
         Plan.KeysSort keysSort = optimizedPlan.firstNodeOfType(Plan.KeysSort.class);
-        Plan.IndexScan restriction = keysSort.orderingRestriction();
-        optimizedPlan = (Plan.RowsIteration) optimizedPlan.replaceNode(keysSort.id, keysSort.sortThenFilterScan(restriction));
+        Plan.IndexScan restriction = keysSort.getOrderingRestriction();
+        Plan.KeysIteration scan = keysSort.getSortThenFilterScan(restriction);
+        optimizedPlan = (Plan.RowsIteration) optimizedPlan.replaceNode(keysSort.id, scan);
         // estimated while the query views are open, because the slow query log formats the plan after they're closed
         optimizedPlan.fullCost();
         queryContext.recordQueryPlan(originalPlan, optimizedPlan);
         // the estimates can open iterators that the ordered scan doesn't use
         closeUnusedIterators();
-        return getTopKRows(restriction == null ? null : restriction.predicate, keysSort.sortThenFilterSoftLimit(softLimit, maxKeys));
+        int scanSoftLimit = keysSort.calculateSortThenFilterSoftLimit(softLimit, maxKeys);
+        return getTopKRows(restriction == null ? null : restriction.predicate, scanSoftLimit);
     }
 
     private CloseableIterator<PrimaryKeyWithSortKey> getTopKRows(List<PrimaryKey> sourceKeys, int softLimit)

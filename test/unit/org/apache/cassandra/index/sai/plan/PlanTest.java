@@ -390,11 +390,11 @@ public class PlanTest
         Plan.RowsIteration plan = factory.limit(factory.filter(rowFilter1, factory.fetch(factory.sort(i, annOrderer)), selectivity), 10);
         Plan.KeysSort sort = Objects.requireNonNull(plan.firstNodeOfType(Plan.KeysSort.class));
 
-        assertEquals(1000, sort.sortThenFilterSoftLimit(10, 5000));
-        assertEquals(100, sort.sortThenFilterSoftLimit(10, 100));
+        assertEquals(1000, sort.calculateSortThenFilterSoftLimit(10, 5000));
+        assertEquals(100, sort.calculateSortThenFilterSoftLimit(10, 100));
         // the soft limit of the sort itself can be above the cap, whether or not the planner expects more keys
-        assertEquals(100, sort.sortThenFilterSoftLimit(2000, 100));
-        assertEquals(15_000, sort.sortThenFilterSoftLimit(20_000, 15_000));
+        assertEquals(100, sort.calculateSortThenFilterSoftLimit(2000, 100));
+        assertEquals(15_000, sort.calculateSortThenFilterSoftLimit(20_000, 15_000));
     }
 
     @Test

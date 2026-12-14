@@ -889,11 +889,17 @@ public enum CassandraRelevantProperties
 
     SAI_MAX_ANALYZED_SIZE("cassandra.sai.max_analyzed_size_kb", "8"),
     /**
-     * The maximum number of keys that an ORDER BY query executed as filter-then-sort collects on a replica before it
-     * switches to the ordered scan of the ordering index with post-filtering, also when the query sets
-     * {@code hybrid_sort_order: filter_then_sort}. It applies to ANN in any key range, and to the other orderers when
-     * the replica's read is a single range covering the whole ring. If not set, it is an eighth of the maximum heap
-     * size divided by 1 KiB per key and by {@code concurrent_reads}. Zero or a negative value turns the switch off.
+     * Maximum number of primary keys that a replica collects for an SAI ORDER BY query executed as filter-then-sort.
+     * <p>
+     * Filter-then-sort collects the keys returned by the indexes and then sorts them. When there are more keys, the
+     * replica switches to sort-then-filter: it reads the ordering index in order and filters the rows with the WHERE
+     * clause. The switch also happens when the query sets {@code hybrid_sort_order: filter_then_sort}.
+     * <p>
+     * The cap applies to ANN ordering in any key range, and to other orderings only when the replica reads the whole
+     * ring as a single range.
+     * <p>
+     * Default: an eighth of the maximum heap size, divided by 1 KiB per key and by {@code concurrent_reads}.
+     * Zero or a negative value disables the switch.
      */
     SAI_MAX_FILTER_THEN_SORT_KEYS("cassandra.sai.max_filter_then_sort_keys"),
     SAI_MAX_FROZEN_TERM_SIZE("cassandra.sai.max_frozen_term_size_kb", "8"),

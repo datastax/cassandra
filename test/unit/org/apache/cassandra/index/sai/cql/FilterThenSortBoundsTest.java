@@ -58,9 +58,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * Tests that an ORDER BY query executed as filter-then-sort switches to sort-then-filter above
- * {@link CassandraRelevantProperties#SAI_MAX_FILTER_THEN_SORT_KEYS}, and that each way of sorting stops at the
- * query timeout.
+ * Tests two things about SAI ORDER BY queries:
+ * <ul>
+ *   <li>a query executed as filter-then-sort switches to sort-then-filter when more keys match than
+ *   {@link CassandraRelevantProperties#SAI_MAX_FILTER_THEN_SORT_KEYS};</li>
+ *   <li>every sorting path stops when the query times out.</li>
+ * </ul>
  */
 public class FilterThenSortBoundsTest extends SAITester
 {
@@ -100,12 +103,6 @@ public class FilterThenSortBoundsTest extends SAITester
         return valIndex;
     }
 
-    /**
-     * 20 documents of an ED index, half of them flushed; {@code val = 0} matches the even pks, and the documents get
-     * longer, so score lower for {@code apple}, the higher the pk.
-     *
-     * @return the name of the index of the documents
-     */
     private String insertDocumentRows()
     {
         SAIUtil.setCurrentVersion(Version.ED);
@@ -122,10 +119,6 @@ public class FilterThenSortBoundsTest extends SAITester
         return docIndex;
     }
 
-    /**
-     * Two partitions of 10 rows; {@code val = 0} matches the even clustering keys, and the vectors are closer to
-     * {@code [0, 1]} the lower the partition and clustering keys.
-     */
     private void insertVectorRows()
     {
         createTable("CREATE TABLE %s (pk int, ck int, val int, vec vector<float, 2>, PRIMARY KEY (pk, ck))");
@@ -137,14 +130,11 @@ public class FilterThenSortBoundsTest extends SAITester
         flush();
     }
 
-    /**
-     * Rows alternately with {@code apple} and {@code pear}, so that no row has both, and more of them than the reads
-     * between two timeout checks.
-     */
     private void insertInterleavedDocumentRows(boolean flush)
     {
         createTable("CREATE TABLE %s (pk int, ck int, doc text, PRIMARY KEY (pk, ck))");
         createIndex("CREATE CUSTOM INDEX ON %s(doc) USING 'StorageAttachedIndex' WITH OPTIONS = {'index_analyzer': 'standard'}");
+        // no row has both terms, and there are more rows than the 1024 steps between two timeout checks
         for (int ck = 0; ck < 2048; ck++)
             execute("INSERT INTO %s (pk, ck, doc) VALUES (1, ?, ?)", ck, ck % 2 == 0 ? "apple" : "pear");
         if (flush)
