@@ -16,8 +16,6 @@
 
 package org.apache.cassandra.index.sai.cql;
 
-import java.io.IOException;
-import java.io.UncheckedIOException;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
@@ -35,12 +33,6 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 
 import io.github.jbellis.jvector.graph.StreamingAffineInt8Index;
-import io.github.jbellis.jvector.graph.StreamingPQIndex;
-import io.github.jbellis.jvector.graph.disk.OnDiskGraphIndex;
-import io.github.jbellis.jvector.graph.disk.feature.FusedPQ;
-import io.github.jbellis.jvector.quantization.PQVectors;
-import io.github.jbellis.jvector.vector.VectorizationProvider;
-import io.github.jbellis.jvector.vector.types.ByteSequence;
 import io.github.jbellis.jvector.vector.types.VectorFloat;
 import org.apache.lucene.util.SloppyMath;
 import org.junit.After;
@@ -56,13 +48,10 @@ import org.apache.cassandra.config.Config;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.UntypedResultSet;
 import org.apache.cassandra.db.memtable.AbstractAllocatorMemtable;
-import org.apache.cassandra.db.marshal.Int32Type;
 import org.apache.cassandra.index.sai.IndexContext;
 import org.apache.cassandra.index.sai.SAIUtil;
 import org.apache.cassandra.index.sai.StorageAttachedIndex;
-import org.apache.cassandra.index.sai.disk.format.Version;
 import org.apache.cassandra.index.sai.disk.v2.V2VectorIndexSearcher;
-import org.apache.cassandra.index.sai.disk.vector.JVectorVersionUtil;
 import org.apache.cassandra.index.sai.disk.vector.VectorMemtableIndex;
 import org.apache.cassandra.index.sai.metrics.ColumnQueryMetrics;
 import org.apache.cassandra.inject.Injections;
@@ -82,7 +71,7 @@ import static org.junit.Assert.assertTrue;
  * index is still cold, or whose rows are all deleted) and truncation, with searches running while memtables flush and
  * are discarded. Each case runs with today's full-precision live index, with the Affine INT8 (AINT8) live index, which
  * builds its graph with 8-bit codes and reranks with the full-precision vectors that a trie memtable stores (other
- * memtables keep their own copies), and with the PQ live index, which does the same with PQ codes.
+ * memtables keep their own copies).
  * <p>
  * Every search asks for the whole live graph ({@code rerank_k} at least the number of distinct vectors, brute force
  * off), so its results must be the exact nearest rows of a model of the table.
@@ -108,9 +97,7 @@ public class VectorLiveIndexTest extends VectorTester
         return List.of(new Object[]{ "fp-trie", "fp", 1024, "trie" },
                        new Object[]{ "aint8-trie", "aint8", 16, "trie" },
                        new Object[]{ "aint8-cold-trie", "aint8", 100_000, "trie" },
-                       new Object[]{ "aint8-skiplist", "aint8", 16, "skiplist" },
-                       // PQ trains after at least its 256 clusters' worth of vectors
-                       new Object[]{ "pq-trie", "pq", 256, "trie" });
+                       new Object[]{ "aint8-skiplist", "aint8", 16, "skiplist" });
     }
 
     private final Random random = new Random(42);
@@ -122,6 +109,7 @@ public class VectorLiveIndexTest extends VectorTester
     private String previousLiveIndex;
     private int previousColdStart;
     private boolean previousEnableNvq;
+    private boolean previousFlushEnableNvq;
 
     private static final class Key
     {
@@ -158,6 +146,7 @@ public class VectorLiveIndexTest extends VectorTester
         previousLiveIndex = CassandraRelevantProperties.SAI_VECTOR_LIVE_INDEX.getString();
         previousColdStart = CassandraRelevantProperties.SAI_VECTOR_LIVE_INDEX_TRAINING_VECTORS.getInt();
         previousEnableNvq = CassandraRelevantProperties.SAI_VECTOR_ENABLE_NVQ.getBoolean();
+        previousFlushEnableNvq = CassandraRelevantProperties.SAI_VECTOR_FLUSH_ENABLE_NVQ.getBoolean();
         CassandraRelevantProperties.SAI_VECTOR_LIVE_INDEX.setString(kind);
         CassandraRelevantProperties.SAI_VECTOR_LIVE_INDEX_TRAINING_VECTORS.setInt(coldStartVectors);
         // search the graph, never brute force, so the live index's codes and reranking are what is tested
@@ -172,6 +161,7 @@ public class VectorLiveIndexTest extends VectorTester
         CassandraRelevantProperties.SAI_VECTOR_LIVE_INDEX.setString(previousLiveIndex);
         CassandraRelevantProperties.SAI_VECTOR_LIVE_INDEX_TRAINING_VECTORS.setInt(previousColdStart);
         SAIUtil.setEnableNVQ(previousEnableNvq);
+        SAIUtil.setEnableFlushNVQ(previousFlushEnableNvq);
     }
 
     private void createVectorTable(String similarity)
@@ -467,7 +457,7 @@ public class VectorLiveIndexTest extends VectorTester
         try
         {
             createVectorTable("euclidean");
-            load(30, 10); // at least PQ's 256 clusters
+            load(30, 10);
             flush();
             write(30, 0, randomVector());
             assertNotNull(memtableIndex().liveIndexStartModel());
@@ -479,148 +469,15 @@ public class VectorLiveIndexTest extends VectorTester
         }
     }
 
-    /** The next memtable's PQ index starts from the PQ of the newest flushed segment, as flushes reuse it. */
-    @Test
-    public void testPqStartsFromOnDiskPq()
-    {
-        Assume.assumeTrue(kind.equals("pq"));
-        createVectorTable("euclidean");
-        load(11, 100); // enough rows for the flush to write PQ
-        flush();
-        write(11, 0, randomVector());
-        var model = (StreamingPQIndex.Model) memtableIndex().liveIndexStartModel();
-        assertNotNull(model);
-        var sai = (StorageAttachedIndex) getCurrentColumnFamilyStore().indexManager.listIndexes().iterator().next();
-        var segment = sai.getIndexContext().getView().getIndexes().iterator().next().getSegments().get(0);
-        var pq = ((V2VectorIndexSearcher) segment.getIndexSearcher()).getPQ();
-        assertEquals(pq, model.codebooks());
-        assertExact("euclidean", 10);
-
-        // the next flush reuses the same PQ, so it writes the live index's codes as they are: they must be the codes
-        // of the rows' vectors at their written ordinals
-        load(12, 50);
-        flush();
-        var vts = VectorizationProvider.getInstance().getVectorTypeSupport();
-        var indexes = new ArrayList<>(sai.getIndexContext().getView().getIndexes());
-        assertEquals(2, indexes.size());
-        int checked = 0;
-        for (var index : indexes)
-        {
-            var newest = index.getSegments().get(0);
-            var searcher = (V2VectorIndexSearcher) newest.getIndexSearcher();
-            if (newest == segment || !(searcher.graph.getCompressedVectors() instanceof PQVectors))
-                continue;
-            var codes = (PQVectors) searcher.graph.getCompressedVectors();
-            assertEquals(pq, codes.getCompressor());
-            try (var ordinalsView = searcher.graph.getOrdinalsView();
-                 var pkm = newest.sstableContext.primaryKeyMapFactory().newPerSSTablePrimaryKeyMap())
-            {
-                for (long i = newest.metadata.minSSTableRowId; i <= newest.metadata.maxSSTableRowId; i++)
-                {
-                    var primaryKey = pkm.primaryKeyFromRowId(i);
-                    var key = new Key(Int32Type.instance.compose(primaryKey.partitionKey().getKey()),
-                                      Int32Type.instance.compose(primaryKey.clustering().bufferAt(0)));
-                    int ordinal = ordinalsView.getOrdinalForRowId(Math.toIntExact(i - newest.metadata.segmentRowIdOffset));
-                    var expected = pq.encode(vts.createFloatVector(rows.get(key)));
-                    var actual = codes.get(ordinal);
-                    for (int b = 0; b < expected.length(); b++)
-                        assertEquals(key + " byte " + b, expected.get(b), actual.get(b));
-                    checked++;
-                }
-            }
-            catch (IOException e)
-            {
-                throw new UncheckedIOException(e);
-            }
-        }
-        assertEquals(600, checked); // pk 0-11, ck 0-49, row 11:0 included
-    }
-
     /**
-     * With fused PQ, a flush that keeps the live PQ index's codebook writes the live index's codes as the fused codes:
-     * every node's packed neighbor codes must be the codes of those neighbors' vectors.
-     */
-    @Test
-    public void testPqFusedFlushWritesLiveCodes() throws IOException
-    {
-        Assume.assumeTrue(kind.equals("pq"));
-        boolean previousFused = JVectorVersionUtil.ENABLE_FUSED;
-        SAIUtil.setCurrentVersion(Version.GA);
-        SAIUtil.setEnableFused(true);
-        try
-        {
-            createVectorTable("euclidean");
-            load(11, 100); // enough rows for the flush to write PQ
-            flush();
-            var sai = (StorageAttachedIndex) getCurrentColumnFamilyStore().indexManager.listIndexes().iterator().next();
-            var first = sai.getIndexContext().getView().getIndexes().iterator().next().getSegments().get(0);
-            // the next memtable's PQ index starts from the flushed PQ, which its flush keeps (too few rows to refine)
-            load(12, 50);
-            var model = (StreamingPQIndex.Model) memtableIndex().liveIndexStartModel();
-            assertNotNull(model);
-            flush();
-
-            int maxDegree = sai.getIndexContext().getIndexWriterConfig().getAnnMaxDegree();
-            var vts = VectorizationProvider.getInstance().getVectorTypeSupport();
-            int checked = 0;
-            for (var index : sai.getIndexContext().getView().getIndexes())
-            {
-                var segment = index.getSegments().get(0);
-                if (segment == first)
-                    continue; // its rows were overwritten since
-                var searcher = (V2VectorIndexSearcher) segment.getIndexSearcher();
-                var pq = searcher.getPQ();
-                assertEquals(model.codebooks(), pq);
-                int subspaces = pq.getSubspaceCount();
-                Map<Integer, ByteSequence<?>> expected = new HashMap<>();
-                try (var ordinalsView = searcher.graph.getOrdinalsView();
-                     var pkm = segment.sstableContext.primaryKeyMapFactory().newPerSSTablePrimaryKeyMap())
-                {
-                    for (long i = segment.metadata.minSSTableRowId; i <= segment.metadata.maxSSTableRowId; i++)
-                    {
-                        var primaryKey = pkm.primaryKeyFromRowId(i);
-                        var key = new Key(Int32Type.instance.compose(primaryKey.partitionKey().getKey()),
-                                          Int32Type.instance.compose(primaryKey.clustering().bufferAt(0)));
-                        int ordinal = ordinalsView.getOrdinalForRowId(Math.toIntExact(i - segment.metadata.segmentRowIdOffset));
-                        expected.put(ordinal, pq.encode(vts.createFloatVector(rows.get(key))));
-                    }
-                }
-                try (var view = searcher.graph.getView())
-                {
-                    var packed = new FusedPQ(maxDegree, pq).new PackedNeighbors((OnDiskGraphIndex.View) view);
-                    var codes = vts.createByteSequence(maxDegree * subspaces);
-                    for (int node : expected.keySet())
-                    {
-                        packed.readInto(node, codes);
-                        var neighbors = view.getNeighborsIterator(0, node);
-                        for (int slot = 0; neighbors.hasNext(); slot++)
-                        {
-                            var code = expected.get(neighbors.nextInt());
-                            for (int b = 0; b < subspaces; b++)
-                                assertEquals("node " + node + " slot " + slot + " byte " + b, code.get(b), codes.get(slot * subspaces + b));
-                        }
-                        checked++;
-                    }
-                }
-            }
-            assertEquals(600, checked); // pk 0-11, ck 0-49
-        }
-        finally
-        {
-            SAIUtil.setEnableFused(previousFused);
-            SAIUtil.resetCurrentVersion();
-        }
-    }
-
-    /**
-     * A compressed live index's flush writes NVQ vectors centered on the mean of the memtable's raw vectors, kept as
-     * they arrived, also for COSINE, whose Affine INT8 model centers unit-length vectors instead.
+     * A flush writes NVQ vectors centered on the mean of the memtable's raw vectors, whatever the live index, also for
+     * COSINE, whose Affine INT8 model centers unit-length vectors instead.
      */
     @Test
     public void testFlushedNvqCentersOnMeanOfVectors()
     {
-        Assume.assumeFalse(kind.equals("fp"));
         SAIUtil.setEnableNVQ(true);
+        SAIUtil.setEnableFlushNVQ(true);
         createVectorTable("cosine");
         load(10, 10);
         float[] expected = meanOfRows();
@@ -638,14 +495,14 @@ public class VectorLiveIndexTest extends VectorTester
 
     /**
      * A flush centers NVQ on the mean of the vectors it writes, also after row deletes, overwrites and a partition
-     * delete took vectors out: none removed, one, a mix (the running mean in reverse), one fewer removed than kept (the
-     * last split computed in reverse), as many removed as kept, a mix removing most, and all but one (averaged directly).
+     * delete took vectors out: none removed, one, a mix, one fewer removed than kept, as many removed as kept, a mix
+     * removing most, and all but one. These flushes keep few enough vectors for the exact mean.
      */
     @Test
     public void testFlushedNvqCentersOnWrittenVectors()
     {
-        Assume.assumeFalse(kind.equals("fp"));
         SAIUtil.setEnableNVQ(true);
+        SAIUtil.setEnableFlushNVQ(true);
         assertFlushedNvqMean(100, 0, 0, 0);
         assertFlushedNvqMean(100, 1, 0, 0);
         assertFlushedNvqMean(100, 10, 10, 10);
@@ -656,16 +513,68 @@ public class VectorLiveIndexTest extends VectorTester
     }
 
     /**
+     * A flush that keeps more vectors than the NVQ mean samples centers NVQ on a sampled mean of the vectors it writes,
+     * within five standard errors of their exact mean (σ = 1 per dimension, 10 samples per dimension).
+     */
+    @Test
+    public void testFlushedNvqSampledMean()
+    {
+        SAIUtil.setEnableNVQ(true);
+        SAIUtil.setEnableFlushNVQ(true);
+        // the deleted rows sit 100 away in every dimension, so a sample that counted any of them would miss the mean
+        assertFlushedNvqMean(2000, 500, 0, 0, 5 / (float) Math.sqrt(10 * DIMENSION), 100);
+    }
+
+    /**
+     * A flush writes full-precision vectors, whatever the live index, unless NVQ is enabled both overall and for
+     * flushes: enabled only overall (the flush setting's default), and enabled only for flushes.
+     */
+    @Test
+    public void testFlushedWithoutNvqUnlessEnabledForFlush()
+    {
+        assertFlushWritesNoNvq(true, false);
+        assertFlushWritesNoNvq(false, true);
+    }
+
+    private void assertFlushWritesNoNvq(boolean enableNvq, boolean flushEnableNvq)
+    {
+        SAIUtil.setEnableNVQ(enableNvq);
+        SAIUtil.setEnableFlushNVQ(flushEnableNvq);
+        rows.clear();
+        createVectorTable("cosine");
+        load(10, 10);
+        flush();
+        var sai = (StorageAttachedIndex) getCurrentColumnFamilyStore().indexManager.listIndexes().iterator().next();
+        var searcher = (V2VectorIndexSearcher) sai.getIndexContext().getView().getIndexes().iterator().next()
+                                                  .getSegments().get(0).getIndexSearcher();
+        assertFalse(searcher.graph.usesNVQ());
+        assertExact("cosine", 10);
+    }
+
+    /**
      * Writes {@code count} rows with distinct vectors to a new table, the last {@code partitionRows} in a partition of
      * their own, then deletes {@code deletes} rows, overwrites {@code overwrites} more and deletes that partition,
      * flushes, and checks the segment's NVQ mean against the rows written.
      */
     private void assertFlushedNvqMean(int count, int deletes, int overwrites, int partitionRows)
     {
+        assertFlushedNvqMean(count, deletes, overwrites, partitionRows, 1e-4f, 0);
+    }
+
+    /** As above, within {@code tolerance}, with {@code deletedOffset} added to every dimension of the rows deleted. */
+    private void assertFlushedNvqMean(int count, int deletes, int overwrites, int partitionRows, float tolerance,
+                                      float deletedOffset)
+    {
         rows.clear();
         createVectorTable("cosine");
         for (int ck = 0; ck < count; ck++)
-            write(ck < count - partitionRows ? 0 : 1, ck, randomVector());
+        {
+            float[] v = randomVector();
+            if (ck < deletes)
+                for (int d = 0; d < DIMENSION; d++)
+                    v[d] += deletedOffset;
+            write(ck < count - partitionRows ? 0 : 1, ck, v);
+        }
         for (int ck = 0; ck < deletes; ck++)
         {
             execute("DELETE FROM %s WHERE pk = 0 AND ck = ?", ck);
@@ -684,7 +593,7 @@ public class VectorLiveIndexTest extends VectorTester
         var searcher = (V2VectorIndexSearcher) sai.getIndexContext().getView().getIndexes().iterator().next()
                                                   .getSegments().get(0).getIndexSearcher();
         assertTrue(searcher.graph.usesNVQ());
-        assertMean(expected, searcher.graph.nvqMean());
+        assertMean(expected, searcher.graph.nvqMean(), tolerance);
     }
 
     private float[] meanOfRows()
@@ -698,9 +607,14 @@ public class VectorLiveIndexTest extends VectorTester
 
     private static void assertMean(float[] expected, VectorFloat<?> actual)
     {
+        assertMean(expected, actual, 1e-4f);
+    }
+
+    private static void assertMean(float[] expected, VectorFloat<?> actual, float tolerance)
+    {
         assertNotNull(actual);
         for (int d = 0; d < expected.length; d++)
-            assertEquals(expected[d], actual.get(d), 1e-4f);
+            assertEquals(expected[d], actual.get(d), tolerance);
     }
 
     /** A memtable whose rows are all deleted flushes no index segment, and the table stays searchable. */
