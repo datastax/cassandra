@@ -21,6 +21,7 @@ import java.util.Collection;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
+import org.junit.Assume;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -266,7 +267,7 @@ public class FeaturesVersionSupportTest extends VectorTester
     @Test
     public void testIndexMetaForNumRows()
     {
-        SAIUtil.setCurrentVersion(Version.ED);
+        Assume.assumeTrue(version.onOrAfter(Version.ED));
 
         createTable("CREATE TABLE %s (id int PRIMARY KEY, category text, score int, " +
                     "title text, body text, bodyset set<text>, " +
