@@ -75,6 +75,10 @@ public class ExpiredOnArrivalTest extends SAITester
         // Row 3 must match 'a' after rewriting the same map entry.
         writeExpired(table, 3, "mv", Collections.singletonMap("k1", "a"));
         write(table, "UPDATE %s SET mv['k1'] = 'a' WHERE pk = 3");
+        // Row 4 must still match 'a' at k2 after the expired entry at k1 is replaced.
+        writeExpired(table, 4, "mv", Collections.singletonMap("k1", "a"));
+        write(table, "UPDATE %s SET mv['k2'] = 'a' WHERE pk = 4");
+        write(table, "UPDATE %s SET mv['k1'] = 'x' WHERE pk = 4");
         // Row 5 has only expired cells and must never match.
         writeExpired(table, 5, "v", "a");
         writeExpired(table, 5, "n", 5);

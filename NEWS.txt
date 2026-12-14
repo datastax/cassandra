@@ -155,6 +155,13 @@ Upgrading
       nb ones as they are; with bti selected (HCD_1 only) it rewrites both at bti cc. A tool whose cassandra.yaml has
       no storage_compatibility_mode writes as a node with that file runs, in HCD_1; a client without the property
       still writes as in NONE.
+    - Non-analyzed storage-attached indexes (SAI) on text, varchar, ascii, boolean, frozen tuple and frozen UDT
+      columns, and on the elements of collections of those types, now index the empty value written by an update of
+      a row already in the memtable, e.g. UPDATE ... SET v = '' on a row that had another value or none. Earlier
+      versions skipped it, so restrictions such as v = '' missed the row, from the memtable and from the SSTable it
+      was flushed to. If you query such columns for the empty value, rebuild those indexes on each node after
+      upgrading it, with nodetool rebuild_index: the SSTables flushed before the upgrade keep missing such rows until
+      then, or until compacted.
 
 5.0.7
 ======

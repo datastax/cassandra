@@ -93,7 +93,7 @@ public class TrieMemoryIndex extends MemoryIndex
     private final LongAdder primaryKeysHeapAllocations;
     private final PrimaryKeysAccumulator primaryKeysAccumulator;
     private final PrimaryKeysRemover primaryKeysRemover;
-    private final boolean analyzerTransformsValue;
+    private final SeenPrimaryKeys seenPrimaryKeys = new SeenPrimaryKeys();
     private final Map<PrimaryKey, Integer> docLengths = new HashMap<>();
     private volatile int indexedRows = 0;
     private volatile long totalTermCount = 0;
@@ -138,7 +138,6 @@ public class TrieMemoryIndex extends MemoryIndex
         this.primaryKeysHeapAllocations = new LongAdder();
         this.primaryKeysAccumulator = new PrimaryKeysAccumulator(primaryKeysHeapAllocations);
         this.primaryKeysRemover = new PrimaryKeysRemover(primaryKeysHeapAllocations);
-        this.analyzerTransformsValue = indexContext.getAnalyzerFactory().create().transformValue();
         this.data = InMemoryTrie.longLivedOrdered(TypeUtil.byteComparableVersionForTermsData(indexContext.version()), TrieMemtable.BUFFER_TYPE, indexContext.columnFamilyStore().readOrdering());
         this.memtable = memtable;
     }
@@ -172,7 +171,8 @@ public class TrieMemoryIndex extends MemoryIndex
                                  LongConsumer offHeapAllocationsTracker)
     {
         final PrimaryKey primaryKey = indexContext.keyFactory().create(key, clustering);
-        applyTransformer(primaryKey, value, onHeapAllocationsTracker, offHeapAllocationsTracker, primaryKeysAccumulator);
+        int tokenCount = applyTransformer(primaryKey, value, onHeapAllocationsTracker, offHeapAllocationsTracker, primaryKeysAccumulator);
+        recordAddedDocLength(primaryKey, tokenCount, onHeapAllocationsTracker);
     }
 
     public synchronized void update(DecoratedKey key,
@@ -183,29 +183,31 @@ public class TrieMemoryIndex extends MemoryIndex
                                     LongConsumer offHeapAllocationsTracker)
     {
         final PrimaryKey primaryKey = indexContext.keyFactory().create(key, clustering);
+
+        // Add first so readers can still find the row during the update. Count each term from scratch
+        // and keep the key for any term shared by the old and new values.
+        primaryKeysAccumulator.seenPrimaryKeys = seenPrimaryKeys;
+        primaryKeysRemover.seenPrimaryKeys = seenPrimaryKeys;
         try
         {
-            if (analyzerTransformsValue)
-            {
-                // Because an update can add and remove the same term, we collect the set of the seen PrimaryKeys
-                // objects touched by the new values and pass it to the remover to prevent removing the PrimaryKey from
-                // the PrimaryKeys object if it was updated during the add part of this update.
-                var seenPrimaryKeys = new HashSet<PrimaryKeys>();
-                primaryKeysAccumulator.setSeenPrimaryKeys(seenPrimaryKeys);
-                primaryKeysRemover.setSeenPrimaryKeys(seenPrimaryKeys);
-            }
-
-            // Add before removing to prevent a period where the value is not available in the index
-            if (newValue != null && newValue.hasRemaining())
-                applyTransformer(primaryKey, newValue, onHeapAllocationsTracker, offHeapAllocationsTracker, primaryKeysAccumulator);
-            if (oldValue != null && oldValue.hasRemaining())
+            boolean indexesNewValue = TypeUtil.indexesValue(newValue, indexContext.getValidator());
+            int newTokenCount = indexesNewValue
+                                ? applyTransformer(primaryKey, newValue, onHeapAllocationsTracker, offHeapAllocationsTracker, primaryKeysAccumulator)
+                                : 0;
+            if (TypeUtil.indexesValue(oldValue, indexContext.getValidator()))
                 applyTransformer(primaryKey, oldValue, onHeapAllocationsTracker, offHeapAllocationsTracker, primaryKeysRemover);
+
+            // A new value with no terms is a document of length 0; no new value, no document
+            if (indexesNewValue)
+                recordUpdatedDocLength(primaryKey, newTokenCount, onHeapAllocationsTracker);
+            else
+                forgetDocLength(primaryKey);
         }
         finally
         {
-            // Return the accumulator and remover to their default state.
-            primaryKeysAccumulator.setSeenPrimaryKeys(null);
-            primaryKeysRemover.setSeenPrimaryKeys(null);
+            primaryKeysAccumulator.seenPrimaryKeys = null;
+            primaryKeysRemover.seenPrimaryKeys = null;
+            seenPrimaryKeys.clear();
         }
     }
 
@@ -217,43 +219,38 @@ public class TrieMemoryIndex extends MemoryIndex
                                     LongConsumer offHeapAllocationsTracker)
     {
         final PrimaryKey primaryKey = indexContext.keyFactory().create(key, clustering);
-        try
+
+        // Only changed elements reach us. Add first to keep shared terms visible to readers.
+        // Subtract only the old elements' contributions because other elements may contain the same term.
+        while (newValues != null && newValues.hasNext())
         {
-            // Because an update can add and remove the same term, we collect the set of the seen PrimaryKeys
-            // objects touched by the new values and pass it to the remover to prevent removing the PrimaryKey from
-            // the PrimaryKeys object if it was updated during the add part of this update.
-            var seenPrimaryKeys = new HashSet<PrimaryKeys>();
-            primaryKeysAccumulator.setSeenPrimaryKeys(seenPrimaryKeys);
-            primaryKeysRemover.setSeenPrimaryKeys(seenPrimaryKeys);
-
-            // Add before removing to prevent a period where the values are not available in the index
-            while (newValues != null && newValues.hasNext())
+            ByteBuffer newValue = newValues.next();
+            if (TypeUtil.indexesValue(newValue, indexContext.getValidator()))
             {
-                ByteBuffer newValue = newValues.next();
-                if (newValue != null && newValue.hasRemaining())
-                    applyTransformer(primaryKey, newValue, onHeapAllocationsTracker, offHeapAllocationsTracker, primaryKeysAccumulator);
-            }
-
-            while (oldValues != null && oldValues.hasNext())
-            {
-                ByteBuffer oldValue = oldValues.next();
-                if (oldValue != null && oldValue.hasRemaining())
-                    applyTransformer(primaryKey, oldValue, onHeapAllocationsTracker, offHeapAllocationsTracker, primaryKeysRemover);
+                int tokenCount = applyTransformer(primaryKey, newValue, onHeapAllocationsTracker, offHeapAllocationsTracker, primaryKeysAccumulator);
+                recordAddedDocLength(primaryKey, tokenCount, onHeapAllocationsTracker);
             }
         }
-        finally
+
+        while (oldValues != null && oldValues.hasNext())
         {
-            // Return the accumulator and remover to their default state.
-            primaryKeysAccumulator.setSeenPrimaryKeys(null);
-            primaryKeysRemover.setSeenPrimaryKeys(null);
+            ByteBuffer oldValue = oldValues.next();
+            if (TypeUtil.indexesValue(oldValue, indexContext.getValidator()))
+            {
+                int tokenCount = applyTransformer(primaryKey, oldValue, onHeapAllocationsTracker, offHeapAllocationsTracker, primaryKeysRemover);
+                if (docLengths.containsKey(primaryKey))
+                    totalTermCount -= tokenCount;
+            }
         }
     }
 
-    private void applyTransformer(PrimaryKey primaryKey,
-                                  ByteBuffer value,
-                                  LongConsumer onHeapAllocationsTracker,
-                                  LongConsumer offHeapAllocationsTracker,
-                                  InMemoryTrie.UpsertTransformer<PrimaryKeys, PrimaryKey> transformer)
+    // Applies the transformer to each term of the value; returns the number of terms, counting repeats and skipping
+    // oversized ones
+    private int applyTransformer(PrimaryKey primaryKey,
+                                 ByteBuffer value,
+                                 LongConsumer onHeapAllocationsTracker,
+                                 LongConsumer offHeapAllocationsTracker,
+                                 InMemoryTrie.UpsertTransformer<PrimaryKeys, PrimaryKey> transformer)
     {
         AbstractAnalyzer analyzer = indexContext.getAnalyzerFactory().create();
         try
@@ -288,36 +285,61 @@ public class TrieMemoryIndex extends MemoryIndex
                 }
             }
 
-            Object prev = docLengths.put(primaryKey, tokenCount);
-            if (prev != null)
-            {
-                // An update first transforms with Accumulator to the new value,
-                // then transforms with Remover from the old value.
-                if (transformer instanceof PrimaryKeysAccumulator)
-                    totalTermCount += tokenCount;
-                if (transformer instanceof PrimaryKeysRemover)
-                    totalTermCount -= tokenCount;
-                // heap used for doc lengths
-                long heapUsed = RamUsageEstimator.HASHTABLE_RAM_BYTES_PER_ENTRY
-                                + primaryKey.ramBytesUsed() // TODO do we count these bytes?
-                                + Integer.BYTES;
-                onHeapAllocationsTracker.accept(heapUsed);
-            }
-            else
-            {
-                indexedRows++;
-                totalTermCount += tokenCount;
-            }
-
             // memory used by the trie
             onHeapAllocationsTracker.accept((data.usedSizeOnHeap() - initialSizeOnHeap) +
                                             (primaryKeysHeapAllocations.longValue() - initialPrimaryKeysHeapAllocations));
             offHeapAllocationsTracker.accept(data.usedSizeOffHeap() - initialSizeOffHeap);
+            return tokenCount;
         }
         finally
         {
             analyzer.end();
         }
+    }
+
+    // Each collection element adds to the total, and the row keeps the length of the last; only BM25 uses the row
+    // length, and BM25 doesn't support collections
+    private void recordAddedDocLength(PrimaryKey primaryKey, int tokenCount, LongConsumer onHeapAllocationsTracker)
+    {
+        Integer previous = docLengths.put(primaryKey, tokenCount);
+        totalTermCount += tokenCount;
+        if (previous == null)
+            indexedRows++;
+        else
+            onHeapAllocationsTracker.accept(docLengthHeapSize(primaryKey));
+    }
+
+    // Replaces the row's length, and its share of the total, with the new value's
+    private void recordUpdatedDocLength(PrimaryKey primaryKey, int tokenCount, LongConsumer onHeapAllocationsTracker)
+    {
+        Integer previous = docLengths.put(primaryKey, tokenCount);
+        if (previous == null)
+        {
+            indexedRows++;
+            totalTermCount += tokenCount;
+        }
+        else
+        {
+            totalTermCount += tokenCount - previous;
+            onHeapAllocationsTracker.accept(docLengthHeapSize(primaryKey));
+        }
+    }
+
+    private void forgetDocLength(PrimaryKey primaryKey)
+    {
+        Integer previous = docLengths.remove(primaryKey);
+        if (previous != null)
+        {
+            indexedRows--;
+            totalTermCount -= previous;
+        }
+    }
+
+    private static long docLengthHeapSize(PrimaryKey primaryKey)
+    {
+        return RamUsageEstimator.HASHTABLE_RAM_BYTES_PER_ENTRY
+               + primaryKey.ramBytesUsed() // TODO do we count these bytes?
+               + Integer.BYTES;
     }
 
     @Override
@@ -415,27 +437,17 @@ public class TrieMemoryIndex extends MemoryIndex
     }
 
     /**
-     * Accumulator that adds a primary key to the primary keys set.
+     * Adds the row's key to the term and counts its occurrences in the row.
      */
     static class PrimaryKeysAccumulator implements InMemoryTrie.UpsertTransformer<PrimaryKeys, PrimaryKey>
     {
         private final LongAdder heapAllocations;
-        private HashSet<PrimaryKeys> seenPrimaryKeys;
+        // During a single-value update, reset each term's frequency on its first occurrence.
+        private SeenPrimaryKeys seenPrimaryKeys;
 
         PrimaryKeysAccumulator(LongAdder heapAllocations)
         {
             this.heapAllocations = heapAllocations;
-        }
-
-        /**
-         * Set the PrimaryKeys set to check for each PrimaryKeys object updated by this transformer.
-         * Warning: This method is not thread-safe and should only be called from within the synchronized block
-         * of the TrieMemoryIndex class.
-         * @param seenPrimaryKeys the set of PrimaryKeys objects updated so far
-         */
-        private void setSeenPrimaryKeys(HashSet<PrimaryKeys> seenPrimaryKeys)
-        {
-            this.seenPrimaryKeys = seenPrimaryKeys;
         }
 
         @Override
@@ -447,42 +459,25 @@ public class TrieMemoryIndex extends MemoryIndex
                 heapAllocations.add(PrimaryKeys.unsharedHeapSize());
             }
 
-            // If we are tracking PrimaryKeys via the seenPrimaryKeys set, then we need to reset the
-            // counter on the first time seeing each PrimaryKeys object since an update means that the
-            // frequency should be reset.
-            boolean shouldResetFrequency = false;
-            if (seenPrimaryKeys != null)
-                shouldResetFrequency = seenPrimaryKeys.add(existing);
-
-            long bytesAdded = shouldResetFrequency ? existing.addAndResetFrequency(neww)
-                                                   : existing.addAndIncrementFrequency(neww);
-            heapAllocations.add(bytesAdded);
+            boolean reset = seenPrimaryKeys != null && seenPrimaryKeys.add(existing);
+            heapAllocations.add(reset ? existing.addAndResetFrequency(neww) : existing.addAndIncrementFrequency(neww));
             return existing;
         }
     }
 
     /**
-     * Transformer that removes a primary key from the primary keys set, if present.
+     * Removes one occurrence of the row from the term. During a single-value update, removes the row from the term
+     * unless the new value holds it.
      */
     static class PrimaryKeysRemover implements InMemoryTrie.UpsertTransformer<PrimaryKeys, PrimaryKey>
     {
         private final LongAdder heapAllocations;
-        private Set<PrimaryKeys> seenPrimaryKeys;
+        // Terms in the new value must keep their counts when we process the old value.
+        private SeenPrimaryKeys seenPrimaryKeys;
 
         PrimaryKeysRemover(LongAdder heapAllocations)
         {
             this.heapAllocations = heapAllocations;
-        }
-
-        /**
-         * Set the set of seenPrimaryKeys.
-         * Warning: This method is not thread-safe and should only be called from within the synchronized block
-         * of the TrieMemoryIndex class.
-         * @param seenPrimaryKeys
-         */
-        private void setSeenPrimaryKeys(Set<PrimaryKeys> seenPrimaryKeys)
-        {
-            this.seenPrimaryKeys = seenPrimaryKeys;
         }
 
         @Override
@@ -491,13 +486,51 @@ public class TrieMemoryIndex extends MemoryIndex
             if (existing == null)
                 return null;
 
-            // This PrimaryKeys object was already seen during the add part of this update,
-            // so we skip removing the PrimaryKey from the PrimaryKeys class.
-            if (seenPrimaryKeys != null && seenPrimaryKeys.contains(existing))
+            if (seenPrimaryKeys != null)
+            {
+                if (!seenPrimaryKeys.contains(existing))
+                    heapAllocations.add(existing.remove(neww));
                 return existing;
-
-            heapAllocations.add(existing.remove(neww));
+            }
+            heapAllocations.add(existing.decrementFrequency(neww));
             return existing;
+        }
+    }
+
+    /**
+     * Tracks terms in the new value by the identity of their PrimaryKeys objects.
+     * The index reuses this tracker under its lock. It needs a set only for a second distinct term (a value has one
+     * term unless the index is analyzed).
+     */
+    static class SeenPrimaryKeys
+    {
+        private PrimaryKeys first;
+        private Set<PrimaryKeys> others;
+
+        /** Records the term; returns true only on its first occurrence in the new value. */
+        boolean add(PrimaryKeys primaryKeys)
+        {
+            if (first == null)
+            {
+                first = primaryKeys;
+                return true;
+            }
+            if (first == primaryKeys)
+                return false;
+            if (others == null)
+                others = new HashSet<>();
+            return others.add(primaryKeys);
+        }
+
+        boolean contains(PrimaryKeys primaryKeys)
+        {
+            return first == primaryKeys || (others != null && others.contains(primaryKeys));
+        }
+
+        void clear()
+        {
+            first = null;
+            others = null;
         }
     }
 

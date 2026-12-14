@@ -1,4 +1,5 @@
 5.0.9
+ * Fix missing SAI results and wrong BM25 term frequencies and document lengths after updates to empty values and shared terms in memtables (CNDB-20611)
  * Fix live rows missing from SAI results after a TTL refresh, by indexing expired cells in memtable writes (CNDB-20611)
  * Fix ClassCastException in a generic ORDER BY executed as filter-then-sort over rows covered by a range tombstone (CNDB-20611)
  * Fix rows that get their vector by an update missing from key-restricted ANN searches of a vector memtable (CNDB-20611)
