@@ -118,6 +118,17 @@ Upgrading
       every node ran 5.0, although the nodes still in HCD_1 or CASSANDRA_4 stored such expirations in formats that read
       them back as invalid, expiring on 2106-02-07. Clients such as CQLSSTableWriter and the offline tools run as in
       NONE in every mode and accept them.
+    - The default SAI on-disk format version (-Dcassandra.sai.latest.version) is ga in storage_compatibility_mode
+      UPGRADING and NONE. In HCD_1 and CASSANDRA_4 it stays ec, which HCD 1.2 reads, so the node can still roll back;
+      an explicitly set version applies in every mode. CQLSSTableWriter and the offline tools run as in NONE and
+      build ga indexes unless the version is set. An SSTable keeps its index version until it is rewritten, by
+      compaction or nodetool upgradesstables -a. Once every SSTable index of a column is on version ed or later, BM25
+      averages document lengths over the whole index instead of per index segment, which changes BM25 scores. With
+      version ed or later on the coordinator, the replicas of an ANN query on a regular vector column also return the
+      score of each row, and the coordinator orders by it instead of by the vector: the coordinator read size
+      thresholds count the score instead of a vector the query doesn't select, or in addition to a selected one, and
+      the local read size thresholds and the returned cells of the SAI query metrics and slow query log include the
+      score cell.
 
 5.0.7
 ======
