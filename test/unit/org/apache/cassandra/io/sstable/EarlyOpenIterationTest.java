@@ -117,11 +117,10 @@ public class EarlyOpenIterationTest extends CQLTester
              SSTableRewriter writer = new SSTableRewriter(txn, 1000, 100L << 10, false))
         {
             writer.switchWriter(SSTableWriterTestBase.getWriter(format, cfs, cfs.getDirectories().getDirectoryForNewSSTables(), txn));
-            var iter = source.getScanner();
-            while (iter.hasNext())
+            try (var iter = source.getScanner())
             {
-                var next = iter.next();
-                writer.append(next);
+                while (iter.hasNext())
+                    writer.append(iter.next());
             }
             finalReader = writer.finish().iterator().next();
         }
@@ -141,7 +140,7 @@ public class EarlyOpenIterationTest extends CQLTester
             {
                 try (var partition = iter.next())
                 {
-                    // consume all rows, so that the data is cached
+                    // consume all rows
                     partition.forEachRemaining(column -> {
                         // consume all columns
                     });

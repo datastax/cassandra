@@ -144,12 +144,30 @@ public final class ChannelProxy extends SharedCloseableImpl
         return file;
     }
 
+    /**
+     * Reads into the buffer from the given position until the buffer is full or the end of the file is reached.
+     * {@link FileChannel#read(ByteBuffer, long)} may return fewer bytes than requested without having reached the end
+     * of the file, so this keeps reading until it has what was asked for.
+     *
+     * @return the number of bytes read, which is {@code 0} if the buffer has no space left, or -1 if the position is
+     * at or past the end of the file and no byte was read. A result lower than the space available in the buffer means
+     * that the end of the file was reached.
+     * @throws FSReadError if the underlying channel fails, including with an {@link IllegalArgumentException} for a
+     * negative position
+     */
     public int read(ByteBuffer buffer, long position)
     {
         try
         {
-            // FIXME: consider wrapping in a while loop
-            return channel.read(buffer, position);
+            int total = 0;
+            while (buffer.hasRemaining())
+            {
+                int read = channel.read(buffer, position + total);
+                if (read < 0)
+                    return total == 0 ? -1 : total;
+                total += read;
+            }
+            return total;
         }
         catch (Throwable e)
         {

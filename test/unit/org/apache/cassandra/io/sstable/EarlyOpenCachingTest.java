@@ -31,13 +31,17 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.junit.runners.Parameterized;
 
+import org.apache.cassandra.Util;
 import org.apache.cassandra.cache.ChunkCache;
 import org.apache.cassandra.config.Config;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.db.ColumnFamilyStore;
+import org.apache.cassandra.db.DataRange;
 import org.apache.cassandra.db.compaction.OperationType;
+import org.apache.cassandra.db.filter.ColumnFilter;
 import org.apache.cassandra.db.lifecycle.LifecycleTransaction;
+import org.apache.cassandra.db.partitions.UnfilteredPartitionIterator;
 import org.apache.cassandra.io.sstable.format.SSTableFormat;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.notifications.INotificationConsumer;
@@ -75,7 +79,7 @@ public class EarlyOpenCachingTest extends CQLTester
     }
 
     @Test
-    public void testFinalOpenRetainsCachedData() throws InterruptedException
+    public void testFinalOpenRetainsCachedData()
     {
         SSTABLE_FORMAT_DEFAULT.setString(format.name());
         createTable("CREATE TABLE %s (pkey text, ckey text, val blob, PRIMARY KEY (pkey, ckey))");
@@ -101,7 +105,7 @@ public class EarlyOpenCachingTest extends CQLTester
                 return;
             SSTableAddingNotification n = (SSTableAddingNotification) notification;
             SSTableReader s = n.adding.iterator().next();
-            EarlyOpenIterationTest.readAllAndVerifyKeySpan(s);
+            readThroughChunkCache(s);
             assertTrue("Chunk cache is not used",
                        ChunkCache.instance.sizeOfFile(s.getDataFile()) > 0);
             phaser.register();
@@ -115,11 +119,10 @@ public class EarlyOpenCachingTest extends CQLTester
              SSTableRewriter writer = new SSTableRewriter(txn, 1000, 100L << 10, false))
         {
             writer.switchWriter(SSTableWriterTestBase.getWriter(format, cfs, cfs.getDirectories().getDirectoryForNewSSTables(), txn));
-            var iter = source.getScanner();
-            while (iter.hasNext())
+            try (var iter = source.getScanner())
             {
-                var next = iter.next();
-                writer.append(next);
+                while (iter.hasNext())
+                    writer.append(iter.next());
             }
             completed.set(true);
             finalReader = writer.finish().iterator().next();
@@ -131,5 +134,18 @@ public class EarlyOpenCachingTest extends CQLTester
                    ChunkCache.instance.sizeOfFile(finalReader.getDataFile()) > 0);
         assertEquals(Sets.newHashSet(finalReader), cfs.getLiveSSTables());
         EarlyOpenIterationTest.readAllAndVerifyKeySpan(finalReader);
+    }
+
+    /**
+     * Reads the first partition as a range read does. Scanners bypass the chunk cache, range reads don't.
+     */
+    private static void readThroughChunkCache(SSTableReader sstable)
+    {
+        try (UnfilteredPartitionIterator partitions = sstable.partitionIterator(ColumnFilter.all(sstable.metadata()),
+                                                                                  DataRange.allData(sstable.getPartitioner()),
+                                                                                  SSTableReadsListener.NOOP_LISTENER))
+        {
+            Util.consume(partitions.next());
+        }
     }
 }
