@@ -62,6 +62,39 @@ public class StaticColumnsSelectionTest extends CQLTester
         });
     }
 
+    /// A query that selects no static column still returns a partition that only has static data.
+    @Test
+    public void testPartitionWithOnlyStaticData() throws Throwable
+    {
+        createTable("CREATE TABLE %s (pk int, ck int, s int static, v int, PRIMARY KEY (pk, ck)) " +
+                    "WITH memtable = '" + memtable + '\'');
+        execute("INSERT INTO %s (pk, s) VALUES (0, 1)");
+
+        beforeAndAfterFlush(() -> {
+            assertRows(execute("SELECT v FROM %s WHERE pk = 0"), row((Integer) null));
+            assertRows(execute("SELECT s FROM %s WHERE pk = 0"), row(1));
+        });
+    }
+
+    /// The values of a static column written before it is dropped aren't returned when it is added again, also before
+    /// they are flushed.
+    @Test
+    public void testDroppedStaticColumn() throws Throwable
+    {
+        createTable("CREATE TABLE %s (pk int, ck int, s1 int static, s2 int static, v int, PRIMARY KEY (pk, ck)) " +
+                    "WITH memtable = '" + memtable + '\'');
+        execute("INSERT INTO %s (pk, ck, s1, s2, v) VALUES (0, 0, 1, 2, 3)");
+        execute("ALTER TABLE %s DROP s2");
+        execute("ALTER TABLE %s ADD s2 int static");
+
+        beforeAndAfterFlush(() -> {
+            assertRows(execute("SELECT s1, s2 FROM %s WHERE pk = 0"), row(1, null));
+            assertRows(execute("SELECT s2, v FROM %s WHERE pk = 0 AND ck = 0"), row(null, 3));
+            // no row to read: the partition is returned only if its static row has a value
+            assertEmpty(execute("SELECT s2, v FROM %s WHERE pk = 0 AND ck = 1"));
+        });
+    }
+
     private void assertPaged(String query, String column, int value)
     {
         List<Row> rows = executeNetWithPaging(query, 1).all();
