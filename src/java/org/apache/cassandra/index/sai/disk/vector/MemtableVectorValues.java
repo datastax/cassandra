@@ -26,7 +26,9 @@ import io.github.jbellis.jvector.graph.InPlaceVectorValues;
 import io.github.jbellis.jvector.graph.RandomAccessVectorValues;
 import io.github.jbellis.jvector.util.DenseIntMap;
 import io.github.jbellis.jvector.util.RamUsageEstimator;
+import io.github.jbellis.jvector.vector.VectorizationProvider;
 import io.github.jbellis.jvector.vector.types.VectorFloat;
+import io.github.jbellis.jvector.vector.types.VectorTypeSupport;
 
 /**
  * A memtable index's vectors by ordinal, each read from the memtable's stored copy once its write completes (see
@@ -36,6 +38,8 @@ import io.github.jbellis.jvector.vector.types.VectorFloat;
  */
 public class MemtableVectorValues implements RamAwareVectorValues, InPlaceVectorValues
 {
+    private static final VectorTypeSupport vts = VectorizationProvider.getInstance().getVectorTypeSupport();
+
     private final int dimension;
     private final DenseIntMap<MemtableVector> values = new DenseIntMap<>(1024);
     // heap held by incoming vectors not yet attached to the memtable's stored copies
@@ -121,6 +125,60 @@ public class MemtableVectorValues implements RamAwareVectorValues, InPlaceVector
     {
         // every read returns a new vector or reads into the caller's, so this can be shared
         return this;
+    }
+
+    /**
+     * A view for the live index whose {@link #getVector} reads into a scratch vector of the view's own, valid until its
+     * next read; JVector reads it through a copy per thread.
+     */
+    public RandomAccessVectorValues sharedView()
+    {
+        return new SharedView();
+    }
+
+    private class SharedView implements RandomAccessVectorValues
+    {
+        private final VectorFloat<?> scratch = vts.createFloatVector(dimension);
+
+        @Override
+        public int size()
+        {
+            return values.size();
+        }
+
+        @Override
+        public int dimension()
+        {
+            return dimension;
+        }
+
+        @Override
+        public VectorFloat<?> getVector(int i)
+        {
+            MemtableVector vector = values.get(i);
+            if (vector == null)
+                return null;
+            vector.readInto(scratch, 0);
+            return scratch;
+        }
+
+        @Override
+        public void getVectorInto(int node, VectorFloat<?> destination, int offset)
+        {
+            MemtableVectorValues.this.getVectorInto(node, destination, offset);
+        }
+
+        @Override
+        public boolean isValueShared()
+        {
+            return true;
+        }
+
+        @Override
+        public RandomAccessVectorValues copy()
+        {
+            return new SharedView();
+        }
     }
 
     /**
