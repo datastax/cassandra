@@ -530,11 +530,12 @@ public class CassandraOnHeapGraph<T> implements Accountable
         // An index that reads the memtable's vectors keys its maps and its vector store with one MemtableVector per
         // distinct vector, which reads the memtable's stored cell once the write completes.
         VectorFloat<?> stored = vector;
+        Map.Entry<VectorFloat<?>, VectorPostings<T>> existing = null;
         if (memtableVectors != null)
         {
             var lookup = new MemtableVector(vector);
-            VectorFloat<?> existing = existingKey(lookup);
-            stored = existing != null ? existing : lookup;
+            existing = existingEntry(lookup);
+            stored = existing != null ? existing.getKey() : lookup;
         }
 
         if (vectorsByKey != null)
@@ -544,7 +545,9 @@ public class CassandraOnHeapGraph<T> implements Accountable
             bytesUsed += RamUsageEstimator.NUM_BYTES_OBJECT_REF * 2L;
         }
 
-        VectorPostings<T> postings = postingsMap.get(stored);
+        // an index keyed by MemtableVector found the postings with the key above
+        VectorPostings<T> postings = memtableVectors != null ? (existing != null ? existing.getValue() : null)
+                                                             : postingsMap.get(stored);
         // if the vector is already in the graph, all that happens is that the postings list is updated
         // otherwise, we add the vector in this order:
         // 1. to the postingsMap
@@ -656,8 +659,8 @@ public class CassandraOnHeapGraph<T> implements Accountable
         assert term != null && term.remaining() != 0;
 
         var rawVector = serializer.deserializeFloatArray(term);
-        VectorFloat<?> v = vts.createFloatVector(rawVector);
-        var postings = postingsMap.get(mapKey(v));
+        VectorFloat<?> v = mapKey(vts.createFloatVector(rawVector));
+        var postings = postingsMap.get(v);
         if (postings == null)
         {
             // it's possible for this to be called against a different memtable than the one
@@ -674,7 +677,7 @@ public class CassandraOnHeapGraph<T> implements Accountable
             // the deleted vector from vectorsByKey. An index keyed by MemtableVector holds its own object, equal to v
             // in content.
             VectorFloat<?> current = memtableVectors == null ? v : vectorsByKey.get(key);
-            if (current != null && (memtableVectors == null || MemtableVector.compare((MemtableVector) current, (MemtableVector) mapKey(v)) == 0))
+            if (current != null && (memtableVectors == null || MemtableVector.compare((MemtableVector) current, (MemtableVector) v) == 0))
                 vectorsByKey.remove(key, current);
         }
     }
@@ -688,10 +691,17 @@ public class CassandraOnHeapGraph<T> implements Accountable
     /** The postings map's key already held for a vector with the same floats, or null. */
     private VectorFloat<?> existingKey(VectorFloat<?> vector)
     {
+        var entry = existingEntry(vector);
+        return entry == null ? null : entry.getKey();
+    }
+
+    /** The postings map's entry for a vector with the same floats, or null. */
+    private Map.Entry<VectorFloat<?>, VectorPostings<T>> existingEntry(VectorFloat<?> vector)
+    {
         var map = (ConcurrentSkipListMap<VectorFloat<?>, VectorPostings<T>>) postingsMap;
         VectorFloat<?> key = mapKey(vector);
-        VectorFloat<?> candidate = map.ceilingKey(key);
-        return candidate != null && map.comparator().compare(candidate, key) == 0 ? candidate : null;
+        var candidate = map.ceilingEntry(key);
+        return candidate != null && map.comparator().compare(candidate.getKey(), key) == 0 ? candidate : null;
     }
 
     // Vectors that this thread's current write added to memtable indexes that read the memtable's vectors, attached to
@@ -1064,7 +1074,11 @@ public class CassandraOnHeapGraph<T> implements Accountable
 
         // We either write NVQ or inline (full precision) vectors in the graph. nvq is null when it is not enabled.
         if (nvq != null)
-            features.put(FeatureId.NVQ_VECTORS, nodeId -> new NVQ.State(nvq.encode(vectorValues.getVector(nodeId))));
+        {
+            // a memtable index's stored vectors are read into a scratch vector per writer thread to encode, not copied
+            var vectors = memtableVectors != null ? memtableVectors.sharedView().threadLocalSupplier() : null;
+            features.put(FeatureId.NVQ_VECTORS, nodeId -> new NVQ.State(nvq.encode((vectors != null ? vectors.get() : vectorValues).getVector(nodeId))));
+        }
         else
             features.put(FeatureId.INLINE_VECTORS, nodeId -> new InlineVectors.State(vectorValues.getVector(nodeId)));
 
@@ -1078,8 +1092,10 @@ public class CassandraOnHeapGraph<T> implements Accountable
             synchronized (CassandraOnHeapGraph.class)
             {
                 // Note: the features implementation expects the pqVectors to be addressable on their old ordinal
-                // index, so we use the original vectorValues as the source without performing any remapping.
-                pqVectors = (PQVectors) compressor.encodeAll(vectorValues);
+                // index, so we use the original vectorValues as the source without performing any remapping. A live PQ
+                // index's codes, when they were made with this PQ, are addressed the same way.
+                PQVectors liveCodes = (PQVectors) liveCodesFor(compressor);
+                pqVectors = liveCodes != null ? liveCodes : (PQVectors) compressor.encodeAll(vectorValues);
             }
             features.put(FeatureId.FUSED_PQ, nodeId -> new FusedPQ.State(view, pqVectors::get, nodeId));
         }
