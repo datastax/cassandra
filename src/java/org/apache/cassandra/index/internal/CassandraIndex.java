@@ -462,11 +462,8 @@ public abstract class CassandraIndex implements Index
 
                 RequestSensors sensors = requestTracker.get();
                 if (sensors != null)
-                {
-                    sensors.registerSensor(sensorContext, Type.INDEX_WRITE_BYTES);
                     // estimate the size of the index entry as the data size of the cell before indexing
                     sensors.incrementSensor(sensorContext, Type.INDEX_WRITE_BYTES, cell.dataSize());
-                }
             }
 
             private void removeCells(Clustering<?> clustering, Iterable<Cell<?>> cells)
@@ -499,8 +496,8 @@ public abstract class CassandraIndex implements Index
 
             private LivenessInfo getPrimaryKeyIndexLiveness(Row row)
             {
-                long timestamp = row.primaryKeyLivenessInfo().timestamp();
-                int ttl = row.primaryKeyLivenessInfo().ttl();
+                LivenessInfo liveness = row.primaryKeyLivenessInfo();
+                long timestamp = liveness.timestamp();
                 for (Cell<?> cell : row.cells())
                 {
                     long cellTimestamp = cell.timestamp();
@@ -510,7 +507,11 @@ public abstract class CassandraIndex implements Index
                             timestamp = cellTimestamp;
                     }
                 }
-                return LivenessInfo.create(timestamp, ttl, nowInSec);
+                LivenessInfo indexLiveness = LivenessInfo.create(timestamp, liveness.ttl(), nowInSec);
+                // the row's expiration can be later than the limit of this node, if a node with a later limit set it
+                return indexLiveness.isExpiring() && liveness.localExpirationTime() > indexLiveness.localExpirationTime()
+                       ? LivenessInfo.withExpirationTime(timestamp, liveness.ttl(), liveness.localExpirationTime())
+                       : indexLiveness;
             }
         };
     }

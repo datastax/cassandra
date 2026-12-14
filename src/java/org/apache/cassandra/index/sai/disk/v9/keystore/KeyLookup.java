@@ -29,6 +29,7 @@ import org.apache.cassandra.index.sai.disk.v1.bitpack.NumericValuesMeta;
 import org.apache.cassandra.index.sai.utils.SAICodecUtils;
 import org.apache.cassandra.index.sai.utils.TypeUtil;
 import org.apache.cassandra.io.util.FileHandle;
+import org.apache.cassandra.io.util.FileUtils;
 import org.apache.cassandra.utils.FastByteOperations;
 import org.apache.cassandra.utils.Throwables;
 import org.apache.cassandra.utils.bytecomparable.ByteComparable;
@@ -53,6 +54,10 @@ public class KeyLookup
     private final FileHandle keysFileHandle;
     private final KeyLookupMeta keyLookupMeta;
     private final LongArray.Factory keyBlockOffsetsFactory;
+    private final int blockShift;
+    private final int blockMask;
+    private final boolean clustering;
+    private final long keysFilePointer;
 
     /**
      * Creates a new reader based on its data components.
@@ -73,12 +78,19 @@ public class KeyLookup
         this.keysFileHandle = keysFileHandle;
         this.keyLookupMeta = keyLookupMeta;
         this.keyBlockOffsetsFactory = new MonotonicBlockPackedReader(keysBlockOffsets, keyBlockOffsetsMeta);
+
+        try (IndexInputReader keysInput = IndexInputReader.create(keysFileHandle))
+        {
+            SAICodecUtils.validate(keysInput);
+            this.blockShift = keysInput.readVInt();
+            this.blockMask = (1 << this.blockShift) - 1;
+            this.clustering = keysInput.readByte() == 1;
+            this.keysFilePointer = keysInput.getFilePointer();
+        }
     }
 
     /**
-     * Opens a cursor over the keys stored in the keys file.
-     * <p>
-     * This will read the first key into the key buffer and point to the first point in the keys file.
+     * Opens a cursor over the keys stored in the keys file, which it reads from its first lookup.
      * <p>
      * The cursor is to be used in a single thread.
      * The cursor is valid as long as this object hasn't been closed.
@@ -88,7 +100,7 @@ public class KeyLookup
     {
         if (keyLookupMeta.keyCount == 0)
             return new EmptyCursor();
-        return new IndexInputCursor(keysFileHandle, keyBlockOffsetsFactory);
+        return new IndexInputCursor();
     }
 
     /**
@@ -172,46 +184,30 @@ public class KeyLookup
     @NotThreadSafe
     public class IndexInputCursor implements Cursor
     {
-        private final IndexInputReader keysInput;
-        private final int blockShift;
-        private final int blockMask;
-        private final boolean clustering;
-        private final long keysFilePointer;
         private final LongArray blockOffsets;
 
-        // The key the cursor currently points to. Initially empty.
+        // Opened by the first lookup.
+        private IndexInputReader keysInput;
+
+        // The key the cursor currently points to.
         private final BytesRef currentKey;
 
-        // A temporary buffer used to hold the key at the start of the next block.
+        // A temporary buffer used to hold the key at the start of the next block, for clustering keys only.
         private final BytesRef nextBlockKey;
 
-        // The point id the cursor currently points to.
-        private long currentPointId;
-        private long currentBlockIndex;
+        // Holds the key of a clustered seek, for clustering keys only.
+        private final BytesRefBuilder searchKeyBuilder;
 
-        IndexInputCursor(FileHandle keysFileHandle, LongArray.Factory blockOffsetsFactory)
+        // The point id the cursor currently points to, -1 before the first lookup.
+        private long currentPointId = -1;
+        private long currentBlockIndex = -1;
+
+        IndexInputCursor()
         {
-            try
-            {
-                this.keysInput = IndexInputReader.create(keysFileHandle);
-                SAICodecUtils.validate(this.keysInput);
-
-                this.blockShift = this.keysInput.readVInt();
-                this.blockMask = (1 << this.blockShift) - 1;
-                this.clustering = this.keysInput.readByte() == 1;
-            }
-            catch (IOException e)
-            {
-                throw Throwables.unchecked(Throwables.close(e, keysFileHandle));
-            }
-
-            this.keysFilePointer = this.keysInput.getFilePointer();
-            this.blockOffsets = new LongArray.DeferredLongArray(blockOffsetsFactory::open);
+            this.blockOffsets = new LongArray.DeferredLongArray(keyBlockOffsetsFactory::open);
             this.currentKey = new BytesRef(keyLookupMeta.maxKeyLength);
-            this.nextBlockKey = new BytesRef(keyLookupMeta.maxKeyLength);
-
-            keysInput.seek(keysFilePointer);
-            readKey(currentPointId, currentKey);
+            this.nextBlockKey = clustering ? new BytesRef(keyLookupMeta.maxKeyLength) : null;
+            this.searchKeyBuilder = clustering ? new BytesRefBuilder() : null;
         }
 
         /**
@@ -254,10 +250,13 @@ public class KeyLookup
             return endingPointId < keyLookupMeta.keyCount ? endingPointId : -1;
         }
 
+        // The cursor must be at the block of startingPointId.
         private void binarySearchKeyInRange(long startingPointId, long endingPointId, BytesRef searchKey)
         {
             long lowSearchId = startingPointId;
             long highSearchId = endingPointId;
+            if ((highSearchId - lowSearchId) >>> blockShift == 0)
+                return;
 
             // We will keep going with the binary shift while the search consists of at least one block
             while ((highSearchId - lowSearchId) >>> blockShift > 0)
@@ -326,7 +325,7 @@ public class KeyLookup
                 return 0;
 
             // Finish by getting the starting key of the next block and comparing that with the key.
-            keysInput.seek(blockOffsets.get(currentBlockIndex + 1) + keysFilePointer);
+            seek(blockOffsets.get(currentBlockIndex + 1) + keysFilePointer);
             readKey((currentBlockIndex + 1) << blockShift, nextBlockKey);
             return compareKeys(key, nextBlockKey) < 0 ? 0 : 1;
         }
@@ -339,9 +338,16 @@ public class KeyLookup
         // Reset currentPointId and currentKey to be at the start of the block pointed to by currentBlockIndex.
         private void resetToCurrentBlock()
         {
-            keysInput.seek(blockOffsets.get(currentBlockIndex) + keysFilePointer);
+            seek(blockOffsets.get(currentBlockIndex) + keysFilePointer);
             currentPointId = currentBlockIndex << blockShift;
             readCurrentKey();
+        }
+
+        private void seek(long position)
+        {
+            if (keysInput == null)
+                keysInput = IndexInputReader.create(keysFileHandle);
+            keysInput.seek(position);
         }
 
         private void readCurrentKey()
@@ -403,13 +409,13 @@ public class KeyLookup
 
         private BytesRef asBytesRef(ByteComparable source)
         {
-            BytesRefBuilder builder = new BytesRefBuilder();
+            searchKeyBuilder.clear();
 
             ByteSource byteSource = source.asComparableBytes(TypeUtil.BYTE_COMPARABLE_VERSION);
             int val;
             while ((val = byteSource.next()) != ByteSource.END_OF_STREAM)
-                builder.append((byte) val);
-            return builder.get();
+                searchKeyBuilder.append((byte) val);
+            return searchKeyBuilder.get();
         }
 
         /**
@@ -451,8 +457,7 @@ public class KeyLookup
         @Override
         public void close() throws IOException
         {
-            blockOffsets.close();
-            keysInput.close();
+            FileUtils.close(blockOffsets, keysInput);
         }
     }
 }

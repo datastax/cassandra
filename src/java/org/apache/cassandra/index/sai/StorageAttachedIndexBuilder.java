@@ -37,6 +37,7 @@ import org.apache.cassandra.utils.TimeUUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.db.DecoratedKey;
 import org.apache.cassandra.db.compaction.CompactionInterruptedException;
 import org.apache.cassandra.db.compaction.OperationType;
@@ -234,6 +235,10 @@ public class StorageAttachedIndexBuilder extends SecondaryIndexBuilder
                 else
                 {
                     logger.info(logMessage("Stop requested while building indexes {} on SSTable {}. {}"), indexes, sstable.descriptor, t.getMessage());
+                    // Once the index writer is created, aborting it above already rethrows the stop. This makes the
+                    // build fail consistently when the stop happens earlier.
+                    if (CassandraRelevantProperties.SAI_INDEX_BUILD_FAIL_ON_STOP.getBoolean())
+                        throw Throwables.unchecked(t);
                     return true;
                 }
             }
@@ -299,10 +304,11 @@ public class StorageAttachedIndexBuilder extends SecondaryIndexBuilder
         //     where immutable components was enabled, but then disabled for some reason. If that happens, we still
         //     want to ensure a new build removes the old files both from disk (happens below) and from the sstable TOC
         //     (which is what `replacedComponents` is about)).
-        if (components.version().useImmutableComponentFiles() || !components.buildId().equals(ComponentsBuildId.forNewSSTable(components.version())))
+        boolean useImmutableComponentFiles = components.version().useImmutableComponentFiles(components.descriptor().ksname);
+        if (useImmutableComponentFiles || !components.buildId().equals(ComponentsBuildId.forNewSSTable(components.version())))
             replacedComponents.addAll(components.allAsCustomComponents());
 
-        if (!components.version().useImmutableComponentFiles())
+        if (!useImmutableComponentFiles)
             components.forWrite().forceDeleteAllComponents();
     }
 
