@@ -539,12 +539,12 @@ public class CassandraOnHeapGraph<T> implements Accountable
         // An index that reads the memtable's vectors keys its maps and its vector store with one MemtableVector per
         // distinct vector, which reads the memtable's stored cell once the write completes.
         VectorFloat<?> stored = vector;
-        Map.Entry<VectorFloat<?>, VectorPostings<T>> existing = null;
+        VectorFloat<?> existing = null;
         if (memtableVectors != null)
         {
             var lookup = new MemtableVector(vector);
-            existing = existingEntry(lookup);
-            stored = existing != null ? existing.getKey() : lookup;
+            existing = existingKey(lookup);
+            stored = existing != null ? existing : lookup;
         }
 
         if (vectorsByKey != null)
@@ -554,9 +554,8 @@ public class CassandraOnHeapGraph<T> implements Accountable
             bytesUsed += RamUsageEstimator.NUM_BYTES_OBJECT_REF * 2L;
         }
 
-        // an index keyed by MemtableVector found the postings with the key above
-        VectorPostings<T> postings = memtableVectors != null ? (existing != null ? existing.getValue() : null)
-                                                             : postingsMap.get(stored);
+        // an index keyed by MemtableVector found above whether the vector is held, so a new one needs no lookup
+        VectorPostings<T> postings = memtableVectors == null || existing != null ? postingsMap.get(stored) : null;
         // if the vector is already in the graph, all that happens is that the postings list is updated
         // otherwise, we add the vector in this order:
         // 1. to the postingsMap
@@ -700,17 +699,10 @@ public class CassandraOnHeapGraph<T> implements Accountable
     /** The postings map's key already held for a vector with the same floats, or null. */
     private VectorFloat<?> existingKey(VectorFloat<?> vector)
     {
-        var entry = existingEntry(vector);
-        return entry == null ? null : entry.getKey();
-    }
-
-    /** The postings map's entry for a vector with the same floats, or null. */
-    private Map.Entry<VectorFloat<?>, VectorPostings<T>> existingEntry(VectorFloat<?> vector)
-    {
         var map = (ConcurrentSkipListMap<VectorFloat<?>, VectorPostings<T>>) postingsMap;
         VectorFloat<?> key = mapKey(vector);
-        var candidate = map.ceilingEntry(key);
-        return candidate != null && map.comparator().compare(candidate.getKey(), key) == 0 ? candidate : null;
+        VectorFloat<?> candidate = map.ceilingKey(key);
+        return candidate != null && map.comparator().compare(candidate, key) == 0 ? candidate : null;
     }
 
     // Vectors that this thread's current write added to memtable indexes that read the memtable's vectors, attached to
