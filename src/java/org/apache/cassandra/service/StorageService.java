@@ -108,6 +108,7 @@ import org.apache.cassandra.config.Config;
 import org.apache.cassandra.config.Config.PaxosStatePurging;
 import org.apache.cassandra.config.DataStorageSpec;
 import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.config.DseCompatibilityConfig;
 import org.apache.cassandra.config.DurationSpec;
 import org.apache.cassandra.cql3.QueryHandler;
 import org.apache.cassandra.cql3.QueryProcessor;
@@ -184,6 +185,7 @@ import org.apache.cassandra.net.Message;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.repair.RepairCoordinator;
 import org.apache.cassandra.repair.SharedContext;
+import org.apache.cassandra.nodes.Dse6TruncationRecords;
 import org.apache.cassandra.nodes.Nodes;
 import org.apache.cassandra.repair.messages.RepairOption;
 import org.apache.cassandra.schema.CompactionParams.TombstoneOption;
@@ -6120,6 +6122,25 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
         drain(false);
     }
 
+    /**
+     * The end of the drain: the copy of the truncation records into DSE's node metadata file in the DSE 6 mode, whose
+     * failure leaves the node short of {@code DRAINED}, then the shutdown of {@code executors} and {@code DRAINED}.
+     */
+    @VisibleForTesting
+    public void finishDrain(Object... executors) throws InterruptedException, TimeoutException
+    {
+        Dse6TruncationRecords.mirror();
+        try
+        {
+            ExecutorUtils.shutdownNowAndWait(1, MINUTES, executors);
+        }
+        finally
+        {
+            logger.info("DRAINED");
+            setMode(Mode.DRAINED, false);
+        }
+    }
+
     protected synchronized void drain(boolean isFinalShutdown) throws IOException, InterruptedException, ExecutionException
     {
         if (Stage.areMutationExecutorsTerminated())
@@ -6271,20 +6292,11 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
             // wait for miscellaneous tasks like sstable and commitlog segment deletion
             ColumnFamilyStore.shutdownPostFlushExecutor();
 
-            try
-            {
-                // we are not shutting down ScheduledExecutors#scheduledFastTasks to be still able to progress time
-                // fast-tasks executor is shut down in StorageService's shutdown hook added to Runtime
-                ExecutorUtils.shutdownNowAndWait(1, MINUTES,
-                                                 ScheduledExecutors.nonPeriodicTasks,
-                                                 ScheduledExecutors.scheduledTasks,
-                                                 ScheduledExecutors.optionalTasks);
-            }
-            finally
-            {
-                logger.info("DRAINED");
-                setMode(Mode.DRAINED, false);
-            }
+            // we are not shutting down ScheduledExecutors#scheduledFastTasks to be still able to progress time
+            // fast-tasks executor is shut down in StorageService's shutdown hook added to Runtime
+            finishDrain(ScheduledExecutors.nonPeriodicTasks,
+                        ScheduledExecutors.scheduledTasks,
+                        ScheduledExecutors.optionalTasks);
         }
         catch (Throwable t)
         {
@@ -7736,7 +7748,9 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
 
     public void setPaxosStatePurging(String v)
     {
-        DatabaseDescriptor.setPaxosStatePurging(PaxosStatePurging.valueOf(v));
+        PaxosStatePurging purging = PaxosStatePurging.valueOf(v);
+        DseCompatibilityConfig.checkPaxosStatePurgingAllowed(purging);
+        DatabaseDescriptor.setPaxosStatePurging(purging);
         logger.info("paxos state purging {} via jmx", v);
     }
 

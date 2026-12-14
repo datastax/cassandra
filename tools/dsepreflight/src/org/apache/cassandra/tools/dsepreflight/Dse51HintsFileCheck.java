@@ -44,6 +44,10 @@ import org.apache.cassandra.utils.JsonUtils;
  * block it cannot read. Truncated: it drops some hints (a partial last entry, a hint whose checksum does not match,
  * what follows an empty block). Unverified: this check cannot read the file (an encryption parameter, a compressor of
  * DSE 5.1.51 that encrypts, one that cannot be built here, a block too large).
+ * <p>
+ * It serves the DSE 6 nodes too, for the version-1 files HCD 2.0 writes in the DSE 6 modes
+ * ({@link #check(Path, String)}): DSE 6 is assumed to frame and set aside these files as DSE 5.1.51 does, and builds
+ * the same compressors.
  */
 public final class Dse51HintsFileCheck
 {
@@ -104,6 +108,17 @@ public final class Dse51HintsFileCheck
     /** Reads the file, whose descriptor the caller has read; throws when it cannot be read. */
     public static Outcome check(Path file) throws IOException
     {
+        return check(file, "DSE 5.1.51", "DSE 5.1");
+    }
+
+    /** As {@link #check(Path)}, for the DSE release {@code release} names in the reasons. */
+    public static Outcome check(Path file, String release) throws IOException
+    {
+        return check(file, release, release);
+    }
+
+    private static Outcome check(Path file, String release, String compressionRelease) throws IOException
+    {
         long fileSize = Files.size(file);
         try (DataInputStream in = new DataInputStream(new BufferedInputStream(Files.newInputStream(file))))
         {
@@ -146,9 +161,9 @@ public final class Dse51HintsFileCheck
                     textOptions.put(option.getKey() == null ? null : String.valueOf(option.getKey()),
                                     option.getValue() == null ? null : String.valueOf(option.getValue()));
             textOptions.remove(Dse51HintsCompression.CRC_CHECK_CHANCE);
-            String refusal = Dse51HintsCompression.refusal(name, textOptions);
+            String refusal = Dse51HintsCompression.refusal(name, textOptions, compressionRelease);
             if (refusal != null)
-                return damaged("its compression " + compression + " is not one DSE 5.1.51 builds: " + refusal);
+                return damaged("its compression " + compression + " is not one " + release + " builds: " + refusal);
             textOptions.values().removeIf(value -> value == null);
             ICompressor compressor;
             try

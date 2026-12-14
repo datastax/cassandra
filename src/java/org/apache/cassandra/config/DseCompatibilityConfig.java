@@ -107,12 +107,21 @@ public final class DseCompatibilityConfig
             Config.PaxosVariant paxosVariant = conf == null ? Config.PaxosVariant.v1 : conf.paxos_variant;
             if (!isDsePaxosVariant(paxosVariant))
                 throw new ConfigurationException(dsePaxosVariantRefusal(storageMode, paxosVariant), false);
+            if (storageMode.isDse6() && conf != null && conf.paxos_state_purging != null
+                && conf.paxos_state_purging != Config.PaxosStatePurging.legacy)
+                throw new ConfigurationException(dse6PaxosStatePurgingRefusal(storageMode, conf.paxos_state_purging),
+                                                 false);
             // a big me sstable cannot mark an sstable transient
             if (storageMode.isDse51() && conf != null && conf.transient_replication_enabled)
                 throw new ConfigurationException(DseCompatRefusals.refuse("transient_replication_enabled",
                                                                           ROLLBACK_UNREADABLE), false);
-            if (storageMode.isDse51() && conf != null)
-                checkDse51HintsCompression(conf.hints_compression);
+            if (conf != null)
+            {
+                checkDseCompression("hints_compression", conf.hints_compression, storageMode);
+                // DSE 5.1 does not replay the commit log segments this node writes in its mode
+                if (storageMode.isDse6())
+                    checkDseCompression("commitlog_compression", conf.commitlog_compression, storageMode);
+            }
         }
         if (storageMode.isDse6())
             applyDse6SSTableOutput(conf, storageMode);
@@ -120,8 +129,13 @@ public final class DseCompatibilityConfig
             applyDse51SSTableOutput(conf, storageMode);
     }
 
-    /** Refuses a {@code hints_compression} DSE 5.1 cannot build: it would never deliver the files written with it. */
-    private static void checkDse51HintsCompression(ParameterizedClass compression)
+    /**
+     * Refuses a {@code hints_compression} or {@code commitlog_compression} ({@code key}) whose compressor the DSE
+     * release of the mode cannot build: after a rollback it would never deliver the hints files, or replay the commit
+     * log segments, written with it.
+     */
+    private static void checkDseCompression(String key, ParameterizedClass compression,
+                                            StorageCompatibilityMode storageMode)
     {
         if (compression == null)
             return;
@@ -130,10 +144,11 @@ public final class DseCompatibilityConfig
             options.putAll(compression.parameters);
         boolean crcCheckChance = options.containsKey(Dse51HintsCompression.CRC_CHECK_CHANCE);
         options.remove(Dse51HintsCompression.CRC_CHECK_CHANCE);
-        String problem = Dse51HintsCompression.refusal(compression.class_name, options);
+        String problem = Dse51HintsCompression.refusal(compression.class_name, options, dseRelease(storageMode));
         if (problem == null && crcCheckChance)
-            problem = "the option " + Dse51HintsCompression.CRC_CHECK_CHANCE + " has no use in a hints file";
-        // DSE 5.1 takes an option without a value as its default; this node cannot build the compressor with it
+            problem = "the option " + Dse51HintsCompression.CRC_CHECK_CHANCE + " has no use in " +
+                      ("commitlog_compression".equals(key) ? "a commit log segment" : "a hints file");
+        // DSE takes an option without a value as its default; this node cannot build the compressor with it
         if (problem == null)
         {
             for (Map.Entry<String, String> option : new TreeMap<>(options).entrySet())
@@ -149,8 +164,8 @@ public final class DseCompatibilityConfig
         {
             boolean noOption = compression.parameters == null || compression.parameters.isEmpty();
             String shown = compression.class_name + (noOption ? "" : " " + compression.parameters);
-            throw new ConfigurationException(DseCompatRefusals.refuse("hints_compression", ROLLBACK_UNREADABLE,
-                                                                      shown + ": " + problem), false);
+            throw new ConfigurationException(DseCompatRefusals.refuse(key, ROLLBACK_UNREADABLE, shown + ": " + problem),
+                                             false);
         }
     }
 
@@ -192,6 +207,29 @@ public final class DseCompatibilityConfig
     {
         if (getStorageCompatibilityMode().isDse() && !isDsePaxosVariant(variant))
             throw new IllegalArgumentException(dsePaxosVariantRefusal(getStorageCompatibilityMode(), variant));
+    }
+
+    /**
+     * The refusal of a {@code paxos_state_purging} other than {@code legacy} in a DSE 6 mode, at startup and at
+     * runtime alike: the others write the Paxos rows without the TTL by which DSE 6 purges them after a rollback.
+     */
+    private static String dse6PaxosStatePurgingRefusal(StorageCompatibilityMode storageMode,
+                                                       Config.PaxosStatePurging purging)
+    {
+        return String.format("storage_compatibility_mode %s requires paxos_state_purging legacy, found %s: the " +
+                             "other settings write the rows of system.paxos without the TTL by which DSE 6 purges " +
+                             "them", storageMode, purging);
+    }
+
+    /**
+     * Refuses a runtime change of {@code paxos_state_purging} to anything but {@code legacy} while in a DSE 6 mode,
+     * with the text of the startup refusal.
+     */
+    public static void checkPaxosStatePurgingAllowed(Config.PaxosStatePurging purging)
+    {
+        StorageCompatibilityMode storageMode = getStorageCompatibilityMode();
+        if (storageMode.isDse6() && purging != Config.PaxosStatePurging.legacy)
+            throw new IllegalArgumentException(dse6PaxosStatePurgingRefusal(storageMode, purging));
     }
 
     /**

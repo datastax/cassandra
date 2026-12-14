@@ -22,8 +22,10 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.Callable;
@@ -57,6 +59,7 @@ import org.apache.cassandra.db.rows.Cell;
 import org.apache.cassandra.db.rows.EncodingStats;
 import org.apache.cassandra.db.rows.Row;
 import org.apache.cassandra.db.rows.UnfilteredRowIterator;
+import org.apache.cassandra.dsecompat.DseFixtures;
 import org.apache.cassandra.exceptions.UnknownColumnException;
 import org.apache.cassandra.io.sstable.Descriptor;
 import org.apache.cassandra.io.sstable.ISSTableScanner;
@@ -68,6 +71,7 @@ import org.apache.cassandra.io.sstable.format.Version;
 import org.apache.cassandra.io.sstable.format.big.BigFormat;
 import org.apache.cassandra.io.sstable.format.bti.BtiFormat;
 import org.apache.cassandra.io.sstable.metadata.MetadataCollector;
+import org.apache.cassandra.io.sstable.metadata.MetadataType;
 import org.apache.cassandra.io.util.DataInputBuffer;
 import org.apache.cassandra.io.util.DataOutputBuffer;
 import org.apache.cassandra.io.util.File;
@@ -337,8 +341,11 @@ public class SerializationHeaderTest
     /**
      * A LIVE deletion time sent to a pre-4.0 peer (a DSE 6 node, in DSE 6 compatibility mode) or written in an sstable
      * in that mode is written with the local deletion time delta that a 32-bit reader, as DSE 6 and Cassandra 3.x
-     * have, decodes to {@code Integer.MAX_VALUE}, and is sized so. In messages from 4.0 on and without the mode, LIVE
-     * is written as without a version; other deletion times are written as without a version at every version.
+     * have, decodes to {@code Integer.MAX_VALUE}, and is sized so; in that mode also at the versions from 4.0 on
+     * without extended deletion times (12, the version of the rows of {@code system.paxos} and
+     * {@code system.batches}). At the
+     * other versions, and in the other modes at every version from 4.0 on, LIVE is written as without a version; other
+     * deletion times are written as without a version at every version.
      */
     @Test
     public void testLiveDeletionTimeForPre40Peers() throws IOException
@@ -364,7 +371,7 @@ public class SerializationHeaderTest
                 for (SerializationHeader header : new SerializationHeader[]{ forMessaging, forSSTable })
                 {
                     byte[] live = written(header, DeletionTime.LIVE, version.value);
-                    if (header == forMessaging && version.value >= MessagingService.VERSION_40)
+                    if (header == forMessaging && version.supportsExtendedDeletionTime)
                     {
                         assertThat(live).isEqualTo(written(header, DeletionTime.LIVE));
                         continue;
@@ -389,6 +396,19 @@ public class SerializationHeaderTest
                 for (SerializationHeader header : new SerializationHeader[]{ forMessaging, forSSTable })
                     assertThat(written(header, deletion, version.value)).isEqualTo(written(header, deletion));
             }
+            // the other modes keep the default encoding in every message from 4.0 on, 12 included
+            for (StorageCompatibilityMode mode : StorageCompatibilityMode.values())
+            {
+                if (mode.isDse6())
+                    continue;
+                DatabaseDescriptor.setStorageCompatibilityMode(mode);
+                for (MessagingService.Version version : MessagingService.Version.values())
+                    if (version.value >= MessagingService.VERSION_40)
+                        assertThat(written(forMessaging, DeletionTime.LIVE, version.value))
+                        .as("%s %s", mode, version)
+                        .isEqualTo(written(forMessaging, DeletionTime.LIVE));
+            }
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
 
             // a header minimum past 2038 cannot be encoded for a 32-bit reader: refused, as such a deletion time is
             long past2038 = Integer.MAX_VALUE + 1000L;
@@ -396,7 +416,7 @@ public class SerializationHeaderTest
             SerializationHeader pastCapForMessaging = new SerializationHeader(false, metadata, columns, pastCap);
             SerializationHeader pastCapForSSTable = new SerializationHeader(true, metadata, columns, pastCap);
             String refusal = "DSE compatibility mode: local deletion time " + past2038 +
-                             " is past 2038 and cannot be sent at messaging version %d," +
+                             " is past 2038 and cannot be serialized at messaging version %d," +
                              " whose deletion times are 32-bit";
             for (int version : pre40)
             {
@@ -415,7 +435,12 @@ public class SerializationHeaderTest
                 .hasMessage("DSE 6 compatibility mode: local deletion time " + past2038 +
                             " is past 2038 and cannot be written in an sstable that DSE 6 reads," +
                             " whose deletion times are 32-bit");
-            assertThat(written(pastCapForMessaging, DeletionTime.LIVE, MessagingService.VERSION_40))
+            // 12 has 32-bit deletion times too: the rows of system.paxos and system.batches refuse it as well (the
+            // commit log of the mode refuses such a time first)
+            assertThatThrownBy(() -> written(pastCapForMessaging, DeletionTime.LIVE, MessagingService.VERSION_40))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage(String.format(refusal, MessagingService.VERSION_40));
+            assertThat(written(pastCapForMessaging, DeletionTime.LIVE, MessagingService.VERSION_50))
                 .isEqualTo(written(pastCapForMessaging, DeletionTime.LIVE));
 
             DatabaseDescriptor.setStorageCompatibilityMode(previous);
@@ -689,6 +714,79 @@ public class SerializationHeaderTest
                 .isInstanceOf(UnknownColumnException.class)
                 .hasMessage("Unknown column " + name + " during deserialization");
             }
+        }
+    }
+
+    /**
+     * The header of a bb sstable of {@code system.peers} or {@code system.local} that DSE 6 rewrote, after a rollback,
+     * with all the columns of its definitions is read, the columns DSE 6 has and this node does not as dropped regular
+     * columns; one of them with another type is refused.
+     */
+    @Test
+    public void theColumnsDse6DefinesInTheLocalAndPeersTablesAreReadAsDropped() throws UnknownColumnException
+    {
+        Version bb = BtiFormat.getInstance().getVersion("bb");
+        for (TableMetadata table : Arrays.asList(SystemKeyspace.LegacyPeers, SystemKeyspace.Local))
+        {
+            TableMetadata.Builder builder = withDse51Columns(table).unbuild();
+            for (Map.Entry<String, AbstractType<?>> column : Dse51SystemTables.DSE6_COLUMNS.entrySet())
+                builder.addRegularColumn(column.getKey(), column.getValue());
+            TableMetadata dse6 = builder.build();
+            SerializationHeader read = SerializationHeader.makeWithoutStats(dse6).toComponent()
+                                                          .toHeader("dse6", table, bb, false);
+            for (Map.Entry<String, AbstractType<?>> column : Dse51SystemTables.DSE6_COLUMNS.entrySet())
+            {
+                ColumnMetadata dropped = named(read.columns().regulars, column.getKey());
+                assertThat(dropped).as("%s in %s", column.getKey(), table).isNotNull();
+                assertThat(dropped.isDropped()).isTrue();
+                assertThat(dropped.type).isEqualTo(column.getValue());
+            }
+            assertThat(read.columns().regulars.size()).isEqualTo(dse6.regularColumns().size());
+
+            TableMetadata withOtherType = table.unbuild().addRegularColumn("jmx_port", UTF8Type.instance).build();
+            SerializationHeader.Component otherType = SerializationHeader.makeWithoutStats(withOtherType)
+                                                                         .toComponent();
+            assertThatThrownBy(() -> otherType.toHeader("other type", table, bb, false))
+            .isInstanceOf(UnknownColumnException.class)
+            .hasMessage("Unknown column jmx_port during deserialization");
+        }
+    }
+
+    /**
+     * The serialization header of the {@code system.local} sstable DSE 6.9.26 wrote by compacting those of HCD 2.0: the
+     * twelve columns DSE 6 adds to the table are read as dropped, with DSE's types, the others as the table's.
+     */
+    @Test
+    public void theHeaderOfTheLocalTableDse6WroteIsRead() throws Exception
+    {
+        Path directory = java.nio.file.Files.createTempDirectory("dse6-local-header");
+        try
+        {
+            Path statistics = DseFixtures.dse6926SystemLocalStatistics();
+            java.nio.file.Files.copy(statistics, directory.resolve(statistics.getFileName()));
+            File copy = new File(directory.resolve(statistics.getFileName()));
+            Descriptor descriptor = Descriptor.fromFileWithComponent(copy, false).left;
+            SerializationHeader.Component component =
+                (SerializationHeader.Component) descriptor.getMetadataSerializer()
+                                                          .deserialize(descriptor, MetadataType.HEADER);
+            SerializationHeader read = component.toHeader("fixture", SystemKeyspace.Local, descriptor.version, false);
+            Map<String, AbstractType<?>> dse = new HashMap<>(Dse51SystemTables.COLUMNS);
+            dse.putAll(Dse51SystemTables.DSE6_COLUMNS);
+            assertThat(dse).hasSize(12);
+            for (Map.Entry<String, AbstractType<?>> column : dse.entrySet())
+            {
+                ColumnMetadata dropped = named(read.columns().regulars, column.getKey());
+                assertThat(dropped).as(column.getKey()).isNotNull();
+                assertThat(dropped.isDropped()).as(column.getKey()).isTrue();
+                assertThat(dropped.type).as(column.getKey()).isEqualTo(column.getValue());
+            }
+            for (ColumnMetadata column : read.columns().regulars)
+                if (!dse.containsKey(column.name.toString()))
+                    assertThat(column).isEqualTo(SystemKeyspace.Local.getColumn(column.name));
+        }
+        finally
+        {
+            new File(directory).deleteRecursive();
         }
     }
 

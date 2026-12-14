@@ -336,8 +336,9 @@ public class SerializationHeader
      * written with the delta that decodes to it, as Cassandra 3.x writes it. With the zero delta of the default
      * encoding DSE 6 would read LIVE as a deletion, and the row layout writes one for every complex column of a row as
      * soon as one of them has a complex deletion: its digests would no longer match those of the data DSE 6 wrote.
-     * This software reads both encodings as LIVE ({@link #readDeletionTime}). Messages from 4.0 on, and sstables and
-     * messages without the mode, keep the default encoding.
+     * This software reads both encodings as LIVE ({@link #readDeletionTime}). Messages from 4.0 on (except in a DSE 6
+     * mode at a version without extended deletion times, such as the storage version 12 of the rows of system.paxos and
+     * system.batches), and sstables and messages without the mode, keep the default encoding.
      *
      * @param version the messaging version {@code dt} is serialized at
      */
@@ -355,12 +356,16 @@ public class SerializationHeader
     }
 
     /**
-     * True for a header for messaging serialized at a pre-4.0 version, which only the DSE modes use, and
-     * for an sstable written for DSE 6.
+     * True for a header for messaging serialized at a pre-4.0 version, which only the DSE modes use, for one serialized
+     * in a DSE 6 mode at a version without extended deletion times (the rows of {@code system.paxos} and
+     * {@code system.batches}, stored at 12, which DSE 6 reads after a rollback), and for an sstable written for DSE 6.
      */
     private boolean isFor32BitReader(int version)
     {
-        return isForSSTable ? DseCompat.writesForDse6() : DseCompat.isPre40Layout(version);
+        if (isForSSTable)
+            return DseCompat.writesForDse6();
+        return DseCompat.isPre40Layout(version)
+               || (DseCompat.isDse6() && !MessagingService.Version.supportsExtendedDeletionTime(version));
     }
 
     /**
