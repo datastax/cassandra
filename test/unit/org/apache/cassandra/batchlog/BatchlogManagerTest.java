@@ -33,6 +33,7 @@ import org.apache.cassandra.Util.PartitionerSwitcher;
 import org.apache.cassandra.db.partitions.Partition;
 import org.apache.cassandra.gms.IFailureDetector;
 import org.apache.cassandra.hints.HintsService;
+import org.apache.cassandra.io.util.DataInputBuffer;
 import org.apache.cassandra.io.util.DataOutputBuffer;
 import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.io.util.FileInputStreamPlus;
@@ -454,6 +455,56 @@ public class BatchlogManagerTest
 
         // Clean up
         BatchlogManager.remove(uuid);
+    }
+
+    @Test
+    public void testReceivedBatchIsStoredAtTheStorageVersion() throws Exception
+    {
+        // guards the invariant, not the fix (it also passes without it, the bytes being the same at both versions):
+        // in every mode, a batch received at 12 or at the current version is stored tagged with the storage version,
+        // and its row decodes at that tag to the mutations sent
+        TableMetadata cfm = Keyspace.open(KEYSPACE1).getColumnFamilyStore(CF_STANDARD1).metadata();
+        for (StorageCompatibilityMode mode : StorageCompatibilityMode.values())
+        {
+            for (int version : new int[]{ MessagingService.VERSION_40, MessagingService.current_version })
+            {
+                String what = mode + " at " + version;
+                List<Mutation> mutations = new ArrayList<>();
+                for (int i = 0; i < 3; i++)
+                    mutations.add(new RowUpdateBuilder(cfm, FBUtilities.timestampMicros(), ByteBufferUtil.bytes(i))
+                                  .clustering("name" + i)
+                                  .add("val", "val" + i)
+                                  .build());
+                TimeUUID id = nextTimeUUID();
+                Batch sent = Batch.createLocal(id, FBUtilities.timestampMicros(), mutations);
+
+                // switching the mode around store() is safe here only because the bytes do not depend on the version
+                UntypedResultSet.Row row = BatchlogTest.withMode(mode, () -> {
+                    try (DataOutputBuffer out = new DataOutputBuffer())
+                    {
+                        Batch.serializer.serialize(sent, out, version);
+                        Batch received = Batch.serializer.deserialize(new DataInputBuffer(out.getData()), version);
+                        BatchlogManager.store(received);
+                    }
+                    return executeInternal(String.format("SELECT version, mutations FROM %s.%s WHERE id = ?",
+                                                         SchemaConstants.SYSTEM_KEYSPACE_NAME, SystemKeyspace.BATCHES),
+                                           id).one();
+                });
+
+                int storageVersion = mode.storageMessagingVersion();
+                assertEquals(what, storageVersion, row.getInt("version"));
+                List<Mutation> stored = new ArrayList<>();
+                for (ByteBuffer bytes : row.getList("mutations", BytesType.instance))
+                {
+                    try (DataInputBuffer in = new DataInputBuffer(bytes, true))
+                    {
+                        stored.add(Mutation.serializer.deserialize(in, storageVersion));
+                    }
+                }
+                assertEquals(what, mutations.toString(), stored.toString());
+                BatchlogManager.remove(id);
+            }
+        }
     }
 
     @Test
