@@ -30,7 +30,6 @@ import java.util.Map;
 import java.util.NavigableSet;
 import java.util.Set;
 import java.util.function.Function;
-import java.util.function.IntUnaryOperator;
 import java.util.stream.Collectors;
 
 import javax.annotation.Nullable;
@@ -774,15 +773,8 @@ public class QueryController implements Plan.Executor, Plan.CostEstimator
      * If the source has more than {@link CassandraRelevantProperties#SAI_MAX_FILTER_THEN_SORT_KEYS} keys, run the
      * ordered scan of the ordering index instead. The cap applies to ANN, and to the other orderers only when the
      * query covers the whole ring, because their ordered scans read the whole index whatever the key range.
-     * @param orderingRestriction the predicate of the source on the ordering column, applied by the ordered scan of
-     * the ordering index if there are too many keys to sort
-     * @param sortThenFilterSoftLimit gives the soft limit of the ordered scan from the number of keys known to match,
-     * if there are too many keys to sort
      */
-    public CloseableIterator<PrimaryKeyWithSortKey> getTopKRows(KeyRangeIterator source,
-                                                                int softLimit,
-                                                                @Nullable Expression orderingRestriction,
-                                                                IntUnaryOperator sortThenFilterSoftLimit)
+    public CloseableIterator<PrimaryKeyWithSortKey> getTopKRows(KeyRangeIterator source, int softLimit)
     {
         int maxKeys;
         List<PrimaryKey> primaryKeys;
@@ -810,7 +802,7 @@ public class QueryController implements Plan.Executor, Plan.CostEstimator
         // Closed outside the try, so that a failing switch doesn't close the source again.
         FileUtils.closeQuietly(source);
         return primaryKeys == null
-               ? switchToSortThenFilter(maxKeys, orderingRestriction, sortThenFilterSoftLimit.applyAsInt(maxKeys))
+               ? switchToSortThenFilter(maxKeys, softLimit)
                : CloseableIterator.emptyIterator();
     }
 
@@ -854,13 +846,18 @@ public class QueryController implements Plan.Executor, Plan.CostEstimator
      * these are too many to be kept in memory, even if the query sets {@code hybrid_sort_order: filter_then_sort}.
      * The rows are post-filtered with the whole WHERE clause in either case.
      */
-    private CloseableIterator<PrimaryKeyWithSortKey> switchToSortThenFilter(int maxKeys, @Nullable Expression orderingRestriction, int softLimit)
+    private CloseableIterator<PrimaryKeyWithSortKey> switchToSortThenFilter(int maxKeys, int softLimit)
     {
         Tracing.logAndTrace(logger, "SAI predicates produced more than {} keys, switching to sort-then-filter", maxKeys);
         Plan.KeysSort keysSort = optimizedPlan.firstNodeOfType(Plan.KeysSort.class);
-        optimizedPlan = (Plan.RowsIteration) optimizedPlan.replaceNode(keysSort.id, keysSort.sortThenFilterScan());
+        Plan.IndexScan restriction = keysSort.orderingRestriction();
+        optimizedPlan = (Plan.RowsIteration) optimizedPlan.replaceNode(keysSort.id, keysSort.sortThenFilterScan(restriction));
+        // estimated while the query views are open, because the slow query log formats the plan after they're closed
+        optimizedPlan.fullCost();
         queryContext.recordQueryPlan(originalPlan, optimizedPlan);
-        return getTopKRows(orderingRestriction, softLimit);
+        // the estimates can open iterators that the ordered scan doesn't use
+        closeUnusedIterators();
+        return getTopKRows(restriction == null ? null : restriction.predicate, keysSort.sortThenFilterSoftLimit(softLimit, maxKeys));
     }
 
     private CloseableIterator<PrimaryKeyWithSortKey> getTopKRows(List<PrimaryKey> sourceKeys, int softLimit)
