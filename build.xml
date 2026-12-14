@@ -1005,6 +1005,10 @@
             description="Assemble DSE DB JAR files">
     </target>
 
+    <target name="db-all-jar" depends="jar" description="Assemble DSE DB JAR files, and copy the main jar to its db-all name">
+      <copy file="${build.dir}/${final.name}.jar" tofile="${build.dir}/${new.artifact.name}.jar"/>
+    </target>
+
     <!--
         The javadoc-jar target makes cassandra-javadoc.jar output required for publishing to Maven central repository.
     -->
@@ -1029,7 +1033,7 @@
       </jar>
     </target>
 
-    <target name="_artifacts-init" depends="jar">
+    <target name="_artifacts-init" depends="db-all-jar">
       <mkdir dir="${dist.dir}"/>
       <!-- fix the control linefeed so that builds on windows works on linux -->
       <fixcrlf srcdir="bin" includes="**/*" eol="lf" eof="remove" />
@@ -1179,11 +1183,6 @@
       <!-- Copy parent POM -->
       <copy file="${build.dir}/${final.name}-parent.pom"
           tofile="${build.dir}/${new.artifact.name}-parent.pom"
-          failonerror="false"/>
-
-      <!-- Copy main jar -->
-      <copy file="${build.dir}/${final.name}.jar"
-          tofile="${build.dir}/${new.artifact.name}.jar"
           failonerror="false"/>
 
       <!-- Copy sources jar -->
