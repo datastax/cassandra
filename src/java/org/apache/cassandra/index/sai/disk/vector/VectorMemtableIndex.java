@@ -271,19 +271,22 @@ public class VectorMemtableIndex extends AbstractMemtableIndex
             if (resultKeys.isEmpty())
                 return CloseableIterator.emptyIterator();
 
-            int bruteForceRows = maxBruteForceRows(rerankK, resultKeys.size(), graph.size());
+            // The size of a view of a skip list is counted by walking it, so count it once
+            int rangeSize = resultKeys.size();
+            int bruteForceRows = maxBruteForceRows(rerankK, rangeSize, graph.size());
             logger.trace("Search range covers {} rows; max brute force rows is {} for memtable index with {} nodes, rerankK {}, LIMIT {}",
-                         resultKeys.size(), bruteForceRows, graph.size(), rerankK, limit);
+                         rangeSize, bruteForceRows, graph.size(), rerankK, limit);
             Tracing.trace("Search range covers {} rows; max brute force rows is {} for memtable index with {} nodes, rerankK {}, LIMIT {}",
-                          resultKeys.size(), bruteForceRows, graph.size(), rerankK, limit);
-            if (resultKeys.size() <= bruteForceRows)
+                          rangeSize, bruteForceRows, graph.size(), rerankK, limit);
+            if (rangeSize <= bruteForceRows)
             {
                 // When we have a threshold, we only need to filter the results, not order them, because it means we're
                 // evaluating a boolean predicate in the SAI pipeline that wants to collate by PK
                 if (threshold > 0)
                     return filterByBruteForce(queryVector, threshold, resultKeys);
                 else
-                    return orderByBruteForce(context, queryVector, resultKeys);
+                    // a copy: writes change the view concurrently, and the sort sizes its array from the number of keys
+                    return orderByBruteForce(context, queryVector, new ArrayList<>(resultKeys));
             }
             else
             {
