@@ -31,7 +31,10 @@ import org.apache.cassandra.index.sai.disk.format.Version;
 import org.apache.cassandra.index.sai.disk.v1.DocLengthsReader;
 import org.apache.cassandra.index.sai.disk.v1.IndexSearcher;
 import org.apache.cassandra.index.sai.disk.v1.InvertedIndexSearcher;
+import org.apache.cassandra.index.sai.disk.v1.SegmentBuilder;
+import org.apache.cassandra.index.sai.disk.v1.postings.PostingsReader;
 import org.apache.cassandra.index.sai.disk.v2.V2VectorIndexSearcher;
+import org.apache.cassandra.index.sai.disk.vector.CassandraDiskAnn;
 import org.apache.cassandra.index.sai.memory.TrieMemtableIndex;
 import org.apache.cassandra.index.sai.metrics.ColumnQueryMetrics;
 import org.apache.cassandra.index.sai.metrics.TableQueryMetrics;
@@ -124,6 +127,20 @@ public class FilterThenSortBoundsTest extends SAITester
             for (int ck = 0; ck < 10; ck++)
                 execute("INSERT INTO %s (pk, ck, val, vec) VALUES (?, ?, ?, ?)", pk, ck, ck % 2, vector((float) (pk * 10 + ck), 1f));
         flush();
+    }
+
+    /**
+     * Rows alternately with {@code apple} and {@code pear}, so that no row has both, and more of them than the reads
+     * between two timeout checks.
+     */
+    private void insertInterleavedDocumentRows(boolean flush)
+    {
+        createTable("CREATE TABLE %s (pk int, ck int, doc text, PRIMARY KEY (pk, ck))");
+        createIndex("CREATE CUSTOM INDEX ON %s(doc) USING 'StorageAttachedIndex' WITH OPTIONS = {'index_analyzer': 'standard'}");
+        for (int ck = 0; ck < 2048; ck++)
+            execute("INSERT INTO %s (pk, ck, doc) VALUES (1, ?, ?)", ck, ck % 2 == 0 ? "apple" : "pear");
+        if (flush)
+            flush();
     }
 
     private TableQueryMetrics.PerTable perTableMetrics()
@@ -343,6 +360,50 @@ public class FilterThenSortBoundsTest extends SAITester
         // 10 matching keys
         assertTimesOut("SELECT pk, ck FROM %s WHERE val = 0 ORDER BY vec ANN OF [0, 1] LIMIT 3" + FILTER_THEN_SORT);
         assertThat(mappings.get()).isLessThan(10);
+    }
+
+    @Test
+    public void testBm25PostingsIntersectionStopsAtTimeout() throws Throwable
+    {
+        insertInterleavedDocumentRows(true);
+        Injections.Counter advances = timeOutAt(newInvokePoint().onClass(PostingsReader.class).onMethod("advance"));
+
+        assertTimesOut("SELECT ck FROM %s ORDER BY doc BM25 OF 'apple pear' LIMIT 1");
+        assertThat(advances.get()).isLessThanOrEqualTo(1024);
+    }
+
+    @Test
+    public void testBm25MemtableIntersectionStopsAtTimeout() throws Throwable
+    {
+        insertInterleavedDocumentRows(false);
+        Injections.Counter skips = timeOutAt(newInvokePoint().onClass("org.apache.cassandra.index.sai.memory.TrieMemoryIndex$SortedSetKeyRangeIterator")
+                                                             .onMethod("performSkipTo"));
+
+        assertTimesOut("SELECT ck FROM %s ORDER BY doc BM25 OF 'apple pear' LIMIT 1");
+        assertThat(skips.get()).isLessThanOrEqualTo(1024);
+    }
+
+    @Test
+    public void testAnnSegmentSearchesStopAtTimeout() throws Throwable
+    {
+        createTable("CREATE TABLE %s (pk int PRIMARY KEY, vec vector<float, 2>)");
+        for (int pk = 0; pk < 40; pk++)
+            execute("INSERT INTO %s (pk, vec) VALUES (?, ?)", pk, vector((float) pk, 1f));
+        flush();
+        // an index of 3 segments
+        long lastValidSegmentRowId = SegmentBuilder.updateLastValidSegmentRowId(17);
+        try
+        {
+            createIndex("CREATE CUSTOM INDEX ON %s(vec) USING 'StorageAttachedIndex' WITH OPTIONS = {'similarity_function' : 'euclidean'}");
+        }
+        finally
+        {
+            SegmentBuilder.updateLastValidSegmentRowId(lastValidSegmentRowId);
+        }
+        Injections.Counter searches = timeOutAt(newInvokePoint().onClass(CassandraDiskAnn.class).onMethod("search"));
+
+        assertTimesOut("SELECT pk FROM %s ORDER BY vec ANN OF [1, 1] LIMIT 1");
+        assertThat(searches.get()).isLessThan(3);
     }
 
     @Test

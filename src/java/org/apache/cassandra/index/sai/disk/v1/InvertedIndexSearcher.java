@@ -308,7 +308,7 @@ public class InvertedIndexSearcher extends IndexSearcher
                 var postings = reader.exactMatch(encodedTerm, listener, queryContext);
                 postingLists.put(term, postings == null ? PostingList.EMPTY : postings);
             }
-            var merged = IntersectingPostingList.intersect(postingLists);
+            var merged = IntersectingPostingList.intersect(postingLists, queryContext);
             docLengthsReader = new DocLengthsReader(docLengths, docLengthsMeta, version);
             pkm = primaryKeyMapFactory.newPerSSTablePrimaryKeyMap();
             var scores = BM25Utils.computeScores(queryContext,

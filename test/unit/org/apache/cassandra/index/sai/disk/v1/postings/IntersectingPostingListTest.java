@@ -29,6 +29,7 @@ import java.util.stream.IntStream;
 
 import org.junit.Test;
 
+import org.apache.cassandra.index.sai.QueryContext;
 import org.apache.cassandra.index.sai.disk.PostingList;
 import org.apache.cassandra.index.sai.postings.IntArrayPostingList;
 import org.apache.cassandra.index.sai.utils.SaiRandomizedTest;
@@ -53,7 +54,7 @@ public class IntersectingPostingListTest extends SaiRandomizedTest
                                    new IntArrayPostingList(new int[]{ 2, 4, 6, 9 }),
                                    new IntArrayPostingList(new int[]{ 4, 6, 7 }));
 
-        final PostingList intersected = IntersectingPostingList.intersect(map);
+        final PostingList intersected = IntersectingPostingList.intersect(map, new QueryContext());
         assertPostingListEquals(new IntArrayPostingList(new int[]{ 4, 6 }), intersected);
     }
 
@@ -63,7 +64,7 @@ public class IntersectingPostingListTest extends SaiRandomizedTest
         var map = createPostingMap(new IntArrayPostingList(new int[]{ 1, 3, 5 }),
                                    new IntArrayPostingList(new int[]{ 2, 4, 6 }));
 
-        final PostingList intersected = IntersectingPostingList.intersect(map);
+        final PostingList intersected = IntersectingPostingList.intersect(map, new QueryContext());
         assertPostingListEquals(new IntArrayPostingList(new int[]{}), intersected);
     }
 
@@ -72,7 +73,7 @@ public class IntersectingPostingListTest extends SaiRandomizedTest
     {
         var map = createPostingMap(new IntArrayPostingList(new int[]{ 1, 4, 6 }));
 
-        final PostingList intersected = IntersectingPostingList.intersect(map);
+        final PostingList intersected = IntersectingPostingList.intersect(map, new QueryContext());
         assertPostingListEquals(new IntArrayPostingList(new int[]{ 1, 4, 6 }), intersected);
     }
 
@@ -82,7 +83,7 @@ public class IntersectingPostingListTest extends SaiRandomizedTest
         var map = createPostingMap(new IntArrayPostingList(new int[]{ 1, 2, 3 }),
                                    new IntArrayPostingList(new int[]{ 1, 2, 3 }));
 
-        final PostingList intersected = IntersectingPostingList.intersect(map);
+        final PostingList intersected = IntersectingPostingList.intersect(map, new QueryContext());
         assertPostingListEquals(new IntArrayPostingList(new int[]{ 1, 2, 3 }), intersected);
     }
 
@@ -93,7 +94,7 @@ public class IntersectingPostingListTest extends SaiRandomizedTest
                                    new IntArrayPostingList(new int[]{ 2, 3, 5, 7, 8 }),
                                    new IntArrayPostingList(new int[]{ 3, 5, 7, 10 }));
 
-        final PostingList intersected = IntersectingPostingList.intersect(map);
+        final PostingList intersected = IntersectingPostingList.intersect(map, new QueryContext());
         final PostingList expected = new IntArrayPostingList(new int[]{ 3, 5, 7 });
 
         assertEquals(expected.advance(5), intersected.advance(5));
@@ -106,7 +107,7 @@ public class IntersectingPostingListTest extends SaiRandomizedTest
         var map = createPostingMap(new IntArrayPostingList(new int[]{}),
                                    new IntArrayPostingList(new int[]{ 1, 2, 3 }));
 
-        final PostingList intersected = IntersectingPostingList.intersect(map);
+        final PostingList intersected = IntersectingPostingList.intersect(map, new QueryContext());
         assertEquals(PostingList.END_OF_STREAM, intersected.advance(1));
     }
 
@@ -117,7 +118,7 @@ public class IntersectingPostingListTest extends SaiRandomizedTest
                                    new IntArrayPostingList(new int[]{ 1, 3, 5, 7, 9 }),
                                    new IntArrayPostingList(new int[]{ 1, 3, 5, 7, 9 }));
 
-        final PostingList intersected = IntersectingPostingList.intersect(map);
+        final PostingList intersected = IntersectingPostingList.intersect(map, new QueryContext());
 
         assertEquals(1, intersected.nextPosting());
         assertEquals(5, intersected.advance(5));
@@ -158,7 +159,7 @@ public class IntersectingPostingListTest extends SaiRandomizedTest
             splitPostingLists.add(new IntArrayPostingList(combined));
         }
 
-        final PostingList intersected = IntersectingPostingList.intersect(createPostingMap(splitPostingLists.toArray(new PostingList[0])));
+        final PostingList intersected = IntersectingPostingList.intersect(createPostingMap(splitPostingLists.toArray(new PostingList[0])), new QueryContext());
         final PostingList expected = new IntArrayPostingList(commonPostings);
 
         final List<PostingListAdvance> actions = new ArrayList<>();

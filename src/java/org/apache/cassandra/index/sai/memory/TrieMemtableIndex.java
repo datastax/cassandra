@@ -359,7 +359,9 @@ public class TrieMemtableIndex extends AbstractMemtableIndex
                 KeyRangeIterator iterator = eagerSearch(expr, keyRange);
                 termIterators.add(iterator);
             }
-            KeyRangeIterator intersectedIterator = KeyRangeIntersectionIterator.builder(termIterators).build();
+            KeyRangeIterator intersectedIterator = KeyRangeIntersectionIterator.builder(termIterators)
+                                                                               .withTimeoutChecks(queryContext)
+                                                                               .build();
             try
             {
                 // the scores hold the keys, not the iterator
