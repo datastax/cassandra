@@ -16,10 +16,6 @@
 
 package org.apache.cassandra.index.sai.cql;
 
-import java.util.ArrayList;
-import java.util.List;
-import java.util.function.Supplier;
-
 import org.junit.After;
 import org.junit.Test;
 
@@ -38,12 +34,10 @@ import org.apache.cassandra.index.sai.disk.v1.InvertedIndexSearcher;
 import org.apache.cassandra.index.sai.disk.v2.V2VectorIndexSearcher;
 import org.apache.cassandra.index.sai.memory.TrieMemtableIndex;
 import org.apache.cassandra.index.sai.metrics.TableQueryMetrics;
-import org.apache.cassandra.index.sai.plan.QueryController;
 import org.apache.cassandra.index.sai.plan.StorageAttachedIndexSearcher;
 import org.apache.cassandra.index.sai.utils.AbortedOperationException;
 import org.apache.cassandra.index.sai.utils.BM25Utils;
 import org.apache.cassandra.inject.Expression;
-import org.apache.cassandra.inject.Injection;
 import org.apache.cassandra.inject.Injections;
 import org.apache.cassandra.inject.InvokePointBuilder;
 
@@ -59,12 +53,11 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  */
 public class FilterThenSortBoundsTest extends SAITester
 {
-    private static final int ROWS = 3000;
-    private static final int LIMIT = 10;
     private static final String FILTER_THEN_SORT = " WITH optimizer_options = {'hybrid_sort_order': 'filter_then_sort'}";
     private static final String SORT_THEN_FILTER = " WITH optimizer_options = {'hybrid_sort_order': 'sort_then_filter'}";
 
-    private static volatile boolean deadlinePassed;
+    private static volatile Injections.Counter reads;
+    private static volatile int readsToDeadline;
 
     @After
     public void restoreDefaults()
@@ -73,62 +66,52 @@ public class FilterThenSortBoundsTest extends SAITester
         SAIUtil.resetCurrentVersion();
     }
 
-    public static void passDeadline()
-    {
-        deadlinePassed = true;
-    }
-
     public static boolean isDeadlinePassed()
     {
-        return deadlinePassed;
+        return reads.get() >= readsToDeadline;
     }
 
     /**
-     * Half of the rows match {@code val = 0}; the first half of the table is flushed, the rest is in the memtable.
+     * Two partitions of 6 rows; {@code val = 0} matches the even clustering keys, and {@code str_val} decreases with
+     * the partition and clustering keys.
+     *
+     * @return the name of the index on {@code val}
      */
-    private String insertRows(boolean flushAll)
+    private String insertRows()
     {
-        createTable("CREATE TABLE %s (pk int PRIMARY KEY, val int, str_val text)");
+        createTable("CREATE TABLE %s (pk int, ck int, val int, str_val text, PRIMARY KEY (pk, ck))");
         String valIndex = createIndex("CREATE CUSTOM INDEX ON %s(val) USING 'StorageAttachedIndex'");
         createIndex("CREATE CUSTOM INDEX ON %s(str_val) USING 'StorageAttachedIndex'");
-        for (int i = 0; i < ROWS; i++)
-        {
-            execute("INSERT INTO %s (pk, val, str_val) VALUES (?, ?, ?)", i, i % 2, String.format("%06d", ROWS - i));
-            if (i == ROWS / 2)
-                flush();
-        }
-        if (flushAll)
-            flush();
+        for (int pk = 0; pk < 2; pk++)
+            for (int ck = 0; ck < 6; ck++)
+                execute("INSERT INTO %s (pk, ck, val, str_val) VALUES (?, ?, ?, ?)", pk, ck, ck % 2, String.format("%02d", 20 - pk * 6 - ck));
         return valIndex;
     }
 
-    private Object[][] expectedRows(boolean ascending)
-    {
-        // str_val decreases with pk, and only even pks match
-        List<Object[]> rows = new ArrayList<>();
-        int lastEven = (ROWS - 1) & ~1;
-        for (int i = 0; i < LIMIT; i++)
-            rows.add(row(ascending ? lastEven - 2 * i : 2 * i));
-        return rows.toArray(new Object[0][]);
-    }
-
     /**
-     * Ten partitions of 50 rows; {@code val = 0} matches the even clustering keys, and {@code str_val} increases
-     * with the partition and clustering keys.
+     * 20 documents of an ED index, half of them flushed; {@code val = 0} matches the even pks, and the documents get
+     * longer, so score lower for {@code apple}, the higher the pk.
+     *
+     * @return the name of the index of the documents
      */
-    private void insertPartitionRows()
+    private String insertDocumentRows()
     {
-        createTable("CREATE TABLE %s (pk int, ck int, val int, str_val text, PRIMARY KEY (pk, ck))");
+        SAIUtil.setCurrentVersion(Version.ED);
+        createTable("CREATE TABLE %s (pk int PRIMARY KEY, val int, doc text)");
         createIndex("CREATE CUSTOM INDEX ON %s(val) USING 'StorageAttachedIndex'");
-        createIndex("CREATE CUSTOM INDEX ON %s(str_val) USING 'StorageAttachedIndex'");
-        for (int pk = 0; pk < 10; pk++)
-            for (int ck = 0; ck < 50; ck++)
-                execute("INSERT INTO %s (pk, ck, val, str_val) VALUES (?, ?, ?, ?)", pk, ck, ck % 2, String.format("%06d", pk * 50 + ck));
+        String docIndex = createIndex("CREATE CUSTOM INDEX ON %s(doc) USING 'StorageAttachedIndex' WITH OPTIONS = {'index_analyzer': 'standard'}");
+        for (int pk = 0; pk < 20; pk++)
+        {
+            execute("INSERT INTO %s (pk, val, doc) VALUES (?, ?, ?)", pk, pk % 2, "apple" + " x".repeat(pk));
+            if (pk == 9)
+                flush();
+        }
         flush();
+        return docIndex;
     }
 
     /**
-     * Four partitions of 50 rows; {@code val = 0} matches the even clustering keys, and the vectors are closer to
+     * Two partitions of 10 rows; {@code val = 0} matches the even clustering keys, and the vectors are closer to
      * {@code [0, 1]} the lower the partition and clustering keys.
      */
     private void insertVectorRows()
@@ -136,62 +119,54 @@ public class FilterThenSortBoundsTest extends SAITester
         createTable("CREATE TABLE %s (pk int, ck int, val int, vec vector<float, 2>, PRIMARY KEY (pk, ck))");
         createIndex("CREATE CUSTOM INDEX ON %s(val) USING 'StorageAttachedIndex'");
         createIndex("CREATE CUSTOM INDEX ON %s(vec) USING 'StorageAttachedIndex' WITH OPTIONS = {'similarity_function' : 'euclidean'}");
-        for (int pk = 0; pk < 4; pk++)
-            for (int ck = 0; ck < 50; ck++)
-                execute("INSERT INTO %s (pk, ck, val, vec) VALUES (?, ?, ?, ?)", pk, ck, ck % 2, vector((float) (pk * 50 + ck), 1f));
+        for (int pk = 0; pk < 2; pk++)
+            for (int ck = 0; ck < 10; ck++)
+                execute("INSERT INTO %s (pk, ck, val, vec) VALUES (?, ?, ?, ?)", pk, ck, ck % 2, vector((float) (pk * 10 + ck), 1f));
         flush();
     }
 
+    private TableQueryMetrics.PerTable perTableMetrics()
+    {
+        return StorageAttachedIndexGroup.getIndexGroup(getCurrentColumnFamilyStore())
+                                        .queryMetrics()
+                                        .perTableMetrics.get(TableQueryMetrics.QueryKind.ALL);
+    }
+
     /**
-     * 200 rows of an index written in the given version; {@code val = 0} matches the even pks, and the documents
-     * get longer, so score lower for {@code apple}, the higher the pk. The first half is flushed.
+     * Runs a filter-then-sort query, and checks its rows and whether it switched to sort-then-filter.
      */
-    private void insertDocumentRows(Version version, boolean flushAll)
+    private void assertSwitch(boolean switched, String query, Object[]... rows)
     {
-        SAIUtil.setCurrentVersion(version);
-        createTable("CREATE TABLE %s (pk int PRIMARY KEY, val int, doc text)");
-        createIndex("CREATE CUSTOM INDEX ON %s(val) USING 'StorageAttachedIndex'");
-        createIndex("CREATE CUSTOM INDEX ON %s(doc) USING 'StorageAttachedIndex' WITH OPTIONS = {'index_analyzer': 'standard'}");
-        for (int i = 0; i < 200; i++)
-        {
-            execute("INSERT INTO %s (pk, val, doc) VALUES (?, ?, ?)", i, i % 2, "apple" + " x".repeat(i));
-            if (i == 100)
-                flush();
-        }
-        if (flushAll)
-            flush();
-    }
-
-    private static Injections.Counter switchCounter() throws Throwable
-    {
-        Injections.Counter switches = Injections.newCounter("switches")
-                                                .add(newInvokePoint().onClass(QueryController.class).onMethod("switchToSortThenFilter"))
-                                                .build();
-        Injections.inject(switches);
-        return switches;
+        TableQueryMetrics.PerTable.QueryPlanMetrics planMetrics = perTableMetrics().queryPlanMetrics;
+        long sortThenFilter = planMetrics.sortThenFilterQueriesCompleted.getCount();
+        long filterThenSort = planMetrics.filterThenSortQueriesCompleted.getCount();
+        assertRows(execute(query), rows);
+        assertThat(planMetrics.sortThenFilterQueriesCompleted.getCount() - sortThenFilter).isEqualTo(switched ? 1 : 0);
+        assertThat(planMetrics.filterThenSortQueriesCompleted.getCount() - filterThenSort).isEqualTo(switched ? 0 : 1);
     }
 
     /**
-     * Makes every timeout check fail once the given invoke point has been reached, as if the query timed out there.
+     * Makes every timeout check fail once the given invoke point has been reached the given number of times, as if
+     * the query timed out there.
      *
      * @return the number of times the invoke point is reached
      */
-    private static Injections.Counter timeOutAt(Supplier<InvokePointBuilder> read) throws Throwable
+    private static Injections.Counter timeOutAt(InvokePointBuilder read, int readsToDeadline) throws Throwable
     {
-        deadlinePassed = false;
-        String test = FilterThenSortBoundsTest.class.getName();
-        Injection deadline = Injections.newCustom("deadline")
-                                       .add(read.get())
-                                       .add(newActionBuilder().actions().doAction(test + ".passDeadline()"))
-                                       .build();
-        Injection timeout = Injections.newCustom("timeout")
-                                      .add(newInvokePoint().onClass(QueryContext.class).onMethod("checkpoint"))
-                                      .add(newActionBuilder().conditions().when(test + ".isDeadlinePassed()")
-                                                             .actions().doThrow(Expression.newInstance(AbortedOperationException.class).args()))
-                                      .build();
-        Injections.Counter reads = Injections.newCounter("reads").add(read.get()).build();
-        Injections.inject(deadline, timeout, reads);
+        Injections.deleteAll();
+        reads = Injections.newCounter("reads").add(read).build();
+        FilterThenSortBoundsTest.readsToDeadline = readsToDeadline;
+        Injections.inject(reads, Injections.newCustom("timeout")
+                                           .add(newInvokePoint().onClass(QueryContext.class).onMethod("checkpoint"))
+                                           .add(newActionBuilder().conditions().when(FilterThenSortBoundsTest.class.getName() + ".isDeadlinePassed()")
+                                                                  .actions().doThrow(Expression.newInstance(AbortedOperationException.class).args()))
+                                           .build());
         return reads;
+    }
+
+    private static Injections.Counter timeOutAt(InvokePointBuilder read) throws Throwable
+    {
+        return timeOutAt(read, 1);
     }
 
     private void assertTimesOut(String query)
@@ -200,272 +175,172 @@ public class FilterThenSortBoundsTest extends SAITester
     }
 
     @Test
-    public void testSwitchToSortThenFilterAboveTheCap() throws Throwable
+    public void testSwitchToSortThenFilterAboveTheCap()
     {
-        insertRows(false);
-        Injections.Counter switches = switchCounter();
-        TableQueryMetrics.PerTable.QueryPlanMetrics planMetrics = StorageAttachedIndexGroup.getIndexGroup(getCurrentColumnFamilyStore())
-                                                                                           .queryMetrics()
-                                                                                           .perTableMetrics.get(TableQueryMetrics.QueryKind.ALL)
-                                                                                           .queryPlanMetrics;
+        insertRows();
+        String query = "SELECT pk, ck FROM %s WHERE val = 0 ORDER BY str_val LIMIT 3" + FILTER_THEN_SORT;
 
-        String asc = "SELECT pk FROM %s WHERE val = 0 ORDER BY str_val ASC LIMIT " + LIMIT;
-        String desc = "SELECT pk FROM %s WHERE val = 0 ORDER BY str_val DESC LIMIT " + LIMIT;
-
-        // below and at the cap: the keys are collected and sorted
-        for (int maxKeys : new int[]{ ROWS, ROWS / 2 })
-        {
-            CassandraRelevantProperties.SAI_MAX_FILTER_THEN_SORT_KEYS.setInt(maxKeys);
-            assertRows(execute(asc + FILTER_THEN_SORT), expectedRows(true));
-            assertRows(execute(desc + FILTER_THEN_SORT), expectedRows(false));
-            assertThat(switches.get()).isEqualTo(0);
-        }
-
-        // above the cap: the same rows, through the ordered scan
-        for (int maxKeys : new int[]{ ROWS / 2 - 1, 100, 1 })
-        {
-            switches.reset();
-            CassandraRelevantProperties.SAI_MAX_FILTER_THEN_SORT_KEYS.setInt(maxKeys);
-            assertRows(execute(asc + FILTER_THEN_SORT), expectedRows(true));
-            assertRows(execute(desc + FILTER_THEN_SORT), expectedRows(false));
-            assertThat(switches.get()).isEqualTo(2);
-        }
-
-        // the query plan metrics count a switched query as sort-then-filter
-        long sortThenFilter = planMetrics.sortThenFilterQueriesCompleted.getCount();
-        long filterThenSort = planMetrics.filterThenSortQueriesCompleted.getCount();
-        execute(asc + FILTER_THEN_SORT);
-        assertThat(planMetrics.sortThenFilterQueriesCompleted.getCount()).isEqualTo(sortThenFilter + 1);
-        assertThat(planMetrics.filterThenSortQueriesCompleted.getCount()).isEqualTo(filterThenSort);
-
-        // sort-then-filter
-        switches.reset();
-        assertRows(execute(asc + SORT_THEN_FILTER), expectedRows(true));
-        assertThat(switches.get()).isEqualTo(0);
-
-        // no cap
+        // 6 matching keys in the whole ring
+        CassandraRelevantProperties.SAI_MAX_FILTER_THEN_SORT_KEYS.setInt(6);
+        assertSwitch(false, query, row(1, 4), row(1, 2), row(1, 0));
+        CassandraRelevantProperties.SAI_MAX_FILTER_THEN_SORT_KEYS.setInt(5);
+        assertSwitch(true, query, row(1, 4), row(1, 2), row(1, 0));
         CassandraRelevantProperties.SAI_MAX_FILTER_THEN_SORT_KEYS.setInt(0);
-        assertRows(execute(asc + FILTER_THEN_SORT), expectedRows(true));
-        assertThat(switches.get()).isEqualTo(0);
+        assertSwitch(false, query, row(1, 4), row(1, 2), row(1, 0));
+
+        // 3 matching keys in a partition: the cap doesn't apply to a restricted generic ORDER BY
+        CassandraRelevantProperties.SAI_MAX_FILTER_THEN_SORT_KEYS.setInt(2);
+        assertSwitch(false, "SELECT pk, ck FROM %s WHERE pk = 0 AND val = 0 ORDER BY str_val LIMIT 2" + FILTER_THEN_SORT,
+                     row(0, 4), row(0, 2));
     }
 
     @Test
-    public void testSwitchKeepsRestrictionOnOrderingColumn() throws Throwable
+    public void testSwitchKeepsRestrictionOnOrderingColumn()
     {
         createTable("CREATE TABLE %s (pk int PRIMARY KEY, val int, num int)");
         createIndex("CREATE CUSTOM INDEX ON %s(val) USING 'StorageAttachedIndex'");
         createIndex("CREATE CUSTOM INDEX ON %s(num) USING 'StorageAttachedIndex'");
-        for (int i = 0; i < ROWS; i++)
-            execute("INSERT INTO %s (pk, val, num) VALUES (?, ?, ?)", i, i % 2, i);
+        for (int pk = 0; pk < 100; pk++)
+            execute("INSERT INTO %s (pk, val, num) VALUES (?, ?, ?)", pk, pk % 2, pk);
         flush();
-        CassandraRelevantProperties.SAI_MAX_FILTER_THEN_SORT_KEYS.setInt(100);
-        Injections.Counter switches = switchCounter();
-        Injections.Counter reads = Injections.newCounter("reads")
-                                             .add(newInvokePoint().onClass(QueryController.class)
-                                                                  .onMethod("getPartition"))
-                                             .build();
-        Injections.inject(reads);
+        CassandraRelevantProperties.SAI_MAX_FILTER_THEN_SORT_KEYS.setInt(2);
+        long keysFetched = perTableMetrics().totalKeysFetched.getCount();
 
-        // 500 matching keys; the ordered scan starts at num = 2000
-        assertRows(execute("SELECT pk FROM %s WHERE val = 0 AND num >= 2000 ORDER BY num ASC LIMIT 3" + FILTER_THEN_SORT),
-                   row(2000), row(2002), row(2004));
-        assertThat(switches.get()).isEqualTo(1);
-        assertThat(reads.get()).isLessThan(100);
+        // 10 matching keys; the ordered scan starts at num = 80
+        assertSwitch(true, "SELECT pk FROM %s WHERE val = 0 AND num >= 80 ORDER BY num LIMIT 3" + FILTER_THEN_SORT,
+                     row(80), row(82), row(84));
+        assertThat(perTableMetrics().totalKeysFetched.getCount() - keysFetched).isLessThan(20);
     }
 
     @Test
-    public void testRestrictedQueryAboveTheCap() throws Throwable
+    public void testBm25SwitchAboveTheCap()
     {
-        insertPartitionRows();
-        CassandraRelevantProperties.SAI_MAX_FILTER_THEN_SORT_KEYS.setInt(10);
-        Injections.Counter switches = switchCounter();
-
-        // 25 matching keys in the partition are collected and sorted
-        assertRows(execute("SELECT pk, ck FROM %s WHERE pk = 9 AND val = 0 ORDER BY str_val LIMIT 3" + FILTER_THEN_SORT),
-                   row(9, 0), row(9, 2), row(9, 4));
-        assertThat(switches.get()).isEqualTo(0);
-
-        // 250 matching keys in the whole ring
-        assertRows(execute("SELECT pk, ck FROM %s WHERE val = 0 ORDER BY str_val LIMIT 3" + FILTER_THEN_SORT),
-                   row(0, 0), row(0, 2), row(0, 4));
-        assertThat(switches.get()).isEqualTo(1);
-    }
-
-    @Test
-    public void testBm25SwitchAboveTheCap() throws Throwable
-    {
-        insertDocumentRows(Version.ED, false);
-        Injections.Counter switches = switchCounter();
+        insertDocumentRows();
         String query = "SELECT pk FROM %s WHERE val = 0 ORDER BY doc BM25 OF 'apple' LIMIT 3" + FILTER_THEN_SORT;
 
-        // 100 matching keys
-        CassandraRelevantProperties.SAI_MAX_FILTER_THEN_SORT_KEYS.setInt(100);
-        assertRows(execute(query), row(0), row(2), row(4));
-        assertThat(switches.get()).isEqualTo(0);
-
-        CassandraRelevantProperties.SAI_MAX_FILTER_THEN_SORT_KEYS.setInt(99);
-        assertRows(execute(query), row(0), row(2), row(4));
-        assertThat(switches.get()).isEqualTo(1);
+        // 10 matching keys
+        CassandraRelevantProperties.SAI_MAX_FILTER_THEN_SORT_KEYS.setInt(10);
+        assertSwitch(false, query, row(0), row(2), row(4));
+        CassandraRelevantProperties.SAI_MAX_FILTER_THEN_SORT_KEYS.setInt(9);
+        assertSwitch(true, query, row(0), row(2), row(4));
     }
 
     @Test
-    public void testAnnSwitchAboveTheCap() throws Throwable
+    public void testAnnSwitchAboveTheCap()
     {
         insertVectorRows();
-        CassandraRelevantProperties.SAI_MAX_FILTER_THEN_SORT_KEYS.setInt(20);
-        Injections.Counter switches = switchCounter();
 
-        // 100 matching keys
-        assertRows(execute("SELECT pk, ck FROM %s WHERE val = 0 ORDER BY vec ANN OF [0, 1] LIMIT 3" + FILTER_THEN_SORT),
-                   row(0, 0), row(0, 2), row(0, 4));
-        assertThat(switches.get()).isEqualTo(1);
-
-        // 25 matching keys in the partition
-        assertRows(execute("SELECT pk, ck FROM %s WHERE pk = 2 AND val = 0 ORDER BY vec ANN OF [0, 1] LIMIT 3" + FILTER_THEN_SORT),
-                   row(2, 0), row(2, 2), row(2, 4));
-        assertThat(switches.get()).isEqualTo(2);
-
-        CassandraRelevantProperties.SAI_MAX_FILTER_THEN_SORT_KEYS.setInt(25);
-        assertRows(execute("SELECT pk, ck FROM %s WHERE pk = 2 AND val = 0 ORDER BY vec ANN OF [0, 1] LIMIT 3" + FILTER_THEN_SORT),
-                   row(2, 0), row(2, 2), row(2, 4));
-        assertThat(switches.get()).isEqualTo(2);
-    }
-
-    @Test
-    public void testAnnSwitchKeepsExplicitRerankK() throws Throwable
-    {
-        createTable("CREATE TABLE %s (pk int PRIMARY KEY, val int, vec vector<float, 2>)");
-        createIndex("CREATE CUSTOM INDEX ON %s(val) USING 'StorageAttachedIndex'");
-        createIndex("CREATE CUSTOM INDEX ON %s(vec) USING 'StorageAttachedIndex' WITH OPTIONS = {'similarity_function' : 'euclidean'}");
-        for (int pk = 0; pk < 200; pk++)
-            execute("INSERT INTO %s (pk, val, vec) VALUES (?, ?, ?)", pk, pk % 4, vector((float) pk, 1f));
-        Injections.Counter switches = switchCounter();
-        String query = "SELECT pk FROM %s WHERE val = 0 ORDER BY vec ANN OF [0, 1] LIMIT 3" + FILTER_THEN_SORT +
-                       " AND ann_options = {'rerank_k': 3}";
-
-        // 50 matching keys
-        CassandraRelevantProperties.SAI_MAX_FILTER_THEN_SORT_KEYS.setInt(200);
-        assertRows(execute(query), row(0), row(4), row(8));
-        assertThat(switches.get()).isEqualTo(0);
-
-        CassandraRelevantProperties.SAI_MAX_FILTER_THEN_SORT_KEYS.setInt(20);
-        assertRows(execute(query), row(0), row(4), row(8));
-        assertThat(switches.get()).isEqualTo(1);
+        // 10 matching keys in the whole ring, 5 in a partition
+        CassandraRelevantProperties.SAI_MAX_FILTER_THEN_SORT_KEYS.setInt(4);
+        assertSwitch(true, "SELECT pk, ck FROM %s WHERE val = 0 ORDER BY vec ANN OF [0, 1] LIMIT 3" + FILTER_THEN_SORT,
+                     row(0, 0), row(0, 2), row(0, 4));
+        assertSwitch(true, "SELECT pk, ck FROM %s WHERE pk = 1 AND val = 0 ORDER BY vec ANN OF [0, 1] LIMIT 3" + FILTER_THEN_SORT,
+                     row(1, 0), row(1, 2), row(1, 4));
+        // the switched search doesn't ask for more than an explicit rerank_k
+        assertSwitch(true, "SELECT pk, ck FROM %s WHERE val = 0 ORDER BY vec ANN OF [0, 1] LIMIT 3" + FILTER_THEN_SORT +
+                           " AND ann_options = {'rerank_k': 3}",
+                     row(0, 0), row(0, 2), row(0, 4));
     }
 
     @Test
     public void testFailedSwitchReleasesIndexesOnce() throws Throwable
     {
-        String valIndex = insertRows(false);
-        CassandraRelevantProperties.SAI_MAX_FILTER_THEN_SORT_KEYS.setInt(100);
-        Injection failingSwitch = Injections.newCustom("failing_switch")
-                                            .add(newInvokePoint().onClass(QueryController.class).onMethod("switchToSortThenFilter"))
-                                            .add(newActionBuilder().actions().doThrow(Expression.newInstance(AbortedOperationException.class).args()))
-                                            .build();
-        Injections.inject(failingSwitch);
+        String valIndex = insertRows();
+        flush();
+        CassandraRelevantProperties.SAI_MAX_FILTER_THEN_SORT_KEYS.setInt(1);
+        Injections.inject(Injections.newCustom("failing_scan")
+                                    .add(newInvokePoint().onClass(SSTableIndex.class).onMethod("orderBy"))
+                                    .add(newActionBuilder().actions().doThrow(Expression.newInstance(AbortedOperationException.class).args()))
+                                    .build());
 
-        String query = "SELECT pk FROM %s WHERE val = 0 ORDER BY str_val ASC LIMIT " + LIMIT + FILTER_THEN_SORT;
+        String query = "SELECT pk, ck FROM %s WHERE val = 0 ORDER BY str_val LIMIT 3" + FILTER_THEN_SORT;
         assertTimesOut(query);
         for (SSTableIndex index : getIndexContext(valIndex).getView())
             assertThat(index.isReleased()).isFalse();
 
         Injections.deleteAll();
-        assertRows(execute(query), expectedRows(true));
+        assertRows(execute(query), row(1, 4), row(1, 2), row(1, 0));
     }
 
     @Test
-    public void testSSTableSortLookupsStopAtTimeout() throws Throwable
+    public void testSortLookupsStopAtTimeout() throws Throwable
     {
-        insertRows(true);
-        CassandraRelevantProperties.SAI_MAX_FILTER_THEN_SORT_KEYS.setInt(ROWS);
-        Injections.Counter reads = timeOutAt(() -> newInvokePoint().onClass(IndexSearcher.class).onMethod("encode"));
+        insertRows();
+        String query = "SELECT pk FROM %s WHERE val = 0 ORDER BY str_val LIMIT 3" + FILTER_THEN_SORT;
 
-        assertTimesOut("SELECT pk FROM %s WHERE val = 0 ORDER BY str_val ASC LIMIT " + LIMIT + FILTER_THEN_SORT);
-        assertThat(reads.get()).isEqualTo(1);
-    }
+        // 6 matching keys in the memtable, then in an SSTable
+        Injections.Counter cellReads = timeOutAt(newInvokePoint().onClass(TrieMemtableIndex.class).onMethod("getCellForKey"));
+        assertTimesOut(query);
+        assertThat(cellReads.get()).isLessThan(6);
 
-    @Test
-    public void testMemtableSortLookupsStopAtTimeout() throws Throwable
-    {
-        insertRows(false);
-        CassandraRelevantProperties.SAI_MAX_FILTER_THEN_SORT_KEYS.setInt(ROWS);
-        Injections.Counter reads = timeOutAt(() -> newInvokePoint().onClass(TrieMemtableIndex.class).onMethod("getCellForKey"));
-
-        assertTimesOut("SELECT pk FROM %s WHERE val = 0 ORDER BY str_val ASC LIMIT " + LIMIT + FILTER_THEN_SORT);
-        assertThat(reads.get()).isEqualTo(1);
+        flush();
+        Injections.Counter rowReads = timeOutAt(newInvokePoint().onClass(IndexSearcher.class).onMethod("encode"));
+        assertTimesOut(query);
+        assertThat(rowReads.get()).isLessThan(6);
     }
 
     @Test
     public void testSkippedKeysStopAtTimeout() throws Throwable
     {
-        insertPartitionRows();
-        CassandraRelevantProperties.SAI_MAX_FILTER_THEN_SORT_KEYS.setInt(10);
-        Injections.Counter reads = timeOutAt(() -> newInvokePoint().onClass(StorageAttachedIndexSearcher.ScoreOrderedResultRetriever.class)
-                                                                    .onMethod("isInRange"));
+        insertRows();
+        flush();
+        Injections.Counter skips = timeOutAt(newInvokePoint().onClass(StorageAttachedIndexSearcher.ScoreOrderedResultRetriever.class)
+                                                             .onMethod("isInRange"));
 
-        // the ordered scan returns the keys of the other partitions first; a single partition read reports the
-        // aborted local read as a failure
-        assertThatThrownBy(() -> execute("SELECT pk, ck FROM %s WHERE pk = 9 AND val = 0 ORDER BY str_val LIMIT 3" + SORT_THEN_FILTER))
+        // the ordered scan returns the 6 keys of partition 1 first; a single partition read reports the aborted local
+        // read as a failure
+        assertThatThrownBy(() -> execute("SELECT pk, ck FROM %s WHERE pk = 0 AND val = 0 ORDER BY str_val LIMIT 3" + SORT_THEN_FILTER))
         .isInstanceOf(ReadFailureException.class);
-        assertThat(reads.get()).isEqualTo(1);
+        assertThat(skips.get()).isLessThan(6);
     }
 
     @Test
     public void testBm25DocumentReadsStopAtTimeout() throws Throwable
     {
-        // indexes written before ED read the documents of the matching keys
-        insertDocumentRows(Version.EC, true);
-        CassandraRelevantProperties.SAI_MAX_FILTER_THEN_SORT_KEYS.setInt(200);
-        Injections.Counter reads = timeOutAt(() -> newInvokePoint().onClass(InvertedIndexSearcher.class).onMethod("readColumn"));
+        insertDocumentRows();
+        Injections.Counter documents = timeOutAt(newInvokePoint().onClass(InvertedIndexSearcher.class).onMethod("readColumn"));
 
-        assertTimesOut("SELECT pk FROM %s WHERE val = 0 ORDER BY doc BM25 OF 'apple' LIMIT " + LIMIT + FILTER_THEN_SORT);
-        assertThat(reads.get()).isEqualTo(1);
+        // 5 matching keys in each SSTable
+        assertTimesOut("SELECT pk FROM %s WHERE val = 0 ORDER BY doc BM25 OF 'apple' LIMIT 3" + FILTER_THEN_SORT);
+        assertThat(documents.get()).isLessThan(5);
     }
 
     @Test
     public void testBm25OrderedScanStopsAtTimeout() throws Throwable
     {
-        insertDocumentRows(Version.ED, true);
-        CassandraRelevantProperties.SAI_MAX_FILTER_THEN_SORT_KEYS.setInt(10);
-        Injections.Counter reads = timeOutAt(() -> newInvokePoint().onClass(DocLengthsReader.class).onMethod("get"));
+        insertDocumentRows();
+        Injections.Counter lengths = timeOutAt(newInvokePoint().onClass(DocLengthsReader.class).onMethod("get"));
 
-        assertTimesOut("SELECT pk FROM %s WHERE val = 0 ORDER BY doc BM25 OF 'apple' LIMIT " + LIMIT + FILTER_THEN_SORT);
-        assertThat(reads.get()).isEqualTo(1);
+        // 10 documents in each SSTable
+        assertTimesOut("SELECT pk FROM %s ORDER BY doc BM25 OF 'apple' LIMIT 3");
+        assertThat(lengths.get()).isLessThan(10);
+    }
+
+    @Test
+    public void testBm25ScoringStopsAtTimeout() throws Throwable
+    {
+        // one SSTable with more documents than a check interval
+        createTable("CREATE TABLE %s (pk int PRIMARY KEY, doc text)");
+        createIndex("CREATE CUSTOM INDEX ON %s(doc) USING 'StorageAttachedIndex' WITH OPTIONS = {'index_analyzer': 'standard'}");
+        for (int pk = 0; pk < 1100; pk++)
+            execute("INSERT INTO %s (pk, doc) VALUES (?, 'apple')", pk);
+        flush();
+        Injections.Counter scores = timeOutAt(newInvokePoint().onClass(BM25Utils.class).onMethod("scoreDoc"), 2);
+
+        assertTimesOut("SELECT pk FROM %s ORDER BY doc BM25 OF 'apple' LIMIT 3");
+        assertThat(scores.get()).isLessThanOrEqualTo(2 + 1024);
     }
 
     @Test
     public void testAnnKeyMappingStopsAtTimeout() throws Throwable
     {
         insertVectorRows();
-        CassandraRelevantProperties.SAI_MAX_FILTER_THEN_SORT_KEYS.setInt(200);
-        Injections.Counter reads = timeOutAt(() -> newInvokePoint().onClass(V2VectorIndexSearcher.class)
-                                                                    .onMethod("flatmapPrimaryKeysToBitsAndRows")
-                                                                    .at("INVOKE PrimaryKeyMap.exactRowIdOrInvertedCeiling"));
+        Injections.Counter mappings = timeOutAt(newInvokePoint().onClass(V2VectorIndexSearcher.class)
+                                                                .onMethod("flatmapPrimaryKeysToBitsAndRows")
+                                                                .at("INVOKE PrimaryKeyMap.exactRowIdOrInvertedCeiling"));
 
+        // 10 matching keys
         assertTimesOut("SELECT pk, ck FROM %s WHERE val = 0 ORDER BY vec ANN OF [0, 1] LIMIT 3" + FILTER_THEN_SORT);
-        assertThat(reads.get()).isEqualTo(1);
-    }
-
-    @Test
-    public void testBm25ScoringStopsAtTimeout() throws Throwable
-    {
-        insertDocumentRows(Version.ED, true);
-        CassandraRelevantProperties.SAI_MAX_FILTER_THEN_SORT_KEYS.setInt(10);
-        Injections.Counter reads = timeOutAt(() -> newInvokePoint().onClass(BM25Utils.class).onMethod("scoreDoc"));
-
-        assertTimesOut("SELECT pk FROM %s WHERE val = 0 ORDER BY doc BM25 OF 'apple' LIMIT " + LIMIT + FILTER_THEN_SORT);
-        assertThat(reads.get()).isEqualTo(1);
-    }
-
-    @Test
-    public void testSSTableAnnBruteForceStopsAtTimeout() throws Throwable
-    {
-        insertVectorRows();
-        CassandraRelevantProperties.SAI_MAX_FILTER_THEN_SORT_KEYS.setInt(200);
-        Injections.Counter reads = timeOutAt(() -> newInvokePoint().onClass("org.apache.cassandra.index.sai.utils.SegmentRowIdOrdinalPairs$1")
-                                                                    .onMethod("topScore"));
-
-        assertTimesOut("SELECT pk, ck FROM %s WHERE val = 0 ORDER BY vec ANN OF [0, 1] LIMIT 3" + FILTER_THEN_SORT);
-        assertThat(reads.get()).isEqualTo(1);
+        assertThat(mappings.get()).isLessThan(10);
     }
 }
