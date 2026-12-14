@@ -27,8 +27,8 @@ import org.apache.cassandra.db.Mutation;
 import org.apache.cassandra.io.IVersionedSerializer;
 import org.apache.cassandra.io.util.DataInputPlus;
 import org.apache.cassandra.io.util.DataOutputPlus;
+import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.utils.ByteBufferUtil;
-import org.apache.cassandra.utils.StorageCompatibilityMode;
 import org.apache.cassandra.utils.TimeUUID;
 
 import static org.apache.cassandra.db.TypeSizes.sizeof;
@@ -65,8 +65,7 @@ public final class Batch
     /**
      * Creates a 'remote' batch - with all enclosed mutations in encoded form (as ByteBuffer instances)
      *
-     * Callers must pass mutations encoded at the storage messaging version of the compatibility mode, at which the
-     * batchlog stores and tags them; the only caller is the deserializer.
+     * The mutations will always be encoded using the current messaging version.
      */
     @SuppressWarnings("RedundantTypeArguments")
     public static Batch createRemote(TimeUUID id, long creationTime, Collection<ByteBuffer> mutations)
@@ -145,12 +144,10 @@ public final class Batch
             long creationTime = in.readLong();
 
             /*
-             * The batchlog stores the mutations at the storage messaging version of the compatibility mode, and tags
-             * them with it: the bytes are kept only when they arrived at that version, and decoded otherwise, to be
-             * encoded again when stored. Bytes at the current version are decoded even where both versions write the
-             * same bytes, so that the tag never depends on that.
+             * If version doesn't match the current one, we cannot not just read the encoded mutations verbatim,
+             * so we decode them instead, to deal with compatibility.
              */
-            return version == StorageCompatibilityMode.current().storageMessagingVersion()
+            return version == MessagingService.current_version
                  ? createRemote(id, creationTime, readEncodedMutations(in))
                  : createLocal(id, creationTime, decodeMutations(in, version));
         }
