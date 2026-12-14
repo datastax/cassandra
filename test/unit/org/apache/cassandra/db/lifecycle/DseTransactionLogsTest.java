@@ -371,11 +371,11 @@ public class DseTransactionLogsTest
     }
 
     /**
-     * In DSE_5_1 a record names its sstable by the path without the trailing component separator, as DSE 5.1 does;
-     * otherwise by its URI.
+     * In DSE_5_1 a record names its sstable by the path without the trailing component separator, as DSE 5.1 does; in
+     * the DSE 6 modes by the path with it, as DSE 6 does; otherwise by its URI.
      */
     @Test
-    public void theRecordsNameTheAbsolutePathOfTheSSTableInDse51Mode()
+    public void theRecordsNameTheAbsolutePathOfTheSSTableInTheDseModes()
     {
         ColumnFamilyStore cfs = MockSchema.newCFS(KEYSPACE);
         SSTableReader sstable = MockSchema.sstable(1, 128, cfs);
@@ -384,7 +384,8 @@ public class DseTransactionLogsTest
         for (StorageCompatibilityMode mode : StorageCompatibilityMode.values())
         {
             DatabaseDescriptor.setStorageCompatibilityMode(mode);
-            String expected = mode.isDse51() ? sstable.descriptor.baseFile().absolutePath() : uri;
+            String path = sstable.descriptor.baseFile().absolutePath();
+            String expected = mode.isDse51() ? path : mode.isDse6() ? path + Component.SEPARATOR : uri;
             for (LogRecord.Type type : List.of(LogRecord.Type.ADD, LogRecord.Type.REMOVE))
                 assertThat(LogRecord.make(type, sstable).absolutePath()).as("%s %s", mode, type).isEqualTo(expected);
         }
@@ -413,13 +414,63 @@ public class DseTransactionLogsTest
                                          e.getFormattedMessage().contains("Unexpected files detected"));
     }
 
-    /** An empty record path is not a DSE 5.1 path: it is not resolved against the working directory. */
+    /** An empty record path or a URI is not a path record: neither is resolved against the working directory. */
     @Test
-    public void anEmptyRecordPathIsNotADse51Path()
+    public void anEmptyRecordPathOrAUriIsNotAPathRecord()
     {
-        assertThat(DseTransactionLogs.isDse51RecordPath("")).isFalse();
-        assertThat(DseTransactionLogs.isDse51RecordPath("/data/ks/t-1/me-1-big")).isTrue();
-        assertThat(DseTransactionLogs.isDse51RecordPath("/data/ks/t-1/me-1-big-")).isFalse();
+        assertThat(DseTransactionLogs.isPathRecord("")).isFalse();
+        assertThat(DseTransactionLogs.isPathRecord("file:///data/ks/t-1/bb-1-bti-")).isFalse();
+        assertThat(DseTransactionLogs.isPathRecord("/data/ks/t-1/me-1-big")).isTrue();
+        assertThat(DseTransactionLogs.isPathRecord("/data/ks/t-1/bb-1-bti-")).isTrue();
+    }
+
+    /**
+     * A transaction left unfinished in the DSE 6 modes (a node killed while its compaction ran): its records name the
+     * sstables by their absolute paths, as DSE 6 writes them, so that DSE, whose start deletes the files of the add
+     * records of such a log, finds them; the start of this software rolls it back too: the output and the log
+     * deleted, the input kept, in the mode and after the switch to {@code UPGRADING} or {@code NONE}.
+     */
+    @Test
+    public void aLogLeftWhileItsCompactionRanInTheDse6ModesNamesPathsAndIsRolledBack() throws IOException
+    {
+        List<StorageCompatibilityMode[]> runs = new ArrayList<>();
+        for (StorageCompatibilityMode mode : List.of(DSE_6_8, StorageCompatibilityMode.DSE_6_9))
+            for (StorageCompatibilityMode startMode : List.of(mode, StorageCompatibilityMode.UPGRADING,
+                                                              StorageCompatibilityMode.NONE))
+                runs.add(new StorageCompatibilityMode[]{ mode, startMode });
+        for (StorageCompatibilityMode[] run : runs)
+        {
+            StorageCompatibilityMode mode = run[0];
+            StorageCompatibilityMode startMode = run[1];
+            DatabaseDescriptor.setStorageCompatibilityMode(mode);
+            ColumnFamilyStore cfs = MockSchema.newCFS(KEYSPACE);
+            SSTableReader input = MockSchema.sstable(1, 128, cfs);
+            SSTableReader output = MockSchema.sstable(2, 128, cfs);
+            LogTransaction txn = new LogTransaction(OperationType.COMPACTION, LifecycleTransaction.newId());
+            txn.trackNew(output);
+            AbstractLogTransaction.ReaderTidier tidier = txn.obsoleted(input);
+            List<File> logs = txn.logFiles();
+            assertThat(logs).hasSize(1);
+            String outputPath = output.descriptor.baseFile().absolutePath() + Component.SEPARATOR;
+            String inputPath = input.descriptor.baseFile().absolutePath() + Component.SEPARATOR;
+            assertThat(Files.readAllLines(logs.get(0).toPath())).extracting(LogRecord::make)
+                                                                .extracting(LogRecord::absolutePath)
+                                                                .as("%s", mode)
+                                                                .containsExactly(outputPath, inputPath);
+            Set<File> inputFiles = LogTransactionTest.getAllFilePaths(input);
+            Set<File> outputFiles = LogTransactionTest.getAllFilePaths(output);
+
+            // the start after the crash, in the mode or after the switch out of it
+            DatabaseDescriptor.setStorageCompatibilityMode(startMode);
+            assertThat(LogTransaction.removeUnfinishedLeftovers(List.of(input.descriptor.directory))).isTrue();
+            assertThat(outputFiles).as("%s, start in %s", mode, startMode).noneMatch(File::exists);
+            assertThat(inputFiles).as("%s, start in %s", mode, startMode).allMatch(File::exists);
+            assertThat(logs.get(0).exists()).isFalse();
+
+            // ends the transaction, as LogTransactionTest does, to avoid leak reports
+            tidier.abort(null);
+            txn.abort();
+        }
     }
 
     /**
@@ -506,6 +557,131 @@ public class DseTransactionLogsTest
                 assertThat(deleted).allMatch(File::exists);
             assertThat(kept).allMatch(File::exists);
             assertThat(log.exists()).isEqualTo(!completes);
+            return logged;
+        }
+        finally
+        {
+            directory.deleteRecursive();
+        }
+    }
+
+    /**
+     * A log Apache Cassandra or DataStax 4.x left (its records name the sstables by their path with the trailing
+     * separator), at a start outside the DSE modes: a committed one is completed (the input deleted, the output kept)
+     * and one left while its compaction ran is rolled back (the output deleted, the input kept), as before the lookup
+     * by the URI of a path; a committed one whose input files changed after its record is refused, every file kept: the
+     * check of the update times now finds the files the record names.
+     */
+    @Test
+    public void aLogA4xNodeLeftIsCheckedAndCompletedOutsideTheDseModes() throws IOException
+    {
+        for (StorageCompatibilityMode mode : StorageCompatibilityMode.values())
+        {
+            if (mode.isDse51() || mode.isDse6())
+                continue;
+            startOnALog4xWrote(mode, true, false, true);
+            startOnALog4xWrote(mode, false, false, true);
+            List<ILoggingEvent> logged = startOnALog4xWrote(mode, true, true, false);
+            assertThat(logged).as("%s", mode)
+                              .anyMatch(e -> e.getLevel() == Level.ERROR &&
+                                             e.getFormattedMessage().contains("Unexpected files detected for sstable " +
+                                                                              "[nb-1-big-]"));
+        }
+    }
+
+    /**
+     * Outside the DSE modes, a log Apache Cassandra 4.x left with a partial last line after its remove record (a stop
+     * while it wrote its commit) is rolled back with the WARN on the corrupt last record: the remove record finds the
+     * files it names, so they match it (before the lookup by the URI of a path it found none, and the start was refused
+     * on an incomplete fileset).
+     */
+    @Test
+    public void aLogA4xNodeLeftWithAPartialLastRecordIsRolledBackOutsideTheDseModes() throws IOException
+    {
+        for (StorageCompatibilityMode mode : StorageCompatibilityMode.values())
+        {
+            if (mode.isDse51() || mode.isDse6())
+                continue;
+            File directory = new File(Files.createTempDirectory("txn4x"));
+            try
+            {
+                String inputPath = directory.resolve("nb-1-big").absolutePath();
+                String outputPath = directory.resolve("nb-2-big").absolutePath();
+                List<File> input = sstableFiles(inputPath);
+                long now = System.currentTimeMillis() / 1000 * 1000 - 60 * SECOND;
+                for (File file : input)
+                    setLastModified(file, file.name().endsWith("-Statistics.db") ? now + SECOND : now);
+                List<File> output = sstableFiles(outputPath);
+                String commit = LogRecord.makeCommit(now + 2 * SECOND).raw;
+                List<String> lines = List.of(dse51Record("ADD", outputPath + Component.SEPARATOR, 0, 0),
+                                             dse51Record("REMOVE", inputPath + Component.SEPARATOR, now, input.size()),
+                                             commit.substring(0, commit.length() / 2));
+                File log = directory.resolve("nb_txn_compaction_" + LifecycleTransaction.newId() + ".log");
+                Files.write(log.toPath(), lines);
+
+                DatabaseDescriptor.setStorageCompatibilityMode(mode);
+                List<File> directories = List.of(directory);
+                List<ILoggingEvent> logged = loggedWhile(() -> {
+                    assertThat(LogTransaction.removeUnfinishedLeftovers(directories)).as("%s", mode).isTrue();
+                });
+                assertThat(output).as("%s", mode).noneMatch(File::exists);
+                assertThat(input).as("%s", mode).allMatch(File::exists);
+                assertThat(log.exists()).as("%s", mode).isFalse();
+                assertThat(logged).as("%s", mode)
+                                  .anyMatch(e -> e.getLevel() == Level.WARN &&
+                                                 e.getFormattedMessage().contains("is corrupt or incomplete") &&
+                                                 e.getFormattedMessage().contains("continuing"))
+                                  .noneMatch(e -> e.getFormattedMessage().contains("Incomplete fileset"));
+            }
+            finally
+            {
+                directory.deleteRecursive();
+            }
+        }
+    }
+
+    /**
+     * A log as Apache Cassandra 4.x writes it, in a directory of this test: an add record for {@code nb-2} and, when
+     * {@code committed}, a remove record for {@code nb-1} (its time that of its newest file but the stats file) and the
+     * commit; with {@code changed} the files of {@code nb-1} are made newer than the record. The start in {@code mode}
+     * completes the log when {@code completes}, otherwise it keeps every file.
+     */
+    private static List<ILoggingEvent> startOnALog4xWrote(StorageCompatibilityMode mode, boolean committed,
+                                                          boolean changed, boolean completes) throws IOException
+    {
+        File directory = new File(Files.createTempDirectory("txn4x"));
+        try
+        {
+            String inputPath = directory.resolve("nb-1-big").absolutePath();
+            String outputPath = directory.resolve("nb-2-big").absolutePath();
+            List<File> input = sstableFiles(inputPath);
+            long now = System.currentTimeMillis() / 1000 * 1000 - 60 * SECOND;
+            for (File file : input)
+                setLastModified(file, file.name().endsWith("-Statistics.db") ? now + SECOND : now);
+            List<File> output = sstableFiles(outputPath);
+            List<String> lines = new ArrayList<>();
+            lines.add(dse51Record("ADD", outputPath + Component.SEPARATOR, 0, 0));
+            if (committed)
+            {
+                lines.add(dse51Record("REMOVE", inputPath + Component.SEPARATOR, now, input.size()));
+                lines.add(LogRecord.makeCommit(now + 2 * SECOND).raw);
+            }
+            File log = directory.resolve("nb_txn_compaction_" + LifecycleTransaction.newId() + ".log");
+            Files.write(log.toPath(), lines);
+            if (changed)
+                for (File file : input)
+                    setLastModified(file, file.lastModified() + 10 * SECOND);
+
+            DatabaseDescriptor.setStorageCompatibilityMode(mode);
+            List<File> directories = List.of(directory);
+            List<ILoggingEvent> logged = loggedWhile(() -> {
+                assertThat(LogTransaction.removeUnfinishedLeftovers(directories)).as("%s", mode).isEqualTo(completes);
+            });
+            List<File> deleted = committed ? input : output;
+            List<File> kept = committed ? output : input;
+            assertThat(deleted).as("%s", mode).allMatch(file -> file.exists() != completes);
+            assertThat(kept).as("%s", mode).allMatch(File::exists);
+            assertThat(log.exists()).as("%s", mode).isEqualTo(!completes);
             return logged;
         }
         finally
@@ -626,8 +802,11 @@ public class DseTransactionLogsTest
         // the stats file's time, not the temporary file's, which counts in the files no more than without the mode
         assertThat(remove.updateTime).isEqualTo(stats.lastModified());
         assertThat(remove.numFiles).isEqualTo(noneRemove.numFiles);
-        // the add records do not change (their update time is not recorded)
-        assertThat(LogRecord.make(LogRecord.Type.ADD, input)).isEqualTo(noneAdd);
+        // the add records change only by the path that names the sstable (their update time is not recorded)
+        LogRecord add = LogRecord.make(LogRecord.Type.ADD, input);
+        assertThat(add.updateTime).isEqualTo(noneAdd.updateTime);
+        assertThat(add.numFiles).isEqualTo(noneAdd.numFiles);
+        assertThat(add.absolutePath()).isEqualTo(input.descriptor.baseFile().absolutePath() + Component.SEPARATOR);
     }
 
     @Test

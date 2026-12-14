@@ -27,8 +27,10 @@ import org.apache.cassandra.db.Mutation;
 import org.apache.cassandra.io.IVersionedSerializer;
 import org.apache.cassandra.io.util.DataInputPlus;
 import org.apache.cassandra.io.util.DataOutputPlus;
+import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.utils.ByteBufferUtil;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 import org.apache.cassandra.utils.TimeUUID;
 
 import static org.apache.cassandra.db.TypeSizes.sizeof;
@@ -145,9 +147,13 @@ public final class Batch
 
             /*
              * If version doesn't match the current one, we cannot not just read the encoded mutations verbatim,
-             * so we decode them instead, to deal with compatibility.
+             * so we decode them instead, to deal with compatibility. In a DSE 6 mode the bytes are kept only at the
+             * storage version, at which the batchlog stores them: otherwise they are encoded again, so that the rows
+             * DSE 6 reads after a rollback have the form of a LIVE deletion it expects (SerializationHeader).
              */
-            return version == MessagingService.current_version
+            int verbatimVersion = DseCompat.isDse6() ? StorageCompatibilityMode.current().storageMessagingVersion()
+                                                     : MessagingService.current_version;
+            return version == verbatimVersion
                  ? createRemote(id, creationTime, readEncodedMutations(in))
                  : createLocal(id, creationTime, decodeMutations(in, version));
         }

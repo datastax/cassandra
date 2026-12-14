@@ -486,32 +486,45 @@ public class Dse51HintsWriterTest extends CQLTester
         return mutations;
     }
 
-    /** A hint with a time past 2038, wherever it is, is refused and counted; the hints around it are written. */
+    /**
+     * A hint with a time past 2038, wherever it is, is refused and counted; the hints around it are written. In each
+     * DSE mode: the DSE 6 modes write their hints at 11 too.
+     */
     @Test
     public void aHintWithATimePast2038IsRefusedAndCountedAndTheOthersAreWritten() throws Throwable
     {
         createTable("CREATE TABLE %s (k int, c int, v text, s set<text>, st text static, PRIMARY KEY (k, c))");
         Map<String, Mutation> refused = past2038Mutations();
-        dse51Mode();
-        UUID host = newHost();
-        HintsService service = newService();
-        long now = FBUtilities.now().toEpochMilli();
-        Hint before = Hint.create(simpleMutation(10), now);
-        assertThat(service.tryWrite(List.of(host), before)).isTrue();
-        long count = DseCompatRefusals.count(Dse51Hints.REFUSED_HINT);
-        for (Map.Entry<String, Mutation> mutation : refused.entrySet())
+        for (StorageCompatibilityMode mode : List.of(StorageCompatibilityMode.DSE_5_1,
+                                                     StorageCompatibilityMode.DSE_6_8,
+                                                     StorageCompatibilityMode.DSE_6_9))
         {
-            assertThat(service.tryWrite(List.of(host, newHost()), Hint.create(mutation.getValue(), now)))
-            .as(mutation.getKey()).isFalse();
-            assertThat(DseCompatRefusals.count(Dse51Hints.REFUSED_HINT)).as(mutation.getKey()).isEqualTo(++count);
+            DatabaseDescriptor.setStorageCompatibilityMode(mode);
+            String counter = mode == StorageCompatibilityMode.DSE_5_1 ? Dse51Hints.REFUSED_HINT
+                                                                      : Dse51Hints.REFUSED_HINT_DSE6;
+            UUID host = newHost();
+            List<UUID> others = new ArrayList<>();
+            HintsService service = newService();
+            long now = FBUtilities.now().toEpochMilli();
+            Hint before = Hint.create(simpleMutation(10), now);
+            assertThat(service.tryWrite(List.of(host), before)).isTrue();
+            long count = DseCompatRefusals.count(counter);
+            for (Map.Entry<String, Mutation> mutation : refused.entrySet())
+            {
+                UUID other = newHost();
+                others.add(other);
+                assertThat(service.tryWrite(List.of(host, other), Hint.create(mutation.getValue(), now)))
+                .as(mode + ": " + mutation.getKey()).isFalse();
+                assertThat(DseCompatRefusals.count(counter)).as(mode + ": " + mutation.getKey()).isEqualTo(++count);
+            }
+            Hint after = Hint.create(simpleMutation(11), now);
+            assertThat(service.tryWrite(List.of(host), after)).isTrue();
+            service.shutdownBlocking();
+            assertThat(DseFixtures.hintsRecords(hintsFileOf(host))).as(mode.name())
+            .containsExactly(serializedAt(before, V11), serializedAt(after, V11));
+            for (UUID other : others)
+                assertThat(filesOf(other)).as(mode.name()).isEmpty();
         }
-        Hint after = Hint.create(simpleMutation(11), now);
-        assertThat(service.tryWrite(List.of(host), after)).isTrue();
-        service.shutdownBlocking();
-        assertThat(DseFixtures.hintsRecords(hintsFileOf(host)))
-        .containsExactly(serializedAt(before, V11), serializedAt(after, V11));
-        for (UUID other : hosts.subList(1, hosts.size()))
-            assertThat(filesOf(other)).isEmpty();
     }
 
     /** A mutation above the size the mutation caches its bytes under, with a time past 2038, is refused too. */
@@ -628,7 +641,7 @@ public class Dse51HintsWriterTest extends CQLTester
         }
         String expected = "DSE 5.1 compatibility mode: a hint for [" + host + "] of [" + table + "] was not stored: " +
                           "DSE compatibility mode: local deletion time " + PAST_2038 + " is past 2038 and cannot " +
-                          "be sent at messaging version 11, whose deletion times are 32-bit; repair the tables";
+                          "be serialized at messaging version 11, whose deletion times are 32-bit; repair the tables";
         long smallSize = Hint.serializer.serializedSize(small, V11);
         String large = "DSE 5.1 compatibility mode: a hint for [" + host + "] of [" + table + "] was not stored: its " +
                        "size at messaging version 11, " + smallSize + " bytes, is above 1; repair the tables";
