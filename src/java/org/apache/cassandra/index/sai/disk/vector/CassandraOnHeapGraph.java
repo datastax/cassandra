@@ -397,6 +397,13 @@ public class CassandraOnHeapGraph<T> implements Accountable
             liveIndex.close();
     }
 
+    public boolean isLiveIndexTraining()
+    {
+        if (liveIndex instanceof StreamingAffineInt8Index)
+            return ((StreamingAffineInt8Index) liveIndex).isTraining();
+        return liveIndex instanceof StreamingPQIndex && ((StreamingPQIndex) liveIndex).isTraining();
+    }
+
     /** Whether this index builds its graph with compressed codes and reranks with full precision. */
     @VisibleForTesting
     public boolean hasCompressedLiveIndex()

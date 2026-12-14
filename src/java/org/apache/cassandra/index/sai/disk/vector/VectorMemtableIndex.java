@@ -122,6 +122,13 @@ public class VectorMemtableIndex extends AbstractMemtableIndex
         return graph.liveIndexStartModel();
     }
 
+    /** Whether the live index has a training or encoding waiting or under way; see {@link CassandraOnHeapGraph}. */
+    @VisibleForTesting
+    public boolean isLiveIndexTraining()
+    {
+        return graph.isLiveIndexTraining();
+    }
+
     /** Stops the live index's background work before the memtable frees its vectors; see {@link IndexContext}. */
     public void closeLiveIndex()
     {

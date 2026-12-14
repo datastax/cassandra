@@ -54,14 +54,18 @@ import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.UntypedResultSet;
 import org.apache.cassandra.db.memtable.AbstractAllocatorMemtable;
 import org.apache.cassandra.db.marshal.Int32Type;
+import org.apache.cassandra.index.sai.IndexContext;
 import org.apache.cassandra.index.sai.SAIUtil;
 import org.apache.cassandra.index.sai.StorageAttachedIndex;
 import org.apache.cassandra.index.sai.disk.v2.V2VectorIndexSearcher;
 import org.apache.cassandra.index.sai.disk.vector.VectorMemtableIndex;
 import org.apache.cassandra.index.sai.metrics.ColumnQueryMetrics;
+import org.apache.cassandra.inject.Injections;
+import org.apache.cassandra.inject.InvokePointBuilder;
 import org.apache.cassandra.utils.ObjectSizes;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
@@ -721,6 +725,126 @@ public class VectorLiveIndexTest extends VectorTester
         }
         assertNull(failure.get());
         assertExact("cosine", 20);
+    }
+
+    /**
+     * A write that started before a truncation and indexes its row after the truncation renewed the memtable indexes
+     * leaves no index over the truncated memtable: searches don't return the row.
+     */
+    @Test
+    public void testTruncateRacingWrite() throws Throwable
+    {
+        // without durable writes or snapshots, truncation drops the memtable instead of flushing it
+        String keyspace = createKeyspace("CREATE KEYSPACE %s WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 1} " +
+                                         "AND durable_writes = false");
+        String table = keyspace + '.' + createTable(keyspace, "CREATE TABLE %s (pk int, ck int, v vector<float, " + DIMENSION + ">, " +
+                                                              "PRIMARY KEY(pk, ck)) WITH memtable = '" + memtable + "'");
+        createIndex(keyspace, "CREATE CUSTOM INDEX ON %s(v) USING 'StorageAttachedIndex' WITH OPTIONS = {'similarity_function': 'cosine'}");
+
+        Injections.Barrier indexing = Injections.newBarrier("pause_indexing", 2, false)
+                                                .add(InvokePointBuilder.newInvokePoint().onClass(IndexContext.class).onMethod("index").atEntry())
+                                                .build();
+        Injections.Counter renewed = Injections.newCounter("memtable_renewed")
+                                               .add(InvokePointBuilder.newInvokePoint().onClass(IndexContext.class).onMethod("renewMemtable").atExit())
+                                               .build();
+        Injections.inject(indexing, renewed);
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try
+        {
+            Future<?> write = executor.submit(() -> execute("INSERT INTO " + table + " (pk, ck, v) VALUES (0, 0, ?)", vector(randomVector())));
+            waitForAssert(() -> assertEquals(1, indexing.getCount()));
+            Future<?> truncate = executor.submit(() -> execute("TRUNCATE " + table));
+            waitForAssert(() -> assertEquals(1, renewed.get()));
+            indexing.countDown();
+            write.get(1, TimeUnit.MINUTES);
+            truncate.get(1, TimeUnit.MINUTES);
+        }
+        finally
+        {
+            indexing.countDown();
+            executor.shutdownNow();
+        }
+        assertEquals(0, execute("SELECT pk FROM " + table + " ORDER BY v ANN OF ? LIMIT 10", vector(randomVector())).size());
+    }
+
+    /**
+     * Dropping an index stops its memtable index's queued training, which would otherwise read the memtable's vectors
+     * after they are freed.
+     */
+    @Test
+    public void testDropIndexStopsTraining() throws Throwable
+    {
+        Assume.assumeTrue(liveIndex.equals("aint8-trie"));
+        // the first table's training takes JVector's training thread and waits, so the second table's training queues
+        Injections.Barrier training = Injections.newBarrier("pause_training", 2, false)
+                                                .add(InvokePointBuilder.newInvokePoint()
+                                                                       .onClass("io.github.jbellis.jvector.graph.AbstractTrainedStreamingIndex")
+                                                                       .onMethod("trainOnSample")
+                                                                       .atEntry())
+                                                .build();
+        Injections.inject(training);
+        try
+        {
+            createVectorTable("cosine");
+            load(4, 8);
+            waitForAssert(() -> assertEquals(1, training.getCount()));
+
+            createTable("CREATE TABLE %s (pk int, ck int, v vector<float, " + DIMENSION + ">, PRIMARY KEY(pk, ck)) WITH memtable = 'trie'");
+            String index = createVectorIndex("%s", "v", Map.of("similarity_function", "cosine"), false);
+            load(4, 8);
+            VectorMemtableIndex queued = memtableIndex();
+            assertTrue(queued.isLiveIndexTraining());
+
+            dropIndex("DROP INDEX %s." + index);
+            flush();
+            assertFalse(queued.isLiveIndexTraining());
+        }
+        finally
+        {
+            training.countDown();
+        }
+    }
+
+    /**
+     * A write racing a drop can register a memtable index after the drop closed the others; that index's live index is
+     * closed too.
+     */
+    @Test
+    public void testDropIndexRacingWrite() throws Throwable
+    {
+        Assume.assumeTrue(liveIndex.equals("aint8-trie"));
+        createTable("CREATE TABLE %s (pk int, ck int, v vector<float, " + DIMENSION + ">, PRIMARY KEY(pk, ck)) WITH memtable = 'trie'");
+        String index = createVectorIndex("%s", "v", Map.of("similarity_function", "cosine"), false);
+        Injections.Barrier indexing = Injections.newBarrier("pause_indexing", 2, false)
+                                                .add(InvokePointBuilder.newInvokePoint().onClass(IndexContext.class).onMethod("index").atEntry())
+                                                .build();
+        Injections.Counter invalidated = Injections.newCounter("index_invalidated")
+                                                   .add(InvokePointBuilder.newInvokePoint().onClass(IndexContext.class).onMethod("invalidate").atExit())
+                                                   .build();
+        Injections.Counter closed = Injections.newCounter("live_index_closed")
+                                              .add(InvokePointBuilder.newInvokePoint().onClass(VectorMemtableIndex.class).onMethod("closeLiveIndex").atEntry())
+                                              .build();
+        Injections.inject(indexing, invalidated, closed);
+        float[] v = randomVector();
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try
+        {
+            // the write pauses before registering its memtable index, and resumes once the drop has closed the others
+            Future<?> write = executor.submit(() -> execute("INSERT INTO %s (pk, ck, v) VALUES (0, 0, ?)", vector(v)));
+            waitForAssert(() -> assertEquals(1, indexing.getCount()));
+            Future<?> drop = executor.submit(() -> dropIndex("DROP INDEX %s." + index));
+            waitForAssert(() -> assertEquals(1, invalidated.get()));
+            long closedByDrop = closed.get();
+            indexing.countDown();
+            write.get(1, TimeUnit.MINUTES);
+            drop.get(1, TimeUnit.MINUTES);
+            assertEquals(closedByDrop + 1, closed.get());
+        }
+        finally
+        {
+            indexing.countDown();
+            executor.shutdownNow();
+        }
     }
 
     /**
