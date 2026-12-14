@@ -20,7 +20,9 @@ package org.apache.cassandra.transport;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.db.marshal.Redaction;
 import org.apache.cassandra.transport.messages.ErrorMessage;
+import org.assertj.core.api.Assertions;
 
 import org.junit.Assert;
 import org.junit.BeforeClass;
@@ -160,7 +162,7 @@ public class ProtocolErrorTest {
     {
         // test for CASSANDRA-11167
         ErrorMessage msg = ErrorMessage.fromException(new ServerError((String) null));
-        assert msg.toString().endsWith("null") : msg.toString();
+        Assertions.assertThat(msg.toString(Redaction.NONE)).endsWith("null");
         int size = ErrorMessage.codec.encodedSize(msg, ProtocolVersion.CURRENT);
         ByteBuf buf = Unpooled.buffer(size);
         ErrorMessage.codec.encode(msg, buf, ProtocolVersion.CURRENT);

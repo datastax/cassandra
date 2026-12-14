@@ -54,6 +54,7 @@ import org.apache.cassandra.db.PartitionPosition;
 import org.apache.cassandra.db.filter.ANNOptions;
 import org.apache.cassandra.db.filter.IndexHints;
 import org.apache.cassandra.db.filter.RowFilter;
+import org.apache.cassandra.db.filter.OptimizerOptions;
 import org.apache.cassandra.db.guardrails.Guardrails;
 import org.apache.cassandra.db.marshal.AbstractType;
 import org.apache.cassandra.db.virtual.VirtualKeyspaceRegistry;
@@ -869,14 +870,19 @@ public class StatementRestrictions
         return !tableNullable.allowFilteringImplicitly();
     }
 
-    public boolean hasIndxBasedOrdering()
+    private boolean hasAnnOrdering()
+    {
+        return nonPrimaryKeyRestrictions.restrictions().stream().anyMatch(r -> r instanceof SingleColumnRestriction.AnnRestriction);
+    }
+
+    public boolean hasIndexBasedOrdering()
     {
         return nonPrimaryKeyRestrictions.restrictions().stream().anyMatch(SingleRestriction::isIndexBasedOrdering);
     }
 
     public void throwRequiresAllowFilteringError(TableMetadata table, ClientState state)
     {
-        if (hasIndxBasedOrdering())
+        if (hasIndexBasedOrdering())
             throw invalidRequest(StatementRestrictions.NON_CLUSTER_ORDERING_REQUIRES_ALL_RESTRICTED_NON_PARTITION_KEY_COLUMNS_INDEXED_MESSAGE);
 
         throwRequiresAllowFilteringError(table, indexHints, allColumnRestrictions(clusteringColumnsRestrictions, nonPrimaryKeyRestrictions), state);
@@ -1151,20 +1157,19 @@ public class StatementRestrictions
             return RowFilter.none();
         }
 
+        if (hasAnnOptions && !hasAnnOrdering())
+            throw new InvalidRequestException(ANN_OPTIONS_WITHOUT_ORDER_BY_ANN);
+
         // If there is only one replica, we don't need reconciliation at any consistency level.
         boolean needsReconciliation = !table.isVirtual()
                                       && options.getConsistency().needsReconciliation()
                                       && Keyspace.open(table.keyspace).getReplicationStrategy().getReplicationFactor().allReplicas > 1;
 
         ANNOptions annOptions = selectOptions.parseANNOptions();
+        OptimizerOptions optimizerOptions = selectOptions.parseOptimizerOptions();
 
-        RowFilter.Builder filterBuilder = new RowFilter.Builder(needsReconciliation, indexRegistry, indexHints);
-        RowFilter rowFilter = filterBuilder.buildFromRestrictions(this, table, options, clientState, annOptions);
-
-        if (hasAnnOptions && !rowFilter.hasANN())
-            throw new InvalidRequestException(ANN_OPTIONS_WITHOUT_ORDER_BY_ANN);
-
-        return rowFilter;
+        RowFilter.Builder filterBuilder = new RowFilter.Builder(needsReconciliation, indexRegistry, indexHints, optimizerOptions);
+        return filterBuilder.buildFromRestrictions(this, table, options, clientState, annOptions);
     }
 
     /**

@@ -25,7 +25,6 @@ import org.apache.cassandra.db.DeletionPurger;
 import org.apache.cassandra.db.IDataSize;
 import org.apache.cassandra.db.TypeSizes;
 import org.apache.cassandra.db.marshal.ValueAccessor;
-import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.utils.CassandraUInt;
 import org.apache.cassandra.utils.memory.ByteBufferCloner;
@@ -56,16 +55,9 @@ public interface CellData<V, C extends CellData<?, ?>> extends IDataSize
 
     public static long getVersionedMaxDeletiontionTime()
     {
-        if (DatabaseDescriptor.getStorageCompatibilityMode().isBefore(5))
-            return MAX_DELETION_TIME_2038_LEGACY_CAP;
-
-        if (DatabaseDescriptor.getStorageCompatibilityMode().disabled())
-            // The whole cluster is 2016, we're out of the 2038/2106 mixed cluster scenario. Shortcut to avoid the 'minClusterVersion' volatile read
-            return MAX_DELETION_TIME;
-        else
-            return MessagingService.Version.supportsExtendedDeletionTime(MessagingService.instance().versions.minClusterVersion)
-                   ? MAX_DELETION_TIME
-                   : MAX_DELETION_TIME_2038_LEGACY_CAP;
+        // Nodes in HCD_1 and CASSANDRA_4 advertise the messaging version of UPGRADING, so the cluster version can't tell
+        // whether a peer still writes formats limited to 2038.
+        return DatabaseDescriptor.getStorageCompatibilityMode().disabled() ? MAX_DELETION_TIME : MAX_DELETION_TIME_2038_LEGACY_CAP;
     }
 
     /**

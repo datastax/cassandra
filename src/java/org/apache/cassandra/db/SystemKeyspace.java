@@ -66,6 +66,7 @@ import org.apache.cassandra.db.compaction.CompactionHistoryTabularData;
 import org.apache.cassandra.db.marshal.ByteBufferAccessor;
 import org.apache.cassandra.db.marshal.BytesType;
 import org.apache.cassandra.db.marshal.LongType;
+import org.apache.cassandra.db.marshal.RedactionUtil;
 import org.apache.cassandra.db.marshal.TimeUUIDType;
 import org.apache.cassandra.db.marshal.TupleType;
 import org.apache.cassandra.db.marshal.UTF8Type;
@@ -100,11 +101,11 @@ import org.apache.cassandra.schema.Tables;
 import org.apache.cassandra.schema.Types;
 import org.apache.cassandra.schema.UserFunctions;
 import org.apache.cassandra.schema.Views;
-import org.apache.cassandra.service.paxos.Ballot;
 import org.apache.cassandra.sensors.Context;
 import org.apache.cassandra.sensors.RequestSensors;
 import org.apache.cassandra.sensors.RequestTracker;
 import org.apache.cassandra.sensors.Type;
+import org.apache.cassandra.service.paxos.Ballot;
 import org.apache.cassandra.service.paxos.Commit;
 import org.apache.cassandra.service.paxos.Commit.Accepted;
 import org.apache.cassandra.service.paxos.Commit.AcceptedWithTTL;
@@ -141,6 +142,7 @@ import static org.apache.cassandra.service.paxos.Commit.latest;
 import static org.apache.cassandra.utils.CassandraVersion.NULL_VERSION;
 import static org.apache.cassandra.utils.CassandraVersion.UNREADABLE_VERSION;
 import static org.apache.cassandra.utils.Clock.Global.currentTimeMillis;
+import static org.apache.cassandra.utils.Clock.Global.nanoTime;
 import static org.apache.cassandra.utils.FBUtilities.now;
 
 public final class SystemKeyspace
@@ -1139,14 +1141,21 @@ public final class SystemKeyspace
      */
     public static PaxosState.Snapshot loadPaxosState(DecoratedKey partitionKey, TableMetadata metadata, long nowInSec)
     {
-        // Track bytes read from the Paxos system table for the commit that initiated Paxos
+        // Track bytes and execution time for reading from system.paxos, staged under PaxosContext then
+        // transferred to the user-table context — consistent with how WRITE_BYTES is handled for paxos writes.
         registerPaxosSensor(Type.READ_BYTES);
+        registerPaxosSensor(Type.READ_EXECUTION_TIME);
 
         String cql = "SELECT * FROM system." + PAXOS + " WHERE row_key = ? AND cf_id = ?";
+        long readStartNanos = nanoTime();
         List<Row> results = QueryProcessor.executeInternalRawWithNow(nowInSec, cql, partitionKey.getKey(), metadata.id.asUUID()).get(partitionKey);
+        RequestSensors sensors = RequestTracker.instance.get();
+        if (sensors != null)
+            sensors.incrementSensor(PaxosContext, Type.READ_EXECUTION_TIME, nanoTime() - readStartNanos);
 
-        // transfer bytes read off of Paxos system table to the user table for the commit that initiated Paxos
+        // transfer read bytes and execution time from system.paxos to the user-table context
         transferPaxosSensorBytes(metadata, Type.READ_BYTES);
+        transferPaxosSensorBytes(metadata, Type.READ_EXECUTION_TIME);
 
         if (results == null || results.isEmpty())
         {
@@ -1342,47 +1351,66 @@ public final class SystemKeyspace
     }
 
     /**
-     * Decorates a paxos comit consumer with methods to track bytes written to the Paxos system table under the context of the user table that initiated Paxos.
-     */
-    private static void trackPaxosBytes(TableMetadata metadata, Runnable paxosCommitConsumer)
-    {
-        // Track bytes written to the Paxos system table for the commit that initiated Paxos
-        registerPaxosSensor(Type.WRITE_BYTES);
-        paxosCommitConsumer.run();
-        // transfer bytes written to the Paxos system table to the user table for the commit that initiated Paxos
-        transferPaxosSensorBytes(metadata, Type.WRITE_BYTES);
-    }
-
-    /**
-     * Decorates a paxos comit consumer with methods to track bytes written to the Paxos system table under the context of the user table that initiated Paxos.
+     * Track bytes written and execution time of the write to the Paxos system table under the context of the user table
+     * that initiated Paxos.
      */
     private static void trackPaxosBytes(Commit commit, Runnable paxosCommitConsumer)
     {
-        // Track bytes written to the Paxos system table for the commit that initiated Paxos
-        registerPaxosSensor(Type.WRITE_BYTES);
-        paxosCommitConsumer.run();
-        // transfer bytes written to the Paxos system table to the user table for the commit that initiated Paxos
-        transferPaxosSensorBytes(commit.update.metadata(), Type.WRITE_BYTES);
+        trackPaxosBytes(commit.update.metadata(), paxosCommitConsumer);
     }
 
+    /**
+     * Track bytes written and execution time of the write to the Paxos system table under the context of the user table
+     * that initiated Paxos.
+     */
+    private static void trackPaxosBytes(TableMetadata metadata, Runnable paxosCommitConsumer)
+    {
+        registerPaxosSensor(Type.WRITE_BYTES);
+        registerPaxosSensor(Type.INDEX_WRITE_BYTES);
+        registerPaxosSensor(Type.WRITE_EXECUTION_TIME);
+        long writeStartNanos = nanoTime();
+        paxosCommitConsumer.run();
+        RequestSensors sensors = RequestTracker.instance.get();
+        if (sensors != null)
+            sensors.incrementSensor(PaxosContext, Type.WRITE_EXECUTION_TIME, nanoTime() - writeStartNanos);
+        // transfer bytes and execution time written to the Paxos system table to the user table for the commit that initiated Paxos
+        transferPaxosSensorBytes(metadata, Type.WRITE_BYTES);
+        transferPaxosSensorBytes(metadata, Type.INDEX_WRITE_BYTES);
+        transferPaxosSensorBytes(metadata, Type.WRITE_EXECUTION_TIME);
+    }
+
+    /**
+     * Registers a sensor of the given {@code type} on {@link #PaxosContext} in the current request's
+     * {@link RequestSensors}.
+     *
+     * <p>This is the one legitimate downstream registration site in the sensors subsystem.
+     * {@link #PaxosContext} is an internal staging context used exclusively by {@link #trackPaxosBytes}:
+     * bytes written to {@code system.paxos} accumulate there during the Paxos write, and are then
+     * transferred to the user-table context and zeroed out via {@link #transferPaxosSensorBytes}. The
+     * context cannot be pre-registered upstream (in {@link org.apache.cassandra.service.StorageProxy})
+     * because it is private to this class and its lifecycle is tightly coupled to the Paxos write
+     * sequence.
+     */
     private static void registerPaxosSensor(Type type)
     {
         RequestSensors sensors = RequestTracker.instance.get();
         if (sensors != null)
-        {
             sensors.registerSensor(PaxosContext, type);
-        }
     }
 
     /**
-     * Populates sensor values of a given {@link Type} associated with the user commit that initiated Paxos.
+     * Transfers the staged {@link #PaxosContext} bytes of the given {@code type} to the user-table
+     * context, then zeros out the staging sensor so it does not contribute to any request-wide
+     * aggregation (e.g. cost calculation).
      */
     private static void transferPaxosSensorBytes(TableMetadata targetSensorMetadata, Type type)
     {
         RequestSensors sensors = RequestTracker.instance.get();
         if (sensors != null)
             sensors.getSensor(PaxosContext, type).ifPresent(paxosSensor -> {
-                sensors.incrementSensor(Context.from(targetSensorMetadata), type, paxosSensor.getValue());
+                double staged = paxosSensor.getValue();
+                sensors.incrementSensor(Context.from(targetSensorMetadata), type, staged);
+                sensors.incrementSensor(PaxosContext, type, -staged);
                 sensors.syncAllSensors();
             });
     }
@@ -1592,6 +1620,28 @@ public final class SystemKeyspace
         executeInternal(format(cql, SchemaConstants.SYSTEM_KEYSPACE_NAME, AVAILABLE_RANGES_V2), keyspace);
     }
 
+    /**
+     * Wipes the whole table rather than deleting per (operation, keyspace): keyspace_name is part of the
+     * partition key, so an operation-scoped delete would have to iterate keyspaces. Safe because the
+     * decommission path is the only reader - see getTransferredRanges. Revisit if another topology
+     * change starts consulting this table.
+     */
+    public static synchronized void resetTransferredRanges()
+    {
+        // Deliberately outside the try/catch below: this is the table the decommission consults, so a failure
+        // to truncate it must fail the decommission. Carrying on with stale entries would skip streaming the
+        // ranges they name, and lose whatever was written to them since the previous attempt.
+        Keyspace.open(SchemaConstants.SYSTEM_KEYSPACE_NAME).getColumnFamilyStore(TRANSFERRED_RANGES_V2).truncateBlockingWithoutSnapshot();
+        try
+        {
+            Keyspace.open(SchemaConstants.SYSTEM_KEYSPACE_NAME).getColumnFamilyStore(LEGACY_TRANSFERRED_RANGES).truncateBlockingWithoutSnapshot();
+        }
+        catch (Throwable t)
+        {
+            logger.warn("failed to truncate system table {} but it should no longer be being consulted", LEGACY_TRANSFERRED_RANGES, t);
+        }
+    }
+
     public static synchronized void updateTransferredRanges(StreamOperation streamOperation,
                                                          InetAddressAndPort peer,
                                                          String keyspace,
@@ -1608,11 +1658,20 @@ public final class SystemKeyspace
         executeInternal(String.format(cql, TRANSFERRED_RANGES_V2), rangesToUpdate, streamOperation.getDescription(), peer.getAddress(), peer.getPort(), keyspace);
     }
 
-    public static synchronized Map<InetAddressAndPort, Set<Range<Token>>> getTransferredRanges(String description, String keyspace, IPartitioner partitioner)
+    // Only consulted on the decommission path, where the leaving node is the only streamer and its
+    // local transferred_ranges_v2 is therefore a complete record of what has already moved.
+    //
+    // Being node-local rules out the other topology changes. Under removenode the surviving replicas
+    // stream, and the node running it need not be one of them, so its local table may record nothing;
+    // even when it is a replica it can only account for its own streams. Move could use it for the
+    // ranges the moving node gives up, but the move path registers no listener so nothing is recorded,
+    // and it would still miss the ranges moving the other way.
+    public static synchronized Map<InetAddressAndPort, Set<Range<Token>>> getTransferredRanges(StreamOperation streamOperation, String keyspace, IPartitioner partitioner)
     {
+        assert streamOperation == StreamOperation.DECOMMISSION : "transferred ranges are only recorded for decommission, got " + streamOperation;
         Map<InetAddressAndPort, Set<Range<Token>>> result = new HashMap<>();
         String query = "SELECT * FROM system.%s WHERE operation = ? AND keyspace_name = ?";
-        UntypedResultSet rs = executeInternal(String.format(query, TRANSFERRED_RANGES_V2), description, keyspace);
+        UntypedResultSet rs = executeInternal(String.format(query, TRANSFERRED_RANGES_V2), streamOperation.getDescription(), keyspace);
         for (UntypedResultSet.Row row : rs)
         {
             InetAddress peerAddress = row.getInetAddress("peer");
@@ -1738,20 +1797,30 @@ public final class SystemKeyspace
 
     public static void writePreparedStatement(String loggedKeyspace, MD5Digest key, String cql, long timestamp)
     {
-        if (PERSIST_PREPARED_STATEMENTS.getBoolean())
+        boolean persist = PERSIST_PREPARED_STATEMENTS.getBoolean();
+
+        if (persist)
         {
             executeInternal(format("INSERT INTO %s (logged_keyspace, prepared_id, query_string) VALUES (?, ?, ?) USING TIMESTAMP ?",
-                                   PreparedStatements.toString()),
+                                   PreparedStatements),
                             loggedKeyspace, key.byteBuffer(), cql, timestamp);
-            logger.debug("stored prepared statement for logged keyspace '{}': '{}'", loggedKeyspace, cql);
         }
-        else
-            logger.debug("not persisting prepared statement for logged keyspace '{}': '{}'", loggedKeyspace, cql);
+
+        if (logger.isDebugEnabled())
+        {
+            // we don't want to directly output the CQL query to logs because it might contain user data
+            String redactedCQL = RedactionUtil.redactUnparsedCQL(cql);
+
+            if (persist)
+                logger.debug("stored prepared statement for logged keyspace '{}': {}", loggedKeyspace, redactedCQL);
+            else
+                logger.debug("not persisting prepared statement for logged keyspace '{}': {}", loggedKeyspace, redactedCQL);
+        }
     }
 
     public static void removePreparedStatement(MD5Digest key)
     {
-        executeInternal(format("DELETE FROM %s WHERE prepared_id = ?", PreparedStatements.toString()),
+        executeInternal(format("DELETE FROM %s WHERE prepared_id = ?", PreparedStatements),
                         key.byteBuffer());
     }
 

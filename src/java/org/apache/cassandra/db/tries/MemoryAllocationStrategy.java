@@ -57,7 +57,22 @@ public interface MemoryAllocationStrategy
 
     /// Returns the number of indexes that have been claimed by the allocation strategy but are not currently in use
     /// (either because they are in various stages of recycling, or have yet to see first use).
+    ///
+    /// This is used for the memory accounting of every mutation of a memtable and must take constant time.
     long indexCountInPipeline();
+
+    /// Called when the trie is not going to be modified anymore (e.g. when it is being flushed). The strategy drops the
+    /// indexes in its recycling pipeline, together with the state it holds to track when they can be reused (index
+    /// block lists and `OpOrder` barriers). The dropped indexes are never reused. As the pipeline only advances on
+    /// mutations, a trie that is no longer mutated would otherwise hold on to this state until it is discarded.
+    ///
+    /// Mutations are not expected after this call. If they do happen, they still work correctly: new indexes are
+    /// allocated, and the indexes released after this call (or not yet issued a barrier when it was made) are recycled
+    /// as usual.
+    default void stopRecycling()
+    {
+        // nothing in base class
+    }
 
     /// Constructs a list of all the indexes that are in the recycling pipeline.
     /// Used to test available and unreachable indexes are the same thing.
@@ -178,6 +193,10 @@ public interface MemoryAllocationStrategy
         /// If not, re-fill the block by allocating a new set of [#REUSE_BLOCK_SIZE] indexes.
         IndexBlockList free;
 
+        /// The number of indexes in all blocks of the [#justReleased] and [#free] lists. Maintained on every change of
+        /// the lists, because walking them would take time proportional to the number of indexes awaiting reuse.
+        int indexCountInPipeline;
+
         /// Called to allocate a new block of indexes to distribute.
         final Allocator allocator;
         final OpOrder opOrder;
@@ -207,19 +226,28 @@ public interface MemoryAllocationStrategy
                     // Nothing available for reuse. Grab more memory.
                     allocator.allocate(free.indexes);
                     free.count = free.indexes.length;
+                    indexCountInPipeline += free.count;
                 }
             }
 
+            --indexCountInPipeline;
             return free.indexes[--free.count];
         }
 
         void advanceFreeTo(IndexBlockList awaitingBarrierHead)
         {
-            // A block is ready for reuse. Switch to it.
+            // A block is ready for reuse. Switch to it, and detach the exhausted block from the queue: if it has been
+            // promoted to the old generation, the link would keep all later blocks reachable until a full marking
+            // of the heap.
+            IndexBlockList exhausted = free;
             free = awaitingBarrierHead;
+            exhausted.nextList = null;
             // Index blocks only enter these lists when the justReleased block is filled. Sanity check that
             // the block is still full.
             assert free.count == free.indexes.length;
+            // The barrier has expired and is no longer needed. Release it (and the OpOrder group it references) instead
+            // of holding on to it while the block is in use.
+            free.barrier = null;
             // We could recycle/pool the IndexBlockList object that free was pointing to before this.
             // As the trie will create and drop many times more objects to end up filling one of these, the
             // potential impact does not appear to justify the extra complexity.
@@ -235,6 +263,7 @@ public interface MemoryAllocationStrategy
             }
 
             justReleased.indexes[justReleased.count++] = index;
+            ++indexCountInPipeline;
         }
 
         @Override
@@ -277,8 +306,22 @@ public interface MemoryAllocationStrategy
         {
             // Some of the releases in the justReleased queue may still be reachable cells.
             // We don't have a way of telling which, so we have to remove everything.
+            // (The dropped blocks are only walked here, once, so this does not add to the amortized cost of recycling.)
+            for (IndexBlockList list = justReleased; list != null; list = list.nextList)
+                indexCountInPipeline -= list.count;
             justReleased.nextList = null;
             justReleased.count = 0;
+        }
+
+        @Override
+        public void stopRecycling()
+        {
+            // Drop the pipeline. The cells in it will never be released.
+            free.nextList = null;
+            awaitingBarrierTail = free;
+            justReleased.nextList = null;
+            // Only the indexes in the active free block and the block being filled remain.
+            indexCountInPipeline = free.count + justReleased.count;
         }
 
         /**
@@ -287,14 +330,11 @@ public interface MemoryAllocationStrategy
         @Override
         public long indexCountInPipeline()
         {
-            long count = 0;
-            for (IndexBlockList list = justReleased; list != null; list = list.nextList)
-                count += list.count;
-            for (IndexBlockList list = free; list != null; list = list.nextList) // includes awaiting barrier
-                count += list.count;
-            return count;
+            return indexCountInPipeline;
         }
 
+        /// Walks the lists to collect the indexes. Unlike [#indexCountInPipeline()], this does not rely on any count
+        /// maintained on the side, which makes it suitable for checking that count.
         @Override
         public IntArrayList indexesInPipeline()
         {
@@ -334,6 +374,18 @@ public interface MemoryAllocationStrategy
             // Ensure that the block we move to has been cleared. While we are at it, also clear other ones that are ready.
             clearIndexBlocksAndAdvanceTail();
             super.advanceFreeTo(newFreeBlock);
+        }
+
+        @Override
+        public void stopRecycling()
+        {
+            // Clearing only advances on mutations, so without this the blocks whose barrier expired after the last
+            // mutation would keep their references until the trie is discarded. Clear them now.
+            clearIndexBlocksAndAdvanceTail();
+            // The remaining blocks may still be referenced by readers. Their barriers are released below, so we can no
+            // longer tell when it is safe to clear them; leave their references in place.
+            clearedTail = null;
+            super.stopRecycling();
         }
 
         private void clearIndexBlocksAndAdvanceTail()

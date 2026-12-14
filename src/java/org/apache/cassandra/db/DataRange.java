@@ -354,7 +354,7 @@ public class DataRange
         {
             Token.KeyBound keyBound = (Token.KeyBound) pos;
             builder.append(getOperator(isStart, isStart == keyBound.isMinimumBound)).append(' ');
-            builder.append(redaction == Redaction.REDACT ? "?" : keyBound.getToken());
+            builder.append(redaction.shouldRedact() ? "?" : keyBound.getToken());
         }
     }
 
