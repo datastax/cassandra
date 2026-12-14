@@ -36,6 +36,8 @@ import org.apache.cassandra.db.marshal.Int32Type;
 import org.apache.cassandra.db.marshal.ListType;
 import org.apache.cassandra.db.marshal.MapType;
 import org.apache.cassandra.db.partitions.PartitionUpdate;
+import org.apache.cassandra.db.rows.CellData;
+import org.apache.cassandra.db.rows.UnfilteredRowIterator;
 import org.apache.cassandra.exceptions.ConfigurationException;
 import org.apache.cassandra.io.util.DataInputBuffer;
 import org.apache.cassandra.io.util.DataInputPlus;
@@ -53,7 +55,6 @@ import static org.apache.cassandra.utils.ByteBufferUtil.bytes;
 import static org.apache.cassandra.utils.TimeUUID.Generator.nextTimeUUID;
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertTrue;
 
 public class BatchlogTest
 {
@@ -146,10 +147,23 @@ public class BatchlogTest
                                         expiringCells(timestamp),
                                         deletionsAfter2038(timestamp));
 
-        // (the last one still holds what its partition deletion covers: the range tombstone and the three rows)
+        // (the last one still serializes what its partition deletion covers: the two bounds of the range tombstone and
+        // the three rows, read as the serializer reads them, after shadowing)
         PartitionUpdate after2038 = corpus.get(corpus.size() - 1).getPartitionUpdates().iterator().next();
-        assertTrue(after2038.deletionInfo().hasRanges());
-        assertEquals(3, after2038.rowCount());
+        int markers = 0;
+        int rows = 0;
+        try (UnfilteredRowIterator partition = after2038.unfilteredIterator())
+        {
+            while (partition.hasNext())
+            {
+                if (partition.next().isRangeTombstoneMarker())
+                    markers++;
+                else
+                    rows++;
+            }
+        }
+        assertEquals(2, markers);
+        assertEquals(3, rows);
 
         for (Mutation mutation : corpus)
         {
@@ -206,11 +220,14 @@ public class BatchlogTest
     }
 
     /**
-     * Partition 6: every kind of deletion and an expiring cell, written as if the clock were after 2038. Their local
-     * deletion times, in seconds, are then above {@link Integer#MAX_VALUE}: the one value that the readers at 12 and at
-     * the current version do not understand the same way, so the one most likely to be written differently. The
-     * partition deletion and the range tombstone are older than what they cover, or they would shadow it and the
-     * update would hold the partition deletion alone.
+     * Partition 6: every kind of deletion and an expiring cell, written as if the clock were after 2038. The local
+     * deletion times of the deletions, in seconds, are then above {@link Integer#MAX_VALUE} in every mode: the one
+     * value that the readers at 12 and at the current version do not understand the same way, so the one most likely
+     * to be written differently. The expiration of the expiring cell and of its row is above it only in the storage
+     * compatibility mode NONE (test-latest): in the other modes, HCD_1 among them, the default of the unit tests, it
+     * is capped below 2038 when the cell is built ({@link CellData#getVersionedMaxDeletiontionTime}). The partition
+     * deletion and the range tombstone are older than what they cover, or they would shadow it when the update is
+     * read for serialization, and the partition deletion alone would be serialized.
      */
     private static Mutation deletionsAfter2038(long timestamp)
     {
