@@ -198,10 +198,10 @@ public class CassandraOnHeapGraph<T> implements Accountable
         this.context = context;
         this.memtable = memtable;
         this.column = context.getDefinition();
-        // A memtable index builds its graph with compressed codes (Affine INT8 by default) and reranks with
+        // With the aint8 or pq setting, a memtable index builds its graph with compressed codes and reranks with
         // full-precision vectors, read from the memtable's stored cells where the memtable keeps them in place.
-        // Indexes built for writing (compaction, index builds), versions without V5 postings and the fp setting keep
-        // the full-precision graph.
+        // Indexes built for writing (compaction, index builds), versions without V5 postings and the fp setting (the
+        // default) keep the full-precision graph.
         String liveKind = CassandraRelevantProperties.SAI_VECTOR_LIVE_INDEX.getString();
         boolean compressedLive = forSearching && memtable != null && usesCompressedLiveIndex(context.version());
         memtableVectors = compressedLive ? new MemtableVectorValues(dimension) : null;
