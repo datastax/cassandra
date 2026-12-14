@@ -156,6 +156,8 @@ public class CassandraOnHeapGraph<T> implements Accountable
     // the model liveIndex started from (StreamingAffineInt8Index.Model or StreamingPQIndex.Model);
     // null when it started cold, and for full-precision indexes
     private final Object liveModel;
+    // this memtable index's number among the column's memtable indexes, for the model it records at flush
+    private final long liveIndexSequence;
     // null when the graph is built by liveIndex; see builder()
     private final GraphIndexBuilder builder;
     private final IndexContext context;
@@ -249,6 +251,7 @@ public class CassandraOnHeapGraph<T> implements Accountable
         JVectorVersionUtil.applyGraphBuilderSettings();
         if (compressedLive)
         {
+            liveIndexSequence = context.nextLiveIndexSequence();
             builder = null;
             Function<BuildScoreProvider, GraphIndexBuilder> builders =
                 scores -> new GraphIndexBuilder(scores, dimension, maxDegree, beamWidth, overflow, alpha, hierarchy);
@@ -303,6 +306,7 @@ public class CassandraOnHeapGraph<T> implements Accountable
         else
         {
             liveModel = null;
+            liveIndexSequence = 0;
             liveIndex = null;
             builder = new GraphIndexBuilder(vectorValues, similarityFunction, maxDegree, beamWidth, overflow, alpha, hierarchy);
         }
@@ -394,6 +398,47 @@ public class CassandraOnHeapGraph<T> implements Accountable
         if (liveIndex instanceof StreamingPQIndex)
             return ((StreamingPQIndex) liveIndex).mean();
         return null;
+    }
+
+    /**
+     * The mean of the vectors this flush writes, from the live index's mean of every vector it added: the running mean
+     * in reverse takes the removed vectors out, or when they are at least as many as the kept ones, the kept ones are
+     * averaged directly (removing nearly all would leave little but rounding error), so at most half are read.
+     */
+    private VectorFloat<?> writtenMean(VectorFloat<?> addedMean)
+    {
+        int dimension = memtableVectors.dimension();
+        int added = memtableVectors.size();
+        int removed = deletedOrdinals.size();
+        int kept = added - removed;
+        double[] sum = new double[dimension];
+        VectorFloat<?> scratch = vts.createFloatVector(dimension);
+        if (removed < kept)
+        {
+            for (int d = 0; d < dimension; d++)
+                sum[d] = (double) addedMean.get(d) * added;
+            IntHashSet.IntIterator it = deletedOrdinals.iterator();
+            while (it.hasNext())
+                addVector(sum, scratch, it.nextValue(), -1);
+        }
+        else
+        {
+            for (int ordinal = 0; ordinal < added; ordinal++)
+                if (!deletedOrdinals.contains(ordinal))
+                    addVector(sum, scratch, ordinal, 1);
+        }
+        VectorFloat<?> mean = vts.createFloatVector(dimension);
+        for (int d = 0; d < dimension; d++)
+            mean.set(d, (float) (sum[d] / kept));
+        return mean;
+    }
+
+    /** Adds {@code sign} times the memtable's vector at {@code ordinal} to {@code sum}, read through {@code scratch}. */
+    private void addVector(double[] sum, VectorFloat<?> scratch, int ordinal, int sign)
+    {
+        memtableVectors.getVectorInto(ordinal, scratch, 0);
+        for (int d = 0; d < sum.length; d++)
+            sum[d] += sign * scratch.get(d);
     }
 
     /**
@@ -784,7 +829,7 @@ public class CassandraOnHeapGraph<T> implements Accountable
                        : liveIndex instanceof StreamingPQIndex ? ((StreamingPQIndex) liveIndex).model()
                        : null;
         if (model != null)
-            context.setLiveIndexModel(model);
+            context.setLiveIndexModel(model, liveIndexSequence);
         var it = postingsMap.entrySet().iterator();
         while (it.hasNext()) {
             var entry = it.next();

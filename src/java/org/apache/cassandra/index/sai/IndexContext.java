@@ -28,6 +28,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 import javax.annotation.Nonnull;
@@ -149,9 +150,12 @@ public class IndexContext
     private final VectorSimilarityFunction vectorSimilarityFunction;
 
     private final ConcurrentMap<Memtable, MemtableIndex> liveMemtables = new ConcurrentHashMap<>();
-    // the model of the last flushed memtable index (StreamingAffineInt8Index.Model or StreamingPQIndex.Model), which the
-    // next memtable index of the same kind starts from; null until a memtable index has one (so after a restart)
-    private final AtomicReference<Object> liveIndexModel = new AtomicReference<>();
+    // the model of the newest memtable index flushed so far (StreamingAffineInt8Index.Model or StreamingPQIndex.Model),
+    // which the next memtable index of the same kind starts from; null until a memtable index has one (so after a
+    // restart). Memtable indexes are numbered as they are created, so a flush finishing after a newer one's keeps the
+    // newer model.
+    private final AtomicReference<LiveIndexModel> liveIndexModel = new AtomicReference<>();
+    private final AtomicLong liveIndexSequence = new AtomicLong();
 
     private final IndexViewManager viewManager;
     @SuppressWarnings("OptionalUsedAsFieldOrParameterType")
@@ -707,13 +711,36 @@ public class IndexContext
     @Nullable
     public Object getLiveIndexModel()
     {
-        return liveIndexModel.get();
+        LiveIndexModel current = liveIndexModel.get();
+        return current == null ? null : current.model;
     }
 
-    /** Records the model of a flushed memtable index, for the next memtable index to start from. */
-    public void setLiveIndexModel(Object model)
+    /** The number of a new memtable index: memtable indexes created later have higher numbers. */
+    public long nextLiveIndexSequence()
     {
-        liveIndexModel.set(model);
+        return liveIndexSequence.incrementAndGet();
+    }
+
+    /**
+     * Records the model of a flushed memtable index, numbered {@code sequence}, for the next memtable index to start
+     * from, unless a newer memtable index already recorded its own.
+     */
+    public void setLiveIndexModel(Object model, long sequence)
+    {
+        liveIndexModel.accumulateAndGet(new LiveIndexModel(model, sequence),
+                                        (current, flushed) -> current != null && current.sequence > flushed.sequence ? current : flushed);
+    }
+
+    private static final class LiveIndexModel
+    {
+        final Object model;
+        final long sequence;
+
+        LiveIndexModel(Object model, long sequence)
+        {
+            this.model = model;
+            this.sequence = sequence;
+        }
     }
 
     public View getReferencedView(long timeoutNanos)
