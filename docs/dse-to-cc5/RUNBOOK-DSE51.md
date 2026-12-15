@@ -701,16 +701,19 @@ the node must be drained first, and so are the files of HCD 2.0's own tables of 
 snapshot of section 3b step 1 is not used. The *rollback from the snapshot*, steps 0 to 6 below, restores the `system`
 and `system_schema` tables from that snapshot; it is the fallback, taken only when:
 * the check of the rollback in place (step 2 there) blocks on the sstables, the definitions or the indexes of
-  `system_schema` and `system` (`SSTABLE_HEADER`, `SCHEMA_DEFINITIONS`, `SAI_INDEXES`, or `SCHEMA_UNREADABLE` that
-  stays), which the restore replaces;
+  `system_schema` and `system`, on `system.local` or on `system.paxos` (`SSTABLE_HEADER`, `SCHEMA_DEFINITIONS`,
+  `SAI_INDEXES`, `RELEASE_VERSION`, `PAXOS_WITHOUT_TTL`, or `SCHEMA_UNREADABLE` or `PAXOS_UNREADABLE` that stays), which
+  the restore replaces;
+* DSE 5.1 does not start in place, or logs at its start an ERROR that step 4 there does not list ("After a start in
+  place that failed" below);
 * or a schema change was made with `allow_ddl` during the upgrade, which the check in place does not always detect
   (section 0);
 * or the upgrade owner decides so.
 
 Neither way removes what HCD 2.0 wrote outside the mode in the other keyspaces: the check of both stops on it
-(`SSTABLE_FORMAT`, "Every sstable at `me` first"). Once DSE 5.1 has started in place, this runbook has no way back from
-the snapshot for the node: if DSE 5.1 does not start, or logs any ERROR at its start, stop it and report; the way on is
-the upgrade owner's decision.
+(`SSTABLE_FORMAT`, "Every sstable at `me` first"). Once DSE 5.1 has started in place, HCD 2.0 does not start again on
+the node (the drop-in `rolled-back.conf` of step 3 there): the only way on from a start that failed is the rollback from
+the snapshot.
 
 <a id="s4-inplace"></a>**The rollback in place.**
 1. <a id="s4-ip1"></a>Steps 0 to 3 below: the batches, `nodetool disablebinary` and the wait of 15 s, the hints for
@@ -740,20 +743,28 @@ the upgrade owner's decision.
    directories: <error>`, or `system_schema.indexes`) or `OWN_TABLES_UNREADABLE` (`cannot list the directories of this
    software's own tables, whose files the rollback removes: <list>`), run the check again as root or as DSE's OS user;
    if `SCHEMA_UNREADABLE` stays, take the rollback from the snapshot from its step 4, and if `OWN_TABLES_UNREADABLE`
-   stays, stop and report it to the upgrade owner. Never start DSE 5.1 while a blocking finding remains (the one
-   exception: `MARKER_NOT_FOUND`, as step 4 says).
-3. <a id="s4-ip3"></a>Remove what the check's `ROLLBACK_REMOVES` note lists: HCD 2.0's commit log segments
-   (`CommitLog-7-*.log`), its saved caches (`saved_caches/*`), and the files of HCD 2.0's own tables of `system` and
-   `system_schema`, those DSE 5.1.51 does not have (`peers_v2`, `_paxos_repair_state` and the others; their directories,
-   snapshots and backups stay): DSE 5.1 does not load them, and a later upgrade of the node would take them as they are,
-   though DSE 5.1 changes its own tables meanwhile (its peers, its Paxos proposals). Keep everything else (its
-   `ROLLBACK_KEEPS` note lists part of it): `<metadata_directory>/dse-upgrade-in-progress` and
-   `dse51-resource-index-fill-owed` (as step 6 says), the hints files of version 1 with their `.crc32` and
-   `-Statistics.hints` companions, DSE 5.1's own commit log segments (`CommitLog-6-*.log`), which DSE 5.1 replays, the
-   `me` sstables, and DSE 5.1.51's tables of `system` and `system_schema` as they are; the `SAI+` component files as
-   step 6 says. Then the drop-in `rolled-back.conf`, DSE's configuration, the start of DSE 5.1 and the checks after it
-   as the paragraph after the list of step 6 says, without `/tmp/paxos-reads-after-start.cql` (in place there are no
-   Paxos reads).
+   stays, stop and report it to the upgrade owner. It also reads `system.local` and `system.paxos`: on `RELEASE_VERSION`
+   (`system.local records the release version <version>, which DSE 5.1.51 cannot parse at its start`) or
+   `PAXOS_WITHOUT_TTL` (`rows of system.paxos with cells written without a TTL, which DSE 5.1.51 never purges: <n>`,
+   after a run of the node with `paxos_state_purging` other than `legacy`), take the rollback from the snapshot from its
+   step 4; on `PAXOS_UNREADABLE` (`cannot read system.paxos of the data directories: <error>`), as for
+   `SCHEMA_UNREADABLE`; on `NODE_DATA_MISSING` (`no row of system.local in <directories>, so they do not hold this
+   node's data`, or the same for the definitions of `system_schema.columns`), the data directories are not those of the
+   node: run the check again with `--data-dir` for each data directory of HCD 2.0's `cassandra.yaml`, and if it stays,
+   stop and report it to the upgrade owner. Never start DSE 5.1 while a blocking finding remains (the one exception:
+   `MARKER_NOT_FOUND`, as step 4 says).
+3. <a id="s4-ip3"></a>Remove every path the check's `ROLLBACK_REMOVES` note lists (in place it lists every path, as
+   `inputs.to_remove` of its JSON report does): HCD 2.0's commit log segments (`CommitLog-7-*.log`), its saved caches
+   (`saved_caches/*`), and the files of HCD 2.0's own tables of `system` and `system_schema`, those DSE 5.1.51 does not
+   have (`peers_v2`, `_paxos_repair_state` and the others; their directories, snapshots and backups stay): DSE 5.1 does
+   not load them, and a later upgrade of the node would take them as they are, though DSE 5.1 changes its own tables
+   meanwhile (its peers, its Paxos proposals). Keep everything else (its `ROLLBACK_KEEPS` note lists part of it):
+   `<metadata_directory>/dse-upgrade-in-progress` and `dse51-resource-index-fill-owed` (as step 6 says), the hints files
+   of version 1 with their `.crc32` and `-Statistics.hints` companions, DSE 5.1's own commit log segments
+   (`CommitLog-6-*.log`), which DSE 5.1 replays, the `me` sstables, and DSE 5.1.51's tables of `system` and
+   `system_schema` as they are; the `SAI+` component files as step 6 says. Then the drop-in `rolled-back.conf`, DSE's
+   configuration, the start of DSE 5.1 and the checks after it as the paragraph after the list of step 6 says, without
+   `/tmp/paxos-reads-after-start.cql` (in place there are no Paxos reads).
 4. <a id="s4-ip4"></a><a id="s4-logs"></a>What to expect in the logs at the start of DSE 5.1: the INFO `Detected version
    upgrade from <version> to 3.11.3.5151, snapshotting system keyspace`, where `<version>` is the `release_version` HCD
    2.0 recorded in `system.local`, with which DSE 5.1 takes a snapshot of the `system` tables, tagged
@@ -762,6 +773,20 @@ the upgrade owner's decision.
    its start. The node can be upgraded again later with section 3: its marker stays, and its section 3b step 1 takes a
    new `pre-hcd-*` snapshot, so remove the one of this upgrade first (`nodetool clearsnapshot -t pre-hcd-<UTC
    timestamp>`).
+
+<a id="s4-failed"></a>**After a start in place that failed.** DSE 5.1 does not start in place, or logs at its start an
+ERROR that step 4 of the rollback in place does not list. HCD 2.0 stays stopped and disabled (the drop-in
+`rolled-back.conf` of step 3 of the rollback in place). If DSE 5.1 still runs, run `nodetool replaybatchlog` and the
+check of step 0 below on it, then stop it: the restore replaces `system.batches`, so a batch DSE 5.1 still kept at its
+stop is lost, with the atomicity of its writes. Keep the node's files as they are, the `pre-hcd-*` snapshot of section
+3b step 1 and DSE 5.1's logs, and report to the upgrade owner. With the upgrade owner's go-ahead, take the rollback from
+the snapshot from step 4, with these differences. Steps 0 to 3 do not apply. Step 4's `--paxos-rollback` run prints
+`Precondition, not verified by the tool: HCD 2.0 stopped after a successful drain, DSE not started`; here it compares
+with the snapshot the `system.paxos` sstables HCD 2.0 and DSE 5.1 left, and its reads are run as written. Step 4's
+`--rollback-check` keeps DSE 5.1's own commit log segments (`CommitLog-6-*.log`, in its `ROLLBACK_KEEPS` note): what DSE
+5.1 took since its start in place and did not flush is in them, and DSE 5.1 replays them at its next start over the
+restored tables. A finding of that check whose remedy starts HCD 2.0 has no remedy here: stop and report it. Then steps
+5 and 6 as written; the restore replaces `system.local`, its release version included.
 
 <a id="s4-snapshot"></a>**The rollback from the snapshot.** Steps 0 to 6; steps 0 to 3 are also those of the rollback in
 place.

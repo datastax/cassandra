@@ -1019,18 +1019,18 @@ snapshot, before the restore of `system` and `system_schema`; with `--in-place`,
 restores nothing. It reads file names, the descriptors and entries of the hints files, the entries of the commit log
 segments (counted, never decoded), with `--in-place` the serialization headers of the sstables of DSE 5.1.51's tables of
 `system` and `system_schema`, and `system.local`, `system.peers`, `system.batches` and, with `--in-place`,
-`system_schema.columns` and `system_schema.indexes` from scratch copies, and writes nothing to the node. Its directories
-come from DSE's `cassandra.yaml`: pass `--commitlog-dir`, `--hints-dir`, `--metadata-dir` and `--saved-caches-dir` where
-HCD 2.0's `cassandra.yaml` sets others, and, without `--in-place`, `--snapshot <tag>` when the node has several
-`pre-hcd-*` snapshots (with `--in-place` it is a usage error: `--snapshot does not apply to --rollback-check
---in-place`). It takes no other option but `--dse-home`, `--conf-dir`, `--cassandra-yaml`, `--data-dir`, `--json` and
-`--help`, and refuses a node inspected as DSE 6 (exit 2). `--in-place` without `--rollback-check` is a usage error too:
-`--in-place applies only to --rollback-check`, or with another mode `--in-place does not apply to --<mode>`. Exit 0: the
-node can go back to DSE 5.1 (warnings allowed); 1: a blocking finding; 2: a usage or inspection error. Never start DSE
-5.1 while a blocking finding remains. The report is a node report of `kind` `rollback_check` (format 2), with
-`inputs.to_remove`, `inputs.kept`, `inputs.dse_home` and, with `--in-place`, `inputs.rollback` `in place`; the screen
-output is titled `DSE 5.1 rollback check of this node`, with `, in place` after it with `--in-place`. The findings below
-are those of both, but where one says it is of one of them.
+`system_schema.columns`, `system_schema.indexes` and `system.paxos` from scratch copies, and writes nothing to the node.
+Its directories come from DSE's `cassandra.yaml`: pass `--commitlog-dir`, `--hints-dir`, `--metadata-dir` and
+`--saved-caches-dir` where HCD 2.0's `cassandra.yaml` sets others, and, without `--in-place`, `--snapshot <tag>` when
+the node has several `pre-hcd-*` snapshots (with `--in-place` it is a usage error: `--snapshot does not apply to
+--rollback-check --in-place`). It takes no other option but `--dse-home`, `--conf-dir`, `--cassandra-yaml`,
+`--data-dir`, `--json` and `--help`, and refuses a node inspected as DSE 6 (exit 2). `--in-place` without
+`--rollback-check` is a usage error too: `--in-place applies only to --rollback-check`, or with another mode `--in-place
+does not apply to --<mode>`. Exit 0: the node can go back to DSE 5.1 (warnings allowed); 1: a blocking finding; 2: a
+usage or inspection error. Never start DSE 5.1 while a blocking finding remains. The report is a node report of `kind`
+`rollback_check` (format 2), with `inputs.to_remove`, `inputs.kept`, `inputs.dse_home` and, with `--in-place`,
+`inputs.rollback` `in place`; the screen output is titled `DSE 5.1 rollback check of this node`, with `, in place` after
+it with `--in-place`. The findings below are those of both, but where one says it is of one of them.
 
 - **`UNREADABLE_INPUT`**, blocking: `cannot read cassandra.yaml ..., so the directories are DSE's defaults or those
   given`: run the tool as the user DSE runs as (or root), or point it at the file (`--cassandra-yaml`, `--conf-dir`,
@@ -1067,29 +1067,42 @@ are those of both, but where one says it is of one of them.
 - **`SNAPSHOT`**, info, not with `--in-place`: `the restore of system and system_schema takes the snapshot <tag>`.
 - **`SSTABLE_HEADER`**, blocking, with `--in-place` only: `sstables of system and system_schema whose serialization
   header DSE 5.1.51's definition of their table does not match: <keyspace>.<table> <file> (<what>)`, where `<what>` is
-  `column <c>, which DSE 5.1.51 does not have`, `column <c>, which is static in DSE 5.1.51`, `column <c> of type <t>,
-  where DSE 5.1.51 has <t'>` (each also as `static column …`, then `which is regular in DSE 5.1.51` for the second),
-  `partition key <types>, where DSE 5.1.51 has <types>`, `clustering <types>, where DSE 5.1.51 has <types>` (`none` for
-  no column, `<type> DESC` for a column in descending order), `no definition of the table in system_schema` or `its
-  serialization header cannot be read: <error>`; or `<keyspace>.<table> <directory> (its files cannot be listed:
-  <error>)` for a table directory without a transaction log whose files cannot be listed. The definitions are the rows
-  of the node's `system_schema.columns` for DSE 5.1.51's tables of `system` and `system_schema`; an sstable needs that
-  definition's partition key and clustering and no column it lacks. A table created or altered in the mode with
-  `allow_ddl` writes `system_schema.tables` with a column DSE 5.1.51 does not have; the other schema changes made with
-  `allow_ddl` (drops, types, functions, aggregates, keyspaces) are not detected (take the rollback from the snapshot
-  after any of them). The tables DSE 5.1.51 does not have are not checked (`ROLLBACK_REMOVES` lists the files of HCD
-  2.0's own), nor the sstables of snapshots and backups. On this finding the node does not go back in place: take the
-  rollback from the snapshot ([RUNBOOK-DSE51.md](RUNBOOK-DSE51.md) section 4), whose restore replaces those tables.
+  `column <c>, which DSE 5.1.51 does not have`, `column <c> of type <t>, where DSE 5.1.51 has <t'>`, `partition key
+  <types>, where DSE 5.1.51 has <types>`, `clustering <types>, where DSE 5.1.51 has <types>` (`none` for no column,
+  `<type> DESC` for a column in descending order), `no definition of the table in system_schema` or `its serialization
+  header cannot be read: <error>`; or `<keyspace>.<table> <directory> (its files cannot be listed: <error>)` for a table
+  directory without a transaction log whose files cannot be listed. The definitions are the rows of the node's
+  `system_schema.columns` for DSE 5.1.51's tables of `system` and `system_schema`; an sstable needs that definition's
+  partition key and clustering and no column it lacks. A table created or altered in the mode with `allow_ddl` writes
+  `system_schema.tables` with a column DSE 5.1.51 does not have; the other schema changes made with `allow_ddl` (drops,
+  types, functions, aggregates, keyspaces) are not detected (take the rollback from the snapshot after any of them). The
+  tables DSE 5.1.51 does not have are not checked (`ROLLBACK_REMOVES` lists the files of HCD 2.0's own), nor the
+  sstables of snapshots and backups. On this finding the node does not go back in place: take the rollback from the
+  snapshot ([RUNBOOK-DSE51.md](RUNBOOK-DSE51.md) section 4), whose restore replaces those tables.
 - **`SCHEMA_DEFINITIONS`**, blocking, with `--in-place` only: `system_schema defines tables of system and system_schema
   DSE 5.1.51 does not have, so its definitions of these keyspaces were written by this software: <list>`. The sstables
   are then not checked against them. Take the rollback from the snapshot.
 - **`SCHEMA_UNREADABLE`**, blocking, with `--in-place` only: `cannot read system_schema.columns of the data directories:
-  <error>` (also for a column of a kind the tool does not know), `cannot read system_schema.indexes of the data
-  directories: <error>`. Run the tool as the user HCD 2.0 runs as (or root); if it stays, take the rollback from the
-  snapshot.
+  <error>`, `cannot read system_schema.indexes of the data directories: <error>`. Run the tool as the user HCD 2.0 runs
+  as (or root); if it stays, take the rollback from the snapshot.
 - **`SAI_INDEXES`**, blocking, with `--in-place` only: `SAI indexes in system_schema.indexes, whose class DSE 5.1.51
   does not have: <keyspace>.<table>.<index>, …` (an index whose `class_name` is SAI's class or its alias `sai`, created
   on a node started with `allow_ddl`). Take the rollback from the snapshot, whose restore replaces `system_schema`.
+- **`NODE_DATA_MISSING`**, blocking, with `--in-place` only: `no row of system.local in <directories>, so they do not
+  hold this node's data`, `no definition of the tables of system and system_schema in system_schema.columns of
+  <directories>, so they do not hold this node's data`. The data directories are not the node's: run the tool again
+  with `--data-dir` for each data directory of HCD 2.0's `cassandra.yaml`; if the finding stays, stop and report it to
+  the upgrade owner.
+- **`RELEASE_VERSION`**, blocking, with `--in-place` only: `system.local records the release version <version>, which
+  DSE 5.1.51 cannot parse at its start` (a version with a build suffix, such as `-<commit>` after its fourth number).
+  DSE 5.1.51 parses that value as the version it upgrades from, and does not start on it. Take the rollback from the
+  snapshot, whose restore replaces `system.local`.
+- **`PAXOS_WITHOUT_TTL`**, blocking, with `--in-place` only: `rows of system.paxos with cells written without a TTL,
+  which DSE 5.1.51 never purges: <n>` (written while `paxos_state_purging` was not `legacy`). DSE 5.1.51 purges
+  `system.paxos` only by the TTL, so such a row would stay for good, an accepted proposal of a failed round with it.
+  Take the rollback from the snapshot, whose restore replaces `system.paxos`.
+- **`PAXOS_UNREADABLE`**, blocking, with `--in-place` only: `cannot read system.paxos of the data directories:
+  <error>`. As for `SCHEMA_UNREADABLE`.
 - **`OWN_TABLES_UNREADABLE`**, blocking, with `--in-place` only: `cannot list the directories of this software's own
   tables, whose files the rollback removes: <list>`. Run the tool as the user HCD 2.0 runs as (or root); if the finding
   stays, stop and report it to the upgrade owner.
@@ -1180,7 +1193,9 @@ are those of both, but where one says it is of one of them.
 - **`ROLLBACK_REMOVES`**, info: `files the rollback removes before DSE 5.1 starts: <list>` (HCD 2.0's commit log
   segments, `CommitLog-7-*.log`, the saved caches and, with `--in-place`, the files of HCD 2.0's own tables of `system`
   and `system_schema`, which DSE 5.1.51 does not have, `peers_v2` and `_paxos_repair_state` among them, not those of
-  their snapshots and backups). Remove them before DSE 5.1 starts.
+  their snapshots and backups). With `--in-place` it lists every path, as `inputs.to_remove` of the JSON report does;
+  without, it lists the first 100 and counts the others, and `inputs.to_remove` lists them all. Remove them before DSE
+  5.1 starts.
 - **`ROLLBACK_KEEPS`**, info: `kept by the rollback: <list>` (without `--in-place` the snapshot, which the restore
   takes; DSE 5.1's own commit log segments, `CommitLog-6-*.log`, which DSE 5.1 replays, the version-1 hints with their
   companions, the marker, `dse51-resource-index-fill-owed`). Keep them.
