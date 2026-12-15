@@ -196,6 +196,8 @@ public class V1OnDiskFormat implements OnDiskFormat
     {
         IndexContext context = index.getIndexContext();
         IndexComponents.ForWrite perIndexComponents = indexDescriptor.newPerIndexComponentsForWrite(context);
+        // If we're not flushing, we haven't yet started the initialization build, or the components are written at
+        // another version than the memtable index's, flush from SSTable contents.
         if (tracker.opType() != OperationType.FLUSH
             || !index.canFlushFromMemtableIndex()
             || !perIndexComponents.version().equals(context.version()))
