@@ -25,7 +25,9 @@ import io.github.jbellis.jvector.vector.VectorizationProvider;
 import io.github.jbellis.jvector.vector.types.FloatArray;
 import io.github.jbellis.jvector.vector.types.VectorFloat;
 import io.github.jbellis.jvector.vector.types.VectorTypeSupport;
+import org.apache.cassandra.db.memtable.Memtable;
 import org.apache.cassandra.utils.memory.MemoryUtil;
+import org.github.jamm.Unmetered;
 
 /**
  * A memtable index's vector held by the memtable: the incoming vector until the write that added it completes, then
@@ -57,11 +59,15 @@ public final class MemtableVector implements VectorFloat<float[]>, FloatArray
     private volatile long address;
     private volatile ByteBuffer heap;
     private volatile int heapStart;
+    // the memtable whose stored cell this reads once attached; null for lookup keys and copies, which never attach
+    @Unmetered
+    private final Memtable memtable;
 
-    public MemtableVector(VectorFloat<?> incoming)
+    public MemtableVector(VectorFloat<?> incoming, Memtable memtable)
     {
         this.dimension = incoming.length();
         this.incoming = incoming;
+        this.memtable = memtable;
         long h = dimension;
         for (int i = 0; i < dimension; i++)
             h = (h ^ Float.floatToIntBits(incoming.get(i))) * 0x9E3779B97F4A7C15L;
@@ -97,10 +103,22 @@ public final class MemtableVector implements VectorFloat<float[]>, FloatArray
         return 0;
     }
 
+    /**
+     * The stored copy's native address, 0 for a heap copy. Fails once the memtable has started discarding, when its
+     * memory may already be freed, so a read that outlives its memtable throws instead of reading freed memory.
+     */
+    private long storedBase()
+    {
+        if (memtable.isDiscarded())
+            throw new IllegalStateException("A vector index read a stored vector of " + memtable +
+                                            " after the memtable was discarded");
+        return address;
+    }
+
     /** The stored copy's floats (big-endian): the heap buffer, or {@code view} pointed at the native copy. */
     private ByteBuffer stored(ThreadLocal<ByteBuffer> view)
     {
-        long base = address;
+        long base = storedBase();
         if (base == 0)
             return heap;
         ByteBuffer v = view.get();
@@ -145,7 +163,7 @@ public final class MemtableVector implements VectorFloat<float[]>, FloatArray
     public long storedAddress()
     {
         // incoming is cleared after the address is set, so a reader that sees it cleared sees the address
-        return incoming == null ? address : 0;
+        return incoming == null ? storedBase() : 0;
     }
 
     /** Whether this still holds the incoming vector, its own copy, rather than reading the memtable's. */
@@ -160,7 +178,7 @@ public final class MemtableVector implements VectorFloat<float[]>, FloatArray
         VectorFloat<?> current = incoming;
         if (current != null)
             return current.get(i);
-        long base = address;
+        long base = storedBase();
         if (base != 0)
         {
             ByteBuffer view = nativeView.get();
@@ -179,7 +197,7 @@ public final class MemtableVector implements VectorFloat<float[]>, FloatArray
             destination.copyFrom(current, 0, offset, dimension);
             return;
         }
-        long base = address;
+        long base = storedBase();
         if (base != 0)
         {
             ByteBuffer view = nativeView.get();
@@ -212,7 +230,7 @@ public final class MemtableVector implements VectorFloat<float[]>, FloatArray
                 result[i] = current.get(i);
             return result;
         }
-        long base = address;
+        long base = storedBase();
         if (base != 0)
         {
             ByteBuffer view = nativeView.get();
@@ -243,7 +261,7 @@ public final class MemtableVector implements VectorFloat<float[]>, FloatArray
     @Override
     public VectorFloat<float[]> copy()
     {
-        return new MemtableVector(vector());
+        return new MemtableVector(vector(), null);
     }
 
     @Override

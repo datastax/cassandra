@@ -26,6 +26,7 @@ import java.util.concurrent.atomic.AtomicReferenceFieldUpdater;
 import com.google.common.annotations.VisibleForTesting;
 
 import org.apache.cassandra.index.transactions.UpdateTransaction;
+import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.schema.TableMetadataRef;
 import org.apache.cassandra.config.DatabaseDescriptor;
@@ -33,6 +34,7 @@ import org.apache.cassandra.db.*;
 import org.apache.cassandra.db.filter.ColumnFilter;
 import org.apache.cassandra.db.rows.*;
 import org.apache.cassandra.utils.ObjectSizes;
+import org.apache.cassandra.utils.btree.BTree;
 import org.apache.cassandra.utils.concurrent.OpOrder;
 import org.apache.cassandra.utils.memory.Cloner;
 import org.apache.cassandra.utils.memory.MemtableAllocator;
@@ -212,6 +214,16 @@ public final class AtomicBTreePartition extends AbstractBTreePartition
     public Row getRow(Clustering<?> clustering)
     {
         return allocator.ensureOnHeap().applyToRow(super.getRow(clustering));
+    }
+
+    /** The stored cell of {@code column} in the row at {@code clustering}, not copied to the heap; null if absent. */
+    public Cell<?> getStoredCell(Clustering<?> clustering, ColumnMetadata column)
+    {
+        BTreePartitionData current = holder();
+        Row row = clustering == Clustering.STATIC_CLUSTERING
+                  ? current.staticRow
+                  : (Row) BTree.find(current.tree, metadata().comparator, clustering);
+        return row != null ? row.getCell(column) : null;
     }
 
     @Override
