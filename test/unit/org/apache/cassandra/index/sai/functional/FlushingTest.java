@@ -20,6 +20,8 @@
  */
 package org.apache.cassandra.index.sai.functional;
 
+import java.io.IOException;
+
 import com.google.common.base.Throwables;
 import org.junit.After;
 import org.junit.Test;
@@ -147,26 +149,26 @@ public class FlushingTest extends SAITester
     }
 
     @Test
-    public void testFlushAfterVersionUpgrade() throws Throwable
+    public void testFlushAfterVersionUpgrade() throws IOException
     {
         testFlushAfterVersionChange(Version.EB, Version.GA);
     }
 
     @Test
-    public void testFlushAfterVersionDowngrade() throws Throwable
+    public void testFlushAfterVersionDowngrade() throws IOException
     {
         testFlushAfterVersionChange(Version.GA, Version.EB);
     }
 
     @Test
-    public void testVectorFlushRefusedByComponentsVersion() throws Throwable
+    public void testVectorFlushRefusedByComponentsVersion()
     {
         SAIUtil.setCurrentVersion(Version.EC);
         String nullVectorsOnly = createTable("CREATE TABLE %s (k int PRIMARY KEY, n int, v vector<float, 2>)");
-        createIndex("CREATE CUSTOM INDEX ON %s(v) USING 'StorageAttachedIndex'");
+        createIndex("CREATE INDEX ON %s(v) USING 'StorageAttachedIndex'");
         execute("INSERT INTO %s (k, n) VALUES (0, 0)");
         String withVector = createTable("CREATE TABLE %s (k int PRIMARY KEY, n int, v vector<float, 2>)");
-        createIndex("CREATE CUSTOM INDEX ON %s(v) USING 'StorageAttachedIndex'");
+        createIndex("CREATE INDEX ON %s(v) USING 'StorageAttachedIndex'");
         execute("INSERT INTO %s (k, v) VALUES (0, [1, 0])");
 
         // The selector changes to a version without vector support while the indexes keep the version they were
@@ -184,16 +186,16 @@ public class FlushingTest extends SAITester
         assertRows(execute("SELECT k FROM %s ORDER BY v ANN OF [1, 0] LIMIT 1"), row(0));
     }
 
-    private void testFlushAfterVersionChange(Version initial, Version updated) throws Throwable
+    private void testFlushAfterVersionChange(Version initial, Version updated) throws IOException
     {
         SAIUtil.setCurrentVersion(initial);
 
         createTable("CREATE TABLE %s (k int, c int, n int, s text, t text, v vector<float, 2>, u int, PRIMARY KEY (k, c))");
-        createIndex("CREATE CUSTOM INDEX ON %s(n) USING 'StorageAttachedIndex'");
-        createIndex("CREATE CUSTOM INDEX ON %s(s) USING 'StorageAttachedIndex'");
-        createIndex("CREATE CUSTOM INDEX ON %s(t) USING 'StorageAttachedIndex' WITH OPTIONS = {'index_analyzer': 'standard'}");
-        createIndex("CREATE CUSTOM INDEX ON %s(v) USING 'StorageAttachedIndex'");
-        createIndex("CREATE CUSTOM INDEX ON %s(u) USING 'StorageAttachedIndex'");
+        createIndex("CREATE INDEX ON %s(n) USING 'StorageAttachedIndex'");
+        createIndex("CREATE INDEX ON %s(s) USING 'StorageAttachedIndex'");
+        createIndex("CREATE INDEX ON %s(t) USING 'StorageAttachedIndex' WITH OPTIONS = {'index_analyzer': 'standard'}");
+        createIndex("CREATE INDEX ON %s(v) USING 'StorageAttachedIndex'");
+        createIndex("CREATE INDEX ON %s(u) USING 'StorageAttachedIndex'");
         execute("INSERT INTO %s (k, c, n, s, t, v) VALUES (0, 0, 0, 'a', 'the quick fox', [1, 0])");
         execute("INSERT INTO %s (k, c, n, s, t, v) VALUES (0, 1, 1, 'b', 'the lazy dog', [0, 1])");
         execute("INSERT INTO %s (k, c, n, s, t, v) VALUES (1, 0, 0, 'a', 'a fox and a dog', [1, 1])");
