@@ -152,6 +152,12 @@ public class SAIUtil
         }
     }
 
+    public static void setEnableFlushNVQ(boolean enableFlushNVQ)
+    {
+        CassandraRelevantProperties.SAI_VECTOR_FLUSH_ENABLE_NVQ.setBoolean(enableFlushNVQ);
+        JVectorVersionUtil.FLUSH_ENABLE_NVQ = enableFlushNVQ;
+    }
+
     public static void setParallelEncodingWriting(boolean enabled)
     {
         CompactionGraph.PARALLEL_ENCODING_WRITING = enabled;

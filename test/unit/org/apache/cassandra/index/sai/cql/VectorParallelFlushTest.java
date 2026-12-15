@@ -186,8 +186,9 @@ public class VectorParallelFlushTest extends VectorTester.Versioned
                 else
                     assertEquals(poolTasks, CassandraOnHeapGraph.parallelFlushWriterPool().getCompletedTaskCount());
 
-                // the memtable's index is built for searching, which never writes NVQ
-                validateSegment(indexName, false, parallel, withHoles);
+                // a memtable flush writes NVQ only when it is enabled for flushes too
+                validateSegment(indexName, JVectorVersionUtil.shouldWriteNVQ(DIMENSION, version)
+                                           && JVectorVersionUtil.FLUSH_ENABLE_NVQ, parallel, withHoles);
                 validateRecall(vectors, parallel);
             }
         }
