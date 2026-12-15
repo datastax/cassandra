@@ -40,6 +40,7 @@ import java.util.stream.Collectors;
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Predicates;
 import com.google.common.collect.ImmutableSet;
+import com.google.common.collect.Maps;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -366,7 +367,9 @@ public class StorageAttachedIndex implements Index
                 throw new InvalidRequestException(vectorUnsupportedByCurrentVersionError(Version.current(metadata.keyspace)));
             }
 
-            if (config.getQuantization() == IndexWriterConfig.Quantization.ASH && !Version.current(metadata.keyspace).onOrAfter(Version.ASH_EARLIEST))
+            // checked only when the index is created: an existing ASH index must not block other schema changes
+            boolean newAshIndex = config.getQuantization() == IndexWriterConfig.Quantization.ASH && !isExistingIndex(options, metadata);
+            if (newAshIndex && !Version.current(metadata.keyspace).onOrAfter(Version.ASH_EARLIEST))
                 throw new InvalidRequestException(ashUnsupportedByCurrentVersionError(Version.current(metadata.keyspace)));
 
             // Also, any pre-existing indexes must be in a version compatible with vectors.
@@ -379,6 +382,8 @@ public class StorageAttachedIndex implements Index
                     Version version = indexGroup.getMinVersion();
                     if (!version.onOrAfter(Version.JVECTOR_EARLIEST))
                         throw new InvalidRequestException(vectorUnsupportedByExistingVersionError(version));
+                    if (newAshIndex && !version.onOrAfter(Version.ASH_EARLIEST))
+                        throw new InvalidRequestException(ashUnsupportedByExistingVersionError(version));
                 }
             }
 
@@ -495,6 +500,15 @@ public class StorageAttachedIndex implements Index
             {
                 throw new FeatureNeedsIndexRebuildException(vectorUnsupportedByExistingVersionError(minVersion));
             }
+
+            // an ASH index needs ASH in every version it writes and reads; it never falls back to PQ
+            if (indexContext.getIndexWriterConfig().getQuantization() == IndexWriterConfig.Quantization.ASH)
+            {
+                if (!currentVersion.onOrAfter(Version.ASH_EARLIEST))
+                    throw new FeatureNeedsIndexRebuildException(ashUnsupportedByCurrentVersionError(currentVersion));
+                if (!minVersion.onOrAfter(Version.ASH_EARLIEST))
+                    throw new FeatureNeedsIndexRebuildException(ashUnsupportedByExistingVersionError(minVersion));
+            }
         }
 
         // stop in-progress compaction tasks to prevent compacted sstables not being indexed.
@@ -554,10 +568,29 @@ public class StorageAttachedIndex implements Index
     {
         return String.format("The current configured on-disk format version %s does not support quantization 'ash'. " +
                              "The minimum version that supports ASH is %s. " +
-                             "The on-disk format version can be set via the -D%s system property.",
+                             "The on-disk format version can be set via the -D%s=%s system property.",
                              currentVersion,
                              Version.ASH_EARLIEST,
-                             CassandraRelevantProperties.SAI_CURRENT_VERSION.name());
+                             CassandraRelevantProperties.SAI_CURRENT_VERSION.getKey(),
+                             Version.ASH_EARLIEST);
+    }
+
+    @VisibleForTesting
+    public static String ashUnsupportedByExistingVersionError(Version existingVersion)
+    {
+        return String.format("The table has sstables with indexes of on-disk format version %s, which does not support " +
+                             "quantization 'ash'. Rewrite them with version %s or later before creating the index.",
+                             existingVersion, Version.ASH_EARLIEST);
+    }
+
+    /** Whether the table's current schema already has a storage-attached index with exactly these options. */
+    private static boolean isExistingIndex(Map<String, String> options, TableMetadata metadata)
+    {
+        TableMetadata current = Schema.instance.getTableMetadata(metadata.id);
+        return current != null && current.indexes.stream()
+                                                 .filter(index -> index.getIndexClassName().equals(StorageAttachedIndex.class.getName()))
+                                                 .anyMatch(index -> Maps.filterKeys(index.options, key -> !key.equals(IndexTarget.CUSTOM_INDEX_OPTION_NAME))
+                                                                        .equals(options));
     }
 
     @VisibleForTesting

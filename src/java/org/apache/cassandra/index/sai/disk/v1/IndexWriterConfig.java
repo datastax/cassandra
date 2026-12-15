@@ -318,7 +318,8 @@ public class IndexWriterConfig
         Integer bitsPerDim = null;
 
         // the BKD options below skip the vector option checks
-        if (!type.isVector() && (options.get(QUANTIZATION) != null || options.get(QUANTIZED_BYTES) != null))
+        if (!type.isVector() && (options.get(QUANTIZATION) != null || options.get(QUANTIZED_BYTES) != null
+                                 || options.get(QUANTIZED_DIMS) != null || options.get(BITS_PER_DIM) != null))
             throw new InvalidRequestException(String.format("CQL type %s cannot have vector options", type.asCQL3Type()));
 
         if (options.get(POSTING_LIST_LVL_MIN_LEAVES) != null || options.get(POSTING_LIST_LVL_SKIP_OPTION) != null)
@@ -479,8 +480,8 @@ public class IndexWriterConfig
 
             quantization = parseQuantization(options.get(QUANTIZATION), indexName);
             if (quantization == Quantization.ASH && ((VectorType<?>) type).dimension < 2)
-                throw new InvalidRequestException(String.format("ASH quantization requires vectors of at least 2 dimensions for index %s",
-                                                              indexName));
+                throw new InvalidRequestException(String.format("ASH quantization requires vectors of at least 2 dimensions%s",
+                                                              forIndex(indexName)));
 
             quantizedBytes = quantizationOption(options, QUANTIZED_BYTES, Quantization.PQ, quantization, 1, ((VectorType<?>) type).dimension, indexName);
             quantizedDims = quantizationOption(options, QUANTIZED_DIMS, Quantization.ASH, quantization, 1, ((VectorType<?>) type).dimension, indexName);

@@ -31,6 +31,7 @@ import org.slf4j.LoggerFactory;
 import io.github.jbellis.jvector.graph.ImmutableGraphIndex;
 import io.github.jbellis.jvector.graph.GraphSearcher;
 import io.github.jbellis.jvector.graph.disk.feature.FeatureId;
+import io.github.jbellis.jvector.graph.disk.feature.FusedASH;
 import io.github.jbellis.jvector.graph.disk.feature.NVQ;
 import io.github.jbellis.jvector.graph.disk.OnDiskGraphIndex;
 import io.github.jbellis.jvector.graph.similarity.DefaultSearchScoreProvider;
@@ -60,6 +61,7 @@ import org.apache.cassandra.io.util.FileHandle;
 import org.apache.cassandra.io.util.FileUtils;
 import org.apache.cassandra.tracing.Tracing;
 import org.apache.cassandra.utils.CloseableIterator;
+import org.apache.lucene.index.CorruptIndexException;
 
 import static org.apache.cassandra.utils.Clock.Global.nanoTime;
 
@@ -155,8 +157,8 @@ public class CassandraDiskAnn
                 assert compressionType == VectorCompression.CompressionType.ASH;
                 compressedVectors = null;
                 pq = null;
-                // the graph holds the codes; the component holds only the model
-                ash = AsymmetricHashing.load(reader);
+                // the graph holds the codes and the model, which the component holds too
+                ash = ((FusedASH) rawGraph.getFeatures().get(FeatureId.FUSED_ASH)).getASH();
                 compression = new VectorCompression(VectorCompression.CompressionType.ASH,
                                                     graph.getDimension() * Float.BYTES,
                                                     ash.compressedVectorSize());
@@ -189,6 +191,22 @@ public class CassandraDiskAnn
                     compression = VectorCompression.NO_COMPRESSION;
                 }
             }
+        }
+
+        // a graph of format 7, the first with ASH codes, records its similarity when it knows it
+        if (ash != null && (ash.originalDimension != graph.getDimension()
+                            || ash.similarityFunction() != similarityFunction
+                            || (rawGraph.similarityFunction() != null && rawGraph.similarityFunction() != similarityFunction)
+                            || (compressedVectors != null && compressedVectors.count() != graph.getIdUpperBound())))
+        {
+            FileUtils.closeQuietly(graphHandle);
+            throw new CorruptIndexException(String.format("ASH model of %d dimensions with similarity %s and %d codes doesn't match " +
+                                                          "a graph of %d dimensions and %d nodes with similarity %s for an index with similarity %s",
+                                                          ash.originalDimension, ash.similarityFunction(),
+                                                          compressedVectors == null ? graph.getIdUpperBound() : compressedVectors.count(),
+                                                          graph.getDimension(), graph.getIdUpperBound(), rawGraph.similarityFunction(),
+                                                          similarityFunction),
+                                            source.toString());
         }
 
         SegmentMetadata.ComponentMetadata postingListsMetadata = this.componentMetadatas.get(IndexComponentType.POSTING_LISTS);
@@ -237,9 +255,10 @@ public class CassandraDiskAnn
 
     private long compressedVectorBytes()
     {
-        // compressedVectors counts its model internally, so only count the model if compressedVectors is null.
+        // compressedVectors counts the pq internally, so only count pq if compressedVectors is null. The graph counts
+        // a fused ASH model.
         return compressedVectors == null
-               ? pq != null ? pq.ramBytesUsed() : ash != null ? ash.ramBytesUsed() : 0
+               ? pq == null ? 0 : pq.ramBytesUsed()
                : compressedVectors.ramBytesUsed();
     }
 
