@@ -113,19 +113,13 @@ public class DseSystemTablesTest extends CQLTester
             // what earlier writes left in the memtable goes to its own sstable
             local.forceBlockingFlush(ColumnFamilyStore.FlushReason.UNIT_TESTS);
 
-            for (StorageCompatibilityMode mode : new StorageCompatibilityMode[]{ StorageCompatibilityMode.DSE_6_9,
-                                                                                StorageCompatibilityMode.DSE_5_1 })
-            {
-                DatabaseDescriptor.setStorageCompatibilityMode(mode);
-                persistence.saveLocal(info);
-                assertThat(flushedColumns(local)).as(mode.name())
-                                                 .doesNotContainAnyElementsOf(PORT_COLUMNS)
-                                                 .contains("broadcast_address");
-                // read back with the configured ports
-                assertThat(persistence.loadLocal().getBroadcastAddressAndPort())
-                .as(mode.name())
-                .isEqualTo(info.getBroadcastAddressAndPort());
-            }
+            // DSE_5_1's: Dse51FlushedSystemTablesTest
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_9);
+            persistence.saveLocal(info);
+            assertThat(flushedColumns(local)).doesNotContainAnyElementsOf(PORT_COLUMNS).contains("broadcast_address");
+            // read back with the configured ports
+            assertThat(persistence.loadLocal().getBroadcastAddressAndPort())
+            .isEqualTo(info.getBroadcastAddressAndPort());
 
             for (StorageCompatibilityMode mode : NOT_DSE)
             {

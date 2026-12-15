@@ -107,9 +107,9 @@ public final class DseCompatibilityConfig
             Config.PaxosVariant paxosVariant = conf == null ? Config.PaxosVariant.v1 : conf.paxos_variant;
             if (!isDsePaxosVariant(paxosVariant))
                 throw new ConfigurationException(dsePaxosVariantRefusal(storageMode, paxosVariant), false);
-            if (storageMode.isDse6() && conf != null && conf.paxos_state_purging != null
+            if (conf != null && conf.paxos_state_purging != null
                 && conf.paxos_state_purging != Config.PaxosStatePurging.legacy)
-                throw new ConfigurationException(dse6PaxosStatePurgingRefusal(storageMode, conf.paxos_state_purging),
+                throw new ConfigurationException(dsePaxosStatePurgingRefusal(storageMode, conf.paxos_state_purging),
                                                  false);
             // a big me sstable cannot mark an sstable transient
             if (storageMode.isDse51() && conf != null && conf.transient_replication_enabled)
@@ -210,26 +210,26 @@ public final class DseCompatibilityConfig
     }
 
     /**
-     * The refusal of a {@code paxos_state_purging} other than {@code legacy} in a DSE 6 mode, at startup and at
-     * runtime alike: the others write the Paxos rows without the TTL by which DSE 6 purges them after a rollback.
+     * The refusal of a {@code paxos_state_purging} other than {@code legacy} in a DSE mode, at startup and at runtime
+     * alike: the others write the Paxos rows without the TTL by which DSE purges them after a rollback.
      */
-    private static String dse6PaxosStatePurgingRefusal(StorageCompatibilityMode storageMode,
-                                                       Config.PaxosStatePurging purging)
+    private static String dsePaxosStatePurgingRefusal(StorageCompatibilityMode storageMode,
+                                                      Config.PaxosStatePurging purging)
     {
         return String.format("storage_compatibility_mode %s requires paxos_state_purging legacy, found %s: the " +
-                             "other settings write the rows of system.paxos without the TTL by which DSE 6 purges " +
-                             "them", storageMode, purging);
+                             "other settings write the rows of system.paxos without the TTL by which %s purges " +
+                             "them", storageMode, purging, dseRelease(storageMode));
     }
 
     /**
-     * Refuses a runtime change of {@code paxos_state_purging} to anything but {@code legacy} while in a DSE 6 mode,
-     * with the text of the startup refusal.
+     * Refuses a runtime change of {@code paxos_state_purging} to anything but {@code legacy} while in a DSE mode, with
+     * the text of the startup refusal.
      */
     public static void checkPaxosStatePurgingAllowed(Config.PaxosStatePurging purging)
     {
         StorageCompatibilityMode storageMode = getStorageCompatibilityMode();
-        if (storageMode.isDse6() && purging != Config.PaxosStatePurging.legacy)
-            throw new IllegalArgumentException(dse6PaxosStatePurgingRefusal(storageMode, purging));
+        if (storageMode.isDse() && purging != Config.PaxosStatePurging.legacy)
+            throw new IllegalArgumentException(dsePaxosStatePurgingRefusal(storageMode, purging));
     }
 
     /**
