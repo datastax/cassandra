@@ -52,7 +52,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * The writers of the local system tables and the check of the flushed sstables against DSE's definitions of the
  * tables, shared by the tests of the DSE modes.
  */
-abstract class DseFlushedSystemTablesTestBase extends CQLTester
+public abstract class DseFlushedSystemTablesTestBase extends CQLTester
 {
     /** The tables {@link #runTheWriters} writes. */
     static final Set<String> WRITTEN = Set.of("system.local", "system.peers", "system.peer_events",
@@ -72,7 +72,7 @@ abstract class DseFlushedSystemTablesTestBase extends CQLTester
      * Creates a table and runs the writers of the tables of {@link #WRITTEN}, a TRUNCATE of the table included. The
      * caller lifts the schema freeze of the mode, which refuses both.
      */
-    void runTheWriters() throws Throwable
+    protected void runTheWriters() throws Throwable
     {
         createTable("CREATE TABLE %s (k int, c int, v int, l list<int>, PRIMARY KEY (k, c))");
         ColumnFamilyStore user = getCurrentColumnFamilyStore();

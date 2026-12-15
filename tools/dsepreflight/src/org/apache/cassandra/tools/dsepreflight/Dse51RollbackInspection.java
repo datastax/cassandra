@@ -18,8 +18,10 @@ package org.apache.cassandra.tools.dsepreflight;
 
 import java.io.IOException;
 import java.net.InetAddress;
+import java.nio.ByteBuffer;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -33,18 +35,29 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import javax.annotation.Nullable;
 
+import com.google.common.annotations.VisibleForTesting;
+
 import org.apache.cassandra.auth.CassandraAuthorizer;
 import org.apache.cassandra.db.Directories;
 import org.apache.cassandra.db.Mutation;
+import org.apache.cassandra.db.SerializationHeader;
 import org.apache.cassandra.db.SystemKeyspace;
 import org.apache.cassandra.db.commitlog.CommitLogDescriptor;
 import org.apache.cassandra.db.commitlog.CommitLogPosition;
 import org.apache.cassandra.db.commitlog.CommitLogReadHandler;
 import org.apache.cassandra.db.commitlog.CommitLogReader;
+import org.apache.cassandra.db.marshal.AbstractType;
+import org.apache.cassandra.db.marshal.CompositeType;
+import org.apache.cassandra.db.marshal.ReversedType;
+import org.apache.cassandra.db.marshal.UTF8Type;
 import org.apache.cassandra.io.FSError;
+import org.apache.cassandra.io.sstable.Descriptor;
+import org.apache.cassandra.io.sstable.format.StatsComponent;
+import org.apache.cassandra.io.sstable.metadata.MetadataType;
 import org.apache.cassandra.io.util.DataInputBuffer;
 import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.schema.SchemaConstants;
+import org.apache.cassandra.schema.SchemaKeyspaceTables;
 import org.apache.cassandra.schema.TableId;
 import org.apache.cassandra.service.DseUpgradeMarker;
 import org.apache.cassandra.utils.CassandraVersion;
@@ -57,40 +70,82 @@ import static org.apache.cassandra.tools.dsepreflight.NodeInspector.list;
 import static org.apache.cassandra.tools.dsepreflight.NodeInspector.rootCause;
 
 /**
- * The rollback check ({@code --rollback-check}): whether a drained node of HCD 2.0 in {@code DSE_5_1} mode can go
- * back to DSE 5.1.51 with the files HCD 2.0 left, before the restore of {@code system} and {@code system_schema}.
- * It blocks on what DSE 5.1.51 could not start on, would lose or misread, or what the check cannot tell; it lists
- * what the rollback removes and keeps. It reads file names, hints files ({@link Dse51HintsFileCheck}), commit log
- * entries (counted, only their first table id decoded) and
- * {@code system.local}/{@code system.peers}/{@code system.batches} from scratch copies, and never writes to the node's
- * files.
+ * The rollback check ({@code --rollback-check}): whether a drained node of HCD 2.0 in {@code DSE_5_1} mode can go back
+ * to DSE 5.1.51 with the files HCD 2.0 left, before the restore of {@code system} and {@code system_schema} from the
+ * snapshot or, in place ({@code --in-place}), without it: then the snapshot is not checked, the sstables of DSE
+ * 5.1.51's tables of {@code system} and {@code system_schema} must be those DSE 5.1.51 reads
+ * ({@link #checkLocalSystemTables}), and the files of this software's own tables of these keyspaces are listed for
+ * removal ({@link #listOwnTables}). It blocks on what DSE 5.1.51 could not start on, would lose or misread, or what the
+ * check cannot tell; it lists what the rollback removes and keeps. It reads file names, hints files
+ * ({@link Dse51HintsFileCheck}), commit log entries (counted, only their first table id decoded), the serialization
+ * headers of sstables (read from the node's files) and, from scratch copies, {@code system.local}/
+ * {@code system.peers}/{@code system.batches}/{@code system_schema.columns}/{@code system_schema.indexes}; it never
+ * writes to the node's files.
  */
 final class Dse51RollbackInspection
 {
-    /** The tables of DSE 5.1.51's {@code system_schema}, each of which the restore takes from the snapshot. */
-    private static final List<String> DSE_51_SCHEMA_TABLES = List.of("keyspaces", "tables", "columns",
-                                                                     "dropped_columns", "triggers", "views", "types",
-                                                                     "functions", "aggregates", "indexes");
+    /** The tables of DSE 5.1.51's {@code system_schema}; the restore takes each from the snapshot. */
+    @VisibleForTesting
+    static final List<String> DSE_51_SCHEMA_TABLES = List.of("keyspaces", "tables", "columns", "dropped_columns",
+                                                             "triggers", "views", "types", "functions", "aggregates",
+                                                             "indexes");
+    /** The tables of DSE 5.1.51's {@code system}, as its {@code system_schema} defines them. */
+    @VisibleForTesting
+    static final Set<String> DSE_51_SYSTEM_TABLES = Set.of("IndexInfo", "available_ranges", "batches", "batchlog",
+                                                           "built_views", "compaction_history", "hints", "local",
+                                                           "paxos", "peer_events", "peers", "prepared_statements",
+                                                           "range_xfers", "size_estimates", "sstable_activity",
+                                                           "transferred_ranges", "views_builds_in_progress");
+    /**
+     * This software's tables of {@code system} and {@code system_schema}, which DSE 5.1.51 does not have, by name (the
+     * tool does not load {@code SystemKeyspace}).
+     */
+    @VisibleForTesting
+    static final Set<String> OWN_SYSTEM_TABLES = Set.of(SystemKeyspace.PAXOS_REPAIR_HISTORY,
+                                                        SystemKeyspace.PAXOS_REPAIR_STATE, SystemKeyspace.PEERS_V2,
+                                                        SystemKeyspace.PEER_EVENTS_V2,
+                                                        SystemKeyspace.SSTABLE_ACTIVITY_V2,
+                                                        SystemKeyspace.TABLE_ESTIMATES,
+                                                        SystemKeyspace.AVAILABLE_RANGES_V2,
+                                                        SystemKeyspace.TRANSFERRED_RANGES_V2,
+                                                        SystemKeyspace.VIEW_BUILDS_IN_PROGRESS,
+                                                        SystemKeyspace.REPAIRS, SystemKeyspace.TOP_PARTITIONS);
+    /** This software's tables of {@code system_schema}, which DSE 5.1.51 does not have. */
+    @VisibleForTesting
+    static final Set<String> OWN_SCHEMA_TABLES = Set.of(SchemaKeyspaceTables.COLUMN_MASKS);
+    /** The keyspaces whose tables DSE 5.1.51 defines in its code, and writes the definitions of to system_schema. */
+    private static final List<String> LOCAL_KEYSPACES = List.of(SchemaConstants.SYSTEM_KEYSPACE_NAME,
+                                                                SchemaConstants.SCHEMA_KEYSPACE_NAME);
     private static final String SNAPSHOT_PREFIX = PaxosRollback.SNAPSHOT_PREFIX;
+    /** After the type of a clustering column in descending order. */
+    private static final String DESC = " DESC";
     private static final Pattern TRANSACTION_LOG = Pattern.compile(".*_txn_.*\\.log");
     /** An SAI component: {@code SAI+} in its name, or {@code SAI_} for version aa. */
     private static final Pattern SAI_COMPONENT = Pattern.compile(".*-SAI[+_][^-]*");
     static final Path DEFAULT_SAVED_CACHES = NodeLayout.DSE_STORAGE_DIR.resolve("saved_caches");
-    /** The tables of {@code system} a refused start writes that the restore replaces or DSE 5.1 does not have. */
-    private static final Set<TableId> REPLACED_BY_THE_RESTORE = systemTables(SystemKeyspace.LOCAL,
-                                                                             SystemKeyspace.LEGACY_PEERS,
-                                                                             SystemKeyspace.PEERS_V2,
-                                                                             SystemKeyspace.LEGACY_PEER_EVENTS,
-                                                                             SystemKeyspace.PEER_EVENTS_V2,
-                                                                             SystemKeyspace.TRANSFERRED_RANGES_V2,
-                                                                             SystemKeyspace.AVAILABLE_RANGES_V2,
-                                                                             SystemKeyspace.SSTABLE_ACTIVITY_V2,
-                                                                             SystemKeyspace.COMPACTION_HISTORY,
-                                                                             SystemKeyspace.LEGACY_SIZE_ESTIMATES,
-                                                                             SystemKeyspace.TABLE_ESTIMATES,
-                                                                             SystemKeyspace.PREPARED_STATEMENTS);
+    /**
+     * The tables of {@code system} that a start of HCD 2.0 refused after the drain writes to, so that such a start
+     * does not block the rollback: the restore replaces them, or DSE 5.1 does not have them. In place, the removal of
+     * the segments loses their writes since the last flush, of a refused start or of any other: DSE 5.1 writes
+     * {@code system.local} again at its start and updates {@code system.peers} from gossip, and the others hold
+     * statistics, estimates and prepared statements, or are tables DSE 5.1 does not have.
+     */
+    private static final Set<TableId> WRITTEN_BY_A_REFUSED_START = systemTables(SystemKeyspace.LOCAL,
+                                                                                SystemKeyspace.LEGACY_PEERS,
+                                                                                SystemKeyspace.PEERS_V2,
+                                                                                SystemKeyspace.LEGACY_PEER_EVENTS,
+                                                                                SystemKeyspace.PEER_EVENTS_V2,
+                                                                                SystemKeyspace.TRANSFERRED_RANGES_V2,
+                                                                                SystemKeyspace.AVAILABLE_RANGES_V2,
+                                                                                SystemKeyspace.SSTABLE_ACTIVITY_V2,
+                                                                                SystemKeyspace.COMPACTION_HISTORY,
+                                                                                SystemKeyspace.LEGACY_SIZE_ESTIMATES,
+                                                                                SystemKeyspace.TABLE_ESTIMATES,
+                                                                                SystemKeyspace.PREPARED_STATEMENTS);
 
     private final NodeLayout layout;
+    /** {@code --in-place}: the rollback without the restore of the snapshot */
+    private final boolean inPlace;
     @Nullable
     private final String snapshot;
     /** {@code --saved-caches-dir}; null when not given */
@@ -103,9 +158,12 @@ final class Dse51RollbackInspection
     /** the host ids of this node and of the peers recorded running DSE 5.1 */
     private final Set<String> dse51Targets = new HashSet<>();
 
-    Dse51RollbackInspection(NodeLayout layout, @Nullable String snapshot, @Nullable File savedCachesOption)
+    Dse51RollbackInspection(NodeLayout layout, boolean inPlace, @Nullable String snapshot,
+                            @Nullable File savedCachesOption)
     {
+        assert !inPlace || snapshot == null : "no snapshot in place";
         this.layout = layout;
+        this.inPlace = inPlace;
         this.snapshot = snapshot;
         this.savedCachesOption = savedCachesOption;
     }
@@ -121,8 +179,15 @@ final class Dse51RollbackInspection
         report.peers = null;
         guarded("the inputs", this::recordInputs);
         guarded("the data directories", this::checkDataDirectories);
+        if (inPlace)
+        {
+            guarded("the sstables of system and system_schema", this::checkLocalSystemTables);
+            guarded("system_schema.indexes", this::checkIndexes);
+            guarded("this software's own tables of system and system_schema", this::listOwnTables);
+        }
         guarded("system.batches", this::checkBatches);
-        guarded("the snapshot", this::checkSnapshot);
+        if (!inPlace)
+            guarded("the snapshot", this::checkSnapshot);
         guarded("the commit log directory", this::checkCommitLog);
         guarded("the hints directory", this::checkHints);
         guarded("the saved caches directory", this::listSavedCaches);
@@ -162,6 +227,8 @@ final class Dse51RollbackInspection
 
     private void recordInputs()
     {
+        if (inPlace)
+            report.inputs.put("rollback", "in place");
         report.inputs.put("dse_home", layout.dseHome == null ? null : layout.dseHome.toString());
         report.inputs.put("cassandra_yaml", layout.cassandraYaml.toString());
         List<String> data = new ArrayList<>();
@@ -250,12 +317,298 @@ final class Dse51RollbackInspection
         return sorted;
     }
 
+    // ---- the sstables of system and system_schema, in place ----
+
+    /**
+     * A table as the rows of {@code system_schema.columns} define it: CQL types, the key ones by position, a
+     * clustering column in descending order followed by {@code DESC}.
+     */
+    private static final class Definition
+    {
+        final Map<Integer, String> partitionKey = new TreeMap<>();
+        final Map<Integer, String> clustering = new TreeMap<>();
+        final Map<String, String> statics = new HashMap<>();
+        final Map<String, String> regulars = new HashMap<>();
+
+        void add(String column, String kind, int position, String type, String clusteringOrder)
+        {
+            switch (kind)
+            {
+                case "partition_key":
+                    partitionKey.put(position, type);
+                    break;
+                case "clustering":
+                    clustering.put(position, "desc".equals(clusteringOrder) ? type + DESC : type);
+                    break;
+                case "static":
+                    statics.put(column, type);
+                    break;
+                case "regular":
+                    regulars.put(column, type);
+                    break;
+                default:
+                    throw new IllegalStateException("column " + column + " of kind " + kind);
+            }
+        }
+    }
+
+    /** Whether {@code keyspace.table} is one of DSE 5.1.51's tables of {@link #LOCAL_KEYSPACES}. */
+    private static boolean isDse51LocalTable(String keyspace, String table)
+    {
+        return keyspace.equals(SchemaConstants.SYSTEM_KEYSPACE_NAME) ? DSE_51_SYSTEM_TABLES.contains(table)
+                                                                     : DSE_51_SCHEMA_TABLES.contains(table);
+    }
+
+    /**
+     * In place, DSE 5.1.51 reads the sstables of {@code system} and {@code system_schema} as HCD 2.0 left them, and
+     * refuses one whose serialization header names a column its table lacks. The tables of these keyspaces are
+     * defined in DSE's code, which writes their definitions to {@code system_schema} at its start and HCD 2.0 keeps in
+     * the mode: each sstable of one of DSE 5.1.51's tables must have that definition's partition key and clustering,
+     * with their types and order, and no column the definition lacks, each with the definition's type. Definitions of
+     * a table DSE 5.1.51 does not have mean that this software wrote its own there (outside the mode); the
+     * directories of the tables DSE 5.1.51 does not have are not checked ({@link #listOwnTables}).
+     */
+    private void checkLocalSystemTables()
+    {
+        Map<String, Definition> definitions = new TreeMap<>();
+        try
+        {
+            DseTableReader.readBig(layout.dataDirectories, SchemaConstants.SCHEMA_KEYSPACE_NAME, "columns",
+                                   List.of("keyspace_name"), List.of("table_name", "column_name"), (row, cells) -> {
+                String keyspace = row.getString("keyspace_name");
+                if (LOCAL_KEYSPACES.contains(keyspace))
+                    definitions.computeIfAbsent(keyspace + '.' + row.getString("table_name"), t -> new Definition())
+                               .add(row.getString("column_name"), row.getString("kind"), row.getInt("position"),
+                                    row.getString("type"), row.getString("clustering_order"));
+            });
+        }
+        catch (IOException | RuntimeException e)
+        {
+            findings.add(blocking("SCHEMA_UNREADABLE", "cannot read system_schema.columns of the data directories: " +
+                                                       rootCause(e)));
+            return;
+        }
+        List<String> foreign = new ArrayList<>();
+        for (String table : definitions.keySet())
+        {
+            int dot = table.indexOf('.');
+            if (!isDse51LocalTable(table.substring(0, dot), table.substring(dot + 1)))
+                foreign.add(table);
+        }
+        if (!foreign.isEmpty())
+        {
+            // the sstables cannot be checked against such definitions
+            findings.add(blocking("SCHEMA_DEFINITIONS", "system_schema defines tables of system and system_schema " +
+                                                        "DSE 5.1.51 does not have, so its definitions of these " +
+                                                        "keyspaces were written by this software: " + list(foreign)));
+            return;
+        }
+        List<String> mismatches = new ArrayList<>();
+        for (File dataDirectory : layout.dataDirectories)
+            for (String keyspace : LOCAL_KEYSPACES)
+                for (File tableDirectory : listed(new File(dataDirectory, keyspace), File::isDirectory))
+                    checkTableHeaders(keyspace, tableDirectory, definitions, mismatches);
+        if (!mismatches.isEmpty())
+            findings.add(blocking("SSTABLE_HEADER", "sstables of system and system_schema whose serialization " +
+                                                    "header DSE 5.1.51's definition of their table does not match: " +
+                                                    list(mismatches)));
+    }
+
+    /**
+     * In place, DSE 5.1.51 loads the indexes of {@code system_schema.indexes} as the node left them: an SAI index,
+     * which a node started with {@code allow_ddl} does not refuse, names a class DSE 5.1.51 does not have. The restore
+     * of the snapshot replaces {@code system_schema}.
+     */
+    private void checkIndexes()
+    {
+        List<String> sai = new ArrayList<>();
+        try
+        {
+            DseTableReader.readBig(layout.dataDirectories, SchemaConstants.SCHEMA_KEYSPACE_NAME,
+                                   SchemaKeyspaceTables.INDEXES, List.of("keyspace_name"),
+                                   List.of("table_name", "index_name"), (row, cells) -> {
+                Map<String, String> options = row.has("options")
+                                              ? row.getFrozenMap("options", UTF8Type.instance, UTF8Type.instance)
+                                              : Map.of();
+                if (isSai(options.get("class_name")))
+                    sai.add(row.getString("keyspace_name") + '.' + row.getString("table_name") + '.' +
+                            row.getString("index_name"));
+            });
+        }
+        catch (IOException | RuntimeException e)
+        {
+            findings.add(blocking("SCHEMA_UNREADABLE", "cannot read system_schema.indexes of the data directories: " +
+                                                       rootCause(e)));
+            return;
+        }
+        if (!sai.isEmpty())
+            findings.add(blocking("SAI_INDEXES", "SAI indexes in system_schema.indexes, whose class DSE 5.1.51 does " +
+                                                 "not have: " + list(sai)));
+    }
+
+    /** Whether an index class names SAI: its class, by its full or simple name, or its alias. */
+    private static boolean isSai(@Nullable String className)
+    {
+        if (className == null)
+            return false;
+        String simple = className.substring(className.lastIndexOf('.') + 1);
+        return simple.equalsIgnoreCase("StorageAttachedIndex") || simple.equalsIgnoreCase("sai");
+    }
+
+    /** The table of a table directory ({@code <table>-<id>}), or its name when it is not one ({@code _<name>}). */
+    private static String tableName(File tableDirectory)
+    {
+        String name = tableDirectory.name();
+        int dash = name.lastIndexOf('-');
+        return dash > 0 && DseTableReader.isDirectoryOf(name, name.substring(0, dash)) ? name.substring(0, dash)
+                                                                                       : name;
+    }
+
+    /** Adds to {@code mismatches} each sstable of a table directory its definition does not describe. */
+    private static void checkTableHeaders(String keyspace, File tableDirectory, Map<String, Definition> definitions,
+                                          List<String> mismatches)
+    {
+        String table = tableName(tableDirectory);
+        if (!isDse51LocalTable(keyspace, table))
+            return;
+        List<File> dataFiles;
+        try
+        {
+            dataFiles = new ArrayList<>(DseTableReader.committedFiles(tableDirectory, DseTableReader::isFinalDataFile));
+        }
+        catch (RuntimeException e)
+        {
+            // a transaction log that cannot be read: TRANSACTION_LOG blocks on it
+            File[] logs = tableDirectory.tryList(f -> TRANSACTION_LOG.matcher(f.name()).matches());
+            if (logs == null || logs.length == 0)
+                mismatches.add(keyspace + '.' + table + ' ' + tableDirectory.name() + " (its files cannot be listed: " +
+                               rootCause(e) + ')');
+            return;
+        }
+        Definition definition = definitions.get(keyspace + '.' + table);
+        dataFiles.sort(Comparator.comparing(File::name));
+        for (File dataFile : dataFiles)
+        {
+            String mismatch;
+            if (definition == null)
+            {
+                mismatch = "no definition of the table in system_schema";
+            }
+            else
+            {
+                try
+                {
+                    Descriptor descriptor = Descriptor.fromFileWithComponent(dataFile, false).left;
+                    mismatch = mismatch(StatsComponent.load(descriptor, MetadataType.HEADER).serializationHeader(),
+                                        definition);
+                }
+                catch (IOException | RuntimeException e)
+                {
+                    mismatch = "its serialization header cannot be read: " + rootCause(e);
+                }
+            }
+            if (mismatch != null)
+                mismatches.add(keyspace + '.' + table + ' ' + dataFile.name() + " (" + mismatch + ')');
+        }
+    }
+
+    /** What of a serialization header {@code definition} does not have, the first found; null when it has it all. */
+    @Nullable
+    private static String mismatch(SerializationHeader.Component header, Definition definition)
+    {
+        AbstractType<?> key = header.getKeyType();
+        List<AbstractType<?>> keyComponents = definition.partitionKey.size() > 1 && key instanceof CompositeType
+                                              ? key.subTypes() : List.of(key);
+        String keyTypes = cql(keyComponents);
+        String definedKey = String.join(", ", definition.partitionKey.values());
+        if (!keyTypes.equals(definedKey))
+            return "partition key " + keyTypes + ", where DSE 5.1.51 has " + (definedKey.isEmpty() ? "none"
+                                                                                                  : definedKey);
+        String clusteringTypes = cql(header.getClusteringTypes());
+        String definedClustering = String.join(", ", definition.clustering.values());
+        if (!clusteringTypes.equals(definedClustering))
+            return "clustering " + (clusteringTypes.isEmpty() ? "none" : clusteringTypes) + ", where DSE 5.1.51 has " +
+                   (definedClustering.isEmpty() ? "none" : definedClustering);
+        String mismatch = mismatch("static column ", header.getStaticColumns(), definition.statics,
+                                   definition.regulars, "regular");
+        return mismatch != null ? mismatch : mismatch("column ", header.getRegularColumns(), definition.regulars,
+                                                      definition.statics, "static");
+    }
+
+    /** What of {@code columns} {@code defined} does not have; {@code other} are the columns of the other kind. */
+    @Nullable
+    private static String mismatch(String kind, Map<ByteBuffer, AbstractType<?>> columns, Map<String, String> defined,
+                                   Map<String, String> other, String otherKind)
+    {
+        for (Map.Entry<ByteBuffer, AbstractType<?>> column : columns.entrySet())
+        {
+            String name = UTF8Type.instance.getString(column.getKey());
+            String type = column.getValue().asCQL3Type().toString();
+            String definedType = defined.get(name);
+            if (definedType == null)
+                return kind + name + (other.containsKey(name) ? ", which is " + otherKind + " in DSE 5.1.51"
+                                                              : ", which DSE 5.1.51 does not have");
+            if (!definedType.equals(type))
+                return kind + name + " of type " + type + ", where DSE 5.1.51 has " + definedType;
+        }
+        return null;
+    }
+
+    /** The CQL types of {@code types}, a reversed one (a clustering column in descending order) followed by DESC. */
+    private static String cql(List<AbstractType<?>> types)
+    {
+        List<String> cql = new ArrayList<>(types.size());
+        for (AbstractType<?> type : types)
+            cql.add(type.asCQL3Type() + (type instanceof ReversedType ? DESC : ""));
+        return String.join(", ", cql);
+    }
+
+    /**
+     * In place, the files of this software's own tables of {@code system} and {@code system_schema}
+     * ({@link #OWN_SYSTEM_TABLES}, {@link #OWN_SCHEMA_TABLES}), written in the mode, which DSE 5.1.51 does not load. A
+     * later upgrade of the node that found them would take them as they are, though DSE 5.1 changed its own tables
+     * meanwhile: {@code peers_v2} is filled from {@code system.peers} only while empty, and the record of
+     * {@code _paxos_repair_state} is rebuilt only when missing, while DSE 5.1 accepts Paxos proposals without updating
+     * it. The rollback from the snapshot moves them out with the rest of these keyspaces. The directories of other
+     * tables DSE 5.1.51 does not have (those of its legacy schema tables) are left as they are.
+     */
+    private void listOwnTables()
+    {
+        List<String> unlisted = new ArrayList<>();
+        for (File dataDirectory : layout.dataDirectories)
+        {
+            for (String keyspace : LOCAL_KEYSPACES)
+            {
+                for (File tableDirectory : listed(new File(dataDirectory, keyspace), File::isDirectory))
+                {
+                    if (!(keyspace.equals(SchemaConstants.SYSTEM_KEYSPACE_NAME) ? OWN_SYSTEM_TABLES : OWN_SCHEMA_TABLES)
+                         .contains(tableName(tableDirectory)))
+                        continue;
+                    File[] files = tableDirectory.tryList(File::isFile);
+                    if (files == null)
+                    {
+                        unlisted.add(tableDirectory.toString());
+                        continue;
+                    }
+                    Arrays.sort(files, Comparator.comparing(File::name));
+                    for (File file : files)
+                        toRemove.add(file.toString());
+                }
+            }
+        }
+        if (!unlisted.isEmpty())
+            findings.add(blocking("OWN_TABLES_UNREADABLE", "cannot list the directories of this software's own " +
+                                                           "tables, whose files the rollback removes: " +
+                                                           list(unlisted)));
+    }
+
     // ---- the batchlog ----
 
     /**
-     * The batches of {@code system.batches} in the data directories, whose files the restore of {@code system}
-     * replaces with the snapshot's: a drain does not replay the batchlog, so a batch HCD 2.0 still holds (as
-     * coordinator, or for another one) would not be replayed.
+     * The batches of {@code system.batches} in the data directories: a drain does not replay the batchlog. The restore
+     * of {@code system} replaces the table with the snapshot's, so a batch HCD 2.0 still holds (as coordinator, or for
+     * another one) would not be replayed; in place, a batch left is one the replay before the drain did not take (or
+     * one the node keeps), which the check does not hand to DSE 5.1.51.
      */
     private void checkBatches()
     {
@@ -273,8 +626,9 @@ final class Dse51RollbackInspection
             return;
         }
         if (batches[0] > 0)
-            findings.add(blocking("PENDING_BATCHES", "batches in system.batches, which the drain does not replay " +
-                                                     "and the restore replaces: " + batches[0]));
+            findings.add(blocking("PENDING_BATCHES", "batches in system.batches, which the drain does not replay" +
+                                                     (inPlace ? "" : " and the restore replaces") + ": " +
+                                                     batches[0]));
     }
 
     // ---- the snapshot ----
@@ -356,7 +710,7 @@ final class Dse51RollbackInspection
 
     // ---- commit log ----
 
-    /** Counts the entries of a segment whose checksums pass, but for those {@link #replacedByTheRestore}. */
+    /** Counts the entries of a segment whose checksums pass, but for those {@link #writtenByARefusedStart}. */
     private static final class EntryCounter extends CommitLogReader
     {
         int entries;
@@ -365,17 +719,17 @@ final class Dse51RollbackInspection
         protected void readMutation(CommitLogReadHandler handler, byte[] inputBuffer, int size,
                                     CommitLogPosition minPosition, int entryLocation, CommitLogDescriptor desc)
         {
-            if (!replacedByTheRestore(inputBuffer, size))
+            if (!writtenByARefusedStart(inputBuffer, size))
                 entries++;
         }
     }
 
-    /** Whether a commit log entry is a mutation of one table of {@link #REPLACED_BY_THE_RESTORE}, by its table id. */
-    private static boolean replacedByTheRestore(byte[] entry, int size)
+    /** Whether a commit log entry is a mutation of a table of {@link #WRITTEN_BY_A_REFUSED_START}, by its table id. */
+    private static boolean writtenByARefusedStart(byte[] entry, int size)
     {
         try (DataInputBuffer in = new DataInputBuffer(entry, 0, size))
         {
-            return in.readUnsignedVInt32() == 1 && REPLACED_BY_THE_RESTORE.contains(TableId.deserialize(in));
+            return in.readUnsignedVInt32() == 1 && WRITTEN_BY_A_REFUSED_START.contains(TableId.deserialize(in));
         }
         catch (IOException e)
         {
@@ -472,9 +826,12 @@ final class Dse51RollbackInspection
         }
         // a drain leaves no mutation in the commit log, which the rollback removes
         if (!withMutations.isEmpty())
-            findings.add(blocking("COMMITLOG_UNFLUSHED", "commit log segments holding mutations the restore does " +
-                                                         "not replace (count), so the node was not drained after " +
-                                                         "they were written: " + list(withMutations)));
+        {
+            String lost = inPlace ? "the rollback would lose" : "the restore does not replace";
+            findings.add(blocking("COMMITLOG_UNFLUSHED", "commit log segments holding mutations " + lost +
+                                                         " (count), so the node was not drained after they were " +
+                                                         "written: " + list(withMutations)));
+        }
         if (!unreadable.isEmpty())
             findings.add(blocking("COMMITLOG_UNREADABLE", "commit log segments that cannot be read to their end: " +
                                                           list(unreadable)));
