@@ -336,9 +336,12 @@ public class SerializationHeader
      * written with the delta that decodes to it, as Cassandra 3.x writes it. With the zero delta of the default
      * encoding DSE 6 would read LIVE as a deletion, and the row layout writes one for every complex column of a row as
      * soon as one of them has a complex deletion: its digests would no longer match those of the data DSE 6 wrote.
-     * This software reads both encodings as LIVE ({@link #readDeletionTime}). Messages from 4.0 on (except in a DSE 6
-     * mode at a version without extended deletion times, such as the storage version 12 of the rows of system.paxos and
-     * system.batches), and sstables and messages without the mode, keep the default encoding.
+     * This software reads both encodings as LIVE ({@link #readDeletionTime}). In every DSE mode, {@code DSE_5_1}
+     * included, the versions from 4.0 on without extended deletion times (12, the storage version of the rows of
+     * system.paxos and system.batches, which DSE reads after a rollback in place) take the same form: there DSE 5.1
+     * reads the zero delta as a complex deletion at {@code Long.MIN_VALUE}, which its row builder drops, so the form
+     * only makes the stored bytes those DSE 5.1 writes. The other messages from 4.0 on, and sstables and messages
+     * without the mode, keep the default encoding.
      *
      * @param version the messaging version {@code dt} is serialized at
      */
@@ -356,22 +359,22 @@ public class SerializationHeader
     }
 
     /**
-     * True for a header for messaging serialized at a pre-4.0 version, which only the DSE modes use, for one serialized
-     * in a DSE 6 mode at a version without extended deletion times (the rows of {@code system.paxos} and
-     * {@code system.batches}, stored at 12, which DSE 6 reads after a rollback), and for an sstable written for DSE 6.
+     * True for a header for messaging serialized in a DSE mode at a version without extended deletion times: a pre-4.0
+     * version, which only the DSE modes use, or one from 4.0 on (12, the storage version of the rows of
+     * {@code system.paxos} and {@code system.batches}, which DSE reads after a rollback in place; HCD 1.x's and DSE
+     * 6.8's, which only the DSE 6 modes use); and for an sstable written for DSE 6.
      */
     private boolean isFor32BitReader(int version)
     {
         if (isForSSTable)
             return DseCompat.writesForDse6();
-        return DseCompat.isPre40Layout(version)
-               || (DseCompat.isDse6() && !MessagingService.Version.supportsExtendedDeletionTime(version));
+        return DseCompat.enabled() && !MessagingService.Version.supportsExtendedDeletionTime(version);
     }
 
     /**
      * The delta a 32-bit reader adds to the header's minimum local deletion time to get {@code Integer.MAX_VALUE}, in
      * 32-bit arithmetic as Cassandra 3.x computes it. The minimum fits in 32 bits, since no deletion time past 2038 is
-     * serialized at a pre-4.0 version or written in DSE 6 compatibility mode; a minimum past 2038 is refused as such a
+     * serialized or written in a DSE compatibility mode, which caps them; a minimum past 2038 is refused as such a
      * deletion time is ({@link UnfilteredSerializer#checkPre40DeletionTime}, and for an sstable
      * {@link #checkDse6SSTableDeletionTime}), whether or not assertions are enabled. The minimum is never
      * {@link Cell#NO_DELETION_TIME}, which those checks let through: {@link EncodingStats} stores its epoch instead.
