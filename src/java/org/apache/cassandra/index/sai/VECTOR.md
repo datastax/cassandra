@@ -33,12 +33,21 @@ The following options can be specified when creating a SAI vector index:
 | quantization             | `pq`                                                                 | `pq`                                      | How vectors are quantized on disk: `pq` (product quantization).                                                                                                                                  |
 | quantized_bytes          | (from `source_model`)                                                | 1 to the vector dimension                 | With `quantization: 'pq'`, the PQ code size in bytes per vector, one byte per subspace.                                                                                                          |
 
-`source_model` sets a PQ code size per model (see [below](#vector-source-models)); `quantized_bytes` overrides it. A
-model's overquery factor applies to its own code size; other sizes use the generic default, about 4.3 × `LIMIT`
-candidates at `LIMIT` 10 and 2 × `LIMIT` at `LIMIT` 100, 1.5 times that above 16x compression. It isn't tuned for custom
-sizes, so set `rerank_k` in `ann_options` for the recall you need.
-Both apply to on-disk segments only: memtable indexes size their candidates as for uncompressed vectors, whatever the
-code size.
+`source_model` sets the PQ code size for each model (see [below](#vector-source-models)). To use a different code
+size, set `quantized_bytes`.
+
+An ANN query on a compressed segment first finds more candidates than `LIMIT` using the compressed vectors. It then
+reranks the candidates with full vectors and returns the best `LIMIT`. The number of candidates is `LIMIT` × a base
+× the overquery factor:
+
+- The base depends on `LIMIT`: about 4.3 at `LIMIT` 10 and 2.0 at `LIMIT` 100.
+- If the segment uses the code size that `source_model` sets (the default), the overquery factor is that model's
+  factor from the table below.
+- If `quantized_bytes` sets a different code size, the factor is the `OTHER` model's: 1.5 above 16x compression,
+  otherwise 1.0. This factor is not tuned for custom code sizes. If you need a specific recall, set `rerank_k` in
+  `ann_options`.
+
+Memtable indexes do not compress vectors, so the code size does not change their number of candidates.
 
 Create indexes with `quantization` or `quantized_bytes` only after every node and every other writer of the table's
 SSTables is upgraded; see NEWS.txt.
