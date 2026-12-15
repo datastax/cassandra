@@ -22,12 +22,11 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.lang.invoke.MethodHandles;
 import java.nio.ByteBuffer;
+import java.util.HashMap;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
-import java.util.function.Function;
 import java.util.function.IntSupplier;
-import java.util.stream.Collectors;
 
 import com.google.common.base.MoreObjects;
 import org.apache.cassandra.index.sai.plan.QueryController;
@@ -295,26 +294,60 @@ public class InvertedIndexSearcher extends IndexSearcher
 
         // find documents that match each term
         var queryTerms = orderer.getQueryTerms();
-        var postingLists = queryTerms.stream()
-                                     .collect(Collectors.toMap(Function.identity(), term ->
+        var postingLists = new HashMap<ByteBuffer, PostingList>();
+        DocLengthsReader docLengthsReader = null;
+        PrimaryKeyMap pkm = null;
+        CloseableIterator<PrimaryKeyWithSortKey> result = null;
+        try
         {
-            var encodedTerm = version.onDiskFormat().encodeForTrie(term, indexContext.getValidator());
-            var listener = MulticastQueryEventListeners.of(queryContext, perColumnEventListener);
-            var postings = reader.exactMatch(encodedTerm, listener, queryContext);
-            return postings == null ? PostingList.EMPTY : postings;
-        }));
+            for (ByteBuffer term : queryTerms)
+            {
+                ByteComparable encodedTerm = version.onDiskFormat().encodeForTrie(term, indexContext.getValidator());
+                QueryEventListener.TrieIndexEventListener listener =
+                    MulticastQueryEventListeners.of(queryContext, perColumnEventListener);
+                PostingList postings = reader.exactMatch(encodedTerm, listener, queryContext);
+                postingLists.put(term, postings == null ? PostingList.EMPTY : postings);
+            }
+            IntersectingPostingList merged = IntersectingPostingList.intersect(postingLists, queryContext);
+            docLengthsReader = new DocLengthsReader(docLengths, docLengthsMeta, version);
+            pkm = primaryKeyMapFactory.newPerSSTablePrimaryKeyMap();
+            boolean isOldFormat = metadata.totalTermCount == INVALID_TOTAL_TERM_COUNT
+                                  || orderer.bm25stats.hasOldFormatIndex();
+            Iterator<BM25Utils.DocTF> documents = getDocumentsIterator(merged, pkm, docLengthsReader, queryContext);
+            CloseableIterator<PrimaryKeyWithSortKey> scores = BM25Utils.computeScores(queryContext,
+                                                                                      documents,
+                                                                                      queryTerms,
+                                                                                      orderer.bm25stats,
+                                                                                      indexContext,
+                                                                                      sstable.descriptor.id,
+                                                                                      isOldFormat);
+            if (!scores.hasNext())
+                return CloseableIterator.emptyIterator();
+            // the scores read the keys of the top rows from the primary key map
+            result = CloseableIterator.withOnClose(scores, pkm);
+            return result;
+        }
+        finally
+        {
+            // the documents have been read
+            FileUtils.closeQuietly(postingLists.values());
+            FileUtils.closeQuietly(docLengthsReader);
+            if (result == null)
+                FileUtils.closeQuietly(pkm);
+        }
+    }
 
-        var pkm = primaryKeyMapFactory.newPerSSTablePrimaryKeyMap();
-        var merged = IntersectingPostingList.intersect(postingLists);
-        var docLengthsReader = new DocLengthsReader(docLengths, docLengthsMeta, version);
-
-        // Wrap the iterator with resource management
-        var it = new AbstractIterator<BM25Utils.DocTF>() { // Anonymous class extends AbstractIterator
-            private boolean closed;
-
+    private Iterator<BM25Utils.DocTF> getDocumentsIterator(IntersectingPostingList merged,
+                                                           PrimaryKeyMap pkm,
+                                                           DocLengthsReader docLengthsReader,
+                                                           QueryContext queryContext)
+    {
+        return new AbstractIterator<>()
+        {
             @Override
             protected BM25Utils.DocTF computeNext()
             {
+                queryContext.checkpoint();
                 try
                 {
                     int rowId = merged.nextPosting();
@@ -332,21 +365,7 @@ public class InvertedIndexSearcher extends IndexSearcher
                     throw new UncheckedIOException(e);
                 }
             }
-
-            @Override
-            public void close()
-            {
-                if (closed) return;
-                closed = true;
-                FileUtils.closeQuietly(pkm, merged, docLengthsReader);
-            }
         };
-        return BM25Utils.computeScores(it,
-                                       queryTerms,
-                                       orderer.bm25stats,
-                                       indexContext,
-                                       sstable.descriptor.id,
-                                       metadata.totalTermCount == INVALID_TOTAL_TERM_COUNT || orderer.bm25stats.hasOldFormatIndex());
     }
 
     @Override
@@ -363,11 +382,26 @@ public class InvertedIndexSearcher extends IndexSearcher
 
         var queryTerms = orderer.getQueryTerms();
         var analyzer = indexContext.getAnalyzerFactory().create();
-        var it = keys.stream()
-                     .map(pk -> EagerDocTF.createFromDocument(pk, readColumn(sstable, pk), analyzer, queryTerms))
-                     .filter(Objects::nonNull)
-                     .iterator();
-        return BM25Utils.computeScores(CloseableIterator.wrap(it),
+        Iterator<PrimaryKey> keysIterator = keys.iterator();
+        Iterator<BM25Utils.DocTF> documents = new AbstractIterator<>()
+        {
+            @Override
+            protected BM25Utils.DocTF computeNext()
+            {
+                while (keysIterator.hasNext())
+                {
+                    PrimaryKey key = keysIterator.next();
+                    queryContext.checkpoint();
+                    Cell<?> cell = readColumn(sstable, key);
+                    BM25Utils.DocTF document = EagerDocTF.createFromDocument(key, cell, analyzer, queryTerms);
+                    if (document != null)
+                        return document;
+                }
+                return endOfData();
+            }
+        };
+        return BM25Utils.computeScores(queryContext,
+                                       documents,
                                        queryTerms,
                                        orderer.bm25stats,
                                        indexContext,

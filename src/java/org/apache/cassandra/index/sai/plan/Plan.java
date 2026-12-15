@@ -1544,6 +1544,78 @@ abstract public class Plan
             return executor.getTopKRows(sourceIterator, softLimit);
         }
 
+        /**
+         * Calculates the soft limit of the ordered scan that replaces this node when the source returns more than
+         * {@code maxKeys} keys. The rows of the scan are post-filtered with the WHERE clause.
+         * <p>
+         * If the planner expected the source to return more than {@code maxKeys} keys, its estimates hold, and the
+         * soft limit is computed as for a planned sort-then-filter: the number of keys this node is expected to read,
+         * divided by the selectivity of the source. Otherwise the planner underestimated the keys of the source, and
+         * the soft limit of this node is kept.
+         * <p>
+         * The result never exceeds {@code maxKeys}, so the scan doesn't ask for more rows than the sort could have
+         * collected, and for ANN it never exceeds a positive rerank_k given by the query, because the graph search
+         * requires {@code rerank_k >= limit}.
+         *
+         * @param softLimit the soft limit of this node
+         * @param maxKeys the cap on the keys collected by filter-then-sort, positive
+         */
+        int calculateSortThenFilterSoftLimit(int softLimit, int maxKeys)
+        {
+            if (source.expectedKeys() > maxKeys)
+            {
+                Access scanAccess = access.scaleCount(1.0 / boundedSelectivity(source.selectivity()));
+                softLimit = max(softLimit, round((float) scanAccess.expectedAccessCount(factory.tableMetrics.rows)));
+            }
+            softLimit = min(softLimit, maxKeys);
+            Integer rerankK = ordering.isANN() ? ordering.explicitRerankK() : null;
+            return rerankK != null && rerankK > 0 ? min(softLimit, rerankK) : softLimit;
+        }
+
+        /**
+         * Returns the ordered scan of the ordering index that replaces this node when the query execution switches
+         * to sort-then-filter.
+         *
+         * @param restriction the {@link #getOrderingRestriction()} of this node, or null to scan the whole index
+         */
+        KeysIteration getSortThenFilterScan(@Nullable IndexScan restriction)
+        {
+            return factory.sort(restriction != null ? restriction : factory.everything, ordering);
+        }
+
+        /**
+         * Returns the index scan of the WHERE clause that is a range predicate on the ordering column, or null if
+         * there is none. The ordered scan that replaces this node after a switch uses that range to read only the
+         * matching part of the ordering index, as when {@link Factory#sort} merges the sort into the index scan.
+         * <p>
+         * Only a range predicate is returned. Other predicates on the ordering column, such as LIKE, are checked by
+         * the post-filter: if the ordered scan applied them, it would skip the index terms they don't match without
+         * checking the query timeout.
+         * <p>
+         * Returns null for ANN and BM25 ordering: their ordered scans (graph search and BM25 scoring) can't be
+         * restricted to a range of the ordering column.
+         */
+        @Nullable
+        IndexScan getOrderingRestriction()
+        {
+            if (ordering.isANN() || ordering.isBM25())
+                return null;
+
+            List<Plan> restrictions = source instanceof Intersection ? source.subplans() : List.of(source);
+            for (Plan restriction : restrictions)
+            {
+                if (restriction instanceof IndexScan)
+                {
+                    IndexScan scan = (IndexScan) restriction;
+                    if (scan.predicate != null
+                        && scan.predicate.getOp() == Expression.Op.RANGE
+                        && scan.getIndexName().equals(ordering.getIndexName()))
+                        return scan;
+                }
+            }
+            return null;
+        }
+
         @Override
         protected KeysSort withAccess(Access access)
         {

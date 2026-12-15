@@ -212,7 +212,7 @@ public class CassandraDiskAnn
      * @param threshold the minimum similarity score to accept
      * @param usePruning whether to use pruning to speed up the search
      * @param acceptBits a Bits indicating which row IDs are acceptable, or null if no constraints
-     * @param context unused (vestige from HNSW, retained in signature to allow calling both easily)
+     * @param context the query context, checked for the timeout before the search
      * @param nodesVisitedConsumer a consumer that will be called with the number of nodes visited during the search
      * @return Iterator of Row IDs associated with the vectors near the query. If a threshold is specified, only vectors
      * with a similarity score >= threshold will be returned.
@@ -227,6 +227,8 @@ public class CassandraDiskAnn
                                                     IntConsumer nodesVisitedConsumer)
     {
         VectorValidation.validateIndexable(queryVector, similarityFunction);
+        // a query can search many segments before it reads the results of any of them
+        context.checkpoint();
         boolean isRerankless = rerankK <= 0;
         if (isRerankless)
             rerankK = limit;

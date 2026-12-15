@@ -382,6 +382,22 @@ public class PlanTest
     }
 
     @Test
+    public void annSwitchedScanLimitAtMostTheCap()
+    {
+        // 1% of the rows match, 10,000 keys, so a planned sort-then-filter scan of LIMIT 10 asks for 1,000 rows
+        double selectivity = 0.01;
+        Plan.KeysIteration i = factory.indexScan(saiPred1, (long) (selectivity * factory.tableMetrics.rows));
+        Plan.RowsIteration plan = factory.limit(factory.filter(rowFilter1, factory.fetch(factory.sort(i, annOrderer)), selectivity), 10);
+        Plan.KeysSort sort = Objects.requireNonNull(plan.firstNodeOfType(Plan.KeysSort.class));
+
+        assertEquals(1000, sort.calculateSortThenFilterSoftLimit(10, 5000));
+        assertEquals(100, sort.calculateSortThenFilterSoftLimit(10, 100));
+        // the soft limit of the sort itself can be above the cap, whether or not the planner expects more keys
+        assertEquals(100, sort.calculateSortThenFilterSoftLimit(2000, 100));
+        assertEquals(15_000, sort.calculateSortThenFilterSoftLimit(20_000, 15_000));
+    }
+
+    @Test
     public void annScan()
     {
         Plan.KeysIteration i = factory.sort(factory.everything, annOrderer);

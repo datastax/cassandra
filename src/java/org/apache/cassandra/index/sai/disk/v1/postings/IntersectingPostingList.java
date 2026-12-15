@@ -21,11 +21,13 @@ package org.apache.cassandra.index.sai.disk.v1.postings;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import javax.annotation.concurrent.NotThreadSafe;
 
+import org.apache.cassandra.index.sai.QueryContext;
 import org.apache.cassandra.index.sai.disk.PostingList;
 import org.apache.cassandra.io.util.FileUtils;
 
@@ -39,28 +41,31 @@ public class IntersectingPostingList implements PostingList
     private final Map<ByteBuffer, PostingList> postingsByTerm;
     private final List<PostingList> postingLists; // so we can access by ordinal in intersection code
     private final int size;
+    private final QueryContext queryContext;
+    private int advances;
 
-    private IntersectingPostingList(Map<ByteBuffer, PostingList> postingsByTerm)
+    private IntersectingPostingList(Map<ByteBuffer, PostingList> postingsByTerm, QueryContext queryContext)
     {
         if (postingsByTerm.isEmpty())
             throw new AssertionError();
         this.postingsByTerm = postingsByTerm;
+        this.queryContext = queryContext;
         this.postingLists = new ArrayList<>(postingsByTerm.values());
-        this.size = postingLists.stream()
-                                .mapToInt(PostingList::size)
-                                .min()
-                                .orElse(0);
+        // The shortest list sets the next candidate, so that the others skip to its postings
+        this.postingLists.sort(Comparator.comparingInt(PostingList::size));
+        this.size = postingLists.get(0).size();
     }
 
     /**
+     * @param queryContext the query context, checked for the timeout while looking for the next intersection
      * @return the intersection of the provided term-posting list mappings
      */
-    public static IntersectingPostingList intersect(Map<ByteBuffer, PostingList> postingsByTerm)
+    public static IntersectingPostingList intersect(Map<ByteBuffer, PostingList> postingsByTerm, QueryContext queryContext)
     {
         // TODO optimize cases where
         // - we have a single postinglist
         // - any posting list is empty (intersection also empty)
-        return new IntersectingPostingList(postingsByTerm);
+        return new IntersectingPostingList(postingsByTerm, queryContext);
     }
 
     @Override
@@ -102,6 +107,9 @@ public class IntersectingPostingList implements PostingList
             // don't advance the sublist in which we found our current max
             if (i == maxRowIdIndex)
                 continue;
+
+            // lists that rarely meet can take many advances to find the next intersection
+            queryContext.checkpointPeriodically(++advances);
 
             // Advance this sublist to the current max, special casing the first one as needed
             PostingList list = postingLists.get(i);

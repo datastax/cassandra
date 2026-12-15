@@ -888,6 +888,20 @@ public enum CassandraRelevantProperties
     SAI_LATEST_VERSION("cassandra.sai.latest_version", "dc"),
 
     SAI_MAX_ANALYZED_SIZE("cassandra.sai.max_analyzed_size_kb", "8"),
+    /**
+     * Maximum number of primary keys that a replica collects for an SAI ORDER BY query executed as filter-then-sort.
+     * <p>
+     * Filter-then-sort collects the keys returned by the indexes and then sorts them. When there are more keys, the
+     * replica switches to sort-then-filter: it reads the ordering index in order and filters the rows with the WHERE
+     * clause. The switch also happens when the query sets {@code hybrid_sort_order: filter_then_sort}.
+     * <p>
+     * The cap applies to ANN ordering in any key range, and to other orderings only when the replica reads the whole
+     * ring as a single range.
+     * <p>
+     * Default: an eighth of the maximum heap size, divided by 1 KiB per key and by {@code concurrent_reads}.
+     * Zero or a negative value disables the switch.
+     */
+    SAI_MAX_FILTER_THEN_SORT_KEYS("cassandra.sai.max_filter_then_sort_keys"),
     SAI_MAX_FROZEN_TERM_SIZE("cassandra.sai.max_frozen_term_size_kb", "8"),
     SAI_MAX_STRING_TERM_SIZE("cassandra.sai.max_string_term_size_kb", "8"),
     SAI_MAX_VECTOR_TERM_SIZE("cassandra.sai.max_vector_term_size_kb", "16"),
@@ -1003,16 +1017,6 @@ public enum CassandraRelevantProperties
     // file sizes to store the empty nodes.
     SAI_VECTOR_ORDINAL_HOLE_DENSITY_LIMIT("cassandra.sai.vector.ordinal_hole_density_limit", "0.01"),
 
-    /**
-     * The maximum number of primary keys that a WHERE clause may materialize before the query planner switches
-     * from a search-then-sort execution strategy to an order-by-then-filter strategy. Increasing this limit allows
-     * more primary keys to be buffered in memory, enabling either (a) brute-force sorting or (b) graph traversal
-     * with a restrictive filter that admits only nodes whose primary keys matched the WHERE clause.
-     *
-     * Note also that the SAI_INTERSECTION_CLAUSE_LIMIT is applied to the WHERE clause before using a search to
-     * build a potential result set for search-then-sort query execution.
-     */
-    SAI_VECTOR_SEARCH_MAX_MATERIALIZE_KEYS("cassandra.sai.vector_search.max_materialized_keys", "16000"),
     /** Controls the maximum top-k limit for vector search */
     SAI_VECTOR_SEARCH_MAX_TOP_K("cassandra.sai.vector_search.max_top_k", "1000"),
     SAI_VECTOR_USE_PRUNING_DEFAULT("cassandra.sai.jvector.use_pruning_default", "false"),
