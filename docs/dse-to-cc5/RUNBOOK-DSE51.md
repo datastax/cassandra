@@ -545,12 +545,14 @@ until the switch to `UPGRADING`. Leave `flush_compression` unset, or `fast` or `
 or set one DSE 5.1 can build (`LZ4Compressor`, `SnappyCompressor` or `DeflateCompressor`; appendix A); leave
 `transient_replication_enabled` false, and `-Dcassandra.sstable.checksums.type` and
 `-Dcassandra.sstable.compression.selector.class` unset; the shipped file names `paxos_variant` only in a comment: add
-`paxos_variant: v1`, or leave it out, v1 being the default. With internode TLS, keep `legacy_ssl_storage_port_enabled:
-false` (the node listens on `ssl_storage_port` for the DSE 5.1 nodes without it). Add no
-`-Dcassandra.sai.latest.version` (section 2) and no `-Dcassandra.storage_compatibility_mode.dse_version` (the node
-gossips the DSE version 5.1.51 itself). Do not change the seed list. Keep `storage_compatibility_mode: DSE_5_1` while
-the node runs in the mode: it is the value of the DSE release the cluster ran. A start in a DSE 6 mode is refused once
-the node has started in `DSE_5_1`: its upgrade marker names DSE 5.1 (appendix A.1).
+`paxos_variant: v1`, or leave it out, v1 being the default; leave `paxos_state_purging` unset, or `legacy`. With
+internode TLS, keep `legacy_ssl_storage_port_enabled: false` (the node listens on `ssl_storage_port` for the DSE 5.1
+nodes without it). Add no `-Dcassandra.sai.latest.version` (section 2) and no
+`-Dcassandra.storage_compatibility_mode.dse_version` (the node gossips the DSE version 5.1.51 itself). Do not change the
+seed list. Keep `storage_compatibility_mode: DSE_5_1` while the node runs in the mode: it is the value of the DSE
+release the cluster ran. In the mode, `system.local` records only the numbers of the release (`SELECT release_version
+FROM system.local` shows them, `nodetool version` the whole release): DSE 5.1 parses them after a rollback. A start in a
+DSE 6 mode is refused once the node has started in `DSE_5_1`: its upgrade marker names DSE 5.1 (appendix A.1).
 
 <a id="s3b-truststore"></a>**The truststore, with internode TLS.** DSE 5.1 opens the truststore without its password,
 HCD 2.0 opens the same file with it, so the certificates in it must be unencrypted; otherwise DSE 5.1 fails with `No
@@ -857,13 +859,17 @@ one more rolling restart sets `NONE` (below).
   and start the node (the DSE 5.1 mode completes the logs it wrote), then F2 again from the drain. Then delete
   `<metadata_directory>/dse-upgrade-in-progress` (keep `dse51-resource-index-fill-owed`: F4 needs it); `systemctl start
   hcd`. `nodetool compatstatus` must say `Storage compatibility mode   : UPGRADING`, every node `UN`, table counts at
-  `ALL` equal as at section 3b step 7, monitoring green. From now on the node writes big `oa` sstables (the `me`
-  sstables already on disk stay until compacted or rewritten), commit log segments of version 110 and hints files of the
-  current version, and no rollback is possible; the first start adds to the replicated system keyspaces the tables DSE
-  5.1 lacks, as [RUNBOOK-DSE6.md F2](RUNBOOK-DSE6.md#s5-f2) lists them. A counter write whose counter leader has just
-  started in `UPGRADING` can fail with `UnavailableException` at `QUORUM`: a client retry covers it. If the start fails:
-  look the text up in appendix A, fix the cause and start the node again in `UPGRADING`; never set `DSE_5_1` back (the
-  files the start wrote are refused in the DSE 5.1 mode).
+  `ALL` equal as at section 3b step 7, monitoring green. When the release of the node has a build suffix after its
+  numbers (`nodetool version` shows it), the start logs `Detected version upgrade from <numbers> to <release>,
+  snapshotting system keyspaces`, as the DSE 5.1 mode records only the numbers of the release, and takes the snapshot
+  `<timestamp>-upgrade-<numbers>-<release>` of `system` and `system_schema`: remove it with `nodetool clearsnapshot -t
+  <tag>` once the node is in `NONE`. A release of numbers only logs no upgrade and takes no snapshot. From now on the
+  node writes big `oa` sstables (the `me` sstables already on disk stay until compacted or rewritten), commit log
+  segments of version 110 and hints files of the current version, and no rollback is possible; the first start adds to
+  the replicated system keyspaces the tables DSE 5.1 lacks, as [RUNBOOK-DSE6.md F2](RUNBOOK-DSE6.md#s5-f2) lists them. A
+  counter write whose counter leader has just started in `UPGRADING` can fail with `UnavailableException` at `QUORUM`: a
+  client retry covers it. If the start fails: look the text up in appendix A, fix the cause and start the node again in
+  `UPGRADING`; never set `DSE_5_1` back (the files the start wrote are refused in the DSE 5.1 mode).
 
   **During this rolling restart.** Set `stream_entire_sstables: false` in `cassandra.yaml` on each node as it leaves
   `DSE_5_1`, while other nodes are still in `DSE_5_1`; set it back (or remove it) once no node runs `DSE_5_1`, for
@@ -984,6 +990,9 @@ without the upgrade owner's decision.
 * `storage_compatibility_mode DSE_5_1 requires paxos_variant v1, found <variant>: DSE 5.1 has no Paxos v2` (or, for
   `v1_without_linearizable_reads_or_rejected_writes`, `…: with it SERIAL and LOCAL_SERIAL reads propose nothing, which
   breaks the linearizability of LWTs against the DSE nodes`): set `paxos_variant: v1`.
+* `storage_compatibility_mode DSE_5_1 requires paxos_state_purging legacy, found <value>: the other settings write the
+  rows of system.paxos without the TTL by which DSE 5.1 purges them`: set `paxos_state_purging: legacy`, or remove the
+  line. A change through JMX (`setPaxosStatePurging`) is refused with the same text.
 * `storage_compatibility_mode DSE_5_1 refuses transient_replication_enabled: DSE could not read what it writes after a
   rollback`: set it to `false`.
 * `storage_compatibility_mode DSE_5_1 refuses hints_compression: DSE could not read what it writes after a rollback;

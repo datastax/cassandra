@@ -334,6 +334,17 @@ public final class DseCompat
                && version.hotfix >= 0;
     }
 
+    /**
+     * The release {@code system.local} records in {@code DSE_5_1}: only the numbers of {@code version}. DSE 5.1 parses
+     * it at its start after a rollback, as the version it upgrades from, and its {@code CassandraVersion} refuses a
+     * pre-release or build after a fourth number, such as a build suffix {@code -<sha>}.
+     */
+    public static String dse51StoredReleaseVersion(CassandraVersion version)
+    {
+        return version.major + "." + version.minor + "." + version.patch +
+               (version.hotfix < 0 ? "" : "." + version.hotfix);
+    }
+
     /** True for a {@code dse_version} of DSE 5.1, {@code 5.1.<patch>}, as DSE 5.1 gossips it ({@code 5.1.51}). */
     static boolean isDse51DseVersion(@Nullable String dseVersion)
     {

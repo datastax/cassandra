@@ -186,7 +186,12 @@ public class NodesPersistence implements INodesPersistence
 
         boolean dse = DseCompat.enabled();
         List<String> columns = dse ? LOCAL_DSE_COLUMNS : LOCAL_COLUMNS;
-        Object[] values = ArrayUtils.addAll(columns.stream().map(local::get).toArray(), serializeCommonInfo(info));
+        CassandraVersion release = info.getReleaseVersion();
+        // DSE 5.1 parses it at its start after a rollback, as the version it upgrades from
+        String releaseVersion = release != null && DseCompat.isDse51() ? DseCompat.dse51StoredReleaseVersion(release)
+                                                                       : serializeCassandraVersion(release);
+        Object[] values = ArrayUtils.addAll(columns.stream().map(local::get).toArray(),
+                                            serializeCommonInfo(info, releaseVersion));
         QueryProcessor.executeInternal(dse ? INSERT_LOCAL_DSE_STMT : INSERT_LOCAL_STMT, values);
     }
 
@@ -385,10 +390,15 @@ public class NodesPersistence implements INodesPersistence
 
     private Object[] serializeCommonInfo(NodeInfo<?> info)
     {
+        return serializeCommonInfo(info, serializeCassandraVersion(info.getReleaseVersion()));
+    }
+
+    private Object[] serializeCommonInfo(NodeInfo<?> info, String releaseVersion)
+    {
         return new Object[]{ info.getDataCenter(),
                              info.getRack(),
                              info.getHostId(),
-                             serializeCassandraVersion(info.getReleaseVersion()),
+                             releaseVersion,
                              info.getSchemaVersion(),
                              serializeTokens(info.getTokens()) };
     }

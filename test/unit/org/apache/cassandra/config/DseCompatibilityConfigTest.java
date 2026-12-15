@@ -230,17 +230,18 @@ public class DseCompatibilityConfigTest
     }
 
     /**
-     * In the DSE 6 modes {@code paxos_state_purging} must be {@code legacy}, at startup and at runtime: the other
-     * settings write the Paxos rows without the TTL DSE 6 purges them by. The other modes accept every setting.
+     * In the DSE modes {@code paxos_state_purging} must be {@code legacy}, at startup and at runtime: the other
+     * settings write the Paxos rows without the TTL DSE purges them by. The other modes accept every setting.
      */
     @Test
-    public void dse6RequiresLegacyPaxosStatePurging()
+    public void dseRequiresLegacyPaxosStatePurging()
     {
         Config.PaxosStatePurging purgingBefore = DatabaseDescriptor.paxosStatePurging();
         try
         {
             for (StorageCompatibilityMode mode : new StorageCompatibilityMode[]{ StorageCompatibilityMode.DSE_6_8,
-                                                                                 StorageCompatibilityMode.DSE_6_9 })
+                                                                                 StorageCompatibilityMode.DSE_6_9,
+                                                                                 StorageCompatibilityMode.DSE_5_1 })
             {
                 DatabaseDescriptor.setStorageCompatibilityMode(mode);
                 for (Config.PaxosStatePurging purging : new Config.PaxosStatePurging[]{
@@ -251,7 +252,8 @@ public class DseCompatibilityConfigTest
                     config.paxos_state_purging = purging;
                     String refusal = "storage_compatibility_mode " + mode + " requires paxos_state_purging legacy, " +
                                      "found " + purging + ": the other settings write the rows of system.paxos " +
-                                     "without the TTL by which DSE 6 purges them";
+                                     "without the TTL by which " + (mode.isDse51() ? "DSE 5.1" : "DSE 6") +
+                                     " purges them";
                     assertThatThrownBy(() -> DseCompatibilityConfig.apply(config))
                     .isInstanceOf(ConfigurationException.class)
                     .hasMessage(refusal);
@@ -262,12 +264,14 @@ public class DseCompatibilityConfigTest
                 Config legacy = dse6Config();
                 legacy.storage_compatibility_mode = mode;
                 legacy.paxos_state_purging = Config.PaxosStatePurging.legacy;
+                if (mode.isDse51())
+                    legacy.sstable.selected_format = "big";
                 DseCompatibilityConfig.apply(legacy);
                 StorageService.instance.setPaxosStatePurging("legacy");
             }
             for (StorageCompatibilityMode mode : StorageCompatibilityMode.values())
             {
-                if (mode.isDse6())
+                if (mode.isDse())
                     continue;
                 DatabaseDescriptor.setStorageCompatibilityMode(mode);
                 for (Config.PaxosStatePurging purging : Config.PaxosStatePurging.values())
