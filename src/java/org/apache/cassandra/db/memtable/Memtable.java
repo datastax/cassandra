@@ -429,11 +429,26 @@ public interface Memtable extends Comparable<Memtable>, UnfilteredSource, CellSo
      * The value of a cell as this memtable stores it, read in place rather than copied, for an index that refers to
      * stored values instead of keeping its own copies. The buffer stays valid until this memtable is discarded, even if
      * the cell is overwritten or deleted, and must not be modified. Null if the cell is not found or this memtable does
-     * not keep values in place.
+     * not keep values in place ({@link #keepsCellValuesInPlace}).
      */
     default ByteBuffer getStoredCellValue(DecoratedKey partitionKey, Clustering<?> clustering, ColumnMetadata column)
     {
         return null;
+    }
+
+    /** Whether {@link #getStoredCellValue} reads stored cells in place, rather than always returning null. */
+    default boolean keepsCellValuesInPlace()
+    {
+        return false;
+    }
+
+    /**
+     * Whether this memtable has started discarding, after which its memory, including the cells
+     * {@link #getStoredCellValue} returned, may be freed at any time.
+     */
+    default boolean isDiscarded()
+    {
+        return false;
     }
 
     /**

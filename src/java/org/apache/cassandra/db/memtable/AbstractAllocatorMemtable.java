@@ -78,6 +78,9 @@ public abstract class AbstractAllocatorMemtable extends AbstractMemtableWithComm
 
     private final long creationNano = Clock.Global.nanoTime();
 
+    // set before any of this memtable's memory is freed, so readers of its cells can tell
+    private volatile boolean discarded;
+
     /**
      * Keeps an estimate of the average row size in this memtable, computed from a small sample of rows.
      * Because computing this estimate is potentially costly, as it requires iterating the rows,
@@ -225,8 +228,15 @@ public abstract class AbstractAllocatorMemtable extends AbstractMemtableWithComm
 
     public void discard()
     {
+        discarded = true;
         super.discard();
         allocator.setDiscarded();
+    }
+
+    @Override
+    public boolean isDiscarded()
+    {
+        return discarded;
     }
 
     public String toString()

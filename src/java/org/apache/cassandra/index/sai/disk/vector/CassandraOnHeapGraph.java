@@ -85,7 +85,6 @@ import org.apache.cassandra.db.Clustering;
 import org.apache.cassandra.db.compaction.CompactionSSTable;
 import org.apache.cassandra.db.marshal.VectorType;
 import org.apache.cassandra.db.memtable.Memtable;
-import org.apache.cassandra.db.memtable.TrieMemtable;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.index.sai.IndexContext;
 import org.apache.cassandra.index.sai.QueryContext;
@@ -197,11 +196,12 @@ public class CassandraOnHeapGraph<T> implements Accountable
         this.context = context;
         this.memtable = memtable;
         this.column = context.getDefinition();
-        // With the aint8 or pq setting, a memtable index builds its graph with compressed codes and reranks with
-        // full-precision vectors, read from the memtable's stored cells where the memtable keeps them in place.
-        // Indexes built for writing (compaction, index builds), versions without V5 postings and the fp setting (the
-        // default) keep the full-precision graph.
-        boolean compressedLive = forSearching && memtable != null && usesCompressedLiveIndex(context.version());
+        // With the aint8 setting, a memtable index builds its graph with Affine INT8 codes and reranks with the
+        // full-precision vectors the memtable stores, read in place. Memtables that keep no cells in place, indexes
+        // built for writing (compaction, index builds), versions without V5 postings and the fp setting (the default)
+        // keep the full-precision graph.
+        boolean compressedLive = forSearching && memtable != null && memtable.keepsCellValuesInPlace()
+                                 && usesCompressedLiveIndex(context.version());
         memtableVectors = compressedLive ? new MemtableVectorValues(dimension) : null;
         if (memtableVectors != null)
             readsStoredCells = true;
@@ -247,9 +247,8 @@ public class CassandraOnHeapGraph<T> implements Accountable
             int trainingVectors = CassandraRelevantProperties.SAI_VECTOR_LIVE_INDEX_TRAINING_VECTORS.getInt();
             boolean finishModelAtFlush = CassandraRelevantProperties.SAI_VECTOR_LIVE_INDEX_FINISH_MODEL_AT_FLUSH.getBoolean();
             // a value-shared view saves a new vector per read of a stored cell, but JVector copies more from it than
-            // that where the provider scores in place, or where the memtable stores no cells to read (only TrieMemtable
-            // does)
-            boolean sharedView = !VectorUtil.supportsInPlaceScoring() && memtable instanceof TrieMemtable;
+            // that where the provider scores in place
+            boolean sharedView = !VectorUtil.supportsInPlaceScoring();
             RandomAccessVectorValues liveVectors = sharedView ? memtableVectors.sharedView() : memtableVectors;
             // Affine INT8 starts from the model of the column's previous memtable index, when there is one
             // (none after a restart), and otherwise fixes its mean from its own first vectors
@@ -448,7 +447,7 @@ public class CassandraOnHeapGraph<T> implements Accountable
         VectorFloat<?> existing = null;
         if (memtableVectors != null)
         {
-            var lookup = new MemtableVector(vector);
+            var lookup = new MemtableVector(vector, memtable);
             existing = existingKey(lookup);
             stored = existing != null ? existing : lookup;
         }
@@ -599,7 +598,8 @@ public class CassandraOnHeapGraph<T> implements Accountable
     /** The postings map's key for a vector: a MemtableVector for an index that reads the memtable's vectors. */
     private VectorFloat<?> mapKey(VectorFloat<?> vector)
     {
-        return memtableVectors == null || vector instanceof MemtableVector ? vector : new MemtableVector(vector);
+        return memtableVectors == null || vector instanceof MemtableVector ? vector
+                                                                             : new MemtableVector(vector, memtable);
     }
 
     /** The postings map's key already held for a vector with the same floats, or null. */

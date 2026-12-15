@@ -1044,9 +1044,10 @@ public enum CassandraRelevantProperties
     SAI_VECTOR_FLUSH_THRESHOLD_MAX_ROWS("cassandra.sai.vector_flush_threshold_max_rows", "-1"),
 
     // How memtable vector indexes build and search their graphs: fp (full-precision vectors, the default) or aint8
-    // (Affine INT8 codes, reranked with the full-precision vectors, read from the memtable's stored cells on trie
-    // memtables). Read when each memtable index is created, so a change applies from the next memtable. Flushed
-    // segments are written the same way whatever the memtable index used.
+    // (Affine INT8 codes, reranked with the full-precision vectors read in place from the memtable's stored cells; on
+    // trie, stage 2 and 3 trie, and skip-list memtables, others keep the full-precision index). Read when each memtable
+    // index is created, so a change applies from the next memtable. Flushed segments are written the same way whatever
+    // the memtable index used.
     SAI_VECTOR_LIVE_INDEX("cassandra.sai.vector.live_index", "fp"),
     // Whether a compressed memtable index that never fixed its model fixes it at flush from the vectors it has, so the
     // next memtable index starts from it; off by default (a flush trains no live index model)

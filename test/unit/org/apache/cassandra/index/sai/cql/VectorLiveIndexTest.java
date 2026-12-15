@@ -32,7 +32,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 
+import io.github.jbellis.jvector.graph.GraphIndexBuilder;
 import io.github.jbellis.jvector.graph.StreamingAffineInt8Index;
+import io.github.jbellis.jvector.graph.StreamingIndex;
 import io.github.jbellis.jvector.vector.types.VectorFloat;
 import org.apache.lucene.util.SloppyMath;
 import org.junit.After;
@@ -48,10 +50,13 @@ import org.apache.cassandra.config.Config;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.UntypedResultSet;
 import org.apache.cassandra.db.memtable.AbstractAllocatorMemtable;
+import org.apache.cassandra.db.memtable.Memtable;
 import org.apache.cassandra.index.sai.IndexContext;
 import org.apache.cassandra.index.sai.SAIUtil;
 import org.apache.cassandra.index.sai.StorageAttachedIndex;
+import org.apache.cassandra.index.sai.disk.format.Version;
 import org.apache.cassandra.index.sai.disk.v2.V2VectorIndexSearcher;
+import org.apache.cassandra.index.sai.disk.vector.MemtableVectorValues;
 import org.apache.cassandra.index.sai.disk.vector.VectorMemtableIndex;
 import org.apache.cassandra.index.sai.metrics.ColumnQueryMetrics;
 import org.apache.cassandra.inject.Injections;
@@ -63,6 +68,7 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -70,8 +76,7 @@ import static org.junit.Assert.assertTrue;
  * kind of delete, vectors shared by several rows and deleted then added back, flushes (including of a memtable whose
  * index is still cold, or whose rows are all deleted) and truncation, with searches running while memtables flush and
  * are discarded. Each case runs with today's full-precision live index, with the Affine INT8 (AINT8) live index, which
- * builds its graph with 8-bit codes and reranks with the full-precision vectors that a trie memtable stores (other
- * memtables keep their own copies).
+ * builds its graph with 8-bit codes and reranks with the full-precision vectors that the memtable stores.
  * <p>
  * Every search asks for the whole live graph ({@code rerank_k} at least the number of distinct vectors, brute force
  * off), so its results must be the exact nearest rows of a model of the table.
@@ -97,7 +102,10 @@ public class VectorLiveIndexTest extends VectorTester
         return List.of(new Object[]{ "fp-trie", "fp", 1024, "trie" },
                        new Object[]{ "aint8-trie", "aint8", 16, "trie" },
                        new Object[]{ "aint8-cold-trie", "aint8", 100_000, "trie" },
-                       new Object[]{ "aint8-skiplist", "aint8", 16, "skiplist" });
+                       new Object[]{ "aint8-skiplist", "aint8", 16, "skiplist" },
+                       new Object[]{ "aint8-trie_stage2", "aint8", 16, "trie_stage2" },
+                       new Object[]{ "aint8-trie_stage3", "aint8", 16, "trie_stage3" },
+                       new Object[]{ "aint8-trie_stage1", "aint8", 16, "trie_stage1" });
     }
 
     private final Random random = new Random(42);
@@ -267,20 +275,84 @@ public class VectorLiveIndexTest extends VectorTester
     }
 
     /**
-     * On a trie memtable an AINT8 index reads the memtable's stored vectors once each write completes, cold or not,
-     * and keeps no copies of its own; every other configuration keeps one per distinct vector, as today.
+     * An AINT8 index reads the memtable's stored vectors once each write completes, cold or not, and keeps no copies of
+     * its own; a full-precision index, which memtables that keep no cells in place (stage 1 trie) get whatever the
+     * setting, keeps one per distinct vector, as today.
      */
     private void assertCopies()
     {
         var index = memtableIndex();
         if (index == null)
             return;
-        boolean compressed = !kind.equals("fp");
+        boolean compressed = compressed();
         assertEquals(liveIndex, compressed, index.hasCompressedLiveIndex());
-        if (compressed && memtable.equals("trie"))
+        if (compressed)
             assertEquals(liveIndex, 0, index.vectorsHoldingCopies());
         else
             assertEquals(liveIndex, index.getRowCount(), index.vectorsHoldingCopies());
+    }
+
+    /** Whether this case's memtable indexes are AINT8: the aint8 setting, on a memtable that keeps cells in place. */
+    private boolean compressed()
+    {
+        return !kind.equals("fp") && !memtable.equals("trie_stage1");
+    }
+
+    /** Reading a stored vector after its memtable was discarded fails, instead of reading freed memory. */
+    @Test
+    public void testReadAfterDiscardFails() throws Exception
+    {
+        Assume.assumeTrue(compressed());
+        createVectorTable("cosine");
+        write(0, 0, randomVector());
+        Memtable memtable = getCurrentColumnFamilyStore().getCurrentMemtable();
+        var vectors = (MemtableVectorValues) field(field(memtableIndex(), "graph"), "vectorValues");
+        assertEquals(liveIndex, 0, vectors.vectorsHoldingCopies());
+        flush();
+        Util.spinAssertEquals(liveIndex, true, memtable::isDiscarded, 10, TimeUnit.SECONDS);
+        assertThrows(IllegalStateException.class, () -> vectors.getVector(0));
+    }
+
+    /**
+     * A memtable whose index reads the memtable's vectors flushes to a version without V5 postings, whose writer looks
+     * each node's postings up by its vector.
+     */
+    @Test
+    public void testFlushToVersionWithoutV5Postings()
+    {
+        Assume.assumeTrue(compressed());
+        createVectorTable("cosine");
+        load(10, 10);
+        Version current = SAIUtil.currentVersion();
+        SAIUtil.setCurrentVersion(Version.DB);
+        try
+        {
+            flush();
+        }
+        finally
+        {
+            SAIUtil.setCurrentVersion(current);
+        }
+        assertExact("cosine", 10);
+    }
+
+    /** Vectors in a static column, and in a table without clustering columns, are read in place too. */
+    @Test
+    public void testStaticAndUnclusteredVectors()
+    {
+        createTable("CREATE TABLE %s (pk int, ck int, v vector<float, " + DIMENSION + "> static, " +
+                    "PRIMARY KEY(pk, ck)) WITH memtable = '" + memtable + "'");
+        createVectorIndex("%s", "v", Map.of("similarity_function", "cosine"), false);
+        for (int pk = 0; pk < 50; pk++)
+            execute("INSERT INTO %s (pk, ck, v) VALUES (?, 0, ?)", pk, vector(randomVector()));
+        assertCopies();
+
+        createTable("CREATE TABLE %s (pk int PRIMARY KEY, v vector<float, " + DIMENSION + ">) " +
+                    "WITH memtable = '" + memtable + "'");
+        createVectorIndex("%s", "v", Map.of("similarity_function", "cosine"), false);
+        for (int pk = 0; pk < 50; pk++)
+            execute("INSERT INTO %s (pk, v) VALUES (?, ?)", pk, vector(randomVector()));
+        assertCopies();
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -433,7 +505,7 @@ public class VectorLiveIndexTest extends VectorTester
     @Test
     public void testModelCarriesAcrossMemtables()
     {
-        Assume.assumeTrue(kind.equals("aint8") && coldStartVectors < 100);
+        Assume.assumeTrue(compressed() && coldStartVectors < 100);
         createVectorTable("euclidean");
         load(10, 10);
         float[] expected = meanOfRows();
@@ -450,7 +522,7 @@ public class VectorLiveIndexTest extends VectorTester
     @Test
     public void testFinishModelAtFlush()
     {
-        Assume.assumeFalse(kind.equals("fp"));
+        Assume.assumeTrue(compressed());
         // an index that never reaches its training count stays cold, and fixes its model at flush only when asked
         CassandraRelevantProperties.SAI_VECTOR_LIVE_INDEX_TRAINING_VECTORS.setInt(100_000);
         CassandraRelevantProperties.SAI_VECTOR_LIVE_INDEX_FINISH_MODEL_AT_FLUSH.setBoolean(true);
@@ -1109,7 +1181,19 @@ public class VectorLiveIndexTest extends VectorTester
         Assume.assumeTrue(allocationType == Config.MemtableAllocationType.offheap_objects);
         // live indexes that train in the background grow between writes
         Assume.assumeTrue(liveIndex.equals("fp-trie") || liveIndex.equals("aint8-cold-trie"));
-        createVectorTable("cosine");
+        // a cold AINT8 index gives back each vector's copy once it reads the stored cell, on every memtable that keeps
+        // cells in place
+        for (String type : liveIndex.equals("fp-trie") ? List.of("trie")
+                                                       : List.of("trie", "trie_stage2", "trie_stage3", "skiplist"))
+            assertWritesChargeIndexHeap(liveIndex + "/" + type, type);
+    }
+
+    private void assertWritesChargeIndexHeap(String label, String memtableType) throws Exception
+    {
+        rows.clear();
+        createTable("CREATE TABLE %s (pk int, ck int, v vector<float, " + DIMENSION + ">, s int, " +
+                    "PRIMARY KEY(pk, ck)) WITH memtable = '" + memtableType + "'");
+        createVectorIndex("%s", "v", Map.of("similarity_function", "cosine"), false);
         write(0, 0, randomVector());
         var allocator = ((AbstractAllocatorMemtable) getCurrentColumnFamilyStore().getCurrentMemtable()).getAllocator();
         Object graph = field(memtableIndex(), "graph");
@@ -1118,7 +1202,7 @@ public class VectorLiveIndexTest extends VectorTester
         for (int pk = 1; pk <= 300; pk++)
             write(pk, 0, randomVector());
         long insertsCharged = allocator.onHeap().owns() - charged, insertsMeasured = measureIndexHeap(graph) - measured;
-        assertTrue(liveIndex + ": inserts charged " + insertsCharged + " bytes for " + insertsMeasured + " of index",
+        assertTrue(label + ": inserts charged " + insertsCharged + " bytes for " + insertsMeasured + " of index",
                    insertsCharged >= insertsMeasured / 2 && insertsCharged <= insertsMeasured * 3 / 2);
         charged += insertsCharged;
         measured += insertsMeasured;
@@ -1126,7 +1210,7 @@ public class VectorLiveIndexTest extends VectorTester
         for (int i = 0; i < 300; i++)
             write(1 + random.nextInt(300), 0, randomVector());
         long upsertsCharged = allocator.onHeap().owns() - charged, upsertsMeasured = measureIndexHeap(graph) - measured;
-        assertEquals(liveIndex + ": upserts charged " + upsertsCharged + " bytes for " + upsertsMeasured + " of index",
+        assertEquals(label + ": upserts charged " + upsertsCharged + " bytes for " + upsertsMeasured + " of index",
                      upsertsMeasured, upsertsCharged, 0.2 * upsertsMeasured);
         charged += upsertsCharged;
         measured += upsertsMeasured;
@@ -1137,19 +1221,26 @@ public class VectorLiveIndexTest extends VectorTester
             rows.remove(new Key(pk, 0));
         }
         long deletesCharged = allocator.onHeap().owns() - charged;
-        assertTrue(liveIndex + ": deletes charged " + deletesCharged + " bytes", Math.abs(deletesCharged) <= 32 * 1024);
+        assertTrue(label + ": deletes charged " + deletesCharged + " bytes", Math.abs(deletesCharged) <= 32 * 1024);
 
         flush();
-        Util.spinAssertEquals(liveIndex, 0L, () -> allocator.onHeap().getReclaiming(), 10, TimeUnit.SECONDS);
+        Util.spinAssertEquals(label, 0L, () -> allocator.onHeap().getReclaiming(), 10, TimeUnit.SECONDS);
     }
 
-    /** The heap of the structures a memtable index charges its memtable for, measured by walking them. */
+    /**
+     * The heap of the structures a memtable index charges its memtable for, measured by walking them: its postings and
+     * vectors, its graph and, for AINT8, its codes. Not the graph builder, whose thread pools would bring in the pools'
+     * threads and their thread-local data, which come and go between measurements.
+     */
     private static long measureIndexHeap(Object graph) throws ReflectiveOperationException
     {
         Object live = field(graph, "liveIndex");
+        Object nodes = live != null ? ((StreamingIndex<?>) live).graph()
+                                    : ((GraphIndexBuilder) field(graph, "builder")).getGraph();
+        Object codes = live instanceof StreamingAffineInt8Index ? ((StreamingAffineInt8Index) live).codes() : null;
         return ObjectSizes.measureDeep(new Object[]{ field(graph, "postingsMap"), field(graph, "postingsByOrdinal"),
                                                      field(graph, "vectorsByKey"), field(graph, "vectorValues"),
-                                                     live != null ? live : field(graph, "builder") });
+                                                     nodes, codes });
     }
 
     private static Object field(Object owner, String name) throws ReflectiveOperationException

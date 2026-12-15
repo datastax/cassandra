@@ -32,6 +32,7 @@ import org.slf4j.LoggerFactory;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.db.BufferDecoratedKey;
+import org.apache.cassandra.db.Clustering;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.DataRange;
 import org.apache.cassandra.db.DecoratedKey;
@@ -47,6 +48,7 @@ import org.apache.cassandra.db.partitions.BTreePartitionUpdate;
 import org.apache.cassandra.db.partitions.BTreePartitionUpdater;
 import org.apache.cassandra.db.partitions.Partition;
 import org.apache.cassandra.db.partitions.PartitionUpdate;
+import org.apache.cassandra.db.rows.Cell;
 import org.apache.cassandra.db.rows.UnfilteredRowIterator;
 import org.apache.cassandra.dht.AbstractBounds;
 import org.apache.cassandra.dht.Bounds;
@@ -54,6 +56,7 @@ import org.apache.cassandra.dht.IncludingExcludingBounds;
 import org.apache.cassandra.dht.Range;
 import org.apache.cassandra.index.transactions.UpdateTransaction;
 import org.apache.cassandra.io.sstable.SSTableReadsListener;
+import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.schema.TableMetadataRef;
 import org.apache.cassandra.utils.ObjectSizes;
@@ -262,6 +265,24 @@ public class SkipListMemtable extends AbstractAllocatorMemtable
     public Partition getPartition(DecoratedKey key)
     {
         return partitions.get(key);
+    }
+
+    /**
+     * Cells are cloned into this memtable's allocator when written and never modified after, and their memory is not
+     * released before the memtable is discarded, so they can be read in place until then.
+     */
+    @Override
+    public ByteBuffer getStoredCellValue(DecoratedKey partitionKey, Clustering<?> clustering, ColumnMetadata column)
+    {
+        AtomicBTreePartition partition = partitions.get(partitionKey);
+        Cell<?> cell = partition != null ? partition.getStoredCell(clustering, column) : null;
+        return cell != null ? cell.buffer() : null;
+    }
+
+    @Override
+    public boolean keepsCellValuesInPlace()
+    {
+        return true;
     }
 
     @Override
