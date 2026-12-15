@@ -1589,11 +1589,14 @@ public abstract class InMemoryBaseTrie<T> extends InMemoryReadTrie<T>
     public abstract <R> void putSingleton(ByteComparable key, R value, final UpsertTransformer<T, R> transformer) throws TrieSpaceExhaustedException;
 
 
-    /// Map-like put method for both content slots of a node. It walks the key bytes using the given `state` as a stack
+    /// Implementation of the map-like `put` method. It walks the key bytes using the given `state` as a stack
     /// so keys of any length can be used. When the correct position in the trie has been reached,
     /// each value will be resolved with the given function, together with the content of its slot, before being placed
-    /// in the trie (even if there's no pre-existing content in this trie). The slot before the branch is processed
-    /// first.
+    /// in the trie (even if there's no pre-existing content in this trie).
+    ///
+    /// To fully support range tries, it takes arguments for both content slots of a node. If both slots are non-null,
+    /// the application is not atomic, and the slot before the branch is processed first.
+    ///
     /// @param key The trie path/key for the given value.
     /// @param contentBeforeBranch The value being put in the memtable trie in the slot for content presented before the
     /// node's branch. Note that it can be of type different than the element type for this memtable trie. It's up to
@@ -1605,7 +1608,8 @@ public abstract class InMemoryBaseTrie<T> extends InMemoryReadTrie<T>
     /// @param transformer A function applied to the potentially pre-existing value for the given key, and the new
     /// value (of a potentially different type), returning the final value that will stay in the memtable trie. Applied
     /// even if there's no pre-existing value in the memtable trie.
-    <R> void putSingleton(ApplyState<T> state, ByteComparable key, R contentBeforeBranch, R contentAfterBranch, final UpsertTransformer<T, R> transformer) throws TrieSpaceExhaustedException
+    <R> void putSingleton(ApplyState<T> state, ByteComparable key, R contentBeforeBranch, R contentAfterBranch, final UpsertTransformer<T, R> transformer)
+    throws TrieSpaceExhaustedException
     {
         if (contentAfterBranch != null && !allowsContentAfterBranch())
             throw new IllegalArgumentException("Content after branch can only be used with range tries.");
