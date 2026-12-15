@@ -48,7 +48,7 @@ first, which also resolves dependencies.
 - If a command fails because of the host environment and Docker is available, use the `.build/docker/` equivalent of the
   `.build/*.sh` script.
 
-## Run specific tests
+## Running tests
 
 Do not run the whole test suite. Run only the tests you added or changed.
 
@@ -106,12 +106,12 @@ Follow [`TESTING.md`](TESTING.md). In short:
 - When fixing a bug, first write a regression test that reproduces it, then implement the fix and check the test passes.
 - Cover all new or modified code with tests.
 
-## Boundaries
+## Running long commands from tools and agents
 
-- Never modify generated files in `src/gen-java/`: they are built from the `src/antlr/` grammars.
-- Never modify the dependencies in `lib/`.
-- Ask before modifying the CQL grammar (`src/antlr/Cql.g`): changes cascade widely.
-- Never commit secrets, credentials or API keys.
+- Run `ant` as a background process and poll its log: a single tool call is limited to a few minutes, and shell jobs started
+  with `&` inside a tool call are killed when the call returns.
+- Do not use `ant clean` or `realclean` unless needed: it forces a full rebuild.
+- Remove no files under `build/`: it is git-ignored.
 
 ## Reading results
 
@@ -120,9 +120,17 @@ Follow [`TESTING.md`](TESTING.md). In short:
 - JUnit XML reports are written to `build/test/output/TEST-<fully qualified class name>.xml`.
 - Test names in the reports carry a JDK suffix (for example `testFoo-_jdk22`).
 
-## Running long commands from tools and agents
+## Code patterns
 
-- Run `ant` as a background process and poll its log: a single tool call is limited to a few minutes, and shell jobs started
-  with `&` inside a tool call are killed when the call returns.
-- Do not use `ant clean` or `realclean` unless needed: it forces a full rebuild.
-- Remove no files under `build/`: it is git-ignored.
+- DO NOT use Java Streams in production code
+
+## Boundaries
+
+- Never modify generated files in `src/gen-java/`: they are built from the `src/antlr/` grammars.
+- Never modify the dependencies in `lib/`.
+- Ask before modifying the CQL grammar (`src/antlr/Cql.g`): changes cascade widely.
+- Never commit secrets, credentials or API keys.
+
+
+
+
