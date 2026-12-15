@@ -180,7 +180,7 @@ public class SystemKeyspaceMigrator41
                                        "compacted_at",
                                        "keyspace_name",
                                        "rows_merged" },
-                         // as bytes, which the id of type uuid of the DSE 6 definition takes too
+                         // as bytes, which the id of type uuid of the DSE definition takes too
                          row -> Collections.singletonList(new Object[]{ row.getBytes("id"),
                                                                         row.has("bytes_in") ? row.getLong("bytes_in") : null,
                                                                         row.has("bytes_out") ? row.getLong("bytes_out") : null,
