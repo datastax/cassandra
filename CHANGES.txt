@@ -1,4 +1,5 @@
 5.0.9
+ * Do not assume unit-length vectors in SAI segments that do not record it (CNDB-20686)
  * Fix flaky SAI primary key map tests by waiting for the index builds before writing (CNDB-17084)
  * Report cancelled read command execution to coordinator as a RequestFailure.TIMEOUT (CASSANDRA-21468)
  * Remove inFlightEcho entry on ECHO_REQ failure (CASSANDRA-21428)

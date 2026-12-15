@@ -129,7 +129,7 @@ public class CompactionGraph implements Closeable, Accountable
     private final ChronicleMap<VectorFloat<?>, CompactionVectorPostings> postingsMap;
     private final IndexComponents.ForWrite perIndexComponents;
     private final IndexContext context;
-    private final boolean unitVectors;
+    private final VectorSourceModel sourceModel;
     private final int postingsEntriesAllocated;
     private final File postingsFile;
     private final File vectorsByOrdinalTmpFile;
@@ -157,13 +157,14 @@ public class CompactionGraph implements Closeable, Accountable
     private GraphIndexBuilder builder;
 
     private final VectorFloat<?> globalMean;
+    private boolean allVectorsAreUnitLength = true;
 
-    public CompactionGraph(IndexComponents.ForWrite perIndexComponents, VectorCompressor<?> compressor, boolean unitVectors, long keyCount, boolean allRowsHaveVectors) throws IOException
+    public CompactionGraph(IndexComponents.ForWrite perIndexComponents, VectorCompressor<?> compressor, long keyCount, boolean allRowsHaveVectors) throws IOException
     {
         this.perIndexComponents = perIndexComponents;
         this.context = perIndexComponents.context();
-        this.unitVectors = unitVectors;
         var indexConfig = context.getIndexWriterConfig();
+        sourceModel = indexConfig.getSourceModel();
         var termComparator = context.getValidator();
         dimension = ((VectorType<?>) termComparator).dimension;
 
@@ -331,62 +332,9 @@ public class CompactionGraph implements Closeable, Accountable
                 Data<CompactionVectorPostings> data = postingsQueryContext.wrapValueAsData(postings);
                 absentEntry.doInsert(data);
 
-                // fine-tune the PQ if we've collected enough vectors
-                if (compressor instanceof ProductQuantization && !pqFinetuned && postingsMap.size() >= PQ_TRAINING_SIZE)
-                {
-                    // walk the on-disk Postings once to build (1) a dense list of vectors with no missing entries or zeros
-                    // and (2) a map of vectors keyed by ordinal
-                    var trainingVectors = new ArrayList<VectorFloat<?>>(postingsMap.size());
-                    var vectorsByOrdinal = new Int2ObjectHashMap<VectorFloat<?>>();
-                    postingsMap.forEachEntry(entry -> {
-                        // We copy here to be extra safe because at the time of writing, I couldn't find definitive
-                        // proof that forEachEntry doesn't reuse the float[] backing the instance. Since this is only
-                        // ever called for MAX_PQ_TRAINING_SET_SIZE vectors at a time, the cost is essentially fixed
-                        // and is unlikely to contribute much to compaction duration.
-                        var vectorClone = entry.key().get().copy();
-                        trainingVectors.add(vectorClone);
-                        vectorsByOrdinal.put(VectorPostings.Marshaller.extractOrdinal(entry), vectorClone);
-                    });
+                bytesUsed += maybeFinetunePq();
 
-                    // lock the addGraphNode threads out so they don't try to use old pq codepoints against the new codebook
-                    trainingLock.writeLock().lock();
-                    try
-                    {
-                        // Fine tune the pq codebook
-                        compressor = ((ProductQuantization) compressor).refine(new ListRandomAccessVectorValues(trainingVectors, dimension));
-                        trainingVectors.clear(); // don't need these anymore so let GC reclaim if it wants to
-
-                        long originalBytesUsed = compressedVectors.ramBytesUsed();
-                        // re-encode the vectors added so far
-                        int encodedVectorCount = compressedVectors.count();
-                        compressedVectors = new MutablePQVectors((ProductQuantization) compressor);
-                        compactionFjp.submit(() -> {
-                            IntStream.range(0, encodedVectorCount)
-                                     .parallel()
-                                     .forEach(i -> {
-                                         var v = vectorsByOrdinal.get(i);
-                                         if (v == null)
-                                             compressedVectors.setZero(i);
-                                         else
-                                             compressedVectors.encodeAndSet(i, v);
-                                     });
-                        }).join();
-
-                        // Update bytes to account for new encoding. This isn't expected to change, but just
-                        // in case it does, we track it here.
-                        compressedVectorsBytes = new CompressedPQVectorsBytesTracker(compressedVectors);
-                        bytesUsed += (compressedVectorsBytes.bytesUsed() - originalBytesUsed);
-
-                        // Keep the existing edges but recompute their scores
-                        builder = GraphIndexBuilder.rescore(builder, BuildScoreProvider.pqBuildScoreProvider(similarityFunction, compressedVectors));
-                        markCopiedNodesComplete((OnHeapGraphIndex) builder.getGraph());
-                    }
-                    finally
-                    {
-                        trainingLock.writeLock().unlock();
-                    }
-                    pqFinetuned = true;
-                }
+                allVectorsAreUnitLength = allVectorsAreUnitLength && CassandraOnHeapGraph.isUnitLength(sourceModel, vector);
 
                 // Update the global mean, if we're tracking it (which is currently only done when we will write using NVQ)
                 if (globalMean != null)
@@ -422,6 +370,72 @@ public class CompactionGraph implements Closeable, Accountable
 
             return new InsertionResult(bytesUsed);
         }
+    }
+
+    /**
+     * Fine-tunes the PQ once enough vectors are collected.
+     *
+     * @return the change in bytes used
+     */
+    private long maybeFinetunePq()
+    {
+        if (pqFinetuned || postingsMap.size() < PQ_TRAINING_SIZE)
+            return 0;
+
+        // walk the on-disk Postings once to build (1) a dense list of vectors with no missing entries or zeros
+        // and (2) a map of vectors keyed by ordinal
+        var trainingVectors = new ArrayList<VectorFloat<?>>(postingsMap.size());
+        var vectorsByOrdinal = new Int2ObjectHashMap<VectorFloat<?>>();
+        postingsMap.forEachEntry(entry -> {
+            // We copy here to be extra safe because at the time of writing, I couldn't find definitive
+            // proof that forEachEntry doesn't reuse the float[] backing the instance. Since this is only
+            // ever called for MAX_PQ_TRAINING_SET_SIZE vectors at a time, the cost is essentially fixed
+            // and is unlikely to contribute much to compaction duration.
+            var vectorClone = entry.key().get().copy();
+            trainingVectors.add(vectorClone);
+            vectorsByOrdinal.put(VectorPostings.Marshaller.extractOrdinal(entry), vectorClone);
+        });
+
+        // lock the addGraphNode threads out so they don't try to use old pq codepoints against the new codebook
+        long bytesUsed;
+        trainingLock.writeLock().lock();
+        try
+        {
+            // Fine tune the pq codebook
+            compressor = ((ProductQuantization) compressor).refine(new ListRandomAccessVectorValues(trainingVectors, dimension));
+            trainingVectors.clear(); // don't need these anymore so let GC reclaim if it wants to
+
+            long originalBytesUsed = compressedVectors.ramBytesUsed();
+            // re-encode the vectors added so far
+            int encodedVectorCount = compressedVectors.count();
+            compressedVectors = new MutablePQVectors((ProductQuantization) compressor);
+            compactionFjp.submit(() -> {
+                IntStream.range(0, encodedVectorCount)
+                         .parallel()
+                         .forEach(i -> {
+                             var v = vectorsByOrdinal.get(i);
+                             if (v == null)
+                                 compressedVectors.setZero(i);
+                             else
+                                 compressedVectors.encodeAndSet(i, v);
+                         });
+            }).join();
+
+            // Update bytes to account for new encoding. This isn't expected to change, but just
+            // in case it does, we track it here.
+            compressedVectorsBytes = new CompressedPQVectorsBytesTracker(compressedVectors);
+            bytesUsed = compressedVectorsBytes.bytesUsed() - originalBytesUsed;
+
+            // Keep the existing edges but recompute their scores
+            builder = GraphIndexBuilder.rescore(builder, BuildScoreProvider.pqBuildScoreProvider(similarityFunction, compressedVectors));
+            markCopiedNodesComplete((OnHeapGraphIndex) builder.getGraph());
+        }
+        finally
+        {
+            trainingLock.writeLock().unlock();
+        }
+        pqFinetuned = true;
+        return bytesUsed;
     }
 
     /**
@@ -492,7 +506,7 @@ public class CompactionGraph implements Closeable, Accountable
             long pqOffset = pqOutput.getFilePointer();
             Version version = context.version();
             boolean writeFusedPQ = JVectorVersionUtil.shouldWriteFused(version);
-            CassandraOnHeapGraph.writePqHeader(pqOutput.asSequentialWriter(), unitVectors, VectorCompression.CompressionType.PRODUCT_QUANTIZATION, version);
+            CassandraOnHeapGraph.writePqHeader(pqOutput.asSequentialWriter(), allVectorsAreUnitLength, VectorCompression.CompressionType.PRODUCT_QUANTIZATION, version);
             if (writeFusedPQ)
                 // With FusedPQ the per-vector codes are embedded in TERMS_DATA; only the codebook
                 // (compressor metadata) is needed in the PQ file so that the query vector can be
