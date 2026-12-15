@@ -1023,6 +1023,9 @@ public enum CassandraRelevantProperties
     // while also reducing the storage footprint.
     SAI_VECTOR_ENABLE_NVQ("cassandra.sai.vector.enable_nvq", "false"),
 
+    // Whether memtable flushes also write NVQ vectors when cassandra.sai.vector.enable_nvq is on. NVQ encoding adds to
+    // flush time, so by default flushes write full-precision vectors and compaction writes NVQ.
+    SAI_VECTOR_FLUSH_ENABLE_NVQ("cassandra.sai.vector.flush.enable_nvq", "false"),
     // When writing a memtable's vector graph at flush, use the parallel graph writer. It is separate from the
     // compaction setting so that each can be turned off on its own. Defaults to false.
     SAI_VECTOR_FLUSH_ENCODE_AND_WRITE_GRAPH_IN_PARALLEL_ENABLED("cassandra.sai.vector.flush.encode_and_write_graph_in_parallel.enabled", "false"),
