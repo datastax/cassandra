@@ -485,21 +485,12 @@ public class V5VectorPostingsWriter<T>
      */
     private static RemappedPostings createGenericRenumberedMapping(IntPredicate isLive, int maxRow, int maxOldOrdinal)
     {
-        int[] oldToNew = new int[maxOldOrdinal + 1];
-        int nextOrdinal = 0;
-        for (int i = 0; i <= maxOldOrdinal; i++)
-            oldToNew[i] = isLive.test(i) ? nextOrdinal++ : OrdinalMapper.OMITTED;
-        int[] newToOld = new int[nextOrdinal];
-        for (int i = 0; i <= maxOldOrdinal; i++)
-        {
-            if (oldToNew[i] != OrdinalMapper.OMITTED)
-                newToOld[oldToNew[i]] = i;
-        }
+        var mapper = new RenumberingMapper(isLive, maxOldOrdinal);
         return new RemappedPostings(Structure.ZERO_OR_ONE_TO_MANY,
-                                    nextOrdinal - 1,
+                                    mapper.maxOrdinal(),
                                     maxRow,
                                     null,
-                                    new RenumberingMapper(oldToNew, newToOld));
+                                    mapper);
     }
 
     /**
@@ -569,17 +560,30 @@ public class V5VectorPostingsWriter<T>
     }
 
     /**
-     * Maps the live ordinals, in ascending order, to new ordinals without gaps.
+     * Renumbers the live ordinals without gaps, in ascending order of their old ordinals; the other old ordinals map to
+     * {@link OrdinalMapper#OMITTED}.
      */
     public static class RenumberingMapper implements OrdinalMapper
     {
         private final int[] oldToNew;
         private final int[] newToOld;
 
-        private RenumberingMapper(int[] oldToNew, int[] newToOld)
+        /**
+         * @param isLive        whether an old ordinal has at least one live row
+         * @param maxOldOrdinal the largest old ordinal
+         */
+        private RenumberingMapper(IntPredicate isLive, int maxOldOrdinal)
         {
-            this.oldToNew = oldToNew;
-            this.newToOld = newToOld;
+            oldToNew = new int[maxOldOrdinal + 1];
+            int nextOrdinal = 0;
+            for (int i = 0; i <= maxOldOrdinal; i++)
+                oldToNew[i] = isLive.test(i) ? nextOrdinal++ : OMITTED;
+            newToOld = new int[nextOrdinal];
+            for (int i = 0; i <= maxOldOrdinal; i++)
+            {
+                if (oldToNew[i] != OMITTED)
+                    newToOld[oldToNew[i]] = i;
+            }
         }
 
         @Override
