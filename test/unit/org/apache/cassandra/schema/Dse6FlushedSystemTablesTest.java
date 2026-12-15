@@ -165,4 +165,10 @@ public class Dse6FlushedSystemTablesTest extends DseFlushedSystemTablesTestBase
                 names.add(name.trim().replace("\"", ""));
         return names;
     }
+
+    @Test
+    public void queriesSeeDsesSystemTables() throws Throwable
+    {
+        assertQueriesSeeDsesSystemTables();
+    }
 }

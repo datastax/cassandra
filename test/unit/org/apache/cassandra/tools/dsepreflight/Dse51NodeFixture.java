@@ -27,6 +27,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.function.UnaryOperator;
 import java.util.stream.Stream;
 
 import org.apache.cassandra.db.SerializationHeader;
@@ -170,7 +171,17 @@ final class Dse51NodeFixture
     void writeRows(String keyspace, String table, List<String> partitionKey, List<String> clustering,
                    DseNodeFixture.SchemaRow... rows) throws IOException
     {
-        try (SSTableTxnWriter writer = writer(keyspace, table, partitionKey, clustering, false, rows))
+        writeRows(UnaryOperator.identity(), keyspace, table, partitionKey, clustering, rows);
+    }
+
+    /**
+     * As {@link #writeRows(String, String, List, List, DseNodeFixture.SchemaRow...)}, with the table {@code change}
+     * makes of the one the serialization headers of DSE's sstables describe.
+     */
+    void writeRows(UnaryOperator<TableMetadata> change, String keyspace, String table, List<String> partitionKey,
+                   List<String> clustering, DseNodeFixture.SchemaRow... rows) throws IOException
+    {
+        try (SSTableTxnWriter writer = writer(change, keyspace, table, partitionKey, clustering, false, rows))
         {
             writer.finish(false, null);
         }
@@ -184,7 +195,8 @@ final class Dse51NodeFixture
     void deleteRows(String keyspace, String table, List<String> partitionKey, List<String> clustering,
                     DseNodeFixture.SchemaRow... rows) throws IOException
     {
-        try (SSTableTxnWriter writer = writer(keyspace, table, partitionKey, clustering, true, rows))
+        try (SSTableTxnWriter writer = writer(UnaryOperator.identity(), keyspace, table, partitionKey, clustering, true,
+                                              rows))
         {
             writer.finish(false, null);
         }
@@ -198,14 +210,15 @@ final class Dse51NodeFixture
     SSTableTxnWriter startWriting(String keyspace, String table, List<String> partitionKey, List<String> clustering,
                                   DseNodeFixture.SchemaRow... rows) throws IOException
     {
-        return writer(keyspace, table, partitionKey, clustering, false, rows);
+        return writer(UnaryOperator.identity(), keyspace, table, partitionKey, clustering, false, rows);
     }
 
-    private SSTableTxnWriter writer(String keyspace, String table, List<String> partitionKey, List<String> clustering,
-                                    boolean deletions, DseNodeFixture.SchemaRow... rows) throws IOException
+    private SSTableTxnWriter writer(UnaryOperator<TableMetadata> change, String keyspace, String table,
+                                    List<String> partitionKey, List<String> clustering, boolean deletions,
+                                    DseNodeFixture.SchemaRow... rows) throws IOException
     {
-        TableMetadata metadata = DseTableReader.metadataFromSSTables(List.of(new File(data)), keyspace, table,
-                                                                     partitionKey, clustering);
+        TableMetadata metadata = change.apply(DseTableReader.metadataFromSSTables(List.of(new File(data)), keyspace,
+                                                                                  table, partitionKey, clustering));
         Path directory;
         try (Stream<Path> tables = Files.list(data.resolve(keyspace)))
         {

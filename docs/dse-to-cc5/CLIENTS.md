@@ -14,9 +14,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-# <a id="header"></a>Client applications: the in-place upgrade from DSE 5.1, 6.8 and 6.9 to HCD 2.0 (version 1.6)
+# <a id="header"></a>Client applications: the in-place upgrade from DSE 5.1, 6.8 and 6.9 to HCD 2.0 (version 1.7)
 
-> **Version 1.6, not for production.** For the teams that develop and run the applications of a cluster that is
+> **Version 1.7, not for production.** For the teams that develop and run the applications of a cluster that is
 > upgraded in place from DataStax Enterprise (DSE) 5.1.51, 6.8 or 6.9 to HCD 2.0: what to change before the upgrade,
 > what the applications see while it runs, and what changes after it. The cluster's operator follows a runbook of their
 > own and asks each application team to confirm, before the first node is upgraded, that everything under "Before the
@@ -216,9 +216,19 @@ where the operator enabled views, a new view with `storage_compatibility_mode <m
 it is not available while the upgrade from DSE is in progress` (an `IF NOT EXISTS` of an existing view then runs and
 changes nothing); a DSE node does not refuse it.
 
-Through an upgraded node in the DSE 6 mode, the schema of the `system` and `system_schema` keyspaces is DSE's:
-`DESCRIBE` and the drivers' schema metadata show DSE's definitions of those tables and do not list the tables HCD 2.0
-adds to `system`. This is deliberate, so that a node can go back to DSE; it ends with the switch to `UPGRADING`.
+Through an upgraded node in a DSE mode (`DSE_6_8`, `DSE_6_9` or `DSE_5_1`), the `system` and `system_schema` keyspaces
+look as on DSE:
+* the drivers' schema metadata, which they read from `system_schema`, shows DSE's definitions of those tables and does
+  not list the tables HCD 2.0 adds to `system`, `peers_v2` among them; so does `DESCRIBE` in a `cqlsh` that describes
+  from that metadata, such as DSE 5.1's. The `cqlsh` of HCD 2.0 runs `DESCRIBE` on the node, which shows the node's own
+  definitions: they list the tables HCD 2.0 adds and the port columns of `system.local`;
+* `SELECT broadcast_port, listen_port, rpc_port FROM system.local` returns nulls;
+* in `DSE_5_1`, `SELECT release_version FROM system.local` shows only the numbers of the release, without a build
+  suffix, as DSE 5.1 cannot read one;
+* the `id` of `system.compaction_history` is a `uuid`, as on DSE, so `SELECT toTimestamp(id) FROM
+  system.compaction_history` is refused.
+
+This is deliberate, so that a node can go back to DSE; it ends with the switch to `UPGRADING`.
 
 ### <a id="during-reads"></a>4.3 Reads refused by an upgraded coordinator
 
