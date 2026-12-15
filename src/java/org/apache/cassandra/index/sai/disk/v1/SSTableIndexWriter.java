@@ -163,7 +163,7 @@ public class SSTableIndexWriter implements PerIndexWriter
         if (maybeAbort())
             return;
 
-        // Also refuses a build of an sstable without any vector to index.
+        // newSegmentBuilder only runs for a row with a vector, so an sstable without any is checked here.
         if (indexContext.isVector())
             checkVectorSupport();
 
