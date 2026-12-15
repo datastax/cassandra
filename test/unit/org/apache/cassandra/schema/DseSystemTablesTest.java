@@ -36,6 +36,7 @@ import org.apache.cassandra.db.marshal.UUIDType;
 import org.apache.cassandra.io.sstable.SSTableIdFactory;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.nodes.LocalInfo;
+import org.apache.cassandra.nodes.Nodes;
 import org.apache.cassandra.nodes.NodesPersistence;
 import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.FBUtilities;
@@ -110,11 +111,14 @@ public class DseSystemTablesTest extends CQLTester
         {
             NodesPersistence persistence = new NodesPersistence();
             LocalInfo info = persistence.loadLocal();
-            // what earlier writes left in the memtable goes to its own sstable
+            // DSE_5_1's: Dse51FlushedSystemTablesTest. A node is in its mode from its start; this test switches to it
+            // at runtime, so the saves of system.local queued before the switch (the schema version of the schema
+            // changes CQLTester makes around each test, saved asynchronously with the columns of NONE) must land
+            // before the flush that leaves earlier writes in their own sstable
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_9);
+            Nodes.getInstance().awaitInflightUpdateCompletion();
             local.forceBlockingFlush(ColumnFamilyStore.FlushReason.UNIT_TESTS);
 
-            // DSE_5_1's: Dse51FlushedSystemTablesTest
-            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_9);
             persistence.saveLocal(info);
             assertThat(flushedColumns(local)).doesNotContainAnyElementsOf(PORT_COLUMNS).contains("broadcast_address");
             // read back with the configured ports
