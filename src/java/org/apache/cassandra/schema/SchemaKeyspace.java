@@ -465,8 +465,8 @@ public final class SchemaKeyspace
     @Simulate(with = GLOBAL_CLOCK)
     static void saveSystemKeyspacesSchema()
     {
-        // the rows of this software's schema tables carry columns DSE 6 lacks: keep DSE's rows for a rollback
-        if (DseCompat.isDse6())
+        // the rows of this software's schema tables carry columns DSE lacks: keep DSE's rows for a rollback
+        if (DseCompat.enabled())
         {
             logger.info("storage_compatibility_mode {}: the schema rows of the local system keyspaces stay as DSE " +
                         "wrote them", DatabaseDescriptor.getStorageCompatibilityMode());
