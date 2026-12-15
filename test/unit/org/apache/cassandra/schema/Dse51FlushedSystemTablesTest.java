@@ -50,6 +50,8 @@ import org.apache.cassandra.io.sstable.ISSTableScanner;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.io.sstable.format.big.BigFormat;
 import org.apache.cassandra.io.util.File;
+import org.apache.cassandra.nodes.NodesPersistence;
+import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_ALLOW_DDL;
@@ -107,6 +109,9 @@ public class Dse51FlushedSystemTablesTest extends DseFlushedSystemTablesTestBase
 
         Set<String> checked = assertFlushedAsDseDefines(dse, KEYSPACES, Dse51Fixtures.SSTABLE_VERSION);
         assertThat(checked).containsAll(WRITTEN);
+        // system.local, flushed without its port columns, is read back with the configured ports
+        assertThat(new NodesPersistence().loadLocal().getBroadcastAddressAndPort())
+        .isEqualTo(FBUtilities.getBroadcastAddressAndPort());
     }
 
     /** The tables of DSE 5.1.51's {@link #KEYSPACES}, from the rows of its {@code system_schema.columns}. */

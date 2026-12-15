@@ -1747,8 +1747,7 @@ public final class SystemKeyspace
         FBUtilities.setPreviousReleaseVersionString(previous);
 
         // if we're restarting after an upgrade, snapshot the system and schema keyspaces
-        if (!previous.equals(NULL_VERSION.toString()) && !previous.equals(next))
-
+        if (isVersionChange(previous, next))
         {
             logger.info("Detected version upgrade from {} to {}, snapshotting system keyspaces", previous, next);
             String snapshotName = Keyspace.getTimestampedSnapshotName(format("upgrade-%s-%s",
@@ -1759,6 +1758,21 @@ public final class SystemKeyspace
             for (String keyspace : SchemaConstants.LOCAL_SYSTEM_KEYSPACE_NAMES)
                 Keyspace.open(keyspace).snapshot(snapshotName, null, false, null, null, creationTime);
         }
+    }
+
+    /**
+     * Whether the release {@code previous} of {@code system.local} is not {@code next}, the release of this node. In
+     * {@code DSE_5_1} {@code system.local} holds only the numbers of the release
+     * ({@link DseCompat#dse51StoredReleaseVersion}): there two builds of the same release are no change, and the first
+     * start in {@code UPGRADING} takes the snapshot of a change of release.
+     */
+    @VisibleForTesting
+    static boolean isVersionChange(String previous, String next)
+    {
+        if (previous.equals(NULL_VERSION.toString()) || previous.equals(next))
+            return false;
+        return !DseCompat.isDse51()
+               || !previous.equals(DseCompat.dse51StoredReleaseVersion(new CassandraVersion(next)));
     }
 
     /**
