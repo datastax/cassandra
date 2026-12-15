@@ -18,6 +18,7 @@
 
 package org.apache.cassandra.index.sai.memory;
 
+import java.lang.reflect.Field;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -31,6 +32,9 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
+import io.github.jbellis.jvector.util.Bits;
+import io.github.jbellis.jvector.vector.VectorizationProvider;
+import io.github.jbellis.jvector.vector.types.VectorTypeSupport;
 import org.junit.Before;
 import org.junit.BeforeClass;
 import org.junit.Test;
@@ -55,8 +59,11 @@ import org.apache.cassandra.index.sai.IndexContext;
 import org.apache.cassandra.index.sai.QueryContext;
 import org.apache.cassandra.index.sai.SAITester;
 import org.apache.cassandra.index.sai.cql.VectorTester;
+import org.apache.cassandra.index.sai.disk.vector.CassandraOnHeapGraph;
+import org.apache.cassandra.index.sai.disk.vector.ConcurrentVectorValues;
 import org.apache.cassandra.index.sai.disk.vector.VectorMemtableIndex;
 import org.apache.cassandra.index.sai.plan.Orderer;
+import org.apache.cassandra.index.sai.utils.PrimaryKey;
 import org.apache.cassandra.index.sai.utils.PrimaryKeyWithScore;
 import org.apache.cassandra.inject.Injections;
 import org.apache.cassandra.inject.InvokePointBuilder;
@@ -79,6 +86,7 @@ public class VectorMemtableIndexTest extends SAITester
                                                                                                   .onClass(TrieMemoryIndex.class)
                                                                                                   .onMethod("search"))
                                                                            .build();
+    private static final VectorTypeSupport vts = VectorizationProvider.getInstance().getVectorTypeSupport();
 
     private ColumnFamilyStore cfs;
     private IndexContext indexContext;
@@ -202,6 +210,25 @@ public class VectorMemtableIndexTest extends SAITester
         });
         assertTrue("Expected at least " + expectedVectorsReturned + " results but got " + actualVectorsReturned,
                    actualVectorsReturned.get() >= expectedVectorsReturned.get() * expectedRecall);
+    }
+
+    /**
+     * A search that runs before the graph's first insert has set its entry node returns no rows, also when it is resumed,
+     * instead of failing.
+     */
+    @Test
+    public void testSearchBeforeFirstInsertCompletes() throws ReflectiveOperationException
+    {
+        var graph = new CassandraOnHeapGraph<PrimaryKey>(indexContext, true, cfs.getCurrentMemtable());
+        // the vector is stored, but the graph node that would become the entry node is not added yet
+        Field vectorValues = CassandraOnHeapGraph.class.getDeclaredField("vectorValues");
+        vectorValues.setAccessible(true);
+        ((ConcurrentVectorValues) vectorValues.get(graph)).add(0, vts.createFloatVector(randomVector(dimensionCount)));
+        try (var results = graph.search(new QueryContext(), vts.createFloatVector(randomVector(dimensionCount)),
+                                        10, 10, Float.NEGATIVE_INFINITY, false, Bits.ALL))
+        {
+            assertFalse(results.hasNext());
+        }
     }
 
     @Test
