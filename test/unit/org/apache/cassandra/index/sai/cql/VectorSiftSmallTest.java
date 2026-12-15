@@ -239,8 +239,8 @@ public class VectorSiftSmallTest extends VectorTester.Versioned
 
         // When NVQ is enabled, we expect worse recall. Over these queries a compacted graph finds the exact nearest
         // neighbor for about 97% of them (96% with NVQ) and keeps top-100 recall above 0.999 (0.996 with NVQ).
-        float postCompactionRecall = JVectorVersionUtil.ENABLE_NVQ ? 0.94f : 0.95f;
-        float postCompactionTop100Recall = JVectorVersionUtil.ENABLE_NVQ ? 0.99f : 0.995f;
+        double postCompactionRecall = JVectorVersionUtil.ENABLE_NVQ ? 0.94 : 0.95;
+        double postCompactionTop100Recall = JVectorVersionUtil.ENABLE_NVQ ? 0.99 : 0.995;
 
         // Take the CassandraOnHeapGraph code path.
         compact();
