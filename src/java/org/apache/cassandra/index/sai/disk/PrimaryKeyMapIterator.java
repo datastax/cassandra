@@ -19,6 +19,7 @@
 package org.apache.cassandra.index.sai.disk;
 
 import java.io.IOException;
+import javax.annotation.Nullable;
 
 import org.apache.cassandra.db.PartitionPosition;
 import org.apache.cassandra.dht.AbstractBounds;
@@ -49,30 +50,52 @@ public final class PrimaryKeyMapIterator extends KeyRangeIterator
     private enum KeyFilter
     {
         ALL,   // return all keys, fast, but safe only if we know there are no mixed keys with and without clustering
-        KEYS_WITH_CLUSTERING     // return keys with clustering
+        KEYS_WITH_CLUSTERING,     // return keys with clustering
+        STATIC_KEYS               // the static row key of each partition (index on a static column)
     }
 
     private final PrimaryKeyMap keys;
     private final KeyFilter filter;
     private long currentRowId;
+    private PrimaryKey lastKey;
+    private PrimaryKey skipTarget;
+    // The key map answers ceiling lookups with forward-only cursors, so a skip is looked up once, when a key is read.
+    private boolean needsSkipping;
 
 
-    private PrimaryKeyMapIterator(PrimaryKeyMap keys, PrimaryKey min, PrimaryKey max, long startRowId, KeyFilter filter)
+    /**
+     * @param start the start of the range, if after the first key: it is the first skip
+     */
+    private PrimaryKeyMapIterator(PrimaryKeyMap keys,
+                                  PrimaryKey min,
+                                  PrimaryKey max,
+                                  @Nullable PrimaryKey start,
+                                  KeyFilter filter)
     {
         super(min, max, keys.count());
         this.keys = keys;
         this.filter = filter;
-        this.currentRowId = startRowId;
+        this.skipTarget = start;
+        this.needsSkipping = start != null;
     }
 
     public static KeyRangeIterator create(SSTableContext ctx, AbstractBounds<PartitionPosition> keyRange) throws IOException
+    {
+        return create(ctx, keyRange, false);
+    }
+
+    /**
+     * @param staticKeys whether to return the key of the static row of each partition instead of the keys of its rows,
+     *                   for an index on a static column (see {@link KeyFilter#STATIC_KEYS})
+     */
+    public static KeyRangeIterator create(SSTableContext ctx, AbstractBounds<PartitionPosition> keyRange, boolean staticKeys) throws IOException
     {
         KeyFilter filter;
         TableMetadata metadata = ctx.sstable().metadata();
         // if not row-aware, we don't have clustering
         var perSSTableComponents = ctx.usedPerSSTableComponents();
         if (perSSTableComponents.onDiskFormat().indexFeatureSet().isRowAware() && metadata.hasStaticColumns())
-            filter = KeyFilter.KEYS_WITH_CLUSTERING;
+            filter = staticKeys ? KeyFilter.STATIC_KEYS : KeyFilter.KEYS_WITH_CLUSTERING;
         else // the table doesn't consist anything we want to filter out, so let's use the cheap option
             filter = KeyFilter.ALL;
 
@@ -92,25 +115,50 @@ public final class PrimaryKeyMapIterator extends KeyRangeIterator
         PrimaryKey minKeyBound = pkFactory.createTokenOnly(minToken);
         PrimaryKey sstableMinKey = keys.primaryKeyFromRowId(0);
         PrimaryKey sstableMaxKey = keys.primaryKeyFromRowId(count - 1);
-        // A lookup of a key after the start of the range would move the map past a skip to that start
-        long startRowId = minKeyBound.compareTo(sstableMinKey) > 0 ? keys.ceiling(minKeyBound) : 0;
-        return new PrimaryKeyMapIterator(keys, sstableMinKey, sstableMaxKey, startRowId, filter);
+        PrimaryKey start = minKeyBound.compareTo(sstableMinKey) > 0 ? minKeyBound : null;
+        return new PrimaryKeyMapIterator(keys, sstableMinKey, sstableMaxKey, start, filter);
     }
 
     @Override
     protected void performSkipTo(PrimaryKey nextKey)
     {
-        this.currentRowId = keys.ceiling(nextKey);
+        // past the end
+        if (currentRowId < 0)
+            return;
+        // Never go back: a key without clustering (e.g. a static key) compares equal to every key of its partition.
+        if (lastKey != null && lastKey.compareTo(nextKey) >= 0)
+            return;
+        // Nor back from the target of a previous skip, which can be more specific than an equal key.
+        if (skipTarget != null && !isPastSkipTarget(nextKey, skipTarget))
+            return;
+        skipTarget = nextKey;
+        needsSkipping = true;
     }
 
     @Override
     protected PrimaryKey computeNext()
     {
+        if (needsSkipping)
+        {
+            // On AA the ceiling is the first key of the token, which can be one already read when keys share a token
+            // Static keys are before the rows of their partition in the map: a seek to a row would pass them
+            long rowId = keys.ceiling(filter == KeyFilter.STATIC_KEYS ? skipTarget.forStaticRow() : skipTarget);
+            currentRowId = rowId < 0 ? rowId : Math.max(currentRowId, rowId);
+            needsSkipping = false;
+        }
         while (currentRowId >= 0 && currentRowId < keys.count())
         {
             PrimaryKey key = keys.primaryKeyFromRowId(currentRowId++, getMinimum(), getMaximum());
             if (filter == KeyFilter.KEYS_WITH_CLUSTERING && !key.hasClustering())
                 continue;
+            if (filter == KeyFilter.STATIC_KEYS)
+            {
+                // the static key we returned compares equal to every key of its partition
+                if (lastKey != null && lastKey.compareTo(key) == 0)
+                    continue;
+                key = key.forStaticRow();
+            }
+            lastKey = key;
             return key;
         }
         return endOfData();
