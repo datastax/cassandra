@@ -67,7 +67,8 @@ public final class Batch
     /**
      * Creates a 'remote' batch - with all enclosed mutations in encoded form (as ByteBuffer instances)
      *
-     * The mutations will always be encoded using the current messaging version.
+     * The mutations keep the bytes they arrived with: at the current messaging version, or in a DSE 6 mode at the
+     * storage messaging version (12).
      */
     @SuppressWarnings("RedundantTypeArguments")
     public static Batch createRemote(TimeUUID id, long creationTime, Collection<ByteBuffer> mutations)
