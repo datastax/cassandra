@@ -34,6 +34,7 @@ import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.exceptions.RequestFailureReason;
 import org.apache.cassandra.gms.ApplicationState;
 import org.apache.cassandra.gms.EndpointState;
+import org.apache.cassandra.gms.GossipDigestAck2;
 import org.apache.cassandra.gms.Gossiper;
 import org.apache.cassandra.gms.VersionedValue;
 import org.apache.cassandra.locator.InetAddressAndPort;
@@ -42,6 +43,8 @@ import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.utils.CassandraVersion;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.concurrent.CountDownLatch;
+
+import static org.apache.cassandra.utils.MonotonicClock.Global.approxTime;
 
 /**
  * Gossip helpers that tell DSE peers apart, where a DSE peer is a peer whose recorded messaging version, or gossiped
@@ -101,22 +104,26 @@ public final class DsePeers
      */
     private static Map<InetAddressAndPort, Integer> liveDsePeers()
     {
-        return dsePeersInTheRing(true);
-    }
-
-    /** The DSE nodes in the ring other than this one, up ({@code alive}) or down, with the version they gossip. */
-    private static Map<InetAddressAndPort, Integer> dsePeersInTheRing(boolean alive)
-    {
         InetAddressAndPort self = FBUtilities.getBroadcastAddressAndPort();
         Map<InetAddressAndPort, Integer> peers = new TreeMap<>();
         for (Map.Entry<InetAddressAndPort, EndpointState> e : Gossiper.instance.endpointStateMap.entrySet())
         {
             int version = gossipedDseVersion(e.getValue());
-            if (version >= 0 && e.getValue().isAlive() == alive && !e.getKey().equals(self)
-                && !hasLeftTheRing(e.getValue()))
+            if (version >= 0 && e.getValue().isAlive() && !e.getKey().equals(self) && !hasLeftTheRing(e.getValue()))
                 peers.put(e.getKey(), version);
         }
         return peers;
+    }
+
+    /** The DSE peers this node knows ({@link #knownDsePeers}) that are down or have no gossip state. */
+    private static Set<InetAddressAndPort> downDsePeers()
+    {
+        Set<InetAddressAndPort> down = knownDsePeers();
+        down.removeIf(peer -> {
+            EndpointState state = Gossiper.instance.getEndpointStateForEndpoint(peer);
+            return state != null && state.isAlive();
+        });
+        return down;
     }
 
     /**
@@ -178,7 +185,9 @@ public final class DsePeers
      * <p>
      * A peer counts as having taken the version when it answers the {@code ECHO_REQ} and its {@code ACK2} was not
      * dropped (refused, expired, discarded or not serialized): such a drop comes before the {@code ECHO_REQ} queued
-     * behind it is answered.
+     * behind it is answered, and removes the {@code ACK2}'s callback at once, which is checked after the wait. A DSE
+     * peer that is down is taken from the DSE peers this node knows ({@link #knownDsePeers}): after a restart of this
+     * node, one down since then gossips nothing, and is known by its stored release.
      *
      * @return the version sent, the peers that took it, those that did not confirm it and those that are down; null
      * when nothing was sent: not in the DSE 6 mode, no local gossip state, or no live DSE peer (a DSE peer that is
@@ -192,7 +201,7 @@ public final class DsePeers
             || Gossiper.instance.getEndpointStateForEndpoint(FBUtilities.getBroadcastAddressAndPort()) == null)
             return null;
         Map<InetAddressAndPort, Integer> peers = liveDsePeers();
-        Set<InetAddressAndPort> down = dsePeersInTheRing(false).keySet();
+        Set<InetAddressAndPort> down = downDsePeers();
         if (peers.isEmpty())
         {
             if (!down.isEmpty())
@@ -204,64 +213,31 @@ public final class DsePeers
         refusingPre40Handshakes = true;
         VersionedValue netVersion = StorageService.instance.valueFactory.networkVersion(version);
         Gossiper.instance.addLocalApplicationState(ApplicationState.NET_VERSION, netVersion);
-        Message<?> ack2 = Gossiper.instance.ownStatesAck2(netVersion.version);
+        Message<GossipDigestAck2> states = Gossiper.instance.ownStatesAck2(netVersion.version);
+        // the ACK2's callback, which only tells whether it was dropped, must outlive the wait
+        long waitNanos = TimeUnit.MILLISECONDS.toNanos(timeoutMillis);
+        Message<GossipDigestAck2> ack2 = Message.out(Verb.GOSSIP_DIGEST_ACK2, states.payload,
+                                                     Math.max(states.expiresAtNanos(),
+                                                              approxTime.now() + 2 * waitNanos));
         Set<InetAddressAndPort> answered = ConcurrentHashMap.newKeySet();
-        Set<InetAddressAndPort> ack2Dropped = ConcurrentHashMap.newKeySet();
+        Set<InetAddressAndPort> ack2Kept = new TreeSet<>();
         CountDownLatch done = CountDownLatch.newCountDownLatch(peers.size());
-        for (InetAddressAndPort peer : peers.keySet())
+        try
         {
-            // the ACK2 gets no answer: its callback only learns that it was dropped
-            MessagingService.instance().callbacks.addWithExpiration(new RequestCallback<NoPayload>()
-            {
-                @Override
-                public void onResponse(Message<NoPayload> msg)
-                {
-                }
-
-                @Override
-                public boolean invokeOnFailure()
-                {
-                    return true;
-                }
-
-                @Override
-                public void onFailure(InetAddressAndPort from, RequestFailureReason failureReason)
-                {
-                    ack2Dropped.add(peer);
-                }
-            }, ack2, peer);
-            // both on the urgent connection, in order: by size alone, a large ACK2 would take another one
-            MessagingService.instance().send(ack2, peer, ConnectionType.URGENT_MESSAGES);
-            RequestCallback<NoPayload> echo = new RequestCallback<NoPayload>()
-            {
-                @Override
-                public void onResponse(Message<NoPayload> msg)
-                {
-                    answered.add(peer);
-                    done.decrement();
-                }
-
-                @Override
-                public boolean invokeOnFailure()
-                {
-                    return true;
-                }
-
-                @Override
-                public void onFailure(InetAddressAndPort from, RequestFailureReason failureReason)
-                {
-                    done.decrement();
-                }
-            };
-            MessagingService.instance().sendWithCallback(Message.out(Verb.ECHO_REQ, NoPayload.noPayload), peer, echo,
-                                                         ConnectionType.URGENT_MESSAGES);
+            for (InetAddressAndPort peer : peers.keySet())
+                sendVersionAndEcho(ack2, peer, answered, done);
+            done.awaitUninterruptibly(timeoutMillis, TimeUnit.MILLISECONDS);
         }
-        done.awaitUninterruptibly(timeoutMillis, TimeUnit.MILLISECONDS);
-        // the callbacks of the ACK2s left would expire, as failures, long after the drain
-        for (InetAddressAndPort peer : peers.keySet())
-            MessagingService.instance().callbacks.remove(ack2.id(), peer);
+        finally
+        {
+            // a drop removes the ACK2's callback at once (its onFailure would come later, on another thread); the
+            // callbacks are removed in any case, as they would expire long after the drain
+            for (InetAddressAndPort peer : peers.keySet())
+                if (MessagingService.instance().callbacks.remove(ack2.id(), peer) != null)
+                    ack2Kept.add(peer);
+        }
         Set<InetAddressAndPort> took = new TreeSet<>(answered);
-        took.removeAll(ack2Dropped);
+        took.retainAll(ack2Kept);
         SentDseVersion sent = new SentDseVersion(version, peers.keySet(), took, down);
         if (sent.unanswered.isEmpty() && sent.down.isEmpty())
             logger.info("Sent NET_VERSION {} to the live DSE peers {} before the shutdown, and each took it: " +
@@ -272,6 +248,43 @@ public final class DsePeers
                         "confirm it: those may dial this node at a pre-4.0 version if it comes back as DSE",
                         version, peers.keySet(), sent.notConfirmed());
         return sent;
+    }
+
+    /**
+     * Sends {@code ack2} to {@code peer} with a callback that only tells, by being still there, that it was not
+     * dropped, then an {@code ECHO_REQ}, whose answer adds the peer to {@code answered}; {@code done} counts the
+     * echoes that ended.
+     */
+    private static void sendVersionAndEcho(Message<GossipDigestAck2> ack2, InetAddressAndPort peer,
+                                           Set<InetAddressAndPort> answered, CountDownLatch done)
+    {
+        // the ACK2 gets no answer
+        MessagingService.instance().callbacks.addWithExpiration(msg -> {}, ack2, peer);
+        // both on the urgent connection, in order: by size alone, a large ACK2 would take another one
+        MessagingService.instance().send(ack2, peer, ConnectionType.URGENT_MESSAGES);
+        RequestCallback<NoPayload> echo = new RequestCallback<NoPayload>()
+        {
+            @Override
+            public void onResponse(Message<NoPayload> msg)
+            {
+                answered.add(peer);
+                done.decrement();
+            }
+
+            @Override
+            public boolean invokeOnFailure()
+            {
+                return true;
+            }
+
+            @Override
+            public void onFailure(InetAddressAndPort from, RequestFailureReason failureReason)
+            {
+                done.decrement();
+            }
+        };
+        MessagingService.instance().sendWithCallback(Message.out(Verb.ECHO_REQ, NoPayload.noPayload), peer, echo,
+                                                     ConnectionType.URGENT_MESSAGES);
     }
 
     /**
