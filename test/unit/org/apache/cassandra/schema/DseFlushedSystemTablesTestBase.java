@@ -94,7 +94,7 @@ public abstract class DseFlushedSystemTablesTestBase extends CQLTester
         Mutation mutation = builder.buildAsMutation();
         PartitionUpdate update = mutation.getPartitionUpdates().iterator().next();
         Ballot ballot = Ballot.atUnixMicrosWithLsb(FBUtilities.timestampMicros(), 0, Ballot.Flag.GLOBAL);
-        // with the TTL the Paxos paths give them under paxos_state_purging legacy, the only setting of the DSE modes
+        // with the TTL the Paxos paths give them under paxos_state_purging legacy, the default
         SystemKeyspace.savePaxosProposal(Commit.AcceptedWithTTL.withDefaultTTL(new Commit.Proposal(ballot, update)));
         SystemKeyspace.savePaxosCommit(Commit.CommittedWithTTL.withDefaultTTL(new Commit.Committed(ballot, update)));
         BatchlogManager.store(Batch.createLocal(TimeUUID.Generator.nextTimeUUID(), FBUtilities.timestampMicros(),

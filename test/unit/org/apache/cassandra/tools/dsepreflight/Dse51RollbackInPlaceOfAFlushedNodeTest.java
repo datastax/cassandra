@@ -36,6 +36,7 @@ import org.junit.rules.TemporaryFolder;
 import org.apache.cassandra.config.Config;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.CQLTester;
+import org.apache.cassandra.cql3.QueryProcessor;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.Keyspace;
 import org.apache.cassandra.db.SystemKeyspace;
@@ -184,22 +185,43 @@ public class Dse51RollbackInPlaceOfAFlushedNodeTest extends DseFlushedSystemTabl
         // Paxos paths save one under the other settings, is refused
         ColumnFamilyStore paxos = Keyspace.open(SchemaConstants.SYSTEM_KEYSPACE_NAME)
                                           .getColumnFamilyStore(SystemKeyspace.PAXOS);
-        Set<SSTableReader> beforePaxos = new HashSet<>(paxos.getLiveSSTables());
         PartitionUpdate.SimpleBuilder builder = PartitionUpdate.simpleBuilder(currentTableMetadata(), 8)
                                                                .timestamp(FBUtilities.timestampMicros());
         builder.row(8).add("v", 8);
+        PartitionUpdate update = builder.build();
         Ballot ballot = Ballot.atUnixMicrosWithLsb(FBUtilities.timestampMicros(), 0, Ballot.Flag.GLOBAL);
-        SystemKeyspace.savePaxosProposal(new Commit.Proposal(ballot, builder.build()));
-        paxos.forceBlockingFlush(ColumnFamilyStore.FlushReason.UNIT_TESTS);
-        for (SSTableReader sstable : paxos.getLiveSSTables())
-            if (!beforePaxos.contains(sstable))
-                copy(sstable, node);
+        SystemKeyspace.savePaxosProposal(new Commit.Proposal(ballot, update));
+        copyFlushed(paxos, node);
         DsePreflightTest.Run withoutTtl = DsePreflightTest.run(json, node.rollbackCheckArgs("--in-place"));
         assertThat(withoutTtl.codes(Finding.Severity.BLOCKING)).as("%s%s", withoutTtl.out, withoutTtl.err)
                                                                .containsExactlyInAnyOrder("PENDING_BATCHES",
                                                                                           "PAXOS_WITHOUT_TTL");
         assertThat(withoutTtl.messages("PAXOS_WITHOUT_TTL"))
-        .isEqualTo("rows of system.paxos with cells written without a TTL, which DSE 5.1.51 never purges: 1");
+        .isEqualTo("system.paxos holds cells written without a TTL, which DSE 5.1.51 never purges");
+        // the rollback from the snapshot replaces system.paxos
+        DsePreflightTest.Run fromTheSnapshot = DsePreflightTest.run(json, node.rollbackCheckArgs());
+        assertThat(fromTheSnapshot.codes(Finding.Severity.BLOCKING))
+        .as("%s%s", fromTheSnapshot.out, fromTheSnapshot.err)
+        .isNotEmpty()
+        .doesNotContain("PAXOS_WITHOUT_TTL");
+
+        // deleted, the row is no longer read
+        QueryProcessor.executeInternal("DELETE FROM system." + SystemKeyspace.PAXOS + " WHERE row_key = ? AND " +
+                                       "cf_id = ?", update.partitionKey().getKey(), update.metadata().id.asUUID());
+        copyFlushed(paxos, node);
+        DsePreflightTest.Run deleted = DsePreflightTest.run(json, node.rollbackCheckArgs("--in-place"));
+        assertThat(deleted.codes(Finding.Severity.BLOCKING)).as("%s%s", deleted.out, deleted.err)
+                                                            .containsExactly("PENDING_BATCHES");
+    }
+
+    /** Flushes {@code cfs} and copies its new sstables to {@code node}. */
+    private static void copyFlushed(ColumnFamilyStore cfs, Dse51NodeFixture node) throws IOException
+    {
+        Set<SSTableReader> before = new HashSet<>(cfs.getLiveSSTables());
+        cfs.forceBlockingFlush(ColumnFamilyStore.FlushReason.UNIT_TESTS);
+        for (SSTableReader sstable : cfs.getLiveSSTables())
+            if (!before.contains(sstable))
+                copy(sstable, node);
     }
 
     /** Copies the components of {@code sstable} to the same table of {@code node}, under a generation above DSE's. */

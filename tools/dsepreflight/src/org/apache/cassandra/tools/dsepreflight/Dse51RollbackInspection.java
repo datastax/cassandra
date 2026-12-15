@@ -120,10 +120,9 @@ final class Dse51RollbackInspection
     private static final String SNAPSHOT_PREFIX = PaxosRollback.SNAPSHOT_PREFIX;
     /** After the type of a clustering column in descending order. */
     private static final String DESC = " DESC";
-    /** DSE 5.1.51's {@code CassandraVersion.pattern}, and its pattern of an identifier */
+    /** DSE 5.1.51's {@code CassandraVersion.pattern} */
     private static final Pattern DSE_51_VERSION = Pattern.compile("(\\d+)\\.(\\d+)(?:\\.(\\w+))?(\\-[.\\w]+)?" +
                                                                   "([.+][.\\w]+)?");
-    private static final Pattern WORD = Pattern.compile("\\w+");
     private static final Pattern TRANSACTION_LOG = Pattern.compile(".*_txn_.*\\.log");
     /** An SAI component: {@code SAI+} in its name, or {@code SAI_} for version aa. */
     private static final Pattern SAI_COMPONENT = Pattern.compile(".*-SAI[+_][^-]*");
@@ -341,7 +340,7 @@ final class Dse51RollbackInspection
         }
         catch (IOException | RuntimeException e)
         {
-            findings.add(blocking("UNREADABLE_INPUT", "cannot read system.local of the data directories: " +
+            findings.add(blocking("LOCAL_UNREADABLE", "cannot read system.local of the data directories: " +
                                                       rootCause(e)));
             return;
         }
@@ -358,9 +357,11 @@ final class Dse51RollbackInspection
     }
 
     /**
-     * Whether DSE 5.1.51's {@code CassandraVersion} parses {@code version}: without a {@code -SNAPSHOT}, major, minor
-     * and an optional word patch, an optional {@code -} pre-release and an optional {@code .} or {@code +} build,
-     * each a dot-separated list of words (a build suffix such as {@code -<sha>} after a fourth number is neither).
+     * Whether DSE 5.1.51's {@code CassandraVersion} parses {@code version}: without a {@code -SNAPSHOT}, its pattern
+     * (major, minor and an optional patch, an optional {@code -} pre-release, an optional {@code .} or {@code +} build)
+     * and a number for each of major, minor and patch. A build suffix such as {@code -<sha>} after a fourth number
+     * does not match. DSE 5.1.51 also checks each dot-separated part of the pre-release and build to be a word, which
+     * the pattern already ensures.
      */
     @VisibleForTesting
     static boolean isDse51Version(String version)
@@ -374,21 +375,12 @@ final class Dse51RollbackInspection
             Integer.parseInt(matcher.group(2));
             if (matcher.group(3) != null)
                 Integer.parseInt(matcher.group(3));
+            return true;
         }
         catch (NumberFormatException e)
         {
             return false;
         }
-        for (int group = 4; group <= 5; group++)
-        {
-            String identifiers = matcher.group(group);
-            if (identifiers == null || identifiers.isEmpty())
-                continue;
-            for (String identifier : identifiers.substring(1).split("\\."))
-                if (!identifier.isEmpty() && !WORD.matcher(identifier).matches())
-                    return false;
-        }
-        return true;
     }
 
     /**
@@ -518,35 +510,38 @@ final class Dse51RollbackInspection
      * In place, DSE 5.1.51 keeps the rows of {@code system.paxos} as the node left them and purges them only by their
      * TTL: a cell written without one ({@code paxos_state_purging} other than {@code legacy}) stays for good, and an
      * accepted proposal of a failed round could be completed on the next lightweight transaction on its key. The
-     * restore of the snapshot replaces {@code system.paxos}.
+     * restore of the snapshot replaces {@code system.paxos}. The read, of live cells only, stops at the first such row.
      */
     private void checkPaxosTtl()
     {
-        long now = FBUtilities.nowInSeconds();
-        long[] rows = { 0 };
         try
         {
             DseTableReader.readBig(layout.dataDirectories, SchemaConstants.SYSTEM_KEYSPACE_NAME, SystemKeyspace.PAXOS,
                                    List.of("row_key"), List.of("cf_id"), (row, cells) -> {
                 for (Cell<?> cell : cells.cells())
-                {
-                    if (cell.isLive(now) && !cell.isExpiring())
-                    {
-                        rows[0]++;
-                        return;
-                    }
-                }
+                    if (!cell.isExpiring())
+                        throw new WithoutTtl();
             });
+        }
+        catch (WithoutTtl e)
+        {
+            findings.add(blocking("PAXOS_WITHOUT_TTL", "system.paxos holds cells written without a TTL, which DSE " +
+                                                       "5.1.51 never purges"));
         }
         catch (IOException | RuntimeException e)
         {
             findings.add(blocking("PAXOS_UNREADABLE", "cannot read system.paxos of the data directories: " +
                                                       rootCause(e)));
-            return;
         }
-        if (rows[0] > 0)
-            findings.add(blocking("PAXOS_WITHOUT_TTL", "rows of system.paxos with cells written without a TTL, which " +
-                                                       "DSE 5.1.51 never purges: " + rows[0]));
+    }
+
+    /** Ends the read of {@code system.paxos} at its first cell without a TTL. */
+    private static final class WithoutTtl extends RuntimeException
+    {
+        WithoutTtl()
+        {
+            super(null, null, false, false);
+        }
     }
 
     /** Whether an index class names SAI: its class, by its full or simple name, or its alias. */
@@ -625,7 +620,8 @@ final class Dse51RollbackInspection
         String keyTypes = cql(keyComponents);
         String definedKey = String.join(", ", definition.partitionKey.values());
         if (!keyTypes.equals(definedKey))
-            return "partition key " + keyTypes + ", where DSE 5.1.51 has " + definedKey;
+            return "partition key " + keyTypes + ", where DSE 5.1.51 has " + (definedKey.isEmpty() ? "none"
+                                                                                                  : definedKey);
         String clusteringTypes = cql(header.getClusteringTypes());
         String definedClustering = String.join(", ", definition.clustering.values());
         if (!clusteringTypes.equals(definedClustering))

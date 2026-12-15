@@ -1093,14 +1093,17 @@ it with `--in-place`. The findings below are those of both, but where one says i
   <directories>, so they do not hold this node's data`. The data directories are not the node's: run the tool again
   with `--data-dir` for each data directory of HCD 2.0's `cassandra.yaml`; if the finding stays, stop and report it to
   the upgrade owner.
+- **`LOCAL_UNREADABLE`**, blocking, with `--in-place` only: `cannot read system.local of the data directories: <error>`.
+  As for `SCHEMA_UNREADABLE`.
 - **`RELEASE_VERSION`**, blocking, with `--in-place` only: `system.local records the release version <version>, which
   DSE 5.1.51 cannot parse at its start` (a version with a build suffix, such as `-<commit>` after its fourth number).
   DSE 5.1.51 parses that value as the version it upgrades from, and does not start on it. Take the rollback from the
   snapshot, whose restore replaces `system.local`.
-- **`PAXOS_WITHOUT_TTL`**, blocking, with `--in-place` only: `rows of system.paxos with cells written without a TTL,
-  which DSE 5.1.51 never purges: <n>` (written while `paxos_state_purging` was not `legacy`). DSE 5.1.51 purges
-  `system.paxos` only by the TTL, so such a row would stay for good, an accepted proposal of a failed round with it.
-  Take the rollback from the snapshot, whose restore replaces `system.paxos`.
+- **`PAXOS_WITHOUT_TTL`**, blocking, with `--in-place` only: `system.paxos holds cells written without a TTL, which DSE
+  5.1.51 never purges` (written while `paxos_state_purging` was not `legacy`; the read of `system.paxos` stops at the
+  first such row, and reads the whole table when there is none). DSE 5.1.51 purges `system.paxos` only by the TTL, so
+  such a row would stay for good, an accepted proposal of a failed round with it. Take the rollback from the snapshot,
+  whose restore replaces `system.paxos`.
 - **`PAXOS_UNREADABLE`**, blocking, with `--in-place` only: `cannot read system.paxos of the data directories:
   <error>`. As for `SCHEMA_UNREADABLE`.
 - **`OWN_TABLES_UNREADABLE`**, blocking, with `--in-place` only: `cannot list the directories of this software's own

@@ -1175,11 +1175,36 @@ public class Dse51RollbackInspectionTest
 
         // system.peers, which the check in place reads for its headers only
         Path peers = tableDirectory(node, "system", "peers");
-        Files.write(peers.resolve("me-900300-big-Data.db"), new byte[0]);
-        Files.write(peers.resolve("me-900300-big-TOC.txt"), new byte[0]);
-        Files.write(peers.resolve("me-900300-big-Statistics.db"), new byte[]{ 0, 0, 0, 7 });
+        List<Path> corrupt = corrupt(peers);
         assertThat(assertBlocked(node, "SSTABLE_HEADER", "--in-place").messages("SSTABLE_HEADER"))
         .startsWith(refused + "system.peers me-900300-big-Data.db (its serialization header cannot be read: ");
+        for (Path file : corrupt)
+            Files.delete(file);
+
+        // system.local and system.paxos, which it also reads (the node has never written to system.paxos)
+        String paxos = "paxos-" + TableId.forSystemTable("system", "paxos").toHexString();
+        Files.createDirectories(node.data.resolve("system").resolve(paxos));
+        for (String table : List.of("local", "paxos"))
+        {
+            String code = table.toUpperCase() + "_UNREADABLE";
+            corrupt = corrupt(tableDirectory(node, "system", table));
+            DsePreflightTest.Run unreadable = run(node, "--in-place");
+            assertThat(unreadable.codes(Finding.Severity.BLOCKING)).as("%s%s", unreadable.out, unreadable.err)
+                                                                   .containsExactlyInAnyOrder("SSTABLE_HEADER", code);
+            assertThat(unreadable.messages(code))
+            .startsWith("cannot read system." + table + " of the data directories: ");
+            for (Path file : corrupt)
+                Files.delete(file);
+        }
+        assertReady(node, "--in-place");
+    }
+
+    /** The components of an sstable of {@code directory} whose serialization header cannot be read. */
+    private static List<Path> corrupt(Path directory) throws IOException
+    {
+        return List.of(Files.write(directory.resolve("me-900300-big-Data.db"), new byte[0]),
+                       Files.write(directory.resolve("me-900300-big-TOC.txt"), new byte[0]),
+                       Files.write(directory.resolve("me-900300-big-Statistics.db"), new byte[]{ 0, 0, 0, 7 }));
     }
 
     /**
@@ -1235,16 +1260,37 @@ public class Dse51RollbackInspectionTest
 
         // in place the note lists every path, the commit log segments and saved caches after the own tables
         List<String> many = new ArrayList<>();
-        for (int i = 0; i < NodeInspector.LISTED + 1; i++)
-            many.add(Files.write(paxosRepairState.resolve("ballot-" + i + ".meta"), new byte[]{ 1 }).toString());
-        DsePreflightTest.Run manyFiles = assertReady(node, "--in-place");
-        assertThat(listed(manyFiles, "to_remove")).containsAll(many);
-        assertThat(manyFiles.messages("ROLLBACK_REMOVES"))
-        .isEqualTo("files the rollback removes before DSE 5.1 starts: " +
-                   String.join(", ", listed(manyFiles, "to_remove")))
-        .contains(node.commitLog.resolve(SEGMENT).toString(), savedCaches(node).resolve("KeyCache-g.db").toString());
-        for (String file : many)
-            Files.delete(Path.of(file));
+        try
+        {
+            for (int i = 0; i < NodeInspector.LISTED + 1; i++)
+                many.add(Files.write(paxosRepairState.resolve("ballot-" + i + ".meta"), new byte[]{ 1 }).toString());
+            DsePreflightTest.Run manyFiles = assertReady(node, "--in-place");
+            assertThat(listed(manyFiles, "to_remove")).containsAll(many);
+            assertThat(manyFiles.messages("ROLLBACK_REMOVES"))
+            .doesNotContain(" more")
+            .contains(many.get(NodeInspector.LISTED), node.commitLog.resolve(SEGMENT).toString(),
+                      savedCaches(node).resolve("KeyCache-g.db").toString());
+        }
+        finally
+        {
+            for (String file : many)
+                Files.deleteIfExists(Path.of(file));
+        }
+        // the rollback from the snapshot lists the first paths and counts the others, which its JSON report lists
+        List<Path> caches = new ArrayList<>();
+        try
+        {
+            for (int i = 0; i < NodeInspector.LISTED + 1; i++)
+                caches.add(Files.write(savedCaches(node).resolve("KeyCache-" + i + ".db"), new byte[]{ 1 }));
+            DsePreflightTest.Run cut = assertReady(node);
+            assertThat(listed(cut, "to_remove")).hasSize(NodeInspector.LISTED + 3);
+            assertThat(cut.messages("ROLLBACK_REMOVES")).endsWith(" and 3 more");
+        }
+        finally
+        {
+            for (Path file : caches)
+                Files.deleteIfExists(file);
+        }
 
         withPermissions(paxosRepairState, "---------", () -> {
             // the scan of the data directories reports it too, as UNREADABLE_INPUT
@@ -1419,6 +1465,11 @@ public class Dse51RollbackInspectionTest
                                                       row("local").with("release_version", "5.0.7.0-SNAPSHOT")));
         assertReady(node, "--in-place");
         deleteSSTable(written);
+        // none: DSE 5.1.51 starts as on a new node
+        written = written(local, () -> node.writeRows("system", "local", List.of("key"), List.of(),
+                                                      row("local").with("release_version", null)));
+        assertReady(node, "--in-place");
+        deleteSSTable(written);
 
         Path empty = temporaryFolder.newFolder().toPath();
         DsePreflightTest.Run elsewhere = run(node, "--in-place", "--data-dir", empty.toString());
@@ -1429,10 +1480,20 @@ public class Dse51RollbackInspectionTest
                          "no definition of the tables of system and system_schema in system_schema.columns of [" +
                          empty + "], so they do not hold this node's data");
 
+        Path columns = tableDirectory(node, "system_schema", "columns");
+        Path aside = Files.move(columns, temporaryFolder.newFolder().toPath().resolve(columns.getFileName()));
+        DsePreflightTest.Run withoutColumns = run(node, "--in-place");
+        assertThat(withoutColumns.codes(Finding.Severity.BLOCKING)).as("%s%s", withoutColumns.out, withoutColumns.err)
+                                                                   .containsExactly("NODE_DATA_MISSING");
+        assertThat(withoutColumns.messages("NODE_DATA_MISSING"))
+        .isEqualTo("no definition of the tables of system and system_schema in system_schema.columns of [" +
+                   node.data + "], so they do not hold this node's data");
+        Files.move(aside, columns);
+
         deleteTree(local);
         DsePreflightTest.Run withoutLocal = run(node, "--in-place");
         assertThat(withoutLocal.codes(Finding.Severity.BLOCKING)).as("%s%s", withoutLocal.out, withoutLocal.err)
-                                                                 .contains("NODE_DATA_MISSING");
+                                                                 .containsExactly("NODE_DATA_MISSING");
         assertThat(withoutLocal.messages("NODE_DATA_MISSING"))
         .isEqualTo("no row of system.local in [" + node.data + "], so they do not hold this node's data");
     }
