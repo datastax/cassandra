@@ -257,14 +257,13 @@ public abstract class SegmentBuilder
                                            long rowIdOffset,
                                            long keyCount,
                                            VectorCompressor<?> compressor,
-                                           boolean unitVectors,
                                            boolean allRowsHaveVectors,
                                            NamedMemoryLimiter limiter)
         {
             super(components, rowIdOffset, limiter);
             try
             {
-                graphIndex = new CompactionGraph(components, compressor, unitVectors, keyCount, allRowsHaveVectors);
+                graphIndex = new CompactionGraph(components, compressor, keyCount, allRowsHaveVectors);
             }
             catch (IOException e)
             {

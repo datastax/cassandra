@@ -65,7 +65,7 @@ public class CompactionGraphTest extends SAITester
         var pq = ProductQuantization.compute(new ListRandomAccessVectorValues(vectors, dim), 4, 256, false);
 
         // a compaction whose vectors are all invalid adds none to its graph, so it writes no graph
-        try (var graph = new CompactionGraph(components, pq, false, 100, true))
+        try (var graph = new CompactionGraph(components, pq, 100, true))
         {
             assertTrue(graph.isEmpty());
         }

@@ -144,6 +144,8 @@ public class QueryContext
 
     /** The worst approximate score observed in ANN. */
     private float annRerankFloor = Float.NEGATIVE_INFINITY; // only called from single-threaded setup code
+    /** The same, for searches that switched to cosine for dot product, whose scores are on another scale. */
+    private float annCosineRerankFloor = Float.NEGATIVE_INFINITY;
 
     private long postFilteringReadLatency = 0;
 
@@ -428,18 +430,23 @@ public class QueryContext
         }
     }
 
-    public float getAnnRerankFloor()
+    public float getAnnRerankFloor(boolean switchedToCosine)
     {
         checkThreadOwnership();
-        return annRerankFloor;
+        return switchedToCosine ? annCosineRerankFloor : annRerankFloor;
     }
 
-    public void updateAnnRerankFloor(float observedFloor)
+    public void updateAnnRerankFloor(float observedFloor, boolean switchedToCosine)
     {
         checkThreadOwnership();
 
         if (observedFloor < Float.POSITIVE_INFINITY)
-            annRerankFloor = max(annRerankFloor, observedFloor);
+        {
+            if (switchedToCosine)
+                annCosineRerankFloor = max(annCosineRerankFloor, observedFloor);
+            else
+                annRerankFloor = max(annRerankFloor, observedFloor);
+        }
     }
 
     public long getPostFilteringReadLatency()
