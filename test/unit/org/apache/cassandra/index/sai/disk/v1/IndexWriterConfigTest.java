@@ -244,5 +244,30 @@ public class IndexWriterConfigTest
         assertThatThrownBy(() -> IndexWriterConfig.fromOptions("test", Int32Type.instance, options))
         .isInstanceOf(InvalidRequestException.class)
         .hasMessageContaining("CQL type int cannot have vector options");
+
+        // without them, a non-vector index accepts its own options
+        options.remove(IndexWriterConfig.QUANTIZED_BYTES);
+        assertThat(IndexWriterConfig.fromOptions("test", Int32Type.instance, options).getBkdPostingsSkip()).isEqualTo(3);
+    }
+
+    @Test
+    public void canRefinePqTest()
+    {
+        VectorType<?> type = VectorType.getInstance(FloatType.instance, 768);
+        VectorCompression pq96 = new VectorCompression(VectorCompression.CompressionType.PRODUCT_QUANTIZATION, 768 * Float.BYTES, 96);
+        VectorCompression pq192 = new VectorCompression(VectorCompression.CompressionType.PRODUCT_QUANTIZATION, 768 * Float.BYTES, 192);
+
+        // without quantized_bytes, any PQ codebook can be refined, but not uncompressed vectors
+        IndexWriterConfig config = IndexWriterConfig.fromOptions("test", type, new HashMap<>());
+        assertThat(config.canRefinePq(pq96)).isTrue();
+        assertThat(config.canRefinePq(pq192)).isTrue();
+        assertThat(config.canRefinePq(VectorCompression.NO_COMPRESSION)).isFalse();
+
+        // with quantized_bytes, only a codebook of that size
+        Map<String, String> options = new HashMap<>();
+        options.put(IndexWriterConfig.QUANTIZED_BYTES, "96");
+        config = IndexWriterConfig.fromOptions("test", type, options);
+        assertThat(config.canRefinePq(pq96)).isTrue();
+        assertThat(config.canRefinePq(pq192)).isFalse();
     }
 }
