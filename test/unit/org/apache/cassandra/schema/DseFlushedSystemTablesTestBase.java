@@ -27,6 +27,7 @@ import java.util.UUID;
 import org.apache.cassandra.batchlog.Batch;
 import org.apache.cassandra.batchlog.BatchlogManager;
 import org.apache.cassandra.cql3.CQLTester;
+import org.apache.cassandra.cql3.UntypedResultSet;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.Keyspace;
 import org.apache.cassandra.db.Mutation;
@@ -34,6 +35,7 @@ import org.apache.cassandra.db.SystemKeyspace;
 import org.apache.cassandra.db.marshal.AbstractType;
 import org.apache.cassandra.db.marshal.CompositeType;
 import org.apache.cassandra.db.partitions.PartitionUpdate;
+import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.io.sstable.SequenceBasedSSTableId;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.locator.InetAddressAndPort;
@@ -47,12 +49,13 @@ import org.apache.cassandra.utils.MD5Digest;
 import org.apache.cassandra.utils.TimeUUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * The writers of the local system tables and the check of the flushed sstables against DSE's definitions of the
  * tables, shared by the tests of the DSE modes.
  */
-abstract class DseFlushedSystemTablesTestBase extends CQLTester
+public abstract class DseFlushedSystemTablesTestBase extends CQLTester
 {
     /** The tables {@link #runTheWriters} writes. */
     static final Set<String> WRITTEN = Set.of("system.local", "system.peers", "system.peer_events",
@@ -69,10 +72,24 @@ abstract class DseFlushedSystemTablesTestBase extends CQLTester
     }
 
     /**
+     * The CQL queries of a node in the mode see DSE's system tables: no port column of system.local is written, and the
+     * id of system.compaction_history is a uuid, which toTimestamp refuses.
+     */
+    protected void assertQueriesSeeDsesSystemTables() throws Throwable
+    {
+        UntypedResultSet.Row local = execute("SELECT broadcast_port, listen_port, rpc_port FROM system.local").one();
+        for (String column : List.of("broadcast_port", "listen_port", "rpc_port"))
+            assertThat(local.has(column)).as(column).isFalse();
+        assertThatThrownBy(() -> execute("SELECT toTimestamp(id) FROM system.compaction_history"))
+        .isInstanceOf(InvalidRequestException.class)
+        .hasMessageStartingWith("Invalid call to function totimestamp, none of its type signatures match");
+    }
+
+    /**
      * Creates a table and runs the writers of the tables of {@link #WRITTEN}, a TRUNCATE of the table included. The
      * caller lifts the schema freeze of the mode, which refuses both.
      */
-    void runTheWriters() throws Throwable
+    protected void runTheWriters() throws Throwable
     {
         createTable("CREATE TABLE %s (k int, c int, v int, l list<int>, PRIMARY KEY (k, c))");
         ColumnFamilyStore user = getCurrentColumnFamilyStore();
@@ -94,8 +111,9 @@ abstract class DseFlushedSystemTablesTestBase extends CQLTester
         Mutation mutation = builder.buildAsMutation();
         PartitionUpdate update = mutation.getPartitionUpdates().iterator().next();
         Ballot ballot = Ballot.atUnixMicrosWithLsb(FBUtilities.timestampMicros(), 0, Ballot.Flag.GLOBAL);
-        SystemKeyspace.savePaxosProposal(new Commit.Proposal(ballot, update));
-        SystemKeyspace.savePaxosCommit(new Commit.Committed(ballot, update));
+        // with the TTL the Paxos paths give them under paxos_state_purging legacy, the default
+        SystemKeyspace.savePaxosProposal(Commit.AcceptedWithTTL.withDefaultTTL(new Commit.Proposal(ballot, update)));
+        SystemKeyspace.savePaxosCommit(Commit.CommittedWithTTL.withDefaultTTL(new Commit.Committed(ballot, update)));
         BatchlogManager.store(Batch.createLocal(TimeUUID.Generator.nextTimeUUID(), FBUtilities.timestampMicros(),
                                                 List.of(mutation)));
         // prepared_statements, peer_events, size_estimates

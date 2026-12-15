@@ -2979,10 +2979,13 @@ public class DsePreflightTest
         assertThat(snapshotAlone.err).startsWith("--snapshot applies only to --paxos-rollback and --rollback-check");
         Run help = run(json, "--help");
         assertThat(help.exitCode).isEqualTo(DsePreflight.EXIT_READY);
-        assertThat(help.out.lines()).anyMatch(l -> l.matches("^ +--rollback-check .*"));
+        assertThat(help.out.lines()).anyMatch(l -> l.matches("^ +--rollback-check .*"))
+                                    .anyMatch(l -> l.matches("^ +--in-place .*"));
         assertThat(help.out.replaceAll("\\s+", " "))
-        .contains("dsepreflight --rollback-check [options] check a node to roll back to DSE 5.1")
-        .contains("With --rollback-check, checks a node of HCD 2.0 to roll back to DSE 5.1.")
+        .contains("dsepreflight --rollback-check [options] check a node to roll back to DSE 5.1 (--in-place: " +
+                  "without the restore)")
+        .contains("With --rollback-check, checks a node of HCD 2.0 to roll back to DSE 5.1, from the snapshot or, " +
+                  "with --in-place, in place.")
         .contains("With --rollback-check: 0 the node can go back to DSE 5.1 (warnings allowed), 1 blocking findings, " +
                   "2 usage or inspection error.");
         assertThat(json).doesNotExist();
