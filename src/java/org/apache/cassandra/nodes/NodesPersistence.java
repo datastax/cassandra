@@ -98,15 +98,15 @@ public class NodesPersistence implements INodesPersistence
 
     private static final String INSERT_LOCAL_STMT = insertLocal(LOCAL_COLUMNS);
 
-    // broadcast_port, listen_port and rpc_port, which DSE 6's system.local lacks: DSE 6 fails to compact sstables of
-    // the table that have them; they are read back as the configured ports
+    // broadcast_port, listen_port and rpc_port, which the system.local of DSE 6 and DSE 5.1 lacks: DSE 6 fails to
+    // compact sstables of the table that have them, DSE 5.1 to open them; they are read back as the configured ports
     private static final List<String> LOCAL_PORT_COLUMNS = ImmutableList.of("broadcast_port",
                                                                             "listen_port",
                                                                             "rpc_port");
-    private static final List<String> LOCAL_DSE6_COLUMNS = LOCAL_COLUMNS.stream()
-                                                                        .filter(c -> !LOCAL_PORT_COLUMNS.contains(c))
-                                                                        .collect(ImmutableList.toImmutableList());
-    private static final String INSERT_LOCAL_DSE6_STMT = insertLocal(LOCAL_DSE6_COLUMNS);
+    private static final List<String> LOCAL_DSE_COLUMNS = LOCAL_COLUMNS.stream()
+                                                                       .filter(c -> !LOCAL_PORT_COLUMNS.contains(c))
+                                                                       .collect(ImmutableList.toImmutableList());
+    private static final String INSERT_LOCAL_DSE_STMT = insertLocal(LOCAL_DSE_COLUMNS);
 
     private static final String INSERT_PEER_STMT = format("INSERT INTO system.%s (" +
                                                           "     peer, " +
@@ -184,10 +184,10 @@ public class NodesPersistence implements INodesPersistence
         Preconditions.checkState(local.keySet().equals(ImmutableSet.copyOf(LOCAL_COLUMNS)),
                                  "the values of system.local are not those of its columns %s", LOCAL_COLUMNS);
 
-        boolean dse6 = DseCompat.isDse6();
-        List<String> columns = dse6 ? LOCAL_DSE6_COLUMNS : LOCAL_COLUMNS;
+        boolean dse = DseCompat.enabled();
+        List<String> columns = dse ? LOCAL_DSE_COLUMNS : LOCAL_COLUMNS;
         Object[] values = ArrayUtils.addAll(columns.stream().map(local::get).toArray(), serializeCommonInfo(info));
-        QueryProcessor.executeInternal(dse6 ? INSERT_LOCAL_DSE6_STMT : INSERT_LOCAL_STMT, values);
+        QueryProcessor.executeInternal(dse ? INSERT_LOCAL_DSE_STMT : INSERT_LOCAL_STMT, values);
     }
 
     private String serializeProtocolVersion(ProtocolVersion protocolVersion)
