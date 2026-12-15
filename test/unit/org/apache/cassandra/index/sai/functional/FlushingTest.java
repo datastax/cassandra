@@ -20,6 +20,8 @@
  */
 package org.apache.cassandra.index.sai.functional;
 
+import com.google.common.base.Throwables;
+import org.junit.After;
 import org.junit.Test;
 
 import com.datastax.driver.core.ResultSet;
@@ -27,6 +29,8 @@ import org.apache.cassandra.db.commitlog.CommitLog;
 import org.apache.cassandra.db.marshal.Int32Type;
 import org.apache.cassandra.index.sai.IndexContext;
 import org.apache.cassandra.index.sai.SAITester;
+import org.apache.cassandra.index.sai.SAIUtil;
+import org.apache.cassandra.index.sai.disk.format.Version;
 import org.apache.cassandra.index.sai.disk.v1.kdtree.NumericIndexWriter;
 import org.apache.cassandra.inject.ActionBuilder;
 import org.apache.cassandra.inject.Expression;
@@ -34,11 +38,18 @@ import org.apache.cassandra.inject.Injection;
 import org.apache.cassandra.inject.Injections;
 import org.apache.cassandra.inject.InvokePointBuilder;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertThrows;
 
 public class FlushingTest extends SAITester
 {
+    @After
+    public void resetVersion()
+    {
+        SAIUtil.resetCurrentVersion();
+    }
+
     @Test
     public void testFlushingLargeStaleMemtableIndex() throws Throwable
     {
@@ -114,6 +125,7 @@ public class FlushingTest extends SAITester
 
         execute("INSERT INTO %s (id1, v1) VALUES (?, ?)", pkValue, indexedValue);
 
+        CommitLog.instance.sync(true);
         long oldCommitLogSize = CommitLog.instance.getActiveContentSize();
 
         // The Byteman rule will cause the SAI part of the flush to fail
@@ -132,5 +144,70 @@ public class FlushingTest extends SAITester
         assertEquals(0, getCurrentColumnFamilyStore().getLiveSSTables().size());
         verifySSTableIndexes(indexName, 0, 0);
         assertEquals(oldCommitLogSize, CommitLog.instance.getActiveContentSize());
+    }
+
+    @Test
+    public void testFlushAfterVersionUpgrade() throws Throwable
+    {
+        testFlushAfterVersionChange(Version.EB, Version.GA);
+    }
+
+    @Test
+    public void testFlushAfterVersionDowngrade() throws Throwable
+    {
+        testFlushAfterVersionChange(Version.GA, Version.EB);
+    }
+
+    @Test
+    public void testVectorFlushRefusedByComponentsVersion() throws Throwable
+    {
+        SAIUtil.setCurrentVersion(Version.EC);
+        String nullVectorsOnly = createTable("CREATE TABLE %s (k int PRIMARY KEY, n int, v vector<float, 2>)");
+        createIndex("CREATE CUSTOM INDEX ON %s(v) USING 'StorageAttachedIndex'");
+        execute("INSERT INTO %s (k, n) VALUES (0, 0)");
+        String withVector = createTable("CREATE TABLE %s (k int PRIMARY KEY, n int, v vector<float, 2>)");
+        createIndex("CREATE CUSTOM INDEX ON %s(v) USING 'StorageAttachedIndex'");
+        execute("INSERT INTO %s (k, v) VALUES (0, [1, 0])");
+
+        // The selector changes to a version without vector support while the indexes keep the version they were
+        // loaded with.
+        SAIUtil.setVersionSelector(keyspace -> Version.BA);
+        for (String table : new String[]{ nullVectorsOnly, withVector })
+        {
+            Throwable flushFailure = assertThrows(RuntimeException.class, () -> flush(KEYSPACE, table));
+            assertThat(Throwables.getRootCause(flushFailure))
+                .isInstanceOf(UnsupportedOperationException.class)
+                .hasMessageContaining("The SAI components written for the sstable use the on-disk format version ba, " +
+                                      "which does not support vector indexes. The minimum version that supports vectors is ca.");
+            assertEquals(0, getColumnFamilyStore(KEYSPACE, table).getLiveSSTables().size());
+        }
+        assertRows(execute("SELECT k FROM %s ORDER BY v ANN OF [1, 0] LIMIT 1"), row(0));
+    }
+
+    private void testFlushAfterVersionChange(Version initial, Version updated) throws Throwable
+    {
+        SAIUtil.setCurrentVersion(initial);
+
+        createTable("CREATE TABLE %s (k int, c int, n int, s text, t text, v vector<float, 2>, u int, PRIMARY KEY (k, c))");
+        createIndex("CREATE CUSTOM INDEX ON %s(n) USING 'StorageAttachedIndex'");
+        createIndex("CREATE CUSTOM INDEX ON %s(s) USING 'StorageAttachedIndex'");
+        createIndex("CREATE CUSTOM INDEX ON %s(t) USING 'StorageAttachedIndex' WITH OPTIONS = {'index_analyzer': 'standard'}");
+        createIndex("CREATE CUSTOM INDEX ON %s(v) USING 'StorageAttachedIndex'");
+        createIndex("CREATE CUSTOM INDEX ON %s(u) USING 'StorageAttachedIndex'");
+        execute("INSERT INTO %s (k, c, n, s, t, v) VALUES (0, 0, 0, 'a', 'the quick fox', [1, 0])");
+        execute("INSERT INTO %s (k, c, n, s, t, v) VALUES (0, 1, 1, 'b', 'the lazy dog', [0, 1])");
+        execute("INSERT INTO %s (k, c, n, s, t, v) VALUES (1, 0, 0, 'a', 'a fox and a dog', [1, 1])");
+
+        // The selector changes while the indexes keep the version they were loaded with.
+        SAIUtil.setVersionSelector(keyspace -> updated);
+        flush();
+
+        assertRowsIgnoringOrder(execute("SELECT k, c FROM %s WHERE n = 0"), row(0, 0), row(1, 0));
+        assertRowsIgnoringOrder(execute("SELECT k, c FROM %s WHERE s = 'a'"), row(0, 0), row(1, 0));
+        assertRowsIgnoringOrder(execute("SELECT k, c FROM %s WHERE t = 'fox'"), row(0, 0), row(1, 0));
+        assertRowsIgnoringOrder(execute("SELECT k, c FROM %s WHERE t = 'dog'"), row(0, 1), row(1, 0));
+        assertRows(execute("SELECT k, c FROM %s ORDER BY v ANN OF [0, 1] LIMIT 1"), row(0, 1));
+        assertEmpty(execute("SELECT k, c FROM %s WHERE u = 0"));
+        assertIndexFilesInToc(indexFiles());
     }
 }

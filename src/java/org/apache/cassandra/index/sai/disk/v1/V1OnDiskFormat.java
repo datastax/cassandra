@@ -196,8 +196,9 @@ public class V1OnDiskFormat implements OnDiskFormat
     {
         IndexContext context = index.getIndexContext();
         IndexComponents.ForWrite perIndexComponents = indexDescriptor.newPerIndexComponentsForWrite(context);
-        // If we're not flushing or we haven't yet started the initialization build, flush from SSTable contents.
-        if (tracker.opType() != OperationType.FLUSH || !index.canFlushFromMemtableIndex())
+        if (tracker.opType() != OperationType.FLUSH
+            || !index.canFlushFromMemtableIndex()
+            || !perIndexComponents.version().equals(context.version()))
         {
             NamedMemoryLimiter limiter = SEGMENT_BUILD_MEMORY_LIMITER;
             logger.debug(index.getIndexContext().logMessage("Starting a compaction index build. Global segment memory usage: {}"),

@@ -533,7 +533,6 @@ public class StorageAttachedIndex implements Index
         return FutureCombiner.allOf(futures);
     }
 
-    @VisibleForTesting
     public static String vectorUnsupportedByCurrentVersionError(Version currentVersion)
     {
         return String.format("The current configured on-disk format version %s does not support vector indexes. " +
@@ -541,21 +540,41 @@ public class StorageAttachedIndex implements Index
                              "The on-disk format version can be set via the -D%s system property.",
                              currentVersion,
                              Version.JVECTOR_EARLIEST,
-                             CassandraRelevantProperties.SAI_CURRENT_VERSION.name());
+                             CassandraRelevantProperties.SAI_CURRENT_VERSION.getKey());
     }
 
-    @VisibleForTesting
     public static String vectorUnsupportedByExistingVersionError(Version existingVersion)
     {
         return String.format("The current sstables have other indexes using the on-disk format version %s, " +
                              "which is not compatible with vector indexes. " +
-                             "The minimum version that supports vectors is %s. " +
-                             "The on-disk format version can be set via the -D%s system property, " +
-                             "and the indexes on the sstables can be upgraded via nodetool upgradesstables." +
-                             "Then it will be needed to rebuild the index after the upgrade.",
+                             "The minimum version that supports vectors is %s. %s " +
+                             "Then run nodetool upgradesstables -a, and create the index again or, if it exists, " +
+                             "rebuild it.",
                              existingVersion,
                              Version.JVECTOR_EARLIEST,
-                             CassandraRelevantProperties.SAI_CURRENT_VERSION.name());
+                             selectVectorVersion());
+    }
+
+    public static String vectorUnsupportedByComponentsVersionError(Version componentsVersion)
+    {
+        return String.format("The SAI components written for the sstable use the on-disk format version %s, " +
+                             "which does not support vector indexes. " +
+                             "The minimum version that supports vectors is %s. %s " +
+                             "If a flush failed, then restart the node to replay its writes from the commit log. " +
+                             "Sstables whose SAI components are older than %s need nodetool upgradesstables -a, " +
+                             "then a rebuild of the index.",
+                             componentsVersion,
+                             Version.JVECTOR_EARLIEST,
+                             selectVectorVersion(),
+                             Version.JVECTOR_EARLIEST);
+    }
+
+    private static String selectVectorVersion()
+    {
+        return String.format("Select version %s or later for the keyspace in the configured SAI version selector, " +
+                             "or with the -D%s system property under the default selector.",
+                             Version.JVECTOR_EARLIEST,
+                             CassandraRelevantProperties.SAI_CURRENT_VERSION.getKey());
     }
 
     /**
@@ -652,7 +671,6 @@ public class StorageAttachedIndex implements Index
         return this::startPreJoinTask;
     }
 
-    @VisibleForTesting
     public boolean canFlushFromMemtableIndex()
     {
         return canFlushFromMemtableIndex;

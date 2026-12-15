@@ -227,7 +227,8 @@ public class VersionSelectorTest extends SAITester
                                                        "WITH OPTIONS = {'similarity_function' : 'euclidean'}"),
                      Version.JVECTOR_EARLIEST,
                      StorageAttachedIndex::vectorUnsupportedByCurrentVersionError,
-                     "JVector is not supported in V2OnDiskFormat")
+                     "does not support vector indexes. The minimum version that supports vectors is ca. " +
+                     "The on-disk format version can be set via the -Dcassandra.sai.latest.version system property.")
           .withQueries(keyspace -> {
               assertRowCount(keyspace, "SELECT k FROM %s ORDER BY v ANN OF [2.5, 3.5] LIMIT 3", 3);
               assertRowCount(keyspace, "SELECT k FROM %s WHERE GEO_DISTANCE(v, [2.5, 3.5]) < 157000", 2);
@@ -251,7 +252,8 @@ public class VersionSelectorTest extends SAITester
                                                        "WITH OPTIONS = {'similarity_function' : 'euclidean'}"),
                      Version.JVECTOR_EARLIEST,
                      StorageAttachedIndex::vectorUnsupportedByCurrentVersionError,
-                     "JVector is not supported in V2OnDiskFormat")
+                     "does not support vector indexes. The minimum version that supports vectors is ca. " +
+                     "The on-disk format version can be set via the -Dcassandra.sai.latest.version system property.")
           .withQueries(keyspace -> {
               assertRowCount(keyspace, "SELECT k FROM %s ORDER BY v ANN OF [2.5, 3.5] LIMIT 3", 3);
               assertRowCount(keyspace, "SELECT k FROM %s WHERE GEO_DISTANCE(v, [2.5, 3.5]) < 157000", 4);

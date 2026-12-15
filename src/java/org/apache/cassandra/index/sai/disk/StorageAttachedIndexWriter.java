@@ -20,7 +20,9 @@ package org.apache.cassandra.index.sai.disk;
 import java.io.IOException;
 import java.lang.invoke.MethodHandles;
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
@@ -38,10 +40,13 @@ import org.apache.cassandra.db.tries.TrieSpaceExhaustedException;
 import org.apache.cassandra.index.sai.StorageAttachedIndex;
 import org.apache.cassandra.index.sai.disk.format.IndexDescriptor;
 import org.apache.cassandra.index.sai.disk.format.OnDiskFormat;
+import org.apache.cassandra.index.sai.disk.format.Version;
 import org.apache.cassandra.index.sai.memory.RowMapping;
 import org.apache.cassandra.index.sai.utils.PrimaryKey;
+import org.apache.cassandra.io.sstable.Component;
 import org.apache.cassandra.io.sstable.SSTableFlushObserver;
 import org.apache.cassandra.io.sstable.SSTable;
+import org.apache.cassandra.io.sstable.format.SSTableFormat;
 import org.apache.cassandra.metrics.TableMetrics;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.utils.Clock;
@@ -235,42 +240,18 @@ public class StorageAttachedIndexWriter implements SSTableFlushObserver
                 rowMapping.complete();
 
                 for (PerIndexWriter perIndexWriter : perIndexWriters)
-                {
                     perIndexWriter.complete(stopwatch);
 
-                    // The handling of components when we flush/compact is a tad backward: instead of registering the
-                    // components as we write them, all the components are collected beforehand in `SSTableWriter#create`,
-                    // which means this is a superset of possible components, but if any components are not written for
-                    // those reason, this needs to be fixed afterward. One case for SAI component for instance is empty
-                    // indexes: if a particular sstable has nothing indexed for a particular index, then only the completion
-                    // marker for that index is kept on disk but no other components, so we need to remove the components
-                    // that were "optimistically" added (and more generally, future index implementation may have some
-                    // components that are only optionally present based on specific conditions).
-                    // Note 1: for index build/rebuild on existing sstable, `SSTableWriter#create` is not used, and instead
-                    //   we do only register components written (see `StorageAttachedIndexBuilder#completeSSTable`).
-                    // Note 2: as hinted above, an alternative here would be to change the whole handling of components,
-                    //   registering components only as they are effectively written. This is a larger refactor, with some
-                    //   subtleties involved, so it is left as potential future work.
-                    if (opType == OperationType.FLUSH || opType == OperationType.COMPACTION)
-                    {
-                        var writtenComponents = perIndexWriter.writtenComponents().allAsCustomComponents();
-                        var registeredComponents = IndexDescriptor.perIndexComponentsForNewlyFlushedSSTable(perIndexWriter.indexContext());
-                        var toRemove = Sets.difference(registeredComponents, writtenComponents);
-                        if (!toRemove.isEmpty())
-                        {
-                            if (logger.isTraceEnabled())
-                            {
-                                logger.trace(indexDescriptor.logMessage("Removing optimistically added but not writen components from TOC of SSTable {} for index {}"),
-                                             indexDescriptor.descriptor,
-                                             perIndexWriter.indexContext().getIndexName());
-                            }
+                // The handling of components when we flush/compact is a tad backward: instead of registering the
+                // components as we write them, all the components are collected beforehand in `SSTableWriter#create`,
+                // at the version current then. Some of them may not be written (an index with nothing indexed for
+                // this sstable only keeps its completion marker), and the version written can differ if a version
+                // selector changed it in between, so the SAI components are made those written.
+                // Note: for index build/rebuild on existing sstable, `SSTableWriter#create` is not used, and instead
+                // we do only register components written (see `StorageAttachedIndexBuilder#completeSSTable`).
+                if (opType == OperationType.FLUSH || opType == OperationType.COMPACTION)
+                    registerWrittenComponents(sstable);
 
-                            // During flush, this happens as we finalize the sstable and before its size is tracked, so not
-                            // passing a tracker is correct and intended (there is nothing to update in the tracker).
-                            sstable.unregisterComponents(toRemove, null);
-                        }
-                    }
-                }
                 elapsed = stopwatch.elapsed(TimeUnit.MILLISECONDS);
                 logger.trace(indexDescriptor.logMessage("Completed per-index writes for SSTable {}. Duration: {} ms. Total elapsed time: {} ms."),
                              indexDescriptor.descriptor,
@@ -290,6 +271,33 @@ public class StorageAttachedIndexWriter implements SSTableFlushObserver
             totalTimeSpent += (Clock.Global.nanoTime() - startComplete);
             tableMetrics.updateStorageAttachedIndexWritingTime(totalTimeSpent, opType);
         }
+    }
+
+    private void registerWrittenComponents(SSTable sstable)
+    {
+        Set<Component> written = new HashSet<>(indexDescriptor.perSSTableComponents().allAsCustomComponents());
+        for (PerIndexWriter perIndexWriter : perIndexWriters)
+            written.addAll(perIndexWriter.writtenComponents().allAsCustomComponents());
+
+        Set<Component> registered = sstable.components()
+                                           .stream()
+                                           .filter(c -> c.type == SSTableFormat.Components.Types.CUSTOM && c.name.startsWith(Version.SAI_DESCRIPTOR))
+                                           .collect(Collectors.toSet());
+        Set<Component> toRemove = Sets.difference(registered, written);
+        Set<Component> toAdd = Sets.difference(written, registered);
+        if (logger.isTraceEnabled())
+        {
+            logger.trace(indexDescriptor.logMessage("Removing components {} not written and adding written components {} to TOC of SSTable {}"),
+                         toRemove,
+                         toAdd,
+                         indexDescriptor.descriptor);
+        }
+
+        // During flush, this happens as we finalize the sstable and before its size is tracked, so not passing a
+        // tracker is correct and intended (there is nothing to update in the tracker).
+        if (!toRemove.isEmpty())
+            sstable.unregisterComponents(toRemove, null);
+        sstable.registerComponents(toAdd, null);
     }
 
     /**

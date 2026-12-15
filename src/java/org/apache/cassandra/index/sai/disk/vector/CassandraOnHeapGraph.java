@@ -162,6 +162,15 @@ public class CassandraOnHeapGraph<T> implements Accountable
      */
     public CassandraOnHeapGraph(IndexContext context, boolean forSearching, Memtable memtable)
     {
+        this(context, forSearching, memtable, context.version());
+    }
+
+    /**
+     * @param version the version whose JVector file format the graph is built for: the components' version for an
+     *                SSTable segment, the index's version for a memtable
+     */
+    public CassandraOnHeapGraph(IndexContext context, boolean forSearching, Memtable memtable, Version version)
+    {
         this.source = memtable == null
                       ? "null"
                       : memtable.getClass().getSimpleName() + '@' + Integer.toHexString(memtable.hashCode());
@@ -186,14 +195,14 @@ public class CassandraOnHeapGraph<T> implements Accountable
         vectorsByKey = forSearching ? new NonBlockingHashMap<>() : null;
         invalidVectorBehavior = forSearching ? InvalidVectorBehavior.FAIL : InvalidVectorBehavior.IGNORE;
 
-        int jvectorVersion = context.version().onDiskFormat().jvectorFileFormatVersion();
+        int jvectorVersion = version.onDiskFormat().jvectorFileFormatVersion();
         // Assume true until we observe otherwise.
         allVectorsAreUnitLength = true;
 
         // This is only a warning since it's not a fatal error to write without hierarchy
         if (indexConfig.isHierarchyEnabled() && jvectorVersion < 4)
-            logger.warn("Hierarchical graphs configured but node configured with V3OnDiskFormat.JVECTOR_VERSION {}. " +
-                        "Skipping setting for {}", jvectorVersion, indexConfig.getIndexName());
+            logger.warn("Hierarchical graphs configured but SAI version {} writes JVector format {}. " +
+                        "Skipping setting for {}", version, jvectorVersion, indexConfig.getIndexName());
 
         JVectorVersionUtil.applyGraphBuilderSettings();
         builder = new GraphIndexBuilder(vectorValues,
@@ -572,7 +581,7 @@ public class CassandraOnHeapGraph<T> implements Accountable
 
             // compute and write PQ
             long pqOffset = pqOutput.getFilePointer();
-            var compressor = writePQ(pqOutput.asSequentialWriter(), remappedPostings, perIndexComponents.context(), writeFusedPQ);
+            var compressor = writePQ(pqOutput.asSequentialWriter(), remappedPostings, perIndexComponents.context(), perIndexComponents.version(), writeFusedPQ);
             long pqLength = pqOutput.getFilePointer() - pqOffset;
 
             // write postings
@@ -793,7 +802,7 @@ public class CassandraOnHeapGraph<T> implements Accountable
         }
     }
 
-    private VectorCompressor<?> writePQ(SequentialWriter writer, V5VectorPostingsWriter.RemappedPostings remapped, IndexContext indexContext, boolean writeFusedPQ) throws IOException
+    private VectorCompressor<?> writePQ(SequentialWriter writer, V5VectorPostingsWriter.RemappedPostings remapped, IndexContext indexContext, Version version, boolean writeFusedPQ) throws IOException
     {
         var preferredCompression = indexContext.getIndexWriterConfig().getPreferredCompression(vectorValues.dimension());
 
@@ -817,18 +826,18 @@ public class CassandraOnHeapGraph<T> implements Accountable
         }
 
         var actualType = compressor == null ? CompressionType.NONE : preferredCompression.type;
-        writePqHeader(writer, allVectorsAreUnitLength, actualType, indexContext.version());
+        writePqHeader(writer, allVectorsAreUnitLength, actualType, version);
         if (actualType == CompressionType.NONE)
             return null;
 
         if (writeFusedPQ)
         {
-            compressor.write(writer, indexContext.version().onDiskFormat().jvectorFileFormatVersion());
+            compressor.write(writer, version.onDiskFormat().jvectorFileFormatVersion());
             return compressor;
         }
 
         // save (outside the synchronized block, this is io-bound not CPU)
-        cv.write(writer, indexContext.version().onDiskFormat().jvectorFileFormatVersion());
+        cv.write(writer, version.onDiskFormat().jvectorFileFormatVersion());
         return null; // Don't need compressor in this case
     }
 

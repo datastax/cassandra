@@ -28,8 +28,10 @@ import org.junit.runners.Parameterized;
 import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.index.sai.SAITester;
 import org.apache.cassandra.index.sai.SAIUtil;
+import org.apache.cassandra.index.sai.SSTableIndex;
 import org.apache.cassandra.index.sai.StorageAttachedIndexGroup;
 import org.apache.cassandra.index.sai.disk.format.Version;
+import org.apache.cassandra.index.sai.disk.v1.Segment;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -120,9 +122,19 @@ public class CreateIndexWithNewVersionTest extends SAITester
         // The new per-index components will be created in the new version only if it's the same as the initial version.
         // Otherwise, they will use the old version, so all the index components of a sstable are in the same version.
         SAIUtil.setCurrentVersion(upgradeVersion);
-        createIndex("CREATE CUSTOM INDEX ON %s(b) USING 'StorageAttachedIndex'");
+        String indexB = createIndex("CREATE CUSTOM INDEX ON %s(b) USING 'StorageAttachedIndex'");
         verifySAIVersionInUse(initialVersion);
         assertThat(group.getMinVersion()).isEqualTo(initialVersion);
+        // The terms distribution of the new index, recorded since EB, embeds the version of its components.
+        if (initialVersion.onOrAfter(Version.EB))
+        {
+            for (SSTableIndex index : getIndexContext(indexB).getView().getIndexes())
+            {
+                assertThat(index.getSegments()).isNotEmpty();
+                for (Segment segment : index.getSegments())
+                    assertThat(segment.metadata.termsDistribution.indexVersion).isEqualTo(initialVersion);
+            }
+        }
 
         // Add some more data, and flush it to a new sstable.
         execute("INSERT INTO %s (k, c, a, b) VALUES (?, ?, ?, ?)", 2, 0, 0, 0);
