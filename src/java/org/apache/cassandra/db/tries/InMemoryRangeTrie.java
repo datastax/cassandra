@@ -338,7 +338,8 @@ public class InMemoryRangeTrie<S extends RangeState<S>> extends InMemoryBaseTrie
     ///
     /// Unlike [#apply], this method does not apply the inserted data to any existing position other than the specified
     /// singleton. The caller is responsible for making sure that the range state requirements are satisfied (e.g. that
-    /// all opened ranges are properly closed) after performing a sequence of puts.
+    /// all opened ranges are properly closed) after performing a sequence of puts, and that no reads are performed
+    /// concurrently with such a sequence as the intermediate states likely will not form a valid range trie.
     ///
     /// @param key The trie path/key for the given value.
     /// @param value The value being put in the memtable trie. Note that it can be of type different than the element
@@ -359,7 +360,8 @@ public class InMemoryRangeTrie<S extends RangeState<S>> extends InMemoryBaseTrie
     ///
     /// Unlike [#apply], this method does not apply the inserted data to any existing position other than the specified
     /// singleton. The caller is responsible for making sure that the range state requirements are satisfied (e.g. that
-    /// all opened ranges are properly closed) after performing a sequence of puts.
+    /// all opened ranges are properly closed) after performing a sequence of puts, and that no reads are performed
+    /// concurrently with such a sequence as the intermediate states likely will not form a valid range trie.
     ///
     /// @param key The trie path/key for the given value.
     /// @param value The value being put in the memtable trie. Note that it can be of type different than the element
@@ -379,11 +381,13 @@ public class InMemoryRangeTrie<S extends RangeState<S>> extends InMemoryBaseTrie
     /// node's branch. It walks the key bytes once and with an on-heap stack, so keys of any length can be used. When the
     /// correct position in the trie has been reached, each value will be resolved with the given function, together
     /// with the existing content of its slot, before being placed in the trie (even if there's no pre-existing content
-    /// in this trie). The slot before the branch is processed first.
+    /// in this trie). The application is not atomic, and the slot before the branch is processed first.
     ///
     /// Unlike [#apply], this method does not apply the inserted data to any existing position other than the specified
     /// singleton. The caller is responsible for making sure that the range state requirements are satisfied (e.g. that
-    /// all opened ranges are properly closed) after performing a sequence of puts.
+    /// all opened ranges are properly closed) after performing a sequence of puts, and that no reads are performed
+    /// concurrently with such a sequence as the intermediate states likely will not form a valid range trie (including
+    /// when a range is both opened and closed with a single `putSingleton` call as it is not atomic).
     ///
     /// @param key The trie path/key for the given values.
     /// @param contentBeforeBranch The value being put in the memtable trie in the slot for content presented before

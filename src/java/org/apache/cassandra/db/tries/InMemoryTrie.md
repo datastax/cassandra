@@ -1025,10 +1025,16 @@ will contain both left- and right-side boundaries, in which case we use a prefix
 alternate fields are set.
 
 Because all trie application may affect covered state, even if they are a singleton, all insertions into a range trie
-are done using the `apply` method. The application itself is more elaborate than the case of simple data tries:
-when `apply` is called with a range trie argument, the in-memory trie has to walk all existing positions that fall under
-ranges of the trie and apply the active state to them. Additionally, it must track any active existing range to combine
-it with incoming content.
+are almost always done using the `apply` method. The application itself is more elaborate than the case of simple data 
+tries: when `apply` is called with a range trie argument, the in-memory trie has to walk all existing positions that 
+fall under ranges of the trie and apply the active state to them. Additionally, it must track any active existing 
+range to combine it with incoming content, and make sure that all ranges are applied atomically to ensure all 
+intermediately visible state is valid by force-copying any node on the affected paths.
+
+Modifying a range trie with a sequence of `putSingleton` calls is possible, but in this case the caller must maintain 
+the validity of the range trie and any such modifications must be done only while a trie is not visible to readers,
+as the intermediate states, including when using the two-slot `putSingleton` variation (which is not applied 
+atomically), are not guaranteed to be valid range tries.
 
 Because the incoming content is often expected to be a (newer) deletion, the resolver is expected to often return null
 for combined content. This triggers removal of nodes and paths up the relevant branch (which may also result in changing
