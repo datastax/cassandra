@@ -32,7 +32,6 @@ import net.bytebuddy.dynamic.loading.ClassLoadingStrategy;
 import net.bytebuddy.implementation.MethodDelegation;
 import net.bytebuddy.implementation.bind.annotation.SuperCall;
 import org.apache.cassandra.config.CassandraRelevantProperties;
-import org.apache.cassandra.cql3.Ordering;
 import org.apache.cassandra.db.Keyspace;
 import org.apache.cassandra.db.ReadCommand;
 import org.apache.cassandra.db.ReadExecutionController;
@@ -111,6 +110,7 @@ public class SlowSAIQueryLoggerTest extends TestBaseImpl
     public void after()
     {
         cluster.schemaChange(format("DROP TABLE IF EXISTS %s.%s"));
+        node.runOnInstance(() -> org.apache.cassandra.index.sai.SAIUtil.resetCurrentVersion());
     }
 
     private static String format(String query)
@@ -127,7 +127,8 @@ public class SlowSAIQueryLoggerTest extends TestBaseImpl
         // enable term statistics, same as in SAITester
         CassandraRelevantProperties.SAI_QUERY_OPTIMIZATION_USE_TERM_STATISTICS.setBoolean(true);
 
-        // create a table with numeric, text and vector indexes
+        // create a table with numeric, text and vector indexes, on a version where ANN queries return the score cell
+        node.runOnInstance(() -> org.apache.cassandra.index.sai.SAIUtil.setCurrentVersion(Version.GA));
         cluster.schemaChange(format("CREATE TABLE %s.%s (k int, c int, n int, s text, v vector<float, 2>, l int, PRIMARY KEY(k, c))"));
         cluster.schemaChange(format("CREATE CUSTOM INDEX ON %s.%s (n) USING 'StorageAttachedIndex'"));
         cluster.schemaChange(format("CREATE CUSTOM INDEX ON %s.%s (s) USING 'StorageAttachedIndex'"));
@@ -277,7 +278,6 @@ public class SlowSAIQueryLoggerTest extends TestBaseImpl
                           quote("predicate: Expression{name: s, op: EQ, lower: (?, true), upper: (?, true), exclusions: []}"));
 
         // test single ANN query
-        int annCellsReturned = 4 * (Ordering.Ann.useSyntheticScore(Version.current(KEYSPACE)) ? 5 : 4);
         mark = node.logs().mark();
         String annQuery = format("SELECT * FROM %s.%s ORDER BY v ANN OF [1, 1] LIMIT 10");
         coordinator.execute(annQuery, ConsistencyLevel.ONE);
@@ -293,7 +293,7 @@ public class SlowSAIQueryLoggerTest extends TestBaseImpl
                           "rowsReturned: 4",
                           "rowTombstonesFetched: 0",
                           "cellsFetched: 16",
-                          "cellsReturned: " + annCellsReturned,
+                          "cellsReturned: 20",
                           "trieSegmentsHit: 0",
                           "triePostingsSkips: 0",
                           "triePostingsDecodes: 0",
@@ -322,7 +322,7 @@ public class SlowSAIQueryLoggerTest extends TestBaseImpl
                           "rowsReturned: 4",
                           "rowTombstonesFetched: 0",
                           "cellsFetched: 16",
-                          "cellsReturned: " + annCellsReturned,
+                          "cellsReturned: 20",
                           "trieSegmentsHit: 0",
                           "triePostingsSkips: 0",
                           "triePostingsDecodes: 0",
