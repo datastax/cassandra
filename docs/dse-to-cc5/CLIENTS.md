@@ -223,6 +223,8 @@ look as on DSE:
   from that metadata, such as DSE 5.1's. The `cqlsh` of HCD 2.0 runs `DESCRIBE` on the node, which shows the node's own
   definitions: they list the tables HCD 2.0 adds and the port columns of `system.local`;
 * `SELECT broadcast_port, listen_port, rpc_port FROM system.local` returns nulls;
+* in `DSE_5_1`, `SELECT release_version FROM system.local` shows only the numbers of the release, without a build
+  suffix, as DSE 5.1 cannot read one;
 * the `id` of `system.compaction_history` is a `uuid`, as on DSE, so `SELECT toTimestamp(id) FROM
   system.compaction_history` is refused.
 
