@@ -24,6 +24,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 import javax.annotation.concurrent.NotThreadSafe;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import io.github.jbellis.jvector.graph.GraphSearcher;
 
 /**
@@ -34,6 +37,8 @@ import io.github.jbellis.jvector.graph.GraphSearcher;
 @NotThreadSafe
 public class GraphSearcherAccessManager implements Closeable
 {
+    private static final Logger logger = LoggerFactory.getLogger(GraphSearcherAccessManager.class);
+
     private final GraphSearcher searcher;
     private final AtomicBoolean locked;
 
@@ -87,10 +92,20 @@ public class GraphSearcherAccessManager implements Closeable
 
     /**
      * Close the {@link GraphSearcher} instance.  It cannot be used again after being closed.
+     * <p>
+     * This runs on the thread that closes the segment, which need not own the searcher. Queries end their searches
+     * before they release the segment, so the searcher should be idle. If a search is still open, ending it here
+     * would race the owner ending it, so this logs an error and leaves the searcher open to its owner instead.
      */
     @Override
     public void close() throws IOException
     {
+        if (locked.get())
+        {
+            logger.error("Closing a graph searcher while its search is still open; leaving it to the search's thread",
+                         new IllegalStateException("graph searcher closed during a search"));
+            return;
+        }
         searcher.close();
     }
 }

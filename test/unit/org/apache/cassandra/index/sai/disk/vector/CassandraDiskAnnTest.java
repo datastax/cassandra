@@ -26,12 +26,23 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 import org.junit.Test;
+import org.slf4j.LoggerFactory;
+
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.LoggerContext;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 
 import io.github.jbellis.jvector.graph.GraphSearcher;
+import io.github.jbellis.jvector.graph.similarity.ScoreFunction;
 import io.github.jbellis.jvector.graph.disk.OnDiskGraphIndex;
 import io.github.jbellis.jvector.util.Bits;
+import io.github.jbellis.jvector.quantization.CompressedVectors;
 import io.github.jbellis.jvector.util.ExplicitThreadLocal;
+import io.github.jbellis.jvector.vector.VectorSimilarityFunction;
 import io.github.jbellis.jvector.vector.VectorizationProvider;
+import io.github.jbellis.jvector.vector.types.VectorFloat;
 import org.apache.cassandra.index.sai.QueryContext;
 import org.apache.cassandra.index.sai.StorageAttachedIndex;
 import org.apache.cassandra.index.sai.cql.VectorTester;
@@ -49,6 +60,7 @@ import org.apache.cassandra.utils.CloseableIterator;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
 public class CassandraDiskAnnTest extends VectorTester
@@ -79,12 +91,13 @@ public class CassandraDiskAnnTest extends VectorTester
 
     /**
      * Closing a segment's graph closes the searcher each thread used on it, and with it the file reader of that searcher's
-     * view, from the closing thread (which JVector allows: an ended search's buffers then go to the garbage collector).
+     * view, from the closing thread (each thread has ended its search, so its searcher is idle).
      */
     @Test
     public void testCloseClosesEveryThreadsSearcher() throws Throwable
     {
-        CassandraDiskAnn graph = openSecondGraphOnFlushedSegment();
+        createIndexedTable();
+        CassandraDiskAnn graph = openSecondGraph();
         ExecutorService threads = Executors.newFixedThreadPool(3);
         try
         {
@@ -125,52 +138,119 @@ public class CassandraDiskAnnTest extends VectorTester
     }
 
     /**
-     * A segment can close while a query on another thread still holds a search on it (a query releases its index
-     * references before closing its iterators). The query's own close afterwards must not fail, and its thread must
-     * still search normally afterwards.
+     * Queries end their searches before they release a segment, so closing a segment should find every searcher idle.
+     * If a searcher still has a search open, the close logs an error and leaves that searcher to its own thread, because
+     * ending the search on the closing thread would race the owner ending it (both would give back its PQ query table).
      */
     @Test
-    public void testCloseWhileASearchIsOpenOnAnotherThread() throws Throwable
+    public void testCloseDuringASearchLeavesTheSearchToItsThread() throws Throwable
     {
-        CassandraDiskAnn graph = openSecondGraphOnFlushedSegment();
-        ExecutorService thread = Executors.newSingleThreadExecutor();
+        createIndexedTable();
+        CassandraDiskAnn graph = openSecondGraph();
+        assertNotNull("the segment must use PQ, so searches borrow query tables", graph.getCompressedVectors());
+        Logger logger = (Logger) LoggerFactory.getLogger(GraphSearcherAccessManager.class);
+        ListAppender<ILoggingEvent> logged = new ListAppender<>();
+        logged.setContext((LoggerContext) LoggerFactory.getILoggerFactory());
+        logged.start();
+        logger.addAppender(logged);
+        ExecutorService queryThread = Executors.newSingleThreadExecutor();
         try
         {
-            var results = thread.submit(() -> {
+            var results = queryThread.submit(() -> {
                 var it = search(graph);
                 it.next();
                 return it;
             }).get();
-            List<RandomAccessReader> readers = viewReaders(graph);
-            assertEquals(1, readers.size());
+            RandomAccessReader reader = viewReaders(graph).get(0);
 
             graph.close();
-            assertTrue(isClosed(readers.get(0)));
+            assertEquals(1, logged.list.stream().filter(e -> e.getLevel() == Level.ERROR).count());
+            assertFalse("the open search's searcher must stay open", isClosed(reader));
 
-            thread.submit(() -> { results.close(); return null; }).get();
-            // the same thread searches the table's own index normally afterwards
-            var rows = thread.submit(() -> execute("SELECT pk FROM %s ORDER BY v ANN OF ? LIMIT 10", vector(randomVector(16))).size()).get();
-            assertEquals(10, (int) rows);
+            queryThread.submit(() -> {
+                results.close();
+                assertTablesAreIndependent(graph.getCompressedVectors());
+                return null;
+            }).get();
+            reader.close();
         }
         finally
         {
-            thread.shutdownNow();
+            logger.detachAppender(logged);
+            queryThread.shutdownNow();
         }
     }
 
     /**
-     * Opens a second CassandraDiskAnn, owned by the test, on the segment of a flushed table: it shares the segment's
-     * files (through shared copies of their handles), so the test can close it without touching the index's own.
+     * Borrows several query tables at once on this thread, and checks that creating each did not change the scores of
+     * the others, and that each matches a table built on a fresh thread.
      */
-    private CassandraDiskAnn openSecondGraphOnFlushedSegment() throws Exception
+    private static void assertTablesAreIndependent(CompressedVectors pq) throws Exception
+    {
+        var vts = VectorizationProvider.getInstance().getVectorTypeSupport();
+        int tables = 8, nodes = Math.min(32, pq.count());
+        var queries = new ArrayList<VectorFloat<?>>();
+        var functions = new ArrayList<ScoreFunction.ApproximateScoreFunction>();
+        var scores = new float[tables][nodes];
+        try
+        {
+            for (int t = 0; t < tables; t++)
+            {
+                queries.add(vts.createFloatVector(randomVector(16)));
+                functions.add(pq.precomputedScoreFunctionFor(queries.get(t), VectorSimilarityFunction.COSINE));
+                for (int n = 0; n < nodes; n++)
+                    scores[t][n] = functions.get(t).similarityTo(n);
+            }
+            ExecutorService fresh = Executors.newSingleThreadExecutor();
+            try
+            {
+                for (int t = 0; t < tables; t++)
+                {
+                    int table = t;
+                    float[] reference = fresh.submit(() -> {
+                        var sf = pq.precomputedScoreFunctionFor(queries.get(table), VectorSimilarityFunction.COSINE);
+                        float[] r = new float[nodes];
+                        for (int n = 0; n < nodes; n++)
+                            r[n] = sf.similarityTo(n);
+                        sf.release();
+                        return r;
+                    }).get();
+                    for (int n = 0; n < nodes; n++)
+                    {
+                        assertEquals("table " + t + " changed after later tables were borrowed", scores[t][n], functions.get(t).similarityTo(n), 0f);
+                        assertEquals("table " + t + " differs from a fresh thread's", reference[n], scores[t][n], 0f);
+                    }
+                }
+            }
+            finally
+            {
+                fresh.shutdownNow();
+            }
+        }
+        finally
+        {
+            functions.forEach(ScoreFunction::release);
+        }
+    }
+
+    private String indexName;
+
+    private void createIndexedTable()
     {
         createTable("CREATE TABLE %s (pk int PRIMARY KEY, v vector<float, 16>)");
-        String name = createSAIIndex("v", null);
-        for (int i = 0; i < 1100; i++)
+        indexName = createSAIIndex("v", null);
+        for (int i = 0; i < 1100; i++) // enough rows for the flush to train PQ
             execute("INSERT INTO %s (pk, v) VALUES (?, ?)", i, randomVectorBoxed(16));
         flush();
+    }
 
-        var index = (StorageAttachedIndex) getCurrentColumnFamilyStore().indexManager.getIndexByName(name);
+    /**
+     * Opens a second CassandraDiskAnn, owned by the test, on the flushed segment: it shares the segment's files (through
+     * shared copies of their handles), so the test can close it without touching the index's own.
+     */
+    private CassandraDiskAnn openSecondGraph() throws Exception
+    {
+        var index = (StorageAttachedIndex) getCurrentColumnFamilyStore().indexManager.getIndexByName(indexName);
         Segment segment = index.getIndexContext().getView().iterator().next().getSegments().get(0);
         var searcher = segment.getIndexSearcher();
         Field indexFiles = IndexSearcher.class.getDeclaredField("indexFiles");
