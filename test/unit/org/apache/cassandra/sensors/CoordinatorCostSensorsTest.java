@@ -218,6 +218,13 @@ public class CoordinatorCostSensorsTest
         assertReadAndWriteCostForSerialRead(ConsistencyLevel.SERIAL, PageSize.inRows(512));
     }
 
+    @Test
+    public void testCoordinatorAddsReadAndWriteCostLocalSerialReadWithPaging()
+    {
+        // A defined page size routes the read through SelectStatement's Pager-based execute path
+        assertReadAndWriteCostForSerialRead(ConsistencyLevel.LOCAL_SERIAL, PageSize.inRows(512));
+    }
+
     private void assertReadAndWriteCostForSerialRead(ConsistencyLevel serialCL, PageSize pageSize)
     {
         // SERIAL/LOCAL_SERIAL reads go through StorageProxy.readWithPaxos: the Paxos Prepare/Propose writes to
