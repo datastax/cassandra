@@ -207,9 +207,10 @@ public class VectorSiftSmallTest extends VectorTester.Versioned
         var baseVectors = readFvecs(String.format("test/data/%s/%s_base.fvecs", DATASET, DATASET));
         var queryVectors = readFvecs(String.format("test/data/%s/%s_query.fvecs", DATASET, DATASET));
         var groundTruth = readIvecs(String.format("test/data/%s/%s_groundtruth.ivecs", DATASET, DATASET));
-        // Top-1 recall over 100 queries moves in 1% steps, so one query could decide it. It is measured over 1,000
-        // queries drawn at random from SIFT1M's 10,000 queries (siftsmall's queries are its first 100), with exact
-        // Euclidean ground truth over the base vectors.
+        // Top-1 recall needs more queries than siftsmall's 100: with 100, each query is worth 1%, so a single miss can
+        // fail the test. So top-1 is measured over 1,000 queries drawn at random from SIFT1M's 10,000 (siftsmall's 100
+        // are the first 100 of those), against exact Euclidean ground truth over siftsmall's base vectors. Top-100
+        // keeps siftsmall's 100 queries: they already score 10,000 neighbors, so its recall moves in 0.01% steps.
         var top1Queries = readFvecs(String.format("test/data/%s/%s_query1000.fvecs", DATASET, DATASET));
         var top1GroundTruth = readIvecs(String.format("test/data/%s/%s_groundtruth1000.ivecs", DATASET, DATASET));
         IntToDoubleFunction recallAt = topK -> topK == 1 ? testRecall(1, top1Queries, top1GroundTruth)
