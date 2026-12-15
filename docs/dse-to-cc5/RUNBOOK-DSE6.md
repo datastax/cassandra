@@ -14,9 +14,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-# <a id="header"></a>Runbook: in-place upgrade from DSE 6.8/6.9 to HCD 2.0 (version 2.22)
+# <a id="header"></a>Runbook: in-place upgrade from DSE 6.8/6.9 to HCD 2.0 (version 2.23)
 
-> **Version 2.22, not for production.** It is the operator's text for the upgrade from DSE 6.8 or 6.9: what to do, how
+> **Version 2.23, not for production.** It is the operator's text for the upgrade from DSE 6.8 or 6.9: what to do, how
 > to check it, and when to stop.
 >
 > **Upgrading from DSE 5.1?** This runbook covers the upgrade from DSE 6.8 and 6.9 only. The upgrade from DSE 5.1.51
@@ -116,6 +116,10 @@ flowchart TD
   text of HCD 2.0.
 * Commands are for a package install of DSE (`/etc/dse`, `systemctl … dse`) and an HCD 2.0 tarball install; adapt the
   paths for a tarball install of DSE. HCD 2.0 logs in UTC. Keep every output a step asks to save.
+* DSE's `cqlsh` without a terminal (`-e`, `-f`, a pipe) prints only the first 100 rows of a query, with no warning: so
+  the queries that read every row start with `PAGING OFF;` (DSE's `cqlsh` then prints `Disabled Query paging.`, HCD
+  2.0's `PAGING set to OFF`). If such a query typed in `cqlsh` times out, run it again without `PAGING OFF;`: in a
+  terminal, `cqlsh` pages with `---MORE---` through every row.
 
 Words used: *DSE node* = a node running DSE 6.8/6.9; *upgraded node* = a node running HCD 2.0 in the DSE 6 mode
 (`storage_compatibility_mode: DSE_6_8` or `DSE_6_9`); *outside the mode* = any other `storage_compatibility_mode`;
@@ -208,9 +212,10 @@ timed-out request may have run, so retry it only if it is idempotent ([CLIENTS.m
   (with it DSE also encrypts the tables `system.batches`, `system.paxos`, `system_backups.backup_configurations` and
   `system_backups.backup_stores`, its commit log, saved caches and hints files: section 1, "Required DSE release"); the
   preflight blocks on all three (`TDE_TABLE`, `TDE_COMMITLOG`). Check on a DSE node that no table uses the `Encryptor`
-  compression class, or any class whose name contains `Encrypt`: `SELECT keyspace_name, table_name, compression FROM
-  system_schema.tables;`; the four tables `system_info_encryption` encrypts are the exception: never `ALTER` them
-  (section 1, "Required DSE release"). A cluster that uses a KMIP key provider is out of scope of this version.
+  compression class, or any class whose name contains `Encrypt`: `PAGING OFF;` then `SELECT keyspace_name, table_name,
+  compression FROM system_schema.tables;`; the four tables `system_info_encryption` encrypts are the exception: never
+  `ALTER` them (section 1, "Required DSE release"). A cluster that uses a KMIP key provider is out of scope of this
+  version.
 * **Internode TLS and compression.** `internode_compression` may be `dc` or `all`. With internode TLS (any
   `internode_encryption` but `none`): on HCD 2.0 carry DSE's `server_encryption_options` keys and `ssl_storage_port`,
   and keep `legacy_ssl_storage_port_enabled: false` (section 3b step 3); on DSE 6.9 set `enable_legacy_ssl_storage_port:
@@ -481,12 +486,12 @@ upgraded node refuses to start while a trace remains in its own schema, data dir
 nodes are checked only by the preflight of each node (`NON_CORE_WORKLOAD`), so a node restarted with another workload
 after its preflight is not seen: restart no node with another workload during the upgrade.
 
-<a id="s1-item2"></a>**2. Materialized views**: `SELECT keyspace_name, view_name FROM system_schema.views;` on a DSE
-node, and `DROP MATERIALIZED VIEW <keyspace>.<view>` for every view outside the system keyspaces (the preflight blocks:
-`MATERIALIZED_VIEW`). The base tables keep their data; the applications read the base table or a table they maintain
-instead. With `auto_snapshot` on, DSE keeps a snapshot of each dropped view (`nodetool listsnapshots`); remove only that
-one, by its tag, with `nodetool clearsnapshot -t <tag> -- <keyspace>`, never `nodetool clearsnapshot` without a tag,
-which removes every snapshot of the node.
+<a id="s1-item2"></a>**2. Materialized views**: `PAGING OFF;` then `SELECT keyspace_name, view_name FROM
+system_schema.views;` on a DSE node, and `DROP MATERIALIZED VIEW <keyspace>.<view>` for every view outside the system
+keyspaces (the preflight blocks: `MATERIALIZED_VIEW`). The base tables keep their data; the applications read the base
+table or a table they maintain instead. With `auto_snapshot` on, DSE keeps a snapshot of each dropped view (`nodetool
+listsnapshots`); remove only that one, by its tag, with `nodetool clearsnapshot -t <tag> -- <keyspace>`, never `nodetool
+clearsnapshot` without a tag, which removes every snapshot of the node.
 
 <a id="s1-item3"></a>**3. NodeSync off on every DSE node, for good**: add `enabled: false` under the `nodesync:` block
 of DSE's `cassandra.yaml` and run `nodetool nodesyncservice disable`; `nodetool nodesyncservice status` must say it is
@@ -508,20 +513,22 @@ on a DSE node they are not prevented (section 0): make sure no application, tool
 until the switch to `UPGRADING`. `TRUNCATE` stays allowed (not on a table written with LWTs: empty it with `DELETE`,
 appendix A.7). `nodetool upgradesstables` stays allowed (it writes sstables DSE reads).
 
-<a id="s1-item6"></a>**6. A full repair first, and a time limit.** Read the deadline: on a DSE node, `SELECT
-keyspace_name, table_name, gc_grace_seconds, nodesync FROM system_schema.tables;` and `SELECT keyspace_name, replication
-FROM system_schema.keyspaces;` (tables of `LocalStrategy` keyspaces are never repaired). Tables with `gc_grace_seconds`
-0 or very short need a decision: they take no deletes, or raise the value on DSE before item 0 (user tables). DSE's own
-tables keep their value (a default DSE 6.9 cluster has some at 0 or 60): for them the only decision is that they take no
-deletes; otherwise report to the upgrade owner. Here **DSE's keyspaces** are the replicated `system_*` keyspaces, the
-`dse_*` keyspaces and `solr_admin`; **user tables** are the tables of the other replicated keyspaces. DSE's repair skips
-every table whose NodeSync flag is on (`Skipping anti-entropy repair on tables with NodeSync enabled`), and HCD 2.0 has
-no NodeSync: so turn the flag off on **every table of the replicated keyspaces**, before item 0, on any machine with
-`cqlsh`, `<node>` being one DSE node (add `-u <superuser> -p <password>` when authentication is on):
+<a id="s1-item6"></a>**6. A full repair first, and a time limit.** Read the deadline: on a DSE node, `PAGING OFF;` then
+`SELECT keyspace_name, table_name, gc_grace_seconds, nodesync FROM system_schema.tables;` and `SELECT keyspace_name,
+replication FROM system_schema.keyspaces;` (tables of `LocalStrategy` keyspaces are never repaired). Tables with
+`gc_grace_seconds` 0 or very short need a decision: they take no deletes, or raise the value on DSE before item 0 (user
+tables). DSE's own tables keep their value (a default DSE 6.9 cluster has some at 0 or 60): for them the only decision
+is that they take no deletes; otherwise report to the upgrade owner. Here **DSE's keyspaces** are the replicated
+`system_*` keyspaces, the `dse_*` keyspaces and `solr_admin`; **user tables** are the tables of the other replicated
+keyspaces. DSE's repair skips every table whose NodeSync flag is on (`Skipping anti-entropy repair on tables with
+NodeSync enabled`), and HCD 2.0 has no NodeSync: so turn the flag off on **every table of the replicated keyspaces**,
+before item 0, on any machine with `cqlsh`, `<node>` being one DSE node (add `-u <superuser> -p <password>` when
+authentication is on):
    - save the maps and the replication (the `grep` must print 2 or more; keep the files with the preflight reports):
      ```
-     cqlsh <node> -e "SELECT keyspace_name, table_name, nodesync FROM system_schema.tables;" > nodesync-before.txt
-     cqlsh <node> -e "SELECT keyspace_name, replication FROM system_schema.keyspaces;" > keyspaces.txt
+     cqlsh <node> -e "PAGING OFF; SELECT keyspace_name, table_name, nodesync FROM system_schema.tables;" \
+       > nodesync-before.txt
+     cqlsh <node> -e "PAGING OFF; SELECT keyspace_name, replication FROM system_schema.keyspaces;" > keyspaces.txt
      grep -c LocalStrategy keyspaces.txt
      ```
    - generate one `ALTER TABLE` per table whose map has `'enabled': 'true'`, outside the `LocalStrategy` keyspaces:
@@ -538,7 +545,8 @@ no NodeSync: so turn the flag off on **every table of the replicated keyspaces**
      count of `nodesync-off.cql`:
      ```
      cqlsh <node> -f nodesync-off.cql > nodesync-off-output.txt 2>&1; grep -c '^nodesync-off\.cql:[0-9]*:' nodesync-off-output.txt
-     cqlsh <node> -e "SELECT keyspace_name, table_name, nodesync FROM system_schema.tables;" > nodesync-after.txt
+     cqlsh <node> -e "PAGING OFF; SELECT keyspace_name, table_name, nodesync FROM system_schema.tables;" \
+       > nodesync-after.txt
      nsoff keyspaces.txt nodesync-after.txt | wc -l; grep -c "'enabled': 'false'" nodesync-after.txt
      ```
      If DSE refuses a statement or a flag stays on: for a user table, do not start the upgrade and report it; for a
@@ -560,11 +568,11 @@ saving each output (`| tee`). From the start of that repair, the whole mixed pha
 must finish within the smallest `gc_grace_seconds` of the tables that take deletes: plan the order and pace of the nodes
 to fit. Past it, a delete an upgraded node missed can come back: if the deadline is going to be missed, stop and report
 to the upgrade owner. Then check what it covered: the `Skipping anti-entropy repair on tables with NodeSync enabled`
-lines of the outputs, and, in `cqlsh` on a DSE node, `CONSISTENCY ALL;` then `SELECT keyspace_name, columnfamily_names,
-started_at, finished_at FROM system_distributed.parent_repair_history;`, keeping the rows started after this repair: in
-each keyspace with more than one replica (the replication as it is now, after item 7: run `SELECT keyspace_name,
-replication FROM system_schema.keyspaces;` again rather than reading `keyspaces.txt`, saved before item 7 raised the
-replication of `system_auth` and `dse_security`), every table of `nodesync-off.cql` must be in its keyspace's
+lines of the outputs, and, in `cqlsh` on a DSE node, `PAGING OFF;`, `CONSISTENCY ALL;` then `SELECT keyspace_name,
+columnfamily_names, started_at, finished_at FROM system_distributed.parent_repair_history;`, keeping the rows started
+after this repair: in each keyspace with more than one replica (the replication as it is now, after item 7: run `SELECT
+keyspace_name, replication FROM system_schema.keyspaces;` again rather than reading `keyspaces.txt`, saved before item 7
+raised the replication of `system_auth` and `dse_security`), every table of `nodesync-off.cql` must be in its keyspace's
 `columnfamily_names` for every node's run (`{''}` means nothing was repaired). If a user table was skipped, do not start
 the upgrade: turn its flag off, then run item 0 and this repair again. If a table of DSE's keyspaces was skipped, do not
 start the upgrade: report it to the upgrade owner.
@@ -700,7 +708,7 @@ upgraded: the way back of 3b may need it.
 
 ### <a id="s3b"></a>3b. The node itself
 
-<a id="s3b-batches"></a>**Batches, before step 0.** With cqlsh connected to this node:
+<a id="s3b-batches"></a>**Batches, before step 0.** With cqlsh connected to this node: `PAGING OFF;` then
 `SELECT id, toTimestamp(id), version FROM system.batches;` shows no row older than about two minutes (if older ones
 stay, `nodetool replaybatchlog` if DSE's nodetool has it, otherwise wait, and check again).
 
@@ -975,12 +983,13 @@ NodeSync on the restarted DSE node again if its `cassandra.yaml` lacks `enabled:
 "dse_version":"6.8.1"`, and `system.log` shows one `Detected DSE version downgrade of a node to DSE version 6.8.1` WARN
 when the first upgraded node appears (none while another upgraded node already runs) and the INFO `Endpoint grouping
 range read will be disabled`: both expected; do not wait for the second. With several data centers, the same on the DSE
-nodes of every data center. `SELECT peer, dse_version FROM system.peers` shows 6.8.1 for the upgraded node, and drivers
-that read `system.peers` through a DSE node see it as DSE 6.8.1; keep them pinned to V4. If 6.8.1 cannot be used, start
-the upgraded nodes with `-Dcassandra.storage_compatibility_mode.dse_version=none` and every DSE node with
-`-Ddse.disable_endpoint_group_range_reads=true` (rolling restart), otherwise SAI queries coordinated by DSE fail. In
-`nodetool gossipinfo` on an upgraded node, `X_11_PADDING` and `X2` to `X7` (DSE's states), and in DSE's `system.peers`
-the old `server_id`, `jmx_port`, `storage_port_ssl` and `native_transport_port_ssl` of an upgraded node, are expected.
+nodes of every data center. `SELECT peer, dse_version FROM system.peers WHERE peer = '<upgraded node address>'` shows
+6.8.1, and drivers that read `system.peers` through a DSE node see it as DSE 6.8.1; keep them pinned to V4. If 6.8.1
+cannot be used, start the upgraded nodes with `-Dcassandra.storage_compatibility_mode.dse_version=none` and every DSE
+node with `-Ddse.disable_endpoint_group_range_reads=true` (rolling restart), otherwise SAI queries coordinated by DSE
+fail. In `nodetool gossipinfo` on an upgraded node, `X_11_PADDING` and `X2` to `X7` (DSE's states), and in DSE's
+`system.peers` the old `server_id`, `jmx_port`, `storage_port_ssl` and `native_transport_port_ssl` of an upgraded node,
+are expected.
 
 <a id="s3b-step6c"></a>**6c.** At any point of the mixed phase (a condition to watch for): an upgraded node shows
 another upgraded node `DN` for minutes while `nodetool gossipinfo` there shows it NORMAL with a growing heartbeat. Not
@@ -1223,7 +1232,7 @@ hints to a node that runs HCD 2.0, so steps 2 and 3 deliver first the `-1.hints`
 the rollback in place says. A `-2.hints` file comes only from a run of HCD 2.0 outside the mode; DSE never delivers
 it, and the rollback deletes it: steps 2 and 3 deliver such files first too.
 
-<a id="s4-step0"></a>**0.** Before closing the client port, with cqlsh on this node:
+<a id="s4-step0"></a>**0.** Before closing the client port, with cqlsh on this node: `PAGING OFF;` then
 `SELECT id, toTimestamp(id), version FROM system.batches;` shows no row older than about two minutes (else
 `nodetool replaybatchlog`, and check again). It fails while a batch is kept for its version, or at a batch that cannot
 be decoded, and names the batch (section 6): save it, and delete it only once its writes are found on their replicas or
@@ -1747,8 +1756,8 @@ the upgrade. LWTs and Paxos repairs of that partition read `system.paxos` at tim
 live: they fail until the row has expired and a compaction of `system.paxos` has rewritten it. The Paxos rebuild at a
 start reads at the current time and can fail only on a proposal of an unknown version, until it expires. To remove the
 row sooner, while step 1 returns a write time for the column with the unknown version (none once the cell has expired),
-as a superuser connected to each replica in turn: 1. find the row (`SELECT row_key, cf_id, proposal_version,
-most_recent_commit_version FROM system.paxos;`) and read `SELECT writetime(in_progress_ballot),
+as a superuser connected to each replica in turn: 1. find the row (`PAGING OFF;` then `SELECT row_key, cf_id,
+proposal_version, most_recent_commit_version FROM system.paxos;`) and read `SELECT writetime(in_progress_ballot),
 writetime(in_progress_read_ballot), writetime(proposal_ballot), writetime(proposal_version),
 writetime(most_recent_commit_at), writetime(most_recent_commit_version) FROM system.paxos WHERE row_key = <key> AND
 cf_id = <table id>;` 2. `DELETE FROM system.paxos USING TIMESTAMP <largest + 1> WHERE row_key = <key> AND cf_id = <table

@@ -14,9 +14,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-# <a id="header"></a>Runbook: in-place upgrade from DSE 5.1.51 to HCD 2.0 (version 1.17)
+# <a id="header"></a>Runbook: in-place upgrade from DSE 5.1.51 to HCD 2.0 (version 1.18)
 
-> **Version 1.17, not for production.** It is the operator's text for the upgrade from DSE 5.1.51; the upgrade from DSE
+> **Version 1.18, not for production.** It is the operator's text for the upgrade from DSE 5.1.51; the upgrade from DSE
 > 6.8 or 6.9 is [RUNBOOK-DSE6.md](RUNBOOK-DSE6.md), which this file follows in its structure and cites where a step is
 > the same.
 
@@ -108,6 +108,10 @@ flowchart TD
 * Commands are for a package install of DSE 5.1 (`/etc/dse`, `/var/lib/cassandra`, `systemctl … dse`) and an HCD 2.0
   tarball install; adapt the paths for a tarball install of DSE. HCD 2.0 logs in UTC. Keep every output a step asks to
   save.
+* DSE 5.1's `cqlsh` without a terminal (`-e`, `-f`, a pipe) prints only the first 100 rows of a query, with no warning:
+  so the queries that read every row start with `PAGING OFF;` (DSE 5.1's `cqlsh` then prints `Disabled Query paging.`,
+  HCD 2.0's `PAGING set to OFF`). If such a query typed in `cqlsh` times out, run it again without `PAGING OFF;`: in a
+  terminal, `cqlsh` pages with `---MORE---` through every row.
 
 Words used: *DSE 5.1 node* = a node running DSE 5.1.51; *upgraded node* = a node running HCD 2.0 with
 `storage_compatibility_mode: DSE_5_1` (*the DSE 5.1 mode*); *mixed phase* = from the first node upgraded until the last
@@ -325,23 +329,23 @@ fails to load the schema while a table names a compaction class it does not have
 another replication are not one.
 
 <a id="s1-item2"></a>**2. Every sstable at `me`, and the schema HCD 2.0 needs.** First, on DSE 5.1, every materialized
-view: `DROP MATERIALIZED VIEW <ks>.<view>` (`MATERIALIZED_VIEW`; list them with `SELECT keyspace_name, view_name FROM
-system_schema.views;`), so that `upgradesstables` does not rewrite them. The in-place upgrade does not support
-materialized views, and an upgraded node refuses to start while the schema holds one. The base tables keep their data;
-the applications read the base table or a table they maintain instead; once every node runs `UPGRADING`, views can be
-created again as HCD 2.0 views ([RUNBOOK-DSE6.md section 0](RUNBOOK-DSE6.md#s0)). Repair first a leftover row beside a
-view (`VIEW_TABLE_ROW`, section 6): the view's drop fails on that node while the row is there. With `auto_snapshot` on,
-DSE keeps a snapshot of each dropped view (`nodetool listsnapshots`); remove only that one, by its tag, with `nodetool
-clearsnapshot -t <tag> -- <keyspace>`, never `nodetool clearsnapshot` without a tag, which removes every snapshot of the
-node. Then, on every DSE 5.1 node: `nodetool upgradesstables` (every keyspace), until `find <data_dir> -name '*-Data.db'
--not -path '*/snapshots/*' -not -path '*/backups/*' | grep -v '/me-'` prints nothing; the preflight blocks on any other
-version (`SSTABLE_FORMAT`). Then, on every DSE 5.1 node, one node at a time: `nodetool scrub --reinsert-overflowed-ttl`,
-which rewrites the cells whose expiration time a TTL set past 2038 overflowed when an earlier release wrote them: such a
-cell, sent by an upgraded node, fails the read of a DSE 5.1 coordinator. The scrub first takes a snapshot of each table
-(not with `-ns`), with one `pre-scrub-<timestamp>` tag per table, which keeps the space of the sstables it rewrites. To
-free it, run no other scrub on that node meanwhile, and list the snapshot tags on disk right before the scrub and again
-right after it succeeded (`nodetool listsnapshots` leaves out the `system` and `system_schema` keyspaces, which the
-scrub snapshots too):
+view: `DROP MATERIALIZED VIEW <ks>.<view>` (`MATERIALIZED_VIEW`; list them with `PAGING OFF;` then `SELECT
+keyspace_name, view_name FROM system_schema.views;`), so that `upgradesstables` does not rewrite them. The in-place
+upgrade does not support materialized views, and an upgraded node refuses to start while the schema holds one. The base
+tables keep their data; the applications read the base table or a table they maintain instead; once every node runs
+`UPGRADING`, views can be created again as HCD 2.0 views ([RUNBOOK-DSE6.md section 0](RUNBOOK-DSE6.md#s0)). Repair first
+a leftover row beside a view (`VIEW_TABLE_ROW`, section 6): the view's drop fails on that node while the row is there.
+With `auto_snapshot` on, DSE keeps a snapshot of each dropped view (`nodetool listsnapshots`); remove only that one, by
+its tag, with `nodetool clearsnapshot -t <tag> -- <keyspace>`, never `nodetool clearsnapshot` without a tag, which
+removes every snapshot of the node. Then, on every DSE 5.1 node: `nodetool upgradesstables` (every keyspace), until
+`find <data_dir> -name '*-Data.db' -not -path '*/snapshots/*' -not -path '*/backups/*' | grep -v '/me-'` prints nothing;
+the preflight blocks on any other version (`SSTABLE_FORMAT`). Then, on every DSE 5.1 node, one node at a time: `nodetool
+scrub --reinsert-overflowed-ttl`, which rewrites the cells whose expiration time a TTL set past 2038 overflowed when an
+earlier release wrote them: such a cell, sent by an upgraded node, fails the read of a DSE 5.1 coordinator. The scrub
+first takes a snapshot of each table (not with `-ns`), with one `pre-scrub-<timestamp>` tag per table, which keeps the
+space of the sstables it rewrites. To free it, run no other scrub on that node meanwhile, and list the snapshot tags on
+disk right before the scrub and again right after it succeeded (`nodetool listsnapshots` leaves out the `system` and
+`system_schema` keyspaces, which the scrub snapshots too):
 ```
 find <each data_file_directories entry> -mindepth 4 -maxdepth 4 -path '*/snapshots/pre-scrub-*' -printf '%f\n' | sort -u
 ```
@@ -357,8 +361,9 @@ Then, on DSE 5.1:
      `nodetool upgradesstables -a <ks> <table>` on every node: an upgraded node refuses to start on such a table
      (appendix A.3). The preflight blocks on encrypted tables (`TDE_TABLE`) and on a compressor HCD 2.0 cannot load
      (`UNLOADABLE_CLASS`), but not on a compressor HCD 2.0 loads other than the three; list the compression on a DSE 5.1
-     node with `SELECT keyspace_name, table_name, compression FROM system_schema.tables;`, and check that every `class`
-     is one of the three (by its short name or under `org.apache.cassandra.io.compress`), or that compression is off;
+     node with `PAGING OFF;` then `SELECT keyspace_name, table_name, compression FROM system_schema.tables;`, and check
+     that every `class` is one of the three (by its short name or under `org.apache.cassandra.io.compress`), or that
+     compression is off;
    * column types, keyspaces, tables, user types and functions the preflight cannot load in HCD 2.0 (`UNLOADABLE_*`,
      `JAVASCRIPT_UDF`, `UDF_LANGUAGE`): change them as [PREFLIGHT.md](PREFLIGHT.md) section 7 says;
    * every column of a type HCD 2.0 loads but does not write for DSE 5.1, a type outside those of Cassandra 3.11 and
@@ -398,15 +403,16 @@ grants and repair run on a DSE 5.1 node are not prevented (section 0; `TRUNCATE`
 upgrade, `nodetool describecluster` on every DSE 5.1 node shows one schema version among the DSE 5.1 nodes, the one
 written down at item 0 (3a).
 
-<a id="s1-item6"></a>**6. A full repair first, and a time limit.** Read the deadline: on a DSE 5.1 node, `SELECT
-keyspace_name, table_name, gc_grace_seconds FROM system_schema.tables;`. Tables with `gc_grace_seconds` 0 or very short
-take no deletes, or the value is raised on DSE 5.1 before item 0. Right before the first node, on every node in turn
-(with several data centers, one data center after the other): `nodetool repair -full -pr`, then `nodetool repair -full
--pr system_distributed` (a repair without a keyspace leaves it out), saving each output; DSE 5.1.51's default is a full
-repair only for tables never repaired incrementally; `-full` makes it full for every table. From the start of that
-repair, the whole mixed phase, the switch to `UPGRADING` and F3 must finish within the smallest `gc_grace_seconds` of
-the tables that take deletes. Past it, a delete an upgraded node missed can come back: if the deadline is going to be
-missed, stop and report to the upgrade owner. Every command must exit 0; a failed one is run again, whole, on its node.
+<a id="s1-item6"></a>**6. A full repair first, and a time limit.** Read the deadline: on a DSE 5.1 node,
+`PAGING OFF;` then `SELECT keyspace_name, table_name, gc_grace_seconds FROM system_schema.tables;`. Tables with
+`gc_grace_seconds` 0 or very short take no deletes, or the value is raised on DSE 5.1 before item 0. Right before the
+first node, on every node in turn (with several data centers, one data center after the other): `nodetool repair -full
+-pr`, then `nodetool repair -full -pr system_distributed` (a repair without a keyspace leaves it out), saving each
+output; DSE 5.1.51's default is a full repair only for tables never repaired incrementally; `-full` makes it full for
+every table. From the start of that repair, the whole mixed phase, the switch to `UPGRADING` and F3 must finish within
+the smallest `gc_grace_seconds` of the tables that take deletes. Past it, a delete an upgraded node missed can come
+back: if the deadline is going to be missed, stop and report to the upgrade owner. Every command must exit 0; a failed
+one is run again, whole, on its node.
 
 <a id="s1-item7"></a>**7. The replication of `system_auth` and `dse_security`** (and, with several data centers, of the
 other replicated system keyspaces). HCD 2.0 reads roles and permissions at `auth_read_consistency_level`, `LOCAL_QUORUM`
@@ -485,7 +491,7 @@ is upgraded.
 
 ### <a id="s3b"></a>3b. The node itself
 
-<a id="s3b-batches"></a>**Batches, before step 0.** With cqlsh connected to this node:
+<a id="s3b-batches"></a>**Batches, before step 0.** With cqlsh connected to this node: `PAGING OFF;` then
 `SELECT id, toTimestamp(id), version FROM system.batches;` shows no row older than about two minutes (if older ones
 stay, wait and check again).
 
@@ -594,9 +600,9 @@ system tables HCD 2.0 does not have, such as `schema_keyspaces`, `schema_columnf
 
 <a id="s3b-step5"></a>**5.** While a DSE 5.1 node remains, on a DSE 5.1 node: `nodetool gossipinfo` shows the upgraded
 node with a DSE state (`X_11_PADDING`, the name DSE 5.1's nodetool gives it) holding `"dse_version":"5.1.51"`, and
-`SELECT peer, dse_version FROM system.peers` shows `5.1.51` for it: expected. The upgraded node gossips the release DSE
-5.1 nodes run, so that their version gates stay as in a cluster of DSE 5.1 nodes; a start with the system property
-`cassandra.storage_compatibility_mode.dse_version` set is refused (appendix A.1).
+`SELECT peer, dse_version FROM system.peers WHERE peer = '<upgraded node address>'` shows `5.1.51`: expected. The
+upgraded node gossips the release DSE 5.1 nodes run, so that their version gates stay as in a cluster of DSE 5.1 nodes;
+a start with the system property `cassandra.storage_compatibility_mode.dse_version` set is refused (appendix A.1).
 
 <a id="s3b-step6"></a>**6.** After a DSE 5.1 node restarts, wait until every upgraded node shows it `UN` before the next
 step.
@@ -679,15 +685,15 @@ mode with a TTL or deletion time past 2038, those cells are wrong on the node af
 upgrade owner before the rollback. Then, on the node to roll back, the check of P4 prints nothing; the rollback check of
 step 4 blocks on any other sstable (`SSTABLE_FORMAT`).
 
-<a id="s4-step0"></a>**0.** Before closing the client port, with cqlsh on this node: `SELECT id, toTimestamp(id),
-version FROM system.batches;` shows no row older than about two minutes (else `nodetool replaybatchlog`, and check
-again): the restore replaces `system.batches`. `nodetool replaybatchlog` fails while a batch is kept for its version
-(ERROR `Batch <id> of system.batches was written by another version of the software, …`), or at a batch that cannot be
-decoded (`Batch <id> of system.batches (messaging version <v>) cannot be decoded; …`), and names it; such a batch stays:
-save it and report it to the upgrade owner ([RUNBOOK-DSE6.md section 6](RUNBOOK-DSE6.md#s6-batch)), and delete it only
-once its writes are found on their replicas or the upgrade owner accepts their loss; until then the rollback check
-blocks (`PENDING_BATCHES`). A repair (F3, or on DSE 5.1 once no node runs HCD 2.0) restores only the writes that reached
-at least one replica.
+<a id="s4-step0"></a>**0.** Before closing the client port, with cqlsh on this node: `PAGING OFF;` then `SELECT id,
+toTimestamp(id), version FROM system.batches;` shows no row older than about two minutes (else `nodetool
+replaybatchlog`, and check again): the restore replaces `system.batches`. `nodetool replaybatchlog` fails while a batch
+is kept for its version (ERROR `Batch <id> of system.batches was written by another version of the software, …`), or at
+a batch that cannot be decoded (`Batch <id> of system.batches (messaging version <v>) cannot be decoded; …`), and names
+it; such a batch stays: save it and report it to the upgrade owner ([RUNBOOK-DSE6.md section
+6](RUNBOOK-DSE6.md#s6-batch)), and delete it only once its writes are found on their replicas or the upgrade owner
+accepts their loss; until then the rollback check blocks (`PENDING_BATCHES`). A repair (F3, or on DSE 5.1 once no node
+runs HCD 2.0) restores only the writes that reached at least one replica.
 
 <a id="s4-step1"></a>**1.** `nodetool disablebinary`, then wait 15 s.
 
