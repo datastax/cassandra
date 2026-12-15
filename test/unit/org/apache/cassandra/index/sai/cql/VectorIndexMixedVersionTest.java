@@ -69,6 +69,7 @@ public class VectorIndexMixedVersionTest extends VectorTester
     public void resetVersion()
     {
         SAIUtil.resetCurrentVersion();
+        SAIUtil.setEnableFused(false);
     }
 
     // CA has V2 postings and JVector format 2.
@@ -85,11 +86,12 @@ public class VectorIndexMixedVersionTest extends VectorTester
         testBuildVectorIndexOnSSTableOfOtherVersion(Version.EC, Version.GA, 4);
     }
 
-    // FA has JVector format 6 and always writes fused PQ.
+    // FB has JVector format 6, and writes fused PQ when it is enabled.
     @Test
     public void testBuildVectorIndexOnNewerSSTableWithFusedPQ() throws IOException
     {
-        testBuildVectorIndexOnSSTableOfOtherVersion(Version.FA, Version.EC, 6);
+        SAIUtil.setEnableFused(true);
+        testBuildVectorIndexOnSSTableOfOtherVersion(Version.FB, Version.EC, 6);
     }
 
     // EC has V5 postings and JVector format 4.
@@ -141,7 +143,7 @@ public class VectorIndexMixedVersionTest extends VectorTester
         for (Segment segment : segments)
         {
             assertEquals(jvectorFormat, jvectorFileFormatVersion(segment));
-            // Format 6 is only written by FA here, which always fuses the trained PQ into the graph.
+            // Format 6 is only written here with fused PQ enabled, which fuses the trained PQ into the graph.
             assertEquals(jvectorFormat >= 6, graphFeatures(segment).contains(FeatureId.FUSED_PQ));
             // The PQ of format 2 has no magic number.
             if (jvectorFormat < 3)
