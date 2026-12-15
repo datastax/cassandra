@@ -33,7 +33,12 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.UUID;
+import java.util.function.Function;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import java.util.zip.CRC32;
 
@@ -48,6 +53,11 @@ import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.DseCompatibilityConfig;
 import org.apache.cassandra.cql3.UntypedResultSet;
 import org.apache.cassandra.db.commitlog.CommitLogDescriptor;
+import org.apache.cassandra.db.marshal.AbstractType;
+import org.apache.cassandra.db.marshal.BytesType;
+import org.apache.cassandra.db.marshal.Int32Type;
+import org.apache.cassandra.db.marshal.ReversedType;
+import org.apache.cassandra.db.marshal.UTF8Type;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.dsecompat.Dse51Fixtures;
 import org.apache.cassandra.dsecompat.DseFixtures;
@@ -56,8 +66,12 @@ import org.apache.cassandra.io.compress.LZ4Compressor;
 import org.apache.cassandra.io.sstable.UUIDBasedSSTableId;
 import org.apache.cassandra.io.sstable.format.big.BigFormat;
 import org.apache.cassandra.io.util.File;
+import org.apache.cassandra.schema.ColumnMetadata;
+import org.apache.cassandra.schema.TableId;
+import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.security.EncryptionContext;
 import org.apache.cassandra.service.DseUpgradeMarker;
+import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.TimeUUID;
 
@@ -260,6 +274,58 @@ public class Dse51RollbackInspectionTest
         return DseFixtures.dse51().tableDirectory(node.data.resolve(keyspace), table);
     }
 
+    /** The Data.db file of the sstable {@code write} adds to {@code directory}, the only one it adds. */
+    private static Path written(Path directory, IORunnable write) throws IOException
+    {
+        Set<Path> before;
+        try (Stream<Path> files = Files.list(directory))
+        {
+            before = files.collect(Collectors.toSet());
+        }
+        write.run();
+        try (Stream<Path> files = Files.list(directory))
+        {
+            List<Path> added = files.filter(f -> !before.contains(f) && f.toString().endsWith("-Data.db"))
+                                    .collect(Collectors.toList());
+            assertThat(added).hasSize(1);
+            return added.get(0);
+        }
+    }
+
+    /** Deletes the components of the sstable of a Data.db file. */
+    private static void deleteSSTable(Path data) throws IOException
+    {
+        for (Path file : components(data))
+            Files.delete(file);
+    }
+
+    /** The components of the sstable of a Data.db file. */
+    private static List<Path> components(Path data) throws IOException
+    {
+        String prefix = data.getFileName().toString().replace("Data.db", "");
+        try (Stream<Path> files = Files.list(data.getParent()))
+        {
+            return files.filter(f -> Files.isRegularFile(f) && f.getFileName().toString().startsWith(prefix))
+                        .collect(Collectors.toList());
+        }
+    }
+
+    /** {@code table} with the type {@code type} gives each of its columns. */
+    private static TableMetadata rebuilt(TableMetadata table, Function<ColumnMetadata, AbstractType<?>> type)
+    {
+        TableMetadata.Builder builder = TableMetadata.builder(table.keyspace, table.name)
+                                                     .partitioner(table.partitioner);
+        for (ColumnMetadata column : table.partitionKeyColumns())
+            builder.addPartitionKeyColumn(column.name, type.apply(column));
+        for (ColumnMetadata column : table.clusteringColumns())
+            builder.addClusteringColumn(column.name, type.apply(column));
+        for (ColumnMetadata column : table.staticColumns())
+            builder.addStaticColumn(column.name, type.apply(column));
+        for (ColumnMetadata column : table.regularColumns())
+            builder.addRegularColumn(column.name, type.apply(column));
+        return builder.build();
+    }
+
     static void deleteTree(Path root) throws IOException
     {
         try (Stream<Path> paths = Files.walk(root))
@@ -362,7 +428,7 @@ public class Dse51RollbackInspectionTest
         .isEqualTo(NodeInspector.WITHOUT_TOC + ": system_schema.keyspaces: 1 (me-900102-big-Data.db)");
     }
 
-    /** A transaction log left in a table directory, and SAI files, which DSE 5.1.51 ignores. */
+    /** A transaction log left in a table directory, also in place, and SAI files, which DSE 5.1.51 ignores. */
     @Test
     public void refusesATransactionLogAndWarnsAboutSaiFiles() throws IOException
     {
@@ -380,8 +446,21 @@ public class Dse51RollbackInspectionTest
         Path log = DseFixtures.dse51().transactionLog(false);
         Path copy = tables.resolve(log.getFileName());
         Files.copy(log, copy);
-        assertThat(assertBlocked(node, "TRANSACTION_LOG").messages("TRANSACTION_LOG"))
-        .isEqualTo("transaction logs of an operation HCD 2.0 did not finish, which DSE 5.1.51 would replay: " + copy);
+        String message = "transaction logs of an operation HCD 2.0 did not finish, which DSE 5.1.51 would replay: " +
+                         copy;
+        assertThat(assertBlocked(node, "TRANSACTION_LOG").messages("TRANSACTION_LOG")).isEqualTo(message);
+        // in place, the table's sstables are checked as the log leaves them, and only the log blocks
+        assertThat(assertBlocked(node, "TRANSACTION_LOG", "--in-place").messages("TRANSACTION_LOG")).isEqualTo(message);
+        // a log that fails verification (a record with a wrong checksum before the last) blocks as a log, not as
+        // files that cannot be listed
+        String record = new String(Files.readAllBytes(log), StandardCharsets.UTF_8).trim();
+        String corrupt = record.substring(0, record.lastIndexOf('[')) + "[1]";
+        Files.write(copy, (corrupt + '\n' + record + '\n').getBytes(StandardCharsets.UTF_8));
+        DsePreflightTest.Run invalid = run(node, "--in-place");
+        assertThat(invalid.codes(Finding.Severity.BLOCKING)).as("%s%s", invalid.out, invalid.err)
+                                                            .containsExactlyInAnyOrder("TRANSACTION_LOG",
+                                                                                       "TXN_LOG_INVALID");
+        assertThat(invalid.messages("TRANSACTION_LOG")).isEqualTo(message);
     }
 
     /**
@@ -409,6 +488,9 @@ public class Dse51RollbackInspectionTest
         assertThat(entries).isPositive();
         assertThat(assertBlocked(node, "COMMITLOG_UNFLUSHED").messages("COMMITLOG_UNFLUSHED"))
         .isEqualTo("commit log segments holding mutations the restore does not replace (count), so the node was not " +
+                   "drained after they were written: " + ours.getFileName() + " (" + entries + ')');
+        assertThat(assertBlocked(node, "COMMITLOG_UNFLUSHED", "--in-place").messages("COMMITLOG_UNFLUSHED"))
+        .isEqualTo("commit log segments holding mutations the rollback would lose (count), so the node was not " +
                    "drained after they were written: " + ours.getFileName() + " (" + entries + ')');
         Files.delete(ours);
 
@@ -717,8 +799,9 @@ public class Dse51RollbackInspectionTest
     }
 
     /**
-     * A batch left in system.batches refuses the rollback: the drain does not replay it, and the restore replaces it.
-     * Batches replayed and removed do not.
+     * A batch left in system.batches refuses the rollback: the drain does not replay it, and the restore replaces it
+     * (in place, a batch left is one the replay before the drain did not take, which the check does not hand to DSE
+     * 5.1.51). Batches replayed and removed do not.
      */
     @Test
     public void refusesABatchLeftInSystemBatches() throws IOException
@@ -730,6 +813,8 @@ public class Dse51RollbackInspectionTest
                                                                  List.of("id"), List.of()).rows;
         assertThat(assertBlocked(node, "PENDING_BATCHES").messages("PENDING_BATCHES"))
         .isEqualTo("batches in system.batches, which the drain does not replay and the restore replaces: 2");
+        assertThat(assertBlocked(node, "PENDING_BATCHES", "--in-place").messages("PENDING_BATCHES"))
+        .isEqualTo("batches in system.batches, which the drain does not replay: 2");
 
         // the deletions of the replayed batches, flushed by the drain
         node.deleteRows("system", "batches", List.of("id"), List.of(),
@@ -942,6 +1027,537 @@ public class Dse51RollbackInspectionTest
                                                                           hcdCaches.toString()));
         assertThat(paxos.exitCode).isEqualTo(DsePreflight.EXIT_ERROR);
         assertThat(paxos.err).startsWith("--saved-caches-dir does not apply to --paxos-rollback");
+    }
+
+    // ---- in place ----
+
+    /** The tables of system and system_schema the check takes as DSE 5.1.51's are those its system_schema defines. */
+    @Test
+    public void theLocalTablesOfDse51AreThoseItsSchemaDefines() throws IOException
+    {
+        Dse51NodeFixture node = Dse51NodeFixture.create(temporaryFolder.newFolder().toPath().toRealPath());
+        Map<String, Set<String>> tables = new TreeMap<>();
+        DseTableReader.readBig(List.of(new File(node.data)), "system_schema", "tables", KEYSPACES_KEY,
+                               List.of("table_name"),
+                               (row, cells) -> tables.computeIfAbsent(row.getString("keyspace_name"),
+                                                                      k -> new TreeSet<>())
+                                                     .add(row.getString("table_name")));
+        assertThat(tables.get("system")).isEqualTo(Dse51RollbackInspection.DSE_51_SYSTEM_TABLES);
+        assertThat(tables.get("system_schema"))
+        .containsExactlyInAnyOrderElementsOf(Dse51RollbackInspection.DSE_51_SCHEMA_TABLES);
+    }
+
+    /**
+     * In place, the node HCD 2.0 left at its drain can go back without the snapshot, which is neither checked nor
+     * kept: the sstables of system and system_schema, DSE's and the one HCD 2.0 wrote, are those DSE 5.1.51 reads; the
+     * same files are removed, nothing of the node is written.
+     */
+    @Test
+    public void aNodeWrittenByHcdInDse51ModeIsReadyInPlace() throws IOException
+    {
+        Dse51NodeFixture node = node();
+        Map<String, String> before = node.fingerprint();
+        DsePreflightTest.Run run = assertReady(node, "--in-place");
+        assertThat(node.fingerprint()).as("the node's files after the run").isEqualTo(before);
+        assertThat(run.codes(Finding.Severity.WARNING)).isEmpty();
+        assertThat(run.findings("SNAPSHOT")).isEmpty();
+        assertThat(run.report.inputs).containsEntry("rollback", "in place");
+        Path marker = node.metadata.resolve(DseUpgradeMarker.FILE_NAME);
+        assertThat(listed(run, "kept")).containsExactly(hints(node).toString(), marker.toString());
+        assertThat(listed(run, "to_remove"))
+        .containsExactly(node.commitLog.resolve(SEGMENT).toString(),
+                         savedCaches(node).resolve("KeyCache-g.db").toString());
+        assertThat(run.out).startsWith("DSE 5.1 rollback check of this node, in place (")
+                           .contains("Result: READY (0 blocking, 0 warnings, ");
+        assertThat(assertReady(node).report.inputs).doesNotContainKey("rollback");
+
+        try (Stream<Path> paths = Files.walk(node.data))
+        {
+            for (Path snapshots : (Iterable<Path>) paths.filter(p -> p.getFileName().toString().equals("snapshots"))
+                                                        .collect(Collectors.toList())::iterator)
+                deleteTree(snapshots);
+        }
+        assertReady(node, "--in-place");
+        assertBlocked(node, "SNAPSHOT_MISSING");
+    }
+
+    /**
+     * In place, an sstable of system or system_schema whose header DSE 5.1.51's definition of its table does not
+     * describe refuses the rollback: a column the table lacks, a column of another type, another partition key or
+     * clustering, a header that cannot be read. The restore of the snapshot replaces them.
+     */
+    @Test
+    public void inPlaceRefusesSSTablesOfTheLocalKeyspacesDse51DoesNotDescribe() throws IOException
+    {
+        Dse51NodeFixture node = node();
+        String refused = "sstables of system and system_schema whose serialization header DSE 5.1.51's definition " +
+                         "of their table does not match: ";
+
+        Path local = tableDirectory(node, "system", "local");
+        Path written = written(local, () -> node.writeRows(m -> m.unbuild()
+                                                                  .addRegularColumn("broadcast_port",
+                                                                                    Int32Type.instance)
+                                                                  .build(),
+                                                           "system", "local", List.of("key"), List.of(),
+                                                           row("local").with("broadcast_port", 7000)));
+        assertThat(assertBlocked(node, "SSTABLE_HEADER", "--in-place").messages("SSTABLE_HEADER"))
+        .isEqualTo(refused + "system.local " + written.getFileName() + " (column broadcast_port, which DSE 5.1.51 " +
+                   "does not have)");
+        assertReady(node);
+        deleteSSTable(written);
+
+        Path keyspaces = tableDirectory(node, "system_schema", "keyspaces");
+        written = written(keyspaces, () -> node.writeRows(m -> rebuilt(m, c -> c.name.toString()
+                                                                                   .equals("durable_writes")
+                                                                                ? Int32Type.instance : c.type),
+                                                          "system_schema", "keyspaces", KEYSPACES_KEY, List.of(),
+                                                          row("hcd_ks").with("durable_writes", 1)));
+        assertThat(assertBlocked(node, "SSTABLE_HEADER", "--in-place").messages("SSTABLE_HEADER"))
+        .isEqualTo(refused + "system_schema.keyspaces " + written.getFileName() + " (column durable_writes of type " +
+                   "int, where DSE 5.1.51 has boolean)");
+        deleteSSTable(written);
+
+        written = written(keyspaces, () -> node.writeRows(m -> rebuilt(m, c -> c.isPartitionKey() ? BytesType.instance
+                                                                                                   : c.type),
+                                                          "system_schema", "keyspaces", KEYSPACES_KEY, List.of(),
+                                                          row(ByteBufferUtil.bytes("hcd_ks"))
+                                                          .with("durable_writes", true)));
+        assertThat(assertBlocked(node, "SSTABLE_HEADER", "--in-place").messages("SSTABLE_HEADER"))
+        .isEqualTo(refused + "system_schema.keyspaces " + written.getFileName() + " (partition key blob, where DSE " +
+                   "5.1.51 has text)");
+        deleteSSTable(written);
+
+        Path tables = tableDirectory(node, "system_schema", "tables");
+        written = written(tables, () -> node.writeRows(m -> rebuilt(m, c -> c.isClusteringColumn() ? BytesType.instance
+                                                                                                    : c.type),
+                                                       "system_schema", "tables", KEYSPACES_KEY,
+                                                       List.of("table_name"),
+                                                       row("hcd_ks", ByteBufferUtil.bytes("t")).with("comment", "")));
+        assertThat(assertBlocked(node, "SSTABLE_HEADER", "--in-place").messages("SSTABLE_HEADER"))
+        .isEqualTo(refused + "system_schema.tables " + written.getFileName() + " (clustering blob, where DSE 5.1.51 " +
+                   "has text)");
+        deleteSSTable(written);
+
+        written = written(tables, () -> node.writeRows(m -> rebuilt(m, c -> c.isClusteringColumn()
+                                                                            ? ReversedType.getInstance(c.type)
+                                                                            : c.type),
+                                                       "system_schema", "tables", KEYSPACES_KEY,
+                                                       List.of("table_name"),
+                                                       row("hcd_ks", "t").with("comment", "")));
+        assertThat(assertBlocked(node, "SSTABLE_HEADER", "--in-place").messages("SSTABLE_HEADER"))
+        .isEqualTo(refused + "system_schema.tables " + written.getFileName() + " (clustering text DESC, where DSE " +
+                   "5.1.51 has text)");
+
+        // not an sstable of the table: under backups or a snapshot
+        for (String directory : List.of("backups", "snapshots/" + TAG))
+        {
+            Path moved = Files.createDirectories(tables.resolve(directory));
+            for (Path file : components(written))
+                Files.copy(file, moved.resolve(file.getFileName()));
+        }
+        deleteSSTable(written);
+        assertReady(node, "--in-place");
+
+        // in a second data directory
+        Path second = node.root.resolve("var").resolve("data2").resolve("system_schema").resolve(tables.getFileName());
+        Files.createDirectories(second);
+        written = written(tables, () -> node.writeRows(m -> rebuilt(m, c -> c.isClusteringColumn() ? BytesType.instance
+                                                                                                    : c.type),
+                                                       "system_schema", "tables", KEYSPACES_KEY,
+                                                       List.of("table_name"),
+                                                       row("hcd_ks", ByteBufferUtil.bytes("t")).with("comment", "")));
+        for (Path file : components(written))
+            Files.move(file, second.resolve(file.getFileName()));
+        assertThat(assertBlocked(node, "SSTABLE_HEADER", "--in-place", "--data-dir", node.data.toString(),
+                                 "--data-dir", second.getParent().getParent().toString()).messages("SSTABLE_HEADER"))
+        .isEqualTo(refused + "system_schema.tables " + written.getFileName() + " (clustering blob, where DSE 5.1.51 " +
+                   "has text)");
+
+        // system.peers, which the check in place reads for its headers only
+        Path peers = tableDirectory(node, "system", "peers");
+        List<Path> corrupt = corrupt(peers);
+        try
+        {
+            assertThat(assertBlocked(node, "SSTABLE_HEADER", "--in-place").messages("SSTABLE_HEADER"))
+            .startsWith(refused + "system.peers me-900300-big-Data.db (its serialization header cannot be read: ");
+        }
+        finally
+        {
+            for (Path file : corrupt)
+                Files.delete(file);
+        }
+
+        // system.local and system.paxos, which it also reads (the node has never written to system.paxos)
+        String paxos = "paxos-" + TableId.forSystemTable("system", "paxos").toHexString();
+        Files.createDirectories(node.data.resolve("system").resolve(paxos));
+        for (String table : List.of("local", "paxos"))
+        {
+            String code = table.toUpperCase() + "_UNREADABLE";
+            corrupt = corrupt(tableDirectory(node, "system", table));
+            try
+            {
+                DsePreflightTest.Run unreadable = run(node, "--in-place");
+                assertThat(unreadable.codes(Finding.Severity.BLOCKING))
+                .as("%s%s", unreadable.out, unreadable.err)
+                .containsExactlyInAnyOrder("SSTABLE_HEADER", code);
+                assertThat(unreadable.messages(code))
+                .startsWith("cannot read system." + table + " of the data directories: ");
+            }
+            finally
+            {
+                for (Path file : corrupt)
+                    Files.delete(file);
+            }
+        }
+        assertReady(node, "--in-place");
+    }
+
+    /** The components of an sstable of {@code directory} whose serialization header cannot be read. */
+    private static List<Path> corrupt(Path directory) throws IOException
+    {
+        return List.of(Files.write(directory.resolve("me-900300-big-Data.db"), new byte[0]),
+                       Files.write(directory.resolve("me-900300-big-TOC.txt"), new byte[0]),
+                       Files.write(directory.resolve("me-900300-big-Statistics.db"), new byte[]{ 0, 0, 0, 7 }));
+    }
+
+    /**
+     * In place, the files of this software's own tables of system and system_schema are removed, not checked; their
+     * snapshots and backups stay, and so do the files of another directory of a table DSE 5.1.51 does not have. The
+     * rollback from the snapshot does not list them: its restore moves them out.
+     */
+    @Test
+    public void inPlaceRemovesTheTablesDse51DoesNotHave() throws IOException
+    {
+        Dse51NodeFixture node = node();
+        Path peersV2 = node.data.resolve("system").resolve("peers_v2-" + TableId.forSystemTable("system", "peers_v2")
+                                                                               .toHexString());
+        Path paxosRepairState = node.data.resolve("system").resolve("_paxos_repair_state");
+        Files.createDirectories(peersV2.resolve("snapshots").resolve(TAG));
+        Files.createDirectories(paxosRepairState);
+        // not sstables of DSE 5.1.51's tables: not checked, even unreadable
+        List<String> removed = new ArrayList<>();
+        for (String component : List.of("Data.db", "Statistics.db", "TOC.txt"))
+        {
+            Path file = peersV2.resolve("me-1-big-" + component);
+            Files.write(file, new byte[]{ 0, 0, 0, 7 });
+            removed.add(file.toString());
+        }
+        Files.write(peersV2.resolve("snapshots").resolve(TAG).resolve("me-1-big-Data.db"), new byte[0]);
+        Path ballot = Files.write(paxosRepairState.resolve("ballot.meta"), new byte[]{ 1 });
+        removed.add(0, ballot.toString());
+        // the directory of a legacy schema table of DSE 5.1
+        String legacy = "schema_keyspaces-" + TableId.forSystemTable("system", "schema_keyspaces").toHexString();
+        Files.write(Files.createDirectories(node.data.resolve("system").resolve(legacy)).resolve("notes.txt"),
+                    new byte[]{ 1 });
+
+        Path columnMasks = node.data.resolve("system_schema").resolve("column_masks-" +
+                                                                      TableId.forSystemTable("system_schema",
+                                                                                             "column_masks")
+                                                                             .toHexString());
+        removed.add(Files.write(Files.createDirectories(columnMasks).resolve("me-1-big-TOC.txt"), new byte[0])
+                         .toString());
+        // in a second data directory
+        Path second = node.root.resolve("var").resolve("data2");
+        Path secondPeersV2 = Files.createDirectories(second.resolve("system").resolve(peersV2.getFileName()));
+        removed.add(Files.write(secondPeersV2.resolve("me-2-big-TOC.txt"), new byte[0]).toString());
+        String[] dataDirectories = { "--data-dir", node.data.toString(), "--data-dir", second.toString() };
+
+        DsePreflightTest.Run run = assertReady(node, "--data-dir", node.data.toString(), "--data-dir",
+                                               second.toString(), "--in-place");
+        removed.add(0, node.commitLog.resolve(SEGMENT).toString());
+        removed.add(savedCaches(node).resolve("KeyCache-g.db").toString());
+        assertThat(listed(run, "to_remove")).containsExactlyInAnyOrderElementsOf(removed);
+        assertThat(listed(assertReady(node, dataDirectories), "to_remove"))
+        .containsExactly(node.commitLog.resolve(SEGMENT).toString(),
+                         savedCaches(node).resolve("KeyCache-g.db").toString());
+
+        // in place the note lists every path, the commit log segments and saved caches after the own tables
+        List<String> many = new ArrayList<>();
+        try
+        {
+            for (int i = 0; i < NodeInspector.LISTED + 1; i++)
+                many.add(Files.write(paxosRepairState.resolve("ballot-" + i + ".meta"), new byte[]{ 1 }).toString());
+            DsePreflightTest.Run manyFiles = assertReady(node, "--in-place");
+            assertThat(listed(manyFiles, "to_remove")).containsAll(many);
+            assertThat(manyFiles.messages("ROLLBACK_REMOVES"))
+            .doesNotContain(" more")
+            .contains(many.get(NodeInspector.LISTED), node.commitLog.resolve(SEGMENT).toString(),
+                      savedCaches(node).resolve("KeyCache-g.db").toString());
+        }
+        finally
+        {
+            for (String file : many)
+                Files.deleteIfExists(Path.of(file));
+        }
+        // the rollback from the snapshot lists the first paths and counts the others, which its JSON report lists
+        List<Path> caches = new ArrayList<>();
+        try
+        {
+            for (int i = 0; i < NodeInspector.LISTED + 1; i++)
+                caches.add(Files.write(savedCaches(node).resolve("KeyCache-" + i + ".db"), new byte[]{ 1 }));
+            DsePreflightTest.Run cut = assertReady(node);
+            assertThat(listed(cut, "to_remove")).hasSize(NodeInspector.LISTED + 3);
+            assertThat(cut.messages("ROLLBACK_REMOVES")).endsWith(" and 3 more");
+        }
+        finally
+        {
+            for (Path file : caches)
+                Files.deleteIfExists(file);
+        }
+
+        withPermissions(paxosRepairState, "---------", () -> {
+            // the scan of the data directories reports it too, as UNREADABLE_INPUT
+            DsePreflightTest.Run unlisted = run(node, "--in-place");
+            assertThat(unlisted.exitCode).as("%s%s", unlisted.out, unlisted.err).isEqualTo(DsePreflight.EXIT_BLOCKED);
+            assertThat(unlisted.codes(Finding.Severity.BLOCKING)).contains("OWN_TABLES_UNREADABLE");
+            assertThat(unlisted.messages("OWN_TABLES_UNREADABLE"))
+            .isEqualTo("cannot list the directories of this software's own tables, whose files the rollback " +
+                       "removes: " + paxosRepairState);
+        });
+    }
+
+    /**
+     * In place, an SAI index of system_schema.indexes, which DSE 5.1.51 cannot load, refuses the rollback: by its
+     * class or its alias; the restore of the snapshot replaces it. DSE's own indexes pass.
+     */
+    @Test
+    public void inPlaceRefusesAnSaiIndex() throws IOException
+    {
+        Dse51NodeFixture node = node();
+        List<String> indexesKey = List.of("table_name", "index_name");
+        // DSE's own custom index, which passes
+        Map<String, String> custom = new TreeMap<>();
+        DseTableReader.readBig(List.of(new File(node.data)), "system_schema", "indexes", KEYSPACES_KEY, indexesKey,
+                               (row, cells) -> {
+            if (row.has("options"))
+                custom.put(row.getString("keyspace_name") + '.' + row.getString("table_name") + '.' +
+                           row.getString("index_name"),
+                           row.getFrozenMap("options", UTF8Type.instance, UTF8Type.instance).get("class_name"));
+        });
+        assertThat(custom).containsExactly(Map.entry("test_ks.sasi_t.sasi_t_v",
+                                                     "org.apache.cassandra.index.sasi.SASIIndex"));
+        assertReady(node, "--in-place");
+
+        Path indexes = tableDirectory(node, "system_schema", "indexes");
+        Path written = written(indexes, () -> node.writeRows("system_schema", "indexes", KEYSPACES_KEY, indexesKey,
+                                                             saiIndex("t_v_idx", "org.apache.cassandra.index.sai." +
+                                                                                 "StorageAttachedIndex"),
+                                                             saiIndex("t_w_idx", "sai"),
+                                                             saiIndex("t_x_idx", "SAI"),
+                                                             saiIndex("t_y_idx", "StorageAttachedIndex")));
+        assertThat(assertBlocked(node, "SAI_INDEXES", "--in-place").messages("SAI_INDEXES"))
+        .isEqualTo("SAI indexes in system_schema.indexes, whose class DSE 5.1.51 does not have: hcd_ks.t.t_v_idx, " +
+                   "hcd_ks.t.t_w_idx, hcd_ks.t.t_x_idx, hcd_ks.t.t_y_idx");
+        assertReady(node);
+        deleteSSTable(written);
+        assertReady(node, "--in-place");
+
+        // a system_schema.indexes that cannot be read: DSE's last sstable of the table cut short
+        Path data = indexes.resolve("me-6-big-Data.db");
+        Files.write(data, Arrays.copyOf(Files.readAllBytes(data), 7));
+        assertThat(assertBlocked(node, "SCHEMA_UNREADABLE", "--in-place").messages("SCHEMA_UNREADABLE"))
+        .matches(Pattern.quote("cannot read system_schema.indexes of the data directories: CorruptBlockException: (") +
+                 // the check reads a scratch copy of the table
+                 ".*/system_schema/indexes-[0-9a-f]{32}/me-6-big-Data\\.db" +
+                 Pattern.quote("): corruption detected, chunk at 0 of length 3 has mismatched checksums. Expected " +
+                               "15863552, but calculated -622307659"));
+    }
+
+    /** A custom index of {@code hcd_ks.t} named {@code name} of class {@code className}. */
+    private static DseNodeFixture.SchemaRow saiIndex(String name, String className)
+    {
+        return row("hcd_ks", "t", name).with("kind", "CUSTOM")
+                                       .with("options", Map.of("class_name", className, "target", "v"));
+    }
+
+    /** In place, a table directory of system or system_schema whose files cannot be listed refuses the rollback. */
+    @Test
+    public void inPlaceRefusesATableItCannotList() throws IOException
+    {
+        Dse51NodeFixture node = node();
+        Path local = tableDirectory(node, "system", "local");
+        withPermissions(local, "---------", () -> {
+            DsePreflightTest.Run run = run(node, "--in-place");
+            assertThat(run.exitCode).as("%s%s", run.out, run.err).isEqualTo(DsePreflight.EXIT_BLOCKED);
+            assertThat(run.messages("SSTABLE_HEADER"))
+            .startsWith("sstables of system and system_schema whose serialization header DSE 5.1.51's definition " +
+                        "of their table does not match: system.local " + local.getFileName() + " (its files cannot " +
+                        "be listed: ");
+        });
+    }
+
+    /**
+     * In place, definitions of system and system_schema in system_schema that are not DSE 5.1.51's refuse the
+     * rollback: one of a table DSE 5.1.51 does not have, which this software writes outside the mode; none for a
+     * table of DSE 5.1.51 with sstables; a system_schema.columns that cannot be read.
+     */
+    @Test
+    public void inPlaceRefusesDefinitionsOfTheLocalKeyspacesNotDse51s() throws IOException
+    {
+        Dse51NodeFixture node = node();
+        List<String> columnsKey = List.of("table_name", "column_name");
+        Path columns = tableDirectory(node, "system_schema", "columns");
+        Path written = written(columns, () -> node.writeRows("system_schema", "columns", KEYSPACES_KEY, columnsKey,
+                                                             row("system", "peers_v2", "peer")
+                                                             .with("kind", "partition_key")
+                                                             .with("position", 0)
+                                                             .with("type", "inet")
+                                                             .with("clustering_order", "none")
+                                                             .with("column_name_bytes", ByteBufferUtil.bytes("peer"))));
+        // the sstables are then not checked against the definitions: one DSE 5.1.51 does not describe is not reported
+        Path local = tableDirectory(node, "system", "local");
+        Path undescribed = written(local, () -> node.writeRows(m -> m.unbuild()
+                                                                       .addRegularColumn("broadcast_port",
+                                                                                         Int32Type.instance)
+                                                                       .build(),
+                                                                "system", "local", List.of("key"), List.of(),
+                                                                row("local").with("broadcast_port", 7000)));
+        assertThat(assertBlocked(node, "SCHEMA_DEFINITIONS", "--in-place").messages("SCHEMA_DEFINITIONS"))
+        .isEqualTo("system_schema defines tables of system and system_schema DSE 5.1.51 does not have, so its " +
+                   "definitions of these keyspaces were written by this software: system.peers_v2");
+        assertReady(node);
+        deleteSSTable(written);
+        // without the foreign definition, that sstable is reported
+        assertThat(assertBlocked(node, "SSTABLE_HEADER", "--in-place").messages("SSTABLE_HEADER"))
+        .isEqualTo("sstables of system and system_schema whose serialization header DSE 5.1.51's definition of " +
+                   "their table does not match: system.local " + undescribed.getFileName() + " (column " +
+                   "broadcast_port, which DSE 5.1.51 does not have)");
+        deleteSSTable(undescribed);
+
+        List<DseNodeFixture.SchemaRow> localColumns = new ArrayList<>();
+        DseTableReader.readBig(List.of(new File(node.data)), "system_schema", "columns", KEYSPACES_KEY, columnsKey,
+                               (row, cells) -> {
+                                   if (row.getString("keyspace_name").equals("system") &&
+                                       row.getString("table_name").equals("local"))
+                                       localColumns.add(row("system", "local", row.getString("column_name")));
+                               });
+        assertThat(localColumns).isNotEmpty();
+        written = written(columns, () -> node.deleteRows("system_schema", "columns", KEYSPACES_KEY, columnsKey,
+                                                         localColumns.toArray(new DseNodeFixture.SchemaRow[0])));
+        List<String> localSSTables = new ArrayList<>();
+        try (Stream<Path> files = Files.list(tableDirectory(node, "system", "local")))
+        {
+            files.map(f -> f.getFileName().toString()).filter(f -> f.endsWith("-Data.db")).sorted()
+                 .forEach(f -> localSSTables.add("system.local " + f + " (no definition of the table in " +
+                                                 "system_schema)"));
+        }
+        assertThat(localSSTables).isNotEmpty();
+        assertThat(assertBlocked(node, "SSTABLE_HEADER", "--in-place").messages("SSTABLE_HEADER"))
+        .isEqualTo("sstables of system and system_schema whose serialization header DSE 5.1.51's definition of " +
+                   "their table does not match: " + String.join(", ", localSSTables));
+        deleteSSTable(written);
+
+        try (Stream<Path> files = Files.list(columns))
+        {
+            for (Path data : (Iterable<Path>) files.filter(f -> f.toString().endsWith("-Data.db"))::iterator)
+                Files.write(data, Arrays.copyOf(Files.readAllBytes(data), 7));
+        }
+        assertThat(assertBlocked(node, "SCHEMA_UNREADABLE", "--in-place").messages("SCHEMA_UNREADABLE"))
+        .startsWith("cannot read system_schema.columns of the data directories: ");
+    }
+
+    /**
+     * In place, DSE 5.1.51 starts on the node's system.local, whose release version it parses as the version it
+     * upgrades from: a version with a build suffix refuses the rollback in place, as does a data directory without the
+     * node's data.
+     */
+    @Test
+    public void inPlaceRefusesASystemLocalDse51CannotStartOn() throws IOException
+    {
+        Dse51NodeFixture node = node();
+        Path local = tableDirectory(node, "system", "local");
+        Path written = written(local, () -> node.writeRows("system", "local", List.of("key"), List.of(),
+                                                           row("local").with("release_version",
+                                                                             "5.0.7.0-b403a0a6069c")));
+        assertThat(assertBlocked(node, "RELEASE_VERSION", "--in-place").messages("RELEASE_VERSION"))
+        .isEqualTo("system.local records the release version 5.0.7.0-b403a0a6069c, which DSE 5.1.51 cannot parse " +
+                   "at its start");
+        assertReady(node);
+        deleteSSTable(written);
+        written = written(local, () -> node.writeRows("system", "local", List.of("key"), List.of(),
+                                                      row("local").with("release_version", "5.0.7.0-SNAPSHOT")));
+        assertReady(node, "--in-place");
+        deleteSSTable(written);
+        // none: DSE 5.1.51 starts as on a new node
+        written = written(local, () -> node.writeRows("system", "local", List.of("key"), List.of(),
+                                                      row("local").with("release_version", null)));
+        assertReady(node, "--in-place");
+        deleteSSTable(written);
+
+        Path empty = temporaryFolder.newFolder().toPath();
+        DsePreflightTest.Run elsewhere = run(node, "--in-place", "--data-dir", empty.toString());
+        assertThat(elsewhere.exitCode).as("%s%s", elsewhere.out, elsewhere.err).isEqualTo(DsePreflight.EXIT_BLOCKED);
+        assertThat(elsewhere.codes(Finding.Severity.BLOCKING)).contains("NODE_DATA_MISSING");
+        assertThat(elsewhere.findings("NODE_DATA_MISSING")).extracting(f -> f.message)
+        .containsExactly("no row of system.local in [" + empty + "], so they do not hold this node's data",
+                         "no definition of the tables of system and system_schema in system_schema.columns of [" +
+                         empty + "], so they do not hold this node's data");
+
+        Path columns = tableDirectory(node, "system_schema", "columns");
+        Path aside = Files.move(columns, temporaryFolder.newFolder().toPath().resolve(columns.getFileName()));
+        try
+        {
+            DsePreflightTest.Run withoutColumns = run(node, "--in-place");
+            assertThat(withoutColumns.codes(Finding.Severity.BLOCKING))
+            .as("%s%s", withoutColumns.out, withoutColumns.err)
+            .containsExactly("NODE_DATA_MISSING");
+            assertThat(withoutColumns.messages("NODE_DATA_MISSING"))
+            .isEqualTo("no definition of the tables of system and system_schema in system_schema.columns of [" +
+                       node.data + "], so they do not hold this node's data");
+        }
+        finally
+        {
+            Files.move(aside, columns);
+        }
+
+        deleteTree(local);
+        DsePreflightTest.Run withoutLocal = run(node, "--in-place");
+        assertThat(withoutLocal.codes(Finding.Severity.BLOCKING)).as("%s%s", withoutLocal.out, withoutLocal.err)
+                                                                 .containsExactly("NODE_DATA_MISSING");
+        assertThat(withoutLocal.messages("NODE_DATA_MISSING"))
+        .isEqualTo("no row of system.local in [" + node.data + "], so they do not hold this node's data");
+    }
+
+    /** The release versions DSE 5.1.51's CassandraVersion parses, as its jar does. */
+    @Test
+    public void theReleaseVersionsDse51Parses()
+    {
+        // it strips the first -SNAPSHOT, wherever it is
+        for (String version : List.of("5.0.7.0", "5.0.7.0-SNAPSHOT", "3.11.3.5151", "4.0.11.0", "5.0.7", "5.0",
+                                      "5.0.7-SNAPSHOT-abc"))
+            assertThat(Dse51RollbackInspection.isDse51Version(version)).as(version).isTrue();
+        for (String version : List.of("5.0.7.0-b403a0a6069c", "5.0.7.0-SNAPSHOT-b403a0a6069c", "5.0.7.0-abc", "5",
+                                      "5.0.x", "five"))
+            assertThat(Dse51RollbackInspection.isDse51Version(version)).as(version).isFalse();
+    }
+
+    /** --in-place is an option of the rollback check, which then takes no snapshot. */
+    @Test
+    public void inPlaceIsAnOptionOfTheCheckWithoutASnapshot() throws IOException
+    {
+        Dse51NodeFixture node = node();
+        DsePreflightTest.Run withSnapshot = run(node, "--in-place", "--snapshot", TAG);
+        assertThat(withSnapshot.exitCode).isEqualTo(DsePreflight.EXIT_ERROR);
+        assertThat(withSnapshot.err).startsWith("--snapshot does not apply to --rollback-check --in-place\n");
+        Path json = temporaryFolder.getRoot().toPath().resolve("misuse.json");
+        DsePreflightTest.Run inspection = DsePreflightTest.run(json, node.args("--in-place"));
+        assertThat(inspection.exitCode).isEqualTo(DsePreflight.EXIT_ERROR);
+        assertThat(inspection.err).startsWith("--in-place applies only to --rollback-check\n");
+        DsePreflightTest.Run paxos = DsePreflightTest.run(json, node.args("--paxos-rollback", "--in-place"));
+        assertThat(paxos.exitCode).isEqualTo(DsePreflight.EXIT_ERROR);
+        assertThat(paxos.err).startsWith("--in-place does not apply to --paxos-rollback\n");
+        // without --json, which the copy of the truncation records does not take
+        ByteArrayOutputStream truncation = new ByteArrayOutputStream();
+        assertThat(DsePreflight.run(node.args("--truncation-records", "--in-place"),
+                                    new PrintStream(new ByteArrayOutputStream()),
+                                    new PrintStream(truncation, true, StandardCharsets.UTF_8)))
+        .isEqualTo(DsePreflight.EXIT_ERROR);
+        assertThat(truncation.toString(StandardCharsets.UTF_8))
+        .startsWith("--in-place does not apply to --truncation-records\n");
+        DsePreflightTest.Run aggregate = DsePreflightTest.run(json, "--aggregate",
+                                                              temporaryFolder.newFolder().toString(), "--in-place");
+        assertThat(aggregate.exitCode).isEqualTo(DsePreflight.EXIT_ERROR);
+        assertThat(aggregate.err).startsWith("--in-place does not apply to --aggregate\n");
     }
 
     /** The aggregate takes no report of the check: it is unreadable as a node report. */
