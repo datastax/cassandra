@@ -548,8 +548,8 @@ public class StorageAttachedIndex implements Index
         return String.format("The current sstables have other indexes using the on-disk format version %s, " +
                              "which is not compatible with vector indexes. " +
                              "The minimum version that supports vectors is %s. %s " +
-                             "Then run nodetool upgradesstables -a, and create the index again or, if it exists, " +
-                             "rebuild it.",
+                             "Then run nodetool upgradesstables -a to upgrade the existing indexes, " +
+                             "and create this index again or, if it exists, rebuild it.",
                              existingVersion,
                              Version.JVECTOR_EARLIEST,
                              selectVectorVersion());
