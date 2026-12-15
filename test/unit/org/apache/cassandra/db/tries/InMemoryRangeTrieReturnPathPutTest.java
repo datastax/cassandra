@@ -26,6 +26,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.stream.Collectors;
 
+import com.google.common.collect.Iterators;
 import org.junit.BeforeClass;
 import org.junit.Test;
 
@@ -34,6 +35,7 @@ import org.apache.cassandra.utils.bytecomparable.ByteComparable;
 
 import static org.apache.cassandra.db.tries.TrieUtil.VERSION;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
@@ -543,6 +545,33 @@ public class InMemoryRangeTrieReturnPathPutTest
         assertEquals("1/1", sides(trie.applicableRange(comparable(key + "c"))));
 
         trie.putSingleton(comparable(key + "b"), before(key + "b", 1, 2).state(), after(key + "b", 2, 1).state(), (e, u) -> null);
+        trie.putSingleton(comparable(key), before(key, -1, 1).state(), after(key, 1, -1).state(), (e, u) -> null);
+        assertTrue(trie.isEmpty());
+        assertEquals(0, trie.valuesCount());
+    }
+
+    @Test
+    public void testChildlessPrefixAtPtr0() throws TrieSpaceExhaustedException
+    {
+        String key = "a";
+        String key0 = key + (char) 0;
+        InMemoryRangeTrie<TestRangeState> trie = InMemoryRangeTrie.shortLived(VERSION);
+        trie.putSingleton(comparable(key), before(key, -1, 1).state(), after(key, 1, -1).state(), (e, u) -> u);
+        trie.putSingleton(comparable(key0), before(key0, 1, 2).state(), after(key0, 2, 1).state(), (e, u) -> u);
+        assertEquals(4, trie.valuesCount());
+        assertEquals("2/2", sides(trie.applicableRange(comparable(key0 + "c"))));
+        assertEquals("1/1", sides(trie.applicableRange(comparable(key + "c"))));
+        ByteComparable key00 = comparable(key0 + (char) 0);
+        // A bug in getChild meant that we could interpret NONE as a chain when a prefix has no child, attaching
+        // a prefix to that interpretation, resulting in a path below the key0 position.
+        // Check that the trie does not have a node for key00.
+        var c = trie.cursor(Direction.FORWARD);
+        assertFalse(c.descendAlong(key00.asComparableBytes(VERSION)));
+        // or any value below key0
+        trie.forEachEntry((p, v) -> assertFalse(ByteComparable.length(p, VERSION) > 2));
+        assertEquals(4, Iterators.size(trie.valueIterator()));
+
+        trie.putSingleton(comparable(key0), before(key0, 1, 2).state(), after(key0, 2, 1).state(), (e, u) -> null);
         trie.putSingleton(comparable(key), before(key, -1, 1).state(), after(key, 1, -1).state(), (e, u) -> null);
         assertTrue(trie.isEmpty());
         assertEquals(0, trie.valuesCount());
