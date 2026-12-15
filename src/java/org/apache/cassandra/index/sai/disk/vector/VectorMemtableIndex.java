@@ -104,9 +104,9 @@ public class VectorMemtableIndex extends AbstractMemtableIndex
 
     /** Whether this index builds its graph with compressed codes and reranks with full-precision vectors. */
     @VisibleForTesting
-    public boolean hasCompressedLiveIndex()
+    public boolean hasStreamingIndex()
     {
-        return graph.hasCompressedLiveIndex();
+        return graph.hasStreamingIndex();
     }
 
     /** The number of distinct vectors that keep their own full-precision copy rather than reading the memtable's. */
@@ -116,24 +116,30 @@ public class VectorMemtableIndex extends AbstractMemtableIndex
         return graph.vectorsHoldingCopies();
     }
 
-    /** The model this index's live index started from; null when it started cold, and for full-precision indexes. */
+    /**
+     * The model this index's streaming index started from; null when it started cold, and for full-precision indexes.
+     * 
+     */
     @VisibleForTesting
-    public Object liveIndexStartModel()
+    public Object streamingIndexStartModel()
     {
-        return graph.liveIndexStartModel();
+        return graph.streamingIndexStartModel();
     }
 
-    /** Whether the live index has a training or encoding waiting or under way; see {@link CassandraOnHeapGraph}. */
+    /**
+     * Whether the streaming index has a training or encoding waiting or under way; see {@link CassandraOnHeapGraph}.
+     * 
+     */
     @VisibleForTesting
-    public boolean isLiveIndexTraining()
+    public boolean isStreamingIndexTraining()
     {
-        return graph.isLiveIndexTraining();
+        return graph.isStreamingIndexTraining();
     }
 
-    /** Stops the live index's background work before the memtable frees its vectors; see {@link IndexContext}. */
-    public void closeLiveIndex()
+    /** Stops the streaming index's background work before the memtable frees its vectors; see {@link IndexContext}. */
+    public void closeStreamingIndex()
     {
-        graph.closeLiveIndex();
+        graph.closeStreamingIndex();
     }
 
     @Override

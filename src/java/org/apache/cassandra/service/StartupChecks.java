@@ -67,7 +67,6 @@ import org.apache.cassandra.dht.Murmur3Partitioner;
 import org.apache.cassandra.exceptions.ConfigurationException;
 import org.apache.cassandra.exceptions.StartupException;
 import org.apache.cassandra.index.sai.StorageAttachedIndex;
-import org.apache.cassandra.index.sai.disk.vector.JVectorVersionUtil;
 import org.apache.cassandra.io.sstable.Descriptor;
 import org.apache.cassandra.io.sstable.UUIDBasedSSTableId;
 import org.apache.cassandra.io.sstable.format.bti.BtiFormat;
@@ -922,9 +921,15 @@ public class StartupChecks
         {
             if (options.isDisabled(getStartupCheckType()))
                 return;
-            String error = JVectorVersionUtil.liveIndexSettingsError();
-            if (error != null)
-                throw new StartupException(StartupException.ERR_WRONG_CONFIG, error);
+            var kind = CassandraRelevantProperties.SAI_VECTOR_MEMTABLE_INDEX_QUANTIZATION;
+            List<String> kinds = List.of("fp", "aint8");
+            if (kinds.stream().noneMatch(kind.getString()::equalsIgnoreCase))
+                throw new StartupException(StartupException.ERR_WRONG_CONFIG,
+                                           kind.getKey() + " must be one of " + String.join(", ", kinds) + ", got " + kind.getString());
+            var training = CassandraRelevantProperties.SAI_VECTOR_MEMTABLE_INDEX_TRAINING_VECTORS;
+            if (training.getInt() < 0)
+                throw new StartupException(StartupException.ERR_WRONG_CONFIG,
+                                           training.getKey() + " must not be negative, got " + training.getInt());
         }
     };
 

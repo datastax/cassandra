@@ -1045,18 +1045,17 @@ public enum CassandraRelevantProperties
     // Use non-positive value to disable it. When num of rows in SAI vector memtable index reaches the threshold, it triggers flush
     SAI_VECTOR_FLUSH_THRESHOLD_MAX_ROWS("cassandra.sai.vector_flush_threshold_max_rows", "-1"),
 
-    // How memtable vector indexes build and search their graphs: fp (full-precision vectors, the default) or aint8
-    // (Affine INT8 codes, reranked with the full-precision vectors read in place from the memtable's stored cells; on
-    // trie, stage 2 and 3 trie, and skip-list memtables, others keep the full-precision index). Read when each memtable
-    // index is created, so a change applies from the next memtable. Flushed segments are written the same way whatever
-    // the memtable index used.
-    SAI_VECTOR_LIVE_INDEX("cassandra.sai.vector.live_index", "fp"),
     // Whether a compressed memtable index that never fixed its model fixes it at flush from the vectors it has, so the
-    // next memtable index starts from it; off by default (a flush trains no live index model)
-    SAI_VECTOR_LIVE_INDEX_FINISH_MODEL_AT_FLUSH("cassandra.sai.vector.live_index_finish_model_at_flush", "false"),
+    // next memtable index starts from it; off by default (a flush trains no streaming index model)
+    SAI_VECTOR_MEMTABLE_INDEX_FINISH_MODEL_AT_FLUSH("cassandra.sai.vector.memtable_index.finish_model_at_flush", "false"),
+    // How memtable vector indexes build and search their graphs: fp (full-precision vectors, the default) or aint8
+    // (Affine INT8 codes, reranked with the full-precision vectors read in place from the memtable's stored cells, on
+    // every memtable type). Read when each memtable index is created, so a change applies from the next memtable.
+    // Flushed segments are written the same way whatever the memtable index used.
+    SAI_VECTOR_MEMTABLE_INDEX_QUANTIZATION("cassandra.sai.vector.memtable_index.quantization", "fp"),
     // Vectors a compressed memtable index records, and searches exactly, before it fixes its model (for Affine INT8,
     // the mean it centers on) when it has none to start from; 0 uses JVector's default
-    SAI_VECTOR_LIVE_INDEX_TRAINING_VECTORS("cassandra.sai.vector.live_index_training_vectors", "0"),
+    SAI_VECTOR_MEMTABLE_INDEX_TRAINING_VECTORS("cassandra.sai.vector.memtable_index.training_vectors", "0"),
 
     // NVQ number of subvectors. This isn't really expected to change much so we're only exposing
     // it as a global variable in case it's needed.
