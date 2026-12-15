@@ -70,9 +70,9 @@ public class IndexWriterConfig
                                                                 .map(Enum::name)
                                                                 .collect(Collectors.joining(", "));
 
-    private static final String validQuantizations = Arrays.stream(Quantization.values())
-                                                           .map(q -> "'" + q.name().toLowerCase(Locale.ROOT) + "'")
-                                                           .collect(Collectors.joining(" or "));
+    private static final String VALID_QUANTIZATIONS = Arrays.stream(Quantization.values())
+                                                            .map(q -> "'" + q.name().toLowerCase(Locale.ROOT) + "'")
+                                                            .collect(Collectors.joining(" or "));
 
     private static final VectorSourceModel DEFAULT_SOURCE_MODEL = VectorSourceModel.OTHER;
 
@@ -103,7 +103,7 @@ public class IndexWriterConfig
     private final Float neighborhoodOverflow; // default varies for in memory/compaction build
     private final Float alpha; // default varies for in memory/compaction build
     private final boolean enableHierarchy; // defaults to false
-    private final Quantization quantization; // defaults to PQ
+    private final Quantization quantizationType; // defaults to PQ
     private final Integer quantizedBytes; // PQ code bytes; see getPreferredCompression
 
     /** How an index quantizes its vectors on disk, set with the {@code quantization} index option. */
@@ -177,7 +177,7 @@ public class IndexWriterConfig
         this.neighborhoodOverflow = neighborhoodOverflow;
         this.alpha = alpha;
         this.enableHierarchy = enableHierarchy;
-        this.quantization = quantization;
+        this.quantizationType = quantization;
         this.quantizedBytes = quantizedBytes;
     }
 
@@ -244,7 +244,7 @@ public class IndexWriterConfig
 
     public Quantization getQuantization()
     {
-        return quantization;
+        return quantizationType;
     }
 
     /**
@@ -453,7 +453,7 @@ public class IndexWriterConfig
                 catch (IllegalArgumentException e)
                 {
                     throw new InvalidRequestException(String.format("Quantization must be %s%s, was '%s'",
-                                                                  validQuantizations, forIndex(indexName), value));
+                                                                  VALID_QUANTIZATIONS, forIndex(indexName), value));
                 }
             }
 
@@ -527,7 +527,7 @@ public class IndexWriterConfig
                              NEIGHBORHOOD_OVERFLOW, neighborhoodOverflow,
                              ALPHA, alpha,
                              ENABLE_HIERARCHY, enableHierarchy,
-                             QUANTIZATION, quantization,
+                             QUANTIZATION, quantizationType,
                              QUANTIZED_BYTES, quantizedBytes);
     }
 }
