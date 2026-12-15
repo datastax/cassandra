@@ -76,13 +76,13 @@ public final class DsePreflight
                                 "       dsepreflight --paxos-rollback [options]   " +
                                 "list the open Paxos rounds and lost commits of a node to roll back to DSE\n" +
                                 "       dsepreflight --rollback-check [options]   " +
-                                "check a node to roll back to DSE 5.1\n" +
+                                "check a node to roll back to DSE 5.1 (--in-place: without the restore)\n" +
                                 "       dsepreflight --truncation-records [options]   " +
                                 "copy the truncation records of a node to roll back to DSE 6";
     /** The options of the Paxos rollback mode only. */
     static final List<String> PAXOS_ROLLBACK_ONLY = List.of("snapshot", "dc", "serial-consistency", "cql");
     /** The options the Paxos rollback mode does not take. */
-    static final List<String> PAXOS_ROLLBACK_EXCLUDED = List.of("aggregate", "commitlog-dir", "hints-dir",
+    static final List<String> PAXOS_ROLLBACK_EXCLUDED = List.of("aggregate", "commitlog-dir", "hints-dir", "in-place",
                                                                 "jvm-options", "rollback-check", "saved-caches-dir",
                                                                 "truncation-records");
     /** The options the aggregate mode takes; it refuses every other, so that none is silently ignored. */
@@ -90,7 +90,7 @@ public final class DsePreflight
     /** The options the rollback check takes; it refuses every other, so that none is silently ignored. */
     static final Set<String> ROLLBACK_CHECK_OPTIONS = Set.of("rollback-check", "dse-home", "conf-dir", "cassandra-yaml",
                                                              "data-dir", "metadata-dir", "commitlog-dir", "hints-dir",
-                                                             "saved-caches-dir", "snapshot", "json");
+                                                             "saved-caches-dir", "snapshot", "in-place", "json");
     /** The options the copy of the truncation records takes; it refuses every other. */
     static final Set<String> TRUNCATION_RECORDS_OPTIONS = Set.of("truncation-records", "dse-home", "conf-dir",
                                                                  "cassandra-yaml", "dse-yaml", "data-dir",
@@ -300,6 +300,8 @@ public final class DsePreflight
             for (Option option : options.getOptions())
                 if (!ROLLBACK_CHECK_OPTIONS.contains(option.getLongOpt()) && cmd.hasOption(option.getLongOpt()))
                     return "--" + option.getLongOpt() + " does not apply to --rollback-check";
+            if (cmd.hasOption("in-place") && cmd.hasOption("snapshot"))
+                return "--snapshot does not apply to --rollback-check --in-place";
             return null;
         }
         if (cmd.hasOption("truncation-records"))
@@ -309,8 +311,9 @@ public final class DsePreflight
                     return "--" + option.getLongOpt() + " does not apply to --truncation-records";
             return null;
         }
-        if (cmd.hasOption("saved-caches-dir"))
-            return "--saved-caches-dir applies only to --rollback-check";
+        for (String option : List.of("saved-caches-dir", "in-place"))
+            if (cmd.hasOption(option))
+                return "--" + option + " applies only to --rollback-check";
         for (String option : PAXOS_ROLLBACK_ONLY)
             if (cmd.hasOption(option))
                 return "--" + option + " applies only to --paxos-rollback" +
@@ -393,7 +396,10 @@ public final class DsePreflight
         return PaxosRollbackReport.NEEDS_ATTENTION.equals(report.result) ? EXIT_BLOCKED : EXIT_READY;
     }
 
-    /** The rollback check: whether a drained node of HCD 2.0 in {@code DSE_5_1} mode can go back to DSE 5.1. */
+    /**
+     * The rollback check: whether a drained node of HCD 2.0 in {@code DSE_5_1} mode can go back to DSE 5.1, with the
+     * restore of the snapshot or, with {@code --in-place}, without it.
+     */
     private static int rollbackCheck(CommandLine cmd, PrintStream out, PrintStream err) throws IOException
     {
         NodeLayout layout = layout(cmd);
@@ -411,11 +417,13 @@ public final class DsePreflight
             return EXIT_ERROR;
         }
         Path savedCaches = path(cmd, "saved-caches-dir");
-        NodeReport report = new Dse51RollbackInspection(layout, snapshot, savedCaches == null ? null
-                                                                                             : new File(savedCaches))
+        boolean inPlace = cmd.hasOption("in-place");
+        NodeReport report = new Dse51RollbackInspection(layout, inPlace, snapshot,
+                                                        savedCaches == null ? null : new File(savedCaches))
                             .inspect(hostname());
         // printed first, so that a report that cannot be written as JSON still leaves the findings with the operator
-        out.println("DSE 5.1 rollback check of this node (" + NodeReport.TOOL + ' ' + report.softwareVersion + ')');
+        out.println("DSE 5.1 rollback check of this node" + (inPlace ? ", in place" : "") + " (" + NodeReport.TOOL +
+                    ' ' + report.softwareVersion + ')');
         out.println("Host: " + report.hostname);
         out.println();
         out.println("Result: " + report.result + " (" + report.count(Finding.Severity.BLOCKING) + " blocking, " +
@@ -684,8 +692,13 @@ public final class DsePreflight
                                       "an open Paxos round, and those with a commit of HCD 2.0 the snapshot does not " +
                                       "hold, and write the serial reads that protect them").build());
         options.addOption(Option.builder().longOpt("snapshot").hasArg().argName("tag")
-                                .desc("with --paxos-rollback or --rollback-check: the snapshot the rollback " +
-                                      "restores; default the only pre-hcd-* snapshot of the node").build());
+                                .desc("with --paxos-rollback or --rollback-check (not with --in-place): the " +
+                                      "snapshot the rollback restores; default the only pre-hcd-* snapshot of the " +
+                                      "node").build());
+        options.addOption(Option.builder().longOpt("in-place")
+                                .desc("with --rollback-check: check the rollback in place, which starts DSE 5.1 on " +
+                                      "system and system_schema as HCD 2.0 left them, instead of the rollback that " +
+                                      "restores them from the snapshot").build());
         options.addOption(Option.builder().longOpt("dc").hasArg().argName("name")
                                 .desc("with --paxos-rollback: this node's data center; default from nodes/local " +
                                       "(DSE 6) or system.local of the snapshot (DSE 5.1), else " +
@@ -704,7 +717,9 @@ public final class DsePreflight
                                 .desc("instead of inspecting a DSE node: on a node to roll back to DSE 5.1, HCD 2.0 " +
                                       "stopped after its drain, system and system_schema not restored and DSE 5.1 " +
                                       "not started, check that DSE 5.1 can start on the files HCD 2.0 left, and list " +
-                                      "those the rollback removes and keeps").build());
+                                      "those the rollback removes and keeps, for the rollback from the snapshot or, " +
+                                      "with --in-place, in place")
+                                .build());
         options.addOption(Option.builder().longOpt("truncation-records")
                                 .desc("instead of inspecting a DSE node: on a node to roll back to DSE 6, HCD 2.0 " +
                                       "and DSE stopped and system not restored, copy the truncation records of " +
@@ -723,8 +738,9 @@ public final class DsePreflight
                                       "together. With --paxos-rollback, lists the open Paxos rounds of a node to " +
                                       "roll back to DSE and the commits its restore drops, and writes their serial " +
                                       "reads. With --rollback-check, checks a node of HCD 2.0 to roll back to DSE " +
-                                      "5.1. With --truncation-records, copies the truncation records of a node of " +
-                                      "HCD 2.0 to roll back to DSE 6 into nodes/local.\n\n",
+                                      "5.1, from the snapshot or, with --in-place, in place. With " +
+                                      "--truncation-records, copies the truncation records of a node of HCD 2.0 to " +
+                                      "roll back to DSE 6 into nodes/local.\n\n",
                                       options, 2, 2,
                                       "\nExit codes: 0 ready (warnings allowed), " +
                                       "1 blocking findings or cluster not ready, " +

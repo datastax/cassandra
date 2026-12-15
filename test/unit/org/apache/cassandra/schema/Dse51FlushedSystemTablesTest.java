@@ -190,4 +190,10 @@ public class Dse51FlushedSystemTablesTest extends DseFlushedSystemTablesTestBase
         assertThat(cell).as("%s of %s", column, row.clustering().toString(metadata)).isNotNull();
         return cell;
     }
+
+    @Test
+    public void queriesSeeDsesSystemTables() throws Throwable
+    {
+        assertQueriesSeeDsesSystemTables();
+    }
 }
