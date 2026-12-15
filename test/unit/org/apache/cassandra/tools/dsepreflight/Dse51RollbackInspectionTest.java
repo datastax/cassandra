@@ -1176,10 +1176,16 @@ public class Dse51RollbackInspectionTest
         // system.peers, which the check in place reads for its headers only
         Path peers = tableDirectory(node, "system", "peers");
         List<Path> corrupt = corrupt(peers);
-        assertThat(assertBlocked(node, "SSTABLE_HEADER", "--in-place").messages("SSTABLE_HEADER"))
-        .startsWith(refused + "system.peers me-900300-big-Data.db (its serialization header cannot be read: ");
-        for (Path file : corrupt)
-            Files.delete(file);
+        try
+        {
+            assertThat(assertBlocked(node, "SSTABLE_HEADER", "--in-place").messages("SSTABLE_HEADER"))
+            .startsWith(refused + "system.peers me-900300-big-Data.db (its serialization header cannot be read: ");
+        }
+        finally
+        {
+            for (Path file : corrupt)
+                Files.delete(file);
+        }
 
         // system.local and system.paxos, which it also reads (the node has never written to system.paxos)
         String paxos = "paxos-" + TableId.forSystemTable("system", "paxos").toHexString();
@@ -1188,13 +1194,20 @@ public class Dse51RollbackInspectionTest
         {
             String code = table.toUpperCase() + "_UNREADABLE";
             corrupt = corrupt(tableDirectory(node, "system", table));
-            DsePreflightTest.Run unreadable = run(node, "--in-place");
-            assertThat(unreadable.codes(Finding.Severity.BLOCKING)).as("%s%s", unreadable.out, unreadable.err)
-                                                                   .containsExactlyInAnyOrder("SSTABLE_HEADER", code);
-            assertThat(unreadable.messages(code))
-            .startsWith("cannot read system." + table + " of the data directories: ");
-            for (Path file : corrupt)
-                Files.delete(file);
+            try
+            {
+                DsePreflightTest.Run unreadable = run(node, "--in-place");
+                assertThat(unreadable.codes(Finding.Severity.BLOCKING))
+                .as("%s%s", unreadable.out, unreadable.err)
+                .containsExactlyInAnyOrder("SSTABLE_HEADER", code);
+                assertThat(unreadable.messages(code))
+                .startsWith("cannot read system." + table + " of the data directories: ");
+            }
+            finally
+            {
+                for (Path file : corrupt)
+                    Files.delete(file);
+            }
         }
         assertReady(node, "--in-place");
     }
@@ -1482,13 +1495,20 @@ public class Dse51RollbackInspectionTest
 
         Path columns = tableDirectory(node, "system_schema", "columns");
         Path aside = Files.move(columns, temporaryFolder.newFolder().toPath().resolve(columns.getFileName()));
-        DsePreflightTest.Run withoutColumns = run(node, "--in-place");
-        assertThat(withoutColumns.codes(Finding.Severity.BLOCKING)).as("%s%s", withoutColumns.out, withoutColumns.err)
-                                                                   .containsExactly("NODE_DATA_MISSING");
-        assertThat(withoutColumns.messages("NODE_DATA_MISSING"))
-        .isEqualTo("no definition of the tables of system and system_schema in system_schema.columns of [" +
-                   node.data + "], so they do not hold this node's data");
-        Files.move(aside, columns);
+        try
+        {
+            DsePreflightTest.Run withoutColumns = run(node, "--in-place");
+            assertThat(withoutColumns.codes(Finding.Severity.BLOCKING))
+            .as("%s%s", withoutColumns.out, withoutColumns.err)
+            .containsExactly("NODE_DATA_MISSING");
+            assertThat(withoutColumns.messages("NODE_DATA_MISSING"))
+            .isEqualTo("no definition of the tables of system and system_schema in system_schema.columns of [" +
+                       node.data + "], so they do not hold this node's data");
+        }
+        finally
+        {
+            Files.move(aside, columns);
+        }
 
         deleteTree(local);
         DsePreflightTest.Run withoutLocal = run(node, "--in-place");
@@ -1502,7 +1522,9 @@ public class Dse51RollbackInspectionTest
     @Test
     public void theReleaseVersionsDse51Parses()
     {
-        for (String version : List.of("5.0.7.0", "5.0.7.0-SNAPSHOT", "3.11.3.5151", "4.0.11.0", "5.0.7", "5.0"))
+        // it strips the first -SNAPSHOT, wherever it is
+        for (String version : List.of("5.0.7.0", "5.0.7.0-SNAPSHOT", "3.11.3.5151", "4.0.11.0", "5.0.7", "5.0",
+                                      "5.0.7-SNAPSHOT-abc"))
             assertThat(Dse51RollbackInspection.isDse51Version(version)).as(version).isTrue();
         for (String version : List.of("5.0.7.0-b403a0a6069c", "5.0.7.0-SNAPSHOT-b403a0a6069c", "5.0.7.0-abc", "5",
                                       "5.0.x", "five"))

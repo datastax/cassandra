@@ -27,6 +27,7 @@ import java.util.UUID;
 import org.apache.cassandra.batchlog.Batch;
 import org.apache.cassandra.batchlog.BatchlogManager;
 import org.apache.cassandra.cql3.CQLTester;
+import org.apache.cassandra.cql3.UntypedResultSet;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.Keyspace;
 import org.apache.cassandra.db.Mutation;
@@ -34,6 +35,7 @@ import org.apache.cassandra.db.SystemKeyspace;
 import org.apache.cassandra.db.marshal.AbstractType;
 import org.apache.cassandra.db.marshal.CompositeType;
 import org.apache.cassandra.db.partitions.PartitionUpdate;
+import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.io.sstable.SequenceBasedSSTableId;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.locator.InetAddressAndPort;
@@ -47,6 +49,7 @@ import org.apache.cassandra.utils.MD5Digest;
 import org.apache.cassandra.utils.TimeUUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * The writers of the local system tables and the check of the flushed sstables against DSE's definitions of the
@@ -66,6 +69,20 @@ public abstract class DseFlushedSystemTablesTestBase extends CQLTester
         final Map<String, String> columns = new HashMap<>();
         String partitionKey;
         final List<String> clustering = new ArrayList<>();
+    }
+
+    /**
+     * The CQL queries of a node in the mode see DSE's system tables: no port column of system.local is written, and the
+     * id of system.compaction_history is a uuid, which toTimestamp refuses.
+     */
+    protected void assertQueriesSeeDsesSystemTables() throws Throwable
+    {
+        UntypedResultSet.Row local = execute("SELECT broadcast_port, listen_port, rpc_port FROM system.local").one();
+        for (String column : List.of("broadcast_port", "listen_port", "rpc_port"))
+            assertThat(local.has(column)).as(column).isFalse();
+        assertThatThrownBy(() -> execute("SELECT toTimestamp(id) FROM system.compaction_history"))
+        .isInstanceOf(InvalidRequestException.class)
+        .hasMessageStartingWith("Invalid call to function totimestamp, none of its type signatures match");
     }
 
     /**

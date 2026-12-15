@@ -202,8 +202,7 @@ public class Dse51RollbackInPlaceOfAFlushedNodeTest extends DseFlushedSystemTabl
         DsePreflightTest.Run fromTheSnapshot = DsePreflightTest.run(json, node.rollbackCheckArgs());
         assertThat(fromTheSnapshot.codes(Finding.Severity.BLOCKING))
         .as("%s%s", fromTheSnapshot.out, fromTheSnapshot.err)
-        .isNotEmpty()
-        .doesNotContain("PAXOS_WITHOUT_TTL");
+        .containsExactlyInAnyOrder("SNAPSHOT_MISSING", "PENDING_BATCHES");
 
         // deleted, the row is no longer read
         QueryProcessor.executeInternal("DELETE FROM system." + SystemKeyspace.PAXOS + " WHERE row_key = ? AND " +

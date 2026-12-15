@@ -35,7 +35,6 @@ import org.apache.cassandra.config.Config;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.cql3.ColumnIdentifier;
-import org.apache.cassandra.cql3.UntypedResultSet;
 import org.apache.cassandra.db.marshal.Int32Type;
 import org.apache.cassandra.db.marshal.UTF8Type;
 import org.apache.cassandra.db.rows.Cell;
@@ -46,7 +45,6 @@ import org.apache.cassandra.dht.Murmur3Partitioner;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.dsecompat.Dse51Fixtures;
 import org.apache.cassandra.dsecompat.DseFixtures;
-import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.io.sstable.Descriptor;
 import org.apache.cassandra.io.sstable.ISSTableScanner;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
@@ -58,7 +56,6 @@ import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_ALLOW_DDL;
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * A node started in the DSE 5.1 mode runs the writers of the local system tables (system.local, peers, peer_events,
@@ -115,20 +112,6 @@ public class Dse51FlushedSystemTablesTest extends DseFlushedSystemTablesTestBase
         // system.local, flushed without its port columns, is read back with the configured ports
         assertThat(new NodesPersistence().loadLocal().getBroadcastAddressAndPort())
         .isEqualTo(FBUtilities.getBroadcastAddressAndPort());
-    }
-
-    /**
-     * Through the node, clients see DSE 5.1.51's system tables: no port column of system.local is written, and the id
-     * of system.compaction_history is a uuid, which toTimestamp refuses.
-     */
-    @Test
-    public void clientsSeeDse51sSystemTables() throws Throwable
-    {
-        UntypedResultSet.Row local = execute("SELECT broadcast_port, listen_port, rpc_port FROM system.local").one();
-        for (String column : List.of("broadcast_port", "listen_port", "rpc_port"))
-            assertThat(local.has(column)).as(column).isFalse();
-        assertThatThrownBy(() -> execute("SELECT toTimestamp(id) FROM system.compaction_history"))
-        .isInstanceOf(InvalidRequestException.class);
     }
 
     /** The tables of DSE 5.1.51's {@link #KEYSPACES}, from the rows of its {@code system_schema.columns}. */
@@ -206,5 +189,11 @@ public class Dse51FlushedSystemTablesTest extends DseFlushedSystemTablesTestBase
         Cell<?> cell = row.getCell(metadata.getColumn(ColumnIdentifier.getInterned(column, true)));
         assertThat(cell).as("%s of %s", column, row.clustering().toString(metadata)).isNotNull();
         return cell;
+    }
+
+    @Test
+    public void queriesSeeDsesSystemTables() throws Throwable
+    {
+        assertQueriesSeeDsesSystemTables();
     }
 }
