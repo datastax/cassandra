@@ -389,7 +389,12 @@ public class Version implements Comparable<Version>
          */
         Selector DEFAULT = CassandraRelevantProperties.SAI_CURRENT_VERSION.isPresent()
                            ? keyspace -> DEFAULT_VERSION
-                           : keyspace -> StorageCompatibilityMode.current().isBefore(5) ? EC : DEFAULT_VERSION;
+                           : keyspace -> getCompatibleVersion();
+
+        private static Version getCompatibleVersion()
+        {
+            return StorageCompatibilityMode.current().isBefore(5) ? EC : DEFAULT_VERSION;
+        }
 
         /**
          * @param keyspace the keyspace for which to select a version, assumed to belong to an existing keyspace.
