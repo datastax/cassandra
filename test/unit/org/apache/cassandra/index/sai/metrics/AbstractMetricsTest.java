@@ -96,6 +96,20 @@ public abstract class AbstractMetricsTest extends SAITester
         }, 10, TimeUnit.SECONDS);
     }
 
+    protected void waitForHistogramMaxEquals(ObjectName name, long max)
+    {
+        waitForAssert(() -> {
+            try
+            {
+                assertEquals(max, getMBeanAttribute(name, "Max"));
+            }
+            catch (Throwable ex)
+            {
+                throw Throwables.unchecked(ex);
+            }
+        }, 10, TimeUnit.SECONDS);
+    }
+
     protected void waitForHistogramMeanBetween(ObjectName name, double min, double max)
     {
         waitForAssert(() -> {
