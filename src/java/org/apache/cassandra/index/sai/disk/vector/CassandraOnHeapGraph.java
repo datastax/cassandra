@@ -593,7 +593,7 @@ public class CassandraOnHeapGraph<T> implements Accountable
                                  : nvqMean != null ? NVQuantization.create(nvqMean, NUM_SUB_VECTORS)
                                  : NVQuantization.compute(vectorValues, NUM_SUB_VECTORS);
 
-            try (var indexWriter = createIndexWriter(indexFile, termsOffset, perIndexComponents.context(), ordinalMapper, compressor, nvq);
+            try (var indexWriter = createIndexWriter(indexFile, termsOffset, perIndexComponents.context(), perIndexComponents.version(), ordinalMapper, compressor, nvq);
                  var view = builder.getGraph().getView())
             {
                 indexWriter.getOutput().seek(indexFile.length()); // position at the end of the previous segment before writing our own header
@@ -617,7 +617,7 @@ public class CassandraOnHeapGraph<T> implements Accountable
         }
     }
 
-    private RandomAccessOnDiskGraphIndexWriter createIndexWriter(File indexFile, long termsOffset, IndexContext context, OrdinalMapper ordinalMapper, VectorCompressor<?> compressor, NVQuantization nvq) throws IOException
+    private RandomAccessOnDiskGraphIndexWriter createIndexWriter(File indexFile, long termsOffset, IndexContext context, Version version, OrdinalMapper ordinalMapper, VectorCompressor<?> compressor, NVQuantization nvq) throws IOException
     {
         // A graph built for searching is a memtable's, written at memtable flush with the flush settings. The others are
         // built from sstables (compaction, index build, streaming) and use compaction's settings, as CompactionGraph does.
@@ -633,11 +633,11 @@ public class CassandraOnHeapGraph<T> implements Accountable
                                     .withExecutor(forSearching ? parallelFlushWriterPool() : null)
                                     .withParallelDirectBuffers(parallelDirectBuffers)
                                   : new OnDiskGraphIndexWriter.Builder(builder.getGraph(), path).withStartOffset(termsOffset))
-            .withVersion(context.version().onDiskFormat().jvectorFileFormatVersion())
+            .withVersion(version.onDiskFormat().jvectorFileFormatVersion())
             .withMapper(ordinalMapper)
             .with(nvq != null ? new NVQ(nvq) : new InlineVectors(vectorValues.dimension()));
 
-        if (compressor instanceof ProductQuantization && JVectorVersionUtil.shouldWriteFused(context.version()))
+        if (compressor instanceof ProductQuantization && JVectorVersionUtil.shouldWriteFused(version))
             indexWriterBuilder.with(new FusedPQ(context.getIndexWriterConfig().getAnnMaxDegree(), (ProductQuantization) compressor));
 
         var writer = indexWriterBuilder.build();

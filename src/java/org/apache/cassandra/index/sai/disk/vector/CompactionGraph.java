@@ -125,6 +125,8 @@ public class CompactionGraph implements Closeable, Accountable
     private final VectorSimilarityFunction similarityFunction;
     private final ChronicleMap<VectorFloat<?>, CompactionVectorPostings> postingsMap;
     private final IndexComponents.ForWrite perIndexComponents;
+    // the version of the sstable being written, which decides every format choice; not the index's creation version
+    private final Version version;
     private final IndexContext context;
     private final boolean unitVectors;
     private final int postingsEntriesAllocated;
@@ -158,6 +160,7 @@ public class CompactionGraph implements Closeable, Accountable
     public CompactionGraph(IndexComponents.ForWrite perIndexComponents, VectorCompressor<?> compressor, boolean unitVectors, long keyCount, boolean allRowsHaveVectors) throws IOException
     {
         this.perIndexComponents = perIndexComponents;
+        this.version = perIndexComponents.version();
         this.context = perIndexComponents.context();
         this.unitVectors = unitVectors;
         var indexConfig = context.getIndexWriterConfig();
@@ -188,8 +191,8 @@ public class CompactionGraph implements Closeable, Accountable
         // so this is just a best guess.  If the guess is wrong then we end up with "holes" in the ordinal
         // sequence, which are renumbered away when the segment is written. JVector file formats before 4 cannot
         // store holes, so they always use synthetic ordinals.
-        this.useSyntheticOrdinals = !V5OnDiskFormat.writeV5VectorPostings(context.version())
-                                    || !V5VectorPostingsWriter.storesOrdinalGaps(context.version())
+        this.useSyntheticOrdinals = !V5OnDiskFormat.writeV5VectorPostings(version)
+                                    || !V5VectorPostingsWriter.storesOrdinalGaps(version)
                                     || !allRowsHaveVectors;
 
         // the extension here is important to signal to CFS.scrubDataDirectories that it should be removed if present at restart
@@ -210,7 +213,7 @@ public class CompactionGraph implements Closeable, Accountable
         compressedVectors = new MutablePQVectors(this.compressor);
         compressedVectorsBytes = new CompressedPQVectorsBytesTracker(compressedVectors);
         BuildScoreProvider bsp = BuildScoreProvider.pqBuildScoreProvider(similarityFunction, compressedVectors);
-        int jvectorVersion = context.version().onDiskFormat().jvectorFileFormatVersion();
+        int jvectorVersion = version.onDiskFormat().jvectorFileFormatVersion();
         if (indexConfig.isHierarchyEnabled() && jvectorVersion < 4)
             logger.warn("Hierarchical graphs configured but node configured with V3OnDiskFormat.JVECTOR_VERSION {}. " +
                         "Skipping setting for {}", jvectorVersion, indexConfig.getIndexName());
@@ -231,8 +234,8 @@ public class CompactionGraph implements Closeable, Accountable
         termsOffset = (termsFile.exists() ? termsFile.length() : 0)
                       + SAICodecUtils.headerSize();
 
-        globalMean = JVectorVersionUtil.shouldWriteNVQ(dimension, context.version()) ? vts.createFloatVector(new float[dimension])
-                                                                                     : null;
+        globalMean = JVectorVersionUtil.shouldWriteNVQ(dimension, version) ? vts.createFloatVector(new float[dimension])
+                                                                           : null;
     }
 
     // The parallel writer settings for graphs built from sstables: the cassandra.sai.vector.compaction.* property if set,
@@ -273,9 +276,9 @@ public class CompactionGraph implements Closeable, Accountable
                             : new OnDiskGraphIndexWriter.Builder(graph, path).withStartOffset(termsOffset);
 
         writerBuilder.with(nvq != null ? new NVQ(nvq) : new InlineVectors(dimension))
-                     .withVersion(context.version().onDiskFormat().jvectorFileFormatVersion())
+                     .withVersion(version.onDiskFormat().jvectorFileFormatVersion())
                      .withMapper(ordinalMapper);
-        if (JVectorVersionUtil.shouldWriteFused(context.version()))
+        if (JVectorVersionUtil.shouldWriteFused(version))
             writerBuilder.with(new FusedPQ(context.getIndexWriterConfig().getAnnMaxDegree(), compressor));
         var writer = writerBuilder.build();
         CassandraOnHeapGraph.recordGraphWriter(writer, PARALLEL_ENCODING_WRITING_NUM_THREADS, PARALLEL_ENCODING_WRITING_USE_DIRECT_BUFFERS);
@@ -479,8 +482,6 @@ public class CompactionGraph implements Closeable, Accountable
         {
             SAICodecUtils.writeHeader(postingsOutput);
             SAICodecUtils.writeHeader(pqOutput);
-
-            Version version = context.version();
 
             // write postings asynchronously while we run cleanup()
             var ordinalMapper = new AtomicReference<OrdinalMapper>();
