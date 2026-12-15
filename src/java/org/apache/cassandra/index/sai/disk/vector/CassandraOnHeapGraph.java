@@ -578,13 +578,15 @@ public class CassandraOnHeapGraph<T> implements Accountable
 
     /**
      * The parallel writer's thread count at memtable flush: the node-wide total (flush.num_threads, by default half the
-     * available processors) split evenly across the flushes that can run at once, and at least 1.
+     * available processors, and 0 for all of them) split evenly across the flushes that can run at once, and at least 1.
      */
     @VisibleForTesting
     static int parallelFlushWorkerThreads()
     {
         int total = CassandraRelevantProperties.SAI_VECTOR_FLUSH_ENCODE_AND_WRITE_GRAPH_IN_PARALLEL_NUM_THREADS
                     .getInt(FBUtilities.getAvailableProcessors() / 2);
+        if (total == 0)
+            total = FBUtilities.getAvailableProcessors();
         int concurrentFlushes = DatabaseDescriptor.getFlushWriters() * DatabaseDescriptor.getNonLocalSystemKeyspacesDataFileLocations().length;
         return Math.max(1, total / Math.max(1, concurrentFlushes));
     }

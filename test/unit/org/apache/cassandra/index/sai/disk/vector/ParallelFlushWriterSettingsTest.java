@@ -85,9 +85,10 @@ public class ParallelFlushWriterSettingsTest
         {
             assertEquals(3, CassandraOnHeapGraph.parallelFlushWorkerThreads());
         }
+        // 0 means all the available processors, as for compaction
         try (WithProperties properties = new WithProperties().set(SAI_VECTOR_FLUSH_ENCODE_AND_WRITE_GRAPH_IN_PARALLEL_NUM_THREADS, 0))
         {
-            assertEquals(1, CassandraOnHeapGraph.parallelFlushWorkerThreads());
+            assertEquals(Math.max(1, FBUtilities.getAvailableProcessors() / concurrentFlushes), CassandraOnHeapGraph.parallelFlushWorkerThreads());
         }
     }
 
