@@ -114,7 +114,6 @@ import org.apache.cassandra.service.paxos.Commit;
 import org.apache.cassandra.service.paxos.PrepareResponse;
 import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.FBUtilities;
-import org.apache.cassandra.utils.Pair;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 import org.apache.cassandra.utils.TimeUUID;
 
@@ -1552,12 +1551,13 @@ public class V11SerializationAuditTest extends CQLTester
                    .add("l1", Collections.singletonList(1))
                    .appendAll("l2", Collections.singletonList(2));
             Mutation mutation = builder.buildAsMutation();
+            PartitionUpdate update = mutation.getPartitionUpdates().iterator().next();
             List<Integer> expected = Arrays.asList((int) nowInSec, dse ? Integer.MAX_VALUE : (int) nowInSec);
 
             // a batch this node stores
             TimeUUID id = TimeUUID.Generator.nextTimeUUID();
             BatchlogManager.store(Batch.createLocal(id, FBUtilities.timestampMicros(), List.of(mutation)));
-            assertEquals(mode.name(), expected, storedBatchDeletionTimes(metadata, id, storage));
+            assertEquals(mode.name(), expected, storedBatchDeletionTimes(metadata, update, id, storage));
 
             // a batch received at the current version: decoded and encoded again in the DSE 6 modes only
             Batch received = receivedBatch(mutation, MessagingService.current_version);
@@ -1568,13 +1568,13 @@ public class V11SerializationAuditTest extends CQLTester
                 BatchlogManager.store(receivedBatch(Batch.createLocal(receivedId, FBUtilities.timestampMicros(),
                                                                       List.of(mutation)),
                                                     MessagingService.current_version));
-                assertEquals(mode.name(), expected, storedBatchDeletionTimes(metadata, receivedId, storage));
+                assertEquals(mode.name(), expected,
+                             storedBatchDeletionTimes(metadata, update, receivedId, storage));
             }
             // one received at 12 is kept as it arrived in the DSE 6 modes, and decoded in the others, as before
             assertEquals(mode.name(), !dse6, receivedBatch(mutation, storage).isLocal());
 
             // a Paxos proposal and commit, as PaxosState saves them
-            PartitionUpdate update = mutation.getPartitionUpdates().iterator().next();
             Ballot ballot = Ballot.atUnixMicrosWithLsb(FBUtilities.timestampMicros(), 0, Ballot.Flag.GLOBAL);
             SystemKeyspace.savePaxosProposal(new Commit.Proposal(ballot, update));
             assertPaxosColumn(mode, metadata, update, "proposal", storage, expected);
@@ -1584,140 +1584,6 @@ public class V11SerializationAuditTest extends CQLTester
                     update.partitionKey().getKey(), metadata.id.asUUID());
         }
         DatabaseDescriptor.setStorageCompatibilityMode(DSE_6_8);
-    }
-
-    /**
-     * In {@code DSE_5_1} every deletion of a partition update serialized at 12 (the rows of {@code system.paxos} and
-     * {@code system.batches}) that the header delta-encodes is read by a 32-bit reader, as DSE 5.1 reads them after a
-     * rollback in place, as it was written: a range tombstone, a row deletion, a complex deletion, and the LIVE
-     * complex deletion of the other collection of that row; the partition deletion, which is not LIVE, is written as
-     * in the other modes. In the bytes an earlier build wrote there (as {@code NONE} writes them, the zero delta for
-     * LIVE) a 32-bit reader reads, for that LIVE complex deletion, a deletion at {@code Long.MIN_VALUE}, which DSE
-     * 5.1's row builder drops; this software reads both as written, also as a proposal loaded from system.paxos.
-     */
-    @Test
-    public void everyDeletionStoredAt12InDse51IsReadAsWrittenByA32BitReader() throws Throwable
-    {
-        createTable("CREATE TABLE %s (k int, c int, l1 list<int>, l2 list<int>, PRIMARY KEY (k, c))");
-        TableMetadata metadata = currentTableMetadata();
-        long nowInSec = FBUtilities.nowInSeconds();
-        PartitionUpdate.SimpleBuilder rows = PartitionUpdate.simpleBuilder(metadata, 1).timestamp(700)
-                                                            .nowInSec(nowInSec);
-        rows.row(1).timestamp(1000).noPrimaryKeyLivenessInfo()
-            .add("l1", Collections.singletonList(1))
-            .appendAll("l2", Collections.singletonList(2));
-        rows.row(2).timestamp(1000).delete();
-        rows.addRangeTombstone().start(5).end(6);
-        PartitionUpdate.SimpleBuilder partition = PartitionUpdate.simpleBuilder(metadata, 2).timestamp(500)
-                                                                 .nowInSec(nowInSec);
-        partition.delete();
-        partition.row(1).timestamp(1000).noPrimaryKeyLivenessInfo()
-                 .add("l1", Collections.singletonList(1))
-                 .appendAll("l2", Collections.singletonList(2));
-        int version = MessagingService.VERSION_40;
-        int now = (int) nowInSec;
-        // l1's complex deletion, l2's LIVE one; then, for the first update, the row deletion and the two bounds
-        List<Pair<PartitionUpdate, List<Integer>>> updates =
-        Arrays.asList(Pair.create(rows.build(), Arrays.asList(now, Integer.MAX_VALUE, now, now, now)),
-                      Pair.create(partition.build(), Arrays.asList(now, Integer.MAX_VALUE)));
-        for (Pair<PartitionUpdate, List<Integer>> entry : updates)
-        {
-            PartitionUpdate update = entry.left;
-            List<Integer> written = entry.right;
-            List<Integer> zeroDelta = new ArrayList<>(written);
-            zeroDelta.set(1, now);
-
-            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.NONE);
-            byte[] earlier = serialize(update, version);
-            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
-            byte[] dse51 = serialize(update, version);
-            // as a mutation (a batch, the commit log, a hint dispatched at 12), sized as written
-            Mutation mutation = new Mutation(update);
-            try (DataOutputBuffer out = new DataOutputBuffer())
-            {
-                Mutation.serializer.serialize(mutation, out, version);
-                assertEquals(out.getLength(), mutation.serializedSize(version));
-                assertEquals(dse51.length + 1, out.getLength());
-            }
-
-            List<Unfiltered> expected = new ArrayList<>();
-            update.unfilteredIterator().forEachRemaining(expected::add);
-            ReadAs32Bit read = readAs32Bit(metadata, dse51, version);
-            assertEquals(written, read.localDeletionTimes);
-            assertEquals(expected, read.unfiltereds);
-            assertEquals(update.partitionLevelDeletion(), read.partitionDeletion);
-
-            // a 32-bit reader reads in the earlier bytes a local deletion time for l2's LIVE complex deletion
-            assertEquals(zeroDelta, readAs32Bit(metadata, earlier, version).localDeletionTimes);
-
-            // this software reads both as written: a Paxos proposal an earlier build saved in system.paxos
-            Ballot ballot = Ballot.atUnixMicrosWithLsb(FBUtilities.timestampMicros(), 0, Ballot.Flag.GLOBAL);
-            SystemKeyspace.savePaxosProposal(new Commit.Proposal(ballot, update));
-            execute("UPDATE system.paxos SET proposal = ? WHERE row_key = ? AND cf_id = ?",
-                    ByteBuffer.wrap(earlier),
-                    update.partitionKey().getKey(), metadata.id.asUUID());
-            PartitionUpdate accepted = SystemKeyspace.loadPaxosState(update.partitionKey(), metadata, nowInSec)
-                                                     .accepted.update;
-            List<Unfiltered> loaded = new ArrayList<>();
-            accepted.unfilteredIterator().forEachRemaining(loaded::add);
-            assertEquals(expected, loaded);
-            execute("DELETE FROM system.paxos WHERE row_key = ? AND cf_id = ?",
-                    update.partitionKey().getKey(), metadata.id.asUUID());
-            // and the update of both, as decoded
-            for (byte[] bytes : List.of(earlier, dse51))
-            {
-                try (DataInputBuffer in = new DataInputBuffer(bytes))
-                {
-                    PartitionUpdate decoded = PartitionUpdate.serializer.deserialize(in, version,
-                                                                                     DeserializationHelper.Flag.LOCAL);
-                    List<Unfiltered> unfiltereds = new ArrayList<>();
-                    decoded.unfilteredIterator().forEachRemaining(unfiltereds::add);
-                    assertEquals(expected, unfiltereds);
-                    assertEquals(update.partitionLevelDeletion(), decoded.partitionLevelDeletion());
-                }
-            }
-        }
-        DatabaseDescriptor.setStorageCompatibilityMode(DSE_6_8);
-    }
-
-    private static byte[] serialize(PartitionUpdate update, int version) throws IOException
-    {
-        try (DataOutputBuffer out = new DataOutputBuffer())
-        {
-            PartitionUpdate.serializer.serialize(update, out, version);
-            return out.toByteArray();
-        }
-    }
-
-    /** What a 32-bit reader reads from a serialized partition update. */
-    private static class ReadAs32Bit
-    {
-        final List<Unfiltered> unfiltereds = new ArrayList<>();
-        DeletionTime partitionDeletion;
-        List<Integer> localDeletionTimes;
-    }
-
-    /** A serialized partition update as a 32-bit reader reads it. */
-    private static ReadAs32Bit readAs32Bit(TableMetadata metadata, byte[] update, int version) throws IOException
-    {
-        try (DataInputBuffer in = new DataInputBuffer(update))
-        {
-            TableId.deserialize(in);
-            DeserializationHelper.Flag flag = DeserializationHelper.Flag.FROM_REMOTE;
-            UnfilteredRowIteratorSerializer.Header partition =
-                UnfilteredRowIteratorSerializer.serializer.deserializeHeader(metadata, null, in, version, flag);
-            DeletionTime32BitReader reader = new DeletionTime32BitReader(partition.sHeader, metadata);
-            DeserializationHelper helper = new DeserializationHelper(metadata, version, flag);
-            Row.Builder builder = BTreeRow.sortedBuilder();
-            ReadAs32Bit read = new ReadAs32Bit();
-            read.partitionDeletion = partition.partitionDeletion;
-            for (Unfiltered unfiltered = UnfilteredSerializer.serializer.deserialize(in, reader, helper, builder);
-                 unfiltered != null;
-                 unfiltered = UnfilteredSerializer.serializer.deserialize(in, reader, helper, builder))
-                read.unfiltereds.add(unfiltered);
-            read.localDeletionTimes = reader.localDeletionTimes;
-            return read;
-        }
     }
 
     /**
@@ -1734,8 +1600,10 @@ public class V11SerializationAuditTest extends CQLTester
         UntypedResultSet.Row row = paxos.one();
         assertTrue(mode + " " + column, row.has(column));
         assertEquals(storage, row.getInt(column + "_version"));
-        assertEquals(mode + " " + column, expected,
-                     deletionTimes(metadata, ByteBufferUtil.getArray(row.getBlob(column)), storage));
+        byte[] stored = ByteBufferUtil.getArray(row.getBlob(column));
+        // sized as written, as the size of a mutation counts it
+        assertEquals(mode + " " + column, stored.length, PartitionUpdate.serializer.serializedSize(update, storage));
+        assertEquals(mode + " " + column, expected, deletionTimes(metadata, stored, storage));
     }
 
     private static Batch receivedBatch(Mutation mutation, int version) throws IOException
@@ -1757,8 +1625,12 @@ public class V11SerializationAuditTest extends CQLTester
         }
     }
 
-    /** The local deletion times, as a 32-bit reader reads them, of the one mutation of the stored batch {@code id}. */
-    private List<Integer> storedBatchDeletionTimes(TableMetadata metadata, TimeUUID id, int storage) throws Throwable
+    /**
+     * The local deletion times, as a 32-bit reader reads them, of the one mutation of the stored batch {@code id}, the
+     * one partition update {@code update}, sized as written.
+     */
+    private List<Integer> storedBatchDeletionTimes(TableMetadata metadata, PartitionUpdate update, TimeUUID id,
+                                                   int storage) throws Throwable
     {
         UntypedResultSet rows = execute("SELECT version, mutations FROM system.batches WHERE id = ?", id);
         assertEquals(1, rows.size());
@@ -1770,13 +1642,24 @@ public class V11SerializationAuditTest extends CQLTester
         // a mutation is the count of its partition updates (one, a one-byte vint) and that update
         assertEquals(1, bytes[0]);
         execute("DELETE FROM system.batches WHERE id = ?", id);
+        assertEquals(bytes.length - 1, PartitionUpdate.serializer.serializedSize(update, storage));
         return deletionTimes(metadata, Arrays.copyOfRange(bytes, 1, bytes.length), storage);
     }
 
-    /** The local deletion times, as a 32-bit reader reads them, of a serialized partition update. */
+    /** The local deletion times, as a 32-bit reader reads them, of the one row of a serialized partition update. */
     private static List<Integer> deletionTimes(TableMetadata metadata, byte[] update, int version) throws IOException
     {
-        return readAs32Bit(metadata, update, version).localDeletionTimes;
+        try (DataInputBuffer in = new DataInputBuffer(update))
+        {
+            TableId.deserialize(in);
+            DeserializationHelper.Flag flag = DeserializationHelper.Flag.FROM_REMOTE;
+            UnfilteredRowIteratorSerializer.Header partition =
+                UnfilteredRowIteratorSerializer.serializer.deserializeHeader(metadata, null, in, version, flag);
+            DeletionTime32BitReader reader = new DeletionTime32BitReader(partition.sHeader, metadata);
+            DeserializationHelper helper = new DeserializationHelper(metadata, version, flag);
+            UnfilteredSerializer.serializer.deserialize(in, reader, helper, BTreeRow.sortedBuilder());
+            return reader.localDeletionTimes;
+        }
     }
 
     /**

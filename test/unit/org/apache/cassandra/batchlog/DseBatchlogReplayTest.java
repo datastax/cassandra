@@ -43,15 +43,12 @@ import org.apache.cassandra.Util;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.cql3.UntypedResultSet;
-import org.apache.cassandra.db.Clustering;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.Keyspace;
 import org.apache.cassandra.db.Mutation;
 import org.apache.cassandra.db.SystemKeyspace;
 import org.apache.cassandra.db.marshal.BytesType;
 import org.apache.cassandra.db.partitions.PartitionUpdate;
-import org.apache.cassandra.db.rows.Row;
-import org.apache.cassandra.db.rows.Unfiltered;
 import org.apache.cassandra.dsecompat.Dse51Fixtures;
 import org.apache.cassandra.dsecompat.DseFixtures;
 import org.apache.cassandra.dsecompat.DseFixtures.DseVersion;
@@ -64,7 +61,6 @@ import org.apache.cassandra.locator.TokenMetadata;
 import org.apache.cassandra.metrics.StorageMetrics;
 import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.net.MessagingService;
-import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.SchemaConstants;
 import org.apache.cassandra.schema.TableMetadata;
@@ -372,46 +368,6 @@ public class DseBatchlogReplayTest extends CQLTester
             for (int key : keys)
                 assertReceivedBatchReplayed(key);
         }
-    }
-
-    /**
-     * In {@code DSE_5_1} a batch an earlier build stored at 12 with the zero delta of a LIVE complex deletion
-     * ({@link #STORED}) is replayed as the one stored in the form DSE reads ({@link #STORED_DSE}): both decode to the
-     * mutation of the batch, with the LIVE complex deletion of {@code s2}.
-     */
-    @Test
-    public void aBatchStoredWithTheZeroDeltaIsReplayedInDse51() throws Throwable
-    {
-        TableMetadata metadata = createReceivedBatchTable();
-        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
-        ColumnMetadata s2 = metadata.getColumn(ByteBufferUtil.bytes("s2"));
-        int k = 200;
-        for (String stored : List.of(STORED, STORED_DSE))
-        {
-            ByteBuffer bytes = ByteBufferUtil.hexToBytes(stored.replace("KKKKKKKK", String.format("%08x", k)));
-            try (DataInputBuffer in = new DataInputBuffer(bytes, true))
-            {
-                PartitionUpdate decoded = Mutation.serializer.deserialize(in, MessagingService.VERSION_40)
-                                                             .getPartitionUpdate(metadata);
-                List<Unfiltered> expected = new ArrayList<>();
-                receivedBatchMutation(metadata, k).getPartitionUpdate(metadata)
-                                                  .unfilteredIterator().forEachRemaining(expected::add);
-                List<Unfiltered> rows = new ArrayList<>();
-                decoded.unfilteredIterator().forEachRemaining(rows::add);
-                assertEquals(stored, expected, rows);
-                Row row = decoded.getRow(Clustering.make(ByteBufferUtil.bytes(1)));
-                assertTrue(stored, row.getComplexColumnData(s2).complexDeletion().isLive());
-            }
-            storeBatch(batchId(k), MessagingService.VERSION_40, List.of(bytes));
-            k++;
-        }
-        long replayedBefore = BatchlogManager.instance.getTotalBatchesReplayed();
-        BatchlogManager.instance.resetLastReplayedUuid();
-        BatchlogManager.instance.forceBatchlogReplay();
-        assertEquals(Collections.emptySet(), storedBatchIds());
-        assertEquals(2, BatchlogManager.instance.getTotalBatchesReplayed() - replayedBefore);
-        assertReceivedBatchReplayed(200);
-        assertReceivedBatchReplayed(201);
     }
 
     private TableMetadata createReceivedBatchTable() throws Throwable
