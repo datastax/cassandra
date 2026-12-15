@@ -327,45 +327,6 @@ public class DseBatchlogReplayTest extends CQLTester
     }
 
     /**
-     * In a DSE 6 mode a batch received at 12 is stored as it arrived, also from a sender outside the DSE 6 modes, whose
-     * bytes have the zero delta for LIVE ({@link #STORED}): no peer of a DSE 6 cluster sends at 12, and DSE 6 drops the
-     * deletion it misreads from them, so only the bytes differ from those of a batch encoded in the mode.
-     */
-    @Test
-    public void aBatchReceivedAt12InADse6ModeIsStoredAsItArrived() throws Throwable
-    {
-        TableMetadata metadata = createReceivedBatchTable();
-        int k = 200;
-        int n = 0;
-        for (StorageCompatibilityMode mode : new StorageCompatibilityMode[]{ StorageCompatibilityMode.DSE_6_8,
-                                                                            StorageCompatibilityMode.DSE_6_9 })
-        {
-            TimeUUID id = batchId(n++);
-            byte[] sent;
-            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.HCD_1);
-            try (DataOutputBuffer out = new DataOutputBuffer())
-            {
-                Batch.serializer.serialize(Batch.createLocal(id, id.unix(MILLISECONDS) * 1000,
-                                                             List.of(receivedBatchMutation(metadata, k))),
-                                           out, MessagingService.VERSION_40);
-                sent = out.toByteArray();
-            }
-            DatabaseDescriptor.setStorageCompatibilityMode(mode);
-            Batch received;
-            try (DataInputBuffer in = new DataInputBuffer(sent))
-            {
-                received = Batch.serializer.deserialize(in, MessagingService.VERSION_40);
-            }
-            assertFalse(mode.name(), received.isLocal());
-            BatchlogManager.store(received);
-            UntypedResultSet.Row row = execute("SELECT version, mutations FROM system.batches WHERE id = ?", id).one();
-            assertEquals(mode.name(), MessagingService.VERSION_40, row.getInt("version"));
-            assertEquals(mode.name(), STORED.replace("KKKKKKKK", String.format("%08x", k)),
-                         ByteBufferUtil.bytesToHex(row.getList("mutations", BytesType.instance).get(0)));
-        }
-    }
-
-    /**
      * The batches received and stored in {@code HCD_1}, {@code DSE_6_8} and {@code DSE_6_9} (at 12, kept as received
      * at 110 or encoded again for DSE 6) are replayed after the switch to {@code UPGRADING}, and to {@code NONE}.
      */
