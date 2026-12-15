@@ -88,7 +88,7 @@ public class Dse6DrainNetVersionTest extends TestBaseImpl
             cluster.filters().verbs(Verb.ECHO_REQ.id).from(1).to(2).drop();
             drainWithNode2AsADsePeer(cluster);
             assertThat(cluster.get(1).logs().grep("Sent NET_VERSION 1536 to the live DSE peers \\[.*\\] before the " +
-                                                  "shutdown, and \\[.*\\] did not answer").getResult()).hasSize(1);
+                                                  "shutdown, and \\[.*\\] did not confirm it").getResult()).hasSize(1);
             assertThat(cluster.get(1).logs().grep("and each took it").getResult()).isEmpty();
             assertNode2HasTheDseVersionOfNode1(cluster);
             shutdownDrained(cluster);

@@ -19,11 +19,16 @@ package org.apache.cassandra.net;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.EnumMap;
+import java.util.HashSet;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -398,8 +403,8 @@ public class DseDialectVersionsTest
      * DSE peer, which keeps that version while the node is down, does not dial the node at a pre-4.0 version if it
      * comes back rolled back to DSE. DSE nodes that left the ring, were removed or are down are not sent it nor count,
      * nor does a node of this software gossiping a DSE version (as it does while it drains), nor this node; nothing
-     * in DSE_5_1, NONE, or without a live DSE peer. A peer that does not answer the ECHO_REQ, or whose ECHO_REQ
-     * fails, is reported.
+     * in DSE_5_1, NONE, or without a live DSE peer. A peer that does not answer the ECHO_REQ, whose ECHO_REQ fails,
+     * or whose ACK2 is dropped is reported, and so is a DSE peer that is down.
      */
     @Test
     public void aDrainingNodeSendsTheLowestDseVersionOfItsDsePeersToEachOfThem() throws Exception
@@ -416,12 +421,16 @@ public class DseDialectVersionsTest
         Gossiper.instance.maybeInitializeLocalState(1);
         publishOwnNetVersion();
         // the messages sent, in order; the ECHO_REQs to the peers in answering are answered, those to the peers in
-        // failing fail
+        // failing fail; the ACK2s to the peers in dropping are dropped, as by a full queue
         List<Pair<InetAddressAndPort, Message<?>>> sent = new CopyOnWriteArrayList<>();
         List<Pair<InetAddressAndPort, Message<?>>> echoes = new CopyOnWriteArrayList<>();
         Set<InetAddressAndPort> answering = ConcurrentHashMap.newKeySet();
         Set<InetAddressAndPort> failing = ConcurrentHashMap.newKeySet();
+        Set<InetAddressAndPort> dropping = ConcurrentHashMap.newKeySet();
         MessagingService.instance().outboundSink.add((message, to) -> {
+            if (message.verb() == Verb.GOSSIP_DIGEST_ACK2 && dropping.contains(to))
+                MessagingService.instance().callbacks.remove(message.id(), to).callback
+                                .onFailure(to, RequestFailureReason.TIMEOUT);
             sent.add(Pair.create(to, message));
             if (message.verb() == Verb.ECHO_REQ)
                 echoes.add(Pair.create(to, message));
@@ -475,6 +484,7 @@ public class DseDialectVersionsTest
             assertThat(result.version).isEqualTo(1024);
             assertThat(result.answered).containsExactly(dse69, dse68);
             assertThat(result.unanswered).isEmpty();
+            assertThat(result.down).containsExactly(down);
             assertThat(selfNetVersion()).isEqualTo(1024);
             // to each live DSE peer, and to no other node: this node's heartbeat and version alone, then an ECHO_REQ
             assertThat(sent).extracting(p -> p.left).containsExactly(dse69, dse69, dse68, dse68);
@@ -512,6 +522,17 @@ public class DseDialectVersionsTest
             assertThat(result.answered).containsExactly(dse68);
             assertThat(result.unanswered).containsExactly(dse69);
 
+            // nor one whose ACK2 was dropped, though it answers the ECHO_REQ queued behind it
+            failing.remove(dse69);
+            answering.add(dse69);
+            dropping.add(dse69);
+            publishOwnNetVersion();
+            result = DsePeers.sendDseVersionBeforeShutdown(10_000);
+            assertThat(result.answered).containsExactly(dse68);
+            assertThat(result.unanswered).containsExactly(dse69);
+            assertThat(result.notConfirmed()).containsExactly(dse69, down);
+            dropping.clear();
+
             // without live DSE peers, nothing is sent and the published 12 stays
             sent.clear();
             publishOwnNetVersion();
@@ -538,6 +559,29 @@ public class DseDialectVersionsTest
             else
                 Gossiper.instance.unsafeAnnulEndpoint(self);
         }
+    }
+
+    /** An answer that comes in while the result is made leaves its peer answered or unanswered, never neither. */
+    @Test
+    public void aLateAnswerLeavesItsPeerInOneSetOfTheResult() throws Exception
+    {
+        InetAddressAndPort first = InetAddressAndPort.getByName("127.0.0.240:7000");
+        InetAddressAndPort late = InetAddressAndPort.getByName("127.0.0.241:7000");
+        Set<InetAddressAndPort> sentTo = new TreeSet<>(Arrays.asList(first, late));
+        // the answers so far, to which the late one is added once they have been copied
+        Set<InetAddressAndPort> answered = new HashSet<InetAddressAndPort>(Collections.singleton(first))
+        {
+            @Override
+            public Iterator<InetAddressAndPort> iterator()
+            {
+                Iterator<InetAddressAndPort> copy = new ArrayList<>(this).iterator();
+                super.add(late);
+                return copy;
+            }
+        };
+        DsePeers.SentDseVersion result = new DsePeers.SentDseVersion(1536, sentTo, answered, Collections.emptySet());
+        assertThat(result.answered).containsExactly(first);
+        assertThat(result.unanswered).containsExactly(late);
     }
 
     /**

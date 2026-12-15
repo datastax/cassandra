@@ -101,12 +101,19 @@ public final class DsePeers
      */
     private static Map<InetAddressAndPort, Integer> liveDsePeers()
     {
+        return dsePeersInTheRing(true);
+    }
+
+    /** The DSE nodes in the ring other than this one, up ({@code alive}) or down, with the version they gossip. */
+    private static Map<InetAddressAndPort, Integer> dsePeersInTheRing(boolean alive)
+    {
         InetAddressAndPort self = FBUtilities.getBroadcastAddressAndPort();
         Map<InetAddressAndPort, Integer> peers = new TreeMap<>();
         for (Map.Entry<InetAddressAndPort, EndpointState> e : Gossiper.instance.endpointStateMap.entrySet())
         {
             int version = gossipedDseVersion(e.getValue());
-            if (version >= 0 && e.getValue().isAlive() && !e.getKey().equals(self) && !hasLeftTheRing(e.getValue()))
+            if (version >= 0 && e.getValue().isAlive() == alive && !e.getKey().equals(self)
+                && !hasLeftTheRing(e.getValue()))
                 peers.put(e.getKey(), version);
         }
         return peers;
@@ -158,9 +165,9 @@ public final class DsePeers
      * DSE cannot send the verbs only DSE knows, such as the {@code READS.MULTI_RANGE_READ} of SAI queries ("Cannot
      * write message ... to legacy node"), until the peer restarts. With the DSE version, the peer dials it at that
      * version; a restart on this software gossips 12 again, and the DSE peers negotiate down as at the first start
-     * after the upgrade. A DSE node that is down meanwhile is not sent the version: it gets this node's state from the
-     * other nodes, with the version, when it comes back, and a restart leaves it no version for this node, so that it
-     * dials at its own.
+     * after the upgrade. A DSE node that is down meanwhile is not sent the version, and is reported with those that
+     * did not confirm it: it gets the version from the other nodes only while they still hold this gossip generation,
+     * not once they have seen this node's next start, and a restart leaves it no version for this node.
      * <p>
      * From then on ({@link #refusingPre40Handshakes()}) this node neither sends nor answers a pre-4.0 first message: a
      * DSE peer stores the dialect of such a handshake as this node's version, over the DSE version, and peers reconnect
@@ -168,9 +175,14 @@ public final class DsePeers
      * 4.0-style handshakes are made; a message that needs a new connection to or from a DSE peer is lost, as when the
      * node stops: a DSE peer to which this node has no open connection does not get the version, and the answer of
      * one that needs a new connection back is lost, so that it is reported though it took the version.
+     * <p>
+     * A peer counts as having taken the version when it answers the {@code ECHO_REQ} and its {@code ACK2} was not
+     * dropped (refused, expired, discarded or not serialized): such a drop comes before the {@code ECHO_REQ} queued
+     * behind it is answered.
      *
-     * @return the version sent, and the peers that answered and those that did not; null when nothing was sent: not
-     * in the DSE 6 mode, no local gossip state, or no live DSE peer
+     * @return the version sent, the peers that took it, those that did not confirm it and those that are down; null
+     * when nothing was sent: not in the DSE 6 mode, no local gossip state, or no live DSE peer (a DSE peer that is
+     * down is then reported in a WARN)
      */
     @VisibleForTesting
     @Nullable
@@ -180,17 +192,44 @@ public final class DsePeers
             || Gossiper.instance.getEndpointStateForEndpoint(FBUtilities.getBroadcastAddressAndPort()) == null)
             return null;
         Map<InetAddressAndPort, Integer> peers = liveDsePeers();
+        Set<InetAddressAndPort> down = dsePeersInTheRing(false).keySet();
         if (peers.isEmpty())
+        {
+            if (!down.isEmpty())
+                logger.warn("Sent no NET_VERSION before the shutdown: the DSE peers {} are down, and may dial " +
+                            "this node at a pre-4.0 version if it comes back as DSE", down);
             return null;
+        }
         int version = peers.values().stream().min(Integer::compare).get();
         refusingPre40Handshakes = true;
         VersionedValue netVersion = StorageService.instance.valueFactory.networkVersion(version);
         Gossiper.instance.addLocalApplicationState(ApplicationState.NET_VERSION, netVersion);
         Message<?> ack2 = Gossiper.instance.ownStatesAck2(netVersion.version);
         Set<InetAddressAndPort> answered = ConcurrentHashMap.newKeySet();
+        Set<InetAddressAndPort> ack2Dropped = ConcurrentHashMap.newKeySet();
         CountDownLatch done = CountDownLatch.newCountDownLatch(peers.size());
         for (InetAddressAndPort peer : peers.keySet())
         {
+            // the ACK2 gets no answer: its callback only learns that it was dropped
+            MessagingService.instance().callbacks.addWithExpiration(new RequestCallback<NoPayload>()
+            {
+                @Override
+                public void onResponse(Message<NoPayload> msg)
+                {
+                }
+
+                @Override
+                public boolean invokeOnFailure()
+                {
+                    return true;
+                }
+
+                @Override
+                public void onFailure(InetAddressAndPort from, RequestFailureReason failureReason)
+                {
+                    ack2Dropped.add(peer);
+                }
+            }, ack2, peer);
             // both on the urgent connection, in order: by size alone, a large ACK2 would take another one
             MessagingService.instance().send(ack2, peer, ConnectionType.URGENT_MESSAGES);
             RequestCallback<NoPayload> echo = new RequestCallback<NoPayload>()
@@ -218,32 +257,53 @@ public final class DsePeers
                                                          ConnectionType.URGENT_MESSAGES);
         }
         done.awaitUninterruptibly(timeoutMillis, TimeUnit.MILLISECONDS);
-        SentDseVersion sent = new SentDseVersion(version, peers.keySet(), answered);
-        if (sent.unanswered.isEmpty())
+        // the callbacks of the ACK2s left would expire, as failures, long after the drain
+        for (InetAddressAndPort peer : peers.keySet())
+            MessagingService.instance().callbacks.remove(ack2.id(), peer);
+        Set<InetAddressAndPort> took = new TreeSet<>(answered);
+        took.removeAll(ack2Dropped);
+        SentDseVersion sent = new SentDseVersion(version, peers.keySet(), took, down);
+        if (sent.unanswered.isEmpty() && sent.down.isEmpty())
             logger.info("Sent NET_VERSION {} to the live DSE peers {} before the shutdown, and each took it: " +
                         "they dial this node at DSE version {} if it comes back as DSE",
                         version, sent.answered, version);
         else
-            logger.warn("Sent NET_VERSION {} to the live DSE peers {} before the shutdown, and {} did not answer: " +
-                        "those may dial this node at a pre-4.0 version if it comes back as DSE",
-                        version, peers.keySet(), sent.unanswered);
+            logger.warn("Sent NET_VERSION {} to the live DSE peers {} before the shutdown, and {} did not " +
+                        "confirm it: those may dial this node at a pre-4.0 version if it comes back as DSE",
+                        version, peers.keySet(), sent.notConfirmed());
         return sent;
     }
 
-    /** What {@link #sendDseVersionBeforeShutdown(long)} sent, and the peers that answered or not. */
+    /**
+     * What {@link #sendDseVersionBeforeShutdown(long)} sent, the peers that took it or not, and the DSE peers that are
+     * down.
+     */
     @VisibleForTesting
     static final class SentDseVersion
     {
         final int version;
         final Set<InetAddressAndPort> answered;
         final Set<InetAddressAndPort> unanswered;
+        final Set<InetAddressAndPort> down;
 
-        private SentDseVersion(int version, Set<InetAddressAndPort> sentTo, Set<InetAddressAndPort> answered)
+        @VisibleForTesting
+        SentDseVersion(int version, Set<InetAddressAndPort> sentTo, Set<InetAddressAndPort> answered,
+                       Set<InetAddressAndPort> down)
         {
             this.version = version;
+            // a copy: answers can still come in
             this.answered = new TreeSet<>(answered);
             this.unanswered = new TreeSet<>(sentTo);
-            this.unanswered.removeAll(answered);
+            this.unanswered.removeAll(this.answered);
+            this.down = new TreeSet<>(down);
+        }
+
+        /** The live peers that did not confirm the version and the DSE peers that are down. */
+        Set<InetAddressAndPort> notConfirmed()
+        {
+            Set<InetAddressAndPort> peers = new TreeSet<>(unanswered);
+            peers.addAll(down);
+            return peers;
         }
     }
 
