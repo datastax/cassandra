@@ -329,13 +329,14 @@ public class UnfilteredSerializer
     }
 
     /**
-     * DSE 6 compatibility mode: the pre-4.0 dialect has 32-bit local deletion times, the last one early in 2038, and a
-     * DSE 6 peer would read a later one as a negative, invalid, time. {@code DSE_6_8} and {@code DSE_6_9} behave as
-     * {@code HCD_1}, under which no deletion time goes past that cap, so this never fires; if one ever does, the
-     * message fails to serialize and is not sent (the data of a read response built for a DSE 6 coordinator fails the
-     * read on the replica). {@link Cell#NO_DELETION_TIME} (live) is never written as a deletion time. It covers what
-     * is serialized at the peer's version: mutations, hints, batches, Paxos commits, and the data of a read response.
-     * Sstables written for DSE 6 have their own check of the header's minimum
+     * DSE compatibility mode: the pre-4.0 dialect has 32-bit local deletion times, the last one early in 2038, and a
+     * DSE peer would read a later one as a negative, invalid, time. The DSE modes behave as {@code HCD_1}, under which
+     * no deletion time goes past that cap, so this never fires; if one ever does, the message fails to serialize and is
+     * not sent (the data of a read response built for a DSE coordinator fails the read on the replica).
+     * {@link Cell#NO_DELETION_TIME} (live) is never written as a deletion time. It covers what is serialized at the
+     * peer's version: mutations, hints, batches, Paxos commits, and the data of a read response; and, for the header's
+     * minimum of a LIVE deletion time, what a DSE mode serializes at 12 (the rows of system.paxos and system.batches,
+     * the commit log of {@code DSE_5_1}). Sstables written for DSE 6 have their own check of the header's minimum
      * ({@link SerializationHeader#writeDeletionTime(DeletionTime, DataOutputPlus, int)}).
      */
     public static void checkPre40DeletionTime(long localDeletionTime, int version)
