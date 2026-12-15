@@ -259,8 +259,10 @@ public class IndexWriterConfig
     }
 
     /**
-     * Whether compaction can refine an existing PQ of compression {@code vc}: any PQ, or only one of
-     * {@code quantized_bytes} code bytes if set.
+     * Whether compaction may refine the PQ codebook {@code vc} of an existing segment instead of training a new one.
+     * Without {@code quantized_bytes}, any PQ codebook qualifies, as before. With it, only a codebook of exactly
+     * {@code quantized_bytes} code bytes qualifies, so that a new or changed {@code quantized_bytes} takes effect
+     * at the next compaction instead of keeping the existing codebook's size.
      */
     public boolean canRefinePq(VectorCompression vc)
     {
