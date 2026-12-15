@@ -56,6 +56,7 @@ public class VectorColumnPositionsTest extends VectorTester.Versioned
             // query with ANN only
             assertRows(execute("SELECT k1 FROM %s ORDER BY k2 ANN OF [0.1, 0.1] LIMIT 10"), row(1), row(2), row(3), row(4));
             assertRows(execute("SELECT k1 FROM %s ORDER BY k2 ANN OF [0.1, 0.1] LIMIT 2"), row(1), row(2));
+            assertRows(execute("SELECT k1 FROM %s ORDER BY k2 ANN OF [0.1, 0.1] LIMIT 2 WITH ann_options = {'rerank_k': 0}"), row(1), row(2));
 
             // query with hybrid search
             assertRows(execute("SELECT k1 FROM %s WHERE v>=0 ORDER BY k2 ANN OF [0.1, 0.1] LIMIT 10"), row(1), row(2), row(3), row(4));
@@ -167,6 +168,7 @@ public class VectorColumnPositionsTest extends VectorTester.Versioned
             // query with ANN only
             assertRows(execute("SELECT k FROM %s ORDER BY c ANN OF [0.1, 0.1] LIMIT 10"), row(1), row(2), row(3), row(4));
             assertRows(execute("SELECT k FROM %s ORDER BY c ANN OF [0.1, 0.1] LIMIT 2"), row(1), row(2));
+            assertRows(execute("SELECT k FROM %s ORDER BY c ANN OF [0.1, 0.1] LIMIT 2 WITH ann_options = {'rerank_k': 0}"), row(1), row(2));
 
             // query with hybrid search
             assertRows(execute("SELECT k FROM %s WHERE v>=0 ORDER BY c ANN OF [0.1, 0.1] LIMIT 10"), row(1), row(2), row(3), row(4));
@@ -356,6 +358,7 @@ public class VectorColumnPositionsTest extends VectorTester.Versioned
         beforeAndAfterFlush(() -> {
             assertRows(execute("SELECT k FROM %s ORDER BY s ANN OF [0.1, 0.1] LIMIT 10"), row(1), row(2), row(3), row(4));
             assertRows(execute("SELECT k FROM %s ORDER BY s ANN OF [0.1, 0.1] LIMIT 2"), row(1), row(2));
+            assertRows(execute("SELECT DISTINCT k FROM %s ORDER BY s ANN OF [0.1, 0.1] LIMIT 2"), row(1), row(2));
         });
 
         // update the best vector to make it the worst
@@ -403,6 +406,7 @@ public class VectorColumnPositionsTest extends VectorTester.Versioned
             // query with ANN only
             assertRows(execute("SELECT k FROM %s ORDER BY s ANN OF [0.1, 0.1] LIMIT 10"), row(1), row(2), row(3), row(4));
             assertRows(execute("SELECT k FROM %s ORDER BY s ANN OF [0.1, 0.1] LIMIT 2"), row(1), row(2));
+            assertRows(execute("SELECT k FROM %s ORDER BY s ANN OF [0.1, 0.1] LIMIT 2 WITH ann_options = {'rerank_k': 0}"), row(1), row(2));
 
             // query with hybrid search
             assertRows(execute("SELECT k FROM %s WHERE v>=0 ORDER BY s ANN OF [0.1, 0.1] LIMIT 10"), row(1), row(2), row(3), row(4));
