@@ -19,14 +19,9 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 
-import org.junit.After;
-import org.junit.Before;
 import org.junit.Test;
-import org.junit.runner.RunWith;
-import org.junit.runners.Parameterized;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.cql3.Ordering;
 import org.apache.cassandra.db.marshal.Int32Type;
 import org.apache.cassandra.dht.AbstractBounds;
 import org.apache.cassandra.dht.IPartitioner;
@@ -37,31 +32,9 @@ import org.apache.cassandra.index.sai.disk.format.Version;
 import org.apache.cassandra.utils.Pair;
 import org.assertj.core.api.Assertions;
 
-@RunWith(Parameterized.class)
 public class MultiRangeReadCommandCQLTest extends ReadCommandCQLTester<MultiRangeReadCommand>
 {
-    private final IPartitioner partitioner = DatabaseDescriptor.getPartitioner();
-
-    @Parameterized.Parameter
-    public Version version;
-
-    @Parameterized.Parameters(name = "version={0}")
-    public static List<Object[]> data()
-    {
-        return List.of(new Object[]{ SAIUtil.currentVersion() }, new Object[]{ Version.LATEST });
-    }
-
-    @Before
-    public void setup()
-    {
-        SAIUtil.setCurrentVersion(version);
-    }
-
-    @After
-    public void teardown()
-    {
-        SAIUtil.resetCurrentVersion();
-    }
+    private static final IPartitioner partitioner = DatabaseDescriptor.getPartitioner();
 
     @Test
     public void testToCQLString()
@@ -121,20 +94,9 @@ public class MultiRangeReadCommandCQLTest extends ReadCommandCQLTester<MultiRang
                           "SELECT * FROM %s WHERE (token(k) <= ? OR token(k) > ?) AND n = ? ORDER BY n ASC LIMIT 10 ALLOW FILTERING",
                           multiRangeError);
 
-        // test ANN index-based ORDER BY
-        createTable("CREATE TABLE %s (k int, c int, n int, v vector<float, 2>, PRIMARY KEY (k, c))");
-        createIndex("CREATE CUSTOM INDEX ON %s(v) USING 'StorageAttachedIndex'");
-        createIndex("CREATE CUSTOM INDEX ON %s(n) USING 'StorageAttachedIndex'");
-        String truncationError = "no viable alternative at input '..'";
-        String annSelection = Ordering.Ann.useSyntheticScore(Version.current(KEYSPACE)) ? "\"+:!score\", n, v" : "*";
-        assertToCQLString("SELECT * FROM %s ORDER BY v ANN OF [1, 2] LIMIT 10",
-                          "SELECT " + annSelection + " FROM %s WHERE (token(k) <= -1 OR token(k) > -1) ORDER BY v ANN OF [1.0, ... LIMIT 10 ALLOW FILTERING",
-                          "SELECT " + annSelection + " FROM %s WHERE (token(k) <= ? OR token(k) > ?) ORDER BY v ANN OF ? LIMIT 10 ALLOW FILTERING",
-                          truncationError);
-        assertToCQLString("SELECT * FROM %s WHERE n = 0 ORDER BY v ANN OF [1, 2] LIMIT 10",
-                          "SELECT " + annSelection + " FROM %s WHERE (token(k) <= -1 OR token(k) > -1) AND n = 0 ORDER BY v ANN OF [1.0, ... LIMIT 10 ALLOW FILTERING",
-                          "SELECT " + annSelection + " FROM %s WHERE (token(k) <= ? OR token(k) > ?) AND n = ? ORDER BY v ANN OF ? LIMIT 10 ALLOW FILTERING",
-                          truncationError);
+        // test ANN index-based ORDER BY, whose read commands fetch the score column from version ed
+        assertAnnToCQLString(Version.EC, "*");
+        assertAnnToCQLString(Version.GA, "\"+:!score\", n, v");
 
         // test with optimizer options
         createTable("CREATE TABLE %s (k int, c int, v int, PRIMARY KEY (k, c))");
@@ -143,6 +105,30 @@ public class MultiRangeReadCommandCQLTest extends ReadCommandCQLTester<MultiRang
                           "SELECT * FROM %s WHERE (token(k) <= -1 OR token(k) > -1) AND v = 0 ALLOW FILTERING WITH optimizer_options = {'intersection_clause_limit': 1}",
                           "SELECT * FROM %s WHERE (token(k) <= ? OR token(k) > ?) AND v = ? ALLOW FILTERING WITH optimizer_options = {'intersection_clause_limit': 1}",
                           multiRangeError);
+    }
+
+    private void assertAnnToCQLString(Version version, String selection)
+    {
+        SAIUtil.setCurrentVersion(version);
+        try
+        {
+            createTable("CREATE TABLE %s (k int, c int, n int, v vector<float, 2>, PRIMARY KEY (k, c))");
+            createIndex("CREATE CUSTOM INDEX ON %s(v) USING 'StorageAttachedIndex'");
+            createIndex("CREATE CUSTOM INDEX ON %s(n) USING 'StorageAttachedIndex'");
+            String truncationError = "no viable alternative at input '..'";
+            assertToCQLString("SELECT * FROM %s ORDER BY v ANN OF [1, 2] LIMIT 10",
+                              "SELECT " + selection + " FROM %s WHERE (token(k) <= -1 OR token(k) > -1) ORDER BY v ANN OF [1.0, ... LIMIT 10 ALLOW FILTERING",
+                              "SELECT " + selection + " FROM %s WHERE (token(k) <= ? OR token(k) > ?) ORDER BY v ANN OF ? LIMIT 10 ALLOW FILTERING",
+                              truncationError);
+            assertToCQLString("SELECT * FROM %s WHERE n = 0 ORDER BY v ANN OF [1, 2] LIMIT 10",
+                              "SELECT " + selection + " FROM %s WHERE (token(k) <= -1 OR token(k) > -1) AND n = 0 ORDER BY v ANN OF [1.0, ... LIMIT 10 ALLOW FILTERING",
+                              "SELECT " + selection + " FROM %s WHERE (token(k) <= ? OR token(k) > ?) AND n = ? ORDER BY v ANN OF ? LIMIT 10 ALLOW FILTERING",
+                              truncationError);
+        }
+        finally
+        {
+            SAIUtil.resetCurrentVersion();
+        }
     }
 
     @Override
