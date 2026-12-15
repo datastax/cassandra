@@ -60,8 +60,11 @@ public class LuceneUpdateDeleteTest extends SAITester
     @Parameterized.Parameters(name = "{0}")
     public static Collection<Object[]> data()
     {
-        // Confirm it works for AA, current, and latest versions
-        return Stream.of(Version.AA, SAIUtil.currentVersion(), Version.LATEST).map(v -> new Object[]{ v}).collect(Collectors.toList());
+        // Confirm it works for AA, EC, current, and latest versions
+        return Stream.of(Version.AA, Version.EC, SAIUtil.currentVersion(), Version.LATEST)
+                     .distinct()
+                     .map(v -> new Object[]{ v })
+                     .collect(Collectors.toList());
     }
 
     @Before

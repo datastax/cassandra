@@ -43,7 +43,10 @@ public class ComplexQueryTest extends SAITester
     @Parameterized.Parameters(name = "version={0}")
     public static List<Object> data()
     {
-        return Stream.of(Version.AA, SAIUtil.currentVersion(), Version.LATEST).map(v -> new Object[]{ v}).collect(Collectors.toList());
+        return Stream.of(Version.AA, Version.EC, SAIUtil.currentVersion(), Version.LATEST)
+                     .distinct()
+                     .map(v -> new Object[]{ v })
+                     .collect(Collectors.toList());
     }
 
     @Parameterized.Parameter
