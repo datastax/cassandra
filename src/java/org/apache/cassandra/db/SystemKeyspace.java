@@ -360,8 +360,9 @@ public final class SystemKeyspace
                 .defaultTimeToLive((int) TimeUnit.DAYS.toSeconds(7))
                 .build();
 
-    // DSE 6's definition, id of type uuid: DSE 6 refuses sstables of the table with another partition key type
-    private static final TableMetadata CompactionHistoryDse6 =
+    // the definition of DSE 6 and DSE 5.1, id of type uuid, so that DSE reads the sstables of the table after a
+    // rollback in place
+    private static final TableMetadata CompactionHistoryDse =
         parse(COMPACTION_HISTORY,
                 "week-long compaction history",
                 "CREATE TABLE %s ("
@@ -544,8 +545,9 @@ public final class SystemKeyspace
             + "PRIMARY KEY ((peer)))")
             .build();
 
-    // DSE 6's definition, hints_dropped keyed by uuid
-    private static final TableMetadata LegacyPeerEventsDse6 =
+    // the definition of DSE 6 and DSE 5.1, hints_dropped keyed by uuid, so that DSE reads the sstables of the table
+    // after a rollback in place
+    private static final TableMetadata LegacyPeerEventsDse =
         parse(LEGACY_PEER_EVENTS,
             "events related to peers",
             "CREATE TABLE %s ("
@@ -593,18 +595,18 @@ public final class SystemKeyspace
     }
 
     /**
-     * In the DSE 6 mode {@code compaction_history} and {@code peer_events} have DSE 6's definitions, so that DSE 6
-     * reads what this node flushes after a rollback; the sstables they leave are read with the other definitions
-     * afterwards. The mode is the one sstables are written for ({@link DseCompat#writesForDse6()}): an offline tool
+     * In the DSE modes {@code compaction_history} and {@code peer_events} have DSE's definitions, so that DSE reads
+     * what this node flushes after a rollback; the sstables they leave are read with the other definitions
+     * afterwards. The mode is the one sstables are written for ({@link DseCompat#writesForDse()}): an offline tool
      * run with the node's {@code cassandra.yaml} (sstablescrub, sstableupgrade, ...) rewrites them as the node does.
      */
     private static Tables tables()
     {
         StorageCompatibilityMode mode = DatabaseDescriptor.getStorageCompatibilityMode();
-        boolean dse6 = DseCompat.writesForDse6();
-        TableMetadata compactionHistory = dse6 ? CompactionHistoryDse6
-                                               : mode.isBefore(CassandraVersion.CASSANDRA_5_0.major)
-                                                 ? CompactionHistoryLegacy : CompactionHistory;
+        boolean dse = DseCompat.writesForDse();
+        TableMetadata compactionHistory = dse ? CompactionHistoryDse
+                                              : mode.isBefore(CassandraVersion.CASSANDRA_5_0.major)
+                                                ? CompactionHistoryLegacy : CompactionHistory;
         return Tables.of(BuiltIndexes,
                          Batches,
                          Paxos,
@@ -613,7 +615,7 @@ public final class SystemKeyspace
                          PeersV2,
                          LegacyPeers,
                          PeerEventsV2,
-                         dse6 ? LegacyPeerEventsDse6 : LegacyPeerEvents,
+                         dse ? LegacyPeerEventsDse : LegacyPeerEvents,
                          compactionHistory,
                          LegacySSTableActivity,
                          SSTableActivity,
@@ -685,7 +687,7 @@ public final class SystemKeyspace
         if (DatabaseDescriptor.getStorageCompatibilityMode().isBefore(CassandraVersion.CASSANDRA_5_0.major))
         {
             String req = "INSERT INTO system.%s (id, keyspace_name, columnfamily_name, compacted_at, bytes_in, bytes_out, rows_merged) VALUES (?, ?, ?, ?, ?, ?, ?)";
-            // as bytes, which the id of type uuid of the DSE 6 definition takes too
+            // as bytes, which the id of type uuid of the DSE definition takes too
             executeInternal(format(req, COMPACTION_HISTORY),
                             taskId.toBytes(),
                             ksname,
@@ -867,7 +869,7 @@ public final class SystemKeyspace
     {
         // with 30 day TTL
         String req = "UPDATE system.%s USING TTL 2592000 SET hints_dropped[ ? ] = ? WHERE peer = ?";
-        // as bytes, which the uuid keys of the DSE 6 definition take too
+        // as bytes, which the uuid keys of the DSE definition take too
         executeInternal(String.format(req, LEGACY_PEER_EVENTS), timePeriod.toBytes(), value, ep.getAddress());
         req = "UPDATE system.%s USING TTL 2592000 SET hints_dropped[ ? ] = ? WHERE peer = ? AND peer_port = ?";
         executeInternal(String.format(req, PEER_EVENTS_V2), timePeriod, value, ep.getAddress(), ep.getPort());
