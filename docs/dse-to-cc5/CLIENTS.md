@@ -218,8 +218,10 @@ changes nothing); a DSE node does not refuse it.
 
 Through an upgraded node in a DSE mode (`DSE_6_8`, `DSE_6_9` or `DSE_5_1`), the `system` and `system_schema` keyspaces
 look as on DSE:
-* `DESCRIBE` and the drivers' schema metadata show DSE's definitions of those tables and do not list the tables HCD 2.0
-  adds to `system`, `peers_v2` among them;
+* the drivers' schema metadata, which they read from `system_schema`, shows DSE's definitions of those tables and does
+  not list the tables HCD 2.0 adds to `system`, `peers_v2` among them; so does `DESCRIBE` in a `cqlsh` that describes
+  from that metadata, such as DSE 5.1's. The `cqlsh` of HCD 2.0 runs `DESCRIBE` on the node, which shows the node's own
+  definitions: they list the tables HCD 2.0 adds and the port columns of `system.local`;
 * `SELECT broadcast_port, listen_port, rpc_port FROM system.local` returns nulls;
 * the `id` of `system.compaction_history` is a `uuid`, as on DSE, so `SELECT toTimestamp(id) FROM
   system.compaction_history` is refused.
